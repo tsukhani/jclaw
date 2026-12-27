@@ -1,6 +1,5 @@
 package utils;
 
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -34,7 +33,7 @@ public final class Filenames {
      * source, salvage an extension for locally-staged downloads, produce a
      * reasonable leaf name when the source has multiple possible labels.
      */
-    public static @NonNull String extensionOf(@Nullable String... candidates) {
+    public static String extensionOf(@Nullable String... candidates) {
         if (candidates == null) return "";
         for (var c : candidates) {
             var ext = candidateExtension(c);

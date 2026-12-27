@@ -289,7 +289,7 @@ public class SlackChannel implements Channel {
                 .build();
     }
 
-    private SendResult trySend(String botToken, String channelId, String text, @Nullable String threadTs) {
+    private static SendResult trySend(String botToken, String channelId, String text, @Nullable String threadTs) {
         var a = postOnce(botToken, channelId, text, threadTs);
         if (a.ok()) return SendResult.OK;
         if (ERR_RATELIMITED.equals(a.error())) return SendResult.rateLimited(a.retryAfterMs());

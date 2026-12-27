@@ -183,7 +183,7 @@ public class FileSystemTools implements ToolRegistry.Tool {
                 : ToolRegistry.ToolResult.text(outcome.text());
     }
 
-    private FsOutcome run(String argsJson, Agent agent) {
+    private static FsOutcome run(String argsJson, Agent agent) {
         var args = JsonParser.parseString(argsJson).getAsJsonObject();
         var action = args.get(ARG_ACTION).getAsString();
 
@@ -306,7 +306,7 @@ public class FileSystemTools implements ToolRegistry.Tool {
         }
     }
 
-    private FsOutcome dispatchAction(String action, JsonObject args, Agent agent, Path target) {
+    private static FsOutcome dispatchAction(String action, JsonObject args, Agent agent, Path target) {
         return switch (action) {
             case ACTION_READ_FILE -> FsReader.readFile(target);
             case ACTION_LIST_FILES -> FsReader.listFiles(target);

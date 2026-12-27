@@ -37,7 +37,7 @@ public class CompressionRollup extends GenericModel {
     @Column(nullable = false, length = 20)
     public CompressionMetric.Kind kind;
 
-    @Column(name = "agent_id", length = 255)
+    @Column(name = "agent_id")
     public String agentId;
 
     @Column(length = 32)
@@ -49,7 +49,7 @@ public class CompressionRollup extends GenericModel {
     @Column(length = 40)
     public String algorithm;
 
-    @Column(name = "tool_name", length = 255)
+    @Column(name = "tool_name")
     public String toolName;
 
     @Column(name = "result_hash", length = 16)

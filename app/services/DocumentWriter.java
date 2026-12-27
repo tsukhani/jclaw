@@ -64,7 +64,7 @@ import java.util.stream.IntStream;
  * <p>XLSX and PPTX are out of scope — their
  * natural input is structured data, not markdown.
  */
-public class DocumentWriter {
+public final class DocumentWriter {
 
     private DocumentWriter() {}
 

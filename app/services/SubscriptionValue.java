@@ -58,7 +58,7 @@ public final class SubscriptionValue {
 
     private SubscriptionValue() {}
 
-    private static final double DAY_MS = Duration.ofDays(1).toMillis();
+    private static final double DAY_MS = (double) Duration.ofDays(1).toMillis();
     private static final double PER_MILLION = 1_000_000d;
     private static final Duration READ_BACK = Duration.ofDays(30);
     /** The longest credit period Ollama bills, a calendar month, so its first day is never left out. */

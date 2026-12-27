@@ -34,10 +34,10 @@ public class CompressionMetric extends Model {
     public Kind kind;
 
     /** Owning agent id (as a string); null for agent-less events and for CCR retrievals recorded before JF-155. */
-    @Column(name = "agent_id", length = 255)
+    @Column(name = "agent_id")
     public String agentId;
 
-    @Column(name = "model_id", length = 255)
+    @Column(name = "model_id")
     public String modelId;
 
     /** Inbound channel of the conversation (chat only; null for task fires / agent-less events). */
@@ -62,7 +62,7 @@ public class CompressionMetric extends Model {
     public Boolean ccrHit;
 
     /** COMPRESSION and CCR_RETRIEVAL: the tool whose result was compressed or fetched back; null on a miss. */
-    @Column(name = "tool_name", length = 255)
+    @Column(name = "tool_name")
     public String toolName;
 
     /** COMPRESSION and a CCR_RETRIEVAL hit: the original's content handle, so a result recompressed every round counts once. */

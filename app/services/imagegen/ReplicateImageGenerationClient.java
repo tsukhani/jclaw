@@ -145,7 +145,7 @@ public class ReplicateImageGenerationClient implements ImageGenerationService {
         return pred.has(STATUS) && !pred.get(STATUS).isJsonNull() ? pred.get(STATUS).getAsString() : "";
     }
 
-    private String pollUrl(JsonObject prediction) {
+    private static String pollUrl(JsonObject prediction) {
         var urls = prediction.getAsJsonObject("urls");
         if (urls != null && urls.has("get") && !urls.get("get").isJsonNull()) {
             return urls.get("get").getAsString();
@@ -165,7 +165,7 @@ public class ReplicateImageGenerationClient implements ImageGenerationService {
     }
 
     /** Fetch the produced image, reading its real content type (Replicate's Flux output is webp). */
-    private GeneratedImage fetchImage(String imageUrl, String generatedBy) {
+    private static GeneratedImage fetchImage(String imageUrl, String generatedBy) {
         var req = new Request.Builder().url(imageUrl).get().build();
         try (var resp = HttpFactories.general().newCall(req).execute()) {
             if (!resp.isSuccessful()) {

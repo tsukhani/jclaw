@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit;
  * {@code LeaderboardRanker} (JCLAW-999), so {@code services.discovery} never calls back
  * into this class.
  */
-public class ModelDiscoveryService {
+public final class ModelDiscoveryService {
 
     private ModelDiscoveryService() {}
 

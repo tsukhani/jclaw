@@ -47,7 +47,7 @@ public class Agent extends TimestampedModel {
      * blob. Null and blank are equivalent — the service layer collapses both
      * to null on save.
      */
-    @Column(length = 255)
+    @Column
     public String description;
 
     @Column(nullable = false)
@@ -122,7 +122,7 @@ public class Agent extends TimestampedModel {
      */
     @Column(name = "acp_allowed", nullable = false)
     @ColumnDefault("false")
-    public boolean acpAllowed = false;
+    public boolean acpAllowed;
 
     /**
      * JCLAW-534: per-agent memory auto-capture enable. On by default for every
@@ -185,7 +185,7 @@ public class Agent extends TimestampedModel {
      */
     @Column(name = "persona_files_seeded", nullable = false)
     @ColumnDefault("false")
-    public boolean personaFilesSeeded = false;
+    public boolean personaFilesSeeded;
 
     /**
      * JCLAW-534: per-agent override for the model that runs memory extraction.
@@ -229,7 +229,7 @@ public class Agent extends TimestampedModel {
      */
     @Column(name = "service_agent", nullable = false)
     @ColumnDefault("false")
-    public boolean serviceAgent = false;
+    public boolean serviceAgent;
 
     // Hibernate PersistentBag isn't Serializable, but JClaw never serializes
     // JPA entities off-heap (no session replication, no caching). The

@@ -65,7 +65,7 @@ public class Conversation extends TimestampedModel {
      * next such update, or that recount.
      */
     @Column(name = "message_count", nullable = false, updatable = false)
-    public int messageCount = 0;
+    public int messageCount;
 
     @Column(length = 100)
     public String preview;
@@ -77,7 +77,7 @@ public class Conversation extends TimestampedModel {
      */
     @Column(nullable = false)
     @ColumnDefault("false")
-    public boolean starred = false;
+    public boolean starred;
 
     /**
      * Operator-set pin. Pinned conversations render in their own
@@ -87,7 +87,7 @@ public class Conversation extends TimestampedModel {
      */
     @Column(nullable = false)
     @ColumnDefault("false")
-    public boolean pinned = false;
+    public boolean pinned;
 
     /**
      * JF-136: set once outside content entered this conversation, in a way the Persona files rule of
@@ -97,7 +97,7 @@ public class Conversation extends TimestampedModel {
      */
     @Column(name = "read_outside_content", nullable = false, updatable = false)
     @ColumnDefault("false")
-    public boolean readOutsideContent = false;
+    public boolean readOutsideContent;
 
     /**
      * JF-689: the Queue panel's Always interrupt, for this web conversation only: each Chat send stops the running
@@ -106,7 +106,7 @@ public class Conversation extends TimestampedModel {
      */
     @Column(name = "always_interrupt", nullable = false, updatable = false)
     @ColumnDefault("false")
-    public boolean alwaysInterrupt = false;
+    public boolean alwaysInterrupt;
 
     /**
      * JF-1399: on Telegram and Slack (JF-1403), whether a message that finds running a turn answering its own sender

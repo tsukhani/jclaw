@@ -937,7 +937,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
      * one subagent_yield (runIds / all). Works in chat and task fires alike — the
      * children are detached (no announce/resume), collected via block-await.
      */
-    private String executeBatch(JsonObject args, Agent parentAgent) {
+    private static String executeBatch(JsonObject args, Agent parentAgent) {
         var tasksEl = args.get(ARG_TASKS);
         if (!tasksEl.isJsonArray() || tasksEl.getAsJsonArray().isEmpty()) {
             return "Error: 'tasks' must be a non-empty array of task strings or {task, label, attachments} objects.";

@@ -23,7 +23,7 @@ public class DatabaseTableSample extends Model {
     @Column(name = "sampled_on", nullable = false)
     public LocalDate sampledOn;
 
-    @Column(name = "table_name", nullable = false, length = 255)
+    @Column(name = "table_name", nullable = false)
     public String tableName;
 
     /** H2's {@code DISK_SPACE_USED}: the table's own pages, which leaves out its secondary indexes. */

@@ -43,7 +43,7 @@ public class ConversationTopic extends Model {
      * {@code "providerName/modelId"} that wrote its heading last, or {@link services.ConversationTopics#FOLDED_BY} for the
      * topic of a backlog's older exchanges, which no model read.
      */
-    @Column(nullable = false, length = 255)
+    @Column(nullable = false)
     public String model;
 
     @Column(name = "created_at", nullable = false, updatable = false)

@@ -46,7 +46,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -177,9 +176,13 @@ public class ApiMemoryController extends Controller {
                 .eq("m.category", normalizeCategory(category));
         applyImportance(filter, importance);
 
-        var ftsResult = resolveFtsIds(filter, q);
-        if (ftsResult.isPresent() && ftsResult.get().isEmpty()) return new ResolvedQuery(null, null, true);
-        return new ResolvedQuery(filter, ftsResult.orElse(null), false);
+        if (q == null || q.isBlank()) return new ResolvedQuery(filter, null, false);
+        if ("none".equals(MessageSearch.activeDialect())) {
+            filter.like("LOWER(m.text)", "%" + q.strip().toLowerCase() + "%");
+            return new ResolvedQuery(filter, null, false);
+        }
+        var ids = searchMemoryIds(q);
+        return ids.isEmpty() ? new ResolvedQuery(null, null, true) : new ResolvedQuery(filter, ids, false);
     }
 
     /**
@@ -197,17 +200,8 @@ public class ApiMemoryController extends Controller {
                 .orderBy(orderByClause(sort, dir));
     }
 
-    /**
-     * Free-text q resolution: adds a LIKE to {@code filter} in the no-search-
-     * backend path (Optional.empty() = no id constraint), or the Lucene hit ids
-     * (present-but-empty = ran-but-matched-nothing, so the caller returns empty).
-     */
-    private static Optional<List<Long>> resolveFtsIds(JpqlFilter filter, @Nullable String q) {
-        if (q == null || q.isBlank()) return Optional.empty();
-        if ("none".equals(MessageSearch.activeDialect())) {
-            filter.like("LOWER(m.text)", "%" + q.strip().toLowerCase() + "%");
-            return Optional.empty();
-        }
+    /** The ids of the memories Lucene matches to {@code q}, none when the search failed. */
+    private static List<Long> searchMemoryIds(String q) {
         try {
             // JCLAW-969: was a hard 500 with no signal to the caller. X-Total-Count is a COUNT
             // over this id set, so it could never exceed 500 — and because orderByClause
@@ -220,14 +214,13 @@ public class ApiMemoryController extends Controller {
                         ("Memory search for q='%s' hit the %d-hit cap; results beyond it are "
                                 + "unreachable. Raise memory.search.maxHits.").formatted(q, cap));
             }
-            return Optional.of(ids);
+            return ids;
         } catch (IOException e) {
             EventLogger.warn("search", null, null,
                     "Memory FTS failed for q='%s': %s".formatted(q, e.getMessage()));
-            // Fail CLOSED. Optional.empty() means "no id constraint" — returning it here
-            // would drop the caller's q entirely, so a failed search reads as an unfiltered
-            // one: list renders the whole corpus, and bulkDelete(filter{q}) deletes it.
-            return Optional.of(List.of());
+            // Fail CLOSED: a failed search matches nothing. Dropping the caller's q instead would read as an
+            // unfiltered one: list renders the whole corpus, and bulkDelete(filter{q}) deletes it.
+            return List.of();
         }
     }
 

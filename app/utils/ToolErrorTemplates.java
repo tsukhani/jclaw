@@ -1,7 +1,6 @@
 package utils;
 
 import com.google.gson.JsonObject;
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Map;
@@ -85,7 +84,7 @@ public final class ToolErrorTemplates {
      * tool failure by that prefix — rendering the shared way would leave every converted
      * failure scoring a clean pass (JCLAW-836).
      */
-    public static String render(@NonNull ErrorTemplate template) {
+    public static String render(ErrorTemplate template) {
         var out = new StringBuilder("Error: ").append(template.whatBroke())
                 .append("\n\nWhat to check: ").append(template.whatToCheck());
         if (template.hasRetry()) {
@@ -99,14 +98,14 @@ public final class ToolErrorTemplates {
      * already persists to {@code message.tool_result_structured}, so carrying it there
      * needs no schema change and a transcript recorded before this simply has null.
      */
-    public static String structuredJson(@NonNull ErrorTemplate template) {
+    public static String structuredJson(ErrorTemplate template) {
         var envelope = new JsonObject();
         envelope.add("error", asJsonObject(template));
         return envelope.toString();
     }
 
     /** The error object on its own, for a tool whose result text is already a JSON envelope. */
-    public static JsonObject asJsonObject(@NonNull ErrorTemplate template) {
+    public static JsonObject asJsonObject(ErrorTemplate template) {
         var error = new JsonObject();
         error.addProperty("code", template.code());
         error.addProperty("whatBroke", template.whatBroke());

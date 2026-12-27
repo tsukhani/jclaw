@@ -50,7 +50,7 @@ public class SessionCompaction extends Model {
     public int summaryTokens;
 
     /** {@code "providerName/modelId"} used to produce the summary. */
-    @Column(nullable = false, length = 255)
+    @Column(nullable = false)
     public String model;
 
     @Column(columnDefinition = "TEXT", nullable = false)

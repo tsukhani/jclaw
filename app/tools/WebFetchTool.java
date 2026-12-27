@@ -246,7 +246,7 @@ public class WebFetchTool implements ToolRegistry.Tool {
         }
     }
 
-    private String render(ScrapeOutput.Request output, String url, WebExtraction.FetchResult body,
+    private static String render(ScrapeOutput.Request output, String url, WebExtraction.FetchResult body,
                           String text, ScrapeRung servedBy, Agent agent) {
         if (output.json()) {
             // Links only when JSON was asked for outright: beside extract or metadata, up to two hundred
@@ -262,7 +262,7 @@ public class WebFetchTool implements ToolRegistry.Tool {
     }
 
     /** The failures {@link #executeRich} has no specific catch for: a wrapped TLS failure, or one to escalate. */
-    private ToolRegistry.ToolResult escalateOrReport(String url, ScrapeOutput.Request output, Agent agent,
+    private static ToolRegistry.ToolResult escalateOrReport(String url, ScrapeOutput.Request output, Agent agent,
                                                      Exception e) {
         if (e.getCause() instanceof SSLException sslEx) {
             return ToolRegistry.ToolResult.error(
@@ -337,7 +337,7 @@ public class WebFetchTool implements ToolRegistry.Tool {
      * Raw HTML mode. Large pages are written to the agent workspace instead of
      * returned, so hundreds of KB of markup can't flood the LLM context.
      */
-    private String rawHtml(WebExtraction.FetchResult fetched, String url, Agent agent) {
+    private static String rawHtml(WebExtraction.FetchResult fetched, String url, Agent agent) {
         var html = new String(fetched.body(), WebExtraction.charsetFor(fetched.contentType()));
         if (html.length() > WebExtraction.MAX_TEXT_LENGTH && agent != null) {
             var filename = URI.create(url).getHost().replaceAll("[^a-zA-Z0-9.-]", "_") + ".html";

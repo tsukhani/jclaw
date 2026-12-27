@@ -246,7 +246,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
     private final ReentrantLock stateLock = new ReentrantLock();
 
     private final StringBuilder pending = new StringBuilder();
-    private @Nullable Integer messageId = null;
+    private @Nullable Integer messageId;
     /** The turn's completed tool calls (JF-1398), which the placeholder lists until the reply's first words. */
     private final ToolProgressLines toolLines = new ToolProgressLines();
     private @Nullable String progressText;
@@ -255,9 +255,9 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      * compaction's, which a turn that ends with no reply deletes: left, "Working…" would stay in the chat for good.
      */
     private boolean placeholderShowsReply;
-    private long lastSentAt = 0;
+    private long lastSentAt;
     private String lastSentText = "";
-    private boolean streamCapReached = false;
+    private boolean streamCapReached;
     private @Nullable ScheduledFuture<?> scheduledFlush;
     private final AtomicBoolean sealed = new AtomicBoolean(false);
 
@@ -269,7 +269,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      * can wait on it directly instead of polling. Keeps re-entrance guarding
      * simple — {@code flushInFlight != null} means "someone else is busy".
      */
-    private volatile @Nullable CompletableFuture<Void> flushInFlight = null;
+    private volatile @Nullable CompletableFuture<Void> flushInFlight;
 
     /**
      * Bounded await cap for {@link #seal(String)} observing

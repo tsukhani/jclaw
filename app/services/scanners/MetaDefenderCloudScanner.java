@@ -71,7 +71,7 @@ public class MetaDefenderCloudScanner extends ConfiguredHashScanner {
                 .header(HttpKeys.ACCEPT, HttpKeys.APPLICATION_JSON)
                 .get()
                 .build();
-        return sendJsonLookup(sha256, request, timeoutMs, true, this::parseVerdict);
+        return sendJsonLookup(sha256, request, timeoutMs, true, MetaDefenderCloudScanner::parseVerdict);
     }
 
     /**
@@ -92,7 +92,7 @@ public class MetaDefenderCloudScanner extends ConfiguredHashScanner {
      * string is built by joining the first few per-engine threat names so
      * operators can see which engines flagged the sample.
      */
-    private Verdict parseVerdict(JsonObject json) {
+    private static Verdict parseVerdict(JsonObject json) {
         if (!json.has(FIELD_SCAN_RESULTS) || !json.get(FIELD_SCAN_RESULTS).isJsonObject()) {
             // MetaDefender sometimes returns a sparse record with no scan_results
             // when a hash has been indexed but never actually scanned. Treat as clean.

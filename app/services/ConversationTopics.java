@@ -794,7 +794,7 @@ public final class ConversationTopics {
         while (s.endsWith(".")) s = s.substring(0, s.length() - 1).stripTrailing();
         if (s.length() <= HEADING_CHARS) return s;
         int cut = s.lastIndexOf(' ', HEADING_CHARS);
-        return (cut > HEADING_CHARS / 2 ? s.substring(0, cut) : s.substring(0, HEADING_CHARS)).stripTrailing() + "…";
+        return s.substring(0, cut > HEADING_CHARS / 2 ? cut : HEADING_CHARS).stripTrailing() + "…";
     }
 
     /** True when the stored topic is the last one extended, false when a new one was added. */

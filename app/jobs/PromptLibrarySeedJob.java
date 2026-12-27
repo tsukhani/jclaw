@@ -29,7 +29,7 @@ public class PromptLibrarySeedJob extends Job<Void> {
         }
     }
 
-    private void seedSamples() {
+    private static void seedSamples() {
         seed("Code Review Checklist", Prompt.Category.CODING, "review, quality, checklist",
                 """
                 Review the following code and report issues grouped by severity (blocker, \
@@ -97,7 +97,7 @@ public class PromptLibrarySeedJob extends Job<Void> {
                 <paste rough notes here>""");
     }
 
-    private void seed(String title, Prompt.Category category, String tags, String content) {
+    private static void seed(String title, Prompt.Category category, String tags, String content) {
         var p = new Prompt();
         p.title = title;
         p.category = category;

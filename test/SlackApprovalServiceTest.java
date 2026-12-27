@@ -31,7 +31,7 @@ class SlackApprovalServiceTest extends UnitTest {
         var resolution = SlackApprovalService.resolve("ap1", Decision.APPROVE_ONCE, OWNER);
 
         assertTrue(resolution.resolved());
-        assertEquals(Outcome.APPROVED_ONCE, resolution.outcome().orElseThrow());
+        assertEquals(Outcome.APPROVED_ONCE, resolution.outcome());
         assertTrue(future.isDone());
         assertEquals(Outcome.APPROVED_ONCE, future.getNow(null));
         // Entry removed so a stale double-tap can't resolve again.
@@ -77,7 +77,7 @@ class SlackApprovalServiceTest extends UnitTest {
         var resolution = SlackApprovalService.resolve("ap3", Decision.APPROVE_ONCE, OTHER_USER);
 
         assertFalse(resolution.resolved());
-        assertTrue(resolution.outcome().isEmpty());
+        assertNull(resolution.outcome());
         // The future stays unresolved and the request stays pending — a non-owner
         // can't unblock (or deny) someone else's approval.
         assertFalse(future.isDone());
@@ -101,7 +101,7 @@ class SlackApprovalServiceTest extends UnitTest {
     void resolveUnknownIdReportsNotPending() {
         var resolution = SlackApprovalService.resolve("nope", Decision.APPROVE_ONCE, OWNER);
         assertFalse(resolution.resolved());
-        assertTrue(resolution.outcome().isEmpty());
+        assertNull(resolution.outcome());
     }
 
     @Test

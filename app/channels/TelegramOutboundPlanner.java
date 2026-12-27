@@ -325,8 +325,8 @@ public final class TelegramOutboundPlanner {
                                          Set<String> seenFiles) {
         // Either the angle-bracket branch or the plain-form branch fired;
         // read from whichever captured.
-        String path = matcher.group(2) != null ? matcher.group(2) : matcher.group(4);
-        String display = matcher.group(1) != null ? matcher.group(1) : matcher.group(3);
+        String path = matcher.group(matcher.group(2) != null ? 2 : 4);
+        String display = matcher.group(matcher.group(1) != null ? 1 : 3);
 
         String relative = extractWorkspaceRelative(path);
         if (relative == null) return null;

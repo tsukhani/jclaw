@@ -9,7 +9,6 @@ import services.scrape.ScrapeSidecarException;
 import utils.WebExtraction;
 
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Climbs the escalation ladder for one URL (JCLAW-1099).
@@ -125,11 +124,11 @@ public final class ScrapeLadder {
     /** As {@link #climb(String, Attempt)}, carrying the caller's language preference so
      *  an escalated page comes back in the language the unescalated one would have. */
     public static Attempt climb(String url, Attempt plain, String language) {
-        return plain.usable() ? plain : climb(url, plain, language, ScrapeProxy.current());
+        return plain.usable() ? plain : climb(url, plain, language, ScrapeProxy.current().orElse(null));
     }
 
     /** As {@link #climb(String, Attempt, String)}, through the proxy a crawl pinned when it started. */
-    public static Attempt climb(String url, Attempt plain, String language, Optional<ScrapeProxy> proxy) {
+    public static Attempt climb(String url, Attempt plain, String language, @Nullable ScrapeProxy proxy) {
         if (plain.usable()) return plain;
 
         var best = plain;
@@ -150,7 +149,7 @@ public final class ScrapeLadder {
     }
 
     /** Run one URL through {@code rung}, classifying the result the way the harness does. */
-    private static Attempt attempt(ScrapeRung rung, String url, String language, Optional<ScrapeProxy> proxy) {
+    private static Attempt attempt(ScrapeRung rung, String url, String language, @Nullable ScrapeProxy proxy) {
         try {
             WebExtraction.FetchResult fetched;
             String challenge = null;

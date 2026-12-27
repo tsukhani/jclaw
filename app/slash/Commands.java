@@ -1627,7 +1627,7 @@ public final class Commands {
         sb.append("Input: ").append(formatTokens(prompt)).append(TOKENS_LINE_SUFFIX);
         sb.append("Output: ").append(formatTokens(completion)).append(TOKENS_LINE_SUFFIX);
         sb.append("Total: ").append(formatTokens(total)).append(TOKENS_LINE_SUFFIX);
-        sb.append("Context: ").append(renderContextLine(prompt, model)).append('\n');
+        sb.append("Context: ").append(renderContextLine(prompt, model.orElse(null))).append('\n');
         sb.append("Model: ")
                 .append(effectiveProvider != null ? effectiveProvider : "?")
                 .append('/')
@@ -1667,11 +1667,11 @@ public final class Commands {
         return Optional.empty();
     }
 
-    private static String renderContextLine(int prompt, Optional<ModelInfo> model) {
-        if (model.isEmpty() || model.get().contextWindow() <= 0) {
+    private static String renderContextLine(int prompt, @Nullable ModelInfo model) {
+        if (model == null || model.contextWindow() <= 0) {
             return "unknown (model metadata incomplete)";
         }
-        int cw = model.get().contextWindow();
+        int cw = model.contextWindow();
         var pct = (int) Math.round(prompt * 100.0 / cw);
         return "%d%% of %s tokens used".formatted(pct, formatTokenCapacity(cw));
     }

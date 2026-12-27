@@ -146,13 +146,13 @@ public class DateTimeTool implements ToolRegistry.Tool {
         }
     }
 
-    private String now(JsonObject args) {
+    private static String now(JsonObject args) {
         var zone = resolveZone(args, ARG_TIMEZONE);
         var now = AppClock.now().atZone(zone);
         return formatResult(now);
     }
 
-    private String convert(JsonObject args) {
+    private static String convert(JsonObject args) {
         if (!args.has(ARG_TIMESTAMP)) return "Error: 'timestamp' is required for convert";
 
         var fromZone = resolveZone(args, "fromTimezone");
@@ -170,7 +170,7 @@ public class DateTimeTool implements ToolRegistry.Tool {
         }
     }
 
-    private String calculate(JsonObject args) {
+    private static String calculate(JsonObject args) {
         var zone = resolveZone(args, ARG_TIMEZONE);
 
         if (args.has(ARG_END_TIMESTAMP)) {
@@ -209,7 +209,7 @@ public class DateTimeTool implements ToolRegistry.Tool {
         }
     }
 
-    private String computeDifference(JsonObject args, ZoneId zone) {
+    private static String computeDifference(JsonObject args, ZoneId zone) {
         try {
             var startStr = args.has(ARG_TIMESTAMP)
                     ? args.get(ARG_TIMESTAMP).getAsString()
@@ -231,7 +231,7 @@ public class DateTimeTool implements ToolRegistry.Tool {
         }
     }
 
-    private ZoneId resolveZone(JsonObject args, String field) {
+    private static ZoneId resolveZone(JsonObject args, String field) {
         if (args.has(field) && !args.get(field).isJsonNull()) {
             var tz = args.get(field).getAsString();
             if (!tz.isBlank()) {
@@ -264,7 +264,7 @@ public class DateTimeTool implements ToolRegistry.Tool {
         }
     }
 
-    private String formatResult(ZonedDateTime zdt) {
+    private static String formatResult(ZonedDateTime zdt) {
         return "%s | %s | timezone: %s | iso: %s".formatted(
                 DISPLAY_FMT.format(zdt),
                 TIME_ONLY_FMT.format(zdt),

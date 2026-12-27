@@ -166,7 +166,7 @@ public class WebSearchTool implements ToolRegistry.Tool {
         return new ToolRegistry.ToolResult(outcome.text(), gson.toJson(payload));
     }
 
-    private SearchOutcome runFromArgs(String argsJson, Agent agent) {
+    private static SearchOutcome runFromArgs(String argsJson, Agent agent) {
         var args = JsonParser.parseString(argsJson).getAsJsonObject();
         var query = args.get(ARG_QUERY).getAsString();
         var numResults = args.has(ARG_NUM_RESULTS)
@@ -181,7 +181,7 @@ public class WebSearchTool implements ToolRegistry.Tool {
      * Automatic provider selection: try each enabled provider in priority order,
      * falling back to the next on failure (HTTP error or exception).
      */
-    private SearchOutcome executeWithFallback(String query, int numResults, Agent agent) {
+    private static SearchOutcome executeWithFallback(String query, int numResults, Agent agent) {
         var candidates = resolveProvidersByPriority();
         if (candidates.isEmpty()) {
             return SearchOutcome.error("Error: No search provider configured. Enable one of Exa, Brave, Tavily, Perplexity, or Ollama and add its API key in Settings.");
@@ -202,7 +202,7 @@ public class WebSearchTool implements ToolRegistry.Tool {
     private record ProviderEntry(SearchProvider provider, String apiKey, int priority) {}
 
     /** Return enabled providers with valid API keys, sorted by their configured priority. */
-    private List<ProviderEntry> resolveProvidersByPriority() {
+    private static List<ProviderEntry> resolveProvidersByPriority() {
         var candidates = new ArrayList<ProviderEntry>();
         for (var p : PROVIDERS) {
             if (!p.isEnabled()) continue;
@@ -216,7 +216,7 @@ public class WebSearchTool implements ToolRegistry.Tool {
         return candidates;
     }
 
-    private SearchOutcome doSearch(SearchProvider provider, String apiKey, String query, int numResults, Agent agent) {
+    private static SearchOutcome doSearch(SearchProvider provider, String apiKey, String query, int numResults, Agent agent) {
         try {
             EventLogger.info(ACTION_SEARCH, Agent.nameOf(agent), null,
                     "Searching via %s: \"%s\" (numResults=%d)".formatted(provider.displayName(), query, numResults));

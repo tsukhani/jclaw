@@ -270,7 +270,7 @@ public class ChromeControlTool implements ToolRegistry.Tool {
         return ToolRegistry.ToolResult.text(text).withModelImages(images);
     }
 
-    private String perform(String argsJson, Agent agent, List<ToolImage> images) {
+    private static String perform(String argsJson, Agent agent, List<ToolImage> images) {
         var args = parse(argsJson);
         if (args == null) return ERROR + "the arguments were not valid JSON.";
         try {

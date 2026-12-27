@@ -9,7 +9,7 @@ import java.util.Map;
 /**
  * One model-catalog discovery protocol. Mirrors the {@code llm.LlmProvider}
  * hierarchy: a sealed set of implementations behind a declarative provider-name
- * registry, so adding a protocol is a new subtype plus one {@link RegistryHolder}
+ * registry, so adding a protocol is a new subtype plus one {@link DiscoveryStrategies}
  * entry rather than an edit to {@code ModelDiscoveryService.discover}.
  */
 public sealed interface DiscoveryStrategy
@@ -29,25 +29,6 @@ public sealed interface DiscoveryStrategy
     DiscoveryResult discover(String providerName, String baseUrl, String apiKey);
 
     /**
-     * Held in a nested class (initialization-on-demand idiom) so the subtype
-     * constructors don't run during this interface's own initialization — the same
-     * S2390 dodge {@code LlmProvider.FactoryHolder} uses.
-     */
-    final class RegistryHolder {
-        static final DiscoveryStrategy OLLAMA = new OllamaDiscoveryStrategy();
-
-        static final Map<String, DiscoveryStrategy> BY_NAME_SUBSTRING = Map.of(
-                "ollama", OLLAMA,
-                "lm-studio", new LmStudioDiscoveryStrategy(),
-                "llama-cpp", new LlamaCppDiscoveryStrategy());
-
-        static final DiscoveryStrategy OPENAI_COMPAT = new OpenAiCompatDiscoveryStrategy();
-        static final DiscoveryStrategy ANTHROPIC = new AnthropicDiscoveryStrategy();
-
-        private RegistryHolder() {}
-    }
-
-    /**
      * Resolve the protocol for a provider name by substring match (so
      * {@code ollama-cloud} and {@code ollama-local} both land on the native Ollama
      * path), falling back to the OpenAI-compatible endpoint for anything unclaimed.
@@ -64,13 +45,13 @@ public sealed interface DiscoveryStrategy
     static DiscoveryStrategy forProvider(@Nullable String providerName, @Nullable ProviderType type) {
         if (type != null) {
             return switch (type) {
-                case OLLAMA -> RegistryHolder.OLLAMA;
-                case OPENAI_COMPATIBLE -> RegistryHolder.OPENAI_COMPAT;
-                case ANTHROPIC_COMPATIBLE -> RegistryHolder.ANTHROPIC;
+                case OLLAMA -> DiscoveryStrategies.OLLAMA;
+                case OPENAI_COMPATIBLE -> DiscoveryStrategies.OPENAI_COMPAT;
+                case ANTHROPIC_COMPATIBLE -> DiscoveryStrategies.ANTHROPIC;
             };
         }
         var lower = providerName == null ? "" : providerName.toLowerCase();
-        return RegistryHolder.BY_NAME_SUBSTRING.entrySet().stream().filter(entry -> lower.contains(entry.getKey()))
-                .findFirst().map(Map.Entry::getValue).orElse(RegistryHolder.OPENAI_COMPAT);
+        return DiscoveryStrategies.BY_NAME_SUBSTRING.entrySet().stream().filter(entry -> lower.contains(entry.getKey()))
+                .findFirst().map(Map.Entry::getValue).orElse(DiscoveryStrategies.OPENAI_COMPAT);
     }
 }

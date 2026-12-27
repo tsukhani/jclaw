@@ -191,11 +191,11 @@ public class JpaMemoryStore implements MemoryStore {
         return persistRow(agentId, text, category, importance, retrievalKey, provenance).id.toString();
     }
 
-    private Memory persistRow(String agentId, String text, String category, double importance) {
+    private static Memory persistRow(String agentId, String text, String category, double importance) {
         return persistRow(agentId, text, category, importance, null, null);
     }
 
-    private Memory persistRow(String agentId, String text, String category, double importance,
+    private static Memory persistRow(String agentId, String text, String category, double importance,
             @Nullable String retrievalKey, @Nullable MemoryProvenance provenance) {
         var agent = resolveAgent(agentId);   // JCLAW-537: real FK — the agent must exist
         // Inputs are resolved before the row is saved, so a bad input writes nothing even
@@ -344,7 +344,7 @@ public class JpaMemoryStore implements MemoryStore {
      * prefixed against 0.69 bare, so the 0.60 floor written for the bare scale would reject
      * every vector leg on every query and silently leave recall keyword-only.
      */
-    private String queryPrefix() {
+    private static String queryPrefix() {
         return ConfigService.get(KEY_QUERY_PREFIX, "");
     }
 
@@ -429,7 +429,7 @@ public class JpaMemoryStore implements MemoryStore {
     }
 
     /** A null scope reads every row; a null {@code filter} is loaded here. */
-    private List<Long> luceneSemanticNeighbors(String agentId, Long pk, float[] embedding, int limit,
+    private static List<Long> luceneSemanticNeighbors(String agentId, Long pk, float[] embedding, int limit,
             double minCosine, @Nullable MemoryScope scope, @Nullable IdFilter filter)
             throws IOException {
         // The caller is outside a transaction by contract, because it just embedded.
@@ -449,7 +449,7 @@ public class JpaMemoryStore implements MemoryStore {
      * the exact thing JCLAW-525 exists to prevent. Runs in its own short read transaction:
      * the caller is outside one by contract, because it just embedded.
      */
-    private List<Long> activeOnly(String agentId, List<Long> ids, @Nullable MemoryScope scope) {
+    private static List<Long> activeOnly(String agentId, List<Long> ids, @Nullable MemoryScope scope) {
         if (ids.isEmpty()) return ids;
         Long pk = pkOrNull(agentId);
         if (pk == null) return List.of();
@@ -460,7 +460,7 @@ public class JpaMemoryStore implements MemoryStore {
     }
 
     @SuppressWarnings("java:S2077") // the only fragment is Memory.visibleSql: constants and ?N placeholders whose values are bound
-    private List<Long> pgSemanticNeighbors(Long pk, float[] embedding, int limit, double minCosine,
+    private static List<Long> pgSemanticNeighbors(Long pk, float[] embedding, int limit, double minCosine,
             @Nullable MemoryScope scope) {
         var visible = Memory.visibleSql(scope, 4);
         var sql = """
@@ -493,7 +493,7 @@ public class JpaMemoryStore implements MemoryStore {
     @Override
     public List<MemoryEntry> list(String agentId) {
         return Memory.findByAgent(agentId).stream()
-                .map(this::toEntry)
+                .map(JpaMemoryStore::toEntry)
                 .toList();
     }
 
@@ -505,7 +505,7 @@ public class JpaMemoryStore implements MemoryStore {
                 "agent.id = ?1 AND supersededAt IS NULL ORDER BY updatedAt DESC", pk)
                 .from(offset).fetch(limit);
         return memories.stream()
-                .map(this::toEntry)
+                .map(JpaMemoryStore::toEntry)
                 .toList();
     }
 
@@ -555,7 +555,7 @@ public class JpaMemoryStore implements MemoryStore {
      *  and re-entering the search abstraction here made the result depend on
      *  JVM-global Lucene index state (a caller opening the index flipped
      *  recall onto an index missing the rows). */
-    private List<MemoryEntry> sqlLikeSearch(String agentId, String query, int limit, @Nullable MemoryScope scope) {
+    private static List<MemoryEntry> sqlLikeSearch(String agentId, String query, int limit, @Nullable MemoryScope scope) {
         Long pk = pkOrNull(agentId);
         if (pk == null) return List.of();
         return Memory.likeFallback(pk, query, limit, scope).stream()
@@ -563,7 +563,7 @@ public class JpaMemoryStore implements MemoryStore {
                 .toList();
     }
 
-    private List<MemoryEntry> likeSearch(String agentId, String query, int limit, @Nullable MemoryScope scope) {
+    private static List<MemoryEntry> likeSearch(String agentId, String query, int limit, @Nullable MemoryScope scope) {
         // JCLAW-532: the Lucene-backed scored search carries a real top-normalized
         // relevance score per hit; thread it onto the entry so recall can rank by
         // relevance rather than list position.
@@ -572,7 +572,7 @@ public class JpaMemoryStore implements MemoryStore {
                 .toList();
     }
 
-    private List<MemoryEntry> fullTextSearch(String agentId, String query, int limit, @Nullable MemoryScope scope) {
+    private static List<MemoryEntry> fullTextSearch(String agentId, String query, int limit, @Nullable MemoryScope scope) {
         Long pk = pkOrNull(agentId);
         if (pk == null) return List.of();
         try {
@@ -590,7 +590,7 @@ public class JpaMemoryStore implements MemoryStore {
      */
     // java:S2077: the only fragment is Memory.visibleSql: constants and ?N placeholders whose values are bound
     @SuppressWarnings({"unchecked", "java:S2077"})
-    private List<Memory> pgFtsRows(Long pk, String query, int limit, @Nullable MemoryScope scope) {
+    private static List<Memory> pgFtsRows(Long pk, String query, int limit, @Nullable MemoryScope scope) {
         var visible = Memory.visibleSql(scope, 3);
         var sql = """
                 SELECT m.* FROM memory m
@@ -625,7 +625,7 @@ public class JpaMemoryStore implements MemoryStore {
             """;
 
     @SuppressWarnings("java:S2077") // the only fragment is Memory.visibleSql: constants and ?N placeholders whose values are bound
-    private List<Long> pgVectorIds(Long pk, float[] embedding, int limit, @Nullable MemoryScope scope) {
+    private static List<Long> pgVectorIds(Long pk, float[] embedding, int limit, @Nullable MemoryScope scope) {
         // JCLAW-940: selects the cosine so the leg can be gated on its best hit in Java,
         // matching the Lucene branch. The ORDER BY stays the bare operator the HNSW index
         // serves — only the projection is added, never a wrapping expression.
@@ -725,7 +725,7 @@ public class JpaMemoryStore implements MemoryStore {
      * the story's shared-contract AC. Degrades hybrid → FTS → LIKE, same as
      * before.
      */
-    private List<MemoryEntry> hybridSearch(String agentId, String query, int limit, float @Nullable [] embedding,
+    private static List<MemoryEntry> hybridSearch(String agentId, String query, int limit, float @Nullable [] embedding,
             @Nullable MemoryScope scope) {
         Long pk = pkOrNull(agentId);
         if (pk == null) return List.of();
@@ -757,7 +757,7 @@ public class JpaMemoryStore implements MemoryStore {
      * Degrades to FTS-only when the query embedding is unavailable (no provider,
      * embeddings endpoint down) or the KNN leg fails.
      */
-    private List<MemoryEntry> luceneHybridSearch(String agentId, String query, int limit, float @Nullable [] embedding,
+    private static List<MemoryEntry> luceneHybridSearch(String agentId, String query, int limit, float @Nullable [] embedding,
             @Nullable MemoryScope scope) {
         if (embedding == null) {
             return likeSearch(agentId, query, limit, scope);
@@ -862,7 +862,7 @@ public class JpaMemoryStore implements MemoryStore {
      * replaces the fused scores, otherwise downstream importance blending
      * (JCLAW-40) would re-sort on scores the rerank just overruled.
      */
-    private List<MemoryEntry> fuseHydrateRerank(String agentId, String query,
+    private static List<MemoryEntry> fuseHydrateRerank(String agentId, String query,
             List<Long> keywordIds, List<Long> vectorIds,
             HashMap<Long, Memory> preloaded, int limit, @Nullable MemoryScope scope) {
         var fused = ReciprocalRankFusion.fuse(
@@ -919,7 +919,7 @@ public class JpaMemoryStore implements MemoryStore {
     /** Load the fused ids the legs didn't already hydrate, re-bounded to the
      *  agent (and to non-superseded rows visible in {@code scope}) so a stale/foreign
      *  index id can never leak another agent's memory into recall. */
-    private void hydrateMissing(String agentId, List<ReciprocalRankFusion.Ranked> fused,
+    private static void hydrateMissing(String agentId, List<ReciprocalRankFusion.Ranked> fused,
             HashMap<Long, Memory> preloaded, @Nullable MemoryScope scope) {
         var missing = fused.stream().map(ReciprocalRankFusion.Ranked::id)
                 .filter(id -> !preloaded.containsKey(id)).toList();
@@ -933,7 +933,7 @@ public class JpaMemoryStore implements MemoryStore {
 
     /** Cross-encoder path: the rerank's order replaces the fused scores, with
      *  relevance derived from rank position (1.0 best → 0.0 worst). */
-    private List<MemoryEntry> rerankedEntries(String query, List<Memory> shortlist, int limit) {
+    private static List<MemoryEntry> rerankedEntries(String query, List<Memory> shortlist, int limit) {
         var order = MemoryReranker.rerank(query,
                 shortlist.stream().map(m -> m.text).toList());
         var out = new ArrayList<MemoryEntry>(Math.min(limit, order.size()));
@@ -976,7 +976,7 @@ public class JpaMemoryStore implements MemoryStore {
 
     /** Persist a pre-computed embedding onto the pgvector column via raw SQL (JPA
      *  has no native pgvector binding). Runs inside the caller's transaction. */
-    private void storeEmbeddingSql(Long id, float[] embedding) {
+    private static void storeEmbeddingSql(Long id, float[] embedding) {
         try {
             var sql = "UPDATE memory SET embedding = ?::text::vector WHERE id = ?";
             var conn = JPA.em().unwrap(Connection.class);
@@ -1158,7 +1158,7 @@ public class JpaMemoryStore implements MemoryStore {
         return embedding;
     }
 
-    private String toVectorLiteral(float[] embedding) {
+    private static String toVectorLiteral(float[] embedding) {
         var sb = new StringBuilder("[");
         IntStream.range(0, embedding.length).forEach(i -> {
             if (i > 0) sb.append(",");
@@ -1170,7 +1170,7 @@ public class JpaMemoryStore implements MemoryStore {
 
     // --- Helpers ---
 
-    private MemoryEntry toEntry(Memory m) {
+    private static MemoryEntry toEntry(Memory m) {
         return new MemoryEntry(
                 m.id.toString(),
                 String.valueOf(m.agent.id),   // lazy proxy supplies the id without loading the Agent
@@ -1183,7 +1183,7 @@ public class JpaMemoryStore implements MemoryStore {
         );
     }
 
-    private MemoryEntry toEntry(Memory m, double relevance) {
+    private static MemoryEntry toEntry(Memory m, double relevance) {
         return new MemoryEntry(
                 m.id.toString(),
                 String.valueOf(m.agent.id),
@@ -1205,7 +1205,7 @@ public class JpaMemoryStore implements MemoryStore {
      * RRF fused scores; this remains only for the keyword-only (vector
      * disabled / degraded) Postgres path.
      */
-    private List<MemoryEntry> toEntriesRankScored(List<Memory> ordered) {
+    private static List<MemoryEntry> toEntriesRankScored(List<Memory> ordered) {
         int n = ordered.size();
         return IntStream.range(0, n).mapToObj(i -> {
             double relevance = n <= 1 ? 1.0 : 1.0 - ((double) i / (n - 1));

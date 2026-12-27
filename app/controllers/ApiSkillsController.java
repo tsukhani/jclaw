@@ -1084,15 +1084,15 @@ public class ApiSkillsController extends Controller {
     }
 
     private static SkillDirWalk walkSkillDir(Path dir) throws IOException {
-        var files = new ArrayList<Map<String, Object>>();
         var allTextContent = new StringBuilder();
         try (var walk = Files.walk(dir)) {
-            walk.filter(Files::isRegularFile)
-                .filter(p -> !isIgnoredPath(dir.relativize(p)))
-                .sorted()
-                .forEach(p -> files.add(buildFileEntry(dir, p, allTextContent)));
+            var files = walk.filter(Files::isRegularFile)
+                    .filter(p -> !isIgnoredPath(dir.relativize(p)))
+                    .sorted()
+                    .map(p -> buildFileEntry(dir, p, allTextContent))
+                    .toList();
+            return new SkillDirWalk(files, allTextContent.toString());
         }
-        return new SkillDirWalk(files, allTextContent.toString());
     }
 
     private static boolean isIgnoredPath(Path relative) {

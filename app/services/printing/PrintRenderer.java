@@ -200,7 +200,7 @@ public final class PrintRenderer {
                 // Rendered at DPI then fitted, rather than rendered straight to the
                 // page box: PDF pages carry their own size, and scaling after the
                 // fact keeps a Letter-sized PDF from being stretched onto A4.
-                pages.add(fitToPage(renderer.renderImageWithDPI(i, page.dpi(), ImageType.RGB), page));
+                pages.add(fitToPage(renderer.renderImageWithDPI(i, (float) page.dpi(), ImageType.RGB), page));
             }
         }
         return pages;

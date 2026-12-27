@@ -547,7 +547,7 @@ public class WhatsAppChannel implements Channel {
      * {@code /{phoneNumberId}/media} as multipart and return the resulting media
      * id, or null on failure.
      */
-    private @Nullable String uploadMedia(WhatsAppConfig config, File file, String mime) {
+    private static @Nullable String uploadMedia(WhatsAppConfig config, File file, String mime) {
         var url = phoneNumberEdge(config, "media");
         if (url == null) return null;
         var fileBody = RequestBody.create(file, MediaType.parse(mime));

@@ -138,7 +138,7 @@ public final class SecretProxy {
         }
     }
 
-    private void serve(Socket raw) {
+    private static void serve(Socket raw) {
         try (raw) {
             raw.setSoTimeout(HEAD_TIMEOUT_MS);
             var out = raw.getOutputStream();
@@ -199,7 +199,7 @@ public final class SecretProxy {
         return colon < 0 ? null : SecretGrants.byLogin(decoded.substring(0, colon), decoded.substring(colon + 1));
     }
 
-    private void relay(SecretGrant grant, String host, int port, SSLSocket tls) throws IOException {
+    private static void relay(SecretGrant grant, String host, int port, SSLSocket tls) throws IOException {
         var in = new BufferedInputStream(tls.getInputStream());
         var out = new BufferedOutputStream(tls.getOutputStream());
         var head = Head.read(in);
@@ -230,7 +230,7 @@ public final class SecretProxy {
         }
     }
 
-    private void forward(SecretGrant grant, String host, int port, Head head, InputStream in, OutputStream out)
+    private static void forward(SecretGrant grant, String host, int port, Head head, InputStream in, OutputStream out)
             throws IOException, PlaceholderRewriter.Refused {
         var replaced = new PlaceholderRewriter.Replaced();
         // A secret bound to a path is checked against the path the service receives (JF-375), so the path is settled

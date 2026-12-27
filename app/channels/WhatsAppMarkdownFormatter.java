@@ -249,7 +249,7 @@ public final class WhatsAppMarkdownFormatter {
             out.append('\n');
         }
 
-        List<String> collectHeaderLabels(@Nullable TableHead head) {
+        static List<String> collectHeaderLabels(@Nullable TableHead head) {
             List<String> labels = new ArrayList<>();
             if (head == null) return labels;
             for (Node row = head.getFirstChild(); row != null; row = row.getNext()) {

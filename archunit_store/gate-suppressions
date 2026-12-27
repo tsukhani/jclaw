@@ -304,6 +304,7 @@ app/memory/MemoryAutoCapture.java | java:S112 | MemoryAutoCapture.Consolidator.j
 app/memory/MemoryAutoCapture.java | java:S112 | MemoryAutoCapture.Extractor.extract | 1
 app/models/Agent.java | java:S1948 | Agent.bindings | 1
 app/models/Conversation.java | java:S1948 | Conversation.messages | 1
+app/models/DeliveredMessage.java | java:S3254 | DeliveredMessage.source | 1
 app/models/Memory.java | java:S2077 | Memory.searchFilter | 1
 app/models/Message.java | java:S1948 | Message.attachments | 1
 app/services/BackgroundWork.java | java:S107 | BackgroundWork.Item | 1
@@ -393,6 +394,7 @@ app/services/secrets/SecretGrant.java | java:S3077 | SecretGrant.state | 1
 app/services/secrets/SecretGrants.java | MustBeClosed | SecretGrants.open | 1
 app/services/secrets/SecretProxy.java | java:S3077 | SecretProxy.running | 1
 app/services/secrets/SecretProxy.java | java:S6218 | SecretProxy.Body | 1
+app/services/secrets/SecretsCa.java | java:S2308 | SecretsCa.<init> | 1
 app/services/secrets/SecretsCa.java | java:S3077 | SecretsCa.instance | 1
 app/services/secrets/SecretsCa.java | java:S5443 | SecretsCa.<init> | 1
 app/services/telemetry/GenAiSpans.java | java:S6213 | GenAiSpans.Call.record | 1
@@ -400,6 +402,7 @@ app/services/telemetry/OtelPlayPlugin.java | MustBeClosed | OtelPlayPlugin.befor
 app/services/telemetry/OtelRuntime.java | MustBeClosed | OtelRuntime.METRICS | 1
 app/services/telemetry/OtelRuntime.java | MustBeClosed | OtelRuntime.SAMPLER | 1
 app/services/telemetry/OtelRuntime.java | MustBeClosed | OtelRuntime.SPANS | 1
+app/services/videogen/VideoDelivery.java | java:S2308 | VideoDelivery.send | 1
 app/services/voice/SherpaNative.java | java:S5042 | SherpaNative.install | 1
 app/services/voice/SpeakingFloor.java | MustBeClosed | SpeakingFloor.hold | 1
 app/services/voice/VoiceTurnMetrics.java | java:S6213 | VoiceTurnMetrics.record | 1
@@ -413,6 +416,7 @@ app/tools/HarnessSandbox.java | java:S107 | HarnessSandbox.wrapFenced | 1
 app/tools/HarnessSandbox.java | java:S107 | HarnessSandbox.wrapMcpServer | 1
 app/tools/MainFenceLandlock.java | java:S3077 | MainFenceLandlock.taken | 1
 app/tools/MainFenceLandlockLauncher.java | java:S106 | MainFenceLandlockLauncher | 1
+app/tools/MainFenceLandlockLauncher.java | java:S2096 | MainFenceLandlockLauncher.main | 1
 app/tools/PlaywrightBrowserTool.java | MustBeClosed | PlaywrightBrowserTool.launchSession | 1
 app/tools/ShellExecTool.java | java:S107 | ShellExecTool.resultEnvelope | 1
 app/tools/SubagentAsyncRunner.java | java:S1181 | SubagentAsyncRunner.awaitAsyncFuture | 1
@@ -432,6 +436,7 @@ app/utils/LatencyStats.java | java:S6213 | LatencyStats.record | 2
 app/utils/LatencyTrace.java | MustBeClosed | LatencyTrace.bind | 1
 app/utils/RetryScheduler.java | java:S1181 | RetryScheduler.schedule | 1
 app/utils/TaskScope.java | java:S2142 | TaskScope.close | 1
+app/utils/TransientRetryInterceptor.java | java:S6665 | TransientRetryInterceptor.intercept | 1
 test/ApiSkillSecretsControllerTest.java | MustBeClosed | ApiSkillSecretsControllerTest.running | 1
 test/ApiToolsControllerTest.java | MustBeClosed | ApiToolsControllerTest.commandGrant | 1
 test/ChannelTurnStopTest.java | java:S107 | ChannelTurnStopTest.startVoiceTurn | 1

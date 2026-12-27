@@ -164,7 +164,7 @@ public final class LlmErrorTemplates {
      * A provider call refused before it was sent, on the configured base URL. No retry: the same
      * URL is refused the same way until the operator changes it.
      */
-    public static ErrorTemplate baseUrlRefused(@NonNull String provider) {
+    public static ErrorTemplate baseUrlRefused(String provider) {
         return new ErrorTemplate(BASE_URL_REFUSED,
                 "%s was not called: its base URL is missing or points somewhere this instance never fetches."
                         .formatted(provider),

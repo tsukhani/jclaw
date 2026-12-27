@@ -51,6 +51,8 @@ trees. Nothing here ships in a `play dist` tarball.
 | `retired-release-files.test.mjs` | Its tests, a stale table among them: `node --test bin/retired-release-files.test.mjs` |
 | `secret-scan-range.mjs` | The lines a pattern matches that the commits since the last release, or since a commit given, added, and those commits' messages, for `/secret-scan` — see below |
 | `secret-scan-range.test.mjs` | Its tests, a pattern the release matched nothing for among them: `node --test bin/secret-scan-range.test.mjs` |
+| `sonar-java-rules.mjs` | Names each of Sonar's own Java rules that is off and has no reason written down, for `/sonar-audit` — see below |
+| `sonar-java-rules.test.mjs` | Its tests: `node --test bin/sonar-java-rules.test.mjs` |
 | `third-party-outside-bundle.mjs` | Writes `gradle/third-party-outside-bundle.json`, the licenses of what an install puts in place outside the release bundle — see below |
 | `third-party-outside-bundle.test.mjs` | Its tests, the committed inventory's checks among them: `node --test bin/third-party-outside-bundle.test.mjs` |
 | `sbom.mjs` | Writes the release's component list, a CycloneDX SBOM, and names each jar of a zip it lacks, for the Package stage — see below |
@@ -1152,6 +1154,22 @@ ran the scan.
 Exit 0 printed what it found, which may be nothing. Exit 2 means a malformed command line, or a git that failed, such
 as an invalid pattern, a checkout with no `v*` tag or a `--since` commit `HEAD` does not contain, so a pass that could
 not run never reads as a clean one.
+
+## sonar-java-rules.mjs
+
+```bash
+node bin/sonar-java-rules.mjs   # All 121 Java rules that are off have a reason.
+```
+
+The quality profile `JClaw Java` is a copy with no parent, so a rule a Sonar upgrade brings stays off until someone
+turns it on (JF-1436). This compares Sonar's own Java rules that are off there, deprecated ones and templates left out,
+with `.claude/audit/sonar-java-rules-off.txt`, which gives a reason for each, and prints one line for each rule that is
+off and not listed (`undecided`) and for each listed one that is on or gone. It changes nothing in Sonar. `/sonar-audit`
+runs it, never a release: `main` is judged by the rules that are on. It reads the sonarqube MCP server's address and
+token from `~/.claude.json` (`JCLAW_CLAUDE_JSON` names another file), and a path as its argument reads another list.
+
+Exit 0 means every rule that is off has a reason, 1 that it named some, and 2 that it could not tell: Sonar out of reach
+or refusing, no such profile, or a line of the list with no reason.
 
 ## transcription-smoke.mjs
 

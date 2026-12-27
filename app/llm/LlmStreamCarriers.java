@@ -48,12 +48,12 @@ interface LlmStreamCarriers {
         volatile String content = "";
         volatile List<ToolCall> toolCalls = List.of();
         volatile @Nullable String finishReason;
-        volatile boolean complete = false;
+        volatile boolean complete;
         volatile @Nullable Exception error;
         volatile boolean deltaSent;
         volatile boolean textSent;
-        volatile boolean reasoningDetected = false;
-        volatile int reasoningTokens = 0;
+        volatile boolean reasoningDetected;
+        volatile int reasoningTokens;
         /**
          * Accumulated reasoning text across all streamed deltas. Populated even
          * when the provider doesn't report {@code reasoning_tokens} in the usage
@@ -96,8 +96,8 @@ interface LlmStreamCarriers {
         // gap between the last reasoning chunk and the first content chunk is
         // within one provider tick, accurate enough for a user-visible seconds
         // label. See UsageMetricsBuilder.buildUsageJson for the ms conversion.
-        volatile long reasoningStartNanos = 0L;
-        volatile long reasoningEndNanos = 0L;
+        volatile long reasoningStartNanos;
+        volatile long reasoningEndNanos;
         /**
          * Wall-clock nanoTime at the first content chunk of THIS round, or 0
          * if the round produced no content (tool-only round, or reasoning-only
@@ -107,9 +107,9 @@ interface LlmStreamCarriers {
          * event to first content event of the entire turn (including any
          * tool-execution gap between rounds).
          */
-        volatile long firstContentNanos = 0L;
+        volatile long firstContentNanos;
         /** nanoTime the call ended, finished or failed; 0 while it runs. */
-        volatile long completedNanos = 0L;
+        volatile long completedNanos;
         private final CountDownLatch latch = new CountDownLatch(1);
         @SuppressWarnings("java:S3077") // a Runnable swapped whole, never changed in place
         private volatile @Nullable Runnable cancel;
@@ -537,7 +537,7 @@ interface LlmStreamCarriers {
          * non-zero {@link StreamAccumulator#reasoningStartNanos}; never
          * overwritten — matches the frontend's "stamp once" semantics.
          */
-        private volatile long turnReasoningStartNanos = 0L;
+        private volatile long turnReasoningStartNanos;
         /**
          * Wall-clock nanoTime at the first content chunk anywhere in this
          * turn (any round). Same first-non-zero-wins propagation rule as
@@ -545,7 +545,7 @@ interface LlmStreamCarriers {
          * reasoning-only (no content streamed); see
          * {@link #reasoningDurationMs} for that fallback.
          */
-        private volatile long turnFirstContentNanos = 0L;
+        private volatile long turnFirstContentNanos;
         /**
          * Concatenated reasoning text across every LLM round in the turn.
          * Matches what the frontend bubble displays live (reasoning SSE
@@ -719,7 +719,7 @@ interface LlmStreamCarriers {
          */
         public synchronized long reasoningDurationMs(long turnEndNanos) {
             if (turnReasoningStartNanos == 0L) return 0L;
-            long endNanos = turnFirstContentNanos != 0L ? turnFirstContentNanos : turnEndNanos;
+            long endNanos = turnFirstContentNanos == 0L ? turnEndNanos : turnFirstContentNanos;
             long diffNanos = endNanos - turnReasoningStartNanos;
             return diffNanos > 0L ? diffNanos / 1_000_000L : 0L;
         }

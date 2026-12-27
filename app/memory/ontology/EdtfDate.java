@@ -1,6 +1,7 @@
 package memory.ontology;
 
 import java.time.LocalDate;
+import java.time.Month;
 import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import java.util.regex.Pattern;
@@ -106,7 +107,7 @@ public record EdtfDate(int year, Precision precision, int month, int day, int co
 
     private LocalDate exactLo() {
         return switch (precision) {
-            case YEAR -> LocalDate.of(year, 1, 1);
+            case YEAR -> LocalDate.of(year, Month.JANUARY, 1);
             case MONTH -> LocalDate.of(year, month, 1);
             case DAY -> LocalDate.of(year, month, day);
             case SEASON -> LocalDate.of(year, 3 * (code - 21) + 3, 1);

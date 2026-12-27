@@ -134,7 +134,7 @@ public final class UnifiedPatchParser {
         final List<PatchChunk> chunks = new ArrayList<>();
         List<PatchLine> currentLines = new ArrayList<>();
         Optional<String> currentAnchor = Optional.empty();
-        boolean inChunk = false;
+        boolean inChunk;
 
         void feed(String chunkLine, int lineNo) {
             if (isAnchorLine(chunkLine)) {

@@ -53,6 +53,7 @@ public final class MainFenceLandlockLauncher {
                 FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
     }
 
+    @SuppressWarnings("java:S2096") // an uncaught failure ends the JVM non-zero with its trace, and starts nothing
     public static void main(String[] args) throws Throwable {
         try (var arena = Arena.ofConfined()) {
             System.exit(new MainFenceLandlockLauncher(arena).run(args));

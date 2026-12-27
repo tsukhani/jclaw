@@ -1,6 +1,5 @@
 package utils;
 
-import org.jspecify.annotations.NonNull;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -37,14 +36,14 @@ public final class TokenHasher {
 
     /** Mint a new plaintext token; the database only ever sees
      *  {@link #hash}. */
-    public static @NonNull String mint() {
+    public static String mint() {
         var bytes = new byte[RANDOM_BYTES];
         RANDOM.nextBytes(bytes);
         return TOKEN_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
     /** SHA-256 hex of the token. Deterministic — used as the DB lookup key. */
-    public static @NonNull String hash(@NonNull String token) {
+    public static String hash(String token) {
         if (token == null) throw new IllegalArgumentException("token required");
         try {
             var md = MessageDigest.getInstance("SHA-256");

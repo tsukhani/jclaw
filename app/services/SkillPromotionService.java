@@ -39,7 +39,7 @@ import static java.util.stream.Collectors.joining;
  * checks, malware scanning, conversion to the vault format, LLM sanitization,
  * atomic staging).
  */
-public class SkillPromotionService {
+public final class SkillPromotionService {
 
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
 

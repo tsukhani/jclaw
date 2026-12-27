@@ -212,7 +212,7 @@ public class BflImageGenerationClient implements ImageGenerationService {
         }
     }
 
-    private byte[] fetchBytes(String imageUrl) {
+    private static byte[] fetchBytes(String imageUrl) {
         var req = new Request.Builder().url(imageUrl).get().build();
         try (var resp = HttpFactories.general().newCall(req).execute()) {
             if (!resp.isSuccessful()) {

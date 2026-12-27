@@ -3,7 +3,6 @@ package utils;
 import io.opentelemetry.context.Context;
 import okhttp3.Dns;
 import okhttp3.OkHttpClient;
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import javax.net.SocketFactory;
@@ -118,7 +117,7 @@ public final class SsrfGuard {
      *
      * @throws IllegalArgumentException unless {@code origin} is http(s) with an IP-literal host
      */
-    public static <T> T permitOriginForTest(@NonNull String origin, @NonNull Supplier<T> body) {
+    public static <T> T permitOriginForTest(String origin, Supplier<T> body) {
         var uri = URI.create(origin);
         var exact = originOf(uri);
         // An IP literal skips the DNS pin, and http(s) is all the guard ever admits.
@@ -150,7 +149,7 @@ public final class SsrfGuard {
      * @throws IllegalArgumentException if a value is not an IP literal
      */
     public static <T, X extends Throwable> T callWithHostsForTest(
-            @NonNull Map<String, String> hosts, ScopedValue.@NonNull CallableOp<T, X> body) throws X {
+            Map<String, String> hosts, ScopedValue.CallableOp<T, X> body) throws X {
         var table = new HashMap<String, InetAddress>();
         hosts.forEach((host, literal) -> table.put(host.toLowerCase(Locale.ROOT), InetAddress.ofLiteral(literal)));
         return ScopedValue.where(TEST_HOSTS, Map.copyOf(table)).call(body);
@@ -167,7 +166,7 @@ public final class SsrfGuard {
      * {@code app/} calls it.
      */
     public static <T, X extends Throwable> T callWithUnknownHostsForTest(
-            @NonNull Set<String> hosts, ScopedValue.@NonNull CallableOp<T, X> body) throws X {
+            Set<String> hosts, ScopedValue.CallableOp<T, X> body) throws X {
         var names = new HashSet<String>();
         hosts.forEach(host -> names.add(host.toLowerCase(Locale.ROOT)));
         return ScopedValue.where(TEST_UNKNOWN_HOSTS, Set.copyOf(names)).call(body);
@@ -185,8 +184,8 @@ public final class SsrfGuard {
      * names resolve as usual. {@code CapabilityRulesTest} fails the build if anything in {@code app/}
      * calls it.
      */
-    public static <T, X extends Throwable> T callWithUnansweredHostsForTest(@NonNull Set<String> hosts,
-            @NonNull Duration resolverTimeout, ScopedValue.@NonNull CallableOp<T, X> body) throws X {
+    public static <T, X extends Throwable> T callWithUnansweredHostsForTest(Set<String> hosts,
+            Duration resolverTimeout, ScopedValue.CallableOp<T, X> body) throws X {
         var names = new HashSet<String>();
         hosts.forEach(host -> names.add(host.toLowerCase(Locale.ROOT)));
         var unanswered = new Unanswered(Set.copyOf(names), resolverTimeout, new CountDownLatch(1));
@@ -306,7 +305,8 @@ public final class SsrfGuard {
         var host = uri.getHost();
         if (scheme == null || host == null) return null;
         var lower = scheme.toLowerCase(Locale.ROOT);
-        int port = uri.getPort() != -1 ? uri.getPort() : "https".equals(lower) ? 443 : 80;
+        int schemePort = "https".equals(lower) ? 443 : 80;
+        int port = uri.getPort() == -1 ? schemePort : uri.getPort();
         return lower + "://" + host.toLowerCase(Locale.ROOT) + ":" + port;
     }
 
@@ -334,7 +334,7 @@ public final class SsrfGuard {
      * Visible for testing. Returns true if the address is in a range the
      * guard forbids for LLM-supplied URLs.
      */
-    public static boolean isUnsafe(@NonNull InetAddress addr) {
+    public static boolean isUnsafe(InetAddress addr) {
         return addr.isLoopbackAddress()       // 127.0.0.0/8, ::1
                 || addr.isAnyLocalAddress()   // 0.0.0.0, ::
                 || addr.isLinkLocalAddress()  // 169.254.0.0/16, fe80::/10
@@ -429,7 +429,7 @@ public final class SsrfGuard {
      *         {@code https}, the URI has no host, or the host parses as a
      *         literal IP in an unsafe range.
      */
-    public static void assertSafeScheme(@NonNull URI uri) {
+    public static void assertSafeScheme(URI uri) {
         var scheme = uri.getScheme();
         if (scheme == null || !ALLOWED_SCHEMES.contains(scheme.toLowerCase())) {
             throw new SecurityException(
@@ -491,7 +491,7 @@ public final class SsrfGuard {
      *         character or embedded credentials, or fails scheme, literal-IP, or
      *         any resolved-address check.
      */
-    public static void assertUrlSafe(@NonNull String url) {
+    public static void assertUrlSafe(String url) {
         checkUrl(url, null);
     }
 
@@ -504,7 +504,7 @@ public final class SsrfGuard {
      * @throws SecurityException on every condition {@link #assertUrlSafe(String)} rejects, and when
      *         the lookup has no answer within {@code lookupBound}
      */
-    public static void assertUrlSafe(@NonNull String url, @NonNull Duration lookupBound) {
+    public static void assertUrlSafe(String url, Duration lookupBound) {
         checkUrl(url, lookupBound);
     }
 
@@ -551,7 +551,7 @@ public final class SsrfGuard {
      * <p>Empty for a literal-IP URL (already pinned) or a URL with no host.
      * Throws every {@link SecurityException} {@link #assertUrlSafe} does.
      */
-    public static @NonNull Optional<String> hostResolverRule(@NonNull String url) {
+    public static Optional<String> hostResolverRule(String url) {
         assertUrlSafe(url);
         var host = parse(url).getHost();
         if (host == null || isLikelyIpLiteral(host)) {
@@ -570,7 +570,7 @@ public final class SsrfGuard {
      *
      * @throws SecurityException if the host cannot resolve, or any address it gave is blocked
      */
-    public static List<InetAddress> resolveSafeAddresses(@NonNull String host) {
+    public static List<InetAddress> resolveSafeAddresses(String host) {
         InetAddress[] addresses;
         try {
             addresses = allByName(host);
@@ -595,7 +595,7 @@ public final class SsrfGuard {
      * @throws SecurityException if the host cannot resolve, or the pinned
      *         address is in a blocked range.
      */
-    private static InetAddress resolveSafePin(@NonNull String host) {
+    private static InetAddress resolveSafePin(String host) {
         return resolveSafeAddresses(host).getFirst();
     }
 
@@ -640,7 +640,7 @@ public final class SsrfGuard {
      * <p>Public because {@code tools.BrowserScreenProxy} asks it the same question: a permitted
      * origin is honored without a guard check, so it must be an address and never a name.
      */
-    public static boolean isLikelyIpLiteral(@NonNull String host) {
+    public static boolean isLikelyIpLiteral(String host) {
         if (host.startsWith("[") && host.endsWith("]")) return true; // [::1]
         for (int i = 0; i < host.length(); i++) {
             char c = host.charAt(i);
@@ -657,7 +657,7 @@ public final class SsrfGuard {
      * @param connectTimeoutSeconds connect timeout
      * @param callTimeoutSeconds    end-to-end timeout
      */
-    public static @NonNull OkHttpClient buildGuardedClient(int connectTimeoutSeconds,
+    public static OkHttpClient buildGuardedClient(int connectTimeoutSeconds,
                                                   int callTimeoutSeconds) {
         return new OkHttpClient.Builder()
                 .dns(SAFE_DNS)
@@ -699,7 +699,7 @@ public final class SsrfGuard {
      * link-local (incl. cloud metadata), multicast, and 0.0.0.0; permits
      * loopback and private ranges. Visible for testing.
      */
-    public static boolean isBlockedForProvider(@NonNull InetAddress addr) {
+    public static boolean isBlockedForProvider(InetAddress addr) {
         return addr.isAnyLocalAddress()        // 0.0.0.0, ::
                 || addr.isLinkLocalAddress()   // 169.254.0.0/16 (metadata), fe80::/10
                 || addr.isMulticastAddress();  // 224/4
@@ -806,7 +806,7 @@ public final class SsrfGuard {
      * @throws SecurityException if the scheme is not http/https, the URL has no
      *         host, or the host is a blocked IP literal.
      */
-    public static void assertProviderUrlSafe(@NonNull String url) {
+    public static void assertProviderUrlSafe(String url) {
         // Strict on purpose: LlmProvider.buildUri parses the saved base URL with URI.create on every turn.
         URI uri;
         try {

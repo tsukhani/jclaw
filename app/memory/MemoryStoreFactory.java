@@ -8,7 +8,7 @@ import services.EventLogger;
  * make: one implementation, whose vector backend is chosen inside the store by JDBC
  * dialect rather than by any setting read here.
  */
-public class MemoryStoreFactory {
+public final class MemoryStoreFactory {
 
     private MemoryStoreFactory() {}
 

@@ -1,7 +1,6 @@
 package utils;
 
 import io.opentelemetry.context.Context;
-import org.jspecify.annotations.NonNull;
 import services.EventLogger;
 
 import java.util.ArrayList;
@@ -72,7 +71,7 @@ public final class VirtualThreads {
     }
 
     /** Create a single-thread scheduled executor backed by a virtual thread. */
-    public static @NonNull ScheduledExecutorService newSingleThreadScheduledExecutor() {
+    public static ScheduledExecutorService newSingleThreadScheduledExecutor() {
         return Executors.newSingleThreadScheduledExecutor(r -> Thread.ofVirtual().unstarted(r));
     }
 
@@ -87,7 +86,7 @@ public final class VirtualThreads {
      * @param name short identifier used in the timeout warning (e.g.
      *             "telegram-cooldown-reconcile")
      */
-    public static void gracefulShutdown(@NonNull ExecutorService executor, String name) {
+    public static void gracefulShutdown(ExecutorService executor, String name) {
         executor.shutdown();
         try {
             if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {

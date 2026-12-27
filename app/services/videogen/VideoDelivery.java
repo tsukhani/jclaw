@@ -38,6 +38,7 @@ public final class VideoDelivery {
      *
      * @return true when a channel accepted the clip
      */
+    @SuppressWarnings("java:S2308") // deleteOnExit only for a clip whose delete failed
     public static boolean send(Conversation conversation, byte[] bytes, String prompt) {
         // A job submitted from a scheduled task has no conversation, and a web
         // conversation needs nothing: its UI polls the attachment into place.

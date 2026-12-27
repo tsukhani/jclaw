@@ -1,6 +1,5 @@
 package utils;
 
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import play.Play;
 
@@ -57,7 +56,7 @@ public final class PasswordHasher {
 
     /** Hash a password for storage. Returns a self-describing string
      *  suitable for direct storage in ConfigService. */
-    public static @NonNull String hash(@NonNull String plaintext) {
+    public static String hash(String plaintext) {
         int iterations = currentIterations();
         byte[] salt = new byte[SALT_BYTES];
         RANDOM.nextBytes(salt);

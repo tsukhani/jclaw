@@ -124,7 +124,7 @@ public class SubagentRun extends Model {
      * JSON. Null for pre-JCLAW-326 rows; treated as "unnamed" by the list
      * tool.
      */
-    @Column(length = 255)
+    @Column
     public String label;
 
     /**
@@ -165,7 +165,7 @@ public class SubagentRun extends Model {
      * {@code subagent.wakeOnCompletion} is on.
      */
     @Column(nullable = false)
-    public boolean yielded = false;
+    public boolean yielded;
 
     /**
      * JCLAW-326: optional caller-tightened resume timeout. When

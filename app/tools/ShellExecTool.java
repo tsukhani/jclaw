@@ -377,7 +377,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
         boolean background = args.has(PARAM_BACKGROUND) && !args.get(PARAM_BACKGROUND).isJsonNull()
                 && args.get(PARAM_BACKGROUND).getAsBoolean();
 
-        var maxOutputBytes = ConfigService.getInt("shell.maxOutputBytes", 102400);
+        var maxOutputBytes = ConfigService.getInt("shell.maxOutputBytes", 102_400);
 
         var env = buildEnvironment(args);
 
@@ -609,7 +609,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
 
     /** The call's result: the exit code, the output with any kill note, and the remedy when the run failed. */
     @SuppressWarnings("java:S107") // one call's whole environment, resolved by execute
-    private String resultEnvelope(String command, Process process, String output, long durationMs, boolean truncated,
+    private static String resultEnvelope(String command, Process process, String output, long durationMs, boolean truncated,
                                   boolean timedOut, boolean stopped, int timeoutSec, boolean background) {
         boolean wasStopped = stopped && !timedOut;
         int exitCode = timedOut || wasStopped ? -1 : process.exitValue();
@@ -629,7 +629,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
         return result.toString();
     }
 
-    private String executeCommand(String command, Path workdir, Path workspace, int timeoutSec,
+    private static String executeCommand(String command, Path workdir, Path workspace, int timeoutSec,
                                   int maxOutputBytes, Map<String, String> env, long startTime,
                                   Agent agent, boolean background, @Nullable SecretGrant grant) {
         Path output = null;
@@ -731,7 +731,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
     }
 
     /** After the shell has exited: its whole output, with any redirect failure and the truncation note. */
-    private ReadResult finalOutput(OutputTail tail, Sentinel sentinel, int maxOutputBytes) throws IOException {
+    private static ReadResult finalOutput(OutputTail tail, Sentinel sentinel, int maxOutputBytes) throws IOException {
         // What the grace second brought: a background command's first output, such as a port already in use.
         tail.readAvailable();
         var readResult = tail.result();
@@ -1087,7 +1087,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
      * bounding the run, never at an idle cut-off: an earlier 5 s one truncated slow commands (npm
      * install, long builds) that paused between writes.
      */
-    private OutputTail readProcessOutput(Process process, FileChannel channel, int maxOutputBytes) throws IOException {
+    private static OutputTail readProcessOutput(Process process, FileChannel channel, int maxOutputBytes) throws IOException {
         var tail = new OutputTail(channel, maxOutputBytes);
         var imageSeen = new CompletableFuture<Void>();
         // Read on the tool's thread: the poller's is bound to neither.
@@ -1122,7 +1122,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
     }
 
     /** One command's output file, read as it grows, with UTF-8 decoded across reads. */
-    private final class OutputTail {
+    private static final class OutputTail {
         private final FileChannel channel;
         private final int maxOutputBytes;
         private final ByteBuffer bytes = ByteBuffer.allocate(8192);
@@ -1208,9 +1208,9 @@ public class ShellExecTool implements ToolRegistry.Tool {
      * Block-art-ness of each line is decided by {@link TerminalImageRenderer#isBlockArtLine}, the
      * same predicate the full scan used.
      */
-    private final class TerminalImageScanner {
+    private static final class TerminalImageScanner {
         /** Completed consecutive block-art lines seen so far. */
-        private int blockRun = 0;
+        private int blockRun;
         /** The current not-yet-newline-terminated line, accumulated across chunks. */
         private final StringBuilder lineBuf = new StringBuilder();
 
@@ -1266,7 +1266,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
      * full timeout. We just return; the process stays alive so the user can
      * interact (e.g., scan QR code).
      */
-    private String buildTerminalImageEarlyReturn(String rawOutput, Agent agent,
+    private static String buildTerminalImageEarlyReturn(String rawOutput, Agent agent,
                                                   int timeoutSec, long startTime, boolean truncated) {
         var processedOutput = TerminalImageRenderer.replaceTerminalImagesInOutput(rawOutput, agent);
         long durationMs = System.currentTimeMillis() - startTime;

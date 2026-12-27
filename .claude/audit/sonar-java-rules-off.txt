@@ -1,0 +1,50 @@
+# Sonar's own Java rules that are off in the "JClaw Java" profile, each with why (JF-1436). A rule stays off only for a
+# reason (the operator's rule, 2026-12-28); that it reports late, or that nothing checks it before Sonar does, is none.
+# bin/sonar-java-rules.mjs, which /sonar-audit runs, reports a rule that is off and not here, as one a Sonar upgrade
+# brings is, and one listed here that is on. One reason a line: rule keys, then " | ", then the reason.
+
+# Measured over app/ and test/ in December 2026
+S1449 | the default locale is pinned to Locale.ROOT at boot (JF-1434), so no call names one for its own sake (the operator's ruling, JF-1331)
+S3437 | it would make the database fields transient, so they would no longer be saved
+S5867 | \d and \w would match other scripts' digits and letters, which changes what the patterns accept
+S1244 S1698 | every hit is a deliberate check for an exact value or for the very same object; S4973, which is on, covers strings and boxed numbers
+S8692 S5977 | tests seed "now" for code that reads the clock, and random names keep test classes from colliding
+S6212 | 882 of 1,112 hits are primitives, where var hides int from long; Error Prone's Varifier enforces the clear cases
+S1641 | an EnumSet can be changed, a Set.of cannot
+S4248 | a constant saves 25 to 150 ns a call and moves the pattern away from its use
+S2164 | nearly all in the PDF code, whose library takes float
+S1711 | a named functional interface says more than Function
+S6411 | the maps' keys are records, lists or compared by identity
+S3725 | advice for Java 8's Files.exists
+S1192 | mostly JSON keys and event names, clearer in place
+S1166 S2221 | the catch answers the caller with the problem, or holds an edge that has to keep running
+S1941 S3047 S2250 | they cannot see that a value is read before it changes, that two passes depend on each other, or that a list is short
+S2384 | the list handed over cannot be changed, or is shared on purpose
+S121 S126 S864 S1132 S1213 S2039 S1258 S2301 S3242 S5612 S2698 | a house style JClaw does not use
+S6213 | Java allows record as the name of a method or variable
+S881 | bans ++ inside an expression, the usual form of an index step
+S818 | none of the lowercase suffixes is the confusable l
+S2973 | bans typographic characters written as escapes, 13 of 29 in patterns beside characters that look like them
+S1821 | bans a switch inside a switch: 8 hits, a close call left off
+
+# Limits on size, nesting or count: S3776 and S6541, which are on, judge complexity
+S104 S109 S134 S135 S138 S1067 S1142 S1151 S1188 S1200 S1448 S1541 S1820 S2972 S3030 | a limit on size or count
+
+# Layout and naming: Spotless owns the layout
+S103 S105 S113 S118 S122 S139 S1105 S1106 S1107 S1108 S1109 S1120 S1996 S2047 S3578 | layout or naming style
+
+# Bans on a construct JClaw uses, and markers something else tracks
+S909 S923 S1774 S2211 | bans continue, varargs, ?: or untyped lambda parameters
+S1160 S1162 | bans checked exceptions
+S1176 S1451 | demands Javadoc or a license header on every file
+S1309 S1310 S1315 NoSonar | GateSuppressionConformanceTest tracks the suppressions
+S2057 S2063 S4926 | JClaw writes nothing with Java serialization
+S3414 | every test sits in test/, where Play and the build look for it
+
+# For libraries JClaw does not use
+S2654 S3032 S3306 S5128 S8954 S8983 | Jakarta EE and Bean Validation
+S3749 S3750 S4605 S5673 S5970 S8989 S9021 S9341 S9352 | Spring
+S8908 S8909 S8910 S8911 S8912 S8913 S9068 | Quarkus
+S5979 S6073 S8924 S9015 S9016 S9017 S9024 S9387 S9388 S9389 | Mockito and TestNG
+S6891 S6898 S6914 S6923 S6926 | Android
+S9146 | Apache XML-RPC

@@ -219,7 +219,7 @@ public class VideoInterpretationClient {
     }
 
     /** One user message: a text instruction followed by a {@code video_url} content part. */
-    private String buildRequestJson(String model, String videoDataUrl) {
+    private static String buildRequestJson(String model, String videoDataUrl) {
         var textPart = new JsonObject();
         textPart.addProperty("type", "text");
         textPart.addProperty("text", INSTRUCTION);

@@ -172,7 +172,7 @@ public class AppInstallTool implements ToolRegistry.Tool {
 
     // ---- actions -------------------------------------------------------------
 
-    private String validate(JsonObject args, String slug, Agent agent) {
+    private static String validate(JsonObject args, String slug, Agent agent) {
         Path src = resolveBuildSource(args, slug, agent);
         if (src == null || !Files.isDirectory(src)) {
             return jsonValid(false, List.of("no built app found for slug '" + slug
@@ -184,7 +184,7 @@ public class AppInstallTool implements ToolRegistry.Tool {
         return jsonValid(issues.isEmpty(), issues);
     }
 
-    private String install(JsonObject args, String slug, Agent agent) {
+    private static String install(JsonObject args, String slug, Agent agent) {
         Path src = resolveBuildSource(args, slug, agent);
         if (src == null || !Files.isDirectory(src)) {
             return err("no built app found for slug '" + slug
@@ -215,7 +215,7 @@ public class AppInstallTool implements ToolRegistry.Tool {
         }
     }
 
-    private String stage(JsonObject args, String slug, Agent agent) {
+    private static String stage(JsonObject args, String slug, Agent agent) {
         Path appDir = resolvePublicApp(slug);
         if (appDir == null || !Files.isDirectory(appDir) || !isBuiltApp(appDir)) {
             return err("no installed app at public/apps/" + slug + "/.");

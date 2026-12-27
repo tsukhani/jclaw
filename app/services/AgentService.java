@@ -19,7 +19,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-public class AgentService {
+public final class AgentService {
 
     private static final String LOG_CATEGORY = "agent";
     /** Prefix for the name-partitioned per-agent config keys ({@code agent.<name>.*}). */

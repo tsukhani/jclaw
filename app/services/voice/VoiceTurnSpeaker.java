@@ -164,7 +164,7 @@ public final class VoiceTurnSpeaker {
         // the operator had already paid for. A text-only turn is a supported client
         // state: turn_complete with nothing queued for playback hands the floor
         // straight back to the mic.
-        spoken.append(!spoken.isEmpty() ? " " : "").append(speakable);
+        spoken.append(spoken.isEmpty() ? "" : " ").append(speakable);
         sink.send(Map.of("type", "reply", "turn", turnId, "text", spoken.toString()));
 
         long synthStart = System.nanoTime();

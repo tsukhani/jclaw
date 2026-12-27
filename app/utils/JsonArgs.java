@@ -1,7 +1,6 @@
 package utils;
 
 import com.google.gson.JsonObject;
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -26,7 +25,7 @@ public final class JsonArgs {
      * {@code getAsString()}; a non-primitive (object/array) value throws, as the
      * inline reads this replaces did.
      */
-    public static @Nullable String optString(@NonNull JsonObject obj, @NonNull String key) {
+    public static @Nullable String optString(JsonObject obj, String key) {
         var el = obj.get(key);
         if (el == null || el.isJsonNull()) return null;
         return el.getAsString();
@@ -38,7 +37,7 @@ public final class JsonArgs {
      * collapsed to {@code def}). Callers that need "absent" to stay distinguishable
      * use the two-argument {@link #optString(JsonObject, String)}.
      */
-    public static @NonNull String optString(@NonNull JsonObject obj, @NonNull String key, @NonNull String def) {
+    public static String optString(JsonObject obj, String key, String def) {
         var el = obj.get(key);
         if (el == null || el.isJsonNull()) return def;
         return el.getAsString();
@@ -49,7 +48,7 @@ public final class JsonArgs {
      * null, the key is absent/JSON-null, or the value is blank. The returned string
      * is never blank (blank collapses to {@code null}); it is not trimmed.
      */
-    public static @Nullable String optNonBlankString(@Nullable JsonObject obj, @NonNull String key) {
+    public static @Nullable String optNonBlankString(@Nullable JsonObject obj, String key) {
         if (obj == null) return null;
         var el = obj.get(key);
         if (el == null || el.isJsonNull()) return null;
@@ -61,7 +60,7 @@ public final class JsonArgs {
      * The value at {@code key} as an {@code int}, or {@code fallback} when the key
      * is absent, JSON-null, or not coercible to an int.
      */
-    public static int optInt(@NonNull JsonObject obj, @NonNull String key, int fallback) {
+    public static int optInt(JsonObject obj, String key, int fallback) {
         var el = obj.get(key);
         if (el == null || el.isJsonNull()) return fallback;
         try {
@@ -75,7 +74,7 @@ public final class JsonArgs {
      * The value at {@code key} as a {@code double}, or {@code fallback} when the key
      * is absent, JSON-null, or not coercible to a double.
      */
-    public static double optDouble(@NonNull JsonObject obj, @NonNull String key, double fallback) {
+    public static double optDouble(JsonObject obj, String key, double fallback) {
         var el = obj.get(key);
         if (el == null || el.isJsonNull()) return fallback;
         try {
@@ -89,7 +88,7 @@ public final class JsonArgs {
      * The value at {@code key} as an {@link Integer}, or {@code null} when the key
      * is absent, JSON-null, or not coercible to an int.
      */
-    public static @Nullable Integer optInteger(@NonNull JsonObject obj, @NonNull String key) {
+    public static @Nullable Integer optInteger(JsonObject obj, String key) {
         var el = obj.get(key);
         if (el == null || el.isJsonNull()) return null;
         try {
@@ -103,7 +102,7 @@ public final class JsonArgs {
      * The value at {@code key} as a {@link Long}, or {@code null} when the key is
      * absent, JSON-null, or not coercible to a long.
      */
-    public static @Nullable Long optLong(@NonNull JsonObject obj, @NonNull String key) {
+    public static @Nullable Long optLong(JsonObject obj, String key) {
         var el = obj.get(key);
         if (el == null || el.isJsonNull()) return null;
         try {
@@ -117,7 +116,7 @@ public final class JsonArgs {
      * The value at {@code key} as a {@code boolean}, or {@code false} when the key
      * is absent, JSON-null, or not coercible to a boolean.
      */
-    public static boolean optBool(@NonNull JsonObject obj, @NonNull String key) {
+    public static boolean optBool(JsonObject obj, String key) {
         var el = obj.get(key);
         if (el == null || el.isJsonNull()) return false;
         try {
@@ -131,7 +130,7 @@ public final class JsonArgs {
      * The value at {@code key} as a {@link Boolean}, or {@code null} when the key
      * is absent, JSON-null, or not coercible to a boolean.
      */
-    public static @Nullable Boolean optBoolean(@NonNull JsonObject obj, @NonNull String key) {
+    public static @Nullable Boolean optBoolean(JsonObject obj, String key) {
         var el = obj.get(key);
         if (el == null || el.isJsonNull()) return null;
         try {

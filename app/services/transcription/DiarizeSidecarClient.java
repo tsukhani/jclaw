@@ -163,7 +163,7 @@ public class DiarizeSidecarClient extends SidecarHttpClient {
 
     /** The optional {@code emotion} object on a turn, or null if absent. */
     private static @Nullable Emotion parseEmotion(JsonObject turn) {
-        final var field = "emotion";
+        var field = "emotion";
         if (!turn.has(field) || turn.get(field).isJsonNull()) return null;
         var e = turn.getAsJsonObject(field);
         return new Emotion(

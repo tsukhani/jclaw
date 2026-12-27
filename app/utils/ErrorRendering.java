@@ -1,6 +1,5 @@
 package utils;
 
-import org.jspecify.annotations.NonNull;
 
 /**
  * How an {@link ErrorTemplate} is turned into text (JCLAW-1130).
@@ -46,7 +45,7 @@ public enum ErrorRendering {
      * emits two sections rather than an empty third — in both modes, so no caller has to know
      * which mode it is in to know how many sections it gets.
      */
-    public String render(@NonNull ErrorTemplate template) {
+    public String render(ErrorTemplate template) {
         var out = new StringBuilder()
                 .append(brokeLabel).append(template.whatBroke())
                 .append("\n\n")

@@ -1,6 +1,5 @@
 package utils;
 
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Arrays;
@@ -43,7 +42,7 @@ public final class Strings {
      * excerpts in HTTP failure paths, any "show a snippet, full data lives
      * elsewhere" rendering.
      */
-    public static @NonNull String truncate(@Nullable String s, int maxLen) {
+    public static String truncate(@Nullable String s, int maxLen) {
         if (s == null) return "";
         return s.length() <= maxLen ? s : s.substring(0, maxLen) + "…";
     }
@@ -56,7 +55,7 @@ public final class Strings {
      * error-body sanitizers (JCLAW-811) so both redact identically before an
      * error snippet reaches event logs or the UI.
      */
-    public static @NonNull String redactAndTruncate(@Nullable String body, @Nullable String secret) {
+    public static String redactAndTruncate(@Nullable String body, @Nullable String secret) {
         if (body == null || body.isEmpty()) return "";
         var scrubbed = (secret == null || secret.isEmpty()) ? body : body.replace(secret, "<redacted>");
         return truncate(scrubbed, ERROR_SNIPPET_MAX_CHARS);
@@ -72,7 +71,7 @@ public final class Strings {
      * The non-null counterpart to {@link #firstNonBlank(String...)}, for the common
      * "config, else built-in default" shape where the default is a literal.
      */
-    public static @NonNull String firstNonBlankOr(@NonNull String fallback, @Nullable String... values) {
+    public static String firstNonBlankOr(String fallback, @Nullable String... values) {
         var found = firstNonBlank(values);
         return found != null ? found : fallback;
     }
@@ -82,8 +81,8 @@ public final class Strings {
      * number of characters left out, between them. Neither cut splits a surrogate pair: the head gives up a high
      * surrogate and the tail a low one. The caller keeps {@code 0 <= head <= tailStart <= text.length()}.
      */
-    public static @NonNull String cutMiddle(@NonNull String text, int head, int tailStart,
-                                            @NonNull IntFunction<String> marker) {
+    public static String cutMiddle(String text, int head, int tailStart,
+                                            IntFunction<String> marker) {
         int headEnd = head > 0 && Character.isHighSurrogate(text.charAt(head - 1)) ? head - 1 : head;
         int tail = tailStart < text.length() && Character.isLowSurrogate(text.charAt(tailStart))
                 ? tailStart + 1 : tailStart;
@@ -91,7 +90,7 @@ public final class Strings {
     }
 
     /** Strip a single trailing '/', if present. Assumes non-null input. */
-    public static @NonNull String trimTrailingSlash(@NonNull String s) {
+    public static String trimTrailingSlash(String s) {
         return s.endsWith("/") ? s.substring(0, s.length() - 1) : s;
     }
 }

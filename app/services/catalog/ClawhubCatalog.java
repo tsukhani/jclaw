@@ -116,7 +116,7 @@ public final class ClawhubCatalog implements Catalog {
     }
 
     /** Browse the live registry by downloads, cursor-paginated. */
-    private CatalogPage browse(String cursor, int limit) throws IOException {
+    private static CatalogPage browse(String cursor, int limit) throws IOException {
         var url = base().newBuilder()
                 .addPathSegments("api/v1/skills")
                 .addQueryParameter("sort", KEY_DOWNLOADS)
@@ -135,7 +135,7 @@ public final class ClawhubCatalog implements Catalog {
     }
 
     /** Relevance search — a single page, no cursor (clawhub search isn't paged). */
-    private CatalogPage search(String query, int limit) throws IOException {
+    private static CatalogPage search(String query, int limit) throws IOException {
         var url = base().newBuilder()
                 .addPathSegments("api/v1/search")
                 .addQueryParameter("q", query)
@@ -210,7 +210,7 @@ public final class ClawhubCatalog implements Catalog {
         return sb.toString();
     }
 
-    private JsonObject getJson(HttpUrl url) throws IOException {
+    private static JsonObject getJson(HttpUrl url) throws IOException {
         var call = HttpFactories.general().newCall(
                 new Request.Builder().url(url).header(HttpKeys.ACCEPT, HttpKeys.APPLICATION_JSON).get().build());
         call.timeout().timeout(TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -223,7 +223,7 @@ public final class ClawhubCatalog implements Catalog {
         }
     }
 
-    private HttpUrl base() {
+    private static HttpUrl base() {
         var url = HttpUrl.parse(baseUrl());
         if (url == null) throw new IllegalStateException("invalid clawhub base url: " + baseUrl());
         return url;

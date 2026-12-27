@@ -301,7 +301,7 @@ final class TelegramMediaSender {
     /** Build the album's per-item {@link InputMedia} list. The caption rides the
      *  first item only — Telegram surfaces it as the album caption; subsequent
      *  items carry none. */
-    private List<InputMedia> buildMediaGroupItems(List<TelegramOutboundPlanner.FileSegment> items,
+    private static List<InputMedia> buildMediaGroupItems(List<TelegramOutboundPlanner.FileSegment> items,
                                                  @Nullable String caption) {
         return IntStream.range(0, items.size()).mapToObj(i -> {
             var fs = items.get(i);

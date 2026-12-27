@@ -37,7 +37,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
-public class ConversationService {
+public final class ConversationService {
 
     /** Ceiling on simultaneously-pinned conversations. See {@link #pin}. */
     public static final int MAX_PINNED = 10;

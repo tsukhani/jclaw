@@ -468,7 +468,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
         /** Set for a background job (JCLAW-1272); null for a crawl inside a turn. */
         final @Nullable CrawlListener listener;
         /** Read once when the crawl starts (JCLAW-1333), so a change in Settings applies from the next crawl. */
-        Optional<ScrapeProxy> proxy = Optional.empty();
+        @Nullable ScrapeProxy proxy;
         /** A job's own DataImpulse plan (JCLAW-1335), pinned in place of the Settings proxy. */
         @Nullable String proxyPlan;
         /** The rung-1 client, through {@link #proxy}. */
@@ -517,10 +517,10 @@ public class WebScrapeTool implements ToolRegistry.Tool {
             escalationsOutOfTime++;
         }
 
-        void pinProxy(Optional<ScrapeProxy> pinned) {
+        void pinProxy(@Nullable ScrapeProxy pinned) {
             proxy = pinned;
-            client = pinned.map(p -> p.apply(CLIENT)).orElse(CLIENT);
-            if (listener != null) listener.egress(pinned.map(ScrapeProxy::route).orElse(null));
+            client = pinned == null ? CLIENT : pinned.apply(CLIENT);
+            if (listener != null) listener.egress(pinned == null ? null : pinned.route());
         }
 
         CrawlState(ScrapeOutput.Request output, boolean save) {
@@ -561,11 +561,11 @@ public class WebScrapeTool implements ToolRegistry.Tool {
         }
     }
 
-    private void crawl(URI seed, int maxPages, int maxDepth, boolean sameHostOnly,
+    private static void crawl(URI seed, int maxPages, int maxDepth, boolean sameHostOnly,
                        boolean respectRobots, String language, CrawlState state) {
         // A plan whose credentials are gone throws, failing the job rather than going out direct.
-        state.pinProxy(state.proxyPlan == null ? ScrapeProxy.current()
-                : Optional.of(DataImpulsePlans.proxyFor(state.proxyPlan)));
+        state.pinProxy(state.proxyPlan == null ? ScrapeProxy.current().orElse(null)
+                : DataImpulsePlans.proxyFor(state.proxyPlan));
         state.deadline = System.nanoTime() + state.timeLeft.toNanos();
         state.inScope = link -> !sameHostOnly || sameHost(link, seed);
         state.seen.add(canonical(seed));
@@ -654,7 +654,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
      * JCLAW-1091 harness compares runs, and a result whose page order varies per run is
      * not comparable.
      */
-    private List<PageHarvest> fetchLevel(ExecutorService pool, List<URI> admitted,
+    private static List<PageHarvest> fetchLevel(ExecutorService pool, List<URI> admitted,
                                          boolean respectRobots, String language,
                                          int depth, CrawlState state) {
         var replays = new ArrayList<CrawlListener.@Nullable Recorded>(admitted.size());
@@ -753,7 +753,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
     }
 
     /** True when the time or content budget is spent; records which one. */
-    private boolean exhausted(CrawlState state) {
+    private static boolean exhausted(CrawlState state) {
         if (state.listener != null && state.listener.stopRequested()) {
             state.stoppedBecause = CANCELLED;
             return true;
@@ -911,7 +911,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
      * declaring we ignore it would break a tested contract to save a caller nothing, and
      * an operator who turned robots off wants fewer requests, not an extra one.
      */
-    private List<URI> withSitemapSeeds(List<URI> harvested, URI seed, boolean sameHostOnly,
+    private static List<URI> withSitemapSeeds(List<URI> harvested, URI seed, boolean sameHostOnly,
                                        boolean respectRobots, CrawlState state) {
         if (!respectRobots || !state.seedFromSitemap) return harvested;
         var seeds = SitemapSeeder.seedsFor(seed, state.client, IDENTITY,
@@ -962,7 +962,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
     }
 
     /** Null when the page was never fetched because the crawl had to stop first. */
-    private @Nullable Outcome fetchOne(URI uri, boolean respectRobots, String language, CrawlState state) {
+    private static @Nullable Outcome fetchOne(URI uri, boolean respectRobots, String language, CrawlState state) {
         if (state.stopRequested()) return null;
         try {
             RobotsCache.awaitSlot(uri, respectRobots
@@ -1001,7 +1001,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
      * that failed still spent the seconds, and refunding would let one pathological host
      * consume the whole crawl one retry at a time.
      */
-    private Outcome escalate(URI uri, Outcome plain, CrawlState state, String language) {
+    private static Outcome escalate(URI uri, Outcome plain, CrawlState state, String language) {
         if (plain.usable() || !ScrapeLadder.available()) return plain;
         // Ask before claiming: a reason no installed rung addresses would spend the slot
         // without issuing a request, and be counted in the "escalated N pages" line.

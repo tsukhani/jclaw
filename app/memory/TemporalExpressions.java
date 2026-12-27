@@ -6,6 +6,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.time.DateTimeException;
 import java.time.LocalDate;
+import java.time.Month;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -177,7 +178,7 @@ public final class TemporalExpressions {
     private static final Pattern CLAUSE_BREAK = Pattern.compile("[.;!?](?=\\s|$)");
     private static final Pattern PRECEDING_THE = Pattern.compile("(?i)\\bthe\\s+$");
     private static final String CURRENCY_OR_HASH = "$£€#";
-    private static final LocalDate CLAIM_ANCHOR = LocalDate.of(2000, 6, 15);
+    private static final LocalDate CLAIM_ANCHOR = LocalDate.of(2000, Month.JUNE, 15);
 
     private static final List<Rule> RULES = List.of(
             rule("\\b(\\d{4})-(\\d{2})-(\\d{2})\\b", 0, (m, _, _) -> absolute(Kind.DAY, EdtfDate.ofDay(
@@ -741,7 +742,8 @@ public final class TemporalExpressions {
 
     /** Anchors the normalizer probes render at: a month end, a year end and a leap day. */
     public static final List<LocalDate> NORMALIZER_PROBE_ANCHORS =
-            List.of(LocalDate.of(2026, 10, 31), LocalDate.of(2026, 12, 31), LocalDate.of(2028, 2, 29));
+            List.of(LocalDate.of(2026, Month.OCTOBER, 31), LocalDate.of(2026, Month.DECEMBER, 31),
+                    LocalDate.of(2028, Month.FEBRUARY, 29));
 
     /** One phrase per normalizer row. */
     public static final List<String> NORMALIZER_PROBES = List.of("today", "tomorrow", "yesterday", "tonight",

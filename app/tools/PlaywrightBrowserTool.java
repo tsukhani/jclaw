@@ -269,7 +269,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         return ToolRegistry.ToolResult.text(text).withModelImages(images);
     }
 
-    private String perform(String argsJson, Agent agent, List<ToolImage> images) {
+    private static String perform(String argsJson, Agent agent, List<ToolImage> images) {
         var args = JsonParser.parseString(argsJson).getAsJsonObject();
         var action = args.get(ARG_ACTION).getAsString();
 
@@ -392,7 +392,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         return null;
     }
 
-    private String navigate(Page page, String url) {
+    private static String navigate(Page page, String url) {
         var refused = load(page, url, false);
         if (refused != null) return refused;
         var title = page.title();
@@ -426,19 +426,19 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         return result;
     }
 
-    private String click(Page page, String selector) {
+    private static String click(Page page, String selector) {
         page.locator(selector).first().click();
         page.waitForLoadState(LoadState.NETWORKIDLE);
         var title = page.title();
         return "Clicked '%s'. Page: %s".formatted(selector, title);
     }
 
-    private String fill(Page page, String selector, String value) {
+    private static String fill(Page page, String selector, String value) {
         page.locator(selector).first().fill(value);
         return "Filled '%s' with value.".formatted(selector);
     }
 
-    private String getText(Page page, String selector) {
+    private static String getText(Page page, String selector) {
         var text = page.locator(selector).first().textContent();
         if (text != null && text.length() > MAX_TEXT_LENGTH) {
             text = text.substring(0, MAX_TEXT_LENGTH) + "\n[Truncated]";
@@ -446,7 +446,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         return text != null ? text : "(no text content)";
     }
 
-    private String screenshot(Page page, String agentName, Long agentId, List<ToolImage> images) {
+    private static String screenshot(Page page, String agentName, Long agentId, List<ToolImage> images) {
         var filename = ToolImages.screenshotFile();
         var png = page.screenshot(new Page.ScreenshotOptions().setFullPage(true));
         try {
@@ -496,7 +496,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
                 + "the user already sees the image.]").formatted(url);
     }
 
-    private String evaluate(Page page, String expression) {
+    private static String evaluate(Page page, String expression) {
         var result = page.evaluate(expression);
         return result != null ? result.toString() : "null";
     }
@@ -892,7 +892,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * the CLI calls {@code System.exit()} on some error paths, which would
      * kill the application server.
      */
-    private static volatile boolean browserInstalled = false;
+    private static volatile boolean browserInstalled;
     // ReentrantLock, not synchronized: the install holds the lock across a
     // (potentially minutes-long) Chromium-download waitFor(); on a virtual
     // thread an intrinsic monitor would pin the carrier, whereas a ReentrantLock

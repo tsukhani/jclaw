@@ -1749,7 +1749,7 @@ public final class LoosenedServerPrograms {
             return path == null ? fallback : path;
         }
 
-        private List<Path> pathsOf(List<String> values, Path base) {
+        private static List<Path> pathsOf(List<String> values, Path base) {
             var paths = new ArrayList<Path>();
             for (var value : values) {
                 var path = value.isBlank() ? null : pathOf(value, base);
@@ -1832,8 +1832,7 @@ public final class LoosenedServerPrograms {
                 }
             }
             var pinned = new TreeSet<Path>(Comparator.comparingInt(Path::getNameCount).thenComparing(Path::toString));
-            var held = new ArrayList<>(kept.stream().map(LockedPath::path).toList());
-            heldLinks.stream().filter(mayLock).forEach(held::add);
+            var held = Stream.concat(kept.stream().map(LockedPath::path), heldLinks.stream().filter(mayLock)).toList();
             for (var path : held) {
                 for (var above = path.getParent(); above != null && above.getParent() != null; above = above.getParent()) {
                     var folder = above;

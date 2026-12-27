@@ -308,7 +308,7 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
      * No audio leaves the host — the privacy/cost path. Per-turn emotion is
      * opt-in, from a separate SER pass in the diarize sidecar.
      */
-    private String diarizeLocal(Path path, String filename, @Nullable String language,
+    private static String diarizeLocal(Path path, String filename, @Nullable String language,
                                 @Nullable Integer numSpeakers, boolean emotions) {
         try {
             var model = AsrModel.byId(ConfigService.get("transcription.localModel"))

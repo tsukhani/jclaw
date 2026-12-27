@@ -32,7 +32,7 @@ public class LatencyRollup extends GenericModel {
     @Column(name = "hour_start", nullable = false)
     public Instant hourStart;
 
-    @Column(name = "agent_id", length = 255)
+    @Column(name = "agent_id")
     public String agentId;
 
     @Column(length = 32)

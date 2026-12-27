@@ -67,7 +67,8 @@ final class SecretsCa {
     private final Path bundleFile;
     private final ConcurrentHashMap<String, SSLContext> hostContexts = new ConcurrentHashMap<>();
 
-    @SuppressWarnings("java:S5443") // createTempDirectory makes the folder owner-only (rwx------) on POSIX
+    // S5443: createTempDirectory makes the folder owner-only (rwx------) on POSIX. S2308: one folder of two files a JVM.
+    @SuppressWarnings({"java:S5443", "java:S2308"})
     private SecretsCa() throws GeneralSecurityException, IOException {
         caKeys = newKeys();
         var name = new X500Name("CN=JClaw secrets proxy (this machine only)");
@@ -155,8 +156,7 @@ final class SecretsCa {
         builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(false));
         builder.addExtension(Extension.keyUsage, true, new KeyUsage(KeyUsage.digitalSignature));
         builder.addExtension(Extension.extendedKeyUsage, false, new ExtendedKeyUsage(KeyPurposeId.id_kp_serverAuth));
-        var san = IPV4.matcher(host).matches()
-                ? new GeneralName(GeneralName.iPAddress, host) : new GeneralName(GeneralName.dNSName, host);
+        var san = new GeneralName(IPV4.matcher(host).matches() ? GeneralName.iPAddress : GeneralName.dNSName, host);
         builder.addExtension(Extension.subjectAlternativeName, false, new GeneralNames(san));
         // Python 3.13's default context verifies strictly and refuses a leaf without these two.
         builder.addExtension(Extension.subjectKeyIdentifier, false, ext.createSubjectKeyIdentifier(leafKeys.getPublic()));

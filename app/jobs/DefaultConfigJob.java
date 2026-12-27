@@ -98,7 +98,7 @@ public class DefaultConfigJob extends Job<Void> {
      * non-null model to ensure-available before the first audio attachment
      * lands.
      */
-    private void seedTranscription() {
+    private static void seedTranscription() {
         // JCLAW-164: provider defaults to whisper-local; the cloud backend (JCLAW-162) is
         // switched on via Settings → Transcription once an OpenRouter API key is configured.
         seedIfAbsent("transcription.provider", "whisper-local");
@@ -107,7 +107,7 @@ public class DefaultConfigJob extends Job<Void> {
         // tool explains what to set up.
         seedIfAbsent("transcription.diarization.provider", "");
         seedIfAbsent("transcription.diarization.model", "");
-        final String localModelKey = "transcription.localModel";
+        String localModelKey = "transcription.localModel";
         seedIfAbsent(localModelKey, AsrModel.DEFAULT.id());
         // Coerce a stored selection that's no longer a valid AsrModel — e.g. the
         // retired English-only base.en/small.en/medium.en — back to the default,
@@ -136,7 +136,7 @@ public class DefaultConfigJob extends Job<Void> {
      * default and {@code jobs.VideoGenerationJobRunner} times jobs out at a known bound. Provider
      * selection ({@code videogen.provider}) and model stay unset until the operator opts in.
      */
-    private void seedVideoGen() {
+    private static void seedVideoGen() {
         seedIfAbsent("videogen.maxJobMinutes", "30");
     }
 
@@ -152,7 +152,7 @@ public class DefaultConfigJob extends Job<Void> {
      * <p>Only seeds if the key is absent so an operator override via
      * Settings persists across restarts.
      */
-    private void seedDispatcherTuning() {
+    private static void seedDispatcherTuning() {
         int cores = Runtime.getRuntime().availableProcessors();
         int defaultPerHost = Math.clamp(8L * cores, 64, 256);
         int defaultMax = 2 * defaultPerHost;
@@ -160,7 +160,7 @@ public class DefaultConfigJob extends Job<Void> {
         seedIfAbsent("dispatcher.llm.maxRequests", String.valueOf(defaultMax));
     }
 
-    private void seedProviders() {
+    private static void seedProviders() {
         seedIfAbsent("provider.ollama-cloud.baseUrl", "https://ollama.com/v1");
         seedIfAbsent("provider.ollama-cloud.apiKey", "");
         seedIfAbsent("provider.ollama-cloud.leaderboardUrl", "");
@@ -273,7 +273,7 @@ public class DefaultConfigJob extends Job<Void> {
         seedIfAbsent("provider.together.models", "[]");
     }
 
-    private void seedToolConfig() {
+    private static void seedToolConfig() {
         // Chat settings — values reference the source constants to stay in sync
         seedIfAbsent("chat.maxToolRounds", String.valueOf(AgentRunner.DEFAULT_MAX_TOOL_ROUNDS));
         // JCLAW-836 stage 1: in-process tool-result checks. Default on because they
@@ -383,11 +383,11 @@ public class DefaultConfigJob extends Job<Void> {
                 String.valueOf(SubagentYieldTool.DEFAULT_TIMEOUT_SECONDS));
     }
 
-    private void seedHistoryLimit() {
+    private static void seedHistoryLimit() {
         seedIfAbsent("chat.maxContextMessages", String.valueOf(ConversationService.DEFAULT_HISTORY_LIMIT));
     }
 
-    private void seedDefaultAgent() {
+    private static void seedDefaultAgent() {
         if (Agent.findByName("main") == null) {
             AgentService.create("main", "ollama-cloud", "kimi-k3");
             EventLogger.info(EVENT_CATEGORY_AGENT, "main", null, "Default agent 'main' created");
@@ -426,7 +426,7 @@ public class DefaultConfigJob extends Job<Void> {
      *       is idempotent.</li>
      * </ol>
      */
-    private void seedJClawApiTooling() {
+    private static void seedJClawApiTooling() {
         InternalApiTokenService.token();
         seedJClawApiSkillForMain();
     }
@@ -435,7 +435,7 @@ public class DefaultConfigJob extends Job<Void> {
      *  the tool stays callable for any agent that has it allowlisted,
      *  but main won't see the curated SKILL.md until an operator drops
      *  it back in. */
-    private void seedJClawApiSkillForMain() {
+    private static void seedJClawApiSkillForMain() {
         seedSkillForMain("jclaw-api", "jclaw-api skill installed for main agent (in-process API access seeded)");
     }
 
@@ -450,7 +450,7 @@ public class DefaultConfigJob extends Job<Void> {
      * except promotion, and the capability gate will reject promotion attempts
      * with an actionable error.
      */
-    private void seedSkillCreatorForMain() {
+    private static void seedSkillCreatorForMain() {
         seedSkillForMain(SkillPromotionService.SKILL_CREATOR_NAME,
                 "Skill-creator installed for main agent (promotion capability seeded)");
     }
@@ -478,7 +478,7 @@ public class DefaultConfigJob extends Job<Void> {
         }
     }
 
-    private void renameMovedKeys() {
+    private static void renameMovedKeys() {
         // Ollama keep_alive (how long the model + KV cache stays resident) moved from a
         // global key to per-provider `provider.<name>.keepAlive`, since residency belongs
         // to the daemon behind a provider rather than to "Ollama" as a whole. Carry the
@@ -682,7 +682,7 @@ public class DefaultConfigJob extends Job<Void> {
     }
 
     /** One-shot: a seeded row still holding {@code oldDefault} takes {@code newDefault}; an operator's own value stays. */
-    private void raiseIfStillDefault(String key, String oldDefault, String newDefault) {
+    private static void raiseIfStillDefault(String key, String oldDefault, String newDefault) {
         if (oldDefault.equals(ConfigService.get(key))) {
             ConfigService.set(key, newDefault);
             EventLogger.info(EVENT_CATEGORY_SYSTEM, "Config default raised: %s %s → %s".formatted(key, oldDefault, newDefault));
@@ -693,7 +693,7 @@ public class DefaultConfigJob extends Job<Void> {
      * JF-159: a chat past its history limit is now summarized, so a limit saved low, the old seeded 50 among them,
      * would summarize after nearly every busy turn. Once per install, each saved limit below the default rises to it.
      */
-    private void raiseHistoryLimitsOnce() {
+    private static void raiseHistoryLimitsOnce() {
         if (ConfigService.get(HISTORY_LIMIT_FLOOR_KEY) != null) return;
         int floor = ConversationService.DEFAULT_HISTORY_LIMIT;
         for (var key : List.of(ConversationService.KEY_GLOBAL_MAX, ConversationService.KEY_DM_LIMIT,
@@ -707,7 +707,7 @@ public class DefaultConfigJob extends Job<Void> {
      * JF-161: summaries are now appended as segments, and each one written before was a rewrite holding the earlier
      * ones in its conversation, so once per install each conversation keeps its latest as its first segment.
      */
-    private void adoptRollingSummariesOnce() {
+    private static void adoptRollingSummariesOnce() {
         if (ConfigService.get(SUMMARY_SEGMENTS_KEY) != null) return;
         int adopted = Tx.run(SessionCompactor::adoptRollingSummaries);
         ConfigService.set(SUMMARY_SEGMENTS_KEY, "true");
@@ -718,7 +718,7 @@ public class DefaultConfigJob extends Job<Void> {
     }
 
     /** A saved whole number below {@code floor} takes {@code floor}; a higher, absent or non-numeric value stays. */
-    private void raiseToAtLeast(String key, int floor) {
+    private static void raiseToAtLeast(String key, int floor) {
         var saved = ConfigService.get(key);
         if (saved == null) return;
         try {
@@ -735,7 +735,7 @@ public class DefaultConfigJob extends Job<Void> {
      * was always labeled residential, so a stored login becomes the Residential plan's. A no-op once a
      * plan is set.
      */
-    private void moveDataImpulseCredentialsToAPlan() {
+    private static void moveDataImpulseCredentialsToAPlan() {
         var url = ConfigService.get(WebScrapeSettings.PROXY_URL, "");
         var username = ConfigService.get(WebScrapeSettings.PROXY_USERNAME, "");
         // The move deletes the old password row, which a password that will not decrypt must outlive.
@@ -757,7 +757,7 @@ public class DefaultConfigJob extends Job<Void> {
         EventLogger.info(EVENT_CATEGORY_SYSTEM, "DataImpulse proxy credentials moved to the Residential plan");
     }
 
-    private void seedIfAbsent(String key, String value) {
+    private static void seedIfAbsent(String key, String value) {
         // A credential that will not decrypt reads as unset, but restoring the right secret recovers it.
         if (ConfigService.get(key) == null && !ConfigService.isUnreadable(key)) {
             ConfigService.set(key, value);
@@ -772,7 +772,7 @@ public class DefaultConfigJob extends Job<Void> {
      * any future Config DB key rename, and {@code AgentSystemTest} exercises it
      * reflectively so the contract stays covered.
      */
-    private void renameKeyIfPresent(String oldKey, String newKey) {
+    private static void renameKeyIfPresent(String oldKey, String newKey) {
         if (ConfigService.renameIfPresent(oldKey, newKey)) {
             EventLogger.info(EVENT_CATEGORY_SYSTEM, "Config key migrated: %s → %s".formatted(oldKey, newKey));
         }

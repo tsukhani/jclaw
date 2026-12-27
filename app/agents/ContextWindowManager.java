@@ -767,9 +767,9 @@ public final class ContextWindowManager {
     private static int overflowBudget(int estimate, Agent agent, Conversation conv, LlmProvider provider,
                                       LlmErrorTemplates.@Nullable Failure refusal) {
         int reported = reportedCeiling(refusal, provider, estimate);
-        var modelInfo = (reported != Integer.MAX_VALUE
-                ? ModelResolver.listedModelInfo(agent, conv, provider)
-                : ModelResolver.resolveModelInfo(agent, conv, provider)).orElse(null);
+        var modelInfo = (reported == Integer.MAX_VALUE
+                ? ModelResolver.resolveModelInfo(agent, conv, provider)
+                : ModelResolver.listedModelInfo(agent, conv, provider)).orElse(null);
         int ceiling = modelInfo != null && modelInfo.contextWindow() > 0
                 ? modelInfo.contextWindow() - reservationFor(modelInfo.contextWindow())
                 : estimate;

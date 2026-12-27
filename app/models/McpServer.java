@@ -95,7 +95,7 @@ public class McpServer extends TimestampedModel {
      */
     @Column(name = "requires_approval", nullable = false)
     @ColumnDefault("false")
-    public boolean requiresApproval = false;
+    public boolean requiresApproval;
 
     /**
      * Offer this server's tools that link an MCP Apps view on every turn. Off, they reach the model only
@@ -105,7 +105,7 @@ public class McpServer extends TimestampedModel {
     @Column(name = "offer_view_tools_everywhere", nullable = false)
     // True for the rows the ALTER backfills, so no channel loses a tool at the upgrade; a new server starts off.
     @ColumnDefault("true")
-    public boolean offerViewToolsEverywhere = false;
+    public boolean offerViewToolsEverywhere;
 
     /**
      * JF-396: start this stdio server without the Main Agent's fence, for a program that cannot run inside a sandbox,
@@ -113,7 +113,7 @@ public class McpServer extends TimestampedModel {
      */
     @Column(name = "run_unfenced", nullable = false)
     @ColumnDefault("false")
-    public boolean runUnfenced = false;
+    public boolean runUnfenced;
 
     /**
      * JF-718: on macOS this stdio server's fence leaves LaunchServices open, so it can open an app, a file or a link as
@@ -122,7 +122,7 @@ public class McpServer extends TimestampedModel {
      */
     @Column(name = "may_open_apps", nullable = false)
     @ColumnDefault("false")
-    public boolean mayOpenApps = false;
+    public boolean mayOpenApps;
 
     /**
      * JF-396: files inside JClaw's hidden folders this stdio server may read through the fence, one absolute path a

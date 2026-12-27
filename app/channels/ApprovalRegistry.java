@@ -7,7 +7,6 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -91,15 +90,15 @@ final class ApprovalRegistry<D, O> {
      * Outcome of a {@link #resolve} attempt.
      *
      * @param resolved    whether this tap completed the pending future
-     * @param outcome     the resolved outcome when {@code resolved}; empty otherwise
+     * @param outcome     the resolved outcome when {@code resolved}; null otherwise
      * @param userMessage short status for the channel's callback ack
      * @param messageText what the tapped message becomes when {@code resolved}, unless it is deleted;
      *                    {@code userMessage} otherwise
      * @param earlierMessageIds {@link LivePrompt#earlierMessageIds} when {@code resolved}; empty otherwise
      */
-    record Resolution<T>(boolean resolved, Optional<T> outcome, String userMessage, String messageText,
+    record Resolution<T>(boolean resolved, @Nullable T outcome, String userMessage, String messageText,
                          List<String> earlierMessageIds) {
-        Resolution(boolean resolved, Optional<T> outcome, String userMessage) {
+        Resolution(boolean resolved, @Nullable T outcome, String userMessage) {
             this(resolved, outcome, userMessage, userMessage, List.of());
         }
     }
@@ -194,13 +193,13 @@ final class ApprovalRegistry<D, O> {
     Resolution<O> resolve(String approvalId, D decision, @Nullable String fromId) {
         var p = pending.get(approvalId);
         if (p == null) {
-            return new Resolution<>(false, Optional.empty(), NOT_PENDING);
+            return new Resolution<>(false, null, NOT_PENDING);
         }
         if (p.authorizedUserId() == null || !p.authorizedUserId().equals(fromId)) {
             EventLogger.warn(LOG_CATEGORY, null, channelName,
                     "Rejected approval %s tap from user %s: issued for user %s".formatted(
                             approvalId, fromId, p.authorizedUserId()));
-            return new Resolution<>(false, Optional.empty(), NOT_FOR_YOU);
+            return new Resolution<>(false, null, NOT_FOR_YOU);
         }
         // Won the race? Remove before completing so a double-tap can't resolve twice.
         if (pending.remove(approvalId, p)) {
@@ -213,10 +212,10 @@ final class ApprovalRegistry<D, O> {
             var answers = p.answers();
             var earlier = p.prompt().earlierMessageIds();
             return denied
-                    ? new Resolution<>(true, Optional.of(outcome), answers.deniedAck(), answers.deniedMessage(), earlier)
-                    : new Resolution<>(true, Optional.of(outcome), answers.approvedAck(), answers.approvedMessage(), earlier);
+                    ? new Resolution<>(true, outcome, answers.deniedAck(), answers.deniedMessage(), earlier)
+                    : new Resolution<>(true, outcome, answers.approvedAck(), answers.approvedMessage(), earlier);
         }
-        return new Resolution<>(false, Optional.empty(), NOT_PENDING);
+        return new Resolution<>(false, null, NOT_PENDING);
     }
 
     /**

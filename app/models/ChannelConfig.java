@@ -36,7 +36,7 @@ public class ChannelConfig extends TimestampedModel {
     public String configJson;
 
     @Column(nullable = false)
-    public boolean enabled = false;
+    public boolean enabled;
 
     // Keep the TTL cache coherent with JPA lifecycle. Without this hook a test
     // (or background job) that reads "telegram" before a row exists poisons the

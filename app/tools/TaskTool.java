@@ -348,7 +348,7 @@ public class TaskTool implements ToolRegistry.Tool {
 
     // --- Actions ---
 
-    private String createTask(JsonObject args, Agent agent) {
+    private static String createTask(JsonObject args, Agent agent) {
         var unbuilt = TaskWriteService.unbuiltFieldError(args);
         if (unbuilt != null) return ERR_PREFIX + unbuilt;
         if (choosesAModel(args, agent, null, null)) return ERR_MODEL_IS_MAINS;
@@ -564,12 +564,12 @@ public class TaskTool implements ToolRegistry.Tool {
     /** Parse the optional {@code schedule} shorthand into a spec, or null when absent. Throws
      *  IllegalArgumentException on a malformed schedule (the caller maps it to a tool error).
      *  Extracted to keep {@link #updateTask} under the cognitive-complexity bound (Sonar S3776). */
-    private ScheduleShorthandParser.@Nullable ScheduleSpec resolveScheduleSpec(JsonObject args) {
+    private static ScheduleShorthandParser.@Nullable ScheduleSpec resolveScheduleSpec(JsonObject args) {
         if (!hasValue(args, KEY_SCHEDULE)) return null;
         return TaskScheduleSupport.parse(args.get(KEY_SCHEDULE).getAsString(), optStr(args, KEY_TIMEZONE));
     }
 
-    private String updateTask(JsonObject args, Agent agent) {
+    private static String updateTask(JsonObject args, Agent agent) {
         var unbuilt = TaskWriteService.unbuiltFieldError(args);
         if (unbuilt != null) return ERR_PREFIX + unbuilt;
         if (!hasValue(args, KEY_NAME)) {
@@ -737,7 +737,7 @@ public class TaskTool implements ToolRegistry.Tool {
         return anyChange;
     }
 
-    private String pause(JsonObject args, Agent agent) {
+    private static String pause(JsonObject args, Agent agent) {
         if (!hasValue(args, KEY_NAME)) {
             return ERR_NAME_REQUIRED;
         }
@@ -753,7 +753,7 @@ public class TaskTool implements ToolRegistry.Tool {
                 : "%d tasks named '%s' paused.".formatted(ids.size(), name);
     }
 
-    private String resume(JsonObject args, Agent agent) {
+    private static String resume(JsonObject args, Agent agent) {
         if (!hasValue(args, KEY_NAME)) {
             return ERR_NAME_REQUIRED;
         }
@@ -769,7 +769,7 @@ public class TaskTool implements ToolRegistry.Tool {
                 : "%d tasks named '%s' resumed.".formatted(ids.size(), name);
     }
 
-    private String runNow(JsonObject args, Agent agent) {
+    private static String runNow(JsonObject args, Agent agent) {
         if (!hasValue(args, KEY_NAME)) {
             return ERR_NAME_REQUIRED;
         }
@@ -862,7 +862,7 @@ public class TaskTool implements ToolRegistry.Tool {
         return new RunNowScan(ids, revived, lostIds, paused);
     }
 
-    private String cancelTask(JsonObject args, Agent agent) {
+    private static String cancelTask(JsonObject args, Agent agent) {
         if (!hasValue(args, KEY_NAME)) {
             return ERR_NAME_REQUIRED;
         }
@@ -911,7 +911,7 @@ public class TaskTool implements ToolRegistry.Tool {
      * delete does, so runNow cannot revive them as it can a canceled task. Agent-scoped — one agent cannot delete
      * another agent's tasks of the same name.
      */
-    private String deleteTask(JsonObject args, Agent agent) {
+    private static String deleteTask(JsonObject args, Agent agent) {
         if (!hasValue(args, KEY_NAME)) {
             return ERR_NAME_REQUIRED;
         }

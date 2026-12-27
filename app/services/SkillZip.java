@@ -7,8 +7,8 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.regex.Pattern;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
@@ -97,9 +97,9 @@ public final class SkillZip {
 
     private static Path skillRoot(Path root) throws IOException {
         if (Files.isRegularFile(root.resolve(SKILL_MD))) return root;
-        var folders = new ArrayList<Path>();
+        List<Path> folders;
         try (var top = Files.list(root)) {
-            top.forEach(folders::add);
+            folders = top.toList();
         }
         if (folders.size() == 1 && Files.isRegularFile(folders.getFirst().resolve(SKILL_MD))) return folders.getFirst();
         throw new IllegalArgumentException("the zip has no SKILL.md at its top or in a single top folder");

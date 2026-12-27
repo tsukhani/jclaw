@@ -5,7 +5,6 @@ import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.context.Scope;
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import play.mvc.Http;
 import services.telemetry.GenAiAttributes;
@@ -129,7 +128,7 @@ public final class LatencyTrace {
      * don't have a pre-runner timestamp (Telegram polling, scheduled tasks)
      * pass {@code null} — every other segment is still captured.
      */
-    public static @NonNull LatencyTrace forTurn(@Nullable String channel, @Nullable Long acceptedAtNs) {
+    public static LatencyTrace forTurn(@Nullable String channel, @Nullable Long acceptedAtNs) {
         return new LatencyTrace(channel, acceptedAtNs == null ? 0L : acceptedAtNs);
     }
 
@@ -156,7 +155,7 @@ public final class LatencyTrace {
     }
 
     /** Record a named mark. First writer wins; subsequent calls are no-ops. */
-    public void mark(@NonNull String name) {
+    public void mark(String name) {
         if (marks.putIfAbsent(name, System.nanoTime()) == null) {
             span.addEvent(name);
         }
@@ -283,7 +282,7 @@ public final class LatencyTrace {
      */
     @MustBeClosed
     @SuppressWarnings("MustBeClosed") // the Scope is closed by the Binding this returns
-    public static @NonNull Binding bind(@Nullable LatencyTrace trace) {
+    public static Binding bind(@Nullable LatencyTrace trace) {
         var prev = CURRENT.get();
         if (trace == null) CURRENT.remove();
         else CURRENT.set(trace);

@@ -120,7 +120,7 @@ public final class BodyFields {
             int colon = line.indexOf(':');
             if (colon < 0 || !line.substring(0, colon).strip().equalsIgnoreCase("Content-Disposition")) continue;
             var m = PART_NAME.matcher(line.substring(colon + 1));
-            if (m.find()) return m.group(1) != null ? m.group(1) : m.group(2);
+            if (m.find()) return m.group(m.group(1) != null ? 1 : 2);
         }
         return null;
     }

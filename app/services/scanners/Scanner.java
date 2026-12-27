@@ -2,7 +2,6 @@ package services.scanners;
 
 import org.jspecify.annotations.Nullable;
 
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Hash-based malware scanner contract. Every scanner takes a SHA-256 and returns
@@ -53,18 +52,5 @@ public interface Scanner {
     /** Parse an integer from a config string, falling back to the default on failure. */
     static int parseInt(String s, int fallback) {
         try { return Integer.parseInt(s); } catch (NumberFormatException _) { return fallback; }
-    }
-
-    /**
-     * Reusable one-shot warning guard. Ensures a warning is emitted at most
-     * once per JVM lifetime: callers gate their {@code warn(...)} on
-     * {@link #shouldWarn()}.
-     */
-    class OneShotWarning {
-        private final AtomicBoolean warned = new AtomicBoolean(false);
-
-        public boolean shouldWarn() {
-            return warned.compareAndSet(false, true);
-        }
     }
 }

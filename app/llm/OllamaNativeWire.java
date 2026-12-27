@@ -276,7 +276,7 @@ public final class OllamaNativeWire implements ChatWire {
      * A field the daemon did not report — the three ollama.com omits — is absent from the
      * metrics, so the popover shows what the daemon said rather than a zero it never did.
      */
-    Usage usageOf(JsonObject done, @Nullable String channel) {
+    static Usage usageOf(JsonObject done, @Nullable String channel) {
         int prompt = intOf(done, "prompt_eval_count");
         int completion = intOf(done, "eval_count");
         var metrics = new LinkedHashMap<String, Double>();
@@ -319,7 +319,7 @@ public final class OllamaNativeWire implements ChatWire {
                 onComplete, onError, publishCancel, channel);
     }
 
-    private ChatCompletionChunk toChunk(JsonObject obj, AtomicInteger nextToolCallIndex, AtomicBoolean sawToolCalls,
+    private static ChatCompletionChunk toChunk(JsonObject obj, AtomicInteger nextToolCallIndex, AtomicBoolean sawToolCalls,
                                         @Nullable String channel) {
         var message = obj.has(JSON_MESSAGE) && obj.get(JSON_MESSAGE).isJsonObject()
                 ? obj.getAsJsonObject(JSON_MESSAGE) : new JsonObject();

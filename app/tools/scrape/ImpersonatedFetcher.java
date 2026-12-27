@@ -5,6 +5,7 @@ import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
+import org.jspecify.annotations.Nullable;
 import services.FetchSidecarManager;
 import services.LocalSidecarDaemon;
 import services.scrape.ScrapeSidecarException;
@@ -69,8 +70,8 @@ public final class ImpersonatedFetcher {
     }
 
     /** As {@link #transport()}, going out through {@code proxy} whatever the setting says by then. */
-    public static WebExtraction.Transport transport(Optional<ScrapeProxy> proxy) {
-        return transport(() -> proxy);
+    public static WebExtraction.Transport transport(@Nullable ScrapeProxy proxy) {
+        return transport(() -> Optional.ofNullable(proxy));
     }
 
     private static WebExtraction.Transport transport(Supplier<Optional<ScrapeProxy>> proxy) {
@@ -157,7 +158,7 @@ public final class ImpersonatedFetcher {
     }
 
     /** As {@link #fetch(String, Map)}, through the proxy a crawl pinned when it started. */
-    public static WebExtraction.FetchResult fetch(String url, Map<String, String> headers, Optional<ScrapeProxy> proxy)
+    public static WebExtraction.FetchResult fetch(String url, Map<String, String> headers, @Nullable ScrapeProxy proxy)
             throws IOException {
         return WebExtraction.fetch(url, headers, transport(proxy));
     }

@@ -118,7 +118,7 @@ public final class JsonCompressor implements ContentCompressor {
      * Items that look like errors/anomalies are never elided — surfacing a
      * failure buried at index 400 is the whole point of content-awareness.
      */
-    private boolean isAnomaly(JsonElement item) {
+    private static boolean isAnomaly(JsonElement item) {
         var s = item.toString().toLowerCase(Locale.ROOT);
         return s.contains("error") || s.contains("fail")
                 || s.contains("exception") || s.contains("\"warn");
@@ -143,7 +143,7 @@ public final class JsonCompressor implements ContentCompressor {
      * kept verbatim: they carry no redundancy to squeeze and the LLM may need
      * to reference them exactly. Heuristic: long, space-free, identifier-shaped.
      */
-    private boolean isHighEntropy(String s) {
+    private static boolean isHighEntropy(String s) {
         if (s.length() < 16 || s.indexOf(' ') >= 0) return false;
         return s.matches("[A-Za-z0-9_\\-:./+=]{16,}");
     }

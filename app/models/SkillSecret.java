@@ -99,7 +99,7 @@ public class SkillSecret extends Model {
      */
     @Column(name = "cookie_jar", nullable = false)
     @ColumnDefault("false")
-    public boolean jar = false;
+    public boolean jar;
 
     /**
      * When the secrets proxy last stored a value taken under the capture rule, or a jar's cookies from a

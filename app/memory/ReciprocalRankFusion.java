@@ -56,7 +56,7 @@ public final class ReciprocalRankFusion {
         // Descending by fused score; ties broken by id for deterministic output.
         fused.sort((a, b) -> {
             int byScore = Double.compare(b.getValue(), a.getValue());
-            return byScore != 0 ? byScore : Long.compare(a.getKey(), b.getKey());
+            return byScore == 0 ? Long.compare(a.getKey(), b.getKey()) : byScore;
         });
         double top = fused.getFirst().getValue();
         return fused.stream().map(e -> new Ranked(e.getKey(), e.getValue() / top)).toList();

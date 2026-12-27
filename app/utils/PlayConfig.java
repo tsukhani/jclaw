@@ -1,6 +1,5 @@
 package utils;
 
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import play.Play;
 import services.EventLogger;
@@ -20,7 +19,7 @@ public final class PlayConfig {
     private PlayConfig() {}
 
     /** Parse {@code key} as an int, or {@code fallback} if absent/blank/invalid; an invalid value is reported. */
-    public static int intOr(@NonNull String key, int fallback) {
+    public static int intOr(String key, int fallback) {
         var raw = Play.configuration.getProperty(key);
         if (raw == null || raw.isBlank()) return fallback;
         try {
@@ -32,7 +31,7 @@ public final class PlayConfig {
     }
 
     /** {@link #intOr}, also rejecting — and reporting — a value below {@code min}. */
-    public static int intAtLeast(@NonNull String key, int min, int fallback) {
+    public static int intAtLeast(String key, int min, int fallback) {
         var raw = Play.configuration.getProperty(key);
         if (raw == null || raw.isBlank()) return fallback;
         try {
@@ -46,7 +45,7 @@ public final class PlayConfig {
     }
 
     /** Parse {@code key} as a long, or {@code fallback} if absent/blank/invalid; an invalid value is reported. */
-    public static long longOr(@NonNull String key, long fallback) {
+    public static long longOr(String key, long fallback) {
         var raw = Play.configuration.getProperty(key);
         if (raw == null || raw.isBlank()) return fallback;
         try {

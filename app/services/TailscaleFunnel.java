@@ -129,13 +129,13 @@ public final class TailscaleFunnel {
      *  this instead of the config table so shutdown needs no database (JCLAW-1143), and it is also the
      *  question teardown actually has: an operator who toggles the config off while a funnel is live
      *  would otherwise leave it running with nothing to tear it down. */
-    private static volatile boolean funnelStartedHere = false;
+    private static volatile boolean funnelStartedHere;
 
     /** Serializes every funnel change: the boot reconcile runs after the port opens (JF-16), so a
      *  toggle or a stop can land mid-enable and must not finish before it. */
     private static final ReentrantLock MUTATION = new ReentrantLock();
     /** Set once teardown begins, so an enable still queued behind the lock cannot reopen the funnel. */
-    private static volatile boolean stopping = false;
+    private static volatile boolean stopping;
 
     /** Start funneling {@code localPort} to the public internet (idempotent). */
     public static boolean enable(int localPort) {

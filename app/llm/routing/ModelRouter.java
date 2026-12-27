@@ -22,6 +22,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * The {@code router/auto} virtual model (JCLAW-1222): picks a concrete model per turn from the
@@ -247,10 +248,8 @@ public final class ModelRouter {
      */
     private static List<Choice> orderByPayment(List<Choice> choices, RouterPolicy policy) {
         if (!policy.preferPrepaid()) return new ArrayList<>(choices);
-        var ordered = new ArrayList<Choice>(choices.size());
-        choices.stream().filter(Choice::prepaid).forEach(ordered::add);
-        choices.stream().filter(c -> !c.prepaid()).forEach(ordered::add);
-        return ordered;
+        return choices.stream().sorted(Comparator.comparing(Choice::prepaid).reversed())
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     /** True when last turn's model kept the lead, which is what protects the provider's prompt cache. */
@@ -360,7 +359,7 @@ public final class ModelRouter {
                                            List<String> skipped) {
         var kept = choices.stream().filter(test).toList();
         if (kept.isEmpty() || kept.size() == choices.size()) return choices;
-        choices.stream().filter(test.negate()).forEach(c -> skipped.add(c.candidate().describe() + ": " + reason));
+        skipped.addAll(choices.stream().filter(test.negate()).map(c -> c.candidate().describe() + ": " + reason).toList());
         return kept;
     }
 

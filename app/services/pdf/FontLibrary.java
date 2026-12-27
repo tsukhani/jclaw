@@ -90,7 +90,7 @@ public final class FontLibrary {
         return null;
     }
 
-    Candidate bundled() {
+    static Candidate bundled() {
         return BUNDLED;
     }
 

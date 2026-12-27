@@ -235,7 +235,7 @@ public class UserGuideTool implements ToolRegistry.Tool {
         return out;
     }
 
-    private List<Section> splitIntoSections(String page, String content) {
+    private static List<Section> splitIntoSections(String page, String content) {
         var sections = new ArrayList<Section>();
         var link = pageLink(page);
         var pageTitle = pageTitle(page, content);
@@ -255,7 +255,7 @@ public class UserGuideTool implements ToolRegistry.Tool {
         return sections;
     }
 
-    private void flush(List<Section> out, String page, String pageTitle, String link,
+    private static void flush(List<Section> out, String page, String pageTitle, String link,
                        @Nullable String heading, StringBuilder body) {
         var text = body.toString().strip();
         if (heading == null && text.isEmpty()) {
@@ -308,7 +308,7 @@ public class UserGuideTool implements ToolRegistry.Tool {
      * query's distinct terms outranks one that merely repeats a single term,
      * and a term appearing in the heading counts for more than in the body.
      */
-    private double score(Section s, List<String> distinctTerms) {
+    private static double score(Section s, List<String> distinctTerms) {
         var headingLower = s.heading().toLowerCase();
         var bodyLower = s.text().toLowerCase();
         double score = 0;

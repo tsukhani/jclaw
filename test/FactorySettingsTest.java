@@ -1,3 +1,4 @@
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import play.test.UnitTest;
@@ -8,7 +9,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.OptionalInt;
 import java.util.stream.IntStream;
 
 /** {@link FactoryHome}'s settings grammar, validation, atomic rewrite and sandbox-to-story lookup (JCLAW-1392). */
@@ -17,17 +17,17 @@ class FactorySettingsTest extends UnitTest {
     @TempDir
     Path dir;
 
-    private static String check(String key, String value, OptionalInt cpus) {
+    private static String check(String key, String value, @Nullable Integer cpus) {
         return FactoryHome.validate(Map.of(key, value), cpus);
     }
 
     @Test
     void integerKeysAcceptOneAndRefuseZero() {
         for (var key : new String[] {"FACTORY_MAX_PARALLEL", "FACTORY_CPUS", "FACTORY_POLL_SECONDS"}) {
-            assertNull(check(key, "1", OptionalInt.empty()), key);
-            assertNull(check(key, "2147483647", OptionalInt.empty()), key);
+            assertNull(check(key, "1", null), key);
+            assertNull(check(key, "2147483647", null), key);
             for (var bad : new String[] {"0", "-1", "1.5", "abc", " 2", "2 ", "", "+2", "2147483648"}) {
-                var err = check(key, bad, OptionalInt.empty());
+                var err = check(key, bad, null);
                 assertNotNull(err, () -> key + "=" + bad);
                 assertTrue(err.contains(key), err);
             }
@@ -36,24 +36,24 @@ class FactorySettingsTest extends UnitTest {
 
     @Test
     void cpusIsCappedByTheDockerCountWhenKnown() {
-        assertNull(check("FACTORY_CPUS", "8", OptionalInt.of(8)));
-        assertNull(check("FACTORY_CPUS", "1", OptionalInt.of(8)));
-        assertNotNull(check("FACTORY_CPUS", "9", OptionalInt.of(8)));
-        assertNull(check("FACTORY_CPUS", "64", OptionalInt.empty()));
+        assertNull(check("FACTORY_CPUS", "8", 8));
+        assertNull(check("FACTORY_CPUS", "1", 8));
+        assertNotNull(check("FACTORY_CPUS", "9", 8));
+        assertNull(check("FACTORY_CPUS", "64", null));
         // The cap is CPUS-only.
-        assertNull(check("FACTORY_MAX_PARALLEL", "9", OptionalInt.of(8)));
+        assertNull(check("FACTORY_MAX_PARALLEL", "9", 8));
     }
 
     @Test
     void modelMustBeNonBlankAndUnknownKeysAreRefused() {
-        assertNull(check("FACTORY_MODEL", "claude-opus-5-5", OptionalInt.empty()));
-        assertNotNull(check("FACTORY_MODEL", "", OptionalInt.empty()));
-        assertNotNull(check("FACTORY_MODEL", "   ", OptionalInt.empty()));
-        assertNotNull(check("FACTORY_MODEL", "a\nFACTORY_CPUS=99", OptionalInt.empty()));
-        var err = check("FACTORY_HOME", "/tmp", OptionalInt.empty());
+        assertNull(check("FACTORY_MODEL", "claude-opus-5-5", null));
+        assertNotNull(check("FACTORY_MODEL", "", null));
+        assertNotNull(check("FACTORY_MODEL", "   ", null));
+        assertNotNull(check("FACTORY_MODEL", "a\nFACTORY_CPUS=99", null));
+        var err = check("FACTORY_HOME", "/tmp", null);
         assertNotNull(err);
         assertTrue(err.contains("FACTORY_HOME"), err);
-        assertNotNull(FactoryHome.validate(Map.of(), OptionalInt.empty()));
+        assertNotNull(FactoryHome.validate(Map.of(), null));
     }
 
     @Test

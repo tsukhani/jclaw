@@ -110,7 +110,7 @@ public class MessageAttachment extends Model {
      *  populated table (existing rows default false without a manual migration). */
     @Column(nullable = false)
     @ColumnDefault("false")
-    public boolean generated = false;
+    public boolean generated;
 
     /** JCLAW-227: JSON metadata for a generated image (prompt, model, provider, seed) — surfaced in the
      *  chat UI tooltip. Null for uploaded attachments. Nullable TEXT, mirroring {@link #caption} etc. */
@@ -138,7 +138,7 @@ public class MessageAttachment extends Model {
      *  keeps the ALTER safe on the populated table — existing rows default false without a migration. */
     @Column(nullable = false)
     @ColumnDefault("false")
-    public boolean deleted = false;
+    public boolean deleted;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     public Instant createdAt;

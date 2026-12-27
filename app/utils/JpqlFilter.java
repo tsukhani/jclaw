@@ -1,6 +1,5 @@
 package utils;
 
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -29,7 +28,7 @@ public final class JpqlFilter {
     private int idx = 1;
 
     /** Add an equality predicate if the value is non-null (and non-blank for strings). */
-    public @NonNull JpqlFilter eq(@NonNull String field, @Nullable Object value) {
+    public JpqlFilter eq(String field, @Nullable Object value) {
         return add("%1$s = ?%2$d", field, value);
     }
 
@@ -44,37 +43,37 @@ public final class JpqlFilter {
      * @param value value to exclude; null/blank skips the predicate entirely
      * @return this filter for chaining
      */
-    public @NonNull JpqlFilter notEqOrNull(@NonNull String field, @Nullable Object value) {
+    public JpqlFilter notEqOrNull(String field, @Nullable Object value) {
         return add("(%1$s IS NULL OR %1$s <> ?%2$d)", field, value);
     }
 
     /** Add a LIKE predicate if the value is non-null and non-blank. */
-    public @NonNull JpqlFilter like(@NonNull String field, @Nullable String value) {
+    public JpqlFilter like(String field, @Nullable String value) {
         return add("%1$s LIKE ?%2$d", field, value);
     }
 
     /** Add a >= predicate if the value is non-null. */
-    public @NonNull JpqlFilter gte(@NonNull String field, @Nullable Object value) {
+    public JpqlFilter gte(String field, @Nullable Object value) {
         return add("%1$s >= ?%2$d", field, value);
     }
 
     /** Add a {@code <=} predicate if the value is non-null. */
-    public @NonNull JpqlFilter lte(@NonNull String field, @Nullable Object value) {
+    public JpqlFilter lte(String field, @Nullable Object value) {
         return add("%1$s <= ?%2$d", field, value);
     }
 
     /** Add a strict {@code >} predicate if the value is non-null. */
-    public @NonNull JpqlFilter gt(@NonNull String field, @Nullable Object value) {
+    public JpqlFilter gt(String field, @Nullable Object value) {
         return add("%1$s > ?%2$d", field, value);
     }
 
     /** Add a strict {@code <} predicate if the value is non-null. */
-    public @NonNull JpqlFilter lt(@NonNull String field, @Nullable Object value) {
+    public JpqlFilter lt(String field, @Nullable Object value) {
         return add("%1$s < ?%2$d", field, value);
     }
 
     /** Returns the WHERE clause body (without the "WHERE" keyword), or empty string if no filters. */
-    public @NonNull String toWhereClause() {
+    public String toWhereClause() {
         return String.join(" AND ", clauses);
     }
 
@@ -84,12 +83,12 @@ public final class JpqlFilter {
     }
 
     /** Returns the parameter values in positional order. */
-    public Object @NonNull [] params() {
+    public Object [] params() {
         return params.toArray();
     }
 
     /** Returns the parameter values as a list. */
-    public @NonNull List<Object> paramList() {
+    public List<Object> paramList() {
         return List.copyOf(params);
     }
 

@@ -1,6 +1,5 @@
 package utils;
 
-import org.jspecify.annotations.NonNull;
 
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -42,13 +41,13 @@ public final class ErrorTemplates {
      * <p>Never null and never throws — see the class note on why the failure path must not have
      * its own failure mode.
      */
-    public static ErrorTemplate forCode(@NonNull String code) {
+    public static ErrorTemplate forCode(String code) {
         var known = BY_CODE.get(code);
         return known != null ? known : fallback(code);
     }
 
     /** Whether {@code code} has a specific template, as opposed to falling back. */
-    public static boolean isRegistered(@NonNull String code) {
+    public static boolean isRegistered(String code) {
         return BY_CODE.containsKey(code);
     }
 

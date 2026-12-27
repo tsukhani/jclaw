@@ -38,7 +38,7 @@ public class AgentBinding extends Model {
     public String peerId;
 
     @Column(nullable = false)
-    public int priority = 0;
+    public int priority;
 
     public static AgentBinding findByChannelAndPeer(String channelType, String peerId) {
         return AgentBinding.find(

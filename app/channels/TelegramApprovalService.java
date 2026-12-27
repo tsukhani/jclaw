@@ -9,7 +9,6 @@ import services.EventLogger;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -353,6 +352,6 @@ public final class TelegramApprovalService {
      * @param messageText what the tapped message becomes when {@code resolved}, unless it is deleted
      * @param earlierMessageIds the ids of the messages the prompt took before the tapped one
      */
-    public record Resolution(boolean resolved, Optional<Outcome> outcome, String userMessage, String messageText,
+    public record Resolution(boolean resolved, @Nullable Outcome outcome, String userMessage, String messageText,
                              List<String> earlierMessageIds) {}
 }

@@ -60,7 +60,7 @@ public final class PagedJpqlQuery<T> {
     private String orderBy = "";
     private List<?> positional = List.of();
     private final Map<String, Object> named = new LinkedHashMap<>();
-    private int offset = 0;
+    private int offset;
     private int limit = MAX_LIMIT;
 
     private PagedJpqlQuery(Class<T> type, String entityAndAlias, String alias) {

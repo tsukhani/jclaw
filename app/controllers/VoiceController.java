@@ -353,10 +353,10 @@ public class VoiceController extends WebSocketController {
             discardSessionConversation(superseded == null ? null : superseded.binding);
             boolean modelHearsAudio = modelHearsAudioAtInit(binding);
             if (!modelHearsAudio) prewarmAsr(asr);
-            boolean partialsOn = !"false".equalsIgnoreCase(ConfigService.get(VoiceSettings.PARTIALS_ENABLED))
-                    && !modelHearsAudio;
+            boolean partialsOff = "false".equalsIgnoreCase(ConfigService.get(VoiceSettings.PARTIALS_ENABLED))
+                    || modelHearsAudio;
             var interimBusy = new AtomicBoolean(false);
-            VoiceSession.Partial partialSink = !partialsOn ? null : wav -> {
+            VoiceSession.Partial partialSink = partialsOff ? null : wav -> {
                 if (!interimBusy.compareAndSet(false, true)) return; // one interim at a time
                 Thread.ofVirtual().name("voice-partial").start(() -> {
                     try {

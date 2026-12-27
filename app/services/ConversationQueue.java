@@ -351,14 +351,14 @@ public class ConversationQueue {
     static class QueueState {
         /** In run order, paused requests in their places; guarded by this state's lock. */
         final List<Waiting> pending = new ArrayList<>();
-        boolean processing = false; // all reads/writes guarded by synchronized(this)
+        boolean processing; // all reads/writes guarded by synchronized(this)
         /**
          * The flag a Telegram, Slack or WhatsApp turn streams on ({@link #cancellationFlag}): a {@link #stop} of that
          * turn sets and replaces it, and a drain renews it when set.
          */
         volatile AtomicBoolean cancelled = new AtomicBoolean(false);
         /** Renewed on every acquire and every {@link #stop}; a release carrying another value is a no-op. */
-        long generation = 0;
+        long generation;
         /** The current owner's own cancel flag, which {@link #stop} flips; set on every acquire and hand-over. */
         @Nullable AtomicBoolean ownerCancel;
         /** The current owner's {@link #ownerTurn id}, renewed with {@link #ownerCancel}; 0 while no turn owns it. */

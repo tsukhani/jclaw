@@ -1,7 +1,6 @@
 package utils;
 
 import com.google.gson.Gson;
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import play.mvc.Http;
 import play.mvc.results.RenderJson;
@@ -191,7 +190,7 @@ public final class ApiResponses {
      * @param code       stable, machine-readable error code (snake or kebab case)
      * @param message    human-readable error message
      */
-    public static void error(int httpStatus, @NonNull String code, @NonNull String message) {
+    public static void error(int httpStatus, String code, String message) {
         Http.Response.current().status = httpStatus;
         throw new RenderJson(GSON.toJson(errorBody(code, message)));
     }
@@ -205,7 +204,7 @@ public final class ApiResponses {
      *
      * @param kv alternating key/value pairs (even length required)
      */
-    public static void error(int httpStatus, @NonNull String code, @NonNull String message, Object... kv) {
+    public static void error(int httpStatus, String code, String message, Object... kv) {
         if (kv.length % 2 != 0) {
             throw new IllegalArgumentException("ApiResponses.error(kv) requires an even number of extra arguments");
         }
@@ -228,7 +227,7 @@ public final class ApiResponses {
      * @param code       stable, machine-readable error code
      * @param message    human-readable error message
      */
-    public static void errorAndLog(@Nullable Throwable t, int httpStatus, @NonNull String code, @NonNull String message) {
+    public static void errorAndLog(@Nullable Throwable t, int httpStatus, String code, String message) {
         EventLogger.error(LOG_CATEGORY, message, t);
         Http.Response.current().status = httpStatus;
         throw new RenderJson(GSON.toJson(errorBody(code, message)));
@@ -253,8 +252,8 @@ public final class ApiResponses {
      * input. {@code code} stays the wire value the SPA branches on, so attaching a specific
      * template never moves a client off its existing branch.
      */
-    public static void errorWithTemplate(int httpStatus, @NonNull String code,
-                                         @NonNull String message, @NonNull ErrorTemplate template) {
+    public static void errorWithTemplate(int httpStatus, String code,
+                                         String message, ErrorTemplate template) {
         Http.Response.current().status = httpStatus;
         var body = errorBody(code, message);
         body.put("template", templateBody(template));

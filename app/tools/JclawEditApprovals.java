@@ -619,8 +619,8 @@ public final class JclawEditApprovals {
         closed.addAll(fence.hiddenInside());
         var names = new ArrayList<String>();
         try (var entries = Files.list(checkout)) {
-            entries.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) && !closed.contains(p))
-                    .forEach(p -> names.add(p.getFileName().toString()));
+            names.addAll(entries.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) && !closed.contains(p))
+                    .map(p -> p.getFileName().toString()).toList());
         } catch (IOException e) {
             EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL, "Could not list " + checkout + ": " + e.getMessage());
         }

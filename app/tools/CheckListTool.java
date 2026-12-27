@@ -232,9 +232,7 @@ public class CheckListTool implements ToolRegistry.Tool {
         for (var el : items) {
             var item = el.getAsJsonObject();
             var status = JsonArgs.optString(item, FIELD_STATUS, "pending");
-            var text = "in_progress".equals(status)
-                    ? JsonArgs.optString(item, FIELD_ACTIVE_FORM, "")
-                    : JsonArgs.optString(item, FIELD_CONTENT, "");
+            var text = JsonArgs.optString(item, "in_progress".equals(status) ? FIELD_ACTIVE_FORM : FIELD_CONTENT, "");
             lines.append("- [").append(status.replace('_', ' ')).append("] ").append(text).append('\n');
         }
         return "\n" + REMINDER_HEADING + "\n" + note + lines;

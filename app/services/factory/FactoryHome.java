@@ -16,7 +16,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
-import java.util.OptionalInt;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -148,9 +147,9 @@ public final class FactoryHome {
     /**
      * Why {@code updates} cannot be written, or null when every entry is valid.
      *
-     * @param dockerCpus the Docker VM's CPU count, empty when unknown
+     * @param dockerCpus the Docker VM's CPU count, null when unknown
      */
-    public static @Nullable String validate(Map<String, String> updates, OptionalInt dockerCpus) {
+    public static @Nullable String validate(Map<String, String> updates, @Nullable Integer dockerCpus) {
         if (updates.isEmpty()) return "No settings given; accepted keys are " + String.join(", ", SETTINGS.keySet()) + ".";
         for (var e : updates.entrySet()) {
             var key = e.getKey();
@@ -166,8 +165,8 @@ public final class FactoryHome {
             }
             var n = positiveInt(value);
             if (n == null) return key + " must be a positive integer.";
-            if (KEY_CPUS.equals(key) && dockerCpus.isPresent() && n > dockerCpus.getAsInt()) {
-                return KEY_CPUS + " must be at most the Docker VM's CPU count (" + dockerCpus.getAsInt() + ").";
+            if (KEY_CPUS.equals(key) && dockerCpus != null && n > dockerCpus) {
+                return KEY_CPUS + " must be at most the Docker VM's CPU count (" + dockerCpus + ").";
             }
         }
         return null;

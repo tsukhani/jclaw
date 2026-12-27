@@ -1,7 +1,6 @@
 package utils;
 
 import llm.LlmProvider;
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Map;
@@ -39,10 +38,10 @@ public final class ChannelErrorTemplates {
     public static final String WHATSAPP_OUTSIDE_WINDOW = "whatsapp_outside_window";
 
     /**
-     * Meta's error code for a free-form message sent outside the 24-hour customer-service window.
+     * Meta's error 131047, for a free-form message sent outside the 24-hour customer-service window.
      * A business rule, not a fault: Meta requires an approved template to reopen the conversation.
      */
-    public static final int META_OUTSIDE_WINDOW = 131047;
+    public static final int META_OUTSIDE_WINDOW = 131_047;
 
     private ChannelErrorTemplates() {}
 
@@ -107,7 +106,7 @@ public final class ChannelErrorTemplates {
      *
      * @param maxChars the channel's hard message cap
      */
-    public static String render(@NonNull ErrorTemplate template, @NonNull ErrorRendering mode,
+    public static String render(ErrorTemplate template, ErrorRendering mode,
                                 int maxChars) {
         var full = mode.render(template);
         if (full.length() <= maxChars) return full;

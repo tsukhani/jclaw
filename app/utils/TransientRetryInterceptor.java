@@ -2,7 +2,6 @@ package utils;
 
 import okhttp3.Interceptor;
 import okhttp3.Response;
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import javax.net.ssl.SSLException;
@@ -50,7 +49,8 @@ public final class TransientRetryInterceptor implements Interceptor {
     private static final Duration MAX_TOTAL_BACKOFF = Duration.ofSeconds(6);
 
     @Override
-    public @NonNull Response intercept(Chain chain) throws IOException {
+    @SuppressWarnings("java:S6665") // the @NotNull it names is OkHttp's own, on the method this overrides
+    public Response intercept(Chain chain) throws IOException {
         var request = chain.request();
         // Only idempotent methods. Everything on this lane is a GET today; the guard is
         // here so that stays true if it ever is not.

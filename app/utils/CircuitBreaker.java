@@ -1,6 +1,5 @@
 package utils;
 
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import services.BreakerAlarms;
 import services.EventLogger;
@@ -374,7 +373,7 @@ public final class CircuitBreaker {
         dispatch(transition);
     }
 
-    public synchronized @NonNull State state() {
+    public synchronized State state() {
         return state;
     }
 
@@ -399,7 +398,7 @@ public final class CircuitBreaker {
         return left > 0L ? Duration.ofNanos(left) : Duration.ZERO;
     }
 
-    public synchronized @NonNull Stats stats() {
+    public synchronized Stats stats() {
         return new Stats(state, count, failures, slowCalls, lastReason);
     }
 

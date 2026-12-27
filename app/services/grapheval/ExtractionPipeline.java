@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
+import java.time.Month;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -90,7 +91,7 @@ public final class ExtractionPipeline {
     /** The lowest threshold a relation can write at; below it nothing is qualified. */
     public static final double KEPT = Collections.min(GraphEvalScorer.THRESHOLDS);
     /** The anchor of a case or run built without one. */
-    public static final LocalDate DEFAULT_ANCHOR = LocalDate.of(2026, 2, 15);
+    public static final LocalDate DEFAULT_ANCHOR = LocalDate.of(2026, Month.FEBRUARY, 15);
     /** Where the pair filter splits a memory into clauses. */
     public static final String CLAUSE_BOUNDARY =
             "[.;:!?](?=\\s|$)|,\\s+(?:but|while|whereas|although|though|because)\\b";
@@ -1281,7 +1282,7 @@ public final class ExtractionPipeline {
         TemporalExpressions.UNFAVORABLE_FRAMES
                 .forEach(f -> out.add("unfavorable " + f.ending() + " " + f.pattern().pattern()));
         CandidateGenerator.FRAME_ADVERBS.forEach(a -> out.add("adverb " + a));
-        CandidateGenerator.FRAME_AUXILIARIES.stream().sorted().forEach(a -> out.add("auxiliary " + a));
+        out.addAll(CandidateGenerator.FRAME_AUXILIARIES.stream().sorted().map(a -> "auxiliary " + a).toList());
         out.add("ending-word " + CandidateGenerator.ENDING_WORD.pattern());
         out.add("like " + CandidateGenerator.LIKE.pattern());
         out.add("clause " + CLAUSE_BOUNDARY);

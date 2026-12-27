@@ -278,7 +278,7 @@ public final class EntityResolver {
                 return Long.compare(a, b);
             }
             int c = Double.compare(y, x);
-            return c != 0 ? c : Long.compare(a, b);
+            return c == 0 ? Long.compare(a, b) : c;
         });
         return out;
     }

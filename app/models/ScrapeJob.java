@@ -101,7 +101,7 @@ public class ScrapeJob extends Model {
     @ColumnDefault("0")
     public int interruptions;
 
-    @Column(name = "stop_reason", length = 255)
+    @Column(name = "stop_reason")
     public String stopReason;
 
     @Column(name = "error_message", columnDefinition = "TEXT")

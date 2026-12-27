@@ -1,9 +1,9 @@
 ---
 name: sonar-audit
-description: "Read-only audit of every SonarQube issue abundent:jclaw holds as accepted or false positive: which marks still hold, which carry the wrong status, which should now be fixed. Periodic, never part of a release."
+description: "Read-only audit of every SonarQube issue abundent:jclaw holds as accepted or false positive (which marks still hold, which carry the wrong status, which should now be fixed), and of the Java rules that are off with no reason written down. Periodic, never part of a release."
 category: Quality
 tags: [sonarqube, quality, audit, triage, report]
-argument-hint: "[empty | accepted | false-positive | <rule-key> | <path>]"
+argument-hint: "[empty | accepted | false-positive | rules | <rule-key> | <path>]"
 ---
 
 **SonarQube Resolved-Issue Audit (report only)**
@@ -14,8 +14,9 @@ argument-hint: "[empty | accepted | false-positive | <rule-key> | <path>]"
 
 **Arguments** — `$ARGUMENTS` may be:
 
-- *(empty)* → every issue resolved as ACCEPTED or FALSE_POSITIVE.
+- *(empty)* → every issue resolved as ACCEPTED or FALSE_POSITIVE, and the undecided rules.
 - `accepted` or `false-positive` → only that status.
+- `rules` → only the undecided rules (Phase 3), as after a Sonar upgrade.
 - a rule key (e.g. `java:S3776`) → only that rule's marks, of both statuses.
 - a path (e.g. `app/services`, `frontend/components/settings`) → only marks on files under it.
 
@@ -47,9 +48,18 @@ Rules for judging:
 - **Large groups.** A rule with dozens of marks (`java:S6126`, `java:S3776`) shares one reason only where each instance is the same pattern: check each, and split the group where they differ.
 - The evaluation can be split across subagents, one rule group each, each returning its recommendations and reasons; none of them edits anything either.
 
-**Phase 3 — Report**
+**Phase 3 — Undecided rules** (the empty run and `rules` only)
 
-4. Lead with the totals: issues audited, and how many are recommended KEEP, CORRECT, FIX and REDESIGN.
+JClaw's Java profile is a copy with no parent, so a rule a Sonar upgrade brings stays off until someone decides (JF-1436). Run `node bin/sonar-java-rules.mjs`, which compares the rules that are off with `.claude/audit/sonar-java-rules-off.txt`. For each it names as undecided, read `mcp__sonarqube__show_rule` and find what it would report here: search the tree where a search can tell, and otherwise say it is not measured. Recommend one of two, by the operator's rule that a Sonar rule which makes the code cleaner, or uses what Java 25 offers, is on:
+
+- **ON** — with the hits to fix first, since Jenkins passes `main` only with no open issue, or none.
+- **OFF** — with the reason, as the line the list would carry. That a rule reports late, or that nothing checks it before Sonar does, is no reason.
+
+A rule listed as off that is on, or gone from Sonar, is a line to delete.
+
+**Phase 4 — Report**
+
+4. Lead with the totals: issues audited, how many are recommended KEEP, CORRECT, FIX and REDESIGN, and how many rules are undecided, each named with its recommendation.
 5. Then one table per status in scope, a row per rule: the count, the split across the four recommendations, and the shared reason for each KEEP group. Under it, every CORRECT, FIX and REDESIGN issue with its key, file and line, the reason, and for a FIX the change, the files, the covering tests and the risk.
 6. When an earlier report exists in `tmp/sonar-audit/`, say what changed since it: marks added, marks Sonar has since closed, and recommendations that moved.
 7. Save the full report as `tmp/sonar-audit/<YYYY-MM-DD>.md` (gitignored, so it stays in this clone), and print the totals and the FIX and REDESIGN lists in the conversation. End by offering the next steps the report supports, such as `/sonar <rule-key>` for a FIX group, without starting any of them.
@@ -58,7 +68,7 @@ Rules for judging:
 
 **Hard rules**
 
-- Read-only: never edit a file outside `tmp/sonar-audit/`, never change a Sonar status, never create a branch, a worktree, a commit or a ticket.
+- Read-only: never edit a file outside `tmp/sonar-audit/`, never change a Sonar status or turn a rule on or off, never create a branch, a worktree, a commit or a ticket.
 - Every issue in scope gets a recommendation and a reason; nothing is skipped because its group is large.
 - Honor `/sonar`'s known false positives while their reason holds.
 - Never run inside `/release-check` or `/deploy`.

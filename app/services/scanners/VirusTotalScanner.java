@@ -67,7 +67,7 @@ public class VirusTotalScanner extends ConfiguredHashScanner {
                 .header(HttpKeys.ACCEPT, HttpKeys.APPLICATION_JSON)
                 .get()
                 .build();
-        return sendJsonLookup(sha256, request, timeoutMs, true, this::parseVerdict);
+        return sendJsonLookup(sha256, request, timeoutMs, true, VirusTotalScanner::parseVerdict);
     }
 
     /** {@code [malicious, total]} pair extracted from {@code last_analysis_stats}. */
@@ -95,7 +95,7 @@ public class VirusTotalScanner extends ConfiguredHashScanner {
      * reason names up to three flagging engines plus the malicious/total count
      * so operators can see how widely the sample is detected.
      */
-    private Verdict parseVerdict(JsonObject json) {
+    private static Verdict parseVerdict(JsonObject json) {
         var attributes = extractAttributes(json);
         if (attributes == null) return Verdict.clean();
 

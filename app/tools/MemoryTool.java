@@ -261,7 +261,7 @@ public class MemoryTool implements ToolRegistry.Tool {
 
     // ─── recall ──────────────────────────────────────────────────────────────
 
-    private String recall(JsonObject args, Agent agent, String agentId) {
+    private static String recall(JsonObject args, Agent agent, String agentId) {
         var query = JsonArgs.optString(args, FIELD_QUERY, "");
         if (query.isBlank()) return "Error: `query` is required for recall.";
         // JCLAW-969: bounded by a documented ceiling, not by memory.recall.limit. Applying the
@@ -304,7 +304,7 @@ public class MemoryTool implements ToolRegistry.Tool {
 
     // ─── store ───────────────────────────────────────────────────────────────
 
-    private String store(JsonObject args, Agent agent, String agentId) {
+    private static String store(JsonObject args, Agent agent, String agentId) {
         var text = JsonArgs.optString(args, FIELD_TEXT, "").strip();
         if (text.isBlank()) return "Error: `text` is required for store.";
 
@@ -546,7 +546,7 @@ public class MemoryTool implements ToolRegistry.Tool {
 
     // ─── forget ──────────────────────────────────────────────────────────────
 
-    private String forget(JsonObject args, Agent agent, String agentId) {
+    private static String forget(JsonObject args, Agent agent, String agentId) {
         var query = JsonArgs.optString(args, FIELD_QUERY, "").strip();
         if (query.isBlank()) return "Error: `query` is required for forget.";
 

@@ -560,7 +560,7 @@ public class JClawApiTool implements ToolRegistry.Tool {
      * {@code @Operation} summary and {@code @RequestBody} schema, synthesized from
      * the action name and request DTO when those are absent.
      */
-    private String discover(@Nullable String filter) {
+    private static String discover(@Nullable String filter) {
         var needle = (filter == null || filter.isBlank()) ? null : filter.toLowerCase(Locale.ROOT);
         var entries = new ArrayList<String>();
         var seen = new HashSet<String>();

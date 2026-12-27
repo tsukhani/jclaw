@@ -177,17 +177,17 @@ public final class StaticDumpCatalog implements Catalog {
         }
     }
 
-    private List<CategoryFacet> computeFacets(List<CatalogSkill> base) {
+    private static List<CategoryFacet> computeFacets(List<CatalogSkill> base) {
         var counts = new HashMap<String, Integer>();
         for (var s : base) counts.merge(s.category(), 1, Integer::sum);
 
         var facets = new ArrayList<CategoryFacet>();
         facets.add(new CategoryFacet(ALL, "", base.size()));
-        counts.entrySet().stream()
+        facets.addAll(counts.entrySet().stream()
                 .filter(e -> e.getValue() > 0 && !SkillCategoryClassifier.OTHER.equals(e.getKey()))
                 .sorted(Map.Entry.<String, Integer>comparingByValue().reversed())
-                .forEach(e -> facets.add(new CategoryFacet(
-                        e.getKey(), SkillCategoryClassifier.iconFor(e.getKey()), e.getValue())));
+                .map(e -> new CategoryFacet(e.getKey(), SkillCategoryClassifier.iconFor(e.getKey()), e.getValue()))
+                .toList());
         var other = counts.getOrDefault(SkillCategoryClassifier.OTHER, 0);
         if (other > 0) {
             facets.add(new CategoryFacet(SkillCategoryClassifier.OTHER,
@@ -227,7 +227,7 @@ public final class StaticDumpCatalog implements Catalog {
         return body;
     }
 
-    private String download(String url) throws IOException {
+    private static String download(String url) throws IOException {
         var call = HttpFactories.general().newCall(new Request.Builder().url(url).get().build());
         call.timeout().timeout(DOWNLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         try (var resp = call.execute()) {

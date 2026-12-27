@@ -3,6 +3,7 @@ package services;
 import okhttp3.Call;
 import okhttp3.Request;
 import okhttp3.Response;
+import org.jspecify.annotations.Nullable;
 import play.Logger;
 import play.Play;
 import utils.HttpFactories;
@@ -64,7 +65,7 @@ public final class BreachedPasswordChecker {
      */
     public static boolean isBreached(String password) {
         if (password == null || password.isBlank()) return false;
-        return decide(password, onlineCheck(password));
+        return decide(password, onlineCheck(password).orElse(null));
     }
 
     /**
@@ -73,8 +74,8 @@ public final class BreachedPasswordChecker {
      * repo's tests live in the default package) so the fallback contract can be
      * verified without a network or global state.
      */
-    public static boolean decide(String password, Optional<Boolean> online) {
-        return online.orElseGet(() -> offlineContains(password));
+    public static boolean decide(String password, @Nullable Boolean online) {
+        return online != null ? online : offlineContains(password);
     }
 
     /** Query HIBP's k-anonymity range API. Returns empty (not "safe") on any

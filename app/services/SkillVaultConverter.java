@@ -836,9 +836,8 @@ public final class SkillVaultConverter {
                 names.add(name);
                 allExisting &= book.existing.contains(name);
             }
-            valueFiles.add(allExisting
-                    ? new ValueFile(shown, "removed-already-declared", List.copyOf(names), null)
-                    : new ValueFile(shown, "removed", List.copyOf(names), null));
+            valueFiles.add(new ValueFile(shown, allExisting ? "removed-already-declared" : "removed", List.copyOf(names),
+                    null));
             removed.put(path, List.copyOf(names));
         }
 
@@ -1130,7 +1129,7 @@ public final class SkillVaultConverter {
          * a word processor's, since there a text file or a page is used as it is; and in references/ a license's with
          * {@code .md} for its extension, its text unchanged.
          */
-        private String renamed(String path, Kind kind, boolean underReferences) {
+        private static String renamed(String path, Kind kind, boolean underReferences) {
             int slash = path.lastIndexOf('/');
             var folder = path.substring(0, slash + 1);
             var name = path.substring(slash + 1);

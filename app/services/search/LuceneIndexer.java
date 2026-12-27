@@ -265,7 +265,7 @@ public final class LuceneIndexer {
         }
     }
 
-    private static void startCommitScheduler() {
+    private static synchronized void startCommitScheduler() {
         var interval = commitIntervalSeconds();
         commitScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             var t = new Thread(r, "jclaw-lucene-commit");
@@ -282,7 +282,7 @@ public final class LuceneIndexer {
      * and the JDK answers an interrupt during a blocked channel op by closing the
      * channel — a tragic {@code IndexWriter} error. Forced only on timeout.
      */
-    private static void stopCommitScheduler() {
+    private static synchronized void stopCommitScheduler() {
         if (commitScheduler == null) return;
         commitScheduler.shutdown();
         try {

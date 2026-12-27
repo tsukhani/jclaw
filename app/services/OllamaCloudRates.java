@@ -14,7 +14,6 @@ import utils.AppClock;
 import utils.GsonHolder;
 import utils.HttpFactories;
 
-import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -104,10 +103,10 @@ public final class OllamaCloudRates {
      */
     public static boolean offPeak(Instant at) {
         var utc = at.atZone(ZoneOffset.UTC);
-        var day = utc.getDayOfWeek();
-        if (day == DayOfWeek.SATURDAY || day == DayOfWeek.SUNDAY) return true;
-        var hour = utc.getHour();
-        return hour < 12 || hour >= 18;
+        return switch (utc.getDayOfWeek()) {
+            case SATURDAY, SUNDAY -> true;
+            default -> utc.getHour() < 12 || utc.getHour() >= 18;
+        };
     }
 
     /**

@@ -165,7 +165,7 @@ public class Task extends TimestampedModel {
      * existing cadence without operator-side rescheduling.
      */
     @Column(nullable = false)
-    public boolean paused = false;
+    public boolean paused;
 
     /**
      * When true, a one-shot reminder is hard-deleted (task + run history) after
@@ -184,10 +184,10 @@ public class Task extends TimestampedModel {
     // Any future NOT-NULL column added to an already-populated table needs this.
     @Column(name = "auto_delete_on_complete", nullable = false)
     @ColumnDefault("false")
-    public boolean autoDeleteOnComplete = false;
+    public boolean autoDeleteOnComplete;
 
     @Column(name = "retry_count", nullable = false)
-    public int retryCount = 0;
+    public int retryCount;
 
     @Column(name = "max_retries", nullable = false)
     public int maxRetries = 3;
@@ -198,7 +198,7 @@ public class Task extends TimestampedModel {
      */
     @Column(name = "failed_occurrences", nullable = false)
     @ColumnDefault("0")
-    public int failedOccurrences = 0;
+    public int failedOccurrences;
 
     /** Why JClaw paused this task, shown on the Tasks page until it is resumed; null for a pause by hand. */
     @Column(name = "pause_reason", columnDefinition = "TEXT")
@@ -243,7 +243,7 @@ public class Task extends TimestampedModel {
     // @ColumnDefault for the reason given on autoDeleteOnComplete.
     @Column(name = "delivery_set_by_operator", nullable = false)
     @ColumnDefault("false")
-    public boolean deliverySetByOperator = false;
+    public boolean deliverySetByOperator;
 
     /**
      * Sets {@link #delivery} together with who is saving it. Every writer of the delivery calls this: one
@@ -337,7 +337,7 @@ public class Task extends TimestampedModel {
      */
     @Column(name = "no_agent", nullable = false)
     @ColumnDefault("false")
-    public boolean noAgent = false;
+    public boolean noAgent;
 
     /**
      * JCLAW-294 plumbing for JCLAW-298: a JSON array of Task ids whose latest

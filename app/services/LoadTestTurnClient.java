@@ -368,8 +368,8 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
         try {
             var json = JsonParser.parseString(body);
             if (json.isJsonObject()) {
-                var field = json.getAsJsonObject().has("code") ? json.getAsJsonObject().get("code")
-                        : json.getAsJsonObject().get("error");
+                var fields = json.getAsJsonObject();
+                var field = fields.get(fields.has("code") ? "code" : "error");
                 if (field != null && field.isJsonPrimitive()) code = field.getAsString();
             }
         } catch (RuntimeException _) {

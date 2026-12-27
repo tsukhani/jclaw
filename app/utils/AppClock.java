@@ -1,6 +1,5 @@
 package utils;
 
-import org.jspecify.annotations.NonNull;
 
 import java.lang.ScopedValue.CallableOp;
 import java.time.Clock;
@@ -38,12 +37,12 @@ public final class AppClock {
     private AppClock() {}
 
     /** The current instant, from the bound clock if there is one and the system clock otherwise. */
-    public static @NonNull Instant now() {
+    public static Instant now() {
         return clock().instant();
     }
 
     /** The clock behind {@link #now()}, for call sites that need a zone or a {@code Clock}-taking API. */
-    public static @NonNull Clock clock() {
+    public static Clock clock() {
         return BOUND.orElse(SYSTEM);
     }
 
@@ -51,7 +50,7 @@ public final class AppClock {
      * Run {@code body} with {@code clock} bound on this thread. Test seam: {@code CapabilityRulesTest}
      * fails the build if anything in {@code app/} calls it.
      */
-    public static void runWith(@NonNull Clock clock, @NonNull Runnable body) {
+    public static void runWith(Clock clock, Runnable body) {
         ScopedValue.where(BOUND, clock).run(body);
     }
 
@@ -60,7 +59,7 @@ public final class AppClock {
      * Test seam: {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
      */
     public static <R, X extends Throwable> R callWith(
-            @NonNull Clock clock, @NonNull CallableOp<R, X> body) throws X {
+            Clock clock, CallableOp<R, X> body) throws X {
         return ScopedValue.where(BOUND, clock).call(body);
     }
 }

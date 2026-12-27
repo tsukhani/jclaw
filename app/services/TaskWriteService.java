@@ -256,7 +256,7 @@ public final class TaskWriteService {
      */
     public static void deleteWithHistory(Task task, @Nullable Long callerRunId) {
         var taskId = task.id;
-        final String taskIdParam = "taskId";
+        String taskIdParam = "taskId";
 
         var em = JPA.em();
         if (callerRunId != null && TaskRun.count("id = ?1 AND task.id = ?2", callerRunId, taskId) > 0) {

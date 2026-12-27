@@ -412,15 +412,15 @@ public final class KeptSkillFiles {
         if (!WorkspacePathGuard.isOneSegment(skill)) return List.of();
         var dir = skillDir(owner, skill);
         if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return List.of();
-        var folders = new ArrayList<Path>();
+        List<Path> folders;
         try (var entries = Files.list(dir)) {
-            entries.filter(p -> FOLDER.matcher(p.getFileName().toString()).matches())
+            folders = entries.filter(p -> FOLDER.matcher(p.getFileName().toString()).matches())
                     .filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
-                    .forEach(folders::add);
+                    .sorted(Comparator.comparing((Path p) -> p.getFileName().toString()).reversed())
+                    .toList();
         } catch (UncheckedIOException e) {
             throw e.getCause();
         }
-        folders.sort(Comparator.comparing((Path p) -> p.getFileName().toString()).reversed());
         var out = new ArrayList<Kept>();
         for (var folder : folders) {
             var name = folder.getFileName().toString();

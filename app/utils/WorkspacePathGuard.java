@@ -1,6 +1,5 @@
 package utils;
 
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
@@ -66,7 +65,7 @@ public final class WorkspacePathGuard {
      * @return the canonical absolute path inside {@code root}, or
      *         {@code null} on escape / missing root / I/O error
      */
-    public static @Nullable Path resolveContained(@NonNull Path root, @NonNull String relativePath) {
+    public static @Nullable Path resolveContained(Path root, String relativePath) {
         try {
             // Layer 1: lexical
             var rootAbs = root.toAbsolutePath().normalize();
@@ -95,7 +94,7 @@ public final class WorkspacePathGuard {
      * @return the canonical absolute path, or {@code null} when {@code name} is a path, a link to anything but
      *         another entry of {@code root}, or cannot be resolved
      */
-    public static @Nullable Path resolveChild(@NonNull Path root, @NonNull String name) {
+    public static @Nullable Path resolveChild(Path root, String name) {
         if (!isOneSegment(name)) return null;
         try {
             var resolved = resolveContained(root, name);
@@ -114,7 +113,7 @@ public final class WorkspacePathGuard {
      * @param name the name, as the caller received it
      * @return true when {@code name} can only name an entry of the folder it is resolved in
      */
-    public static boolean isOneSegment(@NonNull String name) {
+    public static boolean isOneSegment(String name) {
         return !name.isEmpty() && !name.equals(".") && !name.equals("..")
                 && name.indexOf('/') < 0 && name.indexOf('\\') < 0 && name.indexOf('\0') < 0;
     }
@@ -259,7 +258,7 @@ public final class WorkspacePathGuard {
      * @throws SecurityException on escape, mid-resolution divergence, or
      *                           hardlink violation
      */
-    public static @NonNull Path acquireContained(@NonNull Path root, @NonNull String relativePath) {
+    public static Path acquireContained(Path root, String relativePath) {
         var first = resolveContained(root, relativePath);
         if (first == null) {
             throw new SecurityException("Path '%s' escapes the workspace.".formatted(relativePath));

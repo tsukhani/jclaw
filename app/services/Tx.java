@@ -24,7 +24,7 @@ import java.util.function.Supplier;
  * runs the block directly to avoid orphaning the existing EntityManager.
  * Otherwise, delegates to JPA.withTransaction to create a new one.
  */
-public class Tx {
+public final class Tx {
 
     /** ShutdownJob names each teardown virtual thread {@code shutdown-<component>}. */
     private static final String SHUTDOWN_THREAD_PREFIX = "shutdown-";

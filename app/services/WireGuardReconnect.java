@@ -144,7 +144,7 @@ public final class WireGuardReconnect {
         reconnectIfDue(check.url(), settleWait);
     }
 
-    private static void reconnectIfDue(String url, Duration settleWait) {
+    private static synchronized void reconnectIfDue(String url, Duration settleWait) {
         var runner = runner();
         var list = runner.run(List.of(SCUTIL, NC, "list"), COMMAND_TIMEOUT);
         if (list.notStarted()) return;
@@ -315,7 +315,7 @@ public final class WireGuardReconnect {
         EventLogger.warn(CATEGORY, NOT_RECONNECTED + why);
     }
 
-    private static void newOutage(@Nullable String url) {
+    private static synchronized void newOutage(@Nullable String url) {
         outageUrl = url;
         failures = 0;
         reconnectedAt = null;
@@ -339,7 +339,7 @@ public final class WireGuardReconnect {
                 : root.resolve("data/wireguard-reconnect.owed");
     }
 
-    private static void owe(Owed debt) {
+    private static synchronized void owe(Owed debt) {
         owed = debt;
         markerTakenOver = true;
         var file = owedFile();
@@ -354,7 +354,7 @@ public final class WireGuardReconnect {
     }
 
     /** Ends the debt: the tunnel is Connected, the address answers or the card is off. */
-    private static void settle() {
+    private static synchronized void settle() {
         owed = null;
         markerTakenOver = true;
         var file = owedFile();
@@ -366,7 +366,7 @@ public final class WireGuardReconnect {
     }
 
     /** The start the JVM before a restart owed, which this JVM now owes; null when it owed none. */
-    private static @Nullable Owed adoptOwed() {
+    private static synchronized @Nullable Owed adoptOwed() {
         if (markerTakenOver) return null;
         markerTakenOver = true;
         var file = owedFile();

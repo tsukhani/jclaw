@@ -14,7 +14,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -347,5 +346,5 @@ public final class SlackApprovalService {
      * @param outcome     the resolved outcome when {@code resolved}; empty otherwise
      * @param userMessage short human-readable status
      */
-    public record Resolution(boolean resolved, Optional<Outcome> outcome, String userMessage) {}
+    public record Resolution(boolean resolved, @Nullable Outcome outcome, String userMessage) {}
 }

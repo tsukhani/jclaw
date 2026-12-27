@@ -7,7 +7,6 @@ import okhttp3.Dispatcher;
 import okhttp3.EventListener;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
-import org.jspecify.annotations.NonNull;
 import play.Logger;
 import services.ConfigService;
 
@@ -270,12 +269,12 @@ public final class HttpFactories {
      *
      * <p>Test seam: {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
      */
-    public static void runWith(@NonNull OkHttpClient transport, @NonNull Runnable body) {
+    public static void runWith(OkHttpClient transport, Runnable body) {
         ScopedValue.where(TRANSPORT, transport).run(body);
     }
 
     /** Value-returning {@link #runWith}; the same test seam, guarded by the same rule. */
-    public static <T> T callWith(@NonNull OkHttpClient transport, @NonNull Supplier<T> body) {
+    public static <T> T callWith(OkHttpClient transport, Supplier<T> body) {
         return ScopedValue.where(TRANSPORT, transport).call(body::get);
     }
 
@@ -285,7 +284,7 @@ public final class HttpFactories {
      * Absent a {@link #runWith} binding, always the same shared instance — no
      * per-call client allocation.
      */
-    public static @NonNull OkHttpClient llmSingleShot() {
+    public static OkHttpClient llmSingleShot() {
         return TRANSPORT.orElse(LLM_SINGLE_SHOT_CLIENT);
     }
 
@@ -295,7 +294,7 @@ public final class HttpFactories {
      * Call.timeout()}. Absent a {@link #runWith} binding, always the same
      * shared instance — no per-call client allocation.
      */
-    public static @NonNull OkHttpClient general() {
+    public static OkHttpClient general() {
         return TRANSPORT.orElse(GENERAL_CLIENT);
     }
 
@@ -305,7 +304,7 @@ public final class HttpFactories {
      * chat streams and MCP endpoints. Permits loopback/LAN, blocks
      * link-local + cloud metadata at resolve and connect time.
      */
-    public static @NonNull OkHttpClient llmStreamingGuarded() {
+    public static OkHttpClient llmStreamingGuarded() {
         return TRANSPORT.orElse(LLM_STREAMING_GUARDED_CLIENT);
     }
 
@@ -315,7 +314,7 @@ public final class HttpFactories {
      * agent-settable provider base URLs (model discovery). Permits loopback/LAN,
      * blocks link-local + cloud metadata at resolve and connect time.
      */
-    public static @NonNull OkHttpClient llmSingleShotGuarded() {
+    public static OkHttpClient llmSingleShotGuarded() {
         return TRANSPORT.orElse(LLM_SINGLE_SHOT_GUARDED_CLIENT);
     }
 
@@ -325,7 +324,7 @@ public final class HttpFactories {
      * URLs: leaderboard, decision providers. Permits loopback/LAN, blocks link-local +
      * cloud metadata at resolve and connect time.
      */
-    public static @NonNull OkHttpClient generalGuarded() {
+    public static OkHttpClient generalGuarded() {
         return TRANSPORT.orElse(GENERAL_GUARDED_CLIENT);
     }
 
@@ -337,8 +336,8 @@ public final class HttpFactories {
      *
      * @return {@code client} itself when {@code names} is empty
      */
-    public static @NonNull OkHttpClient keepingToOrigin(@NonNull OkHttpClient client,
-                                                        @NonNull Collection<String> names) {
+    public static OkHttpClient keepingToOrigin(OkHttpClient client,
+                                                        Collection<String> names) {
         var withheld = List.copyOf(names);
         if (withheld.isEmpty()) return client;
         return client.newBuilder().addNetworkInterceptor(chain -> {
@@ -351,7 +350,7 @@ public final class HttpFactories {
     }
 
     /** Whether two URLs share a scheme, host and port: the address a saved credential was entered for. */
-    public static boolean sameOrigin(@NonNull HttpUrl a, @NonNull HttpUrl b) {
+    public static boolean sameOrigin(HttpUrl a, HttpUrl b) {
         return a.scheme().equals(b.scheme()) && a.host().equals(b.host()) && a.port() == b.port();
     }
 }

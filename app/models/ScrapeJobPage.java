@@ -79,7 +79,7 @@ public class ScrapeJobPage extends Model {
     public int chars;
 
     /** Workspace-relative path of the page's content; null when nothing was retrieved. */
-    @Column(length = 255)
+    @Column
     public String file;
 
     @Column(name = "fetched_at", nullable = false)

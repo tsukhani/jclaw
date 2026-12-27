@@ -2,7 +2,6 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.BreachedPasswordChecker;
 
-import java.util.Optional;
 
 /**
  * JCLAW-741: unit coverage for breach screening. Exercises the pure pieces —
@@ -15,20 +14,20 @@ class BreachedPasswordCheckerTest extends UnitTest {
 
     @Test
     void onlineVerdictWinsWhenPresent() {
-        assertTrue(BreachedPasswordChecker.decide("anything", Optional.of(true)));
+        assertTrue(BreachedPasswordChecker.decide("anything", true));
         // Online "not breached" is authoritative — it wins even over a word
         // that also sits in the offline list.
-        assertFalse(BreachedPasswordChecker.decide("1qaz2wsx3edc", Optional.of(false)),
+        assertFalse(BreachedPasswordChecker.decide("1qaz2wsx3edc", false),
                 "an online 'safe' verdict must win over the offline list");
     }
 
     @Test
     void fallsBackToOfflineListWhenOnlineAbsent() {
         // 1qaz2wsx3edc is a keyboard-walk seeded in conf/common-passwords.txt.
-        assertTrue(BreachedPasswordChecker.decide("1qaz2wsx3edc", Optional.empty()));
-        assertTrue(BreachedPasswordChecker.decide("1QAZ2wsx3EDC", Optional.empty()),
+        assertTrue(BreachedPasswordChecker.decide("1qaz2wsx3edc", null));
+        assertTrue(BreachedPasswordChecker.decide("1QAZ2wsx3EDC", null),
                 "offline match is case-insensitive");
-        assertFalse(BreachedPasswordChecker.decide("a-very-unlikely-unique-passphrase-42", Optional.empty()));
+        assertFalse(BreachedPasswordChecker.decide("a-very-unlikely-unique-passphrase-42", null));
     }
 
     @Test

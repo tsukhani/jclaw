@@ -255,7 +255,7 @@ public class DocumentsTool implements ToolRegistry.Tool {
         };
     }
 
-    private Written writeDocument(Path target, String relativePath, @Nullable String content, @Nullable String format,
+    private static Written writeDocument(Path target, String relativePath, @Nullable String content, @Nullable String format,
                                   Path workspace) {
         if (content == null || content.isEmpty()) {
             return Written.error("Error: writeDocument requires 'content' (markdown).");
@@ -323,7 +323,7 @@ public class DocumentsTool implements ToolRegistry.Tool {
 
     private static final List<String> BINARY_EXTENSIONS = List.of("docx", "pdf", "xlsx", "pptx");
 
-    private String appendDocument(Path target, String relativePath, @Nullable String content) {
+    private static String appendDocument(Path target, String relativePath, @Nullable String content) {
         if (content == null || content.isEmpty()) {
             return "Error: appendDocument requires 'content' (markdown to append).";
         }

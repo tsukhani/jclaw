@@ -70,6 +70,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.Month;
 import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.List;
@@ -81,7 +82,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.regex.Pattern;
 
-public class ConfigService {
+public final class ConfigService {
 
     private ConfigService() {}
 
@@ -691,7 +692,7 @@ public class ConfigService {
                 : null;
     }
 
-    private static final LocalDate EARLIEST_SUBSCRIPTION_START = LocalDate.of(2020, 1, 1);
+    private static final LocalDate EARLIEST_SUBSCRIPTION_START = LocalDate.of(2020, Month.JANUARY, 1);
 
     private static @Nullable String reservedProviderRejection(String key) {
         // Every model picker lists the router under this name, so no real provider may take it.

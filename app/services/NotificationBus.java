@@ -29,7 +29,7 @@ import static utils.GsonHolder.GSON;
  * is interrupted and dropped, so a client slow on every write delays later events for all clients until it stalls
  * past the deadline.
  */
-public class NotificationBus {
+public final class NotificationBus {
 
     private NotificationBus() {}
 

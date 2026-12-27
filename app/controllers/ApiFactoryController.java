@@ -20,7 +20,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalInt;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -159,7 +159,7 @@ public class ApiFactoryController extends Controller {
             }
             updates.put(e.getKey(), e.getValue().getAsString());
         }
-        var cpus = updates.containsKey(FactoryHome.KEY_CPUS) ? dockerCpus() : OptionalInt.empty();
+        var cpus = updates.containsKey(FactoryHome.KEY_CPUS) ? dockerCpus().orElse(null) : null;
         var invalid = FactoryHome.validate(updates, cpus);
         if (invalid != null) throw refuse(400, ApiResponses.INVALID_REQUEST, action, invalid);
         if (!Files.isDirectory(FactoryHome.home())) {
@@ -223,20 +223,20 @@ public class ApiFactoryController extends Controller {
         return res.ok() && res.output().lines().map(String::trim).anyMatch(name::equals);
     }
 
-    private static OptionalInt dockerCpus() {
+    private static Optional<Integer> dockerCpus() {
         var res = FactoryProcess.run(List.of(DOCKER, "info", "--format", "{{.NCPU}}"), DOCKER_QUERY_TIMEOUT);
-        if (!res.ok()) return OptionalInt.empty();
+        if (!res.ok()) return Optional.empty();
         // stderr is merged in, so skip any WARNING lines docker prints around the count.
         for (var line : res.output().lines().map(String::trim).toList()) {
             if (!line.matches("\\d+")) continue;
             try {
                 var n = Integer.parseInt(line);
-                if (n >= 1) return OptionalInt.of(n);
+                if (n >= 1) return Optional.of(n);
             } catch (NumberFormatException _) {
                 // beyond int range: not a CPU count
             }
         }
-        return OptionalInt.empty();
+        return Optional.empty();
     }
 
     private static AssertionError refuse(int status, String code, String action, String reason) {

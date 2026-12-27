@@ -299,7 +299,7 @@ public final class SessionCompactor {
      */
     public static int summaryCallTokens(@Nullable ModelInfo modelInfo) {
         int threshold = triggerThreshold(modelInfo, triggerPercent(), triggerTokens());
-        return threshold != Integer.MAX_VALUE ? threshold : windowBudget(modelInfo);
+        return threshold == Integer.MAX_VALUE ? windowBudget(modelInfo) : threshold;
     }
 
     /**

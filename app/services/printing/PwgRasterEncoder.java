@@ -149,8 +149,8 @@ public final class PwgRasterEncoder {
         u32(out, 0);                                // cupsRowStep
         u32(out, colors);                           // cupsNumColors
         f32(out, 1.0f);                             // cupsBorderlessScalingFactor
-        f32(out, pointsWide); f32(out, pointsHigh); // cupsPageSize
-        f32(out, 0); f32(out, 0); f32(out, pointsWide); f32(out, pointsHigh); // cupsImagingBBox
+        f32(out, (float) pointsWide); f32(out, (float) pointsHigh); // cupsPageSize
+        f32(out, 0); f32(out, 0); f32(out, (float) pointsWide); f32(out, (float) pointsHigh); // cupsImagingBBox
 
         // cupsInteger[16] — PWG 5102.4 gives these slots specific meanings, and
         // two of them are NOT optional.

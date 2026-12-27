@@ -51,6 +51,7 @@ public class DeliveredMessage extends Model {
     public static final int SOURCE_LENGTH = 255;
 
     /** Completes "Replying to …", e.g. "the result of task 'payslip'". */
+    @SuppressWarnings("java:S3254") // SOURCE_LENGTH is what callers cut the text to, so the column names it too
     @Column(nullable = false, length = SOURCE_LENGTH)
     public String source;
 

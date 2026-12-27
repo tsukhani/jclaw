@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
-public class EventLogger {
+public final class EventLogger {
 
     /**
      * The stored message cap, matching {@code EventLog.message}'s column length. Longer messages are

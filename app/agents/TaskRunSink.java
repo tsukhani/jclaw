@@ -44,7 +44,7 @@ import java.util.function.BooleanSupplier;
  *
  * <p>Part of JCLAW-21's Tasks foundation.
  */
-public class TaskRunSink implements AgentExecutionSink {
+public final class TaskRunSink implements AgentExecutionSink {
 
     private final Long taskRunId;
     private final AtomicInteger turnIndex = new AtomicInteger(0);

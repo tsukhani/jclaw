@@ -33,7 +33,7 @@ import java.time.Instant;
 public class LatencyMetric extends Model {
 
     /** Owning agent id (as a string); null for agent-less recordings (e.g. dispatcher_wait). */
-    @Column(name = "agent_id", length = 255)
+    @Column(name = "agent_id")
     public String agentId;
 
     /** Inbound transport: web, telegram, task, … ({@code LatencyStats.UNKNOWN_CHANNEL} when blank). */

@@ -217,8 +217,8 @@ public final class LocalSidecarDaemon {
      *  of letting every caller pay the full startup timeout in a row.
      *  Cleared by a successful spawn or config change won't rescue it —
      *  the memo simply expires. */
-    private volatile long spawnFailedUntil = 0;
-    private volatile @Nullable String spawnFailureMessage = null;
+    private volatile long spawnFailedUntil;
+    private volatile @Nullable String spawnFailureMessage;
     private static final long SPAWN_FAILURE_COOLDOWN_MS = 60_000;
 
     /** As {@link #spawn(String, String)}, reading the HF token from the
@@ -638,7 +638,7 @@ public final class LocalSidecarDaemon {
     }
 
     /** Drain {@code in}, the child's stderr when {@code stderrTail} is given, which then keeps its last non-blank line. */
-    private void drain(InputStream in, @Nullable StderrTail stderrTail) {
+    private static void drain(InputStream in, @Nullable StderrTail stderrTail) {
         try (var r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
             String line;
             while ((line = r.readLine()) != null) {

@@ -448,7 +448,10 @@ sonar {
         // deletes, stream closes, parse-error fallbacks). Sonar's rule
         // pre-dates the `_` syntax convention; the unnamed variable IS the
         // intent documentation. Suppressed project-wide.
-        property("sonar.issue.ignore.multicriteria", "e1,e2,e4,e5,e6")
+        //
+        // S2143 (java.time): SecretsCa converts to java.util.Date because BouncyCastle's certificate builder takes
+        // nothing else. The rule reports on the file, which no @SuppressWarnings reaches.
+        property("sonar.issue.ignore.multicriteria", "e1,e2,e4,e5,e6,e7")
         property("sonar.issue.ignore.multicriteria.e1.ruleKey", "java:S1220")
         property("sonar.issue.ignore.multicriteria.e1.resourceKey", "test/*.java")
         property("sonar.issue.ignore.multicriteria.e2.ruleKey", "java:S3252")
@@ -459,6 +462,8 @@ sonar {
         property("sonar.issue.ignore.multicriteria.e5.resourceKey", "**/*.java")
         property("sonar.issue.ignore.multicriteria.e6.ruleKey", "java:S108")
         property("sonar.issue.ignore.multicriteria.e6.resourceKey", "**/*.java")
+        property("sonar.issue.ignore.multicriteria.e7.ruleKey", "java:S2143")
+        property("sonar.issue.ignore.multicriteria.e7.resourceKey", "app/services/secrets/SecretsCa.java")
 
         // sonar.host.url is deliberately omitted; Jenkins injects it via
         // withSonarQubeEnv('SonarQube'), which reads from Manage Jenkins →
