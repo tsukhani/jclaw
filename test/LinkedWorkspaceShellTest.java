@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -421,6 +422,53 @@ class LinkedWorkspaceShellTest extends TransactionalUnitTest {
                 folderIn("tmp/test-linked-workspace"))) {
             assertNull(HarnessSandbox.otherAgentsWorkspace(folder, own), folder.toString());
         }
+    }
+
+    /** A link that leads out of the workspaces folder, or to it, gives its agent no folder, so none there is that agent's. */
+    @Test
+    void aFolderAnAgentsLinkLeadsToOutsideTheWorkspacesFolderIsNobodys() throws IOException {
+        var own = WorkspaceFiles.workspacePathAsNamed(custom.name);
+        var outside = holdingAKey(folderIn("tmp/test-linked-workspace"));
+        linkWorkspace(main(), outside);
+        for (var folder : List.of(outside, outside.resolve("coding/run"))) {
+            assertNull(HarnessSandbox.otherAgentsWorkspace(folder, own), folder.toString());
+        }
+
+        linkWorkspace(main(), workspaces);
+        assertNull(HarnessSandbox.otherAgentsWorkspace(workspaces, own));
+    }
+
+    /** Its row may spell the name in another letter case ({@code Agent.isMain}), which on macOS opens the same folder. */
+    @Test
+    void theMainAgentUnderAnotherSpellingOfItsNameIsNoStrangerToItself() throws IOException {
+        assumeWorkingSandbox();
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        var renamed = another("MAIN");
+        var files = holdingAKey(workspaces.resolve("projects/main"));
+        linkWorkspace(renamed, files);
+        assertReadsAndWrites(renamed, files);
+        assertEquals(files, Objects.requireNonNull(HarnessSandbox.otherAgentsWorkspace(files,
+                WorkspaceFiles.workspacePathAsNamed(custom.name))).folder());
+    }
+
+    /**
+     * macOS shows the volume of the home folders at a second path, which stays another real path of the same folder. No
+     * shell gets that far through one, since {@code WorkspaceFiles.workspacePath} takes it as outside the workspaces folder.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aSecondPathToAnAgentsWorkspaceIsThatWorkspace() throws IOException {
+        var own = WorkspaceFiles.workspacePathAsNamed(custom.name);
+        var projects = holdingAKey(workspaces.resolve("projects"));
+        var mains = new WorkspaceFiles.AgentWorkspace(Agent.MAIN_AGENT_NAME, holdingAKey(projects.resolve("main")));
+        linkWorkspace(main(), mains.folder());
+        var second = Path.of("/System/Volumes/Data" + mains.folder());
+        assertEquals(second, second.toRealPath());
+
+        for (var folder : List.of(second, second.resolve("not/made/yet"), second.getParent())) {
+            assertEquals(mains, HarnessSandbox.otherAgentsWorkspace(folder, own), folder.toString());
+        }
+        assertNull(HarnessSandbox.otherAgentsWorkspace(Path.of("/System/Volumes/Data" + own), own));
     }
 
     /** macOS opens a name in another letter case or Unicode form, whichever of the link, the folder and the agent has it. */

@@ -212,21 +212,24 @@ written.
 
 **Another agent's workspace is where that agent works (JF-1569).** The operator ruled on 2026-12-27 that no agent works in
 another's through a link, so two agents can no longer share a workspace that way.
-`HarnessSandbox.otherAgentsWorkspace` takes the folders from the agents' rows (`WorkspaceFiles.workspacesOfOthers`): each
-root agent's, and the Main Agent's with or without a row, at the place its own link leads to if it is one. So two agents
-linked to one ordinary folder are both refused, until one of them has a folder of its own. A subagent works in its root's
-workspace and has none itself. A rename moves the folder and a delete removes it, so the old name is nobody's: a folder
-found there is an ordinary one, as it is for a new agent of that name, which takes it with what it holds. Files cannot tell
-an agent's folder from an ordinary one, since JClaw writes an agent's Standing Orders into whatever folder its workspace
-links to. Folders are compared as the home secrets above are (`isIn`), so another spelling or a second mount of one is that
-folder. A workspace that is no link costs no lookup, and one that is adds one query and about 25 µs an agent (0.4 ms with 5
-agents, 1.3 ms with 50, on a busy Mac).
+`HarnessSandbox.otherAgentsWorkspace` takes the folders from the agents' rows (`WorkspaceFiles.workspacesOfOthers`):
+each root agent's, and the Main Agent's with or without a row, at the place its own link leads to if it is one. A link
+that leads to the workspaces folder or out of it gives its agent no folder. So two agents linked to one ordinary folder
+are both refused, until one of them has a folder of its own. A subagent works in its root's workspace and has none
+itself. A rename moves the folder and a delete removes it, so the old name is nobody's: a folder found there is an
+ordinary one, as it is for a new agent of that name, which takes it with what it holds. Files cannot tell an agent's
+folder from an ordinary one, since JClaw writes an agent's Standing Orders into whatever folder its workspace links to.
+Folders are compared as the home secrets above are (`isIn`), so another spelling or a second mount of one is that
+folder. A workspace that is no link costs no lookup, and one that is adds one query and about 25 µs an agent (0.4 ms
+with 5 agents, 1.3 ms with 50, on a busy Mac).
 
 **A command cannot take its workspace's place.** `file-write*` on a folder covers that folder's own name, so a macOS profile
 says apart what stays where it is: for a custom agent `builtInSkillsReadOnly` (below), and for the Main Agent under
 `shell.sandbox` its workspace and each folder above it, pinned as `macProgramLock` pins the folders above a loosened
 server's files. The command makes, renames and removes what it likes inside. On Linux the workspace is a mount point, which
-the kernel neither renames nor removes. `MainAgentWorkspaceStaysInPlaceTest` tries it on both systems.
+the kernel neither renames nor removes. `MainAgentWorkspaceStaysInPlaceTest` tries a move, a removal and an exchange of two
+folders in one call on both systems, and holds each to the system's own refusal, so an attempt that never reached the
+workspace fails it.
 
 `wrapCustomAgentShell` and `wrapKeyConfinedShell` take the workspace with every link on the way to it followed. A link
 one of them finds there as it resolves the folder was put there after the check, so it refuses the command wherever that

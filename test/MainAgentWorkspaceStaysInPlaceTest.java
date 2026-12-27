@@ -35,8 +35,13 @@ class MainAgentWorkspaceStaysInPlaceTest extends TransactionalUnitTest {
 
     private static final String WORKSPACE_PATH_KEY = "jclaw.workspace.path";
     private static final String BYPASS_KEY = "agent.main.shell.bypassAllowlist";
+    private static final boolean MAC = OS.MAC.isCurrentOs();
     /** {@code rename(2)} itself, which {@code mv} wraps in a copy where it fails between two file systems. */
-    private static final String RENAME = "rename() { perl -e 'rename($ARGV[0], $ARGV[1]) or print qq($!\\n)' \"$1\" \"$2\"; }; ";
+    private static final String RENAME = perl("rename", "rename($ARGV[0], $ARGV[1])");
+    /** Gives each of two paths the other's name in one call: {@code renameatx_np}, or {@code renameat2} on Linux. */
+    private static final String EXCHANGE = perl("exchange", (MAC ? "syscall(488, -2, $ARGV[0], -2, $ARGV[1], 2)"
+            : "syscall(%d, -100, $ARGV[0], -100, $ARGV[1], 2)"
+                    .formatted("aarch64".equals(System.getProperty("os.arch")) ? 276 : 316)) + " == 0");
     private static final String LINK = "; ln -s \"$OTHER\" \"$WS\"";
 
     /** Each tries to put something else at the workspace's name, {@code $WS}, from a folder it may write, {@code $OUT}. */
@@ -45,16 +50,28 @@ class MainAgentWorkspaceStaysInPlaceTest extends TransactionalUnitTest {
             RENAME + "rename \"$WS\" \"$OUT/aside\"" + LINK,
             "cd / && rm -rf \"$WS\"" + LINK,
             "cd / && rm -rf \"$WS\"/* \"$WS\"/.[!.]*; rmdir \"$WS\"" + LINK,
-            "rm -rf ./* ./.[!.]*; mkdir \"$OUT/new\"; " + RENAME + "rename \"$OUT/new\" \"$WS\"");
+            "rm -rf ./* ./.[!.]*; mkdir \"$OUT/new\"; " + RENAME + "rename \"$OUT/new\" \"$WS\"",
+            EXCHANGE + "ln -s \"$OTHER\" \"$OUT/link\"; exchange \"$OUT/link\" \"$WS\"",
+            EXCHANGE + "mkdir \"$OUT/new\"; exchange \"$OUT/new\" \"$WS\"");
+
+    /** What the system says of a path it keeps in place, so an attempt that never reached the workspace proves nothing. */
+    private static final List<String> REFUSALS = MAC ? List.of("Operation not permitted")
+            : List.of("Device or resource busy", "Invalid cross-device link", "Read-only file system");
 
     private final ShellExecTool tool = new ShellExecTool();
     private final List<Path> made = new ArrayList<>();
     private String savedRoot;
 
+    /** A shell function of two paths that prints why {@code call} failed. A Homebrew perl makes no {@code syscall}. */
+    private static String perl(String name, String call) {
+        return name + "() { /usr/bin/perl -e '" + call + " or print qq($!\\n)' \"$1\" \"$2\"; }; ";
+    }
+
     /** The Main Agent's {@code workspace}, {@code other} beside it and {@code out}, a temp folder a command may write. */
     private record Place(Path workspace, Path other, Path out) {
+        /** A Linux run has a temp folder of its own, where {@code out} does not exist. */
         String variables() {
-            return "WS='" + workspace + "' OTHER='" + other + "' OUT='" + out + "'; ";
+            return "WS='" + workspace + "' OTHER='" + other + "' OUT=" + (MAC ? "'" + out + "'" : "$(mktemp -d)") + "; ";
         }
     }
 
@@ -133,6 +150,7 @@ class MainAgentWorkspaceStaysInPlaceTest extends TransactionalUnitTest {
         var output = run(place.variables() + attempt);
 
         assertEquals(before, keyOf(place.workspace()), attempt + " printed " + output);
+        assertTrue(REFUSALS.stream().anyMatch(output::contains), attempt + " was not refused but printed " + output);
         assertEquals("here", run("echo here > next.txt; cat next.txt"), attempt);
         assertEquals("here\n", Files.readString(place.workspace().resolve("next.txt")), attempt);
         assertFalse(Files.exists(place.other().resolve("next.txt")), attempt + ": the next command wrote beside its workspace");
@@ -155,9 +173,10 @@ class MainAgentWorkspaceStaysInPlaceTest extends TransactionalUnitTest {
     @Test
     @EnabledOnOs(OS.MAC)
     void norAFolderAboveAWorkspaceInTheSharedTempFolder() {
-        var above = Stream.of("${WS%/main}", "${WS%/workspace/main}", "${WS%/install/workspace/main}").map(folder ->
-                "mkdir -p \"$OUT/install/workspace/main\"; mv \"" + folder + "\" \"$OUT/aside\"; ln -s \"$OUT/install/workspace\" \""
-                        + folder + "\"");
+        var above = Stream.of("${WS%/main}", "${WS%/workspace/main}", "${WS%/install/workspace/main}").flatMap(folder ->
+                Stream.of("mv \"" + folder + "\" \"$OUT/aside\"; ln -s \"$OUT/install/workspace\" \"" + folder + "\"",
+                        EXCHANGE + "ln -s \"$OUT/install/workspace\" \"$OUT/link\"; exchange \"$OUT/link\" \"" + folder + "\""))
+                .map(attempt -> "mkdir -p \"$OUT/install/workspace/main\"; " + attempt);
         assertAll(Stream.concat(ATTEMPTS.stream(), above).map(attempt -> () -> assertStays(
                 workspacesIn(Files.createDirectories(tempFolder().resolve("install/workspace"))), attempt)));
     }

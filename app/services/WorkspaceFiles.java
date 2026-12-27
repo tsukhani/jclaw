@@ -577,8 +577,10 @@ public final class WorkspaceFiles {
         var root = SandboxHiddenRoots.canonical(workspaceRoot());
         var named = Tx.run(() -> JPA.em().createQuery("select a.name from Agent a where a.parentAgent is null",
                 String.class).getResultList());
+        // A row may spell the Main Agent's name in another letter case, which on macOS is the same folder.
+        var forMain = Agent.MAIN_AGENT_NAME.equalsIgnoreCase(String.valueOf(own.getFileName()));
         return Stream.concat(Stream.of(Agent.MAIN_AGENT_NAME), named.stream()).distinct()
-                .filter(name -> !root.resolve(name).equals(own))
+                .filter(name -> forMain ? !Agent.MAIN_AGENT_NAME.equalsIgnoreCase(name) : !root.resolve(name).equals(own))
                 .map(name -> new AgentWorkspace(name, SandboxHiddenRoots.canonical(root.resolve(name))))
                 .filter(w -> w.folder().startsWith(root) && !w.folder().equals(root)).toList();
     }
