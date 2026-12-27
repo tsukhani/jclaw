@@ -198,23 +198,42 @@ and writing, while its own workspace is read, written and resolved by `pwd -P`. 
 with the install in the temp folder, `realpath` in its own workspace included. `main`'s fence keeps
 `SandboxHiddenRoots.current()` alone, a run `shell.sandbox` confines `confined()`.
 
-**A shell whose workspace a link leads to a folder hidden from it is refused (JF-1544).** Before it makes the command's
-output file, `ShellExecTool` asks `HarnessSandbox.refuseLinkedWorkspace`, which compares the workspace as
-`WorkspaceFiles.workspacePathAsNamed` names it, for a copy its root's, with the folder the command would open. A custom
-agent's command and the Main Agent's under `shell.sandbox` are refused with `shell_workspace_linked` where a link there
-leads into a hidden folder or a `DENY_READ_HOME` secret, or to a folder that holds one, as the workspaces folder itself
-does. The message names the link, where it leads and what to change, and the model gets it as the tool's result under the
-key too, where a sandbox that cannot start stays an abort. A command refused for a link that was there when it started
-leaves nothing in that folder. A workspace written below a hidden folder works, one in a home folder reached through a
-link too, and so does a link to a folder beside the workspace: a hidden folder that holds both, as the workspaces folder
-does for a custom agent, already held the workspace as written.
+**A shell whose workspace a link leads to a folder hidden from it, or to another agent's workspace, is refused (JF-1544,
+JF-1569).** Before it makes the command's output file, `ShellExecTool` asks `HarnessSandbox.refuseLinkedWorkspace`, which
+compares the workspace as `WorkspaceFiles.workspacePathAsNamed` names it, for a copy its root's, with the folder the
+command would open. A custom agent's command and the Main Agent's under `shell.sandbox` are refused with
+`shell_workspace_linked` where a link there leads into a hidden folder, a `DENY_READ_HOME` secret or another agent's
+workspace, or to a folder that holds one, as the workspaces folder itself does. The message names the link, where it leads
+and what to change, and the model gets it as the tool's result under the key too, where a sandbox that cannot start stays an
+abort. A command refused for a link that was there when it started leaves nothing in that folder. A workspace written below
+a hidden folder works, one in a home folder reached through a link too, and so does a link to an ordinary folder beside the
+workspace: a hidden folder that holds both, as the workspaces folder does for a custom agent, already held the workspace as
+written.
+
+**Another agent's workspace is where that agent works (JF-1569).** The operator ruled on 2026-12-27 that no agent works in
+another's through a link, so two agents can no longer share a workspace that way.
+`HarnessSandbox.otherAgentsWorkspace` takes the folders from the agents' rows (`WorkspaceFiles.workspacesOfOthers`): each
+root agent's, and the Main Agent's with or without a row, at the place its own link leads to if it is one. So two agents
+linked to one ordinary folder are both refused, until one of them has a folder of its own. A subagent works in its root's
+workspace and has none itself. A rename moves the folder and a delete removes it, so the old name is nobody's: a folder
+found there is an ordinary one, as it is for a new agent of that name, which takes it with what it holds. Files cannot tell
+an agent's folder from an ordinary one, since JClaw writes an agent's Standing Orders into whatever folder its workspace
+links to. Folders are compared as the home secrets above are (`isIn`), so another spelling or a second mount of one is that
+folder. A workspace that is no link costs no lookup, and one that is adds one query and about 25 µs an agent (0.4 ms with 5
+agents, 1.3 ms with 50, on a busy Mac).
+
+**A command cannot take its workspace's place.** `file-write*` on a folder covers that folder's own name, so a macOS profile
+says apart what stays where it is: for a custom agent `builtInSkillsReadOnly` (below), and for the Main Agent under
+`shell.sandbox` its workspace and each folder above it, pinned as `macProgramLock` pins the folders above a loosened
+server's files. The command makes, renames and removes what it likes inside. On Linux the workspace is a mount point, which
+the kernel neither renames nor removes. `MainAgentWorkspaceStaysInPlaceTest` tries it on both systems.
 
 `wrapCustomAgentShell` and `wrapKeyConfinedShell` take the workspace with every link on the way to it followed. A link
 one of them finds there as it resolves the folder was put there after the check, so it refuses the command wherever that
 link leads, nowhere included (`shell_workspace_replaced`, which says to send the command again: the next one is judged
 anew). Each resolves the folder once, and the binds, the reopened folder and the built-in skills' rules name that one
 path. A test that hands them a folder in macOS's temp folder resolves it first, since that folder lies behind a link.
-The check adds well under 1 ms to a command's start.
+The check adds well under 1 ms to a command's start where the workspace is no link.
 `LinkedWorkspaceShellTest` holds the refusals that start no sandbox on any system, and runs the workspaces that work in
 the real sandbox on macOS and Linux.
 

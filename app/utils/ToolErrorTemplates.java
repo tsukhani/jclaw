@@ -171,8 +171,8 @@ public final class ToolErrorTemplates {
 
     public static ErrorTemplate shellWorkspaceLinked(String command, String reason) {
         return new ErrorTemplate(SHELL_WORKSPACE_LINKED, "`%s` did not run: %s.".formatted(command, reason),
-                "JClaw refuses every command of this agent while its workspace leads to a folder JClaw keeps from it, or to"
-                        + " one that holds such a folder.",
+                "JClaw refuses every command of this agent while its workspace leads to a folder JClaw keeps from it or to"
+                        + " another agent's workspace, or to one that holds either.",
                 "Do not retry. Tell the operator what to change, as above: commands run again once it is done.");
     }
 

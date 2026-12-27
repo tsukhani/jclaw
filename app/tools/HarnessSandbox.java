@@ -781,20 +781,29 @@ public final class HarnessSandbox {
         var inside = onLinux() ? withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv())
                 : new FencedStart(argv, Map.copyOf(environment));
         var resolved = Allowances.of(List.of(), System.getProperty("user.home", ""));
-        return new ConfinedShell(inPlatformSandbox(inside.argv(), root, resolved, SHELL_SANDBOX_KEY, programs),
+        // The next command must open the same folder. On Linux it is a mount point, which the kernel neither renames nor
+        // removes; on macOS the write grant covers the folder's own name too, so rules of their own keep it in place.
+        var locked = onMac() ? programs.pinning(withFoldersAbove(root.real())) : programs;
+        return new ConfinedShell(inPlatformSandbox(inside.argv(), root, resolved, SHELL_SANDBOX_KEY, locked),
                 inside.environment());
     }
 
+    /** {@code folder} and each folder above it but the root, which nothing moves. */
+    private static List<Path> withFoldersAbove(Path folder) {
+        return Stream.iterate(folder, p -> p.getParent() != null, Path::getParent).toList();
+    }
+
     /**
-     * Refuses an agent's shell where a link at {@code named}, its workspace, leads into a folder hidden from it, or to one
-     * that holds such a folder. {@code workspace} is that path with the link followed, as the wraps are given it.
+     * Refuses an agent's shell where a link at {@code named}, its workspace, leads into a folder hidden from it or into
+     * another agent's workspace, or to a folder that holds either. {@code workspace} is that path with the link followed,
+     * as the wraps are given it.
      *
      * @throws LinkedWorkspaceException naming the link, where it leads and what to change
      */
     public static void refuseLinkedWorkspace(File workspace, Path named, boolean customAgent) {
         var home = System.getProperty("user.home", "");
         var root = Allowance.writeRoot(workspace, named, home);
-        // Resolving the hidden folders costs most of the check, and hardly any workspace is a link.
+        // The hidden folders and the agents' names cost most of the check, and hardly any workspace is a link.
         if (!root.linked()) return;
         var hidden = customAgent ? customAgentHiddenRoots() : SandboxHiddenRoots.confined();
         var allowances = Allowances.of(List.of(), home);
@@ -808,6 +817,29 @@ public final class HarnessSandbox {
             throw new LinkedWorkspaceException(("%s, the agent's workspace, leads through a link to %s, and its shell may"
                     + " not read %s in it").formatted(named, root.real(), held));
         }
+        var other = otherAgentsWorkspace(root.real(), named);
+        if (other != null) {
+            throw new LinkedWorkspaceException(isIn(root.real(), other.folder())
+                    ? "%s, the agent's workspace, leads through a link into %s, the workspace of the agent %s"
+                            .formatted(named, other.folder(), other.agent())
+                    : "%s, the agent's workspace, leads through a link to %s, which holds %s, the workspace of the agent %s"
+                            .formatted(named, root.real(), other.folder(), other.agent()));
+        }
+    }
+
+    /**
+     * The workspace of an agent other than the one whose own is named {@code own}, where {@code folder}, a real path, is
+     * that workspace, lies in it or holds it, or null (JF-1569). It looks every agent up, so ask it only where a link
+     * leads to {@code folder}.
+     *
+     * @param own {@link WorkspaceFiles#workspacePathAsNamed}, for a subagent its root's
+     */
+    public static WorkspaceFiles.@Nullable AgentWorkspace otherAgentsWorkspace(Path folder, Path own) {
+        var all = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
+        var holdsAll = isIn(all, folder);
+        return WorkspaceFiles.workspacesOfOthers(own).stream()
+                .filter(other -> holdsAll || isIn(folder, other.folder(), all) || isIn(other.folder(), folder, all))
+                .findFirst().orElse(null);
     }
 
     /**
@@ -1015,7 +1047,8 @@ public final class HarnessSandbox {
      * @param pinned    the folders above a locked path a process could rename or make, which would carry the path away
      *                  or put a link of its own at its name: the process makes, renames or removes none, and on
      *                  Linux JClaw makes a missing one first ({@link #makeMissingPinnedFolders}). Shallowest first,
-     *                  each {@code sealed} one among them, since the seal takes its pin's place.
+     *                  each {@code sealed} one among them, since the seal takes its pin's place. On macOS the Main
+     *                  Agent's shell under {@link #SHELL_SANDBOX_KEY} pins its workspace and the folders above it too.
      * @param sealed    the pinned folders Linux binds read-only ({@link SealedFolder})
      * @param ownCaches whether the process gets package caches of its own, as a confined run does, since the
      *                  operator's npm or uv caches are locked
@@ -1048,6 +1081,11 @@ public final class HarnessSandbox {
             return new ProgramLock(locked.stream().filter(l -> path.test(l.path())).toList(),
                     pinned.stream().filter(folder).toList(),
                     sealed.stream().filter(s -> folder.test(s.folder())).toList(), ownCaches);
+        }
+
+        /** This lock with {@code folders} pinned as well. */
+        private ProgramLock pinning(List<Path> folders) {
+            return new ProgramLock(locked, Stream.concat(pinned.stream(), folders.stream()).toList(), sealed, ownCaches);
         }
 
         /** Whether {@code canonical} is a locked path or lies in one. */
@@ -1748,6 +1786,11 @@ public final class HarnessSandbox {
     /** Whether {@code path} is {@code folder} or lies in it, though neither may exist. */
     private static boolean isIn(Path path, Path folder) {
         return Stream.iterate(path, Objects::nonNull, Path::getParent).anyMatch(p -> isSame(p, folder));
+    }
+
+    /** {@link #isIn(Path, Path)} for a {@code folder} that is neither {@code top} nor above it, which saves asking there. */
+    private static boolean isIn(Path path, Path folder, Path top) {
+        return Stream.iterate(path, p -> p != null && !p.equals(top), Path::getParent).anyMatch(p -> isSame(p, folder));
     }
 
     /**
@@ -4579,9 +4622,9 @@ public final class HarnessSandbox {
     }
 
     /**
-     * The refusal where a link leads an agent's workspace to a folder hidden from its shell or to one that holds it: the
-     * sandbox works, and the message names the link, where it leads and what to change, so a caller adds no advice of its
-     * own about the sandbox.
+     * The refusal where a link leads an agent's workspace to a folder hidden from its shell or to another agent's
+     * workspace, or to one that holds either: the sandbox works, and the message names the link, where it leads and what
+     * to change, so a caller adds no advice of its own about the sandbox.
      */
     public static final class LinkedWorkspaceException extends SandboxUnavailableException {
         private LinkedWorkspaceException(String where) {

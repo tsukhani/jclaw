@@ -10,6 +10,7 @@ import play.Play;
 import play.cache.Cache;
 import play.cache.CacheConfig;
 import play.cache.Caches;
+import play.db.jpa.JPA;
 import utils.NoFollowWrite;
 import utils.SandboxHiddenRoots;
 import utils.ToolErrorTemplates;
@@ -560,6 +561,26 @@ public final class WorkspaceFiles {
     /** {@link #workspacePath} where a link at the agent's own folder is not followed, so a caller can tell there is one. */
     public static Path workspacePathAsNamed(String agentName) {
         return SandboxHiddenRoots.canonical(workspaceRoot()).resolve(resolveWorkspaceOwnerName(agentName));
+    }
+
+    /** An agent and {@code folder}, the real path it works at: its workspace, or where a link there leads. */
+    public record AgentWorkspace(String agent, Path folder) {}
+
+    /**
+     * Where every agent works but the one whose workspace is named {@code own} ({@link #workspacePathAsNamed}). An agent's
+     * row names its folder, and the Main Agent, which code provisions, counts without one. A subagent's row names none,
+     * since it works in its root's. Nor does a renamed or a deleted agent's old name: its folder moved or was deleted with
+     * it, and a new agent of that name takes what is there as its own. A link to the folder of all workspaces, or out of
+     * it, is left out: it makes no folder there one agent's.
+     */
+    public static List<AgentWorkspace> workspacesOfOthers(Path own) {
+        var root = SandboxHiddenRoots.canonical(workspaceRoot());
+        var named = Tx.run(() -> JPA.em().createQuery("select a.name from Agent a where a.parentAgent is null",
+                String.class).getResultList());
+        return Stream.concat(Stream.of(Agent.MAIN_AGENT_NAME), named.stream()).distinct()
+                .filter(name -> !root.resolve(name).equals(own))
+                .map(name -> new AgentWorkspace(name, SandboxHiddenRoots.canonical(root.resolve(name))))
+                .filter(w -> w.folder().startsWith(root) && !w.folder().equals(root)).toList();
     }
 
     /**

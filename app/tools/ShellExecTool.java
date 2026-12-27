@@ -108,8 +108,9 @@ import java.util.stream.Collectors;
  * Linux bwrap already hides it). With the network allowed it still reaches no local service through a socket
  * file outside its workspace and its own temp folder, such as a container runtime's control socket. Where no
  * sandbox can start, its command is refused with {@link ToolErrorTemplates#shellSandboxUnavailable} and nothing
- * runs. Where its workspace is a link to a folder hidden from it, or to one that holds such a folder, the refusal is
- * {@link ToolErrorTemplates#shellWorkspaceLinked}, as it is for {@code main} under {@code shell.sandbox}.
+ * runs. Where its workspace is a link to a folder hidden from it or to another agent's workspace, or to one that holds
+ * either, the refusal is {@link ToolErrorTemplates#shellWorkspaceLinked}, as it is for {@code main} under
+ * {@code shell.sandbox}.
  *
  * <p>A signal from such a run reaches only the processes of that run: not the operator's, not JClaw, not
  * another agent's. Each run is a sandbox of its own, so it does not reach what an earlier run of the same
@@ -756,7 +757,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
     /**
      * A fenced or custom agent's run that cannot be confined is refused, told to retry where only a process the fence's
      * scan waits on holds it up, and which folder to change where a loosened server's cannot be protected; one under
-     * {@code shell.sandbox} keeps its abort. Any run whose workspace leads through a link to a folder hidden from it is
+     * {@code shell.sandbox} keeps its abort. Any run whose workspace leads through a link to a folder it may not open is
      * told what to change, and one whose workspace a link replaced as it started to send the command again.
      */
     private static String sandboxRefusal(String command, Confinement confinement,

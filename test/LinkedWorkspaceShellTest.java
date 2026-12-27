@@ -33,9 +33,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * JF-1544: {@code exec} for an agent whose workspace is a link. One that leads to a folder hidden from the agent's shell,
- * or to one that holds such a folder, is refused, saying what to change; any other works, as a workspace below a hidden
- * folder does.
+ * {@code exec} for an agent whose workspace is a link. One that leads to a folder hidden from the agent's shell (JF-1544)
+ * or to another agent's workspace (JF-1569), or to a folder that holds either, is refused, saying what to change; any
+ * other works, as a workspace below a hidden folder does.
  */
 class LinkedWorkspaceShellTest extends TransactionalUnitTest {
 
@@ -168,6 +168,12 @@ class LinkedWorkspaceShellTest extends TransactionalUnitTest {
                 behind);
     }
 
+    /** {@code agent}'s workspace, a link to {@code behind}, leads into {@code folder}, where {@code owner} works. */
+    private void assertRefusedInto(Agent agent, Path link, String owner, Path folder, Path behind) throws IOException {
+        assertRefusedSaying(link + ", the agent's workspace, leads through a link into " + folder + ", the workspace of the"
+                + " agent " + owner + ". Replace the link with a real folder", agent, arguments(READ_AND_WRITE), behind);
+    }
+
     private void assertRefusedSaying(String reason, Agent agent, String arguments, Path behind) throws IOException {
         var before = filesIn(behind);
         var result = tool.execute(arguments, agent);
@@ -175,7 +181,7 @@ class LinkedWorkspaceShellTest extends TransactionalUnitTest {
         assertEquals("did not run", outcome(result), agent.name);
         assertEquals("Error: `" + READ_AND_WRITE + "` did not run: " + reason + ".\n\n"
                 + "What to check: JClaw refuses every command of this agent while its workspace leads to a folder JClaw"
-                + " keeps from it, or to one that holds such a folder.\n\n"
+                + " keeps from it or to another agent's workspace, or to one that holds either.\n\n"
                 + "How to retry: Do not retry. Tell the operator what to change, as above: commands run again once it is"
                 + " done.", result, agent.name);
         assertEquals(before, filesIn(behind), "a refused command leaves nothing behind");
@@ -275,11 +281,164 @@ class LinkedWorkspaceShellTest extends TransactionalUnitTest {
     void aWorkspaceThatIsALinkToAnOrdinaryFolderWorks() throws IOException {
         assumeWorkingSandbox();
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
-        var shared = holdingAKey(workspaces.resolve("shared"));
         var copy = AgentService.create(AGENT + "-sub-1", "openrouter", "gpt-4.1", null, null, false, custom);
-        linkWorkspace(custom, shared);
-        linkWorkspace(main(), shared);
-        for (var agent : List.of(custom, copy, main())) assertReadsAndWrites(agent, shared);
+        var customs = holdingAKey(workspaces.resolve("projects/custom"));
+        var mains = holdingAKey(workspaces.resolve("projects/main"));
+        linkWorkspace(custom, customs);
+        linkWorkspace(main(), mains);
+        for (var agent : List.of(custom, copy)) assertReadsAndWrites(agent, customs);
+        assertReadsAndWrites(main(), mains);
+    }
+
+    private static Agent another(String name) {
+        return AgentService.create(name, "openrouter", "gpt-4.1");
+    }
+
+    @Test
+    void aCustomAgentWhoseWorkspaceIsALinkIntoAnotherAgentsIsRefused() throws IOException {
+        var other = another("jf1569-other");
+        for (var owner : List.of(main(), other)) {
+            var theirs = holdingAKey(workspaces.resolve(owner.name));
+            for (var behind : List.of(theirs, holdingAKey(theirs.resolve("notes/private")))) {
+                assertRefusedInto(custom, linkWorkspace(custom, behind), owner.name, theirs, behind);
+            }
+        }
+    }
+
+    @Test
+    void theMainAgentUnderTheShellSandboxIsRefusedAnotherAgentsWorkspaceToo() throws IOException {
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        var theirs = holdingAKey(workspaces.resolve(custom.name));
+        for (var behind : List.of(theirs, holdingAKey(theirs.resolve("notes/private")))) {
+            assertRefusedInto(main(), linkWorkspace(main(), behind), custom.name, theirs, behind);
+        }
+    }
+
+    /** A copy works in its root's workspace: refused where that is a link to another's, and no stranger to it otherwise. */
+    @Test
+    void aCopyIsJudgedByTheWorkspaceItShares() throws IOException {
+        var copy = AgentService.create(AGENT + "-sub-1", "openrouter", "gpt-4.1", null, null, false, custom);
+        var theirs = holdingAKey(workspaces.resolve(Agent.MAIN_AGENT_NAME));
+        assertRefusedInto(copy, linkWorkspace(custom, theirs), Agent.MAIN_AGENT_NAME, theirs, theirs);
+
+        assumeWorkingSandbox();
+        Files.delete(workspaces.resolve(custom.name));
+        assertReadsAndWrites(copy, holdingAKey(workspaces.resolve(custom.name)));
+    }
+
+    /** An agent's workspace is where its files are, so the folder behind its own link is no other agent's to open. */
+    @Test
+    void aWorkspaceLinkedToTheFolderAnotherAgentsLinkLeadsToIsRefused() throws IOException {
+        var files = holdingAKey(workspaces.resolve("projects/main"));
+        var mains = linkWorkspace(main(), files);
+        for (var target : List.of(files, mains)) {
+            assertRefusedInto(custom, linkWorkspace(custom, target), Agent.MAIN_AGENT_NAME, files, files);
+        }
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        assertRefusedInto(main(), mains, custom.name, files, files);
+
+        assumeWorkingSandbox();
+        deleteTree(workspaces.resolve(custom.name));
+        assertReadsAndWrites(main(), files);
+    }
+
+    @Test
+    void aWorkspaceLinkedToAFolderThatHoldsAnotherAgentsIsRefusedAndOneBesideItWorks() throws IOException {
+        var projects = holdingAKey(workspaces.resolve("projects"));
+        var mains = holdingAKey(projects.resolve("main"));
+        linkWorkspace(main(), mains);
+        assertRefusedSaying(workspaces.resolve(custom.name) + ", the agent's workspace, leads through a link to " + projects
+                + ", which holds " + mains + ", the workspace of the agent main. Replace the link with a real folder", custom,
+                arguments(READ_AND_WRITE), linkWorkspace(custom, projects).toRealPath());
+
+        assumeWorkingSandbox();
+        var beside = holdingAKey(projects.resolve("custom"));
+        linkWorkspace(custom, beside);
+        assertReadsAndWrites(custom, beside);
+    }
+
+    /** Else one agent's broken link would stop every other agent whose workspace is a link. */
+    @Test
+    void anAgentWhoseOwnLinkGivesItNoFolderStopsNoOther() throws IOException {
+        assumeWorkingSandbox();
+        var files = holdingAKey(workspaces.resolve("projects/custom"));
+        linkWorkspace(custom, files);
+        for (var nowhere : List.of(Path.of("."), Path.of("missing"), workspaces.getParent(), Path.of("main"))) {
+            linkWorkspace(main(), nowhere);
+            assertReadsAndWrites(custom, files);
+        }
+    }
+
+    /** A rename takes the folder along, so what is made at the old name later is nobody's workspace. */
+    @Test
+    void aRenamedAgentsWorkspaceIsRefusedAtItsNewNameAlone() throws IOException {
+        var other = another("jf1569-before");
+        holdingAKey(workspaces.resolve("jf1569-before"));
+        AgentService.update(other, "jf1569-after", other.modelProvider, other.modelId, true);
+        var moved = workspaces.resolve("jf1569-after");
+        assertRefusedInto(custom, linkWorkspace(custom, moved), "jf1569-after", moved, moved);
+
+        assumeWorkingSandbox();
+        var made = holdingAKey(workspaces.resolve("jf1569-before"));
+        linkWorkspace(custom, made);
+        assertReadsAndWrites(custom, made);
+    }
+
+    /** JClaw deletes the folder with the agent; one that stays is what a new agent of that name would take as it is. */
+    @Test
+    void aDeletedAgentsFolderThatIsStillThereIsAnOrdinaryFolder() throws IOException {
+        var other = another("jf1569-deleted");
+        var folder = holdingAKey(workspaces.resolve(other.name));
+        linkWorkspace(custom, folder);
+        assertRefusedInto(custom, workspaces.resolve(custom.name), other.name, folder, folder);
+
+        assumeWorkingSandbox();
+        AgentService.delete(other);
+        assertReadsAndWrites(custom, folder);
+    }
+
+    /** A subagent works in its root's workspace, so a folder of its own name holds no agent's files. */
+    @Test
+    void aFolderNamedAfterASubagentIsAnOrdinaryFolder() throws IOException {
+        assumeWorkingSandbox();
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        var copy = AgentService.create(AGENT + "-sub-1", "openrouter", "gpt-4.1", null, null, false, custom);
+        var folder = holdingAKey(workspaces.resolve(copy.name));
+        linkWorkspace(main(), folder);
+        assertReadsAndWrites(main(), folder);
+    }
+
+    /** For a caller that starts no shell, whose folder may lie anywhere and need not exist yet. */
+    @Test
+    void theOtherAgentsWorkspaceIsNamedForAnyFolderInItOrAroundIt() throws IOException {
+        var own = WorkspaceFiles.workspacePathAsNamed(custom.name);
+        var mains = new WorkspaceFiles.AgentWorkspace("main", holdingAKey(workspaces.resolve("main")));
+        for (var folder : List.of(mains.folder(), mains.folder().resolve("not/made/yet"), workspaces,
+                workspaces.getParent())) {
+            assertEquals(mains, HarnessSandbox.otherAgentsWorkspace(folder, own), folder.toString());
+        }
+        for (var folder : List.of(own, own.resolve("coding/run"), workspaces.resolve("main-2"),
+                folderIn("tmp/test-linked-workspace"))) {
+            assertNull(HarnessSandbox.otherAgentsWorkspace(folder, own), folder.toString());
+        }
+    }
+
+    /** macOS opens a name in another letter case or Unicode form, whichever of the link, the folder and the agent has it. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void anotherSpellingOfAnAgentsWorkspaceIsThatWorkspace() throws IOException {
+        var composed = "jf1569-\u00fcber";
+        another(composed);
+        var theirs = holdingAKey(workspaces.resolve(composed));
+        for (var spelling : List.of("JF1569-\u00dcBER", "jf1569-u\u0308ber", "Jf1569-U\u0308ber")) {
+            assertRefusedInto(custom, linkWorkspace(custom, workspaces.resolve(spelling)), composed, theirs.toRealPath(),
+                    theirs);
+        }
+
+        another("jf1569-lower");
+        deleteTree(workspaces.resolve("jf1569-lower"));
+        var upper = holdingAKey(workspaces.resolve("JF1569-LOWER"));
+        assertRefusedInto(custom, linkWorkspace(custom, upper), "jf1569-lower", upper, upper);
     }
 
     @Test
@@ -291,9 +450,9 @@ class LinkedWorkspaceShellTest extends TransactionalUnitTest {
         for (var agent : List.of(custom, main())) {
             assertReadsAndWrites(agent, holdingAKey(workspaces.resolve(agent.name)));
 
-            var shared = holdingAKey(workspaces.resolve("shared"));
-            linkWorkspace(agent, shared);
-            assertReadsAndWrites(agent, shared);
+            var ordinary = holdingAKey(workspaces.resolve(agent.name + "-files"));
+            linkWorkspace(agent, ordinary);
+            assertReadsAndWrites(agent, ordinary);
         }
     }
 
