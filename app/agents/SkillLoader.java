@@ -291,10 +291,18 @@ public class SkillLoader {
 
     private static Loaded loadFromDisk(String agentName) {
         long began = GENERATION.get();
-        var enabled = enabledSkillsFromDisk(agentName);
+        Path workspace;
+        try {
+            workspace = AgentService.workspacePath(agentName);
+        } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+            // A turn's prompt reads this, and the agent can answer without its skills.
+            EventLogger.warn(SKILLS, agentName, null, "The agent answers without its skills and files: " + e.getMessage());
+            return new Loaded(List.of(), List.of(), Set.of(), began);
+        }
+        var enabled = enabledSkillsFromDisk(agentName, workspace);
         var folders = folderNames(enabled);
         var offered = new ArrayList<>(enabled);
-        var withheld = withholdSkillsMissingValues(offered, agentName, folders);
+        var withheld = withholdSkillsMissingValues(offered, agentName, workspace, folders);
         if (AFTER_SCAN_READ_FOR_TEST.isBound()) AFTER_SCAN_READ_FOR_TEST.get().run();
         return new Loaded(List.copyOf(offered), withheld, folders, began);
     }
@@ -314,15 +322,14 @@ public class SkillLoader {
      * owner's workspace with its owner's secrets, so the owner's switched-on skills are the ones that provide them.
      */
     private static List<WithheldSkill> withholdSkillsMissingValues(List<SkillInfo> skills, String agentName,
-                                                                   Set<String> enabledFolders) {
-        var workspace = AgentService.workspacePath(agentName);
+                                                                   Path workspace, Set<String> enabledFolders) {
         return Tx.run(() -> {
             var agent = Agent.findByName(agentName);
             if (agent == null) return List.<WithheldSkill>of();
             var owner = WorkspaceFiles.workspaceOwner(agent);
             var provided = SkillSecrets.provided(owner, () -> owner.name.equals(agent.name)
                     ? enabledFolders
-                    : folderNames(enabledSkillsFromDisk(owner.name)));
+                    : folderNames(enabledSkillsFromDisk(owner.name, workspace)));
             var withheld = new ArrayList<WithheldSkill>();
             skills.removeIf(s -> {
                 var w = withheldForMissingValues(s, provided, workspace, agentName);
@@ -346,11 +353,10 @@ public class SkillLoader {
         return new WithheldSkill(s, folder.getFileName().toString(), needs);
     }
 
-    private static List<SkillInfo> enabledSkillsFromDisk(String agentName) {
+    private static List<SkillInfo> enabledSkillsFromDisk(String agentName, Path workspaceDir) {
         var allSkills = new ArrayList<SkillInfo>();
 
         // Only scan agent workspace skills — global skills must be explicitly copied to agents
-        var workspaceDir = AgentService.workspacePath(agentName);
         var agentDir = workspaceDir.resolve(SKILLS);
         scanSkillsDirectory(agentDir, allSkills);
 

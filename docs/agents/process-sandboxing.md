@@ -292,6 +292,28 @@ a hidden folder works, one in a home folder reached through a link too, and so d
 workspace: a hidden folder that holds both, as the workspaces folder does for a custom agent, already held the workspace as
 written.
 
+**JClaw opens no file for an agent in the folder its shell is refused in (JF-1568).** `WorkspaceFiles.workspacePath`, which
+every reader and writer of an agent's files goes through, asks `HarnessSandbox.workspaceFilesRejection`, the same judgment,
+and throws `WorkspaceRefusedException` with the reason. The Main Agent is judged as its shell is: under `shell.sandbox` by
+the folders a confined run may not open and by the other agents' workspaces, and without it by JClaw's secret folders alone,
+since its shell may then write in every agent's workspace. `shell.sandbox=untrusted` confines only an untrusted turn's tool
+calls, so the operator's page and JClaw's own work open what a trusted turn may. What a caller does with a refusal:
+
+- A tool answers `fs_workspace_linked`, rendered in one place (`ToolRegistry.executeRich`), which also asks for the path of a
+  result with files to keep, since the turn saves those as it commits the call.
+- An `/api` route answers 409 `workspace_refused` with the reason (`AuthCheck.workspaceRefused`) and its transaction rolls
+  back, so a create or a change of type at such a workspace changes nothing. The agent still lists, and is renamed and
+  deleted as any other.
+- A turn runs without what it cannot open: no skills, the approved text of each persona file, no pictures, recordings or
+  clips of earlier messages. A file sent on a channel fails as a download does, and the log says why.
+- JClaw's upkeep skips that agent with a warning and goes on to the next: the owner's name in `USER.md`, a skill's holders,
+  what a deleted conversation saved.
+
+A caller that opens no file for the agent, or judges the folder itself, takes `followedWorkspacePath`: the shell, a coding
+run, an MCP server's fence, and the list and the sweep of background commands, which go over every agent. A workspace that is
+no link costs about 10 µs more and no query. A linked one costs 2 to 3 ms and one query each time it is asked for.
+`LinkedWorkspaceFilesTest`, `LinkedWorkspaceTurnTest` and `ApiLinkedWorkspaceTest` hold these.
+
 **A rename and a delete act on the agent's own entry in the workspaces folder (JF-1609)**, its folder or the link there
 (`WorkspaceFiles.workspaceEntry`). A link goes alone, wherever it leads, nowhere included. A renamed one leads where it did.
 What a deleted one led to stays as it is, the files the agent's own conversations and tasks saved there included, and the

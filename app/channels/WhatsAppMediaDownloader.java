@@ -188,10 +188,11 @@ public final class WhatsAppMediaDownloader {
         var extension = Filenames.extensionOf(pending.filename());
         var leaf = uuid + extension;
 
-        var stagingDir = AgentService.acquireWorkspacePath(agentName, "attachments/staging");
+        Path stagingDir;
         try {
+            stagingDir = AgentService.acquireWorkspacePath(agentName, "attachments/staging");
             Files.createDirectories(stagingDir);
-        } catch (IOException e) {
+        } catch (IOException | SecurityException e) {
             EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                     "Cloud-API media staging dir failed: " + e.getMessage());
             return FAILED;
@@ -411,12 +412,12 @@ public final class WhatsAppMediaDownloader {
         var uuid = UUID.randomUUID().toString();
         var extension = extensionFor(part);
         var leaf = uuid + extension;
-        var stagingDir = AgentService.acquireWorkspacePath(agentName, "attachments/staging");
         try {
+            var stagingDir = AgentService.acquireWorkspacePath(agentName, "attachments/staging");
             Files.createDirectories(stagingDir);
             Path stagedPath = WorkspacePathGuard.acquireContained(stagingDir, leaf);
             Files.write(stagedPath, bytes);
-        } catch (IOException e) {
+        } catch (IOException | SecurityException e) {
             EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                     "Failed to stage WhatsApp-Web media %s: %s".formatted(part.mediaId(), e.getMessage()));
             return null;

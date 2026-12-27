@@ -41,7 +41,7 @@ public final class GeneratedMediaFile {
      * workspace.
      *
      * @return the absolute path written, for the model to reference
-     * @throws IllegalArgumentException when the path escapes the workspace, holds a program a
+     * @throws IllegalArgumentException when the workspace is refused, the path escapes it, holds a program a
      *                                  loosened MCP server starts, or the write fails; the
      *                                  caller surfaces the message as tool text
      */
@@ -71,6 +71,8 @@ public final class GeneratedMediaFile {
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE);
             return target.toAbsolutePath().toString();
+        } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
         } catch (SecurityException e) {
             throw new IllegalArgumentException(
                     "'" + relativePath + "' resolves outside the agent workspace.", e);

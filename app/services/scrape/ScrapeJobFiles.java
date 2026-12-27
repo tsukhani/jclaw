@@ -6,6 +6,7 @@ import models.ScrapeJobPage;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
 import services.EventLogger;
+import services.WorkspaceFiles;
 import tools.WebScrapeTool;
 import tools.scrape.ScrapeOutput;
 import utils.GsonHolder;
@@ -57,7 +58,11 @@ public final class ScrapeJobFiles {
         AgentService.writeAgentFile(agentName, path, content);
     }
 
-    /** The file's absolute path when it exists; null when it does not or would leave the workspace. */
+    /**
+     * The file's absolute path when it exists; null when it does not or would leave the workspace.
+     *
+     * @throws WorkspaceFiles.WorkspaceRefusedException for a workspace JClaw refuses
+     */
     public static @Nullable Path existing(String agentName, String path) {
         var resolved = AgentService.resolveWorkspacePath(agentName, path);
         return resolved != null && Files.isRegularFile(resolved) ? resolved : null;
@@ -103,7 +108,14 @@ public final class ScrapeJobFiles {
 
     /** Best-effort: the job's rows are already gone, and a folder left behind is only disk. */
     static void deleteFolder(String agentName, Long jobId) {
-        var dir = AgentService.resolveWorkspacePath(agentName, folder(jobId));
+        Path dir;
+        try {
+            dir = AgentService.resolveWorkspacePath(agentName, folder(jobId));
+        } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+            EventLogger.warn("scrape", agentName, null, "Could not delete the folder of scrape job %d: %s"
+                    .formatted(jobId, e.getMessage()));
+            return;
+        }
         if (dir == null || !Files.isDirectory(dir)) return;
         try (var walk = Files.walk(dir)) {
             for (var path : walk.sorted(Comparator.reverseOrder()).toList()) {

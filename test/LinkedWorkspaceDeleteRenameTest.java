@@ -161,8 +161,9 @@ class LinkedWorkspaceDeleteRenameTest extends FunctionalTest {
         var agent = linkedTo(LINKED, workspaces.resolve(OTHER));
         var conversation = conversation(agent, null);
         var run = taskRun(agent);
-        savedImage(LINKED, conversation, null);
-        savedImage(LINKED, null, run);
+        // Its turns save nothing through such a link now (JF-1568), so what one saved before is put there directly.
+        savedImage(OTHER, conversation, null);
+        savedImage(OTHER, null, run);
         var attachments = Files.createDirectories(workspaces.resolve(OTHER).resolve("attachments/" + conversation));
         Files.writeString(attachments.resolve("photo.txt"), "kept");
         var expected = filesUnder(base);
@@ -180,7 +181,7 @@ class LinkedWorkspaceDeleteRenameTest extends FunctionalTest {
     void theImagesOfAConversationALinkedAgentHandedOverGo() throws IOException {
         var other = agent(OTHER);
         var agent = linkedTo(LINKED, workspaces.resolve(OTHER));
-        var own = savedImage(LINKED, conversation(agent, null), null);
+        var own = savedImage(OTHER, conversation(agent, null), null);
         var handedOver = savedImage(OTHER, conversation(other, conversation(agent, null)), null);
         var kept = savedImage(OTHER, conversation(other, null), null);
 
@@ -194,8 +195,7 @@ class LinkedWorkspaceDeleteRenameTest extends FunctionalTest {
     /** Its root's workspace stays, link and all, so only what its own conversations saved there goes. */
     @Test
     void deletingASubagentOfALinkedAgentLeavesTheLink() throws IOException {
-        agent(OTHER);
-        var root = linkedTo(LINKED, workspaces.resolve(OTHER));
+        var root = linked(Target.AN_ORDINARY_FOLDER);
         var subagent = Tx.run(() -> {
             var child = new Agent();
             child.name = "jf1609-sub";
@@ -364,7 +364,7 @@ class LinkedWorkspaceDeleteRenameTest extends FunctionalTest {
     /** The commit frees the name, so a create can take it, and the link there, before the delete's removal runs. */
     @Test
     void aNewAgentThatTookTheNameBeforeTheRemovalKeepsTheLink() throws IOException {
-        var agent = linked(Target.ANOTHER_AGENTS_WORKSPACE);
+        var agent = linked(Target.AN_ORDINARY_FOLDER);
 
         Tx.run(() -> {
             // Registered first, so it runs between the delete's commit and the removal.
@@ -373,7 +373,7 @@ class LinkedWorkspaceDeleteRenameTest extends FunctionalTest {
         });
 
         assertNotEquals(agent.id, Tx.run(() -> Agent.findByName(LINKED).id));
-        assertEquals(workspaces.resolve(OTHER), Files.readSymbolicLink(workspaces.resolve(LINKED)));
+        assertEquals(workspaces.resolve("shared/deep"), Files.readSymbolicLink(workspaces.resolve(LINKED)));
     }
 
     /** As Delete All sends them: one request for each agent, in either order. */

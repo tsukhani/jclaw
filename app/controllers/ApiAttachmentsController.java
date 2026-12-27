@@ -14,6 +14,7 @@ import services.ConversationService;
 import utils.ApiResponses;
 import utils.HttpKeys;
 import utils.ServedFiles;
+import utils.WorkspacePathGuard;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -61,9 +62,10 @@ public class ApiAttachmentsController extends Controller {
         if (!att.storagePath.startsWith(prefix)) notFound();
         var relPath = att.storagePath.substring(prefix.length());
 
+        var workspace = AgentService.workspacePath(agentName);
         Path path;
         try {
-            path = AgentService.acquireWorkspacePath(agentName, relPath);
+            path = WorkspacePathGuard.acquireContained(workspace, relPath);
         } catch (SecurityException _) {
             forbidden();
             return;  // javac definite-assignment: path is unassigned on this catch path

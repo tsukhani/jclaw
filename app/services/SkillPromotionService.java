@@ -266,10 +266,11 @@ public final class SkillPromotionService {
      * True when {@code agent} may promote: skill-creator must be present in the
      * agent's workspace AND not explicitly disabled via AgentSkillConfig.
      * Absence of an AgentSkillConfig row is treated as "enabled by default,"
-     * matching {@link agents.SkillLoader}'s existing semantics.
+     * matching {@link agents.SkillLoader}'s existing semantics. An agent whose
+     * workspace JClaw refuses has no skill there.
      */
     public static boolean hasSkillCreatorCapability(Agent agent) {
-        if (agent == null) return false;
+        if (agent == null || WorkspaceFiles.workspaceRefusal(agent.name) != null) return false;
         var workspaceSkillMd = AgentService.workspacePath(agent.name)
                 .resolve(SKILLS_DIR).resolve(SKILL_CREATOR_NAME).resolve(SKILL_FILE_NAME);
         if (!Files.exists(workspaceSkillMd)) return false;
@@ -613,6 +614,7 @@ public final class SkillPromotionService {
     public static boolean heldByAnyAgent(String skillName) {
         List<Agent> agents = Tx.run(() -> Agent.findAll());
         for (var agent : agents) {
+            if (WorkspaceFiles.workspaceRefusal(agent.name) != null) continue;
             var copy = AgentService.workspacePath(agent.name).resolve(SKILLS_DIR).resolve(skillName).resolve(SKILL_FILE_NAME);
             if (Files.isRegularFile(copy)) return true;
         }

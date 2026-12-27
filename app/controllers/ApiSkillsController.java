@@ -577,7 +577,9 @@ public class ApiSkillsController extends Controller {
         var scoped = RequestPrincipal.scopedAgentId(null);
         for (var agent : ApiAgentsController.listedAgents()) {
             if (scoped != null && !scoped.equals(agent.id)) continue;
-            byAgent.put(String.valueOf(agent.id), installedSkillsOf(agent));
+            // An agent whose workspace JClaw refuses has no skill to list; its own page says why, and the others' show.
+            var refused = WorkspaceFiles.workspaceRefusal(agent.name) != null;
+            byAgent.put(String.valueOf(agent.id), refused ? List.of() : installedSkillsOf(agent));
         }
         renderJSON(gson.toJson(byAgent));
     }

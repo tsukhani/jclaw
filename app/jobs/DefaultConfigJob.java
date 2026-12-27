@@ -30,6 +30,7 @@ import services.SessionCompactor;
 import services.SkillPromotionService;
 import services.StealthSidecarManager;
 import services.Tx;
+import services.WorkspaceFiles;
 import services.decision.DecisionSettings;
 import services.scanners.ScannerRegistry;
 import services.transcription.AsrModel;
@@ -472,7 +473,7 @@ public class DefaultConfigJob extends Job<Void> {
         try {
             SkillPromotionService.copyToAgentWorkspace(main, skillName);
             EventLogger.info(EVENT_CATEGORY_AGENT, "main", null, installedNote);
-        } catch (IOException e) {
+        } catch (IOException | WorkspaceFiles.WorkspaceRefusedException e) {
             EventLogger.warn(EVENT_CATEGORY_AGENT, "main", null, "Failed to install the %s skill for main: %s: %s"
                     .formatted(skillName, e.getClass().getSimpleName(), e.getMessage()));
         }

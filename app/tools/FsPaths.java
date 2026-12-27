@@ -74,7 +74,7 @@ final class FsPaths {
                     : TargetPath.err(Objects.requireNonNull(global.error()));
         }
         try {
-            return TargetPath.ok(workspace, AgentService.acquireWorkspacePath(agent.name, path));
+            return TargetPath.ok(workspace, WorkspacePathGuard.acquireContained(workspace, path));
         } catch (SecurityException e) {
             return TargetPath.err(ToolErrorTemplates.fsPathRefused(e.getMessage()));
         }

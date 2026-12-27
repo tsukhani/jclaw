@@ -21,6 +21,7 @@ import services.UploadStaging;
 import utils.ApiErrorTemplates;
 import utils.ApiResponses;
 import utils.GsonHolder;
+import utils.WorkspacePathGuard;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -162,9 +163,10 @@ public class ApiAppInvokeController extends Controller {
             notFound();
         }
         var relPath = att.storagePath.substring(prefix.length());
+        var workspace = AgentService.workspacePath(agentName);
         Path path;
         try {
-            path = AgentService.acquireWorkspacePath(agentName, relPath);
+            path = WorkspacePathGuard.acquireContained(workspace, relPath);
         } catch (SecurityException _) {
             forbidden();
             return; // javac definite-assignment: path is unassigned on this catch path

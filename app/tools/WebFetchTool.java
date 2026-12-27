@@ -333,6 +333,12 @@ public class WebFetchTool implements ToolRegistry.Tool {
         return new Climb(ScrapeLadder.climb(url, plain), true);
     }
 
+    /** Why no file could be saved, for the end of a sentence, where it is the workspace; else empty. */
+    static String refusedBecause(Agent agent) {
+        var refusal = WorkspaceFiles.workspaceRefusal(agent.name);
+        return refusal == null ? "" : ": " + refusal;
+    }
+
     /**
      * Raw HTML mode. Large pages are written to the agent workspace instead of
      * returned, so hundreds of KB of markup can't flood the LLM context.
@@ -342,8 +348,8 @@ public class WebFetchTool implements ToolRegistry.Tool {
         if (html.length() > WebExtraction.MAX_TEXT_LENGTH && agent != null) {
             var filename = URI.create(url).getHost().replaceAll("[^a-zA-Z0-9.-]", "_") + ".html";
             if (!WorkspaceFiles.writeAgentFile(agent.name, filename, html)) {
-                return "Error: the HTML (%d characters from %s) could not be saved to workspace file '%s'."
-                        .formatted(html.length(), url, filename);
+                return "Error: the HTML (%d characters from %s) could not be saved to workspace file '%s'%s."
+                        .formatted(html.length(), url, filename, refusedBecause(agent));
             }
             return "HTML saved to workspace as '%s' (%d characters from %s)"
                     .formatted(filename, html.length(), url);

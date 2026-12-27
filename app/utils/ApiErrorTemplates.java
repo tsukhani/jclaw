@@ -231,6 +231,10 @@ public final class ApiErrorTemplates {
             e(ApiResponses.NO_SUCH_APP, "No installed app by that slug.",
                     "Check the slug against the installed apps list.",
                     "Install the app, or correct the slug."),
+            e(ApiResponses.WORKSPACE_REFUSED, "JClaw did not open this agent's workspace, and nothing was changed.",
+                    "The message above names the workspace and where it leads. JClaw opens no file for an agent in a "
+                            + "folder it keeps from the agent or in another agent's workspace.",
+                    "Put a real folder in the link's place, then retry."),
 
             // --- providers ---
             e(ApiResponses.MODEL_IN_USE, "The model is still in use, so it was not deleted.",

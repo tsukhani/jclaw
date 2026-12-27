@@ -178,6 +178,9 @@ class AcpWorkdirTest extends TransactionalUnitTest {
         var staging = SandboxHiddenRoots.canonical(WorkspaceFiles.skillStagingRoot());
         var made = holding(staging, "coding/vault");
         var workspace = Files.createDirectories(WorkspaceFiles.workspaceRoot()).toRealPath().resolve(agent);
+        // Made first: no agent is created at such a link (JF-1568).
+        AgentService.create(agent, "test-provider", "test-model");
+        deleteTree(workspace);
         try {
             Files.createSymbolicLink(workspace, made);
             assertRefused(agent, request, workspace.resolve("coding").resolve(folder), staging, made.resolve("coding").resolve(folder));
@@ -462,9 +465,10 @@ class AcpWorkdirTest extends TransactionalUnitTest {
         }
     }
 
-    /** Spawn with {@code argsJson} under a fresh acp-granted agent and return the tool's raw result. */
+    /** Spawn with {@code argsJson} under an acp-granted agent, made if it is missing, and return the tool's raw result. */
     private String spawnRaw(String parentName, String argsJson) throws Exception {
-        var parent = AgentService.create(parentName, "test-provider", "test-model");
+        var made = Agent.findByName(parentName);
+        var parent = made == null ? AgentService.create(parentName, "test-provider", "test-model") : made;
         parent.enabled = true;
         parent.acpAllowed = true;
         parent.save();

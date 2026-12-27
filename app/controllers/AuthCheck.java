@@ -2,10 +2,13 @@ package controllers;
 
 import models.ApiToken;
 import org.jspecify.annotations.Nullable;
+import play.db.jpa.JPA;
 import play.mvc.Before;
+import play.mvc.Catch;
 import play.mvc.Controller;
 import play.mvc.Http;
 import services.Tx;
+import services.WorkspaceFiles;
 import utils.ApiResponses;
 
 /**
@@ -90,6 +93,16 @@ public class AuthCheck extends Controller {
         // JCLAW-1270: both branches reach the gate — an early bearer return would skip the widest
         // principal, and a session carrying the system owner's name is the agent too.
         AgentAccessGate.enforce();
+    }
+
+    /**
+     * Any route that needs a file of an agent whose workspace JClaw refuses answers why, and what to change, rather than a
+     * bare 500 (JF-1568). Play commits a request that renders, so what the route wrote before the refusal is taken back.
+     */
+    @Catch(WorkspaceFiles.WorkspaceRefusedException.class)
+    static void workspaceRefused(WorkspaceFiles.WorkspaceRefusedException refused) {
+        if (JPA.isInsideTransaction()) JPA.setRollbackOnly();
+        ApiResponses.error(409, ApiResponses.WORKSPACE_REFUSED, ApiResponses.messageOf(refused) + ".");
     }
 
     /**

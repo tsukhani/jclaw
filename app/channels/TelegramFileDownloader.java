@@ -123,10 +123,11 @@ public final class TelegramFileDownloader {
         var extension = Filenames.extensionOf(pending.suggestedFilename(), ok.filePath());
         var leaf = uuid + extension;
 
-        var stagingDir = AgentService.acquireWorkspacePath(agentName, "attachments/staging");
+        Path stagingDir;
         try {
+            stagingDir = AgentService.acquireWorkspacePath(agentName, "attachments/staging");
             Files.createDirectories(stagingDir);
-        } catch (IOException e) {
+        } catch (IOException | SecurityException e) {
             return new DownloadFailed("Failed to create staging dir: " + e.getMessage());
         }
         Path stagedPath = WorkspacePathGuard.acquireContained(stagingDir, leaf);

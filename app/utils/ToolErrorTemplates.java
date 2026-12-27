@@ -42,6 +42,7 @@ public final class ToolErrorTemplates {
 
     public static final String FS_PATH_MISSING = "fs_path_missing";
     public static final String FS_PATH_REFUSED = "fs_path_refused";
+    public static final String FS_WORKSPACE_LINKED = "fs_workspace_linked";
     public static final String FS_READ_ONLY = "fs_read_only";
     public static final String FS_CREDENTIALS = "fs_credentials";
     public static final String FS_JCLAW_FOLDER = "fs_jclaw_folder";
@@ -253,6 +254,14 @@ public final class ToolErrorTemplates {
                 "Paths are resolved inside the agent workspace; '..', an absolute path, or a symlink "
                         + "leading outside it is refused.",
                 "Re-send with a path relative to the workspace root.");
+    }
+
+    /** {@code reason} is why {@code WorkspaceFiles.workspacePath} refuses the agent's workspace, for any tool that uses it. */
+    public static ErrorTemplate fsWorkspaceLinked(@Nullable String reason) {
+        return new ErrorTemplate(FS_WORKSPACE_LINKED, reason + ".",
+                "JClaw opens no file for an agent while its workspace leads to a folder JClaw keeps from it or to another"
+                        + " agent's workspace, to one that holds either, or out of the workspaces folder.",
+                "Do not retry. Tell the operator what to change, as above: the files open again once it is done.");
     }
 
     public static ErrorTemplate fsReadOnly(String agentName) {

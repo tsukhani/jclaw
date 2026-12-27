@@ -11,6 +11,7 @@ import play.Logger;
 import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
+import services.WorkspaceFiles;
 import services.tts.TtsRouter;
 import services.tts.VoiceNoteEncoder;
 import utils.JsonArgs;
@@ -152,6 +153,8 @@ public class GenerateAudioTool implements ToolRegistry.Tool {
                             .formatted(text.length(), maxChars));
         }
 
+        // The audio is saved in the workspace, so a refused one is said before the synthesis.
+        WorkspaceFiles.workspacePath(agent.name);
         try {
             var wav = TtsRouter.synthesize(text);
             var encoded = VoiceNoteEncoder.forChannel(wav, deliveringChannel());

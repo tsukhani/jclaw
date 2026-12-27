@@ -85,6 +85,8 @@ public final class ApiResponses {
     public static final String UNKNOWN_AGENT = "unknown_agent";
     public static final String BAD_AGENT = "bad_agent";
     public static final String NO_SUCH_APP = "no_such_app";
+    /** 409 — JClaw opens no file of the agent, whose workspace leads where it may not read (JF-1568). */
+    public static final String WORKSPACE_REFUSED = "workspace_refused";
 
     // Providers.
     /** 409 — a provider's model an agent, a live task or a setting still names; the body lists them. */

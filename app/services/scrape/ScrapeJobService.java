@@ -10,6 +10,7 @@ import play.db.jpa.JPA;
 import services.BackgroundWork;
 import services.EventLogger;
 import services.Tx;
+import services.WorkspaceFiles;
 import tools.WebScrapeTool;
 import tools.scrape.CrawlListener;
 import tools.scrape.PageHarvest;
@@ -139,6 +140,8 @@ public final class ScrapeJobService {
 
     private static ScrapeJob submit(Agent agent, @Nullable Long conversationId, ScrapeJobRequest request,
                                     boolean ownerInitiated, Collaborators collaborators) {
+        // The job saves its pages in the workspace, so a refused one is said now rather than after the crawl.
+        WorkspaceFiles.workspacePath(agent.name);
         var job = Tx.run(() -> {
             var created = new ScrapeJob();
             created.agent = Agent.findById(agent.id);

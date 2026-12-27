@@ -81,11 +81,14 @@ public final class PersonaFileApprovals {
 
     /**
      * The text of a file the prompt would read: the approved version in an agent's workspace, null when nothing was
-     * approved; in a workspace no agent owns, which nothing approves, the file as it stands.
+     * approved; in a workspace no agent owns, which nothing approves, the file as it stands, or null where JClaw refuses it.
      */
     public static @Nullable String promptText(String agentName, String filename) {
         var owner = ownerOf(agentName);
-        if (owner == null) return WorkspaceFiles.readWorkspaceFile(agentName, filename);
+        if (owner == null) {
+            return WorkspaceFiles.workspaceRefusal(agentName) == null
+                    ? WorkspaceFiles.readWorkspaceFile(agentName, filename) : null;
+        }
         var approved = approved(owner, filename);
         return approved == null ? null : approved.content();
     }
@@ -203,7 +206,11 @@ public final class PersonaFileApprovals {
                 .map(PersonaFileApprovals::approvedOf).toList());
     }
 
-    /** The text on disk now, empty for a missing file, read past the 30-second file cache. */
+    /**
+     * The text on disk now, empty for a missing file, read past the 30-second file cache.
+     *
+     * @throws WorkspaceFiles.WorkspaceRefusedException for a workspace JClaw refuses: its files are not empty ones to approve
+     */
     public static String textOnDisk(Agent owner, String filename) {
         var disk = WorkspaceFiles.readWorkspaceFileFresh(owner.name, filename);
         return disk == null ? "" : disk;
@@ -217,9 +224,11 @@ public final class PersonaFileApprovals {
         if (owner.id == null || seededOwners.contains(owner.id)) return;
         synchronized (PersonaFileApprovals.class) {
             if (seededOwners.contains(owner.id)) return;
-            Tx.run(() -> {
+            boolean done = Tx.run(() -> {
                 Agent fresh = Agent.findById(owner.id);
-                if (fresh == null || fresh.personaFilesSeeded) return null;
+                if (fresh == null || fresh.personaFilesSeeded) return true;
+                // Asked again at each read, so the files are approved once JClaw opens the workspace.
+                if (WorkspaceFiles.workspaceRefusal(fresh.name) != null) return false;
                 for (var filename : WorkspaceFiles.personaFiles(fresh)) {
                     if (!PersonaFileVersion.history(fresh.id, filename).isEmpty()) continue;
                     var disk = WorkspaceFiles.readWorkspaceFileFresh(fresh.name, filename);
@@ -236,9 +245,12 @@ public final class PersonaFileApprovals {
                 }
                 fresh.personaFilesSeeded = true;
                 fresh.save();
-                return null;
+                return true;
             });
+            if (!done) return;
             seededOwners.add(owner.id);
+            // What a read cached while the workspace was refused: that nothing is approved.
+            for (var filename : WorkspaceFiles.PROTECTED_ROOT_FILES) approvedCache.invalidate(owner.id + "/" + filename);
         }
     }
 

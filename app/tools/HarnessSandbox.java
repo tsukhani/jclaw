@@ -173,6 +173,8 @@ public final class HarnessSandbox {
     public static final String HOME_READS_KEY = "shell.sandbox.homeReads";
 
     private static final String BWRAP = "bwrap";
+    /** What ends a refusal of a workspace a link leads elsewhere: what the operator changes. */
+    private static final String REPLACE_THE_LINK = ". Replace the link with a real folder";
     private static final String SANDBOX_EXEC = "sandbox-exec";
     private static final String UNSHARE_USER = "--unshare-user";
 
@@ -825,27 +827,57 @@ public final class HarnessSandbox {
      * @throws LinkedWorkspaceException naming the link, where it leads and what to change
      */
     public static void refuseLinkedWorkspace(File workspace, Path named, boolean customAgent) {
-        var home = System.getProperty("user.home", "");
-        var root = Allowance.writeRoot(workspace, named, home);
+        var root = Allowance.writeRoot(workspace, named, System.getProperty("user.home", ""));
         // The hidden folders and the agents' names cost most of the check, and hardly any workspace is a link.
         if (!root.linked()) return;
-        var hidden = customAgent ? customAgentHiddenRoots() : SandboxHiddenRoots.confined();
-        var allowances = Allowances.of(List.of(), home);
+        var where = linkedWhereClosed(root, named, "its shell",
+                customAgent ? customAgentHiddenRoots() : SandboxHiddenRoots.confined(), true);
+        if (where != null) throw new LinkedWorkspaceException(where);
+    }
+
+    /**
+     * Why JClaw opens no file in {@code workspace} for the agent, or null: {@link #refuseLinkedWorkspace} would refuse its
+     * shell there (JF-1568). Where {@code shell.sandbox} does not confine the Main Agent, its shell may write in every
+     * agent's workspace, so its files are refused only at JClaw's secret folders, which its fence keeps its shell from
+     * changing. Outside a tool call, as on the operator's page, no origin is untrusted.
+     *
+     * @param workspace that path with the link followed
+     * @param named     {@link WorkspaceFiles#workspacePathAsNamed}
+     */
+    public static @Nullable String workspaceFilesRejection(Path workspace, Path named) {
+        var root = Allowance.writeRoot(workspace.toFile(), named, System.getProperty("user.home", ""));
+        if (!root.linked()) return null;
+        String where;
+        if (!WorkspaceFiles.isMainAgents(named)) {
+            where = linkedWhereClosed(root, named, "the agent", customAgentHiddenRoots(), true);
+        } else if (appliesTo(SHELL_SANDBOX_KEY, !ToolContext.inToolCall() || nativeToolTrustedOrigin())) {
+            where = linkedWhereClosed(root, named, "the agent", SandboxHiddenRoots.confined(), true);
+        } else {
+            where = linkedWhereClosed(root, named, "the agent", SandboxHiddenRoots.secrets(), false);
+        }
+        return where == null ? null : where + REPLACE_THE_LINK;
+    }
+
+    /**
+     * Where {@code root}, a workspace a link at {@code named} leads to, is closed to {@code reader}, for a refusal, or null:
+     * in a folder of {@code hidden}, around one, or, for {@code othersToo}, at another agent's workspace.
+     */
+    private static @Nullable String linkedWhereClosed(Allowance root, Path named, String reader, List<Path> hidden,
+                                                      boolean othersToo) {
+        var allowances = Allowances.of(List.of(), System.getProperty("user.home", ""));
         var entered = allowances.hiddenFolderEntered(root, named, hidden);
         if (entered != null) {
-            throw new LinkedWorkspaceException(("%s, the agent's workspace, leads through a link into %s, which its shell"
-                    + " may not read").formatted(named, entered));
+            return "%s, the agent's workspace, leads through a link into %s, which %s may not read"
+                    .formatted(named, entered, reader);
         }
         var held = allowances.hiddenFolderHeld(root, hidden);
         if (held != null) {
-            throw new LinkedWorkspaceException(("%s, the agent's workspace, leads through a link to %s, and its shell may"
-                    + " not read %s in it").formatted(named, root.real(), held));
+            return "%s, the agent's workspace, leads through a link to %s, and %s may not read %s in it"
+                    .formatted(named, root.real(), reader, held);
         }
-        var other = otherAgentsWorkspace(root.real(), named);
-        if (other != null) {
-            throw new LinkedWorkspaceException("%s, the agent's workspace, leads through a link %s"
-                    .formatted(named, whereToOthers(root.real(), other)));
-        }
+        var other = othersToo ? otherAgentsWorkspace(root.real(), named) : null;
+        return other == null ? null : "%s, the agent's workspace, leads through a link %s"
+                .formatted(named, whereToOthers(root.real(), other));
     }
 
     /** How a refusal says where a link leads: {@code real}, for which {@link #otherAgentsWorkspace} gave {@code other}. */
@@ -4924,7 +4956,7 @@ public final class HarnessSandbox {
      */
     public static final class LinkedWorkspaceException extends SandboxUnavailableException {
         private LinkedWorkspaceException(String where) {
-            super(where + ". Replace the link with a real folder");
+            super(where + REPLACE_THE_LINK);
         }
     }
 

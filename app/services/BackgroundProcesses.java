@@ -326,9 +326,12 @@ public final class BackgroundProcesses {
         return workspaceOf(agent.name);
     }
 
-    /** The workspace an agent's exec commands run in; a subagent's is its root agent's. */
+    /**
+     * The workspace an agent's exec commands run in; a subagent's is its root agent's. A link there is followed wherever it
+     * leads: the list and the sweep go over every agent, and must still find and stop what one agent's shell started.
+     */
     public static Path workspaceOf(String agentName) {
-        return AgentService.workspacePath(agentName).toAbsolutePath().normalize();
+        return WorkspaceFiles.followedWorkspacePath(agentName).toAbsolutePath().normalize();
     }
 
     private static boolean startedIn(Path file, Collection<Long> conversationIds) {

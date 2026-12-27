@@ -115,11 +115,14 @@ public final class CodingRunFolders {
         return null;
     }
 
-    /** The parent directory for {@code agentName}'s runs, or {@code null} when nothing names one. */
+    /**
+     * The parent directory for {@code agentName}'s runs, or {@code null} when nothing names one. A link at the agent's
+     * workspace is followed wherever it leads, since a run judges its folder itself before it starts (JF-1567).
+     */
     public static @Nullable Path parent(@Nullable String agentName) {
         var configured = configuredParent();
         if (configured != null) return configured;
-        return agentName == null ? null : AgentService.workspacePath(agentName).resolve("coding");
+        return agentName == null ? null : WorkspaceFiles.followedWorkspacePath(agentName).resolve("coding");
     }
 
     private static @Nullable Path configuredParent() {

@@ -100,6 +100,7 @@ public final class SecretGrants {
         // The switched-on skills, not the offered ones: a skill still waiting for one secret keeps giving the others
         // it holds, which another skill may declare (JF-348).
         var enabled = SkillLoader.enabledSkillFolders(found.ownerName());
+        if (enabled.isEmpty()) return null;
         var skillsRoot = AgentService.workspacePath(found.ownerName()).resolve("skills").toAbsolutePath().normalize();
         var where = workdir.toAbsolutePath().normalize();
         var chosen = new ArrayList<SkillSecrets.Usable>();
@@ -148,6 +149,7 @@ public final class SecretGrants {
         });
         if (found == null || found.settings().isEmpty()) return Map.of();
         var enabled = SkillLoader.enabledSkillFolders(found.ownerName());
+        if (enabled.isEmpty()) return Map.of();
         var skillsRoot = AgentService.workspacePath(found.ownerName()).resolve("skills").toAbsolutePath().normalize();
         var where = workdir.toAbsolutePath().normalize();
         var out = new LinkedHashMap<String, String>();

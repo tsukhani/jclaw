@@ -402,7 +402,7 @@ final class SubagentAcpRunner {
                         + (readOnly.isEmpty() ? "" : "; read only: " + String.join(", ", readOnly))
                         + (fence.developer() ? "" : "; changes stay uncommitted for the operator"), null), -2);
         return new Workplace(new HarnessSandbox.RunFolder(fence.checkout().toFile(), fence.checkout(), null), fence,
-                WorkspaceFiles.workspacePath(childAgent.name), null);
+                WorkspaceFiles.followedWorkspacePath(childAgent.name), null);
     }
 
     /** JCLAW-666: persist the resolved session directory on the run row so the

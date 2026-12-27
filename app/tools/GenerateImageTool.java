@@ -13,6 +13,7 @@ import org.jspecify.annotations.Nullable;
 import services.AttachmentService;
 import services.ConfigService;
 import services.Tx;
+import services.WorkspaceFiles;
 import services.imagegen.ImageGenerationException;
 import services.imagegen.ImageGenerationRouter;
 import services.imagegen.ImageGenerationService;
@@ -147,6 +148,9 @@ public class GenerateImageTool implements ToolRegistry.Tool {
             var refusal = modelRefusal(model);
             if (refusal != null) return ToolRegistry.ToolResult.text(refusal);
         }
+
+        // The image is saved in the workspace, so a refused one costs no generation.
+        WorkspaceFiles.workspacePath(agent.name);
 
         // JCLAW-694: optional image-to-image reference. When the model asks to reuse the user's
         // uploaded image, resolve the most recent non-generated image in this conversation to raw

@@ -1134,7 +1134,8 @@ public class WebScrapeTool implements ToolRegistry.Tool {
                 return summary + "Saved %d page%s (%d characters) to workspace file '%s'.\n".formatted(
                         state.pages.size(), state.pages.size() == 1 ? "" : "s", content.length(), filename);
             }
-            summary += "Not saved: workspace file '%s' could not be written.\n".formatted(filename);
+            summary += "Not saved: workspace file '%s' could not be written%s.\n"
+                    .formatted(filename, WebFetchTool.refusedBecause(agent));
         } else if (state.save) {
             summary += "Not saved: this call has no agent workspace.\n";
         }

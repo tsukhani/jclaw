@@ -72,7 +72,7 @@ public final class McpServerFence {
             programs = LoosenedServerPrograms.current();
             if (programs.ownCaches()) {
                 whole.putAll(ShellExecTool.fencedRunnerFiles(
-                        WorkspaceFiles.workspacePath(Agent.MAIN_AGENT_NAME).toAbsolutePath().normalize()));
+                        WorkspaceFiles.followedWorkspacePath(Agent.MAIN_AGENT_NAME).toAbsolutePath().normalize()));
             }
         }
         whole.putAll(env);

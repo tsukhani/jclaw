@@ -225,7 +225,7 @@ async function checkWorkspaceFiles(asked: boolean) {
   }
   catch (e: unknown) {
     if (workspaceScans.isCurrent(request) && asked) {
-      workspaceScanError.value = e instanceof Error ? e.message : 'Could not check the files.'
+      workspaceScanError.value = apiErrorDetails(e).message
     }
   }
   finally {
@@ -1310,13 +1310,19 @@ async function toggleAllAgentSkills() {
   savingSkills.value = false
 }
 
+// JClaw opens no file in the agent's workspace, for a reason the operator can act on: never shown as an empty one.
+const WORKSPACE_REFUSED = 'workspace_refused'
+
 async function loadAgentSkills(agentId: number) {
   try {
     const skills = await $fetch<AgentSkill[]>(`/api/agents/${agentId}/skills`)
     if (editing.value?.id === agentId) agentSkills.value = skills
   }
-  catch {
-    if (editing.value?.id === agentId) agentSkills.value = []
+  catch (e: unknown) {
+    if (editing.value?.id !== agentId) return
+    agentSkills.value = []
+    const failure = apiErrorDetails(e)
+    if (failure.code === WORKSPACE_REFUSED) skillsError.value = failure
   }
 }
 
@@ -1763,13 +1769,19 @@ async function loadWorkspaceFile(agentId: number, filename: string) {
   workspaceTab.value = filename
   workspaceError.value = null
   let content = ''
+  let refused: ApiErrorDetails | null = null
   try {
     const data = await $fetch<WorkspaceFileContent>(`/api/agents/${agentId}/workspace/${filename}`)
     content = data.content ?? ''
   }
-  catch { /* shown as an empty file */ }
+  catch (e: unknown) {
+    // Any other failure is shown as an empty file.
+    const failure = apiErrorDetails(e)
+    if (failure.code === WORKSPACE_REFUSED) refused = failure
+  }
   // The operator may have opened another agent or tab while this file was loading.
   if (editing.value?.id !== agentId || workspaceTab.value !== filename) return
+  workspaceError.value = refused
   workspaceContent.value = content
   workspaceBaseline.value = content
   workspaceLoadedTab.value = filename

@@ -156,8 +156,9 @@ final class SubagentAttachments {
             return Source.none("this turn has no tool that opens workspace files, so only an attachment of this "
                     + "conversation can be passed on");
         }
+        var workspace = AgentService.workspacePath(spawner.name);
         try {
-            var file = AgentService.acquireWorkspacePath(spawner.name, path);
+            var file = WorkspacePathGuard.acquireContained(workspace, path);
             return file(spawner, file, String.valueOf(file.getFileName()), "there is no such file in your workspace");
         } catch (SecurityException | InvalidPathException _) {
             return Source.none("it is not a path of a file of its own inside your workspace");

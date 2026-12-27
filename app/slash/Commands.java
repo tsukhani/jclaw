@@ -34,6 +34,7 @@ import services.SessionCompactor;
 import services.SideThreads;
 import services.SubagentRegistry;
 import services.Tx;
+import services.WorkspaceFiles;
 import utils.AppClock;
 import utils.ErrorTemplate;
 
@@ -746,7 +747,12 @@ public final class Commands {
         if (!ChannelType.WEB.value.equals(current.channelType)) {
             return new Result(current, SideConversations.NOT_CHATS_OWN, Command.SIDE);
         }
-        var started = SideConversations.start(agent, current, prompt.strip(), peerId);
+        SideConversations.Started started;
+        try {
+            started = SideConversations.start(agent, current, prompt.strip(), peerId);
+        } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+            return new Result(current, "The side conversation did not start: " + e.getMessage() + ".", Command.SIDE);
+        }
         if (started == null) return new Result(current, SideConversations.GONE, Command.SIDE);
         return new Result(current, started.running() ? SideConversations.STARTED : SideConversations.NOT_STARTED,
                 Command.SIDE, false, null, null, null, null, started);

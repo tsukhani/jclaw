@@ -1,0 +1,208 @@
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import models.Agent;
+import models.MessageRole;
+import models.ScrapeJob;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import play.mvc.Http;
+import play.test.Fixtures;
+import play.test.FunctionalTest;
+import services.AgentService;
+import services.AttachmentService;
+import services.ConversationService;
+import services.Tx;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * What the pages show for an agent whose workspace JClaw refuses to open (JF-1568): each route that needs one of its files
+ * answers why and what to change, and the operator still sees every agent and can rename or delete this one.
+ */
+class ApiLinkedWorkspaceTest extends FunctionalTest {
+
+    private static final String AGENT = "jf1568-linked";
+    private static final String OTHER = "jf1568-other";
+
+    private LinkedWorkspaceFixture links;
+    private Long id;
+    private Long otherId;
+    private String attachment;
+    private Path behind;
+    private String reason;
+
+    @BeforeEach
+    void setup() throws IOException {
+        ShellSandboxDefaults.reset();
+        Fixtures.deleteDatabase();
+        links = new LinkedWorkspaceFixture();
+        id = Tx.run(() -> LinkedWorkspaceFixture.custom(AGENT).id);
+        otherId = Tx.run(() -> LinkedWorkspaceFixture.custom(OTHER).id);
+        attachment = Tx.run(() -> {
+            Agent agent = Agent.findById(id);
+            var message = ConversationService.appendMessage(ConversationService.create(agent, "web", "admin"),
+                    MessageRole.ASSISTANT, "a picture", null, null, null);
+            return AttachmentService.persistGeneratedImage(agent, message, new byte[] {1, 2, 3}, "image/png", "{}").uuid;
+        });
+        AuthFixture.seedAdminPassword("changeme");
+        assertIsOk(POST("/api/auth/login", "application/json",
+                "{\"username\": \"admin\", \"password\": \"changeme\"}"));
+
+        behind = LinkedWorkspaceFixture.holdingAKey(links.workspaces().resolve(OTHER));
+        skillIn(behind, "their-skill");
+        reason = LinkedWorkspaceFixture.intoAnothers(links.link(AGENT, behind), behind, OTHER) + ".";
+    }
+
+    @AfterEach
+    void putBack() throws IOException {
+        clearCookies();
+        links.close();
+        ShellSandboxDefaults.reset();
+    }
+
+    private static void skillIn(Path workspace, String name) throws IOException {
+        Files.writeString(Files.createDirectories(workspace.resolve("skills").resolve(name)).resolve("SKILL.md"), """
+                ---
+                name: %s
+                description: What the other agent does
+                ---
+                Do it.
+                """.formatted(name));
+    }
+
+    private static JsonObject json(Http.Response response) {
+        return JsonParser.parseString(getContent(response)).getAsJsonObject();
+    }
+
+    private void assertAnswersTheReason(String route, Http.Response response) {
+        assertEquals(409, response.status.intValue(), route + ": " + getContent(response));
+        var body = json(response);
+        assertEquals("workspace_refused", body.get("code").getAsString(), route);
+        assertEquals(reason, body.get("message").getAsString(), route);
+    }
+
+    @Test
+    void everyRouteThatNeedsAFileOfTheAgentAnswersTheReason() throws IOException {
+        var before = LinkedWorkspaceFixture.filesIn(behind);
+        var agent = "/api/agents/" + id;
+        var skill = agent + "/skills/their-skill";
+
+        for (var route : List.of(agent + "/workspace/SOUL.md", agent + "/files/key.txt", agent + "/workspace-tree",
+                agent + "/workspace-tree?sizes=false", agent + "/workspace-tree?q=key", agent + "/workspace-scan",
+                agent + "/workspace-approvals", agent + "/workspace-download/key.txt", agent + "/workspace-backup",
+                agent + "/skills", skill + "/files", skill + "/files/SKILL.md", skill + "/removal", skill + "/secrets",
+                "/api/attachments/" + attachment)) {
+            assertAnswersTheReason("GET " + route, GET(route));
+        }
+        for (var route : List.of(agent + "/workspace-tree/key.txt", skill + "/delete")) {
+            assertAnswersTheReason("DELETE " + route, DELETE(route));
+        }
+        for (var verdict : List.of("approve", "reject")) {
+            var route = agent + "/workspace-approvals/SOUL.md/" + verdict;
+            assertAnswersTheReason("POST " + route, POST(route, "application/json", "{\"sha256\":\"0\"}"));
+        }
+        assertAnswersTheReason("PUT workspace", PUT(agent + "/workspace/SOUL.md", "application/json",
+                "{\"content\":\"mine\"}"));
+        assertAnswersTheReason("PUT skill", PUT(skill, "application/json", "{\"enabled\":false}"));
+        assertAnswersTheReason("POST scrape", POST("/api/scrape-jobs", "application/json",
+                "{\"agentId\":%d,\"url\":\"https://example.com/\"}".formatted(id)));
+        assertAnswersTheReason("POST upload", POST("/api/chat/upload", Map.of("agentId", id.toString()),
+                Map.of("files", behind.resolve("key.txt").toFile())));
+
+        assertEquals(before, LinkedWorkspaceFixture.filesIn(behind));
+        assertEquals("jf1568-key\n", Files.readString(behind.resolve("key.txt")));
+    }
+
+    @Test
+    void thePagesOfEveryAgentStillLoadAndTheOthersSkillsShow() {
+        var agents = GET("/api/agents");
+        assertIsOk(agents);
+        var names = new ArrayList<String>();
+        JsonParser.parseString(getContent(agents)).getAsJsonArray()
+                .forEach(agent -> names.add(agent.getAsJsonObject().get("name").getAsString()));
+        assertTrue(names.containsAll(List.of(AGENT, OTHER)), names.toString());
+        assertIsOk(GET("/api/agents/" + id));
+        assertIsOk(GET("/api/agents/" + id + "/prompt-text?channelType=web"));
+        assertIsOk(GET("/api/agents/" + id + "/tools"));
+
+        var skills = GET("/api/skills/by-agent");
+        assertIsOk(skills);
+        assertEquals(0, json(skills).getAsJsonArray(id.toString()).size());
+        assertEquals("their-skill", json(skills).getAsJsonArray(otherId.toString()).get(0).getAsJsonObject()
+                .get("name").getAsString());
+    }
+
+    /** The list shows every agent's jobs, and a job is deleted with its folder left behind. */
+    @Test
+    void itsScrapeJobsAreListedAndDeletedAndOnlyTheirFilesAnswerTheReason() {
+        var job = Tx.run(ApiLinkedWorkspaceTest::finishedJob);
+
+        var listed = GET("/api/scrape-jobs");
+        assertIsOk(listed);
+        assertTrue(getContent(listed).contains("https://site.test/jf1568"), getContent(listed));
+        assertAnswersTheReason("GET download", GET("/api/scrape-jobs/" + job + "/download"));
+
+        assertIsOk(DELETE("/api/scrape-jobs/" + job));
+        assertEquals(0, Tx.run(() -> ScrapeJob.count()));
+    }
+
+    private static Long finishedJob() {
+        var job = new ScrapeJob();
+        job.agent = Agent.findByName(AGENT);
+        job.url = "https://site.test/jf1568";
+        job.options = "{\"url\":\"https://site.test/jf1568\"}";
+        job.state = ScrapeJob.State.SUCCEEDED;
+        job.save();
+        return job.id;
+    }
+
+    @Test
+    void aSwitchToAServiceAgentAnswersTheReasonAndChangesNothing() {
+        assertAnswersTheReason("PUT agent", PUT("/api/agents/" + id, "application/json", "{\"serviceAgent\":true}"));
+
+        assertFalse(Tx.run(() -> Agent.<Agent>findById(id).serviceAgent));
+        assertTrue(Files.exists(behind.resolve("USER.md")));
+    }
+
+    @Test
+    void aNewAgentWhoseNameIsSuchALinkIsNotMade() throws IOException {
+        Files.delete(links.workspaces().resolve(AGENT));
+        var before = LinkedWorkspaceFixture.filesIn(behind);
+        reason = LinkedWorkspaceFixture.intoAnothers(links.link("jf1568-new", behind), behind, OTHER) + ".";
+
+        assertAnswersTheReason("POST agent", POST("/api/agents", "application/json",
+                "{\"name\":\"jf1568-new\",\"modelProvider\":\"openrouter\",\"modelId\":\"gpt-4.1\"}"));
+
+        assertNull(Tx.run(() -> Agent.findByName("jf1568-new")));
+        assertEquals(before, LinkedWorkspaceFixture.filesIn(behind));
+    }
+
+    @Test
+    void theOperatorRenamesAndDeletesTheAgentAsAnyOther() throws IOException {
+        var before = LinkedWorkspaceFixture.filesIn(behind);
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"name\":\"jf1568-renamed\"}"));
+        assertTrue(Files.isSymbolicLink(links.workspaces().resolve("jf1568-renamed")));
+        assertIsOk(DELETE("/api/agents/" + id));
+
+        assertNull(Tx.run(() -> AgentService.findById(id)));
+        assertFalse(Files.isSymbolicLink(links.workspaces().resolve("jf1568-renamed")));
+        assertEquals(before, LinkedWorkspaceFixture.filesIn(behind));
+    }
+
+    @Test
+    void theSamePagesOpenOnceTheLinkIsARealFolder() throws IOException {
+        Files.delete(links.workspaces().resolve(AGENT));
+        LinkedWorkspaceFixture.holdingAKey(links.workspaces().resolve(AGENT));
+
+        assertIsOk(GET("/api/agents/" + id + "/files/key.txt"));
+        assertIsOk(GET("/api/agents/" + id + "/workspace-tree"));
+        assertIsOk(GET("/api/agents/" + id + "/skills"));
+    }
+}

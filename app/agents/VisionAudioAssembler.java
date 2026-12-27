@@ -14,6 +14,7 @@ import play.Logger;
 import services.AttachmentService;
 import services.EventLogger;
 import services.Tx;
+import services.WorkspaceFiles;
 import services.caption.CaptionRouter;
 import services.caption.ImageCaptionService;
 import services.transcription.LlmAudio;
@@ -717,9 +718,14 @@ public final class VisionAudioAssembler {
                                       boolean supportsAudio, boolean supportsVision) {
         for (var a : atts) {
             if (a.isImage() && supportsVision) {
-                parts.add(Map.of(
-                        "type", "image_url",
-                        "image_url", Map.of("url", AttachmentService.readAsDataUrl(a))));
+                try {
+                    parts.add(Map.of(
+                            "type", "image_url",
+                            "image_url", Map.of("url", AttachmentService.readAsDataUrl(a))));
+                } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+                    Logger.warn("VisionAudioAssembler: image part skipped for %s (%s)",
+                            a.uuid, e.getMessage());
+                }
             } else if (a.isAudio() && supportsAudio) {
                 // JCLAW-654 follow-up: NEVER ship raw PCM — a multi-minute
                 // WAV as base64 exceeds provider request limits and the
@@ -731,7 +737,7 @@ public final class VisionAudioAssembler {
                     inner.put("data", prepared.base64());
                     if (!prepared.format().isEmpty()) inner.put("format", prepared.format());
                     parts.add(Map.of("type", "input_audio", "input_audio", inner));
-                } catch (IOException e) {
+                } catch (IOException | WorkspaceFiles.WorkspaceRefusedException e) {
                     Logger.warn("VisionAudioAssembler: audio part skipped for %s (%s)",
                             a.uuid, e.getMessage());
                 }
@@ -1034,11 +1040,17 @@ public final class VisionAudioAssembler {
      * persist. Any failure is logged and swallowed — the fallback note covers it.
      */
     private static void captionOne(ImageCaptionService svc, Long attId) {
-        var dataUrl = Tx.run(() -> {
-            var att = (MessageAttachment) MessageAttachment.findById(attId);
-            if (att == null || (att.caption != null && !att.caption.isBlank())) return null;
-            return AttachmentService.readAsDataUrl(att);
-        });
+        String dataUrl;
+        try {
+            dataUrl = Tx.run(() -> {
+                var att = (MessageAttachment) MessageAttachment.findById(attId);
+                if (att == null || (att.caption != null && !att.caption.isBlank())) return null;
+                return AttachmentService.readAsDataUrl(att);
+            });
+        } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+            EventLogger.warn("caption", "Captioning skipped for attachment %d: %s".formatted(attId, e.getMessage()));
+            return;
+        }
         if (dataUrl == null) return; // missing row, or already captioned
 
         String caption;

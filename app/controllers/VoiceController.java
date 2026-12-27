@@ -23,6 +23,7 @@ import services.ConversationDeletionCascade;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.Tx;
+import services.WorkspaceFiles;
 import services.transcription.AsrSidecarClient;
 import services.transcription.WhisperTranscriber;
 import services.tts.TtsEngine;
@@ -652,13 +653,13 @@ public class VoiceController extends WebSocketController {
     private static Optional<TurnInput> resolveInput(Agent agent, SpeechEngines.Transcriber stt, byte[] wav,
                                                     boolean nativeAudio, AtomicBoolean cancel,
                                                     int turnId, VoiceTurnSpeaker.Sink sink) {
-        if (nativeAudio) {
-            // Staged before the frame goes out: a staging failure should abort the
-            // turn rather than announce an utterance that never reached the model.
-            var staged = List.of(stageVoiceAudio(agent, wav));
+        // Staged before the frame goes out: a staging failure should abort the
+        // turn rather than announce an utterance that never reached the model.
+        var staged = nativeAudio ? stageVoiceAudio(agent, wav) : null;
+        if (staged != null) {
             var heard = Map.<String, Object>of("type", TYPE_TRANSCRIPT, "turn", turnId, "text", VOICE_ATTACHMENT_LABEL);
             sink.send(heard);
-            return Optional.of(new TurnInput("", staged, heard));
+            return Optional.of(new TurnInput("", List.of(staged), heard));
         }
         var transcript = stt.transcribe(wav);
         if (cancel.get()) return Optional.empty();
@@ -1025,8 +1026,9 @@ public class VoiceController extends WebSocketController {
     /** Stage the utterance WAV as an audio attachment the streaming runner can
      *  finalize and ship as a native {@code input_audio} part. The staging layout
      *  ({@code attachments/staging/<uuid>.wav}) mirrors {@code ApiChatController}
-     *  uploads; MIME and kind are re-sniffed on finalize, so these are only hints. */
-    private static AttachmentService.Input stageVoiceAudio(Agent agent, byte[] wav) {
+     *  uploads; MIME and kind are re-sniffed on finalize, so these are only hints.
+     *  Null where JClaw refuses the agent's workspace: the model is then given a transcript. */
+    private static AttachmentService.@Nullable Input stageVoiceAudio(Agent agent, byte[] wav) {
         try {
             var uuid = UUID.randomUUID().toString();
             var stagingDir = AgentService.acquireWorkspacePath(agent.name, "attachments/staging");
@@ -1034,6 +1036,9 @@ public class VoiceController extends WebSocketController {
             Files.write(stagingDir.resolve(uuid + ".wav"), wav);
             return new AttachmentService.Input(uuid, "voice.wav", "audio/wav", wav.length,
                     MessageAttachment.KIND_AUDIO);
+        } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+            Logger.warn("voice: agent '%s' gets a transcript, not the audio: %s", agent.name, e.getMessage());
+            return null;
         } catch (IOException e) {
             throw new TtsException("failed to stage voice audio: " + e.getMessage(), e);
         }

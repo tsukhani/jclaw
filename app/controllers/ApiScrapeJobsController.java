@@ -14,6 +14,7 @@ import models.ScrapeJobPage;
 import org.jspecify.annotations.Nullable;
 import play.mvc.Controller;
 import play.mvc.With;
+import services.WorkspaceFiles;
 import services.scrape.ScrapeJobFiles;
 import services.scrape.ScrapeJobService;
 import tools.scrape.ScrapeJobRequest;
@@ -72,9 +73,18 @@ public class ApiScrapeJobsController extends Controller {
                     job.conversation == null ? null : job.conversation.id,
                     job.url, job.state.name(), job.pagesRead, job.pagesFetched, job.pagesDiscovered,
                     job.stopReason, job.errorMessage, job.summary, ScrapeJobFiles.folder(job.id),
-                    ScrapeJobFiles.existing(job.agent.name, combined) == null ? null : combined, options,
+                    isThere(job.agent.name, combined) ? combined : null, options,
                     job.runtimeMillis / 1000, job.interruptions, job.egressRoutes(),
                     job.createdAt.toString(), iso(job.startedAt), iso(job.completedAt));
+        }
+
+        /** False too where JClaw refuses the agent's workspace, so the list still shows the other agents' jobs. */
+        private static boolean isThere(String agentName, String file) {
+            try {
+                return ScrapeJobFiles.existing(agentName, file) != null;
+            } catch (WorkspaceFiles.WorkspaceRefusedException _) {
+                return false;
+            }
         }
 
         private static @Nullable String iso(@Nullable Instant instant) {

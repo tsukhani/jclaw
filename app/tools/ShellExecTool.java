@@ -11,7 +11,6 @@ import models.Agent;
 import models.AgentSkillAllowedTool;
 import models.AgentSkillConfig;
 import org.jspecify.annotations.Nullable;
-import services.AgentService;
 import services.BackgroundProcesses;
 import services.ConfigService;
 import services.EventLogger;
@@ -358,7 +357,8 @@ public class ShellExecTool implements ToolRegistry.Tool {
         // Working directory resolution (allowGlobalPaths only for the main agent)
         boolean agentAllowGlobal = agent.isMain() && "true".equals(
                 ConfigService.get("agent." + agent.name + ".shell.allowGlobalPaths", "false"));
-        var workspace = AgentService.workspacePath(agent.name).toAbsolutePath().normalize();
+        // Followed wherever a link leads: executeCommand judges the folder for the shell and refuses with its own reason.
+        var workspace = WorkspaceFiles.followedWorkspacePath(agent.name).toAbsolutePath().normalize();
         Path workdir;
         try {
             workdir = resolveWorkdir(args, workspace, agentAllowGlobal, agent.name);
@@ -406,6 +406,8 @@ public class ShellExecTool implements ToolRegistry.Tool {
      * outside the run it is in. Only a process {@link BackgroundProcesses} finds among those the agent's own
      * commands left running is stopped. Any other pid, another agent's process included, is answered as a
      * pid that names nothing, with the pids the agent can stop.
+     *
+     * @throws WorkspaceFiles.WorkspaceRefusedException for a workspace JClaw opens no file in for the agent
      */
     private static String stopBackground(JsonElement stop, String command, String why, Agent agent) {
         if (!command.isEmpty()) {
@@ -426,6 +428,8 @@ public class ShellExecTool implements ToolRegistry.Tool {
                             ? given.substring(0, STOP_LISTING_COMMAND_CHARS) + "…" : given),
                     "Re-send with 'stop' set to the pid an earlier result named, and no 'command'."));
         }
+        // Refused through a link where the agent's files are: BackgroundProcesses follows it, to another agent's commands.
+        WorkspaceFiles.workspacePath(agent.name);
         EventLogger.info("tool", agent.name, "exec", "exec: stop background process %d%s".formatted(
                 pid, why.isEmpty() ? "" : " — why: " + why));
         if (BackgroundProcesses.stop(agent, pid)) {

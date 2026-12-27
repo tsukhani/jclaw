@@ -94,8 +94,9 @@ public final class UploadStaging {
     }
 
     private static Path acquireStagingDir(Agent agent) {
+        var workspace = AgentService.workspacePath(agent.name);
         try {
-            return AgentService.acquireWorkspacePath(agent.name, "attachments/staging");
+            return WorkspacePathGuard.acquireContained(workspace, "attachments/staging");
         } catch (SecurityException _) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Invalid upload target");
             throw ApiResponses.unreachable();

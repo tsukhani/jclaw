@@ -262,8 +262,9 @@ public class AppInstallTool implements ToolRegistry.Tool {
     private static @Nullable Path resolveWorkspaceDir(JsonObject args, String param, String slug, Agent agent) {
         var dir = JsonArgs.optString(args, param);
         if (dir == null || dir.isBlank()) dir = slug;
+        var workspace = WorkspaceFiles.workspacePath(agent.name);
         try {
-            return WorkspaceFiles.acquireWorkspacePath(agent.name, dir);
+            return WorkspacePathGuard.acquireContained(workspace, dir);
         } catch (SecurityException _) {
             return null;
         }
@@ -277,32 +278,33 @@ public class AppInstallTool implements ToolRegistry.Tool {
      *  per-session {@code coding/} workdir (JCLAW-666), so its output lands there,
      *  not at the workspace root. Returns {@code null} when nothing valid is found. */
     private static @Nullable Path resolveBuildSource(JsonObject args, String slug, Agent agent) {
+        var workspace = WorkspaceFiles.workspacePath(agent.name);
         var explicit = JsonArgs.optString(args, PARAM_SOURCE);
         if (explicit != null && !explicit.isBlank()) {
             try {
-                return WorkspaceFiles.acquireWorkspacePath(agent.name, explicit);
+                return WorkspacePathGuard.acquireContained(workspace, explicit);
             } catch (SecurityException _) {
                 return null;
             }
         }
         Path root;
         try {
-            root = WorkspaceFiles.acquireWorkspacePath(agent.name, slug);
+            root = WorkspacePathGuard.acquireContained(workspace, slug);
         } catch (SecurityException _) {
             return null;
         }
         if (Files.isDirectory(root) && isBuiltApp(root)) return root;
-        return newestCodingBuild(agent, slug);
+        return newestCodingBuild(workspace, slug);
     }
 
     /** Newest {@code coding/<session>/<slug>/} that is a well-formed built app, or
      *  {@code null}. Bridges the harness path: a {@code runtime=acp} build lands
      *  under its per-session coding workdir, not the workspace root where the
      *  default source looks. */
-    private static @Nullable Path newestCodingBuild(Agent agent, String slug) {
+    private static @Nullable Path newestCodingBuild(Path workspace, String slug) {
         Path codingRoot;
         try {
-            codingRoot = WorkspaceFiles.acquireWorkspacePath(agent.name, "coding");
+            codingRoot = WorkspacePathGuard.acquireContained(workspace, "coding");
         } catch (SecurityException _) {
             return null;
         }

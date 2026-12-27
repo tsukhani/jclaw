@@ -157,14 +157,14 @@ public class DocumentsTool implements ToolRegistry.Tool {
         var action = args.get(ARG_ACTION).getAsString();
         var relativePath = args.get("path").getAsString();
 
+        var workspace = AgentService.workspacePath(agent.name);
         Path target;
         try {
-            target = AgentService.acquireWorkspacePath(agent.name, relativePath);
+            target = WorkspacePathGuard.acquireContained(workspace, relativePath);
         } catch (SecurityException _) {
             return ToolRegistry.ToolResult.text(
                     "Error: Path '%s' escapes the workspace directory.".formatted(relativePath));
         }
-        var workspace = AgentService.workspacePath(agent.name);
         if (WorkspacePathGuard.isInSkillCredentials(workspace, target)) {
             return ToolRegistry.ToolResult.error(ToolErrorTemplates.fsCredentials(relativePath));
         }
@@ -192,7 +192,7 @@ public class DocumentsTool implements ToolRegistry.Tool {
                 var sourceRelative = args.get(ARG_SOURCE_PATH).getAsString();
                 Path source;
                 try {
-                    source = AgentService.acquireWorkspacePath(agent.name, sourceRelative);
+                    source = WorkspacePathGuard.acquireContained(workspace, sourceRelative);
                 } catch (SecurityException _) {
                     yield ToolRegistry.ToolResult.text(
                             "Error: sourcePath '%s' escapes the workspace directory.".formatted(sourceRelative));

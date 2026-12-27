@@ -30,6 +30,7 @@ import utils.ApiResponses;
 import utils.HttpKeys;
 import utils.JsonArgs;
 import utils.ServedFiles;
+import utils.WorkspacePathGuard;
 
 import java.io.BufferedOutputStream;
 import java.io.IOException;
@@ -780,17 +781,10 @@ public class ApiAgentsController extends Controller {
 
         var agent = requireAgent(id);
 
-        // acquireWorkspacePath normalizes, compares against the workspace root, and
+        // acquireContained normalizes, compares against the workspace root, and
         // realpath-resolves, so a `..` segment or an in-workspace symlink pointing
         // outside is rejected — a substring check for ".." caught neither.
-        Path path;
-        try {
-            path = AgentService.acquireWorkspacePath(agent.name, filePath);
-        } catch (SecurityException _) {
-            forbidden();
-            return;  // javac definite-assignment: path is unassigned on this catch path
-        }
-        var file = path.toFile();
+        var file = acquireWorkspaceTarget(agent.name, filePath).toFile();
         if (!file.exists() || !file.isFile()) notFound();
 
         // Content type: Play's MimeTypes resolver covers the bundled database plus
@@ -841,6 +835,8 @@ public class ApiAgentsController extends Controller {
             badRequest();
             throw ApiResponses.unreachable();
         }
+        // The write itself only logs a refusal, and the page would say the text was saved.
+        AgentService.workspacePath(agent.name);
         AgentService.writeWorkspaceFileAsOperator(agent.name, filename, body.get(KEY_CONTENT).getAsString());
         ApiResponses.ok("filename", filename);
     }
@@ -974,6 +970,8 @@ public class ApiAgentsController extends Controller {
             } else {
                 listing = WorkspaceFiles.listWorkspaceRows(agent.name, folder, opened);
             }
+        } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+            throw e;
         } catch (SecurityException _) {
             forbidden();
             throw ApiResponses.unreachable();
@@ -1024,10 +1022,11 @@ public class ApiAgentsController extends Controller {
         streamWorkspaceZip(agent.name, "", agent.name + "-workspace.zip");
     }
 
-    /** The guarded on-disk path for a workspace-relative argument; any escape is a 403. */
+    /** The guarded on-disk path for a workspace-relative argument; any escape is a 403, a refused workspace a 409. */
     private static Path acquireWorkspaceTarget(String agentName, String relative) {
+        var workspace = AgentService.workspacePath(agentName);
         try {
-            return AgentService.acquireWorkspacePath(agentName, relative);
+            return WorkspacePathGuard.acquireContained(workspace, relative);
         }
         catch (SecurityException _) {
             forbidden();
@@ -1086,6 +1085,8 @@ public class ApiAgentsController extends Controller {
         WorkspaceFiles.DeleteOutcome outcome;
         try {
             outcome = WorkspaceFiles.deleteWorkspaceEntry(agent.name, relative);
+        } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+            throw e;
         } catch (SecurityException _) {
             forbidden();
             throw ApiResponses.unreachable();

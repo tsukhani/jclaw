@@ -930,7 +930,14 @@ public class SystemPromptAssembler {
     // The agent can rewrite these files, which the Role section calls authoritative, so the prompt carries only an
     // approved version (JF-136). The note names only the file, so a change left waiting keeps the cached prefix stable.
     private static void appendPersonaFile(StringBuilder sb, Agent agent, String filename) {
-        var disk = AgentService.readWorkspaceFile(agent.name, filename);
+        String disk;
+        try {
+            disk = AgentService.readWorkspaceFile(agent.name, filename);
+        } catch (WorkspaceFiles.WorkspaceRefusedException _) {
+            // Nothing says the file on disk was changed, so the turn has what the operator approved. SkillLoader logs why.
+            appendSection(sb, PersonaFileApprovals.promptText(agent.name, filename));
+            return;
+        }
         var file = PersonaFileApprovals.forPrompt(agent, filename, disk);
         // A subagent reads its root's files, so the root's name keeps one change from alerting per subagent.
         var owner = WorkspaceFiles.workspaceOwnerName(agent);

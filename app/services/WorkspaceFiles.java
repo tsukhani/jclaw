@@ -11,6 +11,7 @@ import play.cache.Cache;
 import play.cache.CacheConfig;
 import play.cache.Caches;
 import play.db.jpa.JPA;
+import tools.HarnessSandbox;
 import utils.NoFollowWrite;
 import utils.OwnFolders;
 import utils.SandboxHiddenRoots;
@@ -550,21 +551,61 @@ public final class WorkspaceFiles {
      *   - legacy agents whose names predate the regex,
      *   - any future relaxation of the controller-level check.
      *
-     * Throws {@link SecurityException} when the resolved path escapes the
-     * workspace root — callers should not attempt to recover, the only
-     * correct response is to refuse the operation.
+     * It follows a link at the workspace, but not into a folder JClaw keeps from
+     * the agent or another agent's workspace, nor to one that holds either (JF-1568).
+     *
+     * @throws WorkspaceRefusedException when the resolved path escapes the workspace
+     *         root or a link leads where the agent may not read; callers should not
+     *         recover by another path, only refuse the operation or do without its files
      */
     public static Path workspacePath(String agentName) {
-        var rootName = resolveWorkspaceOwnerName(agentName);
-        var contained = resolveContained(workspaceRoot(), rootName);
+        var ownerName = resolveWorkspaceOwnerName(agentName);
+        var followed = followedWorkspace(ownerName);
+        var named = SandboxHiddenRoots.canonical(workspaceRoot()).resolve(ownerName);
+        // This runs many times a turn, and hardly any workspace is a link: only one that may be is judged.
+        if (!followed.equals(named)) {
+            var refusal = HarnessSandbox.workspaceFilesRejection(followed, named);
+            if (refusal != null) throw new WorkspaceRefusedException(refusal);
+        }
+        return followed;
+    }
+
+    /**
+     * {@link #workspacePath} wherever a link there leads inside the workspaces folder, for a caller that opens no file in it
+     * for the agent, or that judges the folder itself, as the shell and a coding run do.
+     *
+     * @throws WorkspaceRefusedException when the resolved path escapes the workspace root
+     */
+    public static Path followedWorkspacePath(String agentName) {
+        return followedWorkspace(resolveWorkspaceOwnerName(agentName));
+    }
+
+    private static Path followedWorkspace(String ownerName) {
+        var contained = resolveContained(workspaceRoot(), ownerName);
         if (contained == null) {
-            throw new SecurityException(
-                    "Agent name '" + rootName + "' resolves outside the workspace root");
+            throw new WorkspaceRefusedException("Agent name '" + ownerName + "' resolves outside the workspace root");
         }
         return contained;
     }
 
-    /** {@link #workspacePath} where a link at the agent's own folder is not followed, so a caller can tell there is one. */
+    /** JClaw opens no file in an agent's workspace; the message says why and, for a link, what to change. */
+    public static final class WorkspaceRefusedException extends SecurityException {
+        private WorkspaceRefusedException(String reason) {
+            super(reason);
+        }
+    }
+
+    /** Why {@link #workspacePath} refuses the agent's workspace, or null where it is open. */
+    public static @Nullable String workspaceRefusal(String agentName) {
+        try {
+            workspacePath(agentName);
+            return null;
+        } catch (WorkspaceRefusedException e) {
+            return e.getMessage();
+        }
+    }
+
+    /** {@link #followedWorkspacePath} where a link at the agent's own folder is not followed, so a caller can tell there is one. */
     public static Path workspacePathAsNamed(String agentName) {
         return SandboxHiddenRoots.canonical(workspaceRoot()).resolve(resolveWorkspaceOwnerName(agentName));
     }
@@ -990,12 +1031,22 @@ public final class WorkspaceFiles {
     /**
      * Writes {@code name} on the Name line of the agent's USER.md, adding the line when it is missing. A different
      * name already there moves to an "Also known as" line, so memories written under it still name the owner.
-     * Does nothing for a service agent, which has no owner.
+     * Does nothing for a service agent, which has no owner, nor, but for a warning, in a workspace JClaw refuses.
      */
     public static void setOwnerName(String agentName, String name) {
+        if (refusesUpkeep(agentName)) return;
         if (!Files.isDirectory(workspacePath(agentName)) || ownedByServiceAgent(agentName)) return;
         PersonaFileApprovals.applySystemEdit(agentName, USER_MD,
                 text -> withOwnerName(text.isEmpty() ? USER_TEMPLATE : text, name));
+    }
+
+    /** Whether the workspace is refused, logged since JClaw's own edit of a file there is skipped and no caller hears of it. */
+    private static boolean refusesUpkeep(String agentName) {
+        var refusal = workspaceRefusal(agentName);
+        if (refusal != null) {
+            EventLogger.warn(LOG_CATEGORY, agentName, null, "USER.md and BOOTSTRAP.md were not updated: " + refusal);
+        }
+        return refusal != null;
     }
 
     /** The value with surrounding Markdown emphasis removed: **Priya** and _Priya_ both read as Priya. */
@@ -1034,9 +1085,11 @@ public final class WorkspaceFiles {
      * Brings a workspace created before USER.md had a Name line up to date: adds an empty Name line
      * to USER.md, and the ask-for-the-name step to BOOTSTRAP.md, each only when it is missing. An
      * untouched BOOTSTRAP.md template is replaced whole; an edited one keeps its text. Idempotent.
-     * A service agent's workspace is cleared of both instead, which finishes a switch whose delete failed.
+     * A service agent's workspace is cleared of both instead, which finishes a switch whose delete failed. One JClaw
+     * refuses is left as it is, with a warning, so the others are still brought up to date.
      */
     public static void addOwnerNamePrompts(String agentName) {
+        if (refusesUpkeep(agentName)) return;
         var dir = workspacePath(agentName);
         if (!Files.isDirectory(dir)) return;
         if (ownedByServiceAgent(agentName)) {
@@ -1099,7 +1152,7 @@ public final class WorkspaceFiles {
     private static void writeWorkspaceFiles(String agentName, boolean overwrite) {
         try {
             writeWorkspaceFilesOrThrow(agentName, workspacePath(agentName), overwrite, null);
-        } catch (IOException e) {
+        } catch (IOException | WorkspaceRefusedException e) {
             EventLogger.error(LOG_CATEGORY, "Failed to create workspace for agent %s: %s"
                     .formatted(agentName, e.getMessage()));
         }
@@ -1196,6 +1249,11 @@ public final class WorkspaceFiles {
         }
     }
 
+    /**
+     * The text of a workspace file, null when it is missing or unreadable.
+     *
+     * @throws WorkspaceRefusedException for a workspace JClaw refuses, whose files are neither missing nor empty
+     */
     public static @Nullable String readWorkspaceFile(String agentName, String filename) {
         var cacheKey = agentName + "/" + filename;
         var cached = fileCache.getIfPresent(cacheKey);
@@ -1212,6 +1270,8 @@ public final class WorkspaceFiles {
                 fileCache.put(cacheKey, content);
                 return content;
             }
+        } catch (WorkspaceRefusedException e) {
+            throw e;
         } catch (SecurityException e) {
             EventLogger.warn(LOG_CATEGORY, "Path traversal blocked for %s/%s: %s"
                     .formatted(agentName, filename, e.getMessage()));

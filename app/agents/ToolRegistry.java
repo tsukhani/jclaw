@@ -16,6 +16,7 @@ import services.EventLogger;
 import services.LoadTestRunner;
 import services.TaskToolPolicy;
 import services.Tx;
+import services.WorkspaceFiles;
 import utils.ErrorTemplate;
 import utils.JsonArgs;
 import utils.ToolErrorTemplates;
@@ -548,8 +549,8 @@ public class ToolRegistry {
 
     /**
      * JF-136: {@link Tool#readsOutsideContent} by name; {@code true} for a name no tool has, the safe side. A check
-     * that throws on arguments {@link #executeRich} refuses answers {@code false}, as no tool runs on them and the
-     * model is to get that refusal (JF-1321); any other throw is the caller's.
+     * that throws on arguments {@link #executeRich} refuses, or for a workspace JClaw refuses, answers {@code false}, as
+     * nothing is read and the model is to get that refusal (JF-1321, JF-1568); any other throw is the caller's.
      */
     public static boolean readsOutsideContent(@Nullable String toolName, String argsJson, Agent agent) {
         var tool = tools.get(toolName);
@@ -557,7 +558,9 @@ public class ToolRegistry {
         try {
             return tool.readsOutsideContent(argsJson, agent);
         } catch (RuntimeException e) {
-            if (argumentsRefusal(toolName, argsJson) != null) return false;
+            if (e instanceof WorkspaceFiles.WorkspaceRefusedException || argumentsRefusal(toolName, argsJson) != null) {
+                return false;
+            }
             throw e;
         }
     }
@@ -647,7 +650,12 @@ public class ToolRegistry {
         }
         // JF-361: every result passes the credential mask on its way to the model, the conversation and the logs.
         try {
-            return masked(tool.executeRich(argsJson, agent));
+            var result = tool.executeRich(argsJson, agent);
+            // The turn saves these in the workspace as it commits the call, where a refusal would end the turn.
+            if (!result.attachments().isEmpty()) WorkspaceFiles.workspacePath(agent.name);
+            return masked(result);
+        } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+            return masked(ToolResult.error(ToolErrorTemplates.fsWorkspaceLinked(e.getMessage())));
         } catch (Exception e) {
             return masked(ToolResult.text("Error executing tool '%s': %s".formatted(toolName, e.getMessage())));
         } catch (@SuppressWarnings("java:S1181") Throwable t) {
