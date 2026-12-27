@@ -7,9 +7,12 @@ import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConfigService;
 
+import java.lang.management.ManagementFactory;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -90,6 +93,34 @@ class ProviderRegistryAtomicTest extends UnitTest {
                 "listAll() should never return empty");
         assertTrue(successReads.get() > 0,
                 "Should have had successful reads");
+    }
+
+    @Test
+    void aProviderStoredWhileAnotherRefreshIsReadingStaysServedOnceThatRefreshEnds() throws Exception {
+        var field = ProviderRegistry.class.getDeclaredField("refreshLock");
+        field.setAccessible(true);
+        var publishing = field.get(null);
+        var earlier = new FutureTask<Void>(ProviderRegistry::refreshNow, null);
+        var reader = Thread.ofPlatform().daemon().name("earlier-refresh").unstarted(earlier);
+
+        synchronized (publishing) {
+            reader.start();
+            // A refresh asks for this lock only once it has read the config, so this one has read no such provider.
+            AwaitFixture.await().until(() -> waitsFor(publishing, reader));
+            ConfigService.set("provider.stored-meanwhile.baseUrl", "http://127.0.0.1:1/v1");
+            ConfigService.set("provider.stored-meanwhile.apiKey", "sk-test");
+            ProviderRegistry.refreshNow();
+        }
+        earlier.get(10, TimeUnit.SECONDS);
+
+        assertNotNull(ProviderRegistry.get("stored-meanwhile"),
+                "the refresh that read the config first published over the one that read it last");
+    }
+
+    private static boolean waitsFor(Object lock, Thread thread) {
+        var info = ManagementFactory.getThreadMXBean().getThreadInfo(thread.threadId());
+        return info != null && info.getThreadState() == Thread.State.BLOCKED
+                && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(lock);
     }
 
     @Test
