@@ -35,7 +35,7 @@ Assign every **issue** one verdict:
 
 - **FIX** — a real bug, security, or genuine maintainability/idiom problem worth correcting.
 - **FALSE_POSITIVE** — the rule misfires on this code. Mark it via `mcp__sonarqube__change_sonar_issue_status` (`falsepositive`) with a one-line justification.
-- **ACCEPT** (won't-fix) — a deliberate, idiomatic, or architecture-driven choice. Mark it `accept` with a justification.
+- **ACCEPT** (won't-fix) — a deliberate, idiomatic, or architecture-driven choice. Mark it `accept` with a justification. Never for a Java idiom rule (Triage, below).
 
 Assign every **hotspot** one verdict (mark via `mcp__sonarqube__change_security_hotspot_status`, `status: "REVIEWED"` + a resolution + comment):
 
@@ -59,6 +59,7 @@ Apply JClaw's **known triage knowledge — do NOT "fix" these** (doing so reintr
 
 Triage the rest on merits, biased toward JClaw's conventions:
 - **Idiomatic Java 25** — records, pattern matching / `instanceof` binding, unnamed patterns (`_`), `var`, switch expressions, sealed types, virtual threads, text blocks, `Math.clamp`, `StringBuilder.isEmpty()`. Prefer these where a MAJOR/MINOR rule nudges toward them.
+- **An issue on a Java idiom rule is a FIX or a FALSE_POSITIVE, never an ACCEPT** (JF-1436). These are the rules that ask for a form `/quality`'s Phase 4 asks for, such as S1604, S1612, S2293, S6126, S6201, S6204, S6206, S6880, S6916, S7467, S8433 and S9412. Jenkins counts only open issues, so an accepted one never comes back, and 167 text-block issues had been accepted that way. The false positives are the exclusions Phase 4 lists, such as the Play finder lambda, and the reason names the one that applies. In a text block, a line too long for the source wraps with a `\` at its end.
 - **Architecture** — Play 1.x static controllers + `Model` entities; the OkHttp-5, no-native-deps stack; single-operator by design (no multi-tenancy, no speculative owner FKs); `services.compression` SPI + `agents` pipeline. When a rule conflicts with an established codebase idiom, **ACCEPT** with a rationale rather than churn.
 - Play 1.x control-flow methods (`badRequest()`, `error()`, `notFound()`, `forbidden()`, `redirect()`) **throw and never return** — Sonar doesn't model this, so any `S2259`/null-deref "after" such a guard is a **FALSE_POSITIVE**.
 - Severity / `vulnerabilityProbability` is a hint, not a mandate — a CRITICAL that's a framework FP is still a FALSE_POSITIVE; a MINOR that's a real null-deref is still a FIX.
