@@ -370,7 +370,7 @@ class JclawEditSandboxTest extends UnitTest {
                 *.pid
                 frontend/.nuxt/
                 frontend/test-results
-                /notes/\
+                /notes/
                 """);
         for (var file : List.of("data/jclaw.mv.db", "logs/app.log", "tmp/javac/Planted.class", "build/x.class",
                 ".gradle/cache.bin", "public/spa/index.html", "test-result/run.log", "sidecar/asr/.venv/bin/python",
