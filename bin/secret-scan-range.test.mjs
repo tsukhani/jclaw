@@ -114,6 +114,50 @@ describe("secret-scan-range over a release and the commits after it", () => {
   });
 });
 
+describe("secret-scan-range --since, for a second release candidate (JF-1584)", () => {
+  let r;
+  const sha = {};
+  before(() => {
+    r = repo();
+    r.write("a.txt", "shipped MARK-0\n");
+    r.commit("the release");
+    r.git("tag", "v1.0.0");
+    r.write("a.txt", "shipped MARK-0\nearly MARK-1\n");
+    sha.base = r.commit("before the red candidate");
+    r.write("a.txt", "shipped MARK-0\nearly MARK-1\nlate MARK-2\n");
+    sha.fix = r.commit("fix: after it");
+    r.write("a.txt", "shipped MARK-0\nearly MARK-1\nlate MARK-2\n");
+    sha.release = r.commit("Release v1.0.1\n\nThe notes name MARK-3.");
+  });
+  after(() => rmSync(r.dir, { recursive: true, force: true }));
+
+  test("range starts at the commit given, not the last release", () => {
+    assert.deepEqual(run(["range", "--since", sha.base], r.dir), { code: 0, out: `${sha.base} 2\n` });
+    assert.deepEqual(run(["range"], r.dir), { code: 0, out: "v1.0.0 3\n" });
+  });
+
+  test("lines leaves out what the commit given already held, which the candidate before scanned", () => {
+    assert.deepEqual(run(["lines", "--since", sha.base, "-P", "MARK-\\d"], r.dir),
+      { code: 0, out: `${sha.release}:a.txt:3:late MARK-2\n` });
+    assert.deepEqual(run(["lines", "-P", "MARK-\\d"], r.dir).out.split("\n").filter(Boolean).length, 2);
+  });
+
+  test("messages covers the commits after the one given, the new release notes among them", () => {
+    const short = (s) => r.git("rev-parse", "--short", s);
+    assert.deepEqual(messageLines(r.dir, sha.base), [`${short(sha.release)}: Release v1.0.1`,
+      `${short(sha.release)}: The notes name MARK-3.`, `${short(sha.fix)}: fix: after it`]);
+  });
+
+  test("a commit HEAD does not hold, or one that does not exist, exits 2 rather than scanning another range", () => {
+    const side = r.git("commit-tree", `${sha.base}^{tree}`, "-p", "v1.0.0", "-m", "a commit main never held");
+    assert.deepEqual(run(["range", "--since", side], r.dir),
+      { code: 2, err: `secret-scan-range: ${side} is not an ancestor of HEAD\n` });
+    const missing = run(["messages", "--since", "no-such-commit"], r.dir);
+    assert.equal(missing.code, 2);
+    assert.match(missing.err, /^secret-scan-range: fatal: /);
+  });
+});
+
 describe("secret-scan-range refuses rather than reports nothing", () => {
   test("a checkout with no v* tag exits 2, naming git's reason", () => {
     const r = repo();
@@ -145,8 +189,10 @@ describe("secret-scan-range refuses rather than reports nothing", () => {
   });
 
   test("an unknown command, a missing mode or a missing pattern prints the usage and exits 2", () => {
-    const usage = "usage: secret-scan-range.mjs range | lines -P <pattern> [path...] | lines -F <string> [path...] | messages\n";
-    for (const args of [[], ["scan"], ["lines", "MARK"], ["lines", "-P"], ["range", "extra"]]) {
+    const usage = "usage: secret-scan-range.mjs range | lines -P <pattern> [path...] | lines -F <string> [path...] | messages"
+      + ", each with --since <commit> after the command to start there instead of the last release\n";
+    for (const args of [[], ["scan"], ["lines", "MARK"], ["lines", "-P"], ["range", "extra"], ["range", "--since"],
+      ["lines", "--since", "HEAD", "MARK"], ["messages", "--since", "HEAD", "extra"]]) {
       assert.deepEqual(run(args, tmpdir()), { code: 2, err: usage }, args.join(" "));
     }
   });

@@ -23,6 +23,8 @@ trees. Nothing here ships in a `play dist` tarball.
 | `candidate-job.test.mjs` | Its tests: `node --test bin/candidate-job.test.mjs` |
 | `candidate-rc.mjs` | The rc number `/release-check` names its next candidate branch with — see below |
 | `candidate-rc.test.mjs` | Its tests: `node --test bin/candidate-rc.test.mjs` |
+| `candidate-previous.mjs` | Whether a `/release-check` run is a second candidate, following its version's red one, and what it can take from it — see below |
+| `candidate-previous.test.mjs` | Its tests, each fallback to the full path among them: `node --test bin/candidate-previous.test.mjs` |
 | `test-class-times.mjs` | How each backend test class's time in a release's candidate compares with earlier releases', for `/deploy`, and the slowest classes, for `/test-profile` — see below |
 | `test-class-times.test.mjs` | Its tests, against a stub Jenkins: `node --test bin/test-class-times.test.mjs` |
 | `flaky-report.mjs` | The tests that failed in one candidate build and passed in another with no change that reaches them, and a Bug summary for each that did so twice — see below |
@@ -42,7 +44,7 @@ trees. Nothing here ships in a `play dist` tarball.
 | `ghcr-prune.test.mjs` | Its tests: `node --test bin/ghcr-prune.test.mjs` |
 | `retired-release-files.mjs` | Writes `conf/retired-release-files.tsv`, what releases up to v1.0.23 shipped at paths this tree no longer ships — see below |
 | `retired-release-files.test.mjs` | Its tests, a stale table among them: `node --test bin/retired-release-files.test.mjs` |
-| `secret-scan-range.mjs` | The lines a pattern matches that the commits since the last release added, and those commits' messages, for `/secret-scan` — see below |
+| `secret-scan-range.mjs` | The lines a pattern matches that the commits since the last release, or since a commit given, added, and those commits' messages, for `/secret-scan` — see below |
 | `secret-scan-range.test.mjs` | Its tests, a pattern the release matched nothing for among them: `node --test bin/secret-scan-range.test.mjs` |
 | `third-party-outside-bundle.mjs` | Writes `gradle/third-party-outside-bundle.json`, the licenses of what an install puts in place outside the release bundle — see below |
 | `third-party-outside-bundle.test.mjs` | Its tests, the committed inventory's checks among them: `node --test bin/third-party-outside-bundle.test.mjs` |
@@ -348,6 +350,57 @@ header as `candidate-vouch.mjs` does.
 
 Exit 0 printed the number. Exit 2 means a malformed version, a config without the jenkins server, or a Jenkins or an
 `origin` that could not be asked, and `/release-check` stops rather than guess a number.
+
+## candidate-previous.mjs
+
+```bash
+node bin/candidate-previous.mjs 1.1.20   # from the main checkout, before /release-check makes its release commit
+```
+
+A red candidate used to cost a whole `/release-check` again. The next candidate of the same version can start where
+the red one ended, because the red one's notes, secret scan and Mac run already covered everything up to its base
+(JF-1584). This script finds that candidate. Among the newest 30 `JClaw-candidate` builds, it takes the version's build
+with the highest rc, by the name the build takes from its branch. Its release commit is the revision the build checked
+out, which stays in this clone after `/release-check` step 14 deletes the branch. That commit's one parent is the
+candidate's base, and its body is the notes. The run is a second candidate when:
+
+- that build is finished and red;
+- its release commit is `Release v<version>` over one parent;
+- `HEAD` contains the base;
+- no `v*` tag came after the base.
+
+It reads Jenkins' URL and header as `candidate-vouch.mjs` does. Exit 0 prints the record:
+
+```
+previous v1.1.20-rc.1 #123 FAILURE
+release <the release commit's full sha>
+base <its parent's full sha>
+fixes 1
+notes reuse
+mac narrow
+- 5806ad03df14 leaves the notes: refactor: clear the Sonar findings of the v1.1.20 candidate
+```
+
+The fixes are the non-merge commits after the base, oldest first. `notes rewrite` replaces `notes reuse` when any of
+them changes what the notes describe, and its line says why. The notes say what changed for a reader, and name the
+ticket of each change they list, tests and tooling included, so a commit changes them when:
+
+- its subject names a ticket the notes do not;
+- its scope is `deps`;
+- it is a `feat`, `fix`, `perf` or `revert` that changes a file outside the tests and the tooling: `test/`,
+  `frontend/test/`, `frontend/tests/`, `bin/`, `docs/` other than `docs/user-guide/`, `.claude/`, `.githooks/`,
+  `archunit_store/`, `AGENTS.md` and `CLAUDE.md`;
+- its subject has no conventional type, or one not listed here.
+
+A `sonar`-scoped commit, and a `refactor`, `test`, `style`, `docs`, `chore`, `ci` or `build` one, leaves them as they
+are. `mac full: <why>` replaces `mac narrow` unless the candidate's Mac run passed. Step 14 keeps that run's log as
+`logs/release-check-v<version>-rc.<N>.log`, and it passed when the log shows the live-browser tests on and
+`./jclaw.sh test`'s summary with no check FAILED.
+
+Exit 1 prints `full: <why>`, the full path: no candidate of the version among those builds, one still building, a
+green one, one that recorded no commit, a release commit this clone lacks or of another shape, a base `HEAD` no longer
+contains, or a release tagged after the base. Exit 2 means a malformed version, a config without the jenkins server, a
+Jenkins that refused or is down, or a git that failed.
 
 ## test-class-times.mjs
 
@@ -889,6 +942,7 @@ node bin/secret-scan-range.mjs range                  # v1.0.30 15: the last rel
 node bin/secret-scan-range.mjs lines -P '<pattern>'   # each line the range added that the pattern matches
 node bin/secret-scan-range.mjs lines -F '<string>' bin docs   # a fixed string, under those paths only
 node bin/secret-scan-range.mjs messages               # the range's commit messages, each line behind its short sha
+node bin/secret-scan-range.mjs range --since <commit>   # <full sha> 3: that commit and the commits after it
 ```
 
 `/secret-scan` with no argument reads what a release would publish: every commit after the newest `v*` tag reachable
@@ -899,12 +953,18 @@ once, with the newest commit that holds it. A line the range moved is left out; 
 kept, with the commit that still holds it. `messages` leaves out the `Co-Authored-By:` trailers, whose `noreply@`
 address would match the email pattern on every commit.
 
+`--since <commit>`, right after the command, starts any of them at that commit instead of the tag. `/release-check`'s
+second candidate passes the base of the red candidate before it, whose own scan covered every commit up to its release
+commit (JF-1584). It must be a commit `HEAD` contains: any other would put in the range commits the release does not
+publish.
+
 It is a script, not shell in the command, because a command run with arguments has each dollar sign followed by a
 digit in its text replaced by an argument's word, which garbled the `awk` filters it replaces when `/release-check`
 ran the scan.
 
 Exit 0 printed what it found, which may be nothing. Exit 2 means a malformed command line, or a git that failed, such
-as an invalid pattern or a checkout with no `v*` tag, so a pass that could not run never reads as a clean one.
+as an invalid pattern, a checkout with no `v*` tag or a `--since` commit `HEAD` does not contain, so a pass that could
+not run never reads as a clean one.
 
 ## transcription-smoke.mjs
 
