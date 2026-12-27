@@ -649,27 +649,11 @@ public class ShellExecTool implements ToolRegistry.Tool {
                     StandardOpenOption.READ, StandardOpenOption.WRITE);
             // By inode, before any command runs: a file anyone later moves or links into the folder is never recorded.
             BackgroundProcesses.recordOutputFile(output);
-            var runEnv = env;
-            if (grant != null) {
-                runEnv = new LinkedHashMap<>(env);
-                runEnv.putAll(grant.environment());
-            }
             // A background command runs as a subshell the shell does not wait for, so the call returns at once.
-            var process = startProcess(background ? "(\n" + command + "\n) &\n" : command, workdir, workspace, runEnv,
-                    output, confinement, trustedOrigin);
+            var process = startProcess(background ? "(\n" + command + "\n) &\n" : command, workdir, workspace,
+                    withGrantEnvironment(env, grant), output, confinement, trustedOrigin);
             var sentinel = new Sentinel(process);
-
-            // isAlive() is false after the read either way, so this flag is what tells a watchdog
-            // kill, which marks the result "timed out", from a normal exit.
-            var timedOut = new AtomicBoolean(false);
-            Thread.ofVirtual().name("shell-exec-watchdog").start(() -> {
-                try {
-                    if (!process.waitFor(Duration.ofSeconds(timeoutSec))) {
-                        timedOut.set(true);
-                        BackgroundProcesses.terminate(process.toHandle());
-                    }
-                } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
-            });
+            var timedOut = startWatchdog(process, timeoutSec);
 
             var stopped = new AtomicBoolean(false);
             OutputTail tail;
@@ -687,33 +671,17 @@ public class ShellExecTool implements ToolRegistry.Tool {
             }
 
             // Ensure process is fully dead before collecting exit code.
-            if (!process.waitFor(Duration.ofSeconds(1))) {
-                process.destroyForcibly();
-                process.waitFor(Duration.ofSeconds(1));
-            }
+            awaitExit(process);
 
             // Most launchers pass fd 3 on; one that closes inherited descriptors is caught only by its &.
             boolean leftRunning = sentinel.stillHeld(SENTINEL_GRACE_FOR_TEST.orElse(SENTINEL_GRACE).toMillis())
                     || BACKGROUND_OPERATOR.matcher(unquoted(command)).find();
-            // What the grace second brought: a background command's first output, such as a port already in use.
-            tail.readAvailable();
-            var readResult = tail.result();
-            var out = readResult.output();
-            out.append(sentinel.redirectFailure());
-            if (readResult.truncated()) {
-                out.append("\n[Output truncated at %dKB. Total output: %d bytes]"
-                        .formatted(maxOutputBytes / 1024, readResult.totalRead()));
-            }
+            var readResult = finalOutput(tail, sentinel, maxOutputBytes);
             if (leftRunning) keepOutput = true;
-            appendBackgroundNote(out, output, leftRunning, background);
+            appendBackgroundNote(readResult.output(), output, leftRunning, background);
 
             long durationMs = System.currentTimeMillis() - startTime;
-            var processedOutput = TerminalImageRenderer.replaceTerminalImagesInOutput(out.toString(), agent);
-            if (grant != null) processedOutput = grant.mask(processedOutput);
-            if (background && SecretGrants.namesSecrets(agent, command, workdir)) {
-                processedOutput += "\n[A background command is given no skill secrets: run it in the foreground to use them.]";
-            }
-
+            var processedOutput = shownOutput(readResult.output().toString(), command, workdir, agent, background, grant);
             return resultEnvelope(command, process, processedOutput, durationMs, readResult.truncated(), timedOut.get(),
                     stopped.get(), timeoutSec, background);
 
@@ -730,6 +698,59 @@ public class ShellExecTool implements ToolRegistry.Tool {
             // A process the command left behind unforeseen keeps writing to the deleted file without failing.
             if (!keepOutput && output != null) deleteOutput(output);
         }
+    }
+
+    private static Map<String, String> withGrantEnvironment(Map<String, String> env, @Nullable SecretGrant grant) {
+        if (grant == null) return env;
+        var runEnv = new LinkedHashMap<>(env);
+        runEnv.putAll(grant.environment());
+        return runEnv;
+    }
+
+    private static AtomicBoolean startWatchdog(Process process, int timeoutSec) {
+        // isAlive() is false after the read either way, so this flag is what tells a watchdog
+        // kill, which marks the result "timed out", from a normal exit.
+        var timedOut = new AtomicBoolean(false);
+        Thread.ofVirtual().name("shell-exec-watchdog").start(() -> {
+            try {
+                if (!process.waitFor(Duration.ofSeconds(timeoutSec))) {
+                    timedOut.set(true);
+                    BackgroundProcesses.terminate(process.toHandle());
+                }
+            } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
+        });
+        return timedOut;
+    }
+
+    private static void awaitExit(Process process) throws InterruptedException {
+        if (!process.waitFor(Duration.ofSeconds(1))) {
+            process.destroyForcibly();
+            process.waitFor(Duration.ofSeconds(1));
+        }
+    }
+
+    /** After the shell has exited: its whole output, with any redirect failure and the truncation note. */
+    private ReadResult finalOutput(OutputTail tail, Sentinel sentinel, int maxOutputBytes) throws IOException {
+        // What the grace second brought: a background command's first output, such as a port already in use.
+        tail.readAvailable();
+        var readResult = tail.result();
+        var out = readResult.output();
+        out.append(sentinel.redirectFailure());
+        if (readResult.truncated()) {
+            out.append("\n[Output truncated at %dKB. Total output: %d bytes]"
+                    .formatted(maxOutputBytes / 1024, readResult.totalRead()));
+        }
+        return readResult;
+    }
+
+    private static String shownOutput(String out, String command, Path workdir, Agent agent, boolean background,
+                                      @Nullable SecretGrant grant) {
+        var processedOutput = TerminalImageRenderer.replaceTerminalImagesInOutput(out, agent);
+        if (grant != null) processedOutput = grant.mask(processedOutput);
+        if (background && SecretGrants.namesSecrets(agent, command, workdir)) {
+            processedOutput += "\n[A background command is given no skill secrets: run it in the foreground to use them.]";
+        }
+        return processedOutput;
     }
 
     /**

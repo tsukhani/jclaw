@@ -36,7 +36,7 @@ class SandboxHiddenRootsTest extends UnitTest {
     }
 
     @Test
-    void aFolderWrittenUnderTheDataVolumeGetsTheNameItHasAtTheRoot() throws IOException {
+    void aFolderWrittenUnderTheDataVolumeGetsTheNameItHasAtTheRoot() {
         assumeTrue(Files.exists(underTheDataVolume(folder)), "this Mac has no such name for " + folder);
         for (var path : List.of(folder, folder.resolve("not-made-yet/below"))) {
             assertEquals(path, SandboxHiddenRoots.canonical(underTheDataVolume(path)));

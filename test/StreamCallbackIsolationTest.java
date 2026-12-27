@@ -32,7 +32,9 @@ class StreamCallbackIsolationTest extends UnitTest {
         throw new IllegalStateException("the channel could not send");
     }
 
-    private static void ignoring(String unusedToken) {}
+    private static void ignoring(String unusedToken) {
+        // Stands in for a channel that takes each streamed token and sends nothing.
+    }
 
     private final List<String> providerNames = new ArrayList<>();
 

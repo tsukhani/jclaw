@@ -677,6 +677,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
                 "{\"filter\": {\"agent\": \"alice\"}}");
         assertIsOk(resp);
         assertTrue(getContent(resp).contains("\"deleted\":1"));
+        // A lambda: Memory::count would bind GenericModel's count, which throws.
         var left = Tx.run(() -> Memory.count());
         assertEquals(1L, left.longValue());
     }
@@ -741,6 +742,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
             var resp = deleteWithJsonBody("/api/memories", "{\"filter\": {\"q\": \"anything\"}}");
             assertIsOk(resp);
             assertTrue(getContent(resp).contains("\"deleted\":0"), getContent(resp));
+            // A lambda: Memory::count would bind GenericModel's count, which throws.
             assertEquals(3L, Tx.run(() -> Memory.count()).longValue(),
                     "a search failure must not be read as an empty filter");
 

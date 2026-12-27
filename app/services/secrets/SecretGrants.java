@@ -189,7 +189,9 @@ public final class SecretGrants {
      */
     record CaptureFaults(Runnable rulesRead, Runnable store, Runnable jarsRead, Runnable jarStore) {}
 
-    private static void noFault() {}
+    private static void noFault() {
+        // Stands in for the capture steps a test does not fail, so they run unhindered.
+    }
 
     /**
      * Run {@code body} with each grant it opens running {@code rulesRead} and {@code store} as {@link CaptureFaults}

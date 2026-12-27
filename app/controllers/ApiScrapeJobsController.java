@@ -75,6 +75,10 @@ public class ApiScrapeJobsController extends Controller {
                     job.runtimeMillis / 1000, job.interruptions, job.egressRoutes(),
                     job.createdAt.toString(), iso(job.startedAt), iso(job.completedAt));
         }
+
+        private static @Nullable String iso(@Nullable Instant instant) {
+            return instant == null ? null : instant.toString();
+        }
     }
 
     /** @param hasContent false when the page was not retrieved, or its file has since gone */
@@ -95,10 +99,6 @@ public class ApiScrapeJobsController extends Controller {
                                  @Nullable Boolean respectRobots, @Nullable Boolean seedFromSitemap,
                                  @Nullable String language, @Nullable String format, @Nullable JsonObject extract,
                                  @Nullable Boolean metadata) {}
-
-    private static @Nullable String iso(@Nullable Instant instant) {
-        return instant == null ? null : instant.toString();
-    }
 
     /** GET /api/scrape-jobs — newest first. */
     @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = ScrapeJobView.class))))

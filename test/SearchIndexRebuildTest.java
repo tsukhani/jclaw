@@ -65,7 +65,9 @@ class SearchIndexRebuildTest extends UnitTest {
     private static final List<String> SERVING = List.of("-XX:AOTCache=app.aot", "-Xmx2g");
     private static final String ANALYZER_KEY = "search.lucene.analyzerGeneration";
     private static final String MESSAGE_TEXT_KEY = "search.lucene.messageTextGeneration";
-    private static void nothing(Scope unusedScope, int unusedPage) {}
+    private static void nothing(Scope unusedScope, int unusedPage) {
+        // Stands in for the page hook of a rebuild no test interrupts between pages.
+    }
 
     private DirectLuceneMessageSearchRepository repo;
     private Runnable unsubscribe = () -> { };

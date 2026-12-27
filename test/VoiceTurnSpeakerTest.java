@@ -60,7 +60,9 @@ class VoiceTurnSpeakerTest extends UnitTest {
         return q;
     }
 
-    private static void ignoreFirstAudio(long unusedSynthMs) {}
+    private static void ignoreFirstAudio(long unusedSynthMs) {
+        // Stands in for the controller's time-to-first-audio record, which these tests do not check.
+    }
 
     /** How long a test's speaker waits on a silent stream, in place of 10 minutes. */
     private static final Duration BACKSTOP = Duration.ofMillis(200);

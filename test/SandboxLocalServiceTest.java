@@ -102,6 +102,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         private Server(ServerSocketChannel channel, Path socket, String body) {
             this.channel = channel;
             this.socket = socket;
+            // HTTP ends each line in CRLF, where %n would be this platform's line separator.
             var response = "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
                     .formatted(body.length(), body).getBytes(StandardCharsets.US_ASCII);
             Thread.ofPlatform().daemon().name("jf302-server").start(() -> {

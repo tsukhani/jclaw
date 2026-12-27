@@ -188,6 +188,7 @@ public final class SlackSocketModeRunner {
             client.connect();
             return client;
         } catch (Throwable t) {
+            // Any failure, an Error included, closes the half-open client; t goes on unchanged.
             close(bot.bindingId(), client);
             throw t;
         }

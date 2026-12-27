@@ -43,6 +43,7 @@ final class BotConnector<C> {
     /** What differs between channels. */
     interface Link<C> {
         /** Opens the connection, or leaves nothing behind when it throws. Called without the runner's lock on a retry. */
+        // Each channel's SDK throws checked exceptions of its own, and the runner retries any failure but a refusal.
         C open(Bot bot) throws Exception;
 
         void opened(Bot bot, C connection);

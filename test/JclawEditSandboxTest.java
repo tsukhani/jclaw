@@ -953,6 +953,7 @@ class JclawEditSandboxTest extends UnitTest {
             channel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
             channel.bind(UnixDomainSocketAddress.of(socket));
             var body = "answered " + socket.getFileName() + "\n";
+            // HTTP ends each line in CRLF, where %n would be this platform's line separator.
             var response = "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
                     .formatted(body.length(), body).getBytes(StandardCharsets.US_ASCII);
             Thread.ofPlatform().daemon().name("jf339-server").start(() -> {

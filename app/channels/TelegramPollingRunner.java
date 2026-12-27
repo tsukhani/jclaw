@@ -341,6 +341,7 @@ public final class TelegramPollingRunner {
             return new Registration(app, app.registerBot(token, () -> TelegramUrl.DEFAULT_URL,
                     seedingGetUpdatesGenerator(persistedOffset), consumer), persistedOffset);
         } catch (Throwable t) {
+            // Any failure, an Error included, drops the half-made registration; t goes on unchanged.
             forgetFailedRegistration(app, token);
             throw t;
         }

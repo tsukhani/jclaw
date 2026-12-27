@@ -86,6 +86,7 @@ class DatabaseSizeSampleJobTest extends FunctionalTest {
         assertTrue(names.containsAll(List.of("CONFIG", "MESSAGE", "DATABASE_TABLE_SAMPLE", "DATABASE_FILE_SAMPLE")),
                 () -> "tables read: " + names);
         DatabaseTableSample config = Tx.run(() -> DatabaseTableSample.find("sampledOn = ?1 AND tableName = 'CONFIG'", DAY).first());
+        // A lambda: Config::count would bind GenericModel's count, which throws.
         assertEquals(Tx.run(() -> Config.count()), config.rowCount);
     }
 

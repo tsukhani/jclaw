@@ -15,6 +15,7 @@ const text = computed(() => {
 </script>
 
 <template>
+  <!-- role="status", not <output>: a live region the 15 s re-read updates in place, where <output> marks a calculation's result. -->
   <div
     role="status"
     class="mt-3 pt-3 border-t border-border text-xs"

@@ -261,6 +261,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
         TelegramPollingRunner.stop();
 
         var next = new InMemoryPollingApp();
+        // Not try-with-resources: close() leaves the polling executors running, and shutdownExecutors() stops them.
         try {
             next.beforeRegister(this::counted);
             TelegramPollingRunnerTestHooks.setApp(next);
