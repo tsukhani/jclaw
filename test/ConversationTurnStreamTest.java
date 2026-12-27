@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * JF-200: the per-conversation broadcaster. Every subscriber gets every frame of a turn in order, whatever thread
@@ -469,7 +470,7 @@ class ConversationTurnStreamTest extends UnitTest {
         long conversation = conversation();
         var turn = ConversationTurnStream.begin(conversation, generation());
         int frames = ConversationTurnStream.MAX_REPLAY_FRAMES + 10;
-        for (int i = 0; i < frames; i++) turn.publish(json(token("t" + i)));
+        IntStream.range(0, frames).forEach(i -> turn.publish(json(token("t" + i))));
         String last = token("t" + (frames - 1));
 
         var opened = new RecordingSink();
@@ -805,10 +806,10 @@ class ConversationTurnStreamTest extends UnitTest {
         broadcast.init(new Agent(), row(conversation));
         broadcast.token("It ");
         var text = new StringBuilder();
-        for (int i = 0; i < 10_000; i++) {
+        IntStream.range(0, 10_000).forEach(i -> {
             broadcast.token("w" + i + " ");
             text.append('w').append(i).append(' ');
-        }
+        });
 
         var sink = new RecordingSink();
         var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink);
@@ -906,7 +907,7 @@ class ConversationTurnStreamTest extends UnitTest {
         var broadcast = TurnBroadcast.owning(conversation, generation());
         broadcast.init(new Agent(), row(conversation));
         int frames = ConversationTurnStream.MAX_REPLAY_FRAMES + 10;
-        for (int i = 0; i < frames; i++) broadcast.status("s" + i);
+        IntStream.range(0, frames).forEach(i -> broadcast.status("s" + i));
         var last = status("s" + (frames - 1));
 
         var opened = new RecordingSink();
@@ -937,10 +938,10 @@ class ConversationTurnStreamTest extends UnitTest {
         broadcast.init(new Agent(), row(conversation));
         broadcast.token("It ");
         var text = new StringBuilder();
-        for (int i = 0; i < 2_000; i++) {
+        IntStream.range(0, 2_000).forEach(i -> {
             broadcast.token(thousandBytes(i));
             text.append(thousandBytes(i));
-        }
+        });
 
         var sink = new RecordingSink();
         var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink);
@@ -964,10 +965,10 @@ class ConversationTurnStreamTest extends UnitTest {
         broadcast.init(new Agent(), row(conversation));
         broadcast.token("It ");
         var text = new StringBuilder();
-        for (int i = 0; i < 2_600; i++) {
+        IntStream.range(0, 2_600).forEach(i -> {
             broadcast.token(thousandBytes(i));
             text.append(thousandBytes(i));
-        }
+        });
 
         var sink = new RecordingSink();
         var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink);
@@ -1025,35 +1026,34 @@ class ConversationTurnStreamTest extends UnitTest {
         var ids = new ArrayList<Long>();
         var turns = new ArrayList<ConversationTurnStream.Turn>();
         try {
-            for (int c = 0; c < conversations; c++) {
+            IntStream.range(0, conversations).forEach(c -> {
                 long conversation = conversation();
                 var turn = ConversationTurnStream.begin(conversation, generation());
                 ids.add(conversation);
                 turns.add(turn);
                 turn.publishInit(json(INIT));
                 var frame = sized(status("c" + c), frameBytes);
-                for (int i = 0; i < perConversation; i++) turn.publish(frame);
+                IntStream.range(0, perConversation).forEach(_ -> turn.publish(frame));
                 assertTrue(ConversationTurnStream.replayBytes() <= ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES,
                         "held " + ConversationTurnStream.replayBytes() + " after conversation " + c);
-            }
+            });
             assertTrue(ConversationTurnStream.replayBytes() > ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES - frameBytes,
                     "only what the budget needed went: " + ConversationTurnStream.replayBytes());
 
             var kept = new ArrayList<Integer>();
-            for (int c = 0; c < conversations; c++) {
+            IntStream.range(0, conversations).forEach(c -> {
                 var heard = data(caughtUp(ids.get(c)));
                 assertEquals(INIT, heard.getFirst(), "conversation " + c + " keeps its init whatever goes");
                 var frames = heard.stream().filter(f -> !INIT.equals(f) && !RESYNC.equals(f)).toList();
                 assertEquals(perConversation != frames.size(), heard.contains(RESYNC),
                         "conversation " + c + " resyncs exactly when it lost a frame: " + frames.size());
                 kept.add(frames.size());
-            }
+            });
             assertEquals(0, kept.getFirst(), "the first conversation's frames, the oldest, went: " + kept);
             assertEquals(perConversation, kept.getLast(), "the newest conversation kept every frame: " + kept);
-            for (int c = 1; c < conversations; c++) {
-                assertTrue(kept.get(c - 1) == 0 || kept.get(c) == perConversation,
-                        "frames go oldest first, across conversations: " + kept);
-            }
+            IntStream.range(1, conversations)
+                    .forEach(c -> assertTrue(kept.get(c - 1) == 0 || kept.get(c) == perConversation,
+                            "frames go oldest first, across conversations: " + kept));
         } finally {
             for (var turn : turns) turn.end(json(COMPLETE));
         }
@@ -1654,10 +1654,8 @@ class ConversationTurnStreamTest extends UnitTest {
     }
 
     private static void assertIncreasing(List<Event> events) {
-        for (int i = 1; i < events.size(); i++) {
-            assertTrue(events.get(i).id() > events.get(i - 1).id(),
-                    "id " + events.get(i).id() + " follows " + events.get(i - 1).id());
-        }
+        IntStream.range(1, events.size()).forEach(i -> assertTrue(events.get(i).id() > events.get(i - 1).id(),
+                "id " + events.get(i).id() + " follows " + events.get(i - 1).id()));
     }
 
     private static void awaitQuietly(CountDownLatch latch) {

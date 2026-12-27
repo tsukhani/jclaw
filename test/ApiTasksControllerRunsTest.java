@@ -10,6 +10,7 @@ import services.Tx;
 
 import java.time.Instant;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Functional HTTP tests for {@code GET /api/tasks/{id}/runs} (JCLAW-294
@@ -57,7 +58,7 @@ class ApiTasksControllerRunsTest extends FunctionalTest {
     private static void seedRuns(Long taskId, int count) {
         Tx.run(() -> {
             var task = (Task) Task.findById(taskId);
-            for (int i = 0; i < count; i++) {
+            IntStream.range(0, count).forEach(i -> {
                 var r = new TaskRun();
                 r.task = task;
                 // Stagger so ORDER BY startedAt DESC is deterministic.
@@ -67,7 +68,7 @@ class ApiTasksControllerRunsTest extends FunctionalTest {
                 r.status = TaskRun.Status.COMPLETED;
                 r.outputSummary = "run-" + i + " output";
                 r.save();
-            }
+            });
         });
     }
 
@@ -212,14 +213,14 @@ class ApiTasksControllerRunsTest extends FunctionalTest {
             run.startedAt = Instant.now();
             run.status = TaskRun.Status.RUNNING;
             run.save();
-            for (int i = 0; i < turns.length; i++) {
+            IntStream.range(0, turns.length).forEach(i -> {
                 var m = new TaskRunMessage();
                 m.taskRun = run;
                 m.role = MessageRole.ASSISTANT;
                 m.content = turns[i];
                 m.turnIndex = i;
                 m.save();
-            }
+            });
         });
     }
 }

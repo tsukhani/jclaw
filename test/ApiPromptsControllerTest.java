@@ -13,6 +13,7 @@ import tools.JClawApiTool;
 
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * Functional HTTP tests for {@code ApiPromptsController} (JCLAW-813): auth
@@ -340,10 +341,9 @@ class ApiPromptsControllerTest extends FunctionalTest {
     @Test
     void todaysPromptCountFitsUnderTheJClawApiCapForAnAgent() {
         // 21 prompts on the live instance on 2026-11-11, here at the title and tags column maxima.
-        for (int i = 0; i < 21; i++) {
-            seedPrompt(("Prompt " + i + " ").repeat(40).substring(0, 200), LONG_CONTENT, "CODING",
-                    "t".repeat(500));
-        }
+        IntStream.range(0, 21)
+                .forEach(i -> seedPrompt(("Prompt " + i + " ").repeat(40).substring(0, 200), LONG_CONTENT, "CODING",
+                        "t".repeat(500)));
 
         var agentBody = getContent(asAgent(() -> GET(agentRequest(), "/api/prompts")));
         login();

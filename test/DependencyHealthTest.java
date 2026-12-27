@@ -59,6 +59,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -1018,7 +1019,7 @@ class DependencyHealthTest extends UnitTest {
     void anAgentAndTwentyLiveTasksOnOneLocalProviderMakeOneCheckNamingBoth() {
         var provider = localProvider();
         var agent = customAgent("dep-health-agent-and-tasks", provider, false);
-        for (int i = 0; i < 20; i++) pinnedTask(agent, Task.Status.ACTIVE, provider, "model");
+        IntStream.range(0, 20).forEach(_ -> pinnedTask(agent, Task.Status.ACTIVE, provider, "model"));
 
         assertEquals(List.of("provider-" + provider), providerIds(List.of(provider)));
         assertEquals("the agents that use it and tasks pinned to it", feature("provider-" + provider));
@@ -1194,7 +1195,7 @@ class DependencyHealthTest extends UnitTest {
             WireGuardAccess.checkNow();
             answering[0] = false;
             WireGuardAccess.checkNow();
-            for (int i = 0; i < WireGuardAccess.MAX_PENDING_NONCES; i++) held.add(WireGuardAccess.mintNonce());
+            IntStream.range(0, WireGuardAccess.MAX_PENDING_NONCES).forEach(_ -> held.add(WireGuardAccess.mintNonce()));
             skipped[0] = WireGuardAccess.checkNow();
         });
         held.forEach(WireGuardAccess::consumeNonce);
@@ -1354,7 +1355,7 @@ class DependencyHealthTest extends UnitTest {
     }
 
     private static void failThrice(CircuitBreaker breaker) {
-        for (int i = 0; i < 3; i++) breaker.recordFailure();
+        IntStream.range(0, 3).forEach(_ -> breaker.recordFailure());
     }
 
     /** The lines among {@code events} a check that failed past its probe logs, each as level, category and message. */

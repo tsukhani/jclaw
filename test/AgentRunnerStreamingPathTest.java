@@ -35,7 +35,6 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -935,11 +934,8 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
     private static List<Message> messages(Long conversationId) {
         JPA.em().clear();
-        List<Message> rows = new ArrayList<>();
-        for (Object o : Message.find("conversation.id = ?1 order by id", conversationId).fetch()) {
-            rows.add((Message) o);
-        }
-        return rows;
+        return Message.find("conversation.id = ?1 order by id", conversationId).fetch().stream()
+                .map(Message.class::cast).toList();
     }
 
     // ─── Happy streaming path ───────────────────────────────────────────

@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * {@code conversation_link} (JF-1030): each action, the default to the conversation the tool runs in, the link rules,
@@ -179,9 +180,8 @@ class ConversationLinkToolTest extends UnitTest {
     void findAnswersTwentyAndSaysWhenThereAreMore() {
         var s = Tx.run(() -> {
             var agent = newAgent("link-cap");
-            var ids = new ArrayList<Long>();
-            for (int i = 1; i <= ConversationLinkTool.FIND_LIMIT; i++) ids.add(conv(agent, "match " + i, i));
-            return new Seed(agent, ids.stream().mapToLong(Long::longValue).toArray());
+            return new Seed(agent, IntStream.rangeClosed(1, ConversationLinkTool.FIND_LIMIT)
+                    .mapToLong(i -> conv(agent, "match " + i, i)).toArray());
         });
         var twenty = new ArrayList<Object>(List.of("20 conversations' names hold \"match\":"));
         for (int i = ConversationLinkTool.FIND_LIMIT - 1; i >= 0; i--) twenty.add(s.c(i));
@@ -341,9 +341,8 @@ class ConversationLinkToolTest extends UnitTest {
         var lines = out.split("\n");
         var result = new ArrayList<Object>();
         result.add(lines[0]);
-        for (int i = 1; i < lines.length; i++) {
-            result.add(Long.parseLong(lines[i].substring("- conversation ".length()).split(" ")[0]));
-        }
+        IntStream.range(1, lines.length)
+                .forEach(i -> result.add(Long.parseLong(lines[i].substring("- conversation ".length()).split(" ")[0])));
         return result;
     }
 

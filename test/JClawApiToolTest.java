@@ -26,6 +26,8 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Unit coverage for {@link JClawApiTool}'s argument parsing, its refusal of unnormalized
@@ -495,8 +497,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
 
     @Test
     void theLogNamesUpToTwelveBodyFieldsAndCountsTheRest() {
-        var twelve = new StringBuilder();
-        for (var i = 1; i <= 12; i++) twelve.append(i == 1 ? "" : ",").append("\"f").append(i).append("\":1");
+        var twelve = IntStream.rangeClosed(1, 12).mapToObj(i -> "\"f" + i + "\":1").collect(Collectors.joining(","));
         var client = replying(new AtomicReference<>(), 200, "{}");
 
         assertEquals(List.of("INFO POST /api/tasks/5/run (body: f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12): HTTP 200"),

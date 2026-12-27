@@ -20,6 +20,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /** {@link FactorySetup}'s prerequisite mapping and credential writes, and {@link FactoryHome#writeEnvFile} (JCLAW-1393). */
 class FactorySetupTest extends UnitTest {
@@ -90,9 +92,8 @@ class FactorySetupTest extends UnitTest {
     // --- prerequisites ---
 
     private Map<String, FactorySetup.Prerequisite> prerequisites(String osName) {
-        var out = new LinkedHashMap<String, FactorySetup.Prerequisite>();
-        for (var p : FactorySetup.view(osName, null).prerequisites()) out.put(p.id(), p);
-        return out;
+        return FactorySetup.view(osName, null).prerequisites().stream().collect(Collectors.toMap(
+                FactorySetup.Prerequisite::id, Function.identity(), (_, last) -> last, LinkedHashMap::new));
     }
 
     private static void assertState(String state, FactorySetup.Prerequisite p) {

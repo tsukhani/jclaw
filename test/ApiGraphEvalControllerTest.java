@@ -32,6 +32,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import static utils.GsonHolder.GSON;
 
@@ -440,10 +441,9 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
                     var asked = new ArrayList<String>();
                     asked.add("{\"id\": \"q01\", \"text\": \"Where does the owner work?\", \"types\": [\"Person\","
                             + " \"Organization\"], \"relation\": \"works_at\", \"facet\": \"status\"}");
-                    for (int n = 2; n <= 20; n++) {
-                        asked.add("{\"id\": \"q%02d\", \"text\": \"Which places does a project mention?\","
-                                .formatted(n) + " \"types\": [\"Place\"], \"relation\": null, \"facet\": null}");
-                    }
+                    IntStream.rangeClosed(2, 20).forEach(n -> asked.add(
+                            "{\"id\": \"q%02d\", \"text\": \"Which places does a project mention?\",".formatted(n)
+                                    + " \"types\": [\"Place\"], \"relation\": null, \"facet\": null}"));
                     Files.writeString(questions, "{\"questions\": [" + String.join(",", asked) + "]}");
                     var withQuestions = JsonParser.parseString(getContent(
                             POST(authed(), COVERAGE, "application/json", "{}"))).getAsJsonObject();

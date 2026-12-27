@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
@@ -352,9 +353,7 @@ class DocumentWriterTest extends UnitTest {
 
     /** Forty one-line paragraphs, more than one page holds, so what follows lands on page 2. */
     private static String filler() {
-        var sb = new StringBuilder();
-        for (int i = 1; i <= 40; i++) sb.append("Filler paragraph ").append(i).append(".\n\n");
-        return sb.toString();
+        return IntStream.rangeClosed(1, 40).mapToObj(i -> "Filler paragraph " + i + ".\n\n").collect(Collectors.joining());
     }
 
     @Test
@@ -499,7 +498,7 @@ class DocumentWriterTest extends UnitTest {
     /** {@code fillers} one-line paragraphs, then a three-line paragraph of "tri" and a five-line one of "penta". */
     private static String widowCase(int fillers) {
         var sb = new StringBuilder();
-        for (int i = 1; i <= fillers; i++) sb.append("Filler ").append(i).append(".\n\n");
+        IntStream.rangeClosed(1, fillers).forEach(i -> sb.append("Filler ").append(i).append(".\n\n"));
         sb.append("tri ".repeat(100).strip()).append("\n\n");
         sb.append("penta ".repeat(72).strip()).append('\n');
         return sb.toString();
@@ -508,11 +507,10 @@ class DocumentWriterTest extends UnitTest {
     /** How many lines of {@code word} each page holds, as {@code "p<page>:<lines>"}, pages without one left out. */
     private static List<String> linesPerPage(PdfProbe pdf, String word) {
         var counts = new ArrayList<String>();
-        for (int page = 1; page <= pdf.pageCount(); page++) {
-            final int p = page;
-            long n = pdf.lines().stream().filter(l -> l.page() == p && l.text().startsWith(word + " ")).count();
-            if (n > 0) counts.add("p" + p + ":" + n);
-        }
+        IntStream.rangeClosed(1, pdf.pageCount()).forEach(page -> {
+            long n = pdf.lines().stream().filter(l -> l.page() == page && l.text().startsWith(word + " ")).count();
+            if (n > 0) counts.add("p" + page + ":" + n);
+        });
         return counts;
     }
 
@@ -687,9 +685,8 @@ class DocumentWriterTest extends UnitTest {
 
     /** {@code fillers} one-line paragraphs, then {@code rest}. */
     private static String afterFillers(int fillers, String rest) {
-        var markdown = new StringBuilder();
-        for (int i = 1; i <= fillers; i++) markdown.append("Filler ").append(i).append(".\n\n");
-        return markdown + rest;
+        return IntStream.rangeClosed(1, fillers).mapToObj(i -> "Filler " + i + ".\n\n").collect(Collectors.joining())
+                + rest;
     }
 
     /** The pages of the lines whose text is one of {@code texts}, in the order they are drawn. */

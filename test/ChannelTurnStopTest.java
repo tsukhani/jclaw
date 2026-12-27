@@ -92,6 +92,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.ObjIntConsumer;
+import java.util.stream.IntStream;
 
 /**
  * JF-197b: the operator's Stop, and a {@code /stop}, on a Telegram, Slack, WhatsApp or voice conversation. The stopped
@@ -1237,10 +1238,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
             turn.set(startVoiceTurn(convo, cancel, current, overlay));
             awaitQueueSize(convo.id, 1);
-            for (int i = 1; i < 20; i++) {
-                ConversationQueue.tryAcquire(convo.id,
-                        new ConversationQueue.QueuedMessage("Msg " + i, "voice", convo.peerId, convo.agent));
-            }
+            IntStream.range(1, 20).forEach(i -> ConversationQueue.tryAcquire(convo.id,
+                    new ConversationQueue.QueuedMessage("Msg " + i, "voice", convo.peerId, convo.agent)));
             assertEquals(20, ConversationQueue.getQueueSize(convo.id), "test precondition: the queue is full");
             awaitCancelActions();
             assertEquals(wire(heard(ASK)), overlay.frames(), "a full queue drops nothing");

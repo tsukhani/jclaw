@@ -259,9 +259,9 @@ class ChannelTurnBroadcastTest extends UnitTest {
         var frames = new ArrayList<String>();
         frames.add("{\"type\":\"init\",\"conversationId\":" + conversationId + "}");
         frames.add(json(TurnFrames.firstToken(tokens.getFirst())));
-        for (var token : tokens.subList(1, tokens.size())) {
-            frames.add(new String(TurnFrames.chunk(TurnFrames.Chunk.TOKEN, token), StandardCharsets.UTF_8));
-        }
+        frames.addAll(tokens.subList(1, tokens.size()).stream()
+                .map(token -> new String(TurnFrames.chunk(TurnFrames.Chunk.TOKEN, token), StandardCharsets.UTF_8))
+                .toList());
         frames.add(json(TurnFrames.status("{\"contextTokens\":0}")));
         frames.add(json(TurnFrames.status("{\"usage\":{}}")));
         frames.add(json(TurnFrames.complete(String.join("", tokens).strip())));

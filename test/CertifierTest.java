@@ -29,6 +29,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.DoubleFunction;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1356, JCLAW-1368: the Clopper-Pearson bound, the threshold walk, the certification preconditions and the v2
@@ -229,11 +232,8 @@ class CertifierTest extends UnitTest {
     }
 
     private static List<ClassStep> classSteps(int... nk) {
-        var out = new ArrayList<ClassStep>();
-        for (int i = 0; i < nk.length / 2; i++) {
-            out.add(new ClassStep(GraphEvalScorer.THRESHOLDS.get(i), nk[2 * i], nk[2 * i + 1]));
-        }
-        return out;
+        return IntStream.range(0, nk.length / 2)
+                .mapToObj(i -> new ClassStep(GraphEvalScorer.THRESHOLDS.get(i), nk[2 * i], nk[2 * i + 1])).toList();
     }
 
     @Test
@@ -354,12 +354,12 @@ class CertifierTest extends UnitTest {
         private GateCounts counts(int[] w) {
             var writing = new ArrayList<MemoryCounts>();
             var labeled = new ArrayList<MemoryCounts>();
-            for (int i = 0; i < Math.max(w[0], w[2]); i++) {
+            IntStream.range(0, Math.max(w[0], w[2])).forEach(i -> {
                 var mc = new MemoryCounts("m" + i, i < w[0] ? perMemory : 0, i < w[1] ? 1 : 0, 0, i < w[2] ? 1 : 0,
                         i < w[3] ? 1 : 0);
                 if (mc.written() > 0) writing.add(mc);
                 if (mc.gold() > 0) labeled.add(mc);
-            }
+            });
             return new GateCounts(writing, labeled);
         }
 
@@ -389,8 +389,8 @@ class CertifierTest extends UnitTest {
                 wrong += w[1];
                 violated += violations.getOrDefault(r, 0);
             }
-            var classes = new HashMap<String, List<MemoryCounts>>();
-            for (var name : Sequencer.V2_CLASSES) classes.put(name, spread(classValues, classWrong));
+            var classes = Sequencer.V2_CLASSES.stream()
+                    .collect(Collectors.toUnmodifiableMap(Function.identity(), _ -> spread(classValues, classWrong)));
             boolean live = set == null || set.equals(CertificationSplit.SET_HELDOUT);
             boolean synthetic = set == null || set.equals(CertificationSplit.SET_CASES);
             return new Evaluation(live ? gates : Map.of(), synthetic ? classes : Map.of(),
@@ -779,8 +779,7 @@ class CertifierTest extends UnitTest {
 
         // One memory with 50 records, one wrong, against 20 memories of one record, one wrong.
         var clustered = List.of(new MemoryCounts("m0", 50, 1, 0, 0, 0));
-        var spread = new ArrayList<MemoryCounts>();
-        for (int i = 0; i < 20; i++) spread.add(new MemoryCounts("m" + i, 1, i == 0 ? 1 : 0, 0, 0, 0));
+        var spread = IntStream.range(0, 20).mapToObj(i -> new MemoryCounts("m" + i, 1, i == 0 ? 1 : 0, 0, 0, 0)).toList();
         var a = new Evaluation(Map.of(Sequencer.TERMS, new GateCounts(clustered, List.of())),
                 Map.of("status", clustered), clustered, clustered);
         var b = new Evaluation(Map.of(Sequencer.TERMS, new GateCounts(spread, List.of())),
@@ -828,10 +827,8 @@ class CertifierTest extends UnitTest {
         all.put("b", START);
         assertTrue(heldout.seen.contains(new Configuration(START, all, new TreeMap<>())),
                 "the relations are observed with every relation at the start");
-        var provisional = new TreeMap<String, Configuration.ClassSetting>();
-        for (var name : Sequencer.V2_CLASSES) {
-            provisional.put(name, new Configuration.ClassSetting(Certifier.PROVISIONAL, START));
-        }
+        var provisional = Sequencer.V2_CLASSES.stream().collect(Collectors.toMap(Function.identity(),
+                _ -> new Configuration.ClassSetting(Certifier.PROVISIONAL, START), (_, last) -> last, TreeMap::new));
         assertTrue(heldout.seen.contains(new Configuration(START, all, provisional)),
                 "the classes are observed provisional at the start");
         assertEquals(300, requirement(c, "status").writtenRecords(), "a class observed at the start writes values");

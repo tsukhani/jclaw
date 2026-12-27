@@ -12,6 +12,7 @@ import services.grapheval.V2Scoring;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /** JCLAW-1368: the v2 adjudication format, the hash-drawn agreed sample, unjudged records and model-verdict checks. */
 class AdjudicationsTest extends UnitTest {
@@ -25,9 +26,8 @@ class AdjudicationsTest extends UnitTest {
     }
 
     private static List<GateRecord> agreed(int n, String gate) {
-        var out = new ArrayList<GateRecord>();
-        for (int i = 0; i < n; i++) out.add(new GateRecord("c" + i, "rel:A" + i + ":" + gate + ":B" + i, gate, true));
-        return out;
+        return IntStream.range(0, n)
+                .mapToObj(i -> new GateRecord("c" + i, "rel:A" + i + ":" + gate + ":B" + i, gate, true)).toList();
     }
 
     @Test
@@ -122,12 +122,9 @@ class AdjudicationsTest extends UnitTest {
 
     /** One memory per record, each writing one record of {@code gate}, scored for the evaluator. */
     private static GraphEvalScorer.Configured configured(List<GateRecord> records) {
-        var memories = new ArrayList<GraphEvalScorer.MemoryScore>();
-        for (var r : records) {
-            memories.add(new GraphEvalScorer.MemoryScore(r.caseId(), List.of("plain"),
-                    Map.of(r.gate(), new GateTally(1, r.agreed() ? 0 : 1, 1, r.agreed() ? 1 : 0)), Map.of(), 1,
-                    r.agreed() ? 0 : 1, 0, 0, 0, 0, 5, !r.agreed()));
-        }
+        var memories = records.stream().map(r -> new GraphEvalScorer.MemoryScore(r.caseId(), List.of("plain"),
+                Map.of(r.gate(), new GateTally(1, r.agreed() ? 0 : 1, 1, r.agreed() ? 1 : 0)), Map.of(), 1,
+                r.agreed() ? 0 : 1, 0, 0, 0, 0, 5, !r.agreed())).toList();
         return new GraphEvalScorer.Configured(memories, records);
     }
 

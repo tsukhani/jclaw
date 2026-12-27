@@ -31,8 +31,7 @@ import utils.AppClock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.EnumMap;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +41,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * A conversation's background work (JF-207): which subagent runs, coding runs, scrape jobs and task runs it lists,
@@ -86,31 +89,31 @@ class BackgroundWorkTest extends UnitTest {
 
     @Test
     void eachKindsOwnStatusReadsAsOneVocabulary() {
-        var subagent = new EnumMap<SubagentRun.Status, Status>(SubagentRun.Status.class);
-        for (var s : SubagentRun.Status.values()) subagent.put(s, BackgroundWork.statusOf(s));
+        var subagent = Arrays.stream(SubagentRun.Status.values())
+                .collect(Collectors.toUnmodifiableMap(Function.identity(), BackgroundWork::statusOf));
         assertEquals(Map.of(SubagentRun.Status.RUNNING, Status.RUNNING, SubagentRun.Status.COMPLETED, Status.COMPLETED,
                 SubagentRun.Status.FAILED, Status.FAILED, SubagentRun.Status.KILLED, Status.STOPPED,
                 SubagentRun.Status.TIMEOUT, Status.TIMED_OUT), subagent);
 
-        var scrape = new EnumMap<ScrapeJob.State, Status>(ScrapeJob.State.class);
-        for (var s : ScrapeJob.State.values()) scrape.put(s, BackgroundWork.statusOf(s));
+        var scrape = Arrays.stream(ScrapeJob.State.values())
+                .collect(Collectors.toUnmodifiableMap(Function.identity(), BackgroundWork::statusOf));
         assertEquals(Map.of(ScrapeJob.State.PENDING, Status.WAITING, ScrapeJob.State.RUNNING, Status.RUNNING,
                 ScrapeJob.State.PAUSED, Status.PAUSED, ScrapeJob.State.INTERRUPTED, Status.PAUSED,
                 ScrapeJob.State.SUCCEEDED, Status.COMPLETED, ScrapeJob.State.FAILED, Status.FAILED,
                 ScrapeJob.State.CANCELLED, Status.STOPPED), scrape);
 
-        var task = new EnumMap<TaskRun.Status, Status>(TaskRun.Status.class);
-        for (var s : TaskRun.Status.values()) task.put(s, BackgroundWork.statusOf(taskRunOf(s, "Canceled by operator")));
+        var task = Arrays.stream(TaskRun.Status.values()).collect(Collectors.toUnmodifiableMap(Function.identity(),
+                s -> BackgroundWork.statusOf(taskRunOf(s, "Canceled by operator"))));
         assertEquals(Map.of(TaskRun.Status.RUNNING, Status.RUNNING, TaskRun.Status.COMPLETED, Status.COMPLETED,
                 TaskRun.Status.FAILED, Status.FAILED, TaskRun.Status.CANCELLED, Status.STOPPED), task);
 
         // A task run records a cut by its fire's deadline only as canceled, with the deadline's note as its summary.
-        var canceled = new LinkedHashMap<String, Status>();
-        for (var note : List.of(TaskFireDeadline.ceilingNote(Duration.ofMinutes(30)),
-                TaskFireDeadline.idleNote(Duration.ofSeconds(1)), "Canceled by operator",
-                "Canceled: exceeded max run duration of 30 minutes", "")) {
-            canceled.put(note, BackgroundWork.statusOf(taskRunOf(TaskRun.Status.CANCELLED, note)));
-        }
+        var canceled = Stream.of(TaskFireDeadline.ceilingNote(Duration.ofMinutes(30)),
+                        TaskFireDeadline.idleNote(Duration.ofSeconds(1)), "Canceled by operator",
+                        "Canceled: exceeded max run duration of 30 minutes", "")
+                .collect(Collectors.toMap(Function.identity(),
+                        note -> BackgroundWork.statusOf(taskRunOf(TaskRun.Status.CANCELLED, note)), (_, last) -> last,
+                        LinkedHashMap::new));
         canceled.put("null", BackgroundWork.statusOf(taskRunOf(TaskRun.Status.CANCELLED, null)));
         var expected = new LinkedHashMap<String, Status>();
         expected.put("Canceled: exceeded max run duration of 1800 seconds", Status.TIMED_OUT);
@@ -123,8 +126,8 @@ class BackgroundWorkTest extends UnitTest {
         assertEquals(Status.COMPLETED, BackgroundWork.statusOf(taskRunOf(TaskRun.Status.COMPLETED,
                 TaskFireDeadline.idleNote(Duration.ofSeconds(5)))), "a completed run's output may read like a note");
 
-        var ended = new EnumMap<Status, Boolean>(Status.class);
-        for (var s : Status.values()) ended.put(s, s.ended());
+        var ended = Arrays.stream(Status.values())
+                .collect(Collectors.toUnmodifiableMap(Function.identity(), Status::ended));
         assertEquals(Map.of(Status.WAITING, false, Status.RUNNING, false, Status.PAUSED, false,
                 Status.COMPLETED, true, Status.FAILED, true, Status.STOPPED, true, Status.TIMED_OUT, true), ended);
     }
@@ -410,14 +413,14 @@ class BackgroundWorkTest extends UnitTest {
         // Every foreign run started before the agent's own, so a cap counted before the pin keeps only them.
         var foreign = Tx.run(() -> {
             var ids = new ArrayList<Long>();
-            for (int i = 0; i < BackgroundWork.MAX_PER_KIND; i++) {
+            IntStream.range(0, BackgroundWork.MAX_PER_KIND).forEach(i -> {
                 var run = new TaskRun();
                 run.task = Task.findById(operatorsTask);
                 run.status = TaskRun.Status.RUNNING;
                 run.startedAt = NOW.minusSeconds(600L - i);
                 run.save();
                 ids.add(run.id);
-            }
+            });
             return ids;
         });
         var own = taskRun(task(agent, "own-task", null, null), r -> {
@@ -927,11 +930,8 @@ class BackgroundWorkTest extends UnitTest {
     /** {@link BackgroundWork#goingByConversation}, kept to {@code chats}: earlier classes' rows stay in the database. */
     private static Map<Long, Integer> going(List<Long> chats, Long owner) {
         var all = Tx.run(() -> BackgroundWork.goingByConversation(owner));
-        var mine = new HashMap<Long, Integer>();
-        for (var chat : chats) {
-            if (all.containsKey(chat)) mine.put(chat, all.get(chat));
-        }
-        return mine;
+        return chats.stream().filter(all::containsKey)
+                .collect(Collectors.toUnmodifiableMap(Function.identity(), all::get, (_, last) -> last));
     }
 
     private static BackgroundWork.Listing listing(Long chat, Long owner) {

@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * {@code /api/scrape-jobs} (JCLAW-1272): the operator's form route, and each agent reaching only its
@@ -257,7 +258,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
         job.completedAt = AppClock.now();
         job.save();
         var combined = new StringBuilder("Scraped %d pages\n".formatted(pages));
-        for (int i = 1; i <= pages; i++) {
+        IntStream.rangeClosed(1, pages).forEach(i -> {
             var file = ScrapeJobFiles.pageFile(job.id, i, ScrapeOutput.Format.MARKDOWN);
             AgentService.writeWorkspaceFile(agent.name, file, "# Page " + i);
             var page = new ScrapeJobPage();
@@ -271,7 +272,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
             page.fetchedAt = AppClock.now();
             page.save();
             combined.append("\n\n## ").append(page.url).append("\n\n# Page ").append(i);
-        }
+        });
         AgentService.writeWorkspaceFile(agent.name,
                 ScrapeJobFiles.combinedFile(job.id, ScrapeOutput.Format.MARKDOWN), combined.toString());
         return job;

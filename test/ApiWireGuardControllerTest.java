@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.IntStream;
 
 /**
  * The WireGuard card's routes, the Funnel card's switch turning WireGuard off, the one-public-address rule on
@@ -352,9 +353,8 @@ class ApiWireGuardControllerTest extends FunctionalTest {
 
     @Test
     void theProbeAnswersSixtyRequestsAMinuteFromOneAddress() {
-        for (int i = 0; i < 60; i++) {
-            assertEquals(404, GET("/api/webhooks/reachability?nonce=x").status.intValue(), "request " + (i + 1));
-        }
+        IntStream.range(0, 60).forEach(i -> assertEquals(404,
+                GET("/api/webhooks/reachability?nonce=x").status.intValue(), "request " + (i + 1)));
         var nonce = WireGuardAccess.mintNonce();
 
         var sixtyFirst = GET("/api/webhooks/reachability?nonce=" + nonce);

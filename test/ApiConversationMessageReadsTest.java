@@ -21,6 +21,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -440,9 +441,7 @@ class ApiConversationMessageReadsTest extends FunctionalTest {
 
     /** {@code count} assistant messages, a millisecond apart so the offset page's createdAt order is the id order. */
     private static Seeded seed(int count, Consumer<Message> shape) {
-        var shapes = new ArrayList<Consumer<Message>>();
-        for (int i = 0; i < count; i++) shapes.add(shape);
-        return seedAll(shapes);
+        return seedAll(Collections.nCopies(count, shape));
     }
 
     @SafeVarargs

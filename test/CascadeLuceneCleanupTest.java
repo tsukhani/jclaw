@@ -20,6 +20,7 @@ import tools.TaskTool;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-673: bulk / cascade deletes never fire an entity's {@code @PostRemove}
@@ -278,12 +279,9 @@ class CascadeLuceneCleanupTest extends UnitTest {
             var now = Instant.now();
             // Two OLD runs (get pruned) carry the pruned token; then exactly
             // MAX_RUNS_PER_TASK newer runs carry the kept token.
-            for (int i = 0; i < 2; i++) {
-                seedRunWithMessage(task, now.minusSeconds(10_000 + i), prunedToken + i);
-            }
-            for (int i = 0; i < TaskExecutor.MAX_RUNS_PER_TASK; i++) {
-                seedRunWithMessage(task, now.plusSeconds(i), keptToken);
-            }
+            IntStream.range(0, 2).forEach(i -> seedRunWithMessage(task, now.minusSeconds(10_000 + i), prunedToken + i));
+            IntStream.range(0, TaskExecutor.MAX_RUNS_PER_TASK)
+                    .forEach(i -> seedRunWithMessage(task, now.plusSeconds(i), keptToken));
             return task.id;
         });
 

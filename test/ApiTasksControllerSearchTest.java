@@ -118,9 +118,7 @@ class ApiTasksControllerSearchTest extends FunctionalTest {
     }
 
     private List<String> snippets(String query) {
-        var out = new ArrayList<String>();
-        for (var hit : hits(query)) out.add(((JsonObject) hit).get("snippet").getAsString());
-        return out;
+        return hits(query).asList().stream().map(hit -> ((JsonObject) hit).get("snippet").getAsString()).toList();
     }
 
     private static String extractId(String json) {

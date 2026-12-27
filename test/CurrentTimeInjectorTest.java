@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * Tests for {@link CurrentTimeInjector}, which carries the per-turn clock as its
@@ -81,11 +82,11 @@ class CurrentTimeInjectorTest extends UnitTest {
 
         var out = CurrentTimeInjector.inject(input);
 
-        for (int i = 0; i < input.size(); i++) {
+        IntStream.range(0, input.size()).forEach(i -> {
             assertEquals(input.get(i).content(), out.get(i).content(),
                     "message " + i + " must survive injection unchanged");
             assertEquals(input.get(i).role(), out.get(i).role());
-        }
+        });
         assertEquals(input.size() + 1, out.size(), "exactly one message added");
     }
 

@@ -15,6 +15,7 @@ import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * GET /api/breakers, the hand isolation and the hand restore: what the dashboard reads back about why a breaker is
@@ -205,7 +206,7 @@ class ApiBreakersControllerTest extends FunctionalTest {
     }
 
     private static void failThrice(CircuitBreaker breaker) {
-        for (int i = 0; i < 3; i++) breaker.recordFailure();
+        IntStream.range(0, 3).forEach(_ -> breaker.recordFailure());
         assertEquals(CircuitBreaker.State.OPEN, breaker.state(), "control: three failures in a row open it");
     }
 }

@@ -24,6 +24,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * JF-1204: Chat Cost's reset moves the point the cost endpoint counts from and deletes no usage record, since the
@@ -195,11 +196,9 @@ class ChatCostResetTest extends FunctionalTest {
 
         var kept = Tx.run(() -> {
             var stored = new ArrayList<String>();
-            for (Message m : Message.<Message>findAll()) {
-                if (m.usageJson != null) stored.add(m.usageJson);
-            }
-            for (SideAnswerUsage u : SideAnswerUsage.<SideAnswerUsage>findAll()) stored.add(u.usageJson);
-            for (TaskRunMessage m : TaskRunMessage.<TaskRunMessage>findAll()) stored.add(m.usageJson);
+            stored.addAll(Message.<Message>findAll().stream().map(m -> m.usageJson).filter(Objects::nonNull).toList());
+            stored.addAll(SideAnswerUsage.<SideAnswerUsage>findAll().stream().map(u -> u.usageJson).toList());
+            stored.addAll(TaskRunMessage.<TaskRunMessage>findAll().stream().map(m -> m.usageJson).toList());
             return stored.stream().sorted().toList();
         });
         assertEquals(List.of(tag("btw-before"), tag("chat-before"), tag("task-before")), kept);

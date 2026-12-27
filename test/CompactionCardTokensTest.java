@@ -52,6 +52,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -364,12 +365,12 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
 
     /** 25 rows of about 150 tokens each, a second apart, so every summary call plans past the last one's floor. */
     private static void seed(Conversation conv) {
-        for (int i = 0; i < 25; i++) {
+        IntStream.range(0, 25).forEach(i -> {
             var role = i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT;
             var content = "turn " + i + " " + "padding ".repeat(150);
             AppClock.runWith(Clock.fixed(T0.plusSeconds(i), ZoneOffset.UTC),
                     () -> ConversationService.appendMessage(conv, role, content, null, null, null));
-        }
+        });
     }
 
     /** The reply after the seeded rows, its final call counted by the provider at {@code prompt} and {@code completion}, locally as {@link #ASKED}. */

@@ -26,10 +26,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JF-974: after a reply, the turn's model names the open checklist items the reply finished, and only those are
@@ -368,7 +371,8 @@ class ChecklistCloseoutTest extends UnitTest {
 
     private static JsonArray withStatuses(String... statuses) {
         var items = JsonParser.parseString(LIST).getAsJsonArray();
-        for (int i = 0; i < statuses.length; i++) items.get(i).getAsJsonObject().addProperty("status", statuses[i]);
+        IntStream.range(0, statuses.length)
+                .forEach(i -> items.get(i).getAsJsonObject().addProperty("status", statuses[i]));
         return items;
     }
 
@@ -386,9 +390,8 @@ class ChecklistCloseoutTest extends UnitTest {
 
     /** An answer naming {@code numbers} finished, each with words of the reply, as the prompt asks for. */
     private static String finishing(int... numbers) {
-        var entries = new ArrayList<String>();
-        for (int n : numbers) entries.add(quoted(Integer.toString(n)));
-        return "{\"finished\": [" + String.join(", ", entries) + "]}";
+        return Arrays.stream(numbers).mapToObj(n -> quoted(Integer.toString(n)))
+                .collect(Collectors.joining(", ", "{\"finished\": [", "]}"));
     }
 
     private static String quoted(String item) {

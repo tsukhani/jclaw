@@ -13,7 +13,9 @@ import play.test.Fixtures;
 import services.ConfigService;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-981: the operator-triggered pass that brings an over-cap corpus back in line.
@@ -83,21 +85,15 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
 
     /** Answers with the same category for everything, which is enough to pin selection. */
     private static void classifyAllAs(String category) {
-        CoreMemoryCapMigration.setClassifierForTest((_, texts) -> {
-            var out = new ArrayList<String>();
-            for (int i = 0; i < texts.size(); i++) out.add(category);
-            return out;
-        });
+        CoreMemoryCapMigration.setClassifierForTest((_, texts) -> Collections.nCopies(texts.size(), category));
     }
 
     @Test
     void aGuestsCoreRowsTakeNoCoreSlot() {
         // Rows from before a guest's store was forced to fact (JF-147): never loaded, so never counted.
-        for (int i = 0; i <= cap(); i++) {
-            MemoryStoreFactory.get().storeDeferred(agentId(), "A guest's core note number %d".formatted(i),
-                    MemoryCategory.CORE.label, 0.9, null,
-                    MemoryProvenance.extractor("m", MemoryAuthorType.GUEST_TURN));
-        }
+        IntStream.rangeClosed(0, cap()).forEach(i -> MemoryStoreFactory.get().storeDeferred(agentId(),
+                "A guest's core note number %d".formatted(i), MemoryCategory.CORE.label, 0.9, null,
+                MemoryProvenance.extractor("m", MemoryAuthorType.GUEST_TURN)));
 
         var s = CoreMemoryCapMigration.status(agentId());
         assertEquals(0L, s.liveCore());
@@ -143,7 +139,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
 
     @Test
     void keepsTheCapAndRecategorizesTheRest() {
-        for (int i = 0; i < cap() + 5; i++) storeCore("Core fact %02d".formatted(i), 0.9);
+        IntStream.range(0, cap() + 5).forEach(i -> storeCore("Core fact %02d".formatted(i), 0.9));
         assertEquals(cap() + 5L, liveCore(), "seed must actually exceed the cap");
         classifyAllAs(MemoryCategory.ENTITY.label);
 
@@ -159,7 +155,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
     void keepsTheHighestRankedMemoriesAsCore() {
         // findCore orders by importance then recency, and the migration must keep that
         // order — any other choice silently swaps which memories load every turn.
-        for (int i = 0; i < cap(); i++) storeCore("Important core fact %02d".formatted(i), 0.95);
+        IntStream.range(0, cap()).forEach(i -> storeCore("Important core fact %02d".formatted(i), 0.95));
         storeCore("MARKER_LOW an afterthought", 0.30);
         classifyAllAs(MemoryCategory.FACT.label);
 
@@ -176,12 +172,8 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
         // Fail-safe, not fail-open: a wrong bucket is a silent permanent mislabel of
         // something the operator marked important, where staying over the cap is visible
         // and the button can simply be pressed again.
-        for (int i = 0; i < cap() + 1; i++) storeCore("Core fact %02d".formatted(i), 0.9);
-        CoreMemoryCapMigration.setClassifierForTest((_, texts) -> {
-            var out = new ArrayList<String>();
-            for (int i = 0; i < texts.size(); i++) out.add(null);
-            return out;
-        });
+        IntStream.range(0, cap() + 1).forEach(i -> storeCore("Core fact %02d".formatted(i), 0.9));
+        CoreMemoryCapMigration.setClassifierForTest((_, texts) -> Collections.nCopies(texts.size(), null));
 
         CoreMemoryCapMigration.runForTest(agentId());
 
@@ -192,7 +184,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
     void aModelAnsweringCoreCannotPutAMemoryBack() {
         // The classifier is a model, and models return values outside the set they are
         // given (JCLAW-927). "core" is the one answer that would defeat the migration.
-        for (int i = 0; i < cap() + 1; i++) storeCore("Core fact %02d".formatted(i), 0.9);
+        IntStream.range(0, cap() + 1).forEach(i -> storeCore("Core fact %02d".formatted(i), 0.9));
         classifyAllAs(MemoryCategory.CORE.label);
 
         CoreMemoryCapMigration.runForTest(agentId());
@@ -210,7 +202,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
 
     @Test
     void isSafeToRunAgainOnceTheCorpusIsInLine() {
-        for (int i = 0; i < cap() + 3; i++) storeCore("Core fact %02d".formatted(i), 0.9);
+        IntStream.range(0, cap() + 3).forEach(i -> storeCore("Core fact %02d".formatted(i), 0.9));
         classifyAllAs(MemoryCategory.FACT.label);
 
         CoreMemoryCapMigration.runForTest(agentId());
@@ -224,7 +216,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
     void listsTheOverflowInPromptOrderSoSurvivorsAreThoseAlreadyLoaded() {
         // Guards the selection itself rather than its side effect: the migration must ask
         // the model about the overflow, never about a memory that stays core.
-        for (int i = 0; i < cap(); i++) storeCore("KEEP core fact %02d".formatted(i), 0.95);
+        IntStream.range(0, cap()).forEach(i -> storeCore("KEEP core fact %02d".formatted(i), 0.95));
         storeCore("MOVE lower ranked", 0.20);
         var seen = new ArrayList<String>();
         CoreMemoryCapMigration.setClassifierForTest((_, texts) -> {
@@ -246,7 +238,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
         // as "21 stored, 20 allowed" and lit the migrate button, but migrate() skips any
         // agent at or under the cap, so every pass moved nothing and the panel stayed over
         // the limit. status() was summing across agents while migrate() enforced per agent.
-        for (int i = 0; i < cap(); i++) storeCore("main core fact " + i, 0.9);
+        IntStream.range(0, cap()).forEach(i -> storeCore("main core fact " + i, 0.9));
         storeCoreFor(otherAgent(), "the other agent's single core fact", 0.9);
 
         var s = CoreMemoryCapMigration.status(agentId());
@@ -260,7 +252,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
     void aCorpusNoMigrationCanFixIsNotOfferedOne() {
         // The user-visible half of the same bug: the button was enabled for a state the
         // pass could never change.
-        for (int i = 0; i < cap(); i++) storeCore("main core fact " + i, 0.9);
+        IntStream.range(0, cap()).forEach(i -> storeCore("main core fact " + i, 0.9));
         storeCoreFor(otherAgent(), "the other agent's single core fact", 0.9);
 
         var refusal = CoreMemoryCapMigration.start(agentId());
@@ -275,7 +267,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
         // The panel moved onto the agent editor, so every reading is addressed to one
         // agent. A status that leaked another agent's count would put the migrate button
         // on the wrong card — the same class of mistake as the instance-wide total.
-        for (int i = 0; i < cap() + 3; i++) storeCore("busy core fact " + i, 0.9);
+        IntStream.range(0, cap() + 3).forEach(i -> storeCore("busy core fact " + i, 0.9));
         var quiet = otherAgent();
         storeCoreFor(quiet, "the quiet agent's only core fact", 0.9);
 
@@ -290,9 +282,9 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
 
     @Test
     void migratingOneAgentLeavesAnotherAgentsCoreMemoriesAlone() {
-        for (int i = 0; i < cap() + 2; i++) storeCore("busy core fact " + i, 0.9);
+        IntStream.range(0, cap() + 2).forEach(i -> storeCore("busy core fact " + i, 0.9));
         var quiet = otherAgent();
-        for (int i = 0; i < 3; i++) storeCoreFor(quiet, "quiet core fact " + i, 0.9);
+        IntStream.range(0, 3).forEach(i -> storeCoreFor(quiet, "quiet core fact " + i, 0.9));
         classifyAllAs(MemoryCategory.FACT.label);
 
         CoreMemoryCapMigration.runForTest(agentId());
@@ -304,7 +296,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
 
     @Test
     void anAgentWithinTheCapIsRefusedEvenWhileAnotherIsOverIt() {
-        for (int i = 0; i < cap() + 5; i++) storeCore("busy core fact " + i, 0.9);
+        IntStream.range(0, cap() + 5).forEach(i -> storeCore("busy core fact " + i, 0.9));
         var quiet = otherAgent();
         storeCoreFor(quiet, "the quiet agent's only core fact", 0.9);
 

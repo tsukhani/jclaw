@@ -931,10 +931,8 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
                     String.valueOf(runId), "inline", "real");
             // 600 newer, unrelated spawn events for run ids that aren't on
             // the page (offset far past any real run id to avoid collision).
-            for (int i = 0; i < 600; i++) {
-                EventLogger.recordSubagentSpawn("other-p", "other-c",
-                        String.valueOf(900_000L + i), "session", "noise");
-            }
+            IntStream.range(0, 600).forEach(i -> EventLogger.recordSubagentSpawn("other-p", "other-c",
+                    String.valueOf(900_000L + i), "session", "noise"));
             EventLogger.flush();
             return null;
         });

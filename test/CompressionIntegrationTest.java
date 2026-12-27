@@ -15,6 +15,8 @@ import tools.CcrRetrieveTool;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-468: cross-component integration + regression for the compression
@@ -35,25 +37,17 @@ class CompressionIntegrationTest extends TransactionalUnitTest {
     }
 
     private static String bigJsonArray() {
-        var sb = new StringBuilder("[");
-        for (int i = 0; i < 500; i++) {
-            if (i > 0) sb.append(',');
-            sb.append("{\"id\":").append(i)
-                    .append(",\"title\":\"item ").append(i)
-                    .append(" with a longish repeated description\"}");
-        }
-        return sb.append(']').toString();
+        return IntStream.range(0, 500)
+                .mapToObj(i -> "{\"id\":" + i + ",\"title\":\"item " + i + " with a longish repeated description\"}")
+                .collect(Collectors.joining(",", "[", "]"));
     }
 
     @Test
     void aResultIsWholeOnFirstViewAndCompressedOnceSeen() {
-        var sb = new StringBuilder("[");
-        for (int i = 0; i < 100; i++) {
-            if (i > 0) sb.append(',');
-            sb.append("{\"id\":").append(i).append(",\"title\":\"item ").append(i)
-                    .append(" with a longish repeated description\"}");
-        }
-        var result = ChatMessage.toolResult("c1", "web_search", sb.append(']').toString());
+        var rows = IntStream.range(0, 100)
+                .mapToObj(i -> "{\"id\":" + i + ",\"title\":\"item " + i + " with a longish repeated description\"}")
+                .collect(Collectors.joining(",", "[", "]"));
+        var result = ChatMessage.toolResult("c1", "web_search", rows);
         // Compression defaults on for main only; a custom agent opts in.
         var on = AgentService.create("integ-on", "openrouter", "gpt-4o");
         on.compressionEnabled = true;

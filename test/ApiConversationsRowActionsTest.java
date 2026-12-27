@@ -9,6 +9,8 @@ import play.test.FunctionalTest;
 import services.ConversationService;
 import services.Tx;
 
+import java.util.stream.IntStream;
+
 
 /**
  * Functional coverage for the conversation row actions — rename, star, pin —
@@ -180,16 +182,12 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
         login();
         long[] ids = Tx.run(() -> {
             var agent = newAgent("pin-cap-agent");
-            var out = new long[ConversationService.MAX_PINNED + 1];
-            for (int i = 0; i < out.length; i++) {
-                out[i] = newConv(agent, "u-" + i, "conv " + i);
-            }
-            return out;
+            return IntStream.rangeClosed(0, ConversationService.MAX_PINNED)
+                    .mapToLong(i -> newConv(agent, "u-" + i, "conv " + i)).toArray();
         });
 
-        for (int i = 0; i < ConversationService.MAX_PINNED; i++) {
-            assertIsOk(PUT("/api/conversations/" + ids[i] + "/pin", "application/json", ""));
-        }
+        IntStream.range(0, ConversationService.MAX_PINNED)
+                .forEach(i -> assertIsOk(PUT("/api/conversations/" + ids[i] + "/pin", "application/json", "")));
 
         long overflow = ids[ConversationService.MAX_PINNED];
         var resp = PUT("/api/conversations/" + overflow + "/pin", "application/json", "");

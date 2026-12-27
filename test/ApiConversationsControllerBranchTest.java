@@ -19,6 +19,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * JCLAW-707 branch coverage for {@code GET /api/conversations},
@@ -254,10 +256,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
         assertEquals(id, single.get("id").getAsLong());
         for (var row : List.of(listed, single)) {
             assertEquals(2, row.get("messageRowCount").getAsInt(), "the counts the meter reads are still there");
-            var present = new ArrayList<String>();
-            for (var key : List.of("rowsSinceSummary", "rowsToSummarize", "rowsToCompact")) {
-                if (row.has(key)) present.add(key);
-            }
+            var present = Stream.of("rowsSinceSummary", "rowsToSummarize", "rowsToCompact").filter(row::has).toList();
             assertEquals(List.of(), present, row.toString());
         }
     }
@@ -587,7 +586,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
         var c = ConversationService.create(agent, channel, peer);
         c.preview = preview;
         c.save();
-        for (int i = 1; i <= messages; i++) ConversationService.appendUserMessage(c, "message " + i);
+        IntStream.rangeClosed(1, messages).forEach(i -> ConversationService.appendUserMessage(c, "message " + i));
         return c.id;
     }
 

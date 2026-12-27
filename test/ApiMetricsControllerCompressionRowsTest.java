@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * Functional tests for ApiMetricsController's persisted-row endpoints: the Chat
@@ -457,10 +458,10 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
     @Test
     void theCursorWalksEveryRowOnceAndEndsWhenNoneRemain() {
         login();
-        var seeded = new CompressionMetric[6];
-        for (int i = 0; i < seeded.length; i++) {
-            seeded[i] = compression("jf139-page", "jf139-page-web", "JSON", "json-smartcrush", 100 + i, 10, null, null, i);
-        }
+        var seeded = IntStream.range(0, 6)
+                .mapToObj(i -> compression("jf139-page", "jf139-page-web", "JSON", "json-smartcrush", 100 + i, 10, null,
+                        null, i))
+                .toArray(CompressionMetric[]::new);
         var ids = seedAll(seeded);
 
         // Six rows in pages of three: the second page is full and nothing follows it.
@@ -483,10 +484,10 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
     @Test
     void theLimitIsClampedToFiftyAndDefaultsToTwentyFiveWhenMissingOrNotPositive() {
         login();
-        var seeded = new CompressionMetric[51];
-        for (int i = 0; i < seeded.length; i++) {
-            seeded[i] = compression("jf139-limit", "jf139-limit-web", "JSON", "json-smartcrush", 100, 10, null, null, i);
-        }
+        var seeded = IntStream.range(0, 51)
+                .mapToObj(i -> compression("jf139-limit", "jf139-limit-web", "JSON", "json-smartcrush", 100, 10, null,
+                        null, i))
+                .toArray(CompressionMetric[]::new);
         var ids = seedAll(seeded);
 
         var atMax = read("/api/metrics/compression/rows" + SINCE + "&limit=50");
@@ -507,7 +508,7 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
     void aFullPageOfTheLongestRowsFitsUnderJClawApisCap() {
         login();
         var seeded = new CompressionMetric[51];
-        for (int i = 0; i < seeded.length; i++) {
+        IntStream.range(0, seeded.length).forEach(i -> {
             var m = new CompressionMetric();
             m.kind = CompressionMetric.Kind.INFLATION_GUARD;
             m.agentId = "a".repeat(255);
@@ -521,7 +522,7 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
             m.resultHash = "f".repeat(16);
             m.createdAt = WINDOW.plusNanos(123_456_789L + i);
             seeded[i] = m;
-        }
+        });
         seedAll(seeded);
 
         var response = GET("/api/metrics/compression/rows" + SINCE + "&limit=50");

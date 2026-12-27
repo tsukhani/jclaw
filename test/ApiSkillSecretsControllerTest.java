@@ -56,6 +56,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * JF-323: a skill's secrets are stored sealed, listed without their values, refused to every agent, and gone with
@@ -207,22 +210,19 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
                 "400 invalid_request Add at least one host the secret may be sent to."});
         cases.add(new String[] {"API_KEY", "{\"value\":\"v\",\"hosts\":[\" \"]}",
                 "400 invalid_request Add at least one host the secret may be sent to."});
-        for (var bad : List.of("https://nas.example.com", "*.example.com", "user@nas.example.com", "[::1]:443")) {
-            cases.add(new String[] {"API_KEY", "{\"value\":\"v\",\"hosts\":[\"" + bad + "\"]}",
-                    "400 invalid_request '" + bad + "' is not a host: give the name alone, such as api.example.com or"
-                            + " api.example.com:8443, with an optional path such as api.example.com/v1/sessions/current,"
-                            + " and no https:// or *."});
-        }
-        for (var bad : List.of("nas.example.com/v1/a%2Fb", "nas.example.com/v1?next=1", "nas.example.com/v1\\\\x")) {
-            cases.add(new String[] {"API_KEY", "{\"value\":\"v\",\"hosts\":[\"" + bad + "\"]}",
-                    "400 invalid_request '" + bad.replace("\\\\", "\\") + "' has a path JClaw cannot read the one way a"
-                            + " service would: give it as the service receives it, such as /v1/sessions/current, with no"
-                            + " query, encoded slash or backslash."});
-        }
+        cases.addAll(Stream.of("https://nas.example.com", "*.example.com", "user@nas.example.com", "[::1]:443")
+                .map(bad -> new String[] {"API_KEY", "{\"value\":\"v\",\"hosts\":[\"" + bad + "\"]}",
+                        "400 invalid_request '" + bad + "' is not a host: give the name alone, such as api.example.com or"
+                                + " api.example.com:8443, with an optional path such as api.example.com/v1/sessions/current,"
+                                + " and no https:// or *."}).toList());
+        cases.addAll(Stream.of("nas.example.com/v1/a%2Fb", "nas.example.com/v1?next=1", "nas.example.com/v1\\\\x")
+                .map(bad -> new String[] {"API_KEY", "{\"value\":\"v\",\"hosts\":[\"" + bad + "\"]}",
+                        "400 invalid_request '" + bad.replace("\\\\", "\\") + "' has a path JClaw cannot read the one way a"
+                                + " service would: give it as the service receives it, such as /v1/sessions/current, with no"
+                                + " query, encoded slash or backslash."}).toList());
         cases.add(new String[] {"API_KEY", "{\"value\":\"v\",\"hosts\":[\"nas.example.com:70000\"]}",
                 "400 invalid_request 'nas.example.com:70000' has no valid port."});
-        var seventeen = new StringBuilder();
-        for (int i = 0; i < 17; i++) seventeen.append(i == 0 ? "" : ",").append("\"h").append(i).append(".example.com\"");
+        var seventeen = IntStream.range(0, 17).mapToObj(i -> "\"h" + i + ".example.com\"").collect(Collectors.joining(","));
         cases.add(new String[] {"API_KEY", "{\"value\":\"v\",\"hosts\":[" + seventeen + "]}",
                 "400 invalid_request A secret may name at most 16 hosts."});
         cases.add(new String[] {"API_KEY", "{\"value\":\"v\",\"hosts\":\"nas.example.com\"}",
@@ -243,8 +243,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
 
     @Test
     void sixteenHostsAreTheMostASecretTakes() {
-        var sixteen = new StringBuilder();
-        for (int i = 0; i < 16; i++) sixteen.append(i == 0 ? "" : ",").append("\"h").append(i).append(".example.com\"");
+        var sixteen = IntStream.range(0, 16).mapToObj(i -> "\"h" + i + ".example.com\"").collect(Collectors.joining(","));
         assertIsOk(put("API_KEY", "{\"value\":\"v\",\"hosts\":[" + sixteen + "]}"));
     }
 
@@ -1565,9 +1564,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     }
 
     private List<String> keptPaths() {
-        var paths = new ArrayList<String>();
-        for (var e : kept()) paths.add(e.getAsJsonObject().get("path").getAsString());
-        return paths.stream().sorted().toList();
+        return kept().asList().stream().map(e -> e.getAsJsonObject().get("path").getAsString()).sorted().toList();
     }
 
     private static String plaintext(String sealed) {

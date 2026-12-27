@@ -16,6 +16,7 @@ import tools.JClawApiTool;
 import utils.AppClock;
 
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 /**
  * A list row carries an excerpt of a run's outcome, and {@code GET /api/subagent-runs/{id}} returns it whole (JF-140).
@@ -146,7 +147,7 @@ class ApiSubagentRunOutcomeTest extends FunctionalTest {
             childConversation.save();
             var taskRun = taskRun(parent, padded("jf140-task-", 255));
             var ids = new long[count];
-            for (int i = 0; i < count; i++) {
+            IntStream.range(0, count).forEach(i -> {
                 var run = new SubagentRun();
                 run.parentAgent = parent;
                 run.childAgent = child;
@@ -161,7 +162,7 @@ class ApiSubagentRunOutcomeTest extends FunctionalTest {
                 run.runtime = "acp";
                 run.save();
                 ids[i] = run.id;
-            }
+            });
             return new Seeded(parent.id, ids);
         });
     }

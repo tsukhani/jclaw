@@ -59,6 +59,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 /**
  * JF-164: {@code agent_spawn} hands a task to another of the operator's agents, which runs as itself in a conversation
@@ -590,10 +591,8 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         createAgent("researcher");
         var guestDm = ConversationService.create(main, "telegram", "5151");
         commitAndReopen();
-        var offered = new TreeSet<String>();
-        for (var def : ToolRegistry.forTurn(ToolRegistry.getToolDefsForAgent(main), false, false)) {
-            offered.add(def.function().name());
-        }
+        var offered = ToolRegistry.forTurn(ToolRegistry.getToolDefsForAgent(main), false, false).stream()
+                .map(def -> def.function().name()).collect(Collectors.toCollection(TreeSet::new));
         assertFalse(offered.contains(AgentSpawnTool.TOOL_NAME), offered.toString());
 
         var reply = onVirtualThread(() -> {

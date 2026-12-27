@@ -42,6 +42,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -488,8 +489,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
     void theRecordKeepsTheNewest32BuildsAndDropsTheOldestFirst() throws IOException {
         var env = builtIn("25.0.4");
         var data = Files.createDirectories(env.app().resolve("data"));
-        var earlier = new ArrayList<String>();
-        for (int i = 0; i < 31; i++) earlier.add("zulu25.0." + i + "-ca-jre25.0.0-linux_x64.tar.gz");
+        var earlier = IntStream.range(0, 31).mapToObj(i -> "zulu25.0." + i + "-ca-jre25.0.0-linux_x64.tar.gz").toList();
         Files.write(data.resolve("java-runtime.notified"), earlier);
 
         check(env, azul(catalog(true, sha(JRE)), 200), new Download());
@@ -909,9 +909,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
     private List<String> notices() {
         return Tx.run(() -> {
             List<Notification> rows = Notification.find("agent.name = ?1 ORDER BY id", recipient).fetch();
-            var out = new ArrayList<String>();
-            for (var n : rows) out.add(n.title + " | " + n.content + " | " + n.linkLabel + " " + n.linkUrl);
-            return out;
+            return rows.stream().map(n -> n.title + " | " + n.content + " | " + n.linkLabel + " " + n.linkUrl).toList();
         });
     }
 

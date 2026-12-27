@@ -52,6 +52,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * JF-679: a message drained from a conversation's queue, and one the boot sweep restores, runs on the streaming engine
@@ -563,13 +564,10 @@ class DrainedTurnStreamingTest extends UnitTest {
     }
 
     private static Map<String, Long> segmentCounts(String channel) {
-        var counts = new TreeMap<String, Long>();
         var byChannel = LatencyStats.snapshot().getAsJsonObject(channel);
-        if (byChannel == null) return counts;
-        for (var segment : byChannel.entrySet()) {
-            counts.put(segment.getKey(), segment.getValue().getAsJsonObject().get("count").getAsLong());
-        }
-        return counts;
+        if (byChannel == null) return Map.of();
+        return byChannel.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey,
+                segment -> segment.getValue().getAsJsonObject().get("count").getAsLong(), (_, last) -> last, TreeMap::new));
     }
 
     /** Each row's usage, less what times the turn, which each engine times its own way. */
@@ -595,14 +593,10 @@ class DrainedTurnStreamingTest extends UnitTest {
     /** The clock line {@link CurrentTimeInjector} puts in a request's prompt. */
     private static String clockLine(String body) {
         var messages = JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages");
-        for (var message : messages) {
-            var content = message.getAsJsonObject().get("content");
-            if (content == null || !content.isJsonPrimitive()) continue;
-            for (var line : content.getAsString().split("\n")) {
-                if (line.startsWith("- Now: ")) return line;
-            }
-        }
-        return "";
+        return messages.asList().stream().map(message -> message.getAsJsonObject().get("content"))
+                .filter(content -> content != null && content.isJsonPrimitive())
+                .flatMap(content -> Arrays.stream(content.getAsString().split("\n")))
+                .filter(line -> line.startsWith("- Now: ")).findFirst().orElse("");
     }
 
     /** The newest user message a request carries, the clock line every turn adds aside. */
@@ -620,9 +614,7 @@ class DrainedTurnStreamingTest extends UnitTest {
     private static List<String> reasoning(Long conversationId) {
         return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
-            var saved = new ArrayList<String>();
-            for (var m : messages) saved.add(m.reasoning);
-            return saved;
+            return messages.stream().map(m -> m.reasoning).toList();
         });
     }
 
@@ -630,9 +622,7 @@ class DrainedTurnStreamingTest extends UnitTest {
         return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY createdAt ASC, id ASC",
                     conversationId).fetch();
-            var rendered = new ArrayList<String>();
-            for (var m : messages) rendered.add(m.role + ": " + (m.content == null ? "" : m.content));
-            return rendered;
+            return messages.stream().map(m -> m.role + ": " + (m.content == null ? "" : m.content)).toList();
         });
     }
 

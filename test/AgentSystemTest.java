@@ -41,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 class AgentSystemTest extends TransactionalUnitTest {
 
@@ -459,12 +460,12 @@ class AgentSystemTest extends TransactionalUnitTest {
         var bigDesc = "x".repeat(12_000);
         var skills = new ArrayList<SkillLoader.SkillInfo>();
         var expected = new StringBuilder("<available_skills>\n");
-        for (int i = 0; i < 4; i++) {
+        IntStream.range(0, 4).forEach(i -> {
             skills.add(new SkillLoader.SkillInfo("skill-" + i, bigDesc, Path.of("/tmp/skill-" + i)));
             expected.append("  <skill>\n    <name>skill-").append(i).append("</name>\n    <icon>")
                     .append(SkillLoader.DEFAULT_SKILL_ICON).append("</icon>\n    <location>/tmp/skill-").append(i)
                     .append("</location>\n  </skill>\n");
-        }
+        });
         expected.append("</available_skills>");
 
         assertEquals(expected.toString(), SkillLoader.formatSkillsXml(skills, true));
@@ -521,9 +522,7 @@ class AgentSystemTest extends TransactionalUnitTest {
         var agent = AgentService.create("window-agent", "openrouter", "gpt-4.1");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
 
-        for (int i = 1; i <= 5; i++) {
-            ConversationService.appendUserMessage(convo, "msg-" + i);
-        }
+        IntStream.rangeClosed(1, 5).forEach(i -> ConversationService.appendUserMessage(convo, "msg-" + i));
 
         var messages = ConversationService.loadRecentMessages(convo);
         assertEquals(3, messages.size());

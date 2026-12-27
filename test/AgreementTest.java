@@ -15,6 +15,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 /** JCLAW-1356: the blind subset is fixed by hash, and agreement is measured over it alone. */
 class AgreementTest extends UnitTest {
@@ -59,11 +60,8 @@ class AgreementTest extends UnitTest {
 
     @Test
     void theBlindSheetHoldsOnlyTheSelectedIdsTextCapturedAtAndOwner() {
-        var cases = new ArrayList<Case>();
-        for (int i = 0; i < 10; i++) {
-            cases.add(new Case("s" + i, List.of("plain"), "Text " + i + ".", List.of(), List.of(), List.of(),
-                    LocalDate.of(2026, 3, 1 + i), List.of()));
-        }
+        var cases = IntStream.range(0, 10).mapToObj(i -> new Case("s" + i, List.of("plain"), "Text " + i + ".", List.of(),
+                List.of(), List.of(), LocalDate.of(2026, 3, 1 + i), List.of())).toList();
         var sheet = Agreement.blindSheet(cases, "Name: Avery Lin", ROOT_ANCHOR);
         var selection = Agreement.blindSelection(cases);
         var rows = sheet.getAsJsonArray("cases");

@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.OptionalInt;
+import java.util.stream.IntStream;
 
 /** {@link FactoryHome}'s settings grammar, validation, atomic rewrite and sandbox-to-story lookup (JCLAW-1392). */
 class FactorySettingsTest extends UnitTest {
@@ -111,7 +112,7 @@ class FactorySettingsTest extends UnitTest {
     @Test
     void tailKeepsTheLastFortyLinesWithinFourThousandCharacters() {
         var sb = new StringBuilder();
-        for (int i = 1; i <= 100; i++) sb.append("line ").append(i).append('\n');
+        IntStream.rangeClosed(1, 100).forEach(i -> sb.append("line ").append(i).append('\n'));
         var tail = new FactoryProcess.ExecResult(0, sb.toString(), false).tail();
         assertEquals(40, tail.split("\n").length);
         assertTrue(tail.startsWith("line 61\n"), tail);

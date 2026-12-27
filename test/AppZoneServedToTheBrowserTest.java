@@ -19,10 +19,13 @@ import utils.AppClock;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * JF-1449: every endpoint that gives the frontend the zone Settings shows times in gives an id the browser's
@@ -201,9 +204,8 @@ class AppZoneServedToTheBrowserTest extends FunctionalTest {
     }
 
     private static Map<String, String> everyEndpointServing(String id) {
-        var served = new LinkedHashMap<String, String>();
-        for (var field : FIELDS) served.put(field, id);
-        return served;
+        return Arrays.stream(FIELDS).collect(Collectors.toMap(Function.identity(), _ -> id, (_, last) -> last,
+                LinkedHashMap::new));
     }
 
     private Map<String, String> servedZones() {

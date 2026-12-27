@@ -74,6 +74,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Functional HTTP tests for {@code ApiChatController}: send, streamChat, startTurn and
@@ -126,7 +127,7 @@ class ApiChatControllerTest extends FunctionalTest {
         var dir = Files.createTempDirectory("chat-upload-test");
         var f = dir.resolve(name).toFile();
         var payload = new byte[sizeBytes];
-        for (int i = 0; i < sizeBytes; i++) payload[i] = (byte) ('a' + (i % 26));
+        IntStream.range(0, sizeBytes).forEach(i -> payload[i] = (byte) ('a' + (i % 26)));
         Files.write(f.toPath(), payload);
         f.deleteOnExit();
         return f;
@@ -1694,11 +1695,11 @@ class ApiChatControllerTest extends FunctionalTest {
             var chat = seedWebChat(model);
             Tx.run(() -> {
                 Conversation conv = Conversation.findById(chat.conversationId());
-                for (int r = 0; r < 24; r++) {
+                IntStream.range(0, 24).forEach(r -> {
                     var text = "Row " + r + " about the ledger. " + "l".repeat(4_000);
                     if (r % 2 == 0) ConversationService.appendUserMessage(conv, text);
                     else ConversationService.appendAssistantMessage(conv, text, null);
-                }
+                });
                 return null;
             });
             var seen = new CopyOnWriteArrayList<String>();

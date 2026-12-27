@@ -24,6 +24,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * A recurring task whose scheduled runs keep failing, after their retries, is paused once
@@ -62,11 +63,11 @@ class JClawFailureHandlerPauseTest extends TransactionalUnitTest {
         var states = new ArrayList<String>();
 
         var alerts = alertsFor("Morning briefing", () -> {
-            for (int i = 0; i < 3; i++) {
+            IntStream.range(0, 3).forEach(_ -> {
                 failOccurrence(task.id, new RuntimeException(ERROR));
                 var t = reload(task.id);
                 states.add(t.failedOccurrences + ":" + t.paused + ":" + t.pauseReason);
-            }
+            });
         });
 
         var reason = "Paused after 3 scheduled runs in a row failed. Last error (permanent error): " + ERROR;
@@ -161,7 +162,7 @@ class JClawFailureHandlerPauseTest extends TransactionalUnitTest {
         var task = recurringTask("never-paused");
 
         var alerts = alertsFor("never-paused", () -> {
-            for (int i = 0; i < 5; i++) failOccurrence(task.id, new RuntimeException(ERROR));
+            IntStream.range(0, 5).forEach(_ -> failOccurrence(task.id, new RuntimeException(ERROR)));
         });
 
         var fresh = reload(task.id);
@@ -176,7 +177,7 @@ class JClawFailureHandlerPauseTest extends TransactionalUnitTest {
         ConfigService.set(JClawFailureHandler.PAUSE_AFTER_KEY, "0");
         var task = recurringTask("zero-never-paused");
 
-        for (int i = 0; i < 5; i++) failOccurrence(task.id, new RuntimeException(ERROR));
+        IntStream.range(0, 5).forEach(_ -> failOccurrence(task.id, new RuntimeException(ERROR)));
 
         assertFalse(reload(task.id).paused);
     }

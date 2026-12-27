@@ -44,6 +44,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 
 /**
  * The outline's topic headings (JF-691): when a part of a conversation closes (M1 D32), what the summary model is sent
@@ -208,10 +210,10 @@ class ConversationTopicsTest extends UnitTest {
         var kept = seed(this::withCompactionModel, recent(), 1);
         assertFalse(ConversationTopics.nudge(dropped.conversationId(), true));
         assertFalse(ConversationTopics.nudge(kept.conversationId(), true));
-        for (long other = 1; other < 200; other++) {
+        LongStream.range(1, 200).forEach(other -> {
             conversations.add(-other);
             assertFalse(ConversationTopics.nudge(-other, true), "no conversation " + -other);
-        }
+        });
         for (int n = 2; n <= 5; n++) {
             append(dropped.conversationId(), recent().plusSeconds(2L * n), n);
             append(kept.conversationId(), recent().plusSeconds(2L * n), n);
@@ -381,8 +383,7 @@ class ConversationTopicsTest extends UnitTest {
         var shown = new ArrayList<>(List.of(FOLDED + " 1-10", "Rotating the bot token 11-20"));
         for (int row = 21; row < 110; row += 10) shown.add("A topic " + row + "-" + (row + 9));
         assertEquals(shown, outline.topics().stream().map(t -> t.heading() + " " + t.from() + "-" + t.to()).toList());
-        var prompts = new ArrayList<String>();
-        for (int n = 1; n <= 55; n++) prompts.add("Prompt " + n);
+        var prompts = IntStream.rangeClosed(1, 55).mapToObj(n -> "Prompt " + n).toList();
         assertEquals(prompts, outline.prompts().stream().map(ConversationOutline.Prompt::line).toList());
 
         long lastReply = 0;
@@ -414,10 +415,9 @@ class ConversationTopicsTest extends UnitTest {
         var lines = new ArrayList<String>();
         lines.add("INFO Outlined 349 exchanges of conversation %d as one topic of earlier messages with no model call, leaving the newest 50 to its model"
                 .formatted(seeded.conversationId()));
-        for (int i = 0; i < 10; i++) {
-            lines.add("INFO Outlined 5 exchanges of conversation %d as a new topic via %s/%s in N ms (412 prompt and 17 completion tokens)"
-                    .formatted(seeded.conversationId(), stub.compaction, stub.model(stub.compaction)));
-        }
+        IntStream.range(0, 10).forEach(_ -> lines.add(
+                "INFO Outlined 5 exchanges of conversation %d as a new topic via %s/%s in N ms (412 prompt and 17 completion tokens)"
+                        .formatted(seeded.conversationId(), stub.compaction, stub.model(stub.compaction))));
         assertEquals(lines, logged.stream().map(e -> e.level() + " " + e.message().replaceAll("in \\d+ ms", "in N ms")).toList());
     }
 
@@ -604,11 +604,11 @@ class ConversationTopicsTest extends UnitTest {
         List<Long> newer = Tx.run(() -> {
             Agent agent = Agent.findById(oldest.agentId());
             var ids = new ArrayList<Long>();
-            for (int i = 0; i < 200; i++) {
+            IntStream.range(0, 200).forEach(i -> {
                 long id = ConversationService.create(agent, "web", "outline").id;
                 storeTopic(id, "Topic " + i, 0L);
                 ids.add(id);
-            }
+            });
             return ids;
         });
         conversations.addAll(newer);
@@ -1071,14 +1071,14 @@ class ConversationTopicsTest extends UnitTest {
             m.toolCalls = "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{}\"}}";
         };
         var shapes = new ArrayList<Consumer<Message>>();
-        for (int i = 0; i < ConversationTopics.PART_EXCHANGES; i++) {
+        IntStream.range(0, ConversationTopics.PART_EXCHANGES).forEach(_ -> {
             shapes.add(user(""));
             shapes.add(toolsOnly);
-        }
-        for (int i = 1; i <= 2; i++) {
+        });
+        IntStream.rangeClosed(1, 2).forEach(i -> {
             shapes.add(user("Prompt " + i));
             shapes.add(assistant("Reply " + i));
-        }
+        });
         @SuppressWarnings("unchecked")
         var seeded = seed(this::withCompactionModel, start, 0, shapes.toArray(Consumer[]::new));
 
@@ -1545,10 +1545,10 @@ class ConversationTopicsTest extends UnitTest {
             agent.save();
             Conversation conversation = ConversationService.create(agent, "web", "outline");
             var all = new ArrayList<Consumer<Message>>();
-            for (int i = 1; i <= exchanges; i++) {
+            IntStream.rangeClosed(1, exchanges).forEach(i -> {
                 all.add(user("Prompt " + i));
                 all.add(assistant("Reply " + i));
-            }
+            });
             all.addAll(List.of(shapes));
             var ids = new ArrayList<Long>();
             for (int i = 0; i < all.size(); i++) ids.add(save(conversation, all.get(i), start.plusSeconds(i)));
@@ -1591,10 +1591,9 @@ class ConversationTopicsTest extends UnitTest {
 
     private static String exchanges(int from, int to) {
         var out = new StringBuilder();
-        for (int i = from; i <= to; i++) {
-            out.append("\n\nExchange ").append(i - from + 1).append("\nUser: Prompt ").append(i)
-                    .append("\nAssistant: Reply ").append(i);
-        }
+        IntStream.rangeClosed(from, to)
+                .forEach(i -> out.append("\n\nExchange ").append(i - from + 1).append("\nUser: Prompt ").append(i)
+                        .append("\nAssistant: Reply ").append(i));
         return out.toString();
     }
 
@@ -1640,9 +1639,7 @@ class ConversationTopicsTest extends UnitTest {
         return Tx.run(() -> {
             List<ConversationTopic> rows = ConversationTopic.find("conversation.id = ?1 ORDER BY throughMessageId",
                     conversationId).fetch();
-            var out = new ArrayList<StoredTopic>();
-            for (var t : rows) out.add(new StoredTopic(t.heading, t.throughMessageId, t.model));
-            return out;
+            return rows.stream().map(t -> new StoredTopic(t.heading, t.throughMessageId, t.model)).toList();
         });
     }
 

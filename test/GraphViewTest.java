@@ -32,6 +32,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 /** JCLAW-1364: the ticket's fixtures and every row of the three status tables, read through {@link GraphView}. */
 class GraphViewTest extends UnitTest {
@@ -208,11 +209,11 @@ class GraphViewTest extends UnitTest {
         var before = List.copyOf(records);
         T result = call.apply(new GraphView(SCHEMA, records, OWNER));
         assertEquals(before, records, "the record list changed");
-        for (int seed = 0; seed < 3; seed++) {
+        IntStream.range(0, 3).forEach(seed -> {
             var shuffled = new ArrayList<>(records);
             Collections.shuffle(shuffled, new Random(seed));
             assertEquals(result, call.apply(new GraphView(SCHEMA, shuffled, OWNER)), "shuffle seed " + seed);
-        }
+        });
         return result;
     }
 

@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 /** JCLAW-1569: the checklist is stored per conversation and put back in front of the model. */
 class CheckListToolTest extends TransactionalUnitTest {
@@ -99,9 +100,8 @@ class CheckListToolTest extends TransactionalUnitTest {
     @Test
     void anUnfinishedListIsForgottenOnceMoreThanThreeUserMessagesPassWithoutAnUpdate() {
         storeTwoItems(Instant.now().minusSeconds(60));
-        for (int i = 0; i < CheckListTool.ABANDONED_AFTER_USER_MESSAGES; i++) {
-            ConversationService.appendUserMessage(conversation, "unrelated " + i);
-        }
+        IntStream.range(0, CheckListTool.ABANDONED_AFTER_USER_MESSAGES)
+                .forEach(i -> ConversationService.appendUserMessage(conversation, "unrelated " + i));
         assertNotNull(CheckListTool.reminder(conversation, List.of(ChatMessage.user("hi"))),
                 "three later user messages leave the list current");
 
@@ -134,9 +134,8 @@ class CheckListToolTest extends TransactionalUnitTest {
     @Test
     void aSideConversationsIncludedAnswerDoesNotAgeTheListWhetherQueuedOrSteeredIntoATurn() {
         storeTwoItems(Instant.now().minusSeconds(60));
-        for (int i = 0; i < CheckListTool.ABANDONED_AFTER_USER_MESSAGES; i++) {
-            ConversationService.appendUserMessage(conversation, "unrelated " + i);
-        }
+        IntStream.range(0, CheckListTool.ABANDONED_AFTER_USER_MESSAGES)
+                .forEach(i -> ConversationService.appendUserMessage(conversation, "unrelated " + i));
         var line = "From side conversation \u201cFerries\u201d:\n\nThe ferries stop in October.";
         var included = new Message.Kind("side_answer",
                 "{\"sideId\":77,\"title\":\"Ferries\",\"text\":\"The ferries stop in October.\"}");
@@ -158,7 +157,7 @@ class CheckListToolTest extends TransactionalUnitTest {
     @Test
     void returningSubagentResultsDoNotAgeTheList() {
         storeTwoItems(Instant.now().minusSeconds(60));
-        for (int i = 0; i <= CheckListTool.ABANDONED_AFTER_USER_MESSAGES; i++) {
+        IntStream.rangeClosed(0, CheckListTool.ABANDONED_AFTER_USER_MESSAGES).forEach(i -> {
             var announce = ConversationService.appendMessage(conversation, MessageRole.USER, "subagent " + i + " finished",
                     null, null, null);
             announce.messageKind = SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE;
@@ -167,7 +166,7 @@ class CheckListToolTest extends TransactionalUnitTest {
                     null, null, null);
             inlineChild.subagentRunId = 1000L + i;
             inlineChild.save();
-        }
+        });
 
         assertNotNull(CheckListTool.reminder(conversation, List.of(ChatMessage.user("hi"))),
                 "only messages a person sent count toward abandoning the list");
@@ -277,10 +276,10 @@ class CheckListToolTest extends TransactionalUnitTest {
 
     @Test
     void theStaleNoteGoesAfterEveryEighthRoundSinceAnOpenListAndNeverBetween() {
-        for (int rounds = 0; rounds <= 17; rounds++) {
+        IntStream.rangeClosed(0, 17).forEach(rounds -> {
             var expected = rounds == 8 || rounds == 16 ? CheckListTool.STALE_NOTE.formatted(rounds) : null;
             assertEquals(expected, CheckListTool.staleNote(turnAfter(OPEN, rounds)), "after " + rounds + " rounds");
-        }
+        });
     }
 
     @Test
@@ -357,10 +356,10 @@ class CheckListToolTest extends TransactionalUnitTest {
     }
 
     private static void addRounds(List<ChatMessage> messages, int rounds) {
-        for (int i = 1; i <= rounds; i++) {
+        IntStream.rangeClosed(1, rounds).forEach(i -> {
             messages.add(ChatMessage.assistant("", List.of(call("x" + i, "exec", "{}"))));
             messages.add(ChatMessage.toolResult("x" + i, "exec", "ok"));
-        }
+        });
     }
 
     private static ToolCall call(String id, String name, String args) {

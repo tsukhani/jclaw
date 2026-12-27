@@ -25,6 +25,7 @@ import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -71,9 +72,8 @@ class GraphCasesConformanceTest extends UnitTest {
         }
         double words = cases.stream().mapToInt(c -> c.text().split("\\s+").length).average().orElse(0);
         if (words < 17 || words > 23) out.add("mean length 17-23 words");
-        for (var tag : Stream.concat(TRAP_TAGS.stream(), Stream.of(GraphCases.DATED)).toList()) {
-            if (tagged(cases, tag) < 12) out.add("at least 12 cases tagged " + tag);
-        }
+        out.addAll(Stream.concat(TRAP_TAGS.stream(), Stream.of(GraphCases.DATED)).filter(tag -> tagged(cases, tag) < 12)
+                .map(tag -> "at least 12 cases tagged " + tag).toList());
         if (tagged(cases, GraphCases.GUEST_ABOUT_OWNER) < 4) out.add("at least 4 guest-about-owner cases");
         long hard = cases.stream().filter(c -> c.tags().stream().anyMatch(TRAP_TAGS::contains)).count();
         if (hard * 2 < n) out.add("hard-negative cases at least 50%");
@@ -131,9 +131,8 @@ class GraphCasesConformanceTest extends UnitTest {
             return out;
         }
         var bare = value.endsWith("~") ? value.substring(0, value.length() - 1) : value;
-        for (int i = 0; i < SLASHLESS.size(); i++) {
-            if (SLASHLESS.get(i).matcher(bare).matches()) out.add(SHAPES.get(i));
-        }
+        out.addAll(IntStream.range(0, SLASHLESS.size()).filter(i -> SLASHLESS.get(i).matcher(bare).matches())
+                .mapToObj(SHAPES::get).toList());
         return out;
     }
 

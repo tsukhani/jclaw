@@ -15,7 +15,6 @@ import play.test.UnitTest;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -27,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * JF-294: the parts of two approval prompts never mix in one chat. A prompt's messages go out under a lock for its
@@ -91,9 +91,8 @@ class ApprovalPromptOrderTest extends UnitTest {
         askA.join();
         askB.join();
 
-        var expected = new ArrayList<String>();
-        for (var text : aWon ? a : b) expected.add(chat + "|" + text);
-        for (var text : aWon ? b : a) expected.add(chat + "|" + text);
+        var expected = Stream.concat((aWon ? a : b).stream(), (aWon ? b : a).stream()).map(text -> chat + "|" + text)
+                .toList();
         assertEquals(expected, channel.arrived);
         assertEquals(2, channel.approvalIds.size(), "each prompt's last part carried its buttons");
     }

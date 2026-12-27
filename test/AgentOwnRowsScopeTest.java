@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -172,10 +173,7 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
         login();
         var all = GET("/api/videogen/jobs/recent");
         assertStatus(200, all);
-        var seen = new ArrayList<Long>();
-        for (var id : ids(rows(all))) {
-            if (id.equals(own.jobId()) || id.equals(alien.jobId())) seen.add(id);
-        }
+        var seen = ids(rows(all)).stream().filter(id -> id.equals(own.jobId()) || id.equals(alien.jobId())).toList();
         // Newest first, and the other agent's job is the newer one.
         assertEquals(List.of(alien.jobId(), own.jobId()), seen);
     }
@@ -247,13 +245,13 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
         var provider = "jf292-cap-" + UUID.randomUUID().toString().substring(0, 8);
         Tx.run(() -> {
             Agent other = Agent.findById(alien.agentId());
-            for (int i = 0; i < 20; i++) {
+            IntStream.range(0, 20).forEach(i -> {
                 var job = new VideoGenerationJob();
                 job.agent = other;
                 job.provider = provider;
                 job.prompt = "newer " + i;
                 job.save();
-            }
+            });
             return null;
         });
         try {
@@ -380,10 +378,8 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
         login();
         var all = GET("/api/metrics/compression/rows?limit=50");
         assertStatus(200, all);
-        var seen = new ArrayList<String>();
-        for (var row : compressionRows(json(all).getAsJsonArray("rows"))) {
-            if (row.startsWith(own.agentId() + ":") || row.startsWith(alien.agentId() + ":")) seen.add(row);
-        }
+        var seen = compressionRows(json(all).getAsJsonArray("rows")).stream()
+                .filter(row -> row.startsWith(own.agentId() + ":") || row.startsWith(alien.agentId() + ":")).toList();
         assertEquals(List.of(alien.agentId() + ":" + alien.channel() + ":2000", own.agentId() + ":" + own.channel() + ":1000"),
                 seen);
     }

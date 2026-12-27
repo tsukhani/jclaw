@@ -10,6 +10,8 @@ import services.compression.ContentHash;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-465 (core): the compression pipeline's routing and guards. Exercises
@@ -21,14 +23,10 @@ class CompressionPipelineTest extends UnitTest {
     private static final String MODEL = "gpt-4o"; // OpenAI → matched encoding
 
     private static String bigJsonArray() {
-        var sb = new StringBuilder("[");
-        for (int i = 0; i < 500; i++) {
-            if (i > 0) sb.append(',');
-            sb.append("{\"id\":").append(i)
-                    .append(",\"title\":\"Result number ").append(i)
-                    .append(" with a fairly long descriptive title that repeats\"}");
-        }
-        return sb.append(']').toString();
+        return IntStream.range(0, 500)
+                .mapToObj(i -> "{\"id\":" + i + ",\"title\":\"Result number " + i
+                        + " with a fairly long descriptive title that repeats\"}")
+                .collect(Collectors.joining(",", "[", "]"));
     }
 
     @Test
@@ -60,20 +58,16 @@ class CompressionPipelineTest extends UnitTest {
     @Test
     void compressesStatusPrefixedJsonToolResult() {
         // The jclaw_api smoke-test case: a tool result of "HTTP 200\n" + big JSON.
-        var sb = new StringBuilder("HTTP 200\n[");
-        for (int i = 0; i < 300; i++) {
-            if (i > 0) sb.append(',');
-            sb.append("{\"id\":").append(i).append(",\"channelType\":\"web\",\"peerId\":\"admin")
-                    .append(i).append("\"}");
-        }
-        sb.append(']');
-        var original = ChatMessage.toolResult("call_1", "jclaw_api", sb.toString());
+        var body = IntStream.range(0, 300)
+                .mapToObj(i -> "{\"id\":" + i + ",\"channelType\":\"web\",\"peerId\":\"admin" + i + "\"}")
+                .collect(Collectors.joining(",", "HTTP 200\n[", "]"));
+        var original = ChatMessage.toolResult("call_1", "jclaw_api", body);
 
         var out = CompressionPipeline.compressMessages(List.of(original), MODEL, 250);
         var content = (String) out.getFirst().content();
         assertTrue(content.startsWith("HTTP 200\n"), "prefix preserved through the pipeline");
         assertTrue(content.contains("items elided"), "array elided");
-        assertTrue(content.contains("ccr_retrieve(\"" + ContentHash.handle(sb.toString()) + "\")"),
+        assertTrue(content.contains("ccr_retrieve(\"" + ContentHash.handle(body) + "\")"),
                 "ccr handle keyed by the full original");
     }
 
@@ -118,13 +112,12 @@ class CompressionPipelineTest extends UnitTest {
         // JCLAW-463: CODE is now routed to the CodeCompressor (it passed through
         // untouched in the JSON-only MVP).
         var sb = new StringBuilder("package demo;\n\nimport java.util.List;\n\npublic class Service {\n");
-        for (int i = 0; i < 8; i++) {
+        IntStream.range(0, 8).forEach(i -> {
             sb.append("    public int compute").append(i).append("(int a, int b) {\n");
-            for (int j = 0; j < 10; j++) {
-                sb.append("        int temp").append(j).append(" = a * ").append(j).append(" + b;\n");
-            }
+            IntStream.range(0, 10)
+                    .forEach(j -> sb.append("        int temp").append(j).append(" = a * ").append(j).append(" + b;\n"));
             sb.append("        return a + b;\n    }\n");
-        }
+        });
         sb.append("}\n");
         var original = ChatMessage.toolResult("call_c", "read_file", sb.toString());
 
@@ -153,23 +146,20 @@ class CompressionPipelineTest extends UnitTest {
 
     private static String javaListing() {
         var sb = new StringBuilder("package demo;\n\nimport java.util.List;\n\npublic class Service {\n");
-        for (int i = 0; i < 40; i++) {
+        IntStream.range(0, 40).forEach(i -> {
             sb.append("    public int compute").append(i).append("(int a, int b) {\n");
-            for (int j = 0; j < 10; j++) {
-                sb.append("        int temp").append(j).append(" = a * ").append(j).append(" + b;\n");
-            }
+            IntStream.range(0, 10)
+                    .forEach(j -> sb.append("        int temp").append(j).append(" = a * ").append(j).append(" + b;\n"));
             sb.append("        return a + b;\n    }\n");
-        }
+        });
         return sb.append("}\n").toString();
     }
 
     private static String csharpListing() {
         var sb = new StringBuilder("using System;\nusing System.Linq;\n\nnamespace Acme.Core\n{\n");
-        for (int i = 0; i < 40; i++) {
-            sb.append("    public class Service").append(i).append("\n    {\n")
-                    .append("        public int Compute(int a, int b)\n        {\n")
-                    .append("            return a + b;\n        }\n    }\n\n");
-        }
+        IntStream.range(0, 40).forEach(i -> sb.append("    public class Service").append(i).append("\n    {\n")
+                .append("        public int Compute(int a, int b)\n        {\n")
+                .append("            return a + b;\n        }\n    }\n\n"));
         return sb.append("}\n").toString();
     }
 
@@ -190,10 +180,8 @@ class CompressionPipelineTest extends UnitTest {
 
     private static String prose() {
         var sb = new StringBuilder();
-        for (int i = 0; i < 200; i++) {
-            sb.append("Sentence number ").append(i).append(" explains something quite different about topic ")
-                    .append(i % 17).append(" in plain words.\n");
-        }
+        IntStream.range(0, 200).forEach(i -> sb.append("Sentence number ").append(i)
+                .append(" explains something quite different about topic ").append(i % 17).append(" in plain words.\n"));
         return sb.toString();
     }
 
@@ -205,10 +193,9 @@ class CompressionPipelineTest extends UnitTest {
     @Test
     void aSecondPassLeavesCompressedLogsAlone() {
         var sb = new StringBuilder();
-        for (int i = 0; i < 200; i++) {
-            sb.append("2026-01-01 12:00:").append(i % 60).append(" INFO worker-").append(i % 7)
-                    .append(" finished job ").append(i).append(" after ").append(i * 3).append(" ms\n");
-        }
+        IntStream.range(0, 200)
+                .forEach(i -> sb.append("2026-01-01 12:00:").append(i % 60).append(" INFO worker-").append(i % 7)
+                        .append(" finished job ").append(i).append(" after ").append(i * 3).append(" ms\n"));
         assertASecondPassChangesNothing(sb.toString());
     }
 
@@ -230,11 +217,10 @@ class CompressionPipelineTest extends UnitTest {
     @Test
     void aFencedDocumentKeepsItsProseThroughThePipeline() {
         var sb = new StringBuilder();
-        for (int i = 0; i < 60; i++) {
-            sb.append("Section ").append(i).append(" explains why the worker retries topic ").append(i % 7)
-                    .append(" twice before it gives up.\n\n```python\nfrom settings import load\ndef step").append(i)
-                    .append("():\n    return load()\n```\n\n");
-        }
+        IntStream.range(0, 60).forEach(i -> sb.append("Section ").append(i)
+                .append(" explains why the worker retries topic ").append(i % 7)
+                .append(" twice before it gives up.\n\n```python\nfrom settings import load\ndef step").append(i)
+                .append("():\n    return load()\n```\n\n"));
         var document = sb.append("The review code for this design is 7110.\n").toString();
 
         var out = CompressionPipeline.compressMessages(
@@ -261,14 +247,10 @@ class CompressionPipelineTest extends UnitTest {
 
     /** About 2,000 tokens: above the floor, under the first-view cap. */
     private static String mediumJsonArray() {
-        var sb = new StringBuilder("[");
-        for (int i = 0; i < 100; i++) {
-            if (i > 0) sb.append(',');
-            sb.append("{\"id\":").append(i)
-                    .append(",\"title\":\"Result number ").append(i)
-                    .append(" with a fairly long descriptive title that repeats\"}");
-        }
-        return sb.append(']').toString();
+        return IntStream.range(0, 100)
+                .mapToObj(i -> "{\"id\":" + i + ",\"title\":\"Result number " + i
+                        + " with a fairly long descriptive title that repeats\"}")
+                .collect(Collectors.joining(",", "[", "]"));
     }
 
     private static ChatMessage call(String id, String tool, String args) {
@@ -341,13 +323,11 @@ class CompressionPipelineTest extends UnitTest {
     /** About 6,500 tokens of instructions: paragraphs over the text compressor's 200-word block length. */
     private static String skillProse() {
         var sb = new StringBuilder();
-        for (int p = 0; p < 20; p++) {
-            for (int r = 0; r < 25; r++) {
-                sb.append("Rule ").append(p).append('.').append(r)
-                        .append(": always confirm the argument named in step ").append(r).append(" before replying. ");
-            }
+        IntStream.range(0, 20).forEach(p -> {
+            IntStream.range(0, 25).forEach(r -> sb.append("Rule ").append(p).append('.').append(r)
+                    .append(": always confirm the argument named in step ").append(r).append(" before replying. "));
             sb.append("\n\n");
-        }
+        });
         return sb.toString();
     }
 

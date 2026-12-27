@@ -2,6 +2,9 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.compression.JsonCompressor;
 
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
 /**
  * JCLAW-461: JSON SmartCrusher. Verifies schema/key preservation, array
  * elision with anomaly survival, value truncation, and the inflation guard.
@@ -12,15 +15,10 @@ class JsonCompressorTest extends UnitTest {
 
     @Test
     void crushesLargeArrayWithSavings() {
-        var sb = new StringBuilder("[");
-        for (int i = 0; i < 500; i++) {
-            if (i > 0) sb.append(',');
-            sb.append("{\"id\":").append(i)
-                    .append(",\"title\":\"Result number ").append(i)
-                    .append(" with a fairly long descriptive title that repeats\"}");
-        }
-        sb.append(']');
-        var json = sb.toString();
+        var json = IntStream.range(0, 500)
+                .mapToObj(i -> "{\"id\":" + i + ",\"title\":\"Result number " + i
+                        + " with a fairly long descriptive title that repeats\"}")
+                .collect(Collectors.joining(",", "[", "]"));
 
         var result = compressor.compress(json);
         assertTrue(result.changed());
@@ -34,14 +32,9 @@ class JsonCompressorTest extends UnitTest {
     @Test
     void compressesJsonAfterAStatusPrefixAndKeepsThePrefix() {
         // Mirrors jclaw_api: "HTTP 200\n" + a large JSON array.
-        var sb = new StringBuilder("HTTP 200\n[");
-        for (int i = 0; i < 100; i++) {
-            if (i > 0) sb.append(',');
-            sb.append("{\"id\":").append(i).append(",\"name\":\"item ").append(i)
-                    .append(" with a moderately long description\"}");
-        }
-        sb.append(']');
-        var content = sb.toString();
+        var content = IntStream.range(0, 100)
+                .mapToObj(i -> "{\"id\":" + i + ",\"name\":\"item " + i + " with a moderately long description\"}")
+                .collect(Collectors.joining(",", "HTTP 200\n[", "]"));
 
         var result = compressor.compress(content);
         assertTrue(result.changed());
@@ -63,15 +56,12 @@ class JsonCompressorTest extends UnitTest {
     @Test
     void preservesErrorItemsBeyondTheKeepWindow() {
         // 20 items; the error sits at index 10, past the first-3 keep window.
-        var sb = new StringBuilder("[");
-        for (int i = 0; i < 20; i++) {
-            if (i > 0) sb.append(',');
-            if (i == 10) sb.append("{\"status\":\"ERROR\",\"msg\":\"disk full\"}");
-            else sb.append("{\"status\":\"ok\",\"n\":").append(i).append('}');
-        }
-        sb.append(']');
+        var json = IntStream.range(0, 20)
+                .mapToObj(i -> i == 10 ? "{\"status\":\"ERROR\",\"msg\":\"disk full\"}"
+                        : "{\"status\":\"ok\",\"n\":" + i + "}")
+                .collect(Collectors.joining(",", "[", "]"));
 
-        var out = compressor.compress(sb.toString()).content();
+        var out = compressor.compress(json).content();
         assertTrue(out.toLowerCase().contains("disk full"),
                 "anomaly should survive elision: " + out);
     }

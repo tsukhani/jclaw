@@ -16,6 +16,7 @@ import tools.JClawApiTool;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * An agent's {@code GET /api/tasks} rows carry a bounded description preview, the operator's stay whole, and
@@ -175,7 +176,7 @@ class ApiTasksControllerAgentReadTest extends FunctionalTest {
     @Test
     void todaysTaskCountFitsUnderTheJClawApiCapForAnAgent() {
         // 19 tasks on the live instance on 2026-11-11.
-        for (int i = 0; i < 19; i++) createTask("task-" + i, LONG_DESCRIPTION);
+        IntStream.range(0, 19).forEach(i -> createTask("task-" + i, LONG_DESCRIPTION));
 
         var operatorBody = getContent(GET("/api/tasks"));
         var agentBody = getContent(asAgent(() -> GET(agentRequest(), "/api/tasks")));

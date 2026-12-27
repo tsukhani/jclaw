@@ -37,6 +37,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.ToDoubleFunction;
+import java.util.stream.IntStream;
 
 /** JCLAW-1370: entity resolution steps, the distinctive-name gate, stable Term ids, merge and undo. */
 class EntityResolverTest extends UnitTest {
@@ -337,7 +338,7 @@ class EntityResolverTest extends UnitTest {
     }
 
     private void seedOrgs() {
-        for (int i = 0; i < ORGS.length; i++) run(m(ORGS[i], "Organization", i + 1));
+        IntStream.range(0, ORGS.length).forEach(i -> run(m(ORGS[i], "Organization", i + 1)));
     }
 
     @Test
@@ -470,11 +471,11 @@ class EntityResolverTest extends UnitTest {
                 m("Harborlight Analytics", "Organization", 8), m("Harborlight Analytic", "Organization", 9));
         var settings = new Settings(SCHEMA, "Avery Lin", 0.9, null, null);
         var runs = new ArrayList<List<OntologyRecord>>();
-        for (int i = 0; i < 2; i++) {
+        IntStream.range(0, 2).forEach(_ -> {
             graph = List.of();
             stream.forEach(mention -> run(mention, settings));
             runs.add(graph);
-        }
+        });
         assertEquals(runs.getFirst(), runs.get(1));
     }
 

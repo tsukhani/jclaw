@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * The Jev decision request (JCLAW-1274): answer validation, one request per decision, only the
@@ -350,9 +351,8 @@ class JevClientTest extends UnitTest {
 
     @Test
     void threeFailedDecisionsOpenTheBreakerAndTheRouterSendsNothingEither() {
-        for (int i = 0; i < 3; i++) {
-            assertThrows(JevException.class, () -> withJev((chain, _, _) -> reply(chain, 500, "{}"), this::decide));
-        }
+        IntStream.range(0, 3).forEach(_ -> assertThrows(JevException.class,
+                () -> withJev((chain, _, _) -> reply(chain, 500, "{}"), this::decide)));
         assertEquals(3, requests.size(), "500 is not retried");
         assertEquals(CircuitBreaker.State.OPEN, JevApi.breaker().state());
 
@@ -366,10 +366,8 @@ class JevClientTest extends UnitTest {
 
     @Test
     void anOutageTheRouterFoundStopsTheBrowserSending() {
-        for (int i = 0; i < 3; i++) {
-            withJev((chain, _, _) -> reply(chain, 503, "{}"),
-                    () -> JevRouterClassifier.classify("Explain this", "ts-test-key", 0.5, 8));
-        }
+        IntStream.range(0, 3).forEach(_ -> withJev((chain, _, _) -> reply(chain, 503, "{}"),
+                () -> JevRouterClassifier.classify("Explain this", "ts-test-key", 0.5, 8)));
         assertThrows(JevException.class, () -> withJev(typeIntoSearch(), this::decide));
         assertEquals(3, requests.size(), "the browser shares the router's breaker");
     }

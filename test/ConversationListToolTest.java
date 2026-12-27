@@ -27,6 +27,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-326 tests: {@code conversation_list} tool.
@@ -171,14 +172,14 @@ class ConversationListToolTest extends TransactionalUnitTest {
     @Test
     void paginationLimitAndOffset() throws Exception {
         // Five runs, ordered by startedAt DESC. labels carry the seeding index.
-        for (int i = 0; i < 5; i++) {
+        IntStream.range(0, 5).forEach(i -> {
             var label = "row-" + i;
             // A minute apart, so ORDER BY startedAt DESC has no tie to break.
             var startedAt = nextStart;
             nextStart = nextStart.plusSeconds(60);
             AppClock.runWith(Clock.fixed(startedAt, ZoneOffset.UTC),
                     () -> seedRun(parentAgent, childAgentA, label, SubagentRun.Status.RUNNING));
-        }
+        });
         // limit=2, offset=2 over 5 rows → returns rows 3,4 (counting from the
         // newest as 1); has_more=true (one more remains).
         var json = invokeTool(parentAgent.id, "{\"limit\":2,\"offset\":2}");

@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /**
  * Branch coverage for {@link ContextWindowManager}'s context-window
@@ -140,10 +141,10 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
     private static List<ChatMessage> longHistory() {
         var messages = new ArrayList<ChatMessage>();
         messages.add(ChatMessage.system("System prompt."));
-        for (int i = 0; i < 20; i++) {
+        IntStream.range(0, 20).forEach(i -> {
             messages.add(ChatMessage.user("Question " + i + ": " + "what did the ledger show for the harbour account? ".repeat(12)));
             messages.add(ChatMessage.assistant("Answer " + i + ": " + "the ledger balanced, with two late payments. ".repeat(12)));
-        }
+        });
         messages.add(ChatMessage.user("And today?"));
         return messages;
     }
@@ -607,12 +608,12 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "web", "u-cwm-anchor");
         var asked = new ArrayList<ChatMessage>();
         asked.add(ChatMessage.system("System prompt."));
-        for (int i = 0; i < 30; i++) {
+        IntStream.range(0, 30).forEach(i -> {
             asked.add(ChatMessage.user("Question " + i + ": what did the ledger for account " + (4_000 + i)
                     + " show about invoices, refunds and adjustments over the quarter, line by line?"));
             asked.add(ChatMessage.assistant("Answer " + i + ": invoices, refunds and adjustments for account "
                     + (4_000 + i) + " balanced each month, with two late payments noted in the second month."));
-        }
+        });
         // The provider counted the request this reply answered at 100 tokens.
         var call = LlmProvider.StreamAccumulator.builder().usage(new Usage(100, 5, 105, 0, 0, 0))
                 .promptTokenEstimate(TokenUsageEstimator.estimateChatRequest(MODEL, asked, List.of())).build();

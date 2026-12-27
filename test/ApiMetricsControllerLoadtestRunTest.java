@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * End-to-end success path of POST /api/metrics/loadtest in mock mode: the
@@ -225,11 +226,11 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
         for (int i = 0; i < ids.size(); i++) {
             long id = ids.get(i);
             var expected = new ArrayList<String>();
-            for (int t = 0; t < (i < 10 ? 5 : 1); t++) {
+            IntStream.range(0, i < 10 ? 5 : 1).forEach(t -> {
                 expected.add("GET /api/conversations/" + id + "/queue");
                 if (t == 0) expected.add("GET /api/conversations/" + id + "/stream");
                 expected.add("POST /api/chat/turn " + id);
-            }
+            });
             assertEquals(expected, byConversation.get(id));
         }
     }

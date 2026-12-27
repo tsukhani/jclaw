@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.IntStream;
 
 class ClassifierHealthTest extends TransactionalUnitTest {
 
@@ -97,7 +98,7 @@ class ClassifierHealthTest extends TransactionalUnitTest {
 
     @Test
     void aSuccessAfterTheAlertClearsItAndTellsTheClients() {
-        for (var i = 0; i < 3; i++) ClassifierHealth.failed(classifier, GONE);
+        IntStream.range(0, 3).forEach(_ -> ClassifierHealth.failed(classifier, GONE));
         var logged = routerEvents(() -> recordingEvents(() -> ClassifierHealth.succeeded(classifier)));
         assertNull(ClassifierHealth.alertFor(classifier));
         assertEquals(List.of(Map.of("classifier", classifier)), published);
@@ -129,7 +130,7 @@ class ClassifierHealthTest extends TransactionalUnitTest {
         recordingEvents(() -> {
             outsideTheHarnessTransaction(() -> ClassifierHealth.publishCurrent(classifier));
             assertEquals(List.of(Map.of("classifier", classifier)), published, "no alert stands yet");
-            for (var i = 0; i < 3; i++) ClassifierHealth.failed(classifier, GONE);
+            IntStream.range(0, 3).forEach(_ -> ClassifierHealth.failed(classifier, GONE));
             published.clear();
             outsideTheHarnessTransaction(() -> ClassifierHealth.publishCurrent(classifier));
         });

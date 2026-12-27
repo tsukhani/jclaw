@@ -5,6 +5,7 @@ import services.decision.OllamaDecision;
 
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * Pins which methods dial through the provider-guarded tier (JCLAW-1229, JCLAW-1448). The guarded and plain
@@ -71,15 +72,10 @@ class GuardedTierCallersTest extends UnitTest {
     }
 
     private static TreeSet<String> callersOf(Set<String> accessors) {
-        var callers = new TreeSet<String>();
-        for (var javaClass : ArchitectureTest.APP_CLASSES) {
-            for (var access : javaClass.getAccessesFromSelf()) {
-                if (FACTORIES.equals(access.getTargetOwner().getName())
-                        && accessors.contains(access.getTarget().getName())) {
-                    callers.add(access.getOrigin().getOwner().getName() + "." + access.getOrigin().getName());
-                }
-            }
-        }
-        return callers;
+        return ArchitectureTest.APP_CLASSES.stream().flatMap(javaClass -> javaClass.getAccessesFromSelf().stream())
+                .filter(access -> FACTORIES.equals(access.getTargetOwner().getName())
+                        && accessors.contains(access.getTarget().getName()))
+                .map(access -> access.getOrigin().getOwner().getName() + "." + access.getOrigin().getName())
+                .collect(Collectors.toCollection(TreeSet::new));
     }
 }

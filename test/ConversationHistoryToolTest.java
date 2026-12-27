@@ -23,6 +23,7 @@ import tools.ConversationHistoryTool;
 
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-274 tests: {@code conversation_history} tool.
@@ -151,10 +152,10 @@ class ConversationHistoryToolTest extends TransactionalUnitTest {
     void paginationViaBeforeMessageIdWalksBack() throws Exception {
         var run = seedRun();
         // Seed five messages in chronological order — turn-0 .. turn-4.
-        for (int i = 0; i < 5; i++) {
+        IntStream.range(0, 5).forEach(i -> {
             var role = (i % 2 == 0) ? MessageRole.USER : MessageRole.ASSISTANT;
             seedMessage(childConv, role, "turn-" + i, null);
-        }
+        });
 
         // First page: limit=3 returns the OLDEST 3 (oldest-first chronological
         // ordering within the most-recent page; with no cursor we fetch the

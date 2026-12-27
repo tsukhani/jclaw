@@ -47,6 +47,8 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 class ApiToolsControllerTest extends FunctionalTest {
 
@@ -329,11 +331,8 @@ class ApiToolsControllerTest extends FunctionalTest {
 
     /** The tools a turn of the agent may be offered. */
     private static Set<String> offeredTo(Long agentId) {
-        return Tx.run(() -> {
-            var names = new TreeSet<String>();
-            for (var def : ToolRegistry.getToolDefsForAgent(Agent.findById(agentId))) names.add(def.function().name());
-            return names;
-        });
+        return Tx.run(() -> ToolRegistry.getToolDefsForAgent(Agent.findById(agentId)).stream()
+                .map(def -> def.function().name()).collect(Collectors.toCollection(TreeSet::new)));
     }
 
     /** The agent's stored tool rows as {@code tool=enabled}, sorted. */
@@ -743,10 +742,8 @@ class ApiToolsControllerTest extends FunctionalTest {
         var tools = new ArrayList<ToolRegistry.Tool>();
         tools.add(new CatalogTool("mcp_" + server, server, true, "MCP", "plug", "Handle for " + server + ".",
                 "MCP server " + server + ", in full.", null, FAKE_ACTIONS));
-        for (var action : FAKE_ACTIONS) {
-            tools.add(new CatalogTool("mcp_" + server + "_" + action.name(), server, false, "MCP", "plug",
-                    action.description(), action.description(), null, List.of(action)));
-        }
+        tools.addAll(FAKE_ACTIONS.stream().map(action -> new CatalogTool("mcp_" + server + "_" + action.name(), server,
+                false, "MCP", "plug", action.description(), action.description(), null, List.of(action))).toList());
         publishGroup(server, tools);
     }
 
@@ -946,7 +943,7 @@ class ApiToolsControllerTest extends FunctionalTest {
         withExternalGroups(() -> {
             natives[0] = ToolRegistry.listTools().size();
             var adapters = 680 - natives[0] - servers;
-            for (int i = 0; i < servers; i++) {
+            IntStream.range(0, servers).forEach(i -> {
                 var server = "jf142-size-" + i + "-" + UUID.randomUUID().toString().substring(0, 4);
                 var tools = new ArrayList<ToolRegistry.Tool>();
                 tools.add(new McpServerTool(server));
@@ -958,7 +955,7 @@ class ApiToolsControllerTest extends FunctionalTest {
                     adapterChars[0] += description.length();
                 }
                 publishGroup(server, tools);
-            }
+            });
         }, () -> {
             assertEquals(680, ToolRegistry.listTools().size(), "the registry holds the live instance's tool count");
             assertTrue(adapterChars[0] > JClawApiTool.MAX_RESPONSE_CHARS,

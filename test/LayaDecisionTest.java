@@ -46,6 +46,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1447: a Laya checkpoint as the router's classifier. The JEV request goes to the operator's
@@ -339,7 +340,7 @@ class LayaDecisionTest extends UnitTest {
 
     @Test
     void anOpenBreakerSendsNothingToLayaAndLeavesJevAndOllamaCalled() {
-        for (var i = 0; i < 3; i++) withLaya(unreachable(), () -> classify("english"));
+        IntStream.range(0, 3).forEach(_ -> withLaya(unreachable(), () -> classify("english")));
         assertEquals(CircuitBreaker.State.OPEN, LayaDecision.breaker().state());
         assertEquals(CircuitBreaker.State.CLOSED, JevApi.breaker().state());
         assertEquals(CircuitBreaker.State.CLOSED, OllamaDecision.breaker().state());
@@ -361,11 +362,11 @@ class LayaDecisionTest extends UnitTest {
 
     @Test
     void anOutageOfJevOrOllamaNeverMovesLayasBreaker() {
-        for (var i = 0; i < 3; i++) {
+        IntStream.range(0, 3).forEach(_ -> {
             withLaya(unreachable(), () -> JevRouterClassifier.classify(PROMPT, "ts-key", 0.5, 8));
             withLaya(unreachable(),
                     () -> JevRouterClassifier.classifyWithOllama(PROMPT, "http://192.168.1.20:11434", "tev1", 0.5, 8));
-        }
+        });
         assertEquals(CircuitBreaker.State.OPEN, JevApi.breaker().state());
         assertEquals(CircuitBreaker.State.OPEN, OllamaDecision.breaker().state());
         assertEquals(0, LayaDecision.breaker().stats().failures());
@@ -418,9 +419,8 @@ class LayaDecisionTest extends UnitTest {
         assertTrue(logged.stream().noneMatch(e -> e.message().contains(KEY)), "the key is never logged");
         assertEquals(0, LayaDecision.breaker().stats().failures(), "a refused key is the server answering");
 
-        for (var i = 0; i < 3; i++) {
-            withLaya(chain -> reply(chain, status, "{}"), () -> classify("english", KEY));
-        }
+        IntStream.range(0, 3)
+                .forEach(_ -> withLaya(chain -> reply(chain, status, "{}"), () -> classify("english", KEY)));
         assertEquals(CircuitBreaker.State.CLOSED, LayaDecision.breaker().state());
     }
 

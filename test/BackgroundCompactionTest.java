@@ -49,6 +49,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JF-367: automatic compaction runs between turns. A reply whose next turn comes near the trigger has the summary
@@ -777,11 +778,11 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
     private static String ledgerJson(int tokens) {
         var entries = new ArrayList<String>();
         while (TokenUsageEstimator.estimateText(MODEL, "[" + String.join(",", entries) + "]").tokens() < tokens) {
-            for (int i = 0; i < 20; i++) {
+            IntStream.range(0, 20).forEach(_ -> {
                 int n = entries.size();
                 entries.add("{\"id\":%d,\"account\":%d,\"memo\":\"Invoice %d settled against the March statement\"}"
                         .formatted(n, 40_000 + n, n));
-            }
+            });
         }
         return "[" + String.join(",", entries) + "]";
     }
@@ -808,7 +809,7 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
     private static void seed(Conversation convo, int rows, int chars) {
         Tx.run(() -> {
             var managed = (Conversation) Conversation.findById(convo.id);
-            for (int r = 0; r < rows; r++) {
+            IntStream.range(0, rows).forEach(r -> {
                 var sb = new StringBuilder(chars + 120);
                 sb.append("Row ").append(r).append('.');
                 for (int i = 0; sb.length() < chars; i++) {
@@ -817,7 +818,7 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
                 }
                 if (r % 2 == 0) ConversationService.appendUserMessage(managed, sb.toString());
                 else ConversationService.appendAssistantMessage(managed, sb.toString(), null);
-            }
+            });
         });
     }
 

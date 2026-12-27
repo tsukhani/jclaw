@@ -1055,10 +1055,10 @@ class ApiSideIncludeTest extends FunctionalTest {
         var parent = seedParent("no-such-provider");
         var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
         stoppedBeforeItsRow(parent, side);
-        for (int i = 2; i <= InterruptedRequests.MAX; i++) {
+        IntStream.rangeClosed(2, InterruptedRequests.MAX).forEach(_ -> {
             busyWith(parent, 0);
             stop(parent);
-        }
+        });
         var kept = new ArrayList<>(Collections.nCopies(InterruptedRequests.MAX - 1, "running"));
         kept.add(FRAMED);
         assertEquals(kept, interruptedTexts(parent), "test precondition: the oldest of 20 is the Include");
@@ -2268,7 +2268,8 @@ class ApiSideIncludeTest extends FunctionalTest {
     private static void busyWith(Conversation parent, int waiting) {
         assertTrue(ConversationQueue.tryAcquireOwnership(parent.id, request(parent, "running"), new AtomicBoolean())
                 >= 0);
-        for (int i = 1; i <= waiting; i++) ConversationQueue.tryAcquire(parent.id, request(parent, "Msg " + i));
+        IntStream.rangeClosed(1, waiting)
+                .forEach(i -> ConversationQueue.tryAcquire(parent.id, request(parent, "Msg " + i)));
     }
 
     private static ConversationQueue.QueuedMessage request(Conversation parent, String text) {

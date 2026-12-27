@@ -115,10 +115,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
         ConversationQueue.tryAcquire(1004L, msg1);
 
         // Fill queue to cap (20)
-        for (int i = 0; i < 20; i++) {
-            ConversationQueue.tryAcquire(1004L,
-                    new QueuedMessage("Msg " + i, "telegram", "peer", agent));
-        }
+        IntStream.range(0, 20).forEach(i -> ConversationQueue.tryAcquire(1004L,
+                new QueuedMessage("Msg " + i, "telegram", "peer", agent)));
         assertEquals(20, ConversationQueue.getQueueSize(1004L));
 
         // One more should drop the oldest
@@ -183,10 +181,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
             ConversationQueue.tryAcquire(convId, msg1); // acquire processing
 
             // Queue some messages
-            for (int i = 0; i < 5; i++) {
-                ConversationQueue.tryAcquire(convId,
-                        new QueuedMessage("Queued " + i, "web", "admin", agent));
-            }
+            IntStream.range(0, 5).forEach(i -> ConversationQueue.tryAcquire(convId,
+                    new QueuedMessage("Queued " + i, "web", "admin", agent)));
 
             int threadCount = 4;
             var barrier = new CyclicBarrier(threadCount);
@@ -429,7 +425,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
         long convId = 5110L;
         try {
             ConversationQueue.tryAcquire(convId, from("running", "web", null, true));
-            for (int i = 1; i <= 21; i++) ConversationQueue.tryAcquire(convId, from("m" + i, "web", null, true));
+            IntStream.rangeClosed(1, 21)
+                    .forEach(i -> ConversationQueue.tryAcquire(convId, from("m" + i, "web", null, true)));
 
             assertEquals(20, ConversationQueue.getQueueSize(convId));
             assertEquals(List.of("m1"), texts(ConversationQueue.drain(convId)));
@@ -1407,11 +1404,11 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void aRequestMoreThanFiftyRowsBackStillGetsAMarker() {
         var conv = conversationWithRequest("marker-long-loop");
-        for (int i = 0; i < 40; i++) {
+        IntStream.range(0, 40).forEach(i -> {
             ConversationService.appendAssistantMessage(conv, "round " + i,
                     "[{\"id\":\"c" + i + "\",\"type\":\"function\",\"function\":{\"name\":\"exec\",\"arguments\":\"{}\"}}]");
             ConversationService.appendToolResult(conv, "c" + i, "output " + i);
-        }
+        });
 
         assertTrue(ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
                 "80 tool rows after the request, n=" + rows(conv.id).size());
@@ -2192,9 +2189,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         try {
             arrives.accept(new QueuedMessage("A", "web", "admin", agent));
             arrives.accept(sender.says("oldest", agent));
-            for (int i = 1; i < 20; i++) {
-                arrives.accept(new QueuedMessage("Msg " + i, "web", "admin", agent));
-            }
+            IntStream.range(1, 20).forEach(i -> arrives.accept(new QueuedMessage("Msg " + i, "web", "admin", agent)));
             assertEquals(20, ConversationQueue.getQueueSize(convId), "test precondition: the queue is full");
             assertFalse(sender.flag.get(), "a full queue drops nothing");
             assertEquals(0, sender.ends.get());

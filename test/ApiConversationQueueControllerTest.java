@@ -31,8 +31,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 /** Chat's Queue panel over HTTP (JF-228): the queue read it renders and every write it makes. */
 class ApiConversationQueueControllerTest extends FunctionalTest {
@@ -678,7 +680,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
     void aChatSendWithTwentyWaitingIsRefusedAndQueuesNothing() {
         var convo = seed("jf228-limit", "web");
         busyWith(convo, "A");
-        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        IntStream.rangeClosed(1, 20).forEach(i -> ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i)));
         var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"one more\"}"
                 .formatted(convo.agent.id, convo.id);
 
@@ -694,7 +696,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
     void aChatSendWithNineteenWaitingQueues() {
         var convo = seed("jf228-limit-under", "web");
         busyWith(convo, "A");
-        for (int i = 1; i <= 19; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        IntStream.rangeClosed(1, 19).forEach(i -> ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i)));
         var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"the twentieth\"}"
                 .formatted(convo.agent.id, convo.id);
 
@@ -710,7 +712,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
     void aSynchronousChatSendWithTwentyWaitingIsRefusedAsTheTurnRouteRefusesIt() {
         var convo = seed("jf228-send-limit", "web");
         busyWith(convo, "A");
-        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        IntStream.rangeClosed(1, 20).forEach(i -> ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i)));
         var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"one more\"}"
                 .formatted(convo.agent.id, convo.id);
 
@@ -727,7 +729,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
     void aSynchronousChatSendWithNineteenWaitingQueues() {
         var convo = seed("jf228-send-under", "web");
         busyWith(convo, "A");
-        for (int i = 1; i <= 19; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        IntStream.rangeClosed(1, 19).forEach(i -> ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i)));
         var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"the twentieth\"}"
                 .formatted(convo.agent.id, convo.id);
 
@@ -743,7 +745,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
     void aStreamedChatSendWithTwentyWaitingEndsOnACompleteFrameSayingSoAndQueuesNothing() {
         var convo = seed("jf228-stream-limit", "web");
         busyWith(convo, "A");
-        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        IntStream.rangeClosed(1, 20).forEach(i -> ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i)));
         var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"one more\"}"
                 .formatted(convo.agent.id, convo.id);
 
@@ -766,7 +768,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
     void aStreamedChatSendWithNineteenWaitingEndsOnTheQueuedFrame() {
         var convo = seed("jf228-stream-under", "web");
         busyWith(convo, "A");
-        for (int i = 1; i <= 19; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        IntStream.rangeClosed(1, 19).forEach(i -> ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i)));
         var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"the twentieth\"}"
                 .formatted(convo.agent.id, convo.id);
 
@@ -781,22 +783,16 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
 
     /** Each {@code data:} frame of an SSE body, in order. */
     private static List<JsonObject> frames(String sse) {
-        var out = new ArrayList<JsonObject>();
-        for (var event : sse.split("\n\n")) {
-            for (var line : event.split("\n")) {
-                if (line.startsWith("data: ")) out.add(JsonParser.parseString(line.substring(6)).getAsJsonObject());
-            }
-        }
-        return out;
+        return Arrays.stream(sse.split("\n")).filter(line -> line.startsWith("data: "))
+                .map(line -> JsonParser.parseString(line.substring(6)).getAsJsonObject()).toList();
     }
 
     @Test
     void aChatSendIntoATelegramConversationWhereOnlyChatSendsWaitDropsTheOldestRatherThanBeRefused() {
         var convo = seed("jf228-channel-limit", "telegram");
         busyWith(convo, "from telegram");
-        for (int i = 1; i <= 20; i++) {
-            ConversationQueue.tryAcquire(convo.id, new QueuedMessage("Msg " + i, "web", "admin", convo.agent));
-        }
+        IntStream.rangeClosed(1, 20).forEach(i -> ConversationQueue.tryAcquire(convo.id,
+                new QueuedMessage("Msg " + i, "web", "admin", convo.agent)));
         var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"one more\"}"
                 .formatted(convo.agent.id, convo.id);
 

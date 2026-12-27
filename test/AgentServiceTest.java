@@ -22,9 +22,9 @@ import services.Tx;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.stream.IntStream;
 
 /**
  * Service-layer tests for {@link AgentService}: CRUD, lookup, sandboxed
@@ -438,12 +438,10 @@ class AgentServiceTest extends TransactionalUnitTest {
 
     @Test
     void aDescriptionIsStrippedCutAt255CharactersAndABlankOneIsNone() {
-        var descriptions = new ArrayList<String>();
         var inputs = Arrays.asList("d".repeat(255), "e".repeat(256), "  spaced  ", "   ", null);
-        for (int i = 0; i < inputs.size(); i++) {
-            descriptions.add(AgentService.create("svc-desc-" + i, "openrouter", "gpt-4.1", null, inputs.get(i), false)
-                    .description);
-        }
+        var descriptions = IntStream.range(0, inputs.size())
+                .mapToObj(i -> AgentService.create("svc-desc-" + i, "openrouter", "gpt-4.1", null, inputs.get(i), false)
+                        .description).toList();
 
         assertEquals(Arrays.asList("d".repeat(255), "e".repeat(255), "spaced", null, null), descriptions);
     }

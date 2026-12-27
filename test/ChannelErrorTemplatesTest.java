@@ -10,6 +10,8 @@ import utils.ErrorRendering;
 import utils.ErrorTemplate;
 import utils.LlmErrorTemplates;
 
+import java.util.stream.IntStream;
+
 /**
  * JCLAW-1133: a failed turn reaches the reader as three actionable parts, rendered for what the
  * channel can display, and never loses the retry instruction to a length cap.
@@ -50,7 +52,7 @@ class ChannelErrorTemplatesTest extends UnitTest {
         var provider = "jf426-paused-" + System.nanoTime();
         try {
             var breaker = LlmResilience.breakerFor(provider);
-            for (var i = 0; i < 20; i++) breaker.recordFailure();
+            IntStream.range(0, 20).forEach(_ -> breaker.recordFailure());
             var refused = new RuntimeException("turn failed", LlmResilience.openBreakerFailure(provider));
 
             var expected = new ErrorTemplate("llm_provider_paused",

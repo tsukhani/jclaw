@@ -55,6 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /** JCLAW-1344, JCLAW-1356, JCLAW-1357: the decision-only flow over generated candidates. */
 class ExtractionPipelineTest extends UnitTest {
@@ -516,9 +517,7 @@ class ExtractionPipelineTest extends UnitTest {
     }
 
     private static List<Candidate> manySpans(int n) {
-        var out = new ArrayList<Candidate>();
-        for (int i = 0; i < n; i++) out.add(Candidate.of("Span" + i));
-        return out;
+        return IntStream.range(0, n).mapToObj(i -> Candidate.of("Span" + i)).toList();
     }
 
     @Test
@@ -1086,13 +1085,9 @@ class ExtractionPipelineTest extends UnitTest {
     }
 
     private static List<ExtractionPipeline.Kept> keptWorks(int n) {
-        var out = new ArrayList<ExtractionPipeline.Kept>();
-        for (int i = 0; i < n; i++) {
-            out.add(new ExtractionPipeline.Kept(new Decision(ExtractionPipeline.RELATION,
-                    "Person" + i + " -works_at-> Org" + i, "Person" + i, "Org" + i, "works_at", 0.9, false, null),
-                    "Person"));
-        }
-        return out;
+        return IntStream.range(0, n).mapToObj(i -> new ExtractionPipeline.Kept(new Decision(ExtractionPipeline.RELATION,
+                "Person" + i + " -works_at-> Org" + i, "Person" + i, "Org" + i, "works_at", 0.9, false, null), "Person"))
+                .toList();
     }
 
     @Test

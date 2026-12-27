@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1169: the per-provider circuit breaker on the streaming chat path, and the
@@ -185,10 +186,10 @@ class LlmStreamBreakerTest extends UnitTest {
         // Ten minutes of generation, a chunk every five seconds: the case an end-to-end
         // slow-call threshold cannot tell apart from the stall above.
         guard.chunk();
-        for (var i = 0; i < 120; i++) {
+        IntStream.range(0, 120).forEach(_ -> {
             clock.addAndGet(5 * SECOND);
             guard.chunk();
-        }
+        });
         guard.succeeded();
 
         assertEquals(0, breaker.stats().slowCalls());

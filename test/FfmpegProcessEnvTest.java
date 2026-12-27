@@ -31,12 +31,13 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -323,10 +324,8 @@ class FfmpegProcessEnvTest extends UnitTest {
     private static void assertRunsGotNoSecrets(List<Map<String, String>> runs, int expected) {
         assertEquals(expected, runs.size(), "stand-in runs");
         for (var env : runs) {
-            var seen = new HashMap<String, String>();
-            for (var name : HOST_VARIABLES.keySet()) {
-                if (env.containsKey(name)) seen.put(name, env.get(name));
-            }
+            var seen = HOST_VARIABLES.keySet().stream().filter(env::containsKey)
+                    .collect(Collectors.toUnmodifiableMap(Function.identity(), env::get));
             assertEquals(Map.of("JF738_PLAIN", "kept"), seen, "JClaw's variables a run was given");
             assertEquals(System.getenv("PATH"), env.get("PATH"), "a run keeps JClaw's PATH");
         }

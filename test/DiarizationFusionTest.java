@@ -7,6 +7,7 @@ import services.transcription.WhisperTranscriber.Segment;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-565 revival: segment-level fusion of ASR text with pyannote turns.
@@ -83,9 +84,7 @@ class DiarizationFusionTest extends UnitTest {
                 new Turn(2000, 3000, "SPEAKER_00"))));
         // lopsided: one speaker >=85% of turns (the num_speakers=2 case)
         var lopsided = new ArrayList<Turn>();
-        for (int i = 0; i < 10; i++) {
-            lopsided.add(new Turn(i * 1000L, i * 1000L + 500, "SPEAKER_00"));
-        }
+        IntStream.range(0, 10).forEach(i -> lopsided.add(new Turn(i * 1000L, i * 1000L + 500, "SPEAKER_00")));
         lopsided.add(new Turn(20000, 24000, "SPEAKER_01"));
         assertTrue(DiarizationFusion.isDegenerate(lopsided));
     }

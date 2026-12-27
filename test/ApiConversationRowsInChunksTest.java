@@ -26,8 +26,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * The list's and the groups' rows read their counts, tags, links and side origins {@link InListChunks#SIZE}
@@ -77,8 +80,8 @@ class ApiConversationRowsInChunksTest extends FunctionalTest {
         for (var g : JsonParser.parseString(getContent(GET("/api/conversations/groups"))).getAsJsonArray()) {
             g.getAsJsonObject().getAsJsonArray("conversations").forEach(groupMembers::add);
         }
-        var byName = new TreeMap<String, String>();
-        for (var row : describe(groupMembers)) byName.put(row.substring(0, row.indexOf(' ')), row);
+        var byName = describe(groupMembers).stream().collect(Collectors.toMap(row -> row.substring(0, row.indexOf(' ')),
+                Function.identity(), (_, last) -> last, TreeMap::new));
         assertEquals(expected, byName);
     }
 
@@ -97,8 +100,9 @@ class ApiConversationRowsInChunksTest extends FunctionalTest {
                 c.save();
                 out[i] = c.id;
                 int user = (i + 2) / 2;
-                for (int m = 0; m <= i; m++) message(c, m < user ? MessageRole.USER : MessageRole.ASSISTANT);
-                for (int k = 0; k < i % 3; k++) compaction(c);
+                IntStream.rangeClosed(0, i)
+                        .forEach(m -> message(c, m < user ? MessageRole.USER : MessageRole.ASSISTANT));
+                IntStream.range(0, i % 3).forEach(_ -> compaction(c));
                 ConversationTags.replace(c, List.of("all", "tag-" + i));
             }
             return out;
@@ -117,13 +121,13 @@ class ApiConversationRowsInChunksTest extends FunctionalTest {
 
     private static Map<String, String> expectedRows(int n, long[] ids) {
         var out = new TreeMap<String, String>();
-        for (int i = 0; i < n; i++) {
+        IntStream.range(0, n).forEach(i -> {
             boolean linkedOnward = i % 2 == 1 && i + 1 < n;
             boolean linkedBack = i % 2 == 0 && i > 0;
             out.put(name(i), name(i) + " rows=" + (i + 1) + " prompts=" + (i + 2) / 2 + " compactions=" + i % 3
                     + " tags=[all, tag-" + i + "] links=" + (linkedOnward || linkedBack ? 1 : 0)
                     + " sideOf=" + (i == n - 1 ? ids[0] + ":" + name(0) + ":false" : "-"));
-        }
+        });
         return out;
     }
 

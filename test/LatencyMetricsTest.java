@@ -15,9 +15,10 @@ import utils.LatencyStats;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 
 /**
  * JCLAW-515 coverage for the time-series latency layer: the async recorder persists
@@ -67,7 +68,7 @@ class LatencyMetricsTest extends UnitTest {
 
         var seenInside = Tx.run(() -> {
             ConfigService.set(callersKey, "kept");
-            for (var i = 0; i < 105; i++) LatencyMetricRecorder.enqueue(null, ch, "total", i);
+            IntStream.range(0, 105).forEach(i -> LatencyMetricRecorder.enqueue(null, ch, "total", i));
             return LatencyMetric.count("channel = ?1", ch);
         });
 
@@ -87,7 +88,7 @@ class LatencyMetricsTest extends UnitTest {
         var ch = "lm-rb-" + System.nanoTime();
 
         var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
-            for (var i = 0; i < 3; i++) LatencyMetricRecorder.enqueue(null, ch, "total", i);
+            IntStream.range(0, 3).forEach(i -> LatencyMetricRecorder.enqueue(null, ch, "total", i));
             LatencyMetricRecorder.flush();
             throw new IllegalStateException("the caller fails after its flush");
         }));
@@ -133,8 +134,7 @@ class LatencyMetricsTest extends UnitTest {
 
     @Test
     void aggregateRecomputesPercentilesPerSegment() {
-        var totals = new ArrayList<Long>();
-        for (long v = 1; v <= 100; v++) totals.add(v);
+        var totals = LongStream.rangeClosed(1, 100).boxed().toList();
         var bySegment = Map.of("total", totals, "ttft", List.of(50L));
 
         JsonObject json = LatencyStats.aggregate(bySegment);

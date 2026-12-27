@@ -7,6 +7,7 @@ import utils.LatencyStats;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * The hourly latency rollup gives the figures the raw samples give (JF-1520): samples split into groups, some kept as
@@ -32,7 +33,7 @@ class LatencyRollupPropertyTest extends UnitTest {
         PropertyInputs.check(200, SAMPLES, samples -> {
             var raw = new ArrayList<Long>();
             var groups = new ArrayList<List<Long>>();
-            for (int g = 0; g < 5; g++) groups.add(new ArrayList<>());
+            IntStream.range(0, 5).forEach(_ -> groups.add(new ArrayList<>()));
             for (var s : samples) {
                 raw.add(s.valueMs());
                 groups.get(s.group()).add(s.valueMs());

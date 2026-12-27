@@ -11,6 +11,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import java.util.stream.IntStream;
 
 /**
  * How one load-test client runs a turn on the chat page's path (JF-211): once its conversation is idle it subscribes to
@@ -76,7 +77,7 @@ class LoadTestTurnClientTest extends UnitTest {
     void eachTurnAfterTheFirstReadsTheSameSubscription() {
         try (var client = client((_, _) -> FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.TOKEN,
                 FakeChatRoutes.COMPLETE), Duration.ofSeconds(10))) {
-            for (int t = 0; t < 3; t++) assertTrue(client.runTurn(BODY).completed());
+            IntStream.range(0, 3).forEach(_ -> assertTrue(client.runTurn(BODY).completed()));
 
             assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, START, IDLE, START), sent());
         }

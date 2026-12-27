@@ -44,7 +44,6 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -559,9 +558,7 @@ class ApiTurnStreamingTest extends FunctionalTest {
         return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY createdAt ASC, id ASC",
                     conversationId).fetch();
-            var rendered = new ArrayList<String>();
-            for (var m : messages) rendered.add(m.role + ": " + (m.content == null ? "" : m.content));
-            return rendered;
+            return messages.stream().map(m -> m.role + ": " + (m.content == null ? "" : m.content)).toList();
         });
     }
 

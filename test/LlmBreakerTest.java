@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1167: the per-provider circuit breaker on the synchronous chat path.
@@ -138,9 +139,8 @@ class LlmBreakerTest extends UnitTest {
         try {
             // A garbage 200 is a provider fault chat() raises after a single attempt, so this
             // drives exactly one outcome per chat without spending the retry loop each time.
-            for (var i = 0; i < 2; i++) {
-                assertInstanceOf(LlmException.class, failingChat(name, new Canned(200, GARBAGE_BODY)));
-            }
+            IntStream.range(0, 2)
+                    .forEach(_ -> assertInstanceOf(LlmException.class, failingChat(name, new Canned(200, GARBAGE_BODY))));
             assertEquals(CircuitBreaker.State.CLOSED, LlmResilience.breakerFor(name).state(),
                     "two outcomes is under both the 3-call minimum and the 3-failure streak");
 
@@ -199,9 +199,8 @@ class LlmBreakerTest extends UnitTest {
             // Each 4xx is admitted as a probe. Recording nothing for it — the rule in CLOSED —
             // would hold its permit for good, and a HALF_OPEN breaker that admits nothing never
             // leaves HALF_OPEN.
-            for (var i = 0; i < 3; i++) {
-                assertInstanceOf(LlmException.ClientError.class, failingChat(name, new Canned(400, "{}")));
-            }
+            IntStream.range(0, 3).forEach(_ -> assertInstanceOf(LlmException.ClientError.class,
+                    failingChat(name, new Canned(400, "{}"))));
 
             assertEquals(CircuitBreaker.State.CLOSED, breaker.state(),
                     "three answered probes close it; a stranded permit would leave it HALF_OPEN for good");
@@ -219,7 +218,7 @@ class LlmBreakerTest extends UnitTest {
         var name = "jf1448-open";
         try {
             var breaker = breakerWith(name, Map.of("llm.breaker.wait-seconds", "600"));
-            for (var i = 0; i < 3; i++) breaker.recordFailure();
+            IntStream.range(0, 3).forEach(_ -> breaker.recordFailure());
             assertEquals(CircuitBreaker.State.OPEN, breaker.state(), "test precondition: three failures open it");
 
             var refusal = AppClock.callWith(FIXED, () -> LlmResilience.openBreakerFailure(name));
@@ -253,7 +252,8 @@ class LlmBreakerTest extends UnitTest {
         try {
             var breaker = breakerWith(name, Map.of("llm.breaker.wait-seconds", "0"));
             breaker.trip();
-            for (var i = 0; i < 3; i++) assertTrue(breaker.allowRequest(), "test precondition: a probe is admitted");
+            IntStream.range(0, 3)
+                    .forEach(_ -> assertTrue(breaker.allowRequest(), "test precondition: a probe is admitted"));
             assertFalse(breaker.allowRequest(), "test precondition: every probe is out");
 
             var refusal = AppClock.callWith(FIXED, () -> LlmResilience.openBreakerFailure(name));
@@ -298,8 +298,8 @@ class LlmBreakerTest extends UnitTest {
         try {
             // A day of successes, then the provider dies. The rate rule alone would need as
             // many failures as there are successes; the streak opens on the present.
-            for (var i = 0; i < 10; i++) chat(name, new Canned(200, GOOD_BODY));
-            for (var i = 0; i < 2; i++) failingChat(name, new Canned(200, GARBAGE_BODY));
+            IntStream.range(0, 10).forEach(_ -> chat(name, new Canned(200, GOOD_BODY)));
+            IntStream.range(0, 2).forEach(_ -> failingChat(name, new Canned(200, GARBAGE_BODY)));
             assertEquals(CircuitBreaker.State.CLOSED, LlmResilience.breakerFor(name).state());
 
             failingChat(name, new Canned(200, GARBAGE_BODY));

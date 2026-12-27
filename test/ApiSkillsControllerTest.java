@@ -68,6 +68,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -1673,14 +1674,12 @@ class ApiSkillsControllerTest extends FunctionalTest {
     }
 
     private List<String> declaredLines(String skill) {
-        var out = new ArrayList<String>();
-        for (var d : SkillSecrets.declared(globalSkillsDir.resolve(skill))) {
-            out.add(d.name() + " " + d.exampleHosts() + " # " + d.description());
-        }
-        for (var d : SkillSecrets.declaredSettings(globalSkillsDir.resolve(skill))) {
-            out.add("setting " + d.name() + " # " + d.description());
-        }
-        return out;
+        var folder = globalSkillsDir.resolve(skill);
+        return Stream.concat(
+                SkillSecrets.declared(folder).stream()
+                        .map(d -> d.name() + " " + d.exampleHosts() + " # " + d.description()),
+                SkillSecrets.declaredSettings(folder).stream()
+                        .map(d -> "setting " + d.name() + " # " + d.description())).toList();
     }
 
     @Test

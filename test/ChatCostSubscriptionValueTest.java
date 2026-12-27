@@ -37,6 +37,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * JF-1353: the cost response carries each subscription's fee and value over 7 days, 30 days and all time, fleet-wide,
@@ -177,8 +178,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         assertEquals(full.unpricedTokens(), held.unpricedTokens());
         assertEquals(full.unpricedModels(), held.unpricedModels());
         assertEquals(full.models().size(), held.models().size());
-        for (int i = 0; i < full.models().size(); i++) {
-            var f = full.models().get(i);
+        for (var f : full.models()) {
             var h = held.models().stream().filter(m -> m.modelId().equals(f.modelId())).findFirst().orElseThrow();
             assertEquals(f.tokens(), h.tokens(), f.modelId());
             assertEquals(f.turns(), h.turns(), f.modelId());
@@ -720,7 +720,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         for (var range : SubscriptionUsage.Range.values()) SubscriptionUsage.putHistoryForTest(OLLAMA, range, history);
         Tx.run(() -> {
             outOfTurn(at(9), "kimi-k3.1-pro", 100_000, 10_000);
-            for (int i = 0; i < 4; i++) outOfTurn(at(10), OutOfTurnCalls.WEB_SEARCH, 0, 0);
+            IntStream.range(0, 4).forEach(_ -> outOfTurn(at(10), OutOfTurnCalls.WEB_SEARCH, 0, 0));
         });
 
         var share = ollama(cost("")).getAsJsonObject("accountShare");
@@ -745,7 +745,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
                 new SubscriptionUsage.Credit(270d, 300d, weekday.minus(1, ChronoUnit.DAYS), null, null), null,
                 Instant.now()));
         Tx.run(() -> {
-            for (int i = 0; i < 4; i++) outOfTurn(at(10), OutOfTurnCalls.WEB_SEARCH, 0, 0);
+            IntStream.range(0, 4).forEach(_ -> outOfTurn(at(10), OutOfTurnCalls.WEB_SEARCH, 0, 0));
         });
         for (var range : SubscriptionUsage.Range.values()) SubscriptionUsage.putHistoryInFlightForTest(OLLAMA, range);
 

@@ -5,8 +5,9 @@ import services.SkillSecrets;
 import services.secrets.CookieJar;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static services.secrets.CookieJar.Change.ADDED;
 import static services.secrets.CookieJar.Change.CHANGED;
@@ -166,18 +167,13 @@ class CookieJarTest extends UnitTest {
 
     /** A list of {@code cookies} host-only cookies on learning.example.com, named c0 onwards. */
     private static String list(int cookies) {
-        var out = new StringBuilder("[");
-        for (int i = 0; i < cookies; i++) {
-            out.append(i == 0 ? "" : ",").append("{\"name\":\"c").append(i)
-                    .append("\",\"value\":\"v\",\"domain\":\"learning.example.com\"}");
-        }
-        return out.append(']').toString();
+        return IntStream.range(0, cookies)
+                .mapToObj(i -> "{\"name\":\"c" + i + "\",\"value\":\"v\",\"domain\":\"learning.example.com\"}")
+                .collect(Collectors.joining(",", "[", "]"));
     }
 
     private static String map(int cookies) {
-        var out = new StringBuilder("{");
-        for (int i = 0; i < cookies; i++) out.append(i == 0 ? "" : ",").append("\"c").append(i).append("\":\"v\"");
-        return out.append('}').toString();
+        return IntStream.range(0, cookies).mapToObj(i -> "\"c" + i + "\":\"v\"").collect(Collectors.joining(",", "{", "}"));
     }
 
     @Test
@@ -252,8 +248,7 @@ class CookieJarTest extends UnitTest {
 
     @Test
     void pastOneHundredCookiesTheOldestGo() {
-        var setCookies = new ArrayList<String>();
-        for (int i = 0; i < 98; i++) setCookies.add("c" + i + "=v; Path=/");
+        var setCookies = IntStream.range(0, 98).mapToObj(i -> "c" + i + "=v; Path=/").toList();
         var full = exported().absorb(PROFILE, setCookies, NOW);
         assertEquals(100, full.size(), "the export's three and the 98, less the oldest, orm-jwt");
         assertFalse(names(full).contains("orm-jwt"));
@@ -287,13 +282,11 @@ class CookieJarTest extends UnitTest {
 
     /** {@code n} cookies, {@code c0} to {@code c<n-1>}, each expiring a second after the one before it. */
     private static CookieJar expiring(int n) {
-        var out = new StringBuilder("[");
-        for (int i = 0; i < n; i++) {
-            out.append(i == 0 ? "" : ",").append("{\"name\":\"c").append(i)
-                    .append("\",\"value\":\"v\",\"domain\":\"learning.example.com\",\"expirationDate\":")
-                    .append(1_798_675_200L + i).append('}');
-        }
-        return CookieJar.fromPaste(out.append(']').toString(), HOSTS, NOW);
+        var pasted = IntStream.range(0, n)
+                .mapToObj(i -> "{\"name\":\"c" + i + "\",\"value\":\"v\",\"domain\":\"learning.example.com\","
+                        + "\"expirationDate\":" + (1_798_675_200L + i) + "}")
+                .collect(Collectors.joining(",", "[", "]"));
+        return CookieJar.fromPaste(pasted, HOSTS, NOW);
     }
 
     @Test

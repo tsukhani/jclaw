@@ -879,9 +879,8 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         commit();
         hold(agent, convo);
 
-        for (int i = 0; i <= 20; i++) {
-            assertFalse(ConversationQueue.tryAcquire(convo.id, channelMessage(agent, convo, "m" + i)));
-        }
+        IntStream.rangeClosed(0, 20)
+                .forEach(i -> assertFalse(ConversationQueue.tryAcquire(convo.id, channelMessage(agent, convo, "m" + i))));
 
         assertEquals(20, ConversationQueue.getQueueSize(convo.id));
         assertEquals(IntStream.rangeClosed(1, 20).mapToObj(i -> "m" + i).toList(), pendingTexts(convo));
@@ -1273,7 +1272,8 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     /** The USER row a batch of one sender's waiting messages is saved as. */
     private static String batch(String... texts) {
         var sb = new StringBuilder("[Queued messages while agent was busy]\n");
-        for (int i = 0; i < texts.length; i++) sb.append("\n---\nMessage ").append(i + 1).append(":\n").append(texts[i]).append("\n");
+        IntStream.range(0, texts.length)
+                .forEach(i -> sb.append("\n---\nMessage ").append(i + 1).append(":\n").append(texts[i]).append("\n"));
         return sb.toString();
     }
 

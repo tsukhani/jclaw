@@ -445,8 +445,8 @@ class JclawEditSandboxTest extends UnitTest {
         var fence = HarnessSandbox.JclawEditFence.around(repo, hidden);
 
         var uncounted = new ArrayList<>(hidden);
-        for (var name : List.of("tmp", "build", ".gradle", "frontend/.nuxt", "test-result", "frontend/test-results",
-                "public/spa")) uncounted.add(repo.resolve(name));
+        uncounted.addAll(Stream.of("tmp", "build", ".gradle", "frontend/.nuxt", "test-result", "frontend/test-results",
+                "public/spa").map(repo::resolve).toList());
         var listed = JclawEditSpawnTest.gitIgnoredIn(repo).stream().map(repo::resolve).toList();
         var counted = new ArrayList<>(listed);
         assertTrue(counted.removeAll(uncounted));

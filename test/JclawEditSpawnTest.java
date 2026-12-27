@@ -249,9 +249,7 @@ class JclawEditSpawnTest extends UnitTest {
         return Tx.run(() -> {
             List<Message> rows = Message.find("conversation.id = ?1 and messageKind = ?2 order by id",
                     conversationId, JclawEditRecords.KIND).fetch();
-            var out = new ArrayList<String>();
-            for (var m : rows) out.add(m.content);
-            return out;
+            return rows.stream().map(m -> m.content).toList();
         });
     }
 
@@ -391,9 +389,7 @@ class JclawEditSpawnTest extends UnitTest {
     /** The top-level names an approved run may not write in {@code root}: the unchanged and the hidden ones. */
     private static Set<String> closedIn(Path root) throws Exception {
         var closed = new HashSet<>(Set.of("certs", "data", "logs"));
-        for (var n : unchangedIn(root)) {
-            if (!n.contains("/")) closed.add(n);
-        }
+        closed.addAll(unchangedIn(root).stream().filter(n -> !n.contains("/")).toList());
         return closed;
     }
 
@@ -437,11 +433,8 @@ class JclawEditSpawnTest extends UnitTest {
         var ignored = ignoredPaths.size();
         assertEquals(ignored, request.toMap().get("ignoredReadOnly"), "one line states what git ignores");
         assertEquals(TEST_RESULTS.stream().map(n -> n + "/").toList(), request.toMap().get("ignoredWritable"));
-        var hiddenOutside = new ArrayList<String>();
-        for (var p : SandboxHiddenRoots.current()) {
-            if (!p.startsWith(root)) hiddenOutside.add(p.toString());
-        }
-        hiddenOutside.sort(null);
+        var hiddenOutside = SandboxHiddenRoots.current().stream().filter(p -> !p.startsWith(root)).map(Path::toString)
+                .sorted().toList();
         assertNotNull(request.recordId());
         assertEquals(new JclawEditApprovals.Request(request.id(), chat.conversationId(), request.recordId(), "call-1",
                 request.turn(), 1, chat.agentName(), TASK, "generic", "harness.sh", harness.toString(), root.toString(),
@@ -477,11 +470,8 @@ class JclawEditSpawnTest extends UnitTest {
         var request = awaitRequest(chat.conversationId());
         var root = checkout();
         var jvm = TestJvm.number();
-        var hiddenOutside = new ArrayList<String>();
-        for (var p : SandboxHiddenRoots.secrets()) {
-            if (!p.startsWith(root)) hiddenOutside.add(p.toString());
-        }
-        hiddenOutside.sort(null);
+        var hiddenOutside = SandboxHiddenRoots.secrets().stream().filter(p -> !p.startsWith(root)).map(Path::toString)
+                .sorted().toList();
         var notes = Map.of("conf", "JClaw reads it when it next starts",
                 ".git", "Your own git commands here run the hooks and aliases its config names",
                 ".githooks", "Git runs them at your own commits and pushes",
@@ -595,11 +585,9 @@ class JclawEditSpawnTest extends UnitTest {
     private static List<String> stepsOf(long runId) {
         return Tx.run(() -> {
             SubagentRun run = SubagentRun.findById(runId);
-            var out = new ArrayList<String>();
             List<Message> rows = Message.find("conversation.id = ?1 and messageKind = ?2 order by id",
                     run.childConversation.id, SubagentSpawnTool.MESSAGE_KIND_CODINGRUN_STEP).fetch();
-            for (var m : rows) out.add(m.content);
-            return out;
+            return rows.stream().map(m -> m.content).toList();
         });
     }
 

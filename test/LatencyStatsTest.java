@@ -3,6 +3,8 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import utils.LatencyStats;
 
+import java.util.stream.IntStream;
+
 class LatencyStatsTest extends UnitTest {
 
     @BeforeEach
@@ -68,15 +70,13 @@ class LatencyStatsTest extends UnitTest {
     void captureResetPointSupportsMultipleRunsAccumulating() {
         // Simulate three back-to-back load-test runs, each with a warmup
         // sample that must be dropped but whose workload must accumulate.
-        for (int run = 1; run <= 3; run++) {
+        IntStream.rangeClosed(1, 3).forEach(run -> {
             var resetPoint = LatencyStats.captureResetPoint();
             LatencyStats.record("web", "total", 9999); // warmup
             resetPoint.run();
             // "Workload": 10 samples per run.
-            for (int i = 0; i < 10; i++) {
-                LatencyStats.record("web", "total", 100 + i);
-            }
-        }
+            IntStream.range(0, 10).forEach(i -> LatencyStats.record("web", "total", 100 + i));
+        });
 
         var total = LatencyStats.snapshot()
                 .getAsJsonObject("web")

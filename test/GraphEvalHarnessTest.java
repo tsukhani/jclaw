@@ -134,11 +134,11 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
                 if (from == to || c.relations().stream().anyMatch(r -> r.reaches(from.id()) && r.reaches(to.id()))) {
                     continue;
                 }
-                for (var type : SCHEMA.relations().keySet()) {
-                    if (SCHEMA.allows(type, from.type(), to.type())) {
-                        return new GraphCases.Relation(from.id(), type, to.id(), GraphCases.UNASSERTED, null, null,
-                                false);
-                    }
+                var allowed = SCHEMA.relations().keySet().stream()
+                        .filter(type -> SCHEMA.allows(type, from.type(), to.type())).findFirst();
+                if (allowed.isPresent()) {
+                    return new GraphCases.Relation(from.id(), allowed.get(), to.id(), GraphCases.UNASSERTED, null, null,
+                            false);
                 }
             }
         }
@@ -155,10 +155,9 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
 
     /** The {@code noul} question's relation, matched against each schema gloss over its two quoted spans. */
     private static String relationOf(String rules, String from, String to) {
-        for (var relation : SCHEMA.relations().keySet()) {
-            if (rules.contains(ExtractionPipeline.gloss(SCHEMA, relation, from, to))) return relation;
-        }
-        throw new AssertionError("no relation sentence in " + rules);
+        return SCHEMA.relations().keySet().stream()
+                .filter(relation -> rules.contains(ExtractionPipeline.gloss(SCHEMA, relation, from, to))).findFirst()
+                .orElseThrow(() -> new AssertionError("no relation sentence in " + rules));
     }
 
     /**
@@ -248,12 +247,10 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
     /** The reading of {@code span} equal to its label: upcoming when that is the second reading, else past. */
     private static String tense(Case c, String span) {
         var label = dateLabel(c, span);
-        for (var d : TemporalExpressions.find(c.text(), c.capturedAt()).found()) {
-            if (d.span().equals(span) && d.readings().size() == 2 && d.readings().get(1).toString().equals(label)) {
-                return ExtractionPipeline.UPCOMING;
-            }
-        }
-        return ExtractionPipeline.PAST;
+        return TemporalExpressions.find(c.text(), c.capturedAt()).found().stream()
+                .anyMatch(d -> d.span().equals(span) && d.readings().size() == 2
+                        && d.readings().get(1).toString().equals(label))
+                ? ExtractionPipeline.UPCOMING : ExtractionPipeline.PAST;
     }
 
     private static String slot(EdtfInterval date, EdtfInterval valid) {
@@ -1162,9 +1159,8 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
     }
 
     private static List<GateBounds.MemoryCounts> spread(int n, int wrong) {
-        var out = new ArrayList<GateBounds.MemoryCounts>();
-        for (int i = 0; i < n; i++) out.add(new GateBounds.MemoryCounts("m" + i, 1, i < wrong ? 1 : 0, 0, 0, 0));
-        return out;
+        return IntStream.range(0, n)
+                .mapToObj(i -> new GateBounds.MemoryCounts("m" + i, 1, i < wrong ? 1 : 0, 0, 0, 0)).toList();
     }
 
     @Test

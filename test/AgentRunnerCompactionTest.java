@@ -32,6 +32,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-308: pin the AgentRunner ↔ {@link agents.CompactionGate} integration.
@@ -255,11 +256,11 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
         var convo = ConversationService.create(agent, "web", "u-compact-persist");
 
         var bigBlock = "y".repeat(2000);
-        for (int i = 0; i < 4; i++) {
+        IntStream.range(0, 4).forEach(i -> {
             ConversationService.appendUserMessage(convo, "user-msg-" + i + " " + bigBlock);
             ConversationService.appendAssistantMessage(convo,
                     "asst-msg-" + i + " " + bigBlock, null);
-        }
+        });
 
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
@@ -346,10 +347,10 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
     private static Conversation seededConversation(Agent agent, String channel, String peerId) {
         var convo = ConversationService.create(agent, channel, peerId);
         var bigBlock = "x".repeat(2000);
-        for (int i = 1; i <= 4; i++) {
+        IntStream.rangeClosed(1, 4).forEach(i -> {
             ConversationService.appendUserMessage(convo, "u" + i + " " + bigBlock);
             ConversationService.appendAssistantMessage(convo, "a" + i + " " + bigBlock, null);
-        }
+        });
         return convo;
     }
 

@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /**
  * {@code GET /api/conversations/{id}/outline} (JF-232): the operator's prompts of a conversation, each with its row among
@@ -495,10 +496,10 @@ class ApiConversationOutlineTest extends FunctionalTest {
     @SuppressWarnings("unchecked")
     private static Consumer<Message>[] exchanges(int n) {
         var out = new ArrayList<Consumer<Message>>();
-        for (int i = 1; i <= n; i++) {
+        IntStream.rangeClosed(1, n).forEach(i -> {
             out.add(user("Prompt " + i));
             out.add(assistant("Reply " + i));
-        }
+        });
         return out.toArray(new Consumer[0]);
     }
 

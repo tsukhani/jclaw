@@ -54,6 +54,7 @@ import java.util.function.IntPredicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * JF-294: an approval never covers arguments the operator was not shown. A prompt shows a call's arguments whole, in
@@ -630,22 +631,18 @@ class ApprovalPromptTest extends UnitTest {
 
     /** The Telegram messages of a danger_tool prompt sent in parts, given its tag and each part's block as it is sent. */
     private static List<Sent> telegramParts(String tag, String... blocks) {
-        var parts = new ArrayList<Sent>();
-        for (int i = 0; i < blocks.length; i++) {
-            parts.add(new Sent((i == 0 ? TG_HEAD : TG_CONTINUED) + "<b>Arguments, part " + (i + 1) + " of " + blocks.length
-                    + ", call " + tag + ":</b>\n<pre>" + blocks[i] + "</pre>", i == blocks.length - 1));
-        }
-        return parts;
+        return IntStream.range(0, blocks.length)
+                .mapToObj(i -> new Sent((i == 0 ? TG_HEAD : TG_CONTINUED) + "<b>Arguments, part " + (i + 1) + " of "
+                        + blocks.length + ", call " + tag + ":</b>\n<pre>" + blocks[i] + "</pre>", i == blocks.length - 1))
+                .toList();
     }
 
     /** {@link #telegramParts} for Slack. */
     private static List<Sent> slackParts(String tag, String... blocks) {
-        var parts = new ArrayList<Sent>();
-        for (int i = 0; i < blocks.length; i++) {
-            parts.add(new Sent((i == 0 ? SLACK_HEAD : SLACK_CONTINUED) + "*Arguments, part " + (i + 1) + " of "
-                    + blocks.length + ", call " + tag + ":*\n```" + blocks[i] + "```", i == blocks.length - 1));
-        }
-        return parts;
+        return IntStream.range(0, blocks.length)
+                .mapToObj(i -> new Sent((i == 0 ? SLACK_HEAD : SLACK_CONTINUED) + "*Arguments, part " + (i + 1) + " of "
+                        + blocks.length + ", call " + tag + ":*\n```" + blocks[i] + "```", i == blocks.length - 1))
+                .toList();
     }
 
     /** The tag a danger_tool call's parts carry: six hex characters of SHA-256 over the tool, a newline and the arguments. */
@@ -855,9 +852,8 @@ class ApprovalPromptTest extends UnitTest {
 
     /** Asks for a call whose arguments take messages 11, 12 and 13, taps {@code button} on the last, and gives the verdict. */
     private Decision tapAPromptOfThreeMessages(String button) throws Exception {
-        for (int id = 11; id <= 13; id++) {
-            server.enqueueResponse("sendMessage", 200, TELEGRAM_TOOK_IT.replace("\"message_id\":1,", "\"message_id\":" + id + ","));
-        }
+        IntStream.rangeClosed(11, 13).forEach(id -> server.enqueueResponse("sendMessage", 200,
+                TELEGRAM_TOOK_IT.replace("\"message_id\":1,", "\"message_id\":" + id + ",")));
         var agent = telegramAgent();
         var convId = conversation(agent, "telegram", TG_USER);
         var verdict = async(() -> DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL, numbered(TG_FIRST + TG_LATER + 1000)));

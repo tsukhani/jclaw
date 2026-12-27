@@ -14,8 +14,10 @@ import services.Tx;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * JF-1439: Chat Cost's per-token and free tables count the model calls no turn records, so the cost endpoint returns each
@@ -85,9 +87,8 @@ class ChatCostOutsideTurnRowsTest extends FunctionalTest {
     }
 
     private static String fields(JsonObject usage, String... names) {
-        var out = new ArrayList<String>();
-        for (var n : names) out.add(n + "=" + (usage.has(n) ? usage.get(n).getAsString() : "-"));
-        return String.join(" ", out);
+        return Arrays.stream(names).map(n -> n + "=" + (usage.has(n) ? usage.get(n).getAsString() : "-"))
+                .collect(Collectors.joining(" "));
     }
 
     @Test

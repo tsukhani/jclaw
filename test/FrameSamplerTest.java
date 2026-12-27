@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -172,8 +173,8 @@ class FrameSamplerTest extends TransactionalUnitTest {
         assertEquals("60.0", first.getFirst(), "the fallback duration");
         assertEquals(7, first.size(), "six frames of a minute, at the default 10 s a frame");
         assertEquals(first, second);
-        var oneSample = new ArrayList<String>(List.of("ffprobe"));
-        for (var i = 0; i < 6; i++) oneSample.add("ffmpeg");
+        var oneSample = new ArrayList<>(List.of("ffprobe"));
+        oneSample.addAll(Collections.nCopies(6, "ffmpeg"));
         var both = new ArrayList<>(oneSample);
         both.addAll(oneSample);
         assertEquals(both, clip.runs(), "the second sample guessed again and ran ffmpeg again");
@@ -322,9 +323,8 @@ class FrameSamplerTest extends TransactionalUnitTest {
                         () -> FrameSampler.sample(attachment, maxFrames));
                 var shown = new ArrayList<String>();
                 shown.add(String.valueOf(result.durationSeconds()));
-                for (var frame : result.frames()) {
-                    shown.add(frame.timestampSeconds() + " " + new String(frame.jpeg(), StandardCharsets.UTF_8));
-                }
+                shown.addAll(result.frames().stream().map(frame -> frame.timestampSeconds() + " "
+                        + new String(frame.jpeg(), StandardCharsets.UTF_8)).toList());
                 return shown;
             } finally {
                 FfmpegProbe.setForTest(previous);

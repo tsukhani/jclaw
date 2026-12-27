@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -205,14 +206,12 @@ class HarnessPermissionModeTest extends UnitTest {
     }
 
     private static AcpSchema.SessionModeState modeState(String current, String... ids) {
-        var modes = new ArrayList<AcpSchema.SessionMode>();
-        for (var id : ids) modes.add(new AcpSchema.SessionMode(id, id, null));
-        return new AcpSchema.SessionModeState(current, modes);
+        return new AcpSchema.SessionModeState(current,
+                Arrays.stream(ids).map(id -> new AcpSchema.SessionMode(id, id, null)).toList());
     }
 
     private static SessionConfigSelect modeOption(String id, String... values) {
-        var options = new ArrayList<SessionConfigSelectOption>();
-        for (var v : values) options.add(new SessionConfigSelectOption(v, v));
+        var options = Arrays.stream(values).map(v -> new SessionConfigSelectOption(v, v)).toList();
         return SessionConfigSelect.builder().id(id).name("Mode").category(AcpSchema.SessionConfigOptionCategory.MODE)
                 .currentValue(values[0]).options(options).build();
     }

@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 class ChromeBridgePolicyTest extends TransactionalUnitTest {
 
@@ -204,7 +205,7 @@ class ChromeBridgePolicyTest extends TransactionalUnitTest {
     void theAllowlistHoldsAtMostTwoHundredSites() {
         var key = ChromeBridgePolicy.key(saved().name, ChromeBridgePolicy.ALLOWED_SITES);
         var atLimit = new StringBuilder();
-        for (int i = 0; i < 200; i++) atLimit.append("s").append(i).append(".example.com ");
+        IntStream.range(0, 200).forEach(i -> atLimit.append("s").append(i).append(".example.com "));
 
         assertNull(ChromeBridgePolicy.rejectionFor(key, atLimit.toString()));
         assertEquals(key + " holds at most 200 sites.",

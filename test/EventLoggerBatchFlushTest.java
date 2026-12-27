@@ -37,7 +37,7 @@ class EventLoggerBatchFlushTest extends UnitTest {
 
         var seenInside = Tx.run(() -> {
             ConfigService.set(callersKey, "kept");
-            for (var i = 0; i < 25; i++) EventLogger.info(category, "event " + i);
+            IntStream.range(0, 25).forEach(i -> EventLogger.info(category, "event " + i));
             return EventLog.count("category = ?1", category);
         });
 
@@ -69,7 +69,7 @@ class EventLoggerBatchFlushTest extends UnitTest {
         var category = "flush-rollback-" + System.nanoTime();
 
         var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
-            for (var i = 0; i < 3; i++) EventLogger.info(category, "event " + i);
+            IntStream.range(0, 3).forEach(i -> EventLogger.info(category, "event " + i));
             EventLogger.flush();
             throw new IllegalStateException("the caller fails after its flush");
         }));

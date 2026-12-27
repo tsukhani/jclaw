@@ -34,8 +34,8 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 /**
  * JF-693 over HTTP: {@code POST /api/conversations/{id}/btw/{exchangeId}/side} continues a {@code /btw} exchange as a
@@ -157,14 +157,11 @@ class ApiSideContinuationTest extends FunctionalTest {
         Agent agent = parent.agent;
         int callers = 6;
         var go = new CountDownLatch(1);
-        var results = new ArrayList<Future<Continuation>>();
         try (var pool = Executors.newFixedThreadPool(callers)) {
-            for (int i = 0; i < callers; i++) {
-                results.add(pool.submit(() -> {
-                    go.await();
-                    return SideConversations.continueExchange(agent, parent, exchange.id());
-                }));
-            }
+            var results = IntStream.range(0, callers).mapToObj(_ -> pool.submit(() -> {
+                go.await();
+                return SideConversations.continueExchange(agent, parent, exchange.id());
+            })).toList();
             go.countDown();
             var sideId = -1L;
             for (var result : results) {

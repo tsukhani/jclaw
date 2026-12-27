@@ -300,11 +300,7 @@ class CredentialReadGateConformanceTest extends UnitTest {
     private static List<String> credentialComponentsOf(String type, Map<String, List<String>> index,
                                                        Set<String> seen) {
         if (!seen.add(type) || !index.containsKey(type)) return List.of();
-        var offending = new ArrayList<String>();
-        for (var body : index.get(type)) {
-            offending.addAll(componentsOfBody(type, body, index, seen));
-        }
-        return offending;
+        return index.get(type).stream().flatMap(body -> componentsOfBody(type, body, index, seen).stream()).toList();
     }
 
     private static List<String> componentsOfBody(String type, String body,

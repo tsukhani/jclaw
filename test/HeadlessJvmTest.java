@@ -33,9 +33,7 @@ class HeadlessJvmTest extends UnitTest {
         // The base key counts even when absent: a profile without its own key launches with it.
         var keys = new TreeSet<String>();
         keys.add("jvm.memory");
-        for (var key : conf.stringPropertyNames()) {
-            if (PROFILE_KEY.matcher(key).matches()) keys.add(key);
-        }
+        keys.addAll(conf.stringPropertyNames().stream().filter(key -> PROFILE_KEY.matcher(key).matches()).toList());
 
         var expected = new TreeMap<String, String>();
         var lastHeadless = new TreeMap<String, String>();

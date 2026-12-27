@@ -62,6 +62,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.stream.IntStream;
 
 /**
  * A background completion posts its notice into the chat that started it and wakes the agent to read it, each
@@ -997,10 +998,9 @@ class BackgroundCompletionTest extends UnitTest {
     private static void queueMessages(Chat chat, int count) {
         var agent = agent(chat);
         String channel = Tx.run(() -> ((Conversation) Conversation.findById(chat.conversationId())).channelType);
-        for (int i = 1; i <= count; i++) {
-            assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(chat.conversationId(),
-                    channel, new ConversationQueue.QueuedMessage("message " + i, "web", chat.peer(), agent), null, null));
-        }
+        IntStream.rangeClosed(1, count).forEach(i -> assertEquals(ConversationQueue.NOT_ACQUIRED,
+                ConversationQueue.tryAcquireOwnership(chat.conversationId(), channel,
+                        new ConversationQueue.QueuedMessage("message " + i, "web", chat.peer(), agent), null, null)));
     }
 
     /** A turn on {@code text}, run on this thread. */

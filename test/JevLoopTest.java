@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /**
  * The Jev loop without a browser (JCLAW-1274): {@link FakePage} answers JevPage's CDP calls from a
@@ -665,7 +666,8 @@ class JevLoopTest extends UnitTest {
                 }
                 guards.add(String.valueOf(c.node), guard(c));
             }
-            for (int i = 0; i < actions.size(); i++) actions.get(i).getAsJsonObject().addProperty("id", "e" + (i + 1));
+            IntStream.range(0, actions.size())
+                    .forEach(i -> actions.get(i).getAsJsonObject().addProperty("id", "e" + (i + 1)));
             if (scrollable) actions.add(scroll("scroll_down", "Scroll down", 560));
             if (scrollY > 0) actions.add(scroll("scroll_up", "Scroll up", -560));
             var wait = new JsonObject();

@@ -22,6 +22,7 @@ import utils.LatencyTrace;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.stream.LongStream;
 
 /**
  * Functional tests for ApiMetricsController. Drives the LatencyTrace/LatencyStats
@@ -408,9 +409,7 @@ class ApiMetricsControllerTest extends FunctionalTest {
     }
 
     private static long[] range(int from, int to) {
-        var a = new long[to - from + 1];
-        for (int i = 0; i < a.length; i++) a[i] = from + i;
-        return a;
+        return LongStream.rangeClosed(from, to).toArray();
     }
 
     private static JsonObject segments(String body) {

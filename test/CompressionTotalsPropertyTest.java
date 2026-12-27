@@ -27,6 +27,7 @@ import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static utils.GsonHolder.GSON;
 
@@ -66,7 +67,7 @@ class CompressionTotalsPropertyTest extends FunctionalTest {
     private static List<CompressionMetric> recordEvents() {
         var random = new Random(659);
         var events = new ArrayList<CompressionMetric>();
-        for (int i = 0; i < 150; i++) {
+        IntStream.range(0, 150).forEach(_ -> {
             var m = new CompressionMetric();
             int roll = random.nextInt(20);
             m.kind = roll < 12 ? Kind.COMPRESSION : roll < 15 ? Kind.INFLATION_GUARD : Kind.CCR_RETRIEVAL;
@@ -89,7 +90,7 @@ class CompressionTotalsPropertyTest extends FunctionalTest {
             }
             m.createdAt = START.plusNanos(Math.floorMod(random.nextLong(), 5 * 3600 * 1_000_000_000L));
             events.add(m);
-        }
+        });
         Tx.run(() -> {
             for (var m : events) CompressionMetrics.record(m);
         });

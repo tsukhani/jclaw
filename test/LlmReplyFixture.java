@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpExchange;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.stream.IntStream;
 
 /** A canned chat completion in the shape the request asked for: a streamed call reads SSE, a sync one JSON. */
 public final class LlmReplyFixture {
@@ -38,10 +39,10 @@ public final class LlmReplyFixture {
                     var delta = message.getAsJsonObject();
                     if (delta.has("tool_calls") && delta.get("tool_calls").isJsonArray()) {
                         var calls = delta.getAsJsonArray("tool_calls");
-                        for (int i = 0; i < calls.size(); i++) {
+                        IntStream.range(0, calls.size()).forEach(i -> {
                             var call = calls.get(i).getAsJsonObject();
                             if (!call.has("index")) call.addProperty("index", i);
-                        }
+                        });
                     }
                     choice.add("delta", delta);
                 }

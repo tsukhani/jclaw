@@ -22,6 +22,7 @@ import utils.HttpFactories;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1170: a breaker's state change is the thing worth alarming on, and an operator's
@@ -189,7 +190,7 @@ class BreakerObservabilityTest extends UnitTest {
                     "an operator's decision must not surface as the provider having failed");
 
             var breaker = LlmResilience.breakerFor(broken);
-            for (var i = 0; i < 20; i++) breaker.recordFailure();
+            IntStream.range(0, 20).forEach(_ -> breaker.recordFailure());
             assertEquals(CircuitBreaker.State.OPEN, breaker.state());
             var failure = LlmResilience.openBreakerFailure(broken);
             assertInstanceOf(LlmException.ServerError.class, failure);

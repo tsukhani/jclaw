@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-555: store-then-recall through the Lucene HNSW vector backend — the
@@ -387,23 +388,23 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
         var other = ConversationService.create(owner, "whatsapp", "60222");
         var vectors = new HashMap<String, float[]>();
         vectors.put(query, new float[] {1f, 0f, 0f, 0f});
-        for (int i = 0; i <= FILL; i++) {
+        IntStream.rangeClosed(0, FILL).forEach(i -> {
             var text = "widget gadget sprocket order %d from the first customer".formatted(i);
             vectors.put(text, new float[] {1f, 0.01f * i, 0f, 0f});
-        }
+        });
         var visible = new HashSet<String>();
-        for (int i = 0; i < FILL; i++) {
+        IntStream.range(0, FILL).forEach(i -> {
             var text = "widget order %d the shop knows".formatted(i);
             vectors.put(text, new float[] {0.8f, 0.6f, 0f, 0f});
             visible.add(text);
-        }
+        });
         JpaMemoryStore.setEmbedderForTest(vectors::get);
-        for (int i = 0; i <= FILL; i++) {
+        IntStream.rangeClosed(0, FILL).forEach(i -> {
             var id = searched.storeDeferred(agent, "widget gadget sprocket order %d from the first customer".formatted(i),
                     "fact", 0.6, null, new MemoryProvenance(first.id, null, MemoryProvenance.guest("whatsapp"),
                             MemoryAuthorType.GUEST_TURN, List.of()));
             searched.embedStored(id);
-        }
+        });
         for (var text : visible) searched.store(agent, text, "fact", 0.6);
 
         var hits = searched.search(agent, query, FILL, null, MemoryScope.of(other));
@@ -464,20 +465,18 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
         var group = ConversationService.create(main, "telegram", "-100200");
         var vectors = new HashMap<String, float[]>();
         vectors.put(query, new float[] {1f, 0f, 0f, 0f});
-        for (int i = 0; i <= FILL; i++) {
-            vectors.put("widget gadget sprocket order %d the owner placed".formatted(i), new float[] {1f, 0.01f * i, 0f, 0f});
-        }
+        IntStream.rangeClosed(0, FILL).forEach(i -> vectors.put(
+                "widget gadget sprocket order %d the owner placed".formatted(i), new float[] {1f, 0.01f * i, 0f, 0f}));
         var visible = new HashSet<String>();
-        for (int i = 0; i < FILL; i++) {
+        IntStream.range(0, FILL).forEach(i -> {
             var text = "widget order %d the group asked about".formatted(i);
             vectors.put(text, new float[] {0.8f, 0.6f, 0f, 0f});
             visible.add(text);
-        }
+        });
         JpaMemoryStore.setEmbedderForTest(vectors::get);
-        for (int i = 0; i <= FILL; i++) {
-            searched.embedStored(searched.storeDeferred(mainId, "widget gadget sprocket order %d the owner placed"
-                    .formatted(i), "fact", 0.6, null, MemoryProvenance.extractor("m1")));
-        }
+        IntStream.rangeClosed(0, FILL).forEach(i -> searched.embedStored(searched.storeDeferred(mainId,
+                "widget gadget sprocket order %d the owner placed".formatted(i), "fact", 0.6, null,
+                MemoryProvenance.extractor("m1"))));
         for (var text : visible) {
             searched.embedStored(searched.storeDeferred(mainId, text, "fact", 0.6, null, new MemoryProvenance(
                     group.id, null, MemoryProvenance.guest("telegram"), MemoryAuthorType.GUEST_TURN,

@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -197,18 +198,14 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
 
     @Test
     void everyCatalogLineIsStillNamedByTheCode() {
-        var gone = new TreeSet<String>();
-        for (var line : ConfigKeyCatalog.readLines()) {
-            if (!scan().names(line)) gone.add(line);
-        }
+        var gone = ConfigKeyCatalog.readLines().stream().filter(line -> !scan().names(line))
+                .collect(Collectors.toCollection(TreeSet::new));
         assertTrue(gone.isEmpty(), "no code names these ConfigKeyCatalog.READ lines any more, so a stored row under "
                 + "one is read by nothing. Move each exact key to RETIRED, which deletes its row at boot, and delete "
                 + "a pattern outright: " + gone);
 
-        var stale = new TreeSet<String>();
-        for (var line : ConfigKeyCatalog.notConfig()) {
-            if (!scan().namedKeys.containsKey(line)) stale.add(line);
-        }
+        var stale = ConfigKeyCatalog.notConfig().stream().filter(line -> !scan().namedKeys.containsKey(line))
+                .collect(Collectors.toCollection(TreeSet::new));
         assertTrue(stale.isEmpty(), "no code names these ConfigKeyCatalog.NOT_CONFIG lines any more: delete them: "
                 + stale);
     }
@@ -547,12 +544,11 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
     /** A .vue file's scripts are lexed whole; its template only inside attribute values and interpolations. */
     private static List<Source> frontendSources() {
         var frontend = repo("frontend");
-        var sources = new ArrayList<Source>();
-        for (var dir : List.of("components", "composables", "layouts", "middleware", "pages", "plugins", "utils")) {
-            for (var p : files(frontend.resolve(dir), ".vue", ".ts")) sources.add(frontendSource(frontend, p));
-        }
-        for (var root : List.of("app.vue", "error.vue")) sources.add(frontendSource(frontend, frontend.resolve(root)));
-        return sources;
+        return Stream.concat(
+                Stream.of("components", "composables", "layouts", "middleware", "pages", "plugins", "utils")
+                        .flatMap(dir -> files(frontend.resolve(dir), ".vue", ".ts").stream()),
+                Stream.of("app.vue", "error.vue").map(frontend::resolve))
+                .map(p -> frontendSource(frontend, p)).toList();
     }
 
     private static Source frontendSource(Path frontend, Path p) {

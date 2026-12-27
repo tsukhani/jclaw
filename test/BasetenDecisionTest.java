@@ -45,6 +45,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * JF-133: a Baseten model as the router's classifier. The JEV request goes to Baseten's endpoint with the stored key,
@@ -255,7 +256,7 @@ class BasetenDecisionTest extends UnitTest {
         assertTrue(logged.stream().noneMatch(e -> e.message().contains(KEY)), "the key is never logged");
         assertEquals(0, BasetenDecision.breaker().stats().failures(), "a refused key is Baseten answering");
 
-        for (var i = 0; i < 3; i++) withBaseten(chain -> reply(chain, status, "{}"), () -> classify(ELEPHANT));
+        IntStream.range(0, 3).forEach(_ -> withBaseten(chain -> reply(chain, status, "{}"), () -> classify(ELEPHANT)));
         assertEquals(CircuitBreaker.State.CLOSED, BasetenDecision.breaker().state());
     }
 
@@ -272,7 +273,7 @@ class BasetenDecisionTest extends UnitTest {
                 + "using the keyword rules"), routerWarnings(logged));
         assertTrue(logged.stream().noneMatch(e -> e.message().contains(KEY)), "the key is never logged");
 
-        for (var i = 0; i < 3; i++) withBaseten(chain -> reply(chain, 402, "{}"), () -> classify(ELEPHANT));
+        IntStream.range(0, 3).forEach(_ -> withBaseten(chain -> reply(chain, 402, "{}"), () -> classify(ELEPHANT)));
         assertEquals(0, BasetenDecision.breaker().stats().failures());
         assertEquals(CircuitBreaker.State.CLOSED, BasetenDecision.breaker().state());
     }
@@ -336,7 +337,7 @@ class BasetenDecisionTest extends UnitTest {
 
     @Test
     void anOpenBreakerSendsNothingToBasetenAndLeavesTheOthersCalled() {
-        for (var i = 0; i < 3; i++) withBaseten(unreachable(), () -> classify(ELEPHANT));
+        IntStream.range(0, 3).forEach(_ -> withBaseten(unreachable(), () -> classify(ELEPHANT)));
         assertEquals(CircuitBreaker.State.OPEN, BasetenDecision.breaker().state());
 
         var c = routeWithKey(answering("reasoning", 0.97, "high"));
@@ -359,13 +360,13 @@ class BasetenDecisionTest extends UnitTest {
 
     @Test
     void anOutageOfAnotherProviderNeverMovesBasetensBreaker() {
-        for (var i = 0; i < 3; i++) {
+        IntStream.range(0, 3).forEach(_ -> {
             withBaseten(unreachable(), () -> JevRouterClassifier.classify(PROMPT, "ts-key", 0.5, 8));
             withBaseten(unreachable(),
                     () -> JevRouterClassifier.classifyWithLaya(PROMPT, "http://192.168.1.30:8000", null, "english", 0.5, 8));
             withBaseten(unreachable(),
                     () -> JevRouterClassifier.classifyWithOllama(PROMPT, "http://192.168.1.20:11434", "tev1", 0.5, 8));
-        }
+        });
         assertEquals(CircuitBreaker.State.OPEN, JevApi.breaker().state());
         assertEquals(CircuitBreaker.State.OPEN, LayaDecision.breaker().state());
         assertEquals(CircuitBreaker.State.OPEN, OllamaDecision.breaker().state());

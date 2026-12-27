@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * Coverage for {@link JClawFailureHandler#decide}. Drives the retry
@@ -83,7 +84,7 @@ class JClawFailureHandlerTest extends TransactionalUnitTest {
         // Walk through positions 0..4 and verify the spec's
         // 30s / 60s / 5m / 15m / 1h schedule.
         long[] expected = {30, 60, 5 * 60, 15 * 60, 60 * 60};
-        for (int i = 0; i < expected.length; i++) {
+        IntStream.range(0, expected.length).forEach(i -> {
             var task = persistTask(agent, i, 10);
             var before = Instant.now();
             var decision = JClawFailureHandler.decide(task.id, new SocketTimeoutException("x"), null);
@@ -93,7 +94,7 @@ class JClawFailureHandlerTest extends TransactionalUnitTest {
             long deltaSecs = r.nextRunAt().getEpochSecond() - before.getEpochSecond();
             assertTrue(Math.abs(deltaSecs - expected[i]) <= 2,
                     "position " + i + " expected ~" + expected[i] + "s, got " + deltaSecs);
-        }
+        });
     }
 
     @Test

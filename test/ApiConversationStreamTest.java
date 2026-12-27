@@ -365,7 +365,7 @@ class ApiConversationStreamTest extends FunctionalTest {
             expected.add(event(live.getFirst()));
             expected.add(event(live.get(1)));
             expected.add("id: " + live.get(3).id() + "\ndata: " + token(" is now") + "\n\n");
-            for (var event : live.subList(4, live.size())) expected.add(event(event));
+            expected.addAll(live.subList(4, live.size()).stream().map(ApiConversationStreamTest::event).toList());
             assertEquals(expected, chunks);
             join(releasing);
         } finally {

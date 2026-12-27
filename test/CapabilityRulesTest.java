@@ -34,6 +34,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
@@ -277,12 +278,9 @@ class CapabilityRulesTest extends UnitTest {
      */
     @Test
     void onlyTheBrowserProxyReadsThePermittedOrigin() {
-        var readers = new TreeSet<String>();
-        for (JavaClass javaClass : APP_CLASSES) {
-            if (javaClass.getAccessesFromSelf().stream().anyMatch(PERMITTED_ORIGIN_READ)) {
-                readers.add(javaClass.getName());
-            }
-        }
+        var readers = APP_CLASSES.stream()
+                .filter(javaClass -> javaClass.getAccessesFromSelf().stream().anyMatch(PERMITTED_ORIGIN_READ))
+                .map(JavaClass::getName).collect(Collectors.toCollection(TreeSet::new));
         assertEquals(Set.of(BROWSER_PROXY_CLASS), readers,
                 "the permitted origin is read to allow a destination without screening it, so exactly "
                         + "one caller may read it — and a rename that matches nothing fails here too. Screen "
@@ -302,10 +300,9 @@ class CapabilityRulesTest extends UnitTest {
      */
     @Test
     void onlyTheSecretsProxyStoresACapturedValue() {
-        var callers = new TreeSet<String>();
-        for (JavaClass javaClass : APP_CLASSES) {
-            if (javaClass.getAccessesFromSelf().stream().anyMatch(CAPTURED_VALUE_STORE)) callers.add(javaClass.getName());
-        }
+        var callers = APP_CLASSES.stream()
+                .filter(javaClass -> javaClass.getAccessesFromSelf().stream().anyMatch(CAPTURED_VALUE_STORE))
+                .map(JavaClass::getName).collect(Collectors.toCollection(TreeSet::new));
         assertFalse(callers.isEmpty(), "no class calls SkillSecrets.storeCaptured, so this rule guards nothing: point "
                 + "CAPTURED_VALUE_STORE at the method's new name, or delete the rule with the method");
         assertEquals(List.of(), callers.stream().filter(c -> !c.startsWith("services.secrets.")).toList(),

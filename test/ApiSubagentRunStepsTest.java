@@ -17,6 +17,7 @@ import services.Tx;
 import tools.SubagentSpawnTool;
 
 import java.time.Instant;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-662 functional coverage for {@code GET /api/subagent-runs/{id}/steps}
@@ -73,7 +74,7 @@ class ApiSubagentRunStepsTest extends FunctionalTest {
         var body = getContent(resp);
         var arr = JsonParser.parseString(body).getAsJsonArray();
         assertEquals(3, arr.size(), "one element per persisted step: " + body);
-        for (int i = 0; i < arr.size(); i++) {
+        IntStream.range(0, arr.size()).forEach(i -> {
             var obj = arr.get(i).getAsJsonObject();
             int expectedSeq = i + 1;
             assertEquals(expectedSeq, obj.get("seq").getAsInt(),
@@ -84,7 +85,7 @@ class ApiSubagentRunStepsTest extends FunctionalTest {
                     "text projected from Message.content at index " + i + ": " + body);
             assertFalse(obj.get("createdAt").isJsonNull(),
                     "createdAt present at index " + i + ": " + body);
-        }
+        });
     }
 
     @Test

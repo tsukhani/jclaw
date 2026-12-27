@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 /**
  * {@code GET /api/conversations/{id}/background-work} (JF-207) beside the routes that stop each kind of work: a chat
@@ -194,11 +195,8 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
             var task = task(operatorsAgent, "operators-digest");
             task.setDelivery("web:" + chat, true);
             task.save();
-            var ids = new ArrayList<Long>();
-            for (int i = 0; i < BackgroundWork.MAX_PER_KIND; i++) {
-                ids.add(runningTaskRun(task, null, started.plusSeconds(i)).id);
-            }
-            return ids;
+            return IntStream.range(0, BackgroundWork.MAX_PER_KIND)
+                    .mapToObj(i -> runningTaskRun(task, null, started.plusSeconds(i)).id).toList();
         });
         var own = Tx.run(() -> runningTaskRun(task(agent, "own-digest"), chat, started.plusSeconds(300)).id);
 

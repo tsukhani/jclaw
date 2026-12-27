@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -367,7 +368,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     void withAlwaysInterruptOnASendWithTwentyWaitingIsNotRefusedSinceItNeverWaits() {
         var convo = seed("jf689-ai-limit", "web");
         var running = busyWith(convo, "A");
-        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        IntStream.rangeClosed(1, 20).forEach(i -> ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i)));
         ConversationQueue.setAllPaused(convo.id, true);
         ConversationService.setAlwaysInterrupt(convo.id, true);
         var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"now\"}".formatted(convo.agent.id, convo.id);
@@ -480,7 +481,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     void queueAgainWithTwentyWaitingIs409AndKeepsItListed() {
         var convo = seed("jf689-requeue-full", "web");
         busyWith(convo, "A");
-        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        IntStream.rangeClosed(1, 20).forEach(i -> ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i)));
         ConversationQueue.setAllPaused(convo.id, true);
         ConversationQueue.stopOperatorTurn(convo.id, "web", true);
 
@@ -495,7 +496,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     void queueAgainWithNineteenWaitingQueuesIt() {
         var convo = seed("jf689-requeue-under", "web");
         busyWith(convo, "A");
-        for (int i = 1; i <= 19; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        IntStream.rangeClosed(1, 19).forEach(i -> ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i)));
         ConversationQueue.setAllPaused(convo.id, true);
         ConversationQueue.stopOperatorTurn(convo.id, "web", true);
         busyWith(convo, "running");
@@ -616,10 +617,10 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         var staged = stage(convo.agent.name, "13131313-1111-2222-3333-444444444444", "first.pdf");
         busyWith(convo, "R1", List.of(staged.input()));
         ConversationQueue.stopOperatorTurn(convo.id, "web", true);
-        for (int i = 2; i <= 20; i++) {
+        IntStream.rangeClosed(2, 20).forEach(i -> {
             busyWith(convo, "R" + i);
             ConversationQueue.stopOperatorTurn(convo.id, "web", true);
-        }
+        });
         assertTrue(Files.exists(staged.file()), "R1 is still one of the last twenty");
 
         busyWith(convo, "R21");
@@ -635,12 +636,12 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     void theLastTwentyAreKeptAndTheOldestGoesFirst() {
         var convo = seed("jf689-twenty", "web");
         var expected = new ArrayList<String>();
-        for (int i = 1; i <= 21; i++) {
+        IntStream.rangeClosed(1, 21).forEach(i -> {
             busyWith(convo, "R" + i);
             ConversationQueue.stopOperatorTurn(convo.id, "web", true);
             if (i == 20) assertEquals(20, interrupted(convo).size(), "twenty are all kept");
             expected.addFirst("R" + i + ", stopped");
-        }
+        });
 
         assertEquals(expected.subList(0, 20), interrupted(convo), "R1 went when R21 came");
     }
@@ -899,7 +900,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         var staged = stage(convo.agent.name, "15151515-1111-2222-3333-444444444444", "still-staged.pdf");
         busyWith(convo, "with files",
                 List.of(new AttachmentService.Input(takenId, "notes.txt", "text/plain", 8, "file"), staged.input()));
-        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        IntStream.rangeClosed(1, 20).forEach(i -> ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i)));
         ConversationQueue.setAllPaused(convo.id, true);
         ConversationQueue.stopOperatorTurn(convo.id, "web", true);
 
@@ -1174,12 +1175,12 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     void atMostTwentyAnsweredAreKeptNewestFirst() {
         var convo = seed("jf689-answered-twenty", "web");
         var expected = new ArrayList<String>();
-        for (int i = 1; i <= 21; i++) {
+        IntStream.rangeClosed(1, 21).forEach(i -> {
             busyWith(convo, "R" + i);
             answer(convo);
             if (i == 20) assertEquals(20, read(convo).getAsJsonArray("answered").size());
             expected.addFirst("R" + i);
-        }
+        });
 
         assertEquals(expected.subList(0, 20), answered(read(convo).getAsJsonArray("answered")));
     }

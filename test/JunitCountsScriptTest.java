@@ -8,6 +8,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Runs jclaw.sh's {@code junit_counts}, which {@code ./jclaw.sh test}'s summary and verdict read the backend run
@@ -60,10 +62,9 @@ class JunitCountsScriptTest extends UnitTest {
     // --- fixtures ---
 
     private static String passing(int tests) {
-        var cases = new StringBuilder();
-        for (int i = 0; i < tests; i++) {
-            cases.append("  <testcase name=\"case").append(i).append("()\" classname=\"AbsoluteDatesTest\" time=\"0.001\"/>\n");
-        }
+        var cases = IntStream.range(0, tests)
+                .mapToObj(i -> "  <testcase name=\"case" + i + "()\" classname=\"AbsoluteDatesTest\" time=\"0.001\"/>\n")
+                .collect(Collectors.joining());
         return HEADER.formatted("AbsoluteDatesTest", tests, 0, 0, 0) + cases + FOOTER;
     }
 

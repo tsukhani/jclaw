@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * Tests for the AgentRunner core execution loop: synchronous run(), provider
@@ -650,10 +651,10 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
                 "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"web_fetch\",\"arguments\":\"{}\"}}");
         ConversationService.appendToolResult(convo, "c1", EARLIER_RESULT);
         ConversationService.appendAssistantMessage(convo, "fetched", null);
-        for (int turn = 2; turn <= 7; turn++) {
+        IntStream.rangeClosed(2, 7).forEach(turn -> {
             ConversationService.appendUserMessage(convo, "ask " + turn);
             ConversationService.appendAssistantMessage(convo, "answer " + turn, null);
-        }
+        });
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
         ToolRegistry.invalidateDisabledToolsCache(agent);

@@ -67,6 +67,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.stream.Collectors;
 
 /**
  * JF-678: a subagent's yield resume, a task run's report and a scrape job's follow-up run on the streaming engine with
@@ -906,13 +907,10 @@ class BackgroundTurnStreamingTest extends UnitTest {
 
     /** How often each segment was timed on {@code channel}. */
     private static Map<String, Long> segmentCounts(String channel) {
-        var counts = new TreeMap<String, Long>();
         var byChannel = LatencyStats.snapshot().getAsJsonObject(channel);
-        if (byChannel == null) return counts;
-        for (var segment : byChannel.entrySet()) {
-            counts.put(segment.getKey(), segment.getValue().getAsJsonObject().get("count").getAsLong());
-        }
-        return counts;
+        if (byChannel == null) return Map.of();
+        return byChannel.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey,
+                segment -> segment.getValue().getAsJsonObject().get("count").getAsLong(), (_, last) -> last, TreeMap::new));
     }
 
     /** {@code channel}'s {@code segment} histogram's {@code stat}, or -1 when the segment was never timed there. */
@@ -956,22 +954,16 @@ class BackgroundTurnStreamingTest extends UnitTest {
     /** The clock line {@link CurrentTimeInjector} puts in a request's prompt. */
     private static String clockLine(String body) {
         var messages = JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages");
-        for (var message : messages) {
-            var content = message.getAsJsonObject().get("content");
-            if (content == null || !content.isJsonPrimitive()) continue;
-            for (var line : content.getAsString().split("\n")) {
-                if (line.startsWith("- Now: ")) return line;
-            }
-        }
-        return "";
+        return messages.asList().stream().map(message -> message.getAsJsonObject().get("content"))
+                .filter(content -> content != null && content.isJsonPrimitive())
+                .flatMap(content -> Arrays.stream(content.getAsString().split("\n")))
+                .filter(line -> line.startsWith("- Now: ")).findFirst().orElse("");
     }
 
     private static List<String> reasoning(Long conversationId) {
         return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
-            var saved = new ArrayList<String>();
-            for (var m : messages) saved.add(m.reasoning);
-            return saved;
+            return messages.stream().map(m -> m.reasoning).toList();
         });
     }
 
@@ -979,9 +971,7 @@ class BackgroundTurnStreamingTest extends UnitTest {
         return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY createdAt ASC, id ASC",
                     conversationId).fetch();
-            var rendered = new ArrayList<String>();
-            for (var m : messages) rendered.add(m.role + ": " + (m.content == null ? "" : m.content));
-            return rendered;
+            return messages.stream().map(m -> m.role + ": " + (m.content == null ? "" : m.content)).toList();
         });
     }
 

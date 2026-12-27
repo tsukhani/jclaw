@@ -43,6 +43,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /**
  * Unit tests for {@link CompactionGate} (JCLAW-309).
@@ -346,10 +347,10 @@ class CompactionGateTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "web", "user1");
         // Seed 25 turns with USER roles on the even indices so the summary
         // ends on a user row.
-        for (int i = 0; i < 25; i++) {
+        IntStream.range(0, 25).forEach(i -> {
             var role = (i % 2 == 0) ? MessageRole.USER : MessageRole.ASSISTANT;
             ConversationService.appendMessage(conv, role, "turn " + i, null, null, null);
-        }
+        });
         commitAndReopen();
 
         // Fat current list to clearly exceed budget (1500 tokens = 6000 chars).
@@ -380,10 +381,10 @@ class CompactionGateTest extends TransactionalUnitTest {
         var primary = ProviderRegistry.get("test-provider");
 
         var conv = ConversationService.create(agent, "whatsapp", "447911111111");
-        for (int i = 0; i < 25; i++) {
+        IntStream.range(0, 25).forEach(i -> {
             var role = (i % 2 == 0) ? MessageRole.USER : MessageRole.ASSISTANT;
             ConversationService.appendMessage(conv, role, "turn " + i, null, null, null);
-        }
+        });
         commitAndReopen();
 
         // Varied English content: cl100k_base tokenizes ~1 token / 4 chars
@@ -431,10 +432,10 @@ class CompactionGateTest extends TransactionalUnitTest {
         configureProviderWithModel("test-model", 2000, 1024);
         var primary = ProviderRegistry.get("test-provider");
         var conv = ConversationService.create(agent, "whatsapp", "447911111111");
-        for (int i = 0; i < 25; i++) {
+        IntStream.range(0, 25).forEach(i -> {
             var role = (i % 2 == 0) ? MessageRole.USER : MessageRole.ASSISTANT;
             ConversationService.appendMessage(conv, role, "turn " + i, null, null, null);
-        }
+        });
         commitAndReopen();
         var bigContent = ("Lorem ipsum dolor sit amet consectetur adipiscing "
                 + "elit sed do eiusmod tempor incididunt ut labore et dolore "
@@ -460,10 +461,8 @@ class CompactionGateTest extends TransactionalUnitTest {
         configureProviderWithModel("test-model", 2000, 1024);
         var primary = ProviderRegistry.get("test-provider");
         var conv = ConversationService.create(agent, "web", "frames-user");
-        for (int i = 0; i < 25; i++) {
-            ConversationService.appendMessage(conv, i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT,
-                    "turn " + i, null, null, null);
-        }
+        IntStream.range(0, 25).forEach(i -> ConversationService.appendMessage(conv,
+                i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, "turn " + i, null, null, null));
         commitAndReopen();
         var bigContent = ("Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt "
                 + "ut labore et dolore magna aliqua. ").repeat(80);
@@ -536,10 +535,8 @@ class CompactionGateTest extends TransactionalUnitTest {
         var provider = ownProvider(1_000_000);
         var conv = ConversationService.create(agent, "web", "user1");
         try {
-            for (int i = 0; i < 25; i++) {
-                ConversationService.appendMessage(conv, i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT,
-                        "turn " + i, null, null, null);
-            }
+            IntStream.range(0, 25).forEach(i -> ConversationService.appendMessage(conv,
+                    i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, "turn " + i, null, null, null));
             commitAndReopen();
             var primary = ProviderRegistry.get(provider);
             var unit = " alpha bravo charlie delta echo foxtrot golf hotel india juliet";
@@ -610,10 +607,8 @@ class CompactionGateTest extends TransactionalUnitTest {
         var provider = ownProvider(100_000);
         var conv = ConversationService.create(agent, "web", "user1");
         try {
-            for (int i = 0; i < 25; i++) {
-                ConversationService.appendMessage(conv, i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT,
-                        "turn " + i, null, null, null);
-            }
+            IntStream.range(0, 25).forEach(i -> ConversationService.appendMessage(conv,
+                    i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, "turn " + i, null, null, null));
             commitAndReopen();
             var primary = ProviderRegistry.get(provider);
             var unit = " alpha bravo charlie delta echo foxtrot golf hotel india juliet";
@@ -654,10 +649,8 @@ class CompactionGateTest extends TransactionalUnitTest {
         var provider = ownProvider(1_000_000);
         var conv = ConversationService.create(agent, "web", "user1");
         try {
-            for (int i = 0; i < 40; i++) {
-                ConversationService.appendMessage(conv, i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT,
-                        "turn " + i, null, null, null);
-            }
+            IntStream.range(0, 40).forEach(i -> ConversationService.appendMessage(conv,
+                    i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, "turn " + i, null, null, null));
             commitAndReopen();
             var primary = ProviderRegistry.get(provider);
             var current = new MessageHydrator.Hydration(List.of(ChatMessage.system("SP"), ChatMessage.user("hi")),
@@ -707,10 +700,8 @@ class CompactionGateTest extends TransactionalUnitTest {
         var provider = ownProvider(1_000_000);
         var conv = ConversationService.create(agent, "web", "user1");
         try {
-            for (int i = 0; i < 25; i++) {
-                ConversationService.appendMessage(conv, i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT,
-                        "turn " + i, null, null, null);
-            }
+            IntStream.range(0, 25).forEach(i -> ConversationService.appendMessage(conv,
+                    i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, "turn " + i, null, null, null));
             commitAndReopen();
             var primary = ProviderRegistry.get(provider);
             var current = new MessageHydrator.Hydration(List.of(ChatMessage.system("SP"), ChatMessage.user("hi")),

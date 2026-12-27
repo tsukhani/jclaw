@@ -29,6 +29,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1182: the fourth link of the streaming chain — an open breaker on the primary starts the
@@ -702,7 +703,7 @@ class LlmStreamFailoverTest extends UnitTest {
     /** Open a breaker the way an outage does, so the failure class is a plain ServerError. */
     private static void openByFailures(String providerName) {
         var breaker = LlmResilience.breakerFor(providerName);
-        for (var i = 0; i < FAILURES_TO_OPEN; i++) breaker.recordFailure();
+        IntStream.range(0, FAILURES_TO_OPEN).forEach(_ -> breaker.recordFailure());
         assertFalse(breaker.allowRequest(), "the fixture must actually have opened the breaker");
     }
 

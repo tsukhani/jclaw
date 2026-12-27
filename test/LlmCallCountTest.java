@@ -11,6 +11,7 @@ import utils.LatencyTrace;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-882: per-turn {@code llm_call_count} — the measurement basis for the
@@ -115,10 +116,8 @@ class LlmCallCountTest extends UnitTest {
 
         try (var _ = LatencyTrace.bind(trace)) {
             var provider = deadProvider();
-            for (int i = 0; i < 3; i++) {
-                assertThrows(LlmProvider.LlmException.class, () ->
-                        provider.chat("m", List.of(ChatMessage.user("hi")), List.of(), 16, null, channel));
-            }
+            IntStream.range(0, 3).forEach(_ -> assertThrows(LlmProvider.LlmException.class, () ->
+                    provider.chat("m", List.of(ChatMessage.user("hi")), List.of(), 16, null, channel)));
         }
         trace.end();
 

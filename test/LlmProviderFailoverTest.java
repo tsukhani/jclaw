@@ -45,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -167,9 +168,8 @@ class LlmProviderFailoverTest extends UnitTest {
     void aFallbackThatResolvesToThePrimaryIsNoFallback() throws Exception {
         primaryServer = new MockWebServer();
         primaryServer.start();
-        for (var i = 0; i < 4; i++) {
-            primaryServer.enqueue(jsonResponse(500, "{\"error\":\"primary synthetic\"}"));
-        }
+        IntStream.range(0, 4)
+                .forEach(_ -> primaryServer.enqueue(jsonResponse(500, "{\"error\":\"primary synthetic\"}")));
         var primary = openAiPointingAt(primaryServer, "primary");
         // A conversation-level provider override can make the effective primary the agent's own
         // fallback provider; covering for itself would just fail the same way twice.

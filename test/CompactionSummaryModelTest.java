@@ -44,6 +44,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -55,6 +56,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JF-160: an agent whose configured model is the router writes every compaction summary with the router's summarize
@@ -497,8 +500,7 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
 
         // /compact keeps the latest user row, 28, and its reply: rows 0-5, 6-11, 12-17 and 18-23 in chunks of six,
         // then 24-27.
-        var inputs = new ArrayList<String>();
-        for (var request : requests.get(b)) inputs.add(content(request.getAsJsonArray("messages"), 1));
+        var inputs = requests.get(b).stream().map(request -> content(request.getAsJsonArray("messages"), 1)).toList();
         assertEquals(5, inputs.size());
         assertTrue(inputs.getFirst().contains("[USER] Row 4 ") && inputs.getFirst().contains("[ASSISTANT] Row 5 ")
                 && !inputs.getFirst().contains("Row 6 "), "the first chunk ends at row 5");
@@ -536,9 +538,8 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
     }
 
     private static String candidates(String... providers) {
-        var out = new ArrayList<String>();
-        for (var p : providers) out.add("{\"provider\":\"%s\",\"model\":\"%s-model\"}".formatted(p, p));
-        return "[" + String.join(",", out) + "]";
+        return Arrays.stream(providers).map(p -> "{\"provider\":\"%s\",\"model\":\"%s-model\"}".formatted(p, p))
+                .collect(Collectors.joining(",", "[", "]"));
     }
 
     private Agent fixedAgentOnA(String prefix) {
@@ -577,9 +578,8 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
     private static List<ChatMessage> turnOf(ChatMessage system, int rows) {
         var out = new ArrayList<ChatMessage>();
         out.add(system);
-        for (int i = 0; i < rows; i++) {
-            out.add(i % 2 == 0 ? ChatMessage.user("turn " + i) : ChatMessage.assistant("turn " + i));
-        }
+        IntStream.range(0, rows)
+                .forEach(i -> out.add(i % 2 == 0 ? ChatMessage.user("turn " + i) : ChatMessage.assistant("turn " + i)));
         return out;
     }
 
@@ -591,10 +591,8 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
     private static void seed(Conversation conv, int rows, IntFunction<String> content) {
         Tx.run(() -> {
             var managed = (Conversation) Conversation.findById(conv.id);
-            for (int i = 0; i < rows; i++) {
-                ConversationService.appendMessage(managed, i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT,
-                        content.apply(i), null, null, null);
-            }
+            IntStream.range(0, rows).forEach(i -> ConversationService.appendMessage(managed,
+                    i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, content.apply(i), null, null, null));
         });
     }
 
@@ -628,9 +626,7 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
     }
 
     private List<String> models(String provider) {
-        var out = new ArrayList<String>();
-        for (var request : requests.get(provider)) out.add(request.get("model").getAsString());
-        return out;
+        return requests.get(provider).stream().map(request -> request.get("model").getAsString()).toList();
     }
 
     private JsonArray messages(String provider) {
@@ -650,13 +646,8 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
 
     private static List<String> storedModels(Long conversationId) {
         JPA.em().clear();
-        return Tx.run(() -> {
-            var out = new ArrayList<String>();
-            for (Object o : SessionCompaction.find("conversation.id = ?1 ORDER BY id", conversationId).fetch()) {
-                out.add(((SessionCompaction) o).model);
-            }
-            return out;
-        });
+        return Tx.run(() -> SessionCompaction.find("conversation.id = ?1 ORDER BY id", conversationId)
+                .<SessionCompaction>fetch().stream().map(c -> c.model).toList());
     }
 
     private static String text(String content) {

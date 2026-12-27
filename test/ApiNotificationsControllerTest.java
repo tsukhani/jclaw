@@ -9,6 +9,7 @@ import services.AgentService;
 import services.Tx;
 
 import java.time.Instant;
+import java.util.stream.IntStream;
 
 /**
  * Covers the GET /api/notifications list endpoint, which drives the typed
@@ -79,7 +80,7 @@ class ApiNotificationsControllerTest extends FunctionalTest {
     void limitCapsResultCount() {
         login();
         var agentId = Tx.run(() -> AgentService.create("notif-limit", "openrouter", "gpt-4.1").id);
-        for (int i = 0; i < 3; i++) seedNotification(agentId, "n-" + i, false);
+        IntStream.range(0, 3).forEach(i -> seedNotification(agentId, "n-" + i, false));
 
         var resp = GET("/api/notifications?status=all&limit=2");
         assertIsOk(resp);

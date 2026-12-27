@@ -45,6 +45,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.IntFunction;
+import java.util.stream.IntStream;
 
 /**
  * JF-154 end to end: a chat compacts once its prompt reaches the token trigger, however large the window, and the
@@ -371,13 +372,9 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         assertEquals(SessionCompactor.renderTurns(rows.subList(10, 20), 600) + "\n\n" + SessionCompactor.TRANSCRIPT_END,
                 content(requests.get(4).getAsJsonArray("messages").get(1)));
         JPA.em().clear();
-        assertEquals(List.of(SummaryFixture.asSummary("SUMMARY 1"), SummaryFixture.asSummary("SUMMARY 2")), Tx.run(() -> {
-            var out = new ArrayList<String>();
-            for (Object o : SessionCompaction.find("conversation.id = ?1 ORDER BY id", convo.id).fetch()) {
-                out.add(((SessionCompaction) o).summary);
-            }
-            return out;
-        }));
+        assertEquals(List.of(SummaryFixture.asSummary("SUMMARY 1"), SummaryFixture.asSummary("SUMMARY 2")),
+                Tx.run(() -> SessionCompaction.find("conversation.id = ?1 ORDER BY id", convo.id)
+                        .<SessionCompaction>fetch().stream().map(c -> c.summary).toList()));
         assertEquals(rows.get(20).createdAt(), Tx.run(() -> ((Conversation) Conversation.findById(convo.id)).compactionSince));
     }
 
@@ -538,7 +535,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
     private static void seed(Conversation convo, int rows, int chars) {
         Tx.run(() -> {
             var managed = (Conversation) Conversation.findById(convo.id);
-            for (int r = 0; r < rows; r++) {
+            IntStream.range(0, rows).forEach(r -> {
                 var sb = new StringBuilder(chars + 120);
                 sb.append("Row ").append(r).append(' ').append(convo.peerId).append('.');
                 for (int i = 0; sb.length() < chars; i++) {
@@ -547,7 +544,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
                 }
                 if (r % 2 == 0) ConversationService.appendUserMessage(managed, sb.toString());
                 else ConversationService.appendAssistantMessage(managed, sb.toString(), null);
-            }
+            });
         });
     }
 
@@ -622,13 +619,8 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
     /** Every stored row's content, oldest first. */
     private static List<String> storedContents(Long conversationId) {
         JPA.em().clear();
-        return Tx.run(() -> {
-            var out = new ArrayList<String>();
-            for (Object o : Message.find("conversation.id = ?1 ORDER BY createdAt, id", conversationId).fetch()) {
-                out.add(((Message) o).content);
-            }
-            return out;
-        });
+        return Tx.run(() -> Message.find("conversation.id = ?1 ORDER BY createdAt, id", conversationId)
+                .<Message>fetch().stream().map(m -> m.content).toList());
     }
 
     private static List<String> storedRows(Long conversationId) {
@@ -646,9 +638,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
     }
 
     private static List<JsonElement> slice(JsonArray array, int from, int to) {
-        var out = new ArrayList<JsonElement>();
-        for (int i = from; i < to; i++) out.add(array.get(i));
-        return out;
+        return IntStream.range(from, to).mapToObj(array::get).toList();
     }
 
     private static String content(JsonElement message) {

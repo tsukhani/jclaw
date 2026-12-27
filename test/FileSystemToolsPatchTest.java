@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * applyPatch coverage for {@link FileSystemTools}: parser error reporting
@@ -413,7 +414,7 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
     /** JSON-escape a string for embedding in a tool-call arg blob. */
     private static String jsonEscape(String raw) {
         var sb = new StringBuilder("\"");
-        for (int i = 0; i < raw.length(); i++) {
+        IntStream.range(0, raw.length()).forEach(i -> {
             var c = raw.charAt(i);
             switch (c) {
                 case '\\' -> sb.append("\\\\");
@@ -426,7 +427,7 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
                     else sb.append(c);
                 }
             }
-        }
+        });
         sb.append('"');
         return sb.toString();
     }

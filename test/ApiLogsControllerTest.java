@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 class ApiLogsControllerTest extends FunctionalTest {
@@ -307,7 +308,7 @@ class ApiLogsControllerTest extends FunctionalTest {
                 s -> s.category().equals(COMMON) && s.message().contains("Needle"),
                 s -> s.category().equals(COMMON) && AGENT.equals(s.agentId()) && "web".equals(s.channel())
                         && !s.at().isBefore(since) && !s.at().isAfter(until));
-        for (int f = 0; f < filters.size(); f++) {
+        IntStream.range(0, filters.size()).forEach(f -> {
             var expected = newestFirst(seeded, expectations.get(f));
             assertFalse(expected.isEmpty(), "the fixture holds events for " + filters.get(f));
             for (var plan : Plan.values()) {
@@ -318,7 +319,7 @@ class ApiLogsControllerTest extends FunctionalTest {
                 }
                 assertEquals(expected, paged, "pages of 3, " + plan + " " + filters.get(f));
             }
-        }
+        });
     }
 
     @Test

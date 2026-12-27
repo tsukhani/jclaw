@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Functional HTTP tests for ApiConversationsController CRUD and query endpoints.
@@ -1580,7 +1581,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
             var conv = ConversationService.create(agent, "web", "u");
             var ids = new ArrayList<Long>();
             ids.add(conv.id);
-            for (int i = 0; i < count; i++) {
+            IntStream.range(0, count).forEach(i -> {
                 var m = new Message();
                 m.conversation = conv;
                 m.role = MessageRole.ASSISTANT.value;
@@ -1588,7 +1589,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
                 if (i % 3 == 0) m.usageJson = "{\"prompt\":" + i + "}";
                 m.save();
                 ids.add(m.id);
-            }
+            });
             return ids;
         });
     }

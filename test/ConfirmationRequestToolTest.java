@@ -26,7 +26,6 @@ import services.Tx;
 import tools.ConfirmationRequestTool;
 
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
@@ -409,9 +408,7 @@ class ConfirmationRequestToolTest extends UnitTest {
     }
 
     private static List<String> buttonLabels(JsonObject prompt) {
-        var labels = new ArrayList<String>();
-        for (var b : row(prompt)) labels.add(b.getAsJsonObject().get("text").getAsString());
-        return labels;
+        return row(prompt).asList().stream().map(b -> b.getAsJsonObject().get("text").getAsString()).toList();
     }
 
     private static JsonArray row(JsonObject prompt) {

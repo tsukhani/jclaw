@@ -11,6 +11,7 @@ import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * How LoadTestRunner starts, reads and classifies a turn on each path. Only a turn that ends in a {@code complete} frame
@@ -63,20 +64,20 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
 
     private static List<String> turnsOnTheTurnPath(long conversation, int turns) {
         var expected = new ArrayList<String>();
-        for (int t = 0; t < turns; t++) {
+        IntStream.range(0, turns).forEach(t -> {
             expected.add(idle(conversation));
             if (t == 0) expected.add("GET /api/conversations/" + conversation + "/stream");
             expected.add("POST /api/chat/turn " + conversation);
-        }
+        });
         return expected;
     }
 
     private static List<String> turnsOnTheStreamPath(long conversation, int turns) {
         var expected = new ArrayList<String>();
-        for (int t = 0; t < turns; t++) {
+        IntStream.range(0, turns).forEach(_ -> {
             expected.add(idle(conversation));
             expected.add("POST /api/chat/stream " + conversation);
-        }
+        });
         return expected;
     }
 

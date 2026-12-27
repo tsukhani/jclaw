@@ -10,6 +10,7 @@ import tools.HarnessSandbox;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -30,12 +31,9 @@ class DockerSandboxConfigTest extends UnitTest {
     void theRuntimeStageInstallsBubblewrap() throws Exception {
         var dockerfile = Files.readString(root().resolve("Dockerfile"));
         var runtime = dockerfile.substring(dockerfile.indexOf("FROM ubuntu:26.04 AS runtime"));
-        var packages = new ArrayList<String>();
-        for (var install : runtime.split("apt-get install")) {
-            for (var token : install.split("&&")[0].replace("\\\n", " ").trim().split("\\s+")) {
-                packages.add(token);
-            }
-        }
+        var packages = Arrays.stream(runtime.split("apt-get install"))
+                .flatMap(install -> Arrays.stream(install.split("&&")[0].replace("\\\n", " ").trim().split("\\s+")))
+                .toList();
         assertTrue(packages.contains("bubblewrap"), "runtime apt packages: " + packages);
     }
 

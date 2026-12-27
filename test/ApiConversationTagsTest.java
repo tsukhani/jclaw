@@ -565,7 +565,7 @@ class ApiConversationTagsTest extends FunctionalTest {
             return new long[]{newConv(kept, "single"), newConv(kept, "bulk-1"), newConv(kept, "bulk-2"),
                     newConv(kept, "survivor"), newConv(doomed, "with-agent"), doomed.id};
         });
-        for (int i = 0; i < 5; i++) assertIsOk(putTags(seeded[i], "[\"shared\", \"only-" + i + "\"]"));
+        IntStream.range(0, 5).forEach(i -> assertIsOk(putTags(seeded[i], "[\"shared\", \"only-" + i + "\"]")));
 
         assertIsOk(DELETE("/api/conversations/" + seeded[0]));
         // The bulk route and the voice sweep both delete through this one JPQL delete.

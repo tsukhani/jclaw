@@ -37,6 +37,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1300: TypeSafe's JEV as the router's classifier. One request carrying only the truncated
@@ -397,7 +398,8 @@ class JevRouterClassifierTest extends UnitTest {
     @ParameterizedTest
     @ValueSource(ints = {400, 401, 403, 404})
     void aClientErrorIsNotCounted(int status) {
-        for (int i = 0; i < 4; i++) withJev(chain -> reply(chain, status, "{}"), () -> classify(PROMPT, KEY, 0.9));
+        IntStream.range(0, 4)
+                .forEach(_ -> withJev(chain -> reply(chain, status, "{}"), () -> classify(PROMPT, KEY, 0.9)));
         assertEquals(4, requests.size(), "TypeSafe answering with a 4xx never opens the breaker");
         var stats = JevApi.breaker().stats();
         assertEquals(CircuitBreaker.State.CLOSED, stats.state());
@@ -407,7 +409,7 @@ class JevRouterClassifierTest extends UnitTest {
     @ParameterizedTest
     @ValueSource(strings = {"<html>gateway</html>", "{\"model\":\"jev-latest\",\"answers\":{}}"})
     void aMalformedAnswerIsNotCounted(String body) {
-        for (int i = 0; i < 4; i++) withJev(chain -> reply(chain, 200, body), () -> classify(PROMPT, KEY, 0.9));
+        IntStream.range(0, 4).forEach(_ -> withJev(chain -> reply(chain, 200, body), () -> classify(PROMPT, KEY, 0.9)));
         assertEquals(4, requests.size());
         assertEquals(CircuitBreaker.State.CLOSED, JevApi.breaker().state());
         assertEquals(0, JevApi.breaker().stats().failures());

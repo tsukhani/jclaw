@@ -17,8 +17,11 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Behavior coverage for {@link GithubSkillFetcher}: default-branch resolution,
@@ -199,7 +202,7 @@ class GithubSkillFetcherTest extends UnitTest {
     private static String[] blobs(int count) {
         var paths = new String[count];
         paths[0] = "SKILL.md";
-        for (int i = 1; i < count; i++) paths[i] = "references/f" + i + ".md";
+        IntStream.range(1, count).forEach(i -> paths[i] = "references/f" + i + ".md");
         return paths;
     }
 
@@ -207,7 +210,7 @@ class GithubSkillFetcherTest extends UnitTest {
     void aSkillOfFiveHundredFilesIsFetched() {
         server.enqueue(json(200, "{}"));
         server.enqueue(json(200, treeOf(blobs(500))));
-        for (int i = 0; i < 500; i++) server.enqueue(raw(200, "x"));
+        IntStream.range(0, 500).forEach(_ -> server.enqueue(raw(200, "x")));
 
         var result = GithubSkillFetcher.fetch("o", "r", "whatever", stagedDir);
 
@@ -466,12 +469,8 @@ class GithubSkillFetcherTest extends UnitTest {
 
     /** Recursive-tree response with the given paths as type=blob entries. */
     private static String treeOf(String... blobPaths) {
-        var sb = new StringBuilder("{\"tree\":[");
-        for (int i = 0; i < blobPaths.length; i++) {
-            if (i > 0) sb.append(',');
-            sb.append("{\"path\":\"").append(blobPaths[i]).append("\",\"type\":\"blob\"}");
-        }
-        return sb.append("],\"truncated\":false}").toString();
+        return Arrays.stream(blobPaths).map(path -> "{\"path\":\"" + path + "\",\"type\":\"blob\"}")
+                .collect(Collectors.joining(",", "{\"tree\":[", "],\"truncated\":false}"));
     }
 
     private static MockResponse json(int code, String body) {

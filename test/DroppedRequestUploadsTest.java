@@ -126,7 +126,7 @@ class DroppedRequestUploadsTest extends FunctionalTest {
         var first = upload(convo, "first.txt");
         busy(convo, "A", running);
         waits(convo, "Msg 1", first);
-        for (int i = 2; i <= 20; i++) waits(convo, "Msg " + i);
+        IntStream.rangeClosed(2, 20).forEach(i -> waits(convo, "Msg " + i));
         var refused1 = upload(convo, "refused-1.txt");
         var refused2 = upload(convo, "refused-2.txt");
 
@@ -143,7 +143,7 @@ class DroppedRequestUploadsTest extends FunctionalTest {
         var convo = seed("web", "admin");
         var running = upload(convo, "running.txt");
         busy(convo, "A", running);
-        for (int i = 1; i <= 19; i++) waits(convo, "Msg " + i);
+        IntStream.rangeClosed(1, 19).forEach(i -> waits(convo, "Msg " + i));
         var sent = upload(convo, "sent.txt");
 
         var response = POST(route, "application/json", send(convo, "the twentieth", sent));
@@ -205,11 +205,11 @@ class DroppedRequestUploadsTest extends FunctionalTest {
         var running = stageAsChannel(convo);
         busy(convo, "running", running);
         var waiting = new ArrayList<Staged>();
-        for (int i = 1; i <= 20; i++) {
+        IntStream.rangeClosed(1, 20).forEach(i -> {
             var file = stageAsChannel(convo);
             waiting.add(file);
             waits(convo, "Msg " + i, file);
-        }
+        });
         assertEquals(leaves(running, waiting), staged(convo), "twenty may wait: nothing is dropped yet");
 
         var newest = stageAsChannel(convo);
@@ -227,11 +227,11 @@ class DroppedRequestUploadsTest extends FunctionalTest {
         var convo = seed("telegram", "peer-792");
         var restored = new ArrayList<Restored>();
         var files = new ArrayList<Staged>();
-        for (int i = 1; i <= 21; i++) {
+        IntStream.rangeClosed(1, 21).forEach(i -> {
             var file = stageAsChannel(convo);
             files.add(file);
             restored.add(new Restored(message(convo, "R" + i, file), false, Instant.parse("2026-12-07T09:38:26Z")));
-        }
+        });
 
         var started = ConversationQueue.tryAcquireRestoredLine(convo.id, "telegram", restored);
 
@@ -245,11 +245,11 @@ class DroppedRequestUploadsTest extends FunctionalTest {
         var convo = seed("telegram", "peer-792");
         var restored = new ArrayList<Restored>();
         var files = new ArrayList<Staged>();
-        for (int i = 1; i <= 22; i++) {
+        IntStream.rangeClosed(1, 22).forEach(i -> {
             var file = stageAsChannel(convo);
             files.add(file);
             restored.add(new Restored(message(convo, "R" + i, file), false, Instant.parse("2026-12-07T09:38:26Z")));
-        }
+        });
 
         var started = ConversationQueue.tryAcquireRestoredLine(convo.id, "telegram", restored);
 
@@ -377,7 +377,7 @@ class DroppedRequestUploadsTest extends FunctionalTest {
         // The folder lists in hash order: with nine beside it, a delete loop that stops at the stuck one leaves some of
         // them nine times in ten.
         var bFiles = new ArrayList<Staged>();
-        for (int i = 0; i < 9; i++) bFiles.add(stageAsChannel(convo));
+        IntStream.range(0, 9).forEach(_ -> bFiles.add(stageAsChannel(convo)));
         bFiles.add(4, stuck);
         waits(convo, "B", bFiles.toArray(Staged[]::new));
         var cCancel = new AtomicBoolean();
@@ -398,7 +398,7 @@ class DroppedRequestUploadsTest extends FunctionalTest {
         var convo = seed("web", "admin");
         var running = upload(convo, "running.txt");
         busy(convo, "A", running);
-        for (int i = 1; i <= 20; i++) waits(convo, "Msg " + i);
+        IntStream.rangeClosed(1, 20).forEach(i -> waits(convo, "Msg " + i));
         var stuck = stuck(convo);
         var loose = upload(convo, "loose.txt");
         var response = new AtomicReference<Http.Response>();

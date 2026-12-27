@@ -34,6 +34,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 /**
  * Chat's Queue panel on the server's line (JF-228): pause, resume, move, cancel and Run now, the limit of 20 a Chat send
@@ -566,7 +567,7 @@ class ConversationQueueLineTest extends UnitTest {
     void theTwentiethChatSendQueuesAndTheTwentyFirstIsRefusedDroppingNothing() {
         long convId = conversation(22821L);
         busyWith(convId, "A");
-        for (int i = 1; i < 20; i++) ConversationQueue.tryAcquire(convId, web("Msg " + i));
+        IntStream.range(1, 20).forEach(i -> ConversationQueue.tryAcquire(convId, web("Msg " + i)));
         ConversationQueue.setPaused(convId, id(convId, "Msg 1"), true);
 
         assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convId, web("Msg 20"), null),
@@ -583,7 +584,7 @@ class ConversationQueueLineTest extends UnitTest {
     void aCanceledRequestFreesItsPlace() {
         long convId = conversation(22822L);
         busyWith(convId, "A");
-        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convId, web("Msg " + i));
+        IntStream.rangeClosed(1, 20).forEach(i -> ConversationQueue.tryAcquire(convId, web("Msg " + i)));
         ConversationQueue.cancel(convId, id(convId, "Msg 7"));
 
         assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convId, web("Msg 21"), null));
@@ -593,7 +594,7 @@ class ConversationQueueLineTest extends UnitTest {
     void aSubagentResultArrivingAtTheLimitWaitsAndDropsNoRequest() {
         long convId = conversation(22823L);
         busyWith(convId, "A");
-        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convId, web("Msg " + i));
+        IntStream.rangeClosed(1, 20).forEach(i -> ConversationQueue.tryAcquire(convId, web("Msg " + i)));
 
         assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convId,
                 new QueuedMessage("", "web", "admin", agent, true), null));
@@ -607,7 +608,7 @@ class ConversationQueueLineTest extends UnitTest {
     void aWebConversationsFullLineDropsNoRequestForAMessageFromAnotherChannel() {
         long convId = conversation(22824L);
         busyWith(convId, "A");
-        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convId, web("Msg " + i));
+        IntStream.rangeClosed(1, 20).forEach(i -> ConversationQueue.tryAcquire(convId, web("Msg " + i)));
         ConversationQueue.setPaused(convId, id(convId, "Msg 1"), true);
 
         assertEquals(ConversationQueue.NOT_ACQUIRED,
@@ -623,7 +624,7 @@ class ConversationQueueLineTest extends UnitTest {
     void aResultArrivingAtAChannelConversationsFullLineDropsItsOldestMessage() {
         long convId = conversation(22849L);
         assertTrue(ConversationQueue.tryAcquireOwnership(convId, telegram("T0"), new AtomicBoolean()) >= 0);
-        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convId, telegram("T" + i));
+        IntStream.rangeClosed(1, 20).forEach(i -> ConversationQueue.tryAcquire(convId, telegram("T" + i)));
 
         assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convId,
                 new QueuedMessage("", "telegram", "4242", agent, true), null));
@@ -638,7 +639,7 @@ class ConversationQueueLineTest extends UnitTest {
     void aChatSendIntoAChannelConversationsFullLineDropsItsOldestMessageRatherThanBeRefused() {
         long convId = conversation(22840L);
         assertTrue(ConversationQueue.tryAcquireOwnership(convId, telegram("T0"), new AtomicBoolean()) >= 0);
-        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convId, telegram("T" + i));
+        IntStream.rangeClosed(1, 20).forEach(i -> ConversationQueue.tryAcquire(convId, telegram("T" + i)));
 
         assertEquals(ConversationQueue.NOT_ACQUIRED, fromChat(convId, "telegram", "From Chat"),
                 "the Queue panel is not offered here, so a refusal would leave only /queue clear");
@@ -653,9 +654,8 @@ class ConversationQueueLineTest extends UnitTest {
     void aChatSendIntoATelegramConversationWhereOnlyChatSendsWaitDropsTheOldestRatherThanBeRefused() {
         long convId = conversation(22843L);
         assertTrue(ConversationQueue.tryAcquireOwnership(convId, telegram("T0"), new AtomicBoolean()) >= 0);
-        for (int i = 1; i <= 19; i++) {
-            assertEquals(ConversationQueue.NOT_ACQUIRED, fromChat(convId, "telegram", "Msg " + i));
-        }
+        IntStream.rangeClosed(1, 19)
+                .forEach(i -> assertEquals(ConversationQueue.NOT_ACQUIRED, fromChat(convId, "telegram", "Msg " + i)));
 
         assertEquals(ConversationQueue.NOT_ACQUIRED, fromChat(convId, "telegram", "Msg 20"), "the twentieth waits");
         assertEquals(List.of("Msg 1", "Msg 20"), List.of(line(convId).getFirst(), line(convId).getLast()),
@@ -675,7 +675,7 @@ class ConversationQueueLineTest extends UnitTest {
         assertTrue(ConversationQueue.tryAcquireOwnership(convId, telegram("T0"), new AtomicBoolean()) >= 0);
         assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convId,
                 new QueuedMessage("", "telegram", "4242", agent, true), null));
-        for (int i = 1; i <= 19; i++) ConversationQueue.tryAcquire(convId, telegram("T" + i));
+        IntStream.rangeClosed(1, 19).forEach(i -> ConversationQueue.tryAcquire(convId, telegram("T" + i)));
 
         assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convId, telegram("T20"), null));
 
@@ -697,7 +697,7 @@ class ConversationQueueLineTest extends UnitTest {
         BackgroundCompletion.whenUnread(notice, sentOn::countDown);
         assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convo.id, "telegram",
                 QueuedMessage.wake(convo, agent, notice), null, null));
-        for (int i = 1; i <= 19; i++) ConversationQueue.tryAcquire(convo.id, telegram("T" + i));
+        IntStream.rangeClosed(1, 19).forEach(i -> ConversationQueue.tryAcquire(convo.id, telegram("T" + i)));
         assertEquals(20, ConversationQueue.getQueueSize(convo.id), "test precondition: the wake and nineteen wait");
 
         assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convo.id, telegram("T20"), null));
@@ -800,7 +800,7 @@ class ConversationQueueLineTest extends UnitTest {
         var queuedAt = Instant.parse("2026-12-05T07:39:05Z");
         var restored = new ArrayList<Restored>();
         restored.add(new Restored(web("R1"), true, queuedAt));
-        for (int i = 2; i <= 20; i++) restored.add(new Restored(web("R" + i), false, queuedAt));
+        IntStream.rangeClosed(2, 20).forEach(i -> restored.add(new Restored(web("R" + i), false, queuedAt)));
 
         assertNull(ConversationQueue.tryAcquireRestoredLine(convId, "web", restored), "a turn holds the conversation");
 
@@ -817,7 +817,7 @@ class ConversationQueueLineTest extends UnitTest {
         ConversationQueue.tryAcquire(convId, telegram("Since the restart"));
         var queuedAt = Instant.parse("2026-12-05T07:39:05Z");
         var restored = new ArrayList<Restored>();
-        for (int i = 1; i <= 20; i++) restored.add(new Restored(telegram("R" + i), false, queuedAt));
+        IntStream.rangeClosed(1, 20).forEach(i -> restored.add(new Restored(telegram("R" + i), false, queuedAt)));
 
         assertNull(ConversationQueue.tryAcquireRestoredLine(convId, "telegram", restored));
 
@@ -834,7 +834,7 @@ class ConversationQueueLineTest extends UnitTest {
         ConversationQueue.tryAcquire(convId, web("Since the restart"));
         var queuedAt = Instant.parse("2026-12-05T07:39:05Z");
         var restored = new ArrayList<Restored>();
-        for (int i = 1; i <= 20; i++) restored.add(new Restored(web("R" + i), false, queuedAt));
+        IntStream.rangeClosed(1, 20).forEach(i -> restored.add(new Restored(web("R" + i), false, queuedAt)));
 
         assertNull(ConversationQueue.tryAcquireRestoredLine(convId, "telegram", restored));
 

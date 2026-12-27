@@ -29,6 +29,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * The hourly rollup {@code CompressionMetrics} keeps beside the raw compression rows (JF-659): which group an
@@ -156,16 +157,13 @@ class CompressionRollupTest extends UnitTest {
         var start = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(writers);
         try {
-            var done = new ArrayList<Future<?>>();
-            for (int w = 0; w < writers; w++) {
-                done.add(pool.submit(() -> {
-                    start.await();
-                    for (int i = 0; i < each; i++) {
-                        CompressionMetrics.record(guard("jf659-race", "web", 7, HOUR.plusSeconds(i)));
-                    }
-                    return null;
-                }));
-            }
+            var done = IntStream.range(0, writers).mapToObj(_ -> pool.submit(() -> {
+                start.await();
+                for (int i = 0; i < each; i++) {
+                    CompressionMetrics.record(guard("jf659-race", "web", 7, HOUR.plusSeconds(i)));
+                }
+                return null;
+            })).toList();
             start.countDown();
             for (var f : done) f.get();
         } finally {
@@ -206,7 +204,8 @@ class CompressionRollupTest extends UnitTest {
     void aRebuildCountsTheRowsAReleaseWithoutTheRollupSaved() {
         CompressionMetrics.record(compression("jf659-old", "web", null, null, 100, 10, HOUR));
         Tx.run(() -> {
-            for (int i = 0; i < 3; i++) compression("jf659-old", "web", null, null, 100, 10, HOUR.plusSeconds(i)).save();
+            IntStream.range(0, 3)
+                    .forEach(i -> compression("jf659-old", "web", null, null, 100, 10, HOUR.plusSeconds(i)).save());
         });
 
         assertEquals(new Rebuilt(1, 4), CompressionMetrics.reconcileRollup());
@@ -318,7 +317,7 @@ class CompressionRollupTest extends UnitTest {
         ExecutorService pool = Executors.newFixedThreadPool(5);
         try {
             var writers = new ArrayList<Future<?>>();
-            for (int w = 0; w < 4; w++) {
+            IntStream.range(0, 4).forEach(w -> {
                 var agent = "jf659-live-" + (w % 2);
                 writers.add(pool.submit(() -> {
                     start.await();
@@ -328,7 +327,7 @@ class CompressionRollupTest extends UnitTest {
                     }
                     return null;
                 }));
-            }
+            });
             var rebuilds = pool.submit(() -> {
                 start.await();
                 int rebuilt = 0;
@@ -435,9 +434,8 @@ class CompressionRollupTest extends UnitTest {
 
     @Test
     void anHourShortIsTheOnlyHourRebuiltAndTheOtherHoursAreUntouched() {
-        for (int h = 0; h < 3; h++) {
-            CompressionMetrics.record(compression("jf907-a", "web", "exec", "h1", 100, 10, HOUR.plus(h, ChronoUnit.HOURS)));
-        }
+        IntStream.range(0, 3).forEach(h -> CompressionMetrics.record(
+                compression("jf907-a", "web", "exec", "h1", 100, 10, HOUR.plus(h, ChronoUnit.HOURS))));
         var middle = HOUR.plus(1, ChronoUnit.HOURS);
         saveRawOnly(compression("jf907-a", "web", "exec", "h1", 200, 20, middle.plusSeconds(5)));
         saveRawOnly(compression("jf907-a", "tg", "exec", "h1", 300, 30, middle.plusSeconds(6)));
@@ -486,9 +484,8 @@ class CompressionRollupTest extends UnitTest {
 
     @Test
     void anHourShortAfterACutoffIsRebuiltAndTheHoursBeforeTheCutoffAreKept() {
-        for (int h = 0; h < 3; h++) {
-            CompressionMetrics.record(compression("jf907-b", "web", "exec", "h1", 100, 10, HOUR.plus(h, ChronoUnit.HOURS)));
-        }
+        IntStream.range(0, 3).forEach(h -> CompressionMetrics.record(
+                compression("jf907-b", "web", "exec", "h1", 100, 10, HOUR.plus(h, ChronoUnit.HOURS))));
         deleteRawBefore(HOUR.plus(1, ChronoUnit.HOURS));
         var last = HOUR.plus(2, ChronoUnit.HOURS);
         saveRawOnly(compression("jf907-b", "web", "exec", "h1", 100, 10, last.plusSeconds(1)));

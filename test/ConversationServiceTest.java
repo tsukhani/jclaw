@@ -32,6 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -601,16 +602,14 @@ class ConversationServiceTest extends TransactionalUnitTest {
 
     /** Saves {@code rows} system rows into {@code id} as a writer off the turn's row lock does, each committed. */
     private static void countLater(long id, int rows) {
-        for (int i = 0; i < rows; i++) {
-            SeparateTx.run(() -> {
-                var row = new Message();
-                row.conversation = ConversationService.findById(id);
-                row.role = MessageRole.SYSTEM.value;
-                row.content = "An edit waits for approval.";
-                row.save();
-                ConversationService.countLater(id);
-            });
-        }
+        IntStream.range(0, rows).forEach(_ -> SeparateTx.run(() -> {
+            var row = new Message();
+            row.conversation = ConversationService.findById(id);
+            row.role = MessageRole.SYSTEM.value;
+            row.content = "An edit waits for approval.";
+            row.save();
+            ConversationService.countLater(id);
+        }));
     }
 
     private static Row stored(long id) {

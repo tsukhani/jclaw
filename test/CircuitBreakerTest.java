@@ -96,7 +96,7 @@ class CircuitBreakerTest extends UnitTest {
     @Test
     void aStreakOpensTheBreakerWhileTheRateIsStillBelowThreshold() {
         var cb = new CircuitBreaker(CircuitBreaker.Config.of(100, 0.5, 100, 60_000).withConsecutiveFailures(3));
-        for (var i = 0; i < 50; i++) cb.recordSuccess();
+        IntStream.range(0, 50).forEach(_ -> cb.recordSuccess());
         cb.recordFailure();
         cb.recordFailure();
         assertEquals(CircuitBreaker.State.CLOSED, cb.state());

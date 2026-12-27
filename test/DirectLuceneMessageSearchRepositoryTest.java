@@ -30,6 +30,7 @@ import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Live JPA + Lucene round-trip for {@link DirectLuceneMessageSearchRepository}.
@@ -226,9 +227,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     @Test
     void limitCapsResultCount() throws Exception {
         repo.init();
-        for (int i = 0; i < 5; i++) {
-            seedMessage("alpha beta gamma " + i);
-        }
+        IntStream.range(0, 5).forEach(i -> seedMessage("alpha beta gamma " + i));
         var hits = repo.search("alpha", 3);
         assertEquals(3, hits.size(), "limit=3 must cap the result count");
     }
@@ -735,14 +734,14 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
             a.save();
             var conv = ConversationService.create(a, "web", "u-" + System.nanoTime());
             var ids = new ArrayList<Long>();
-            for (int i = 0; i < n; i++) {
+            IntStream.range(0, n).forEach(i -> {
                 var m = new Message();
                 m.conversation = conv;
                 m.role = MessageRole.USER.value;
                 m.content = token + " row" + i;
                 m.save();
                 ids.add(m.id);
-            }
+            });
             return ids;
         });
     }

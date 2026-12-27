@@ -12,6 +12,7 @@ import services.compression.ContentHash;
 
 import java.time.Duration;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.IntStream;
 
 
 /**
@@ -77,13 +78,12 @@ class CodeCompressorTest extends UnitTest {
     @Test
     void javaAchievesAtLeastFortyPercentOnBodyHeavyListing() {
         var sb = new StringBuilder("package x;\n\npublic class Big {\n");
-        for (int i = 0; i < 6; i++) {
+        IntStream.range(0, 6).forEach(i -> {
             sb.append("    public int m").append(i).append("(int a, int b) {\n");
-            for (int j = 0; j < 12; j++) {
-                sb.append("        int v").append(j).append(" = a * ").append(j).append(" + b - ").append(j).append(";\n");
-            }
+            IntStream.range(0, 12).forEach(j -> sb.append("        int v").append(j).append(" = a * ").append(j)
+                    .append(" + b - ").append(j).append(";\n"));
             sb.append("        return a + b;\n    }\n");
-        }
+        });
         sb.append("}\n");
         var java = sb.toString();
 
@@ -249,9 +249,8 @@ class CodeCompressorTest extends UnitTest {
     @Test
     void unparseableJavaReportsADegradedResult() {
         var broken = new StringBuilder("package x;\npublic class X {\n    void broken( {{{ not valid ;;;\n");
-        for (int i = 0; i < 20; i++) {
-            broken.append("        some garbage line ").append(i).append(" with filler text\n");
-        }
+        IntStream.range(0, 20)
+                .forEach(i -> broken.append("        some garbage line ").append(i).append(" with filler text\n"));
         broken.append("}\n");
 
         var result = compressor.compress(broken.toString(), Language.JAVA);

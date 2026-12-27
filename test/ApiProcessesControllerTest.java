@@ -122,11 +122,8 @@ class ApiProcessesControllerTest extends FunctionalTest {
 
     private static List<Long> pids(Http.Response response) {
         assertIsOk(response);
-        var pids = new ArrayList<Long>();
-        for (var entry : JsonParser.parseString(getContent(response)).getAsJsonArray().asList()) {
-            pids.add(entry.getAsJsonObject().get("pid").getAsLong());
-        }
-        return pids;
+        return JsonParser.parseString(getContent(response)).getAsJsonArray().asList().stream()
+                .map(entry -> entry.getAsJsonObject().get("pid").getAsLong()).toList();
     }
 
     private static void awaitGone(String command) {
