@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Compares Sonar's own Java rules that are off in JClaw's quality profile with the list that says why each is
-// (JF-1436). The profile is a copy with no parent, so a rule a Sonar upgrade brings stays off until someone decides.
+// Compares Sonar's own Java rules that are off in JClaw's quality profile, and those Sonar has removed, with the list
+// that answers for each (JF-1436). The profile is a copy with no parent, so a rule a Sonar upgrade brings stays off until
+// someone decides, and one an upgrade removes leaves the profile without a word: 18 did on 2026-11-19.
 // Contract and exit codes: bin/README.md.
 
 import { readFileSync } from "node:fs";
@@ -21,19 +22,19 @@ export function sonarFrom(claudeJson) {
   return { base: env.SONARQUBE_URL.replace(/\/+$/, ""), token: env.SONARQUBE_TOKEN };
 }
 
-/** The rule keys the list names. Throws on a line without a reason, or a key named twice. */
+/** Each rule key the list names, with its reason. Throws on a line without a reason, or a key named twice. */
 export function listedRules(text) {
-  const keys = new Set();
+  const reasons = new Map();
   for (const line of text.split("\n")) {
     if (!line.trim() || line.startsWith("#")) continue;
     const [names, reason] = line.split(" | ");
     if (!reason?.trim()) throw new Error(`no reason on the line "${line}"`);
     for (const key of names.split(" ")) {
-      if (keys.has(key)) throw new Error(`${key} is listed twice`);
-      keys.add(key);
+      if (reasons.has(key)) throw new Error(`${key} is listed twice`);
+      reasons.set(key, reason.trim());
     }
   }
-  return keys;
+  return reasons;
 }
 
 async function run(configPath, listPath) {
@@ -56,17 +57,26 @@ async function run(configPath, listPath) {
     const { profiles } = await get("/api/qualityprofiles/search", { language: "java" });
     const profile = profiles.find((p) => p.name === PROFILE);
     if (!profile) return { code: 2, lines: [`Sonar has no Java profile named ${PROFILE}`] };
-    const off = new Map();
-    for (let page = 1, total = 1; (page - 1) * PAGE < total; page++) {
-      const found = await get("/api/rules/search", { qprofile: profile.key, activation: "false", repositories: "java",
-        statuses: "READY,BETA", is_template: "false", f: "name", ps: PAGE, p: page });
-      total = found.total ?? found.paging.total;
-      for (const rule of found.rules) off.set(rule.key.replace("java:", ""), rule.name);
-    }
-    const undecided = [...off].filter(([key]) => !listed.has(key)).map(([key, name]) => `undecided: ${key} ${name}`);
-    const on = [...listed].filter((key) => !off.has(key)).map((key) => `listed as off, but on or gone: ${key}`);
-    const lines = [...undecided, ...on];
-    return lines.length ? { code: 1, lines } : { code: 0, lines: [`All ${off.size} Java rules that are off have a reason.`] };
+    const rules = async (which) => {
+      const names = new Map();
+      for (let page = 1, total = 1; (page - 1) * PAGE < total; page++) {
+        const found = await get("/api/rules/search",
+          { ...which, repositories: "java", is_template: "false", f: "name", ps: PAGE, p: page });
+        total = found.total ?? found.paging.total;
+        for (const rule of found.rules) names.set(rule.key.replace("java:", ""), rule.name);
+      }
+      return names;
+    };
+    const off = await rules({ qprofile: profile.key, activation: "false", statuses: "READY,BETA" });
+    const removed = await rules({ statuses: "REMOVED" });
+    const listedAsRemoved = (key) => listed.get(key)?.startsWith("removed") ?? false;
+    const lines = [
+      ...[...off].filter(([key]) => !listed.has(key) || listedAsRemoved(key)).map(([key, name]) => `undecided: ${key} ${name}`),
+      ...[...removed].filter(([key]) => !listedAsRemoved(key)).map(([key, name]) => `removed by Sonar: ${key} ${name}`),
+      ...[...listed.keys()].filter((key) => !off.has(key) && !removed.has(key)).map((key) => `listed, but on or gone: ${key}`),
+    ];
+    return lines.length ? { code: 1, lines }
+      : { code: 0, lines: [`All ${off.size} Java rules that are off have a reason, and the ${removed.size} Sonar removed.`] };
   } catch (error) {
     return { code: 2, lines: [`Sonar could not be asked: ${error.message}`] };
   }

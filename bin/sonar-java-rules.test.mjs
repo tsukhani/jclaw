@@ -47,26 +47,50 @@ async function compare(list, answer) {
   }
 }
 
-const sonar = (off) => (url) => {
+const sonar = (off, removed = []) => (url) => {
   if (url.pathname === "/api/qualityprofiles/search") {
     return [200, { profiles: [{ name: "Sonar way", key: "built-in" }, { name: "JClaw Java", key: "ours" }] }];
   }
   const page = Number(url.searchParams.get("p"));
   const size = Number(url.searchParams.get("ps"));
-  return [200, { total: off.length, rules: off.slice((page - 1) * size, page * size) }];
+  const rules = url.searchParams.get("statuses") === "REMOVED" ? removed : off;
+  return [200, { total: rules.length, rules: rules.slice((page - 1) * size, page * size) }];
 };
 
 test("every rule that is off has a reason: exit 0, asking for JClaw's own profile", async () => {
   const { code, stdout, stderr, asked } = await compare("# why\nS1 S2 | a house style\n", sonar([rule(1), rule(2)]));
-  deepStrictEqual({ code, stdout, stderr }, { code: 0, stdout: "All 2 Java rules that are off have a reason.\n", stderr: "" });
+  deepStrictEqual({ code, stdout, stderr },
+    { code: 0, stdout: "All 2 Java rules that are off have a reason, and the 0 Sonar removed.\n", stderr: "" });
   deepStrictEqual(asked[1], { path: "/api/rules/search", auth: `Bearer ${TOKEN}`, qprofile: "ours", activation: "false",
     repositories: "java", statuses: "READY,BETA", is_template: "false", f: "name", ps: "500", p: "1" });
+  deepStrictEqual(asked[2], { path: "/api/rules/search", auth: `Bearer ${TOKEN}`,
+    repositories: "java", statuses: "REMOVED", is_template: "false", f: "name", ps: "500", p: "1" });
+});
+
+test("a rule Sonar removed is named until the list says what covers it", async () => {
+  const gone = [rule(7), rule(8)];
+  const silent = await compare("S1 | a house style\nS7 | removed; the compiler covers it\n", sonar([rule(1)], gone));
+  deepStrictEqual([silent.code, silent.stdout], [1, "removed by Sonar: S8 Rule 8\n"]);
+  const answered = await compare("S1 | a house style\nS7 S8 | removed; the compiler covers it\n", sonar([rule(1)], gone));
+  deepStrictEqual([answered.code, answered.stdout],
+    [0, "All 1 Java rules that are off have a reason, and the 2 Sonar removed.\n"]);
+});
+
+test("a rule listed as off that Sonar has since removed is named, and so is one listed as removed that is back", async () => {
+  const { code, stdout } = await compare("S1 | a house style\nS2 | removed; the compiler covers it\n", sonar([rule(2)], [rule(1)]));
+  deepStrictEqual({ code, stdout },
+    { code: 1, stdout: "undecided: S2 Rule 2\nremoved by Sonar: S1 Rule 1\n" });
+});
+
+test("a rule listed as removed that Sonar no longer knows, or has on, is a line to delete", async () => {
+  const { code, stdout } = await compare("S2 | removed; the compiler covers it\n", sonar([]));
+  deepStrictEqual({ code, stdout }, { code: 1, stdout: "listed, but on or gone: S2\n" });
 });
 
 test("a rule nobody decided on, and one the list calls off that is on, are each named: exit 1", async () => {
   const { code, stdout } = await compare("S1 | a house style\nS3 | a limit\n", sonar([rule(1), rule(2)]));
   deepStrictEqual({ code, stdout },
-    { code: 1, stdout: "undecided: S2 Rule 2\nlisted as off, but on or gone: S3\n" });
+    { code: 1, stdout: "undecided: S2 Rule 2\nlisted, but on or gone: S3\n" });
 });
 
 test("a rule past the first page of 500 is still compared", async () => {
@@ -91,7 +115,7 @@ test("a line with no reason and a rule listed twice are refused", () => {
 });
 
 test("the tracked list reads whole", () => {
-  strictEqual(listedRules(readFileSync(new URL("../.claude/audit/sonar-java-rules-off.txt", import.meta.url), "utf8")).has("S3437"), true);
+  strictEqual(listedRules(readFileSync(new URL("../.claude/audit/sonar-java-rules-off.txt", import.meta.url), "utf8")).get("S3437").includes("database"), true);
 });
 
 test("a config with no sonarqube address or token gives nothing to ask", () => {

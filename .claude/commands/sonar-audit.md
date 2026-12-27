@@ -16,7 +16,7 @@ argument-hint: "[empty | accepted | false-positive | rules | <rule-key> | <path>
 
 - *(empty)* → every issue resolved as ACCEPTED or FALSE_POSITIVE, and the undecided rules.
 - `accepted` or `false-positive` → only that status.
-- `rules` → only the undecided rules (Phase 3), as after a Sonar upgrade.
+- `rules` → only the undecided and removed rules (Phase 3), as after a Sonar upgrade.
 - a rule key (e.g. `java:S3776`) → only that rule's marks, of both statuses.
 - a path (e.g. `app/services`, `frontend/components/settings`) → only marks on files under it.
 
@@ -55,11 +55,13 @@ JClaw's Java profile is a copy with no parent, so a rule a Sonar upgrade brings 
 - **ON** — with the hits to fix first, since Jenkins passes `main` only with no open issue, or none.
 - **OFF** — with the reason, as the line the list would carry. That a rule reports late, or that nothing checks it before Sonar does, is no reason.
 
-A rule listed as off that is on, or gone from Sonar, is a line to delete.
+For each it names as removed by Sonar, which nothing can turn back on, find what else here checks the same thing (Error Prone, NullAway, `MustBeClosed`, an ArchUnit or conformance test) and give the line the list would carry, starting with `removed`. When nothing does, say so and what could, since a rule that was on and vanished is a gap nobody chose.
+
+A listed rule that is on, or gone without Sonar calling it removed, is a line to delete.
 
 **Phase 4 — Report**
 
-4. Lead with the totals: issues audited, how many are recommended KEEP, CORRECT, FIX and REDESIGN, and how many rules are undecided, each named with its recommendation.
+4. Lead with the totals: issues audited, how many are recommended KEEP, CORRECT, FIX and REDESIGN, and how many rules are undecided or removed by Sonar, each named with its recommendation.
 5. Then one table per status in scope, a row per rule: the count, the split across the four recommendations, and the shared reason for each KEEP group. Under it, every CORRECT, FIX and REDESIGN issue with its key, file and line, the reason, and for a FIX the change, the files, the covering tests and the risk.
 6. When an earlier report exists in `tmp/sonar-audit/`, say what changed since it: marks added, marks Sonar has since closed, and recommendations that moved.
 7. Save the full report as `tmp/sonar-audit/<YYYY-MM-DD>.md` (gitignored, so it stays in this clone), and print the totals and the FIX and REDESIGN lists in the conversation. End by offering the next steps the report supports, such as `/sonar <rule-key>` for a FIX group, without starting any of them.
