@@ -21,6 +21,10 @@ class SecretRedactorTest extends UnitTest {
 
     private static final String KEY = "0123456789abcdef0123456789abcdef";
 
+    // Made up, and kept in two literals: written whole it has the shape GitHub's push protection refuses.
+    private static final String BOT_ID = "123456789";
+    private static final String BOT_SECRET = "AAEhBP0av18zrZ-abcdefghijklmnopqr_-";
+
     private static void assertMasked(String text, String secret, String kept) {
         var out = SecretRedactor.redact(text);
         assertFalse(out.contains(secret), "the value must be gone: " + out);
@@ -112,7 +116,7 @@ class SecretRedactorTest extends UnitTest {
     @ValueSource(strings = {
             "password", "secret", "token", "api_key", "authorization", "cookie", "x-a-key", "A_KEY", "bearer ", " --token ",
             "sshpass -p", "://a:", " -u a:", " -u a:b", "\"key\":\"", "?key", "&key=a", "?key=a#", "sk-", "eyJaaaaaaaa-",
-            "-----BEGIN PRIVATE KEY-----", "12345678:", "\\\\\\\\", "password=\"", "password: \"a ", "password=a\n", "password=''",
+            "-----BEGIN PRIVATE KEY-----", "12345678:", "/bot12345678:", "\\\\\\\\", "password=\"", "password: \"a ", "password=a\n", "password=''",
             "token: ", "\"x\":\"y\",", "'", "x'\\''", "X-Api-Key: a\\\"", "credentials=", "credentials\":"})
     void aTextThatRepeatsATriggerIsScannedInLinearTime(String trigger) throws Exception {
         assertScannedInLinearTime(trigger);
@@ -490,5 +494,43 @@ class SecretRedactorTest extends UnitTest {
         }
         assertEquals("[redacted] ", SecretRedactor.redactShapes("12345678:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawz "), "8 digits is the shortest bot id");
         assertEquals("[redacted] ", SecretRedactor.redactShapes("1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawz "), "10 the longest");
+    }
+
+    /** What a log line and a tool result make of {@code text}: {@code redact} first, then {@code redactShapes}. */
+    private static List<String> bothPaths(String text) {
+        return List.of(SecretRedactor.redact(text), SecretRedactor.redactShapes(text));
+    }
+
+    /** Telegram takes the token in the path, right after {@code /bot}, so there it follows a letter (JF-1616). */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "Failed to connect to https://api.telegram.org/bot%s/deleteWebhook",
+            "POST /bot%s/getUpdates?offset=7: 502",
+            "/file/bot%s/photos/a.jpg",
+            "https://api.telegram.org/bot%s",
+            "args: {\"command\":\"curl \\\"https://api.telegram.org/bot%s/getMe\\\" -m 5\"}"})
+    void aBotTokenInATelegramAddressIsMaskedAndTheRestOfTheAddressStays(String address) {
+        var masked = address.formatted(SecretRedactor.MASK);
+        assertEquals(List.of(masked, masked), bothPaths(address.formatted(BOT_ID + ":" + BOT_SECRET)));
+    }
+
+    @Test
+    void aBotIdInATelegramAddressHas8To10Digits() {
+        var masked = "/bot" + SecretRedactor.MASK + "/getMe";
+        for (var id : List.of("12345678", "1234567890")) {
+            assertEquals(List.of(masked, masked), bothPaths("/bot" + id + ":" + BOT_SECRET + "/getMe"), id);
+        }
+        for (var id : List.of("1234567", "12345678901")) {
+            var text = "/bot" + id + ":" + BOT_SECRET + "/getMe";
+            assertEquals(List.of(text, text), bothPaths(text), id);
+        }
+    }
+
+    @Test
+    void textThatOnlyResemblesABotTokenInATelegramAddressStays() {
+        for (var text : List.of("/bot" + BOT_ID + ":" + BOT_SECRET.substring(1) + "/getMe",
+                "/robot" + BOT_ID + ":" + BOT_SECRET + "/getMe", "/user" + BOT_ID + ":" + BOT_SECRET + "/getMe")) {
+            assertEquals(List.of(text, text), bothPaths(text));
+        }
     }
 }

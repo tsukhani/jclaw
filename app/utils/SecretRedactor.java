@@ -115,12 +115,13 @@ public final class SecretRedactor {
     private static final String AWS_KEY_ID = "AKIA[0-9A-Z]{16}";
     // The first segment is bounded because a start can recur inside the run it scans; the later ones cannot hold a start.
     private static final String JWT = "eyJ[A-Za-z0-9_-]{8,512}+\\.[A-Za-z0-9_-]{8,}+\\.[A-Za-z0-9_-]{8,}+";
-    private static final String TELEGRAM_BOT_KEY = "\\d{8,10}:[A-Za-z0-9_-]{35}";
+    // The one format that may follow a letter: a Bot API address holds it as /bot<token>/getMe.
+    private static final String TELEGRAM_BOT_KEY = "(?:(?<!\\w)|(?<=/bot))\\d{8,10}:[A-Za-z0-9_-]{35}";
     private static final String PEM_PRIVATE_KEY = "-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[^-]*+(?:-----END [A-Z ]{0,40}PRIVATE KEY-----)?";
 
     /** One pass over every format: where two overlap the leftmost takes the whole run, which separate passes would split. */
     private static final Pattern TOKEN_SHAPE = Pattern.compile("(?<!\\w)(?:" + OPENAI_KEY + "|" + GITHUB_KEY + "|" + SLACK_KEY
-            + "|" + AWS_KEY_ID + "|" + JWT + "|" + TELEGRAM_BOT_KEY + ")|" + PEM_PRIVATE_KEY);
+            + "|" + AWS_KEY_ID + "|" + JWT + ")|" + TELEGRAM_BOT_KEY + "|" + PEM_PRIVATE_KEY);
 
     /**
      * {@code text} with only the credentials recognizable by their shape masked: a key format such as {@code sk-} or
@@ -162,7 +163,7 @@ public final class SecretRedactor {
                     if (text.startsWith("//", i + 1)) userinfo.add(i);
                     int digits = 0;
                     while (digits <= 10 && i - digits > 0 && isDigit(text.charAt(i - digits - 1))) digits++;
-                    // A longer run cannot match: its start would follow a digit, which the lookbehind refuses.
+                    // A longer run cannot match: its start would follow a digit, which neither lookbehind allows.
                     if (digits >= 8 && digits <= 10) shapes.add(i - digits);
                 }
                 case 's' -> addAtBoundary(text, i, "sk-", shapes);
@@ -229,7 +230,9 @@ public final class SecretRedactor {
         out = maskAfter(out, TOKEN);
         out = maskAfter(out, CONFIG_WRITE);
         out = maskAfter(out, TOO_DEEP);
-        return TOKEN_SHAPE.matcher(out).replaceAll(Matcher.quoteReplacement(MASK));
+        var shapes = new Starts();
+        shapeStarts(out, new Starts(), shapes);
+        return replaceAt(TOKEN_SHAPE, out, shapes, _ -> MASK);
     }
 
     private static String maskAfter(String text, Named rule) {
