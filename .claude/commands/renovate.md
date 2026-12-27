@@ -60,6 +60,7 @@ A version cap suppresses the PR *entirely*, so a cap whose cause has expired is 
    - **A dependency we declare** needs only its bump: merge its `renovate/*` branch below, or raise it by hand where Renovate opened none.
    - **An indirect one with a fix inside the range its parent accepts** gets a minimum version: a line in the `constraints` block of `build.gradle.kts`, with the CVE and the parent in its comment, then the lock rewrite of step 7; or `pnpm update <package>` in `frontend/`. Delete a `constraints` line once the parent asks for that version or a later one.
    - **A fix that crosses a major version, or no fix yet:** report it and name the parent to wait for. Forcing a major on a library that never asked for it can break it at run time.
+   - **One that does not affect what JClaw ships** can go into the `osv-scanner.toml` beside its lockfile, only on the operator's yes: by its ID, never by package, so a new flaw in the same package still shows, with the reason and an `effectiveUntil` at most three months ahead. An entry the scan calls unused has expired or matches nothing: ask whether to renew an expired one, and delete one whose flaw is gone.
    Show the list with the change each would take, and make the ones the user picks, before Phase 1 so the suites below test them.
 
 With `$ARGUMENTS` = `caps`, stop here. Otherwise continue to Phase 1; a stale cap and a pending branch are independent, and the run handles both.

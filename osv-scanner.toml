@@ -1,0 +1,8 @@
+# Known vulnerabilities the weekly scan (Jenkinsfile.vulnerabilities, JF-1622) leaves out, because they do not
+# affect what JClaw ships. Each is one flaw, never a whole package, so a new one in the same package still shows,
+# and each expires. An entry needs the operator's yes. This file covers only the lockfile beside it.
+
+[[IgnoredVulns]] # org.json:json
+id = "GHSA-ghc9-756g-vrcv"
+effectiveUntil = 2027-03-31
+reason = "Build only: ProGuard uses it, and no release ships it."

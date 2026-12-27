@@ -36,6 +36,7 @@ docker/
 Jenkinsfile
 Jenkinsfile.renovate
 Jenkinsfile.vulnerabilities
+osv-scanner.toml
 .distignore
 .dockerignore
 .gitignore

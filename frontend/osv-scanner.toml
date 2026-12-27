@@ -1,0 +1,178 @@
+# Known vulnerabilities the weekly scan (Jenkinsfile.vulnerabilities, JF-1622) leaves out, because they do not
+# affect what JClaw ships. Each is one flaw, never a whole package, so a new one in the same package still shows,
+# and each expires. An entry needs the operator's yes. This file covers only the lockfile beside it.
+
+[[IgnoredVulns]] # domutils
+id = "GHSA-42h4-gpjh-8xhf"
+effectiveUntil = 2027-03-31
+reason = "Development only: the style linter brings it in, and reads only our own files."
+
+[[IgnoredVulns]] # domutils
+id = "GHSA-5pwf-qwq7-cwxj"
+effectiveUntil = 2027-03-31
+reason = "Development only: the style linter brings it in, and reads only our own files."
+
+[[IgnoredVulns]] # domutils
+id = "GHSA-67qx-9g9r-35qr"
+effectiveUntil = 2027-03-31
+reason = "Development only: the style linter brings it in, and reads only our own files."
+
+[[IgnoredVulns]] # domutils
+id = "GHSA-f3vc-4w2g-4762"
+effectiveUntil = 2027-03-31
+reason = "Development only: the style linter brings it in, and reads only our own files."
+
+[[IgnoredVulns]] # domutils
+id = "GHSA-pvqx-4ghw-x6gp"
+effectiveUntil = 2027-03-31
+reason = "Development only: the style linter brings it in, and reads only our own files."
+
+[[IgnoredVulns]] # domutils
+id = "GHSA-qx47-vpjg-465w"
+effectiveUntil = 2027-03-31
+reason = "Development only: the style linter brings it in, and reads only our own files."
+
+[[IgnoredVulns]] # glob
+id = "GHSA-qxr8-q827-836c"
+effectiveUntil = 2027-03-31
+reason = "Development only: the Vue test tools bring it in."
+
+[[IgnoredVulns]] # minimatch
+id = "GHSA-c859-jr93-m5j4"
+effectiveUntil = 2027-03-31
+reason = "Build and test only: Nuxt and the Vue test tools bring it in, and match only our own file names."
+
+[[IgnoredVulns]] # minimatch
+id = "GHSA-g3hv-75wg-m249"
+effectiveUntil = 2027-03-31
+reason = "Build and test only: Nuxt and the Vue test tools bring it in, and match only our own file names."
+
+[[IgnoredVulns]] # nuxt
+id = "GHSA-96x6-fvhx-49hg"
+effectiveUntil = 2027-03-31
+reason = "Affects a Nuxt server. JClaw ships static files (ssr: false) that Play serves, so none runs."
+
+[[IgnoredVulns]] # nuxt
+id = "GHSA-f3x9-2chm-73c8"
+effectiveUntil = 2027-03-31
+reason = "Affects a Nuxt server. JClaw ships static files (ssr: false) that Play serves, so none runs."
+
+[[IgnoredVulns]] # nuxt
+id = "GHSA-hf59-9xwc-2g4p"
+effectiveUntil = 2027-03-31
+reason = "Affects a Nuxt server. JClaw ships static files (ssr: false) that Play serves, so none runs."
+
+[[IgnoredVulns]] # nuxt
+id = "GHSA-vjh5-4x84-xrqp"
+effectiveUntil = 2027-03-31
+reason = "Affects a Nuxt server. JClaw ships static files (ssr: false) that Play serves, so none runs."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-25mm-r35j-6hgm"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-343g-5v7x-x325"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-3wwj-8j6r-q339"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-4pf9-5fpx-xmr6"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-5qxq-cgm8-6j7r"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-6wwr-g865-f46r"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-72fp-85cc-g945"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-7c32-79xj-j3jp"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-9239-v992-p74f"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-98v3-7xjr-fg83"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-9hmx-4f52-v64x"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-ffhw-4r4q-5cwv"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-gvrf-jx37-rjv5"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-hqgx-p3r3-2cfg"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-jmj2-9c5q-vw73"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-mhqm-9wj8-w7r4"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-mpg7-vg3p-wc3m"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-p96f-8xj2-g85p"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-qv2w-fc3h-pm27"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-rgjp-p5j7-w36x"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-wpwg-r92p-fjjh"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
+
+[[IgnoredVulns]] # tar
+id = "GHSA-xm6h-2993-3ch9"
+effectiveUntil = 2027-03-31
+reason = "Build only: a Nuxt build tool brings it in, and no release ships it."
