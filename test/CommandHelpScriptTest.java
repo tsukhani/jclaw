@@ -51,7 +51,7 @@ class CommandHelpScriptTest extends UnitTest {
         var banner = jclaw("help");
 
         assertEquals("Usage: ./jclaw.sh [options] <https|no-https|secret|setup|init-worktree|reset|start|stop|"
-                + "restart|status|logs|loadtest|scrapetest|grapheval|evals|diagnostics|check|check-arch|test|e2e|"
+                + "restart|status|logs|loadtest|scrapetest|grapheval|evals|diagnostics|check|check-arch|land|test|e2e|"
                 + "dist|bundle|backup|restore|repair|compact|db-clean|db-status|completion|shim|uninstall|help>",
                 banner.lines().findFirst().orElseThrow());
         assertEquals(banner, jclaw("help", "no-such-command"));

@@ -144,7 +144,7 @@ is_developer_clone() {
 usage() {
     if is_developer_clone; then
         cat <<EOF
-Usage: ${INVOKE} [options] <https|no-https|secret|setup|init-worktree|reset|start|stop|restart|status|logs|loadtest|scrapetest|grapheval|evals|diagnostics|check|check-arch|test|e2e|dist|bundle|backup|restore|repair|compact|db-clean|db-status|completion|shim|uninstall|help>
+Usage: ${INVOKE} [options] <https|no-https|secret|setup|init-worktree|reset|start|stop|restart|status|logs|loadtest|scrapetest|grapheval|evals|diagnostics|check|check-arch|land|test|e2e|dist|bundle|backup|restore|repair|compact|db-clean|db-status|completion|shim|uninstall|help>
 
 Commands:
   setup     One-time per-clone bootstrap: wires git hooks (.githooks/),
@@ -197,6 +197,8 @@ Commands:
             leaves the frontend out.
   check-arch
             Run the ArchUnit and conformance test classes alone.
+  land      Land a branch on main: check and check-arch on its tip in its
+            worktree, then a fast-forward of the main checkout.
   test      Run backend tests (./gradlew test), frontend tests (pnpm test),
             and frontend quality gates (stylelint, lint, typecheck), and
             report a consolidated pass/fail summary. Exits non-zero on any
@@ -438,7 +440,7 @@ EOF
 # exactly the commands usage_for has an arm for (CommandHelpScriptTest).
 is_known_command() {
     case "$1" in
-        https|no-https|secret|setup|init-worktree|reset|start|stop|restart|status|logs|upgrade|backup|restore|repair|compact|db-clean|db-status|loadtest|scrapetest|grapheval|evals|diagnostics|check|check-arch|test|e2e|dist|bundle|completion|uninstall)
+        https|no-https|secret|setup|init-worktree|reset|start|stop|restart|status|logs|upgrade|backup|restore|repair|compact|db-clean|db-status|loadtest|scrapetest|grapheval|evals|diagnostics|check|check-arch|land|test|e2e|dist|bundle|completion|uninstall)
             return 0
             ;;
         *)
@@ -472,6 +474,7 @@ usage_for() {
         diagnostics) usage_diagnostics ;;
         check)    usage_check    ;;
         check-arch) usage_check_arch ;;
+        land)     usage_land     ;;
         test)     usage_test     ;;
         e2e)      usage_e2e      ;;
         dist)     usage_dist     ;;
@@ -1392,6 +1395,38 @@ EOF
     fi
 }
 
+usage_land() {
+    if is_developer_clone; then
+        cat <<EOF
+Usage: ${INVOKE} land <branch>
+
+Land a ticket's branch, or a command's worktree branch, on main. In the branch's
+worktree, on its tip, it runs '${INVOKE} check' (with --backend-only unless the
+branch changes a frontend input, as the pre-push hook decides) and then
+'${INVOKE} check-arch'; once both pass, it fast-forwards the main checkout to
+that commit. Each check's output is kept in logs/land-<check>.log there.
+
+It refuses before any check when the branch has no worktree of its own, the
+worktree has uncommitted changes, the main checkout is not on main, or main is
+not an ancestor of the branch's tip: rebase onto main, rerun the tests the
+change touches, and land again. Uncommitted edits in the main checkout that
+block the fast-forward are left as they are.
+
+Example:
+  ${INVOKE} land epic/JF-198/story/JF-354
+EOF
+    else
+        cat <<EOF
+Usage: ${INVOKE} land <branch>
+
+Not available in this distribution. The 'land' command checks and fast-forwards
+a branch of a developer checkout; a 'play dist' tarball has no git history.
+
+For the full list of commands in this distribution: ${INVOKE} help
+EOF
+    fi
+}
+
 usage_test() {
     if is_developer_clone; then
         cat <<EOF
@@ -1634,6 +1669,7 @@ DB_BACKUP_OUT=""       # backup --out <dir>
 DB_LIST=""             # backup --list
 DB_CLEAN_AFTER=""      # repair --clean: accept the closing cleanup offer
 DB_RESTORE_TARGET=""   # restore <zip | backup id>
+LAND_BRANCH=""         # land <branch>
 DB_OP_STARTED=""       # ISO stamp written into logs/database-status.json
 DB_OP_DONE=""          # set once a restore/repair wrote its final status
 DB_OP_BACKUP=""        # the backup a restore is applying, for the EXIT trap
@@ -1876,7 +1912,7 @@ while [[ $# -gt 0 ]]; do
             AOT_ARGS=("$@")
             break
             ;;
-        setup|init-worktree|loadtest|check|check-arch|test|e2e|dist|bundle)
+        setup|init-worktree|loadtest|check|check-arch|land|test|e2e|dist|bundle)
             # Developer-only commands. Available on a `git clone` because
             # they touch repo state (hooks, fixtures, frontend deps); not
             # available on a `play dist` install where there's no .git
@@ -1925,9 +1961,14 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         *)
-            # `restore <zip | backup id>` is the one positional argument any command takes.
+            # `restore <zip | backup id>` and `land <branch>` are the only positional arguments a command takes.
             if [[ "$COMMAND" == restore && -z "$DB_RESTORE_TARGET" && "$1" != -* ]]; then
                 DB_RESTORE_TARGET="$1"
+                shift
+                continue
+            fi
+            if [[ "$COMMAND" == land && -z "$LAND_BRANCH" && "$1" != -* ]]; then
+                LAND_BRANCH="$1"
                 shift
                 continue
             fi
@@ -6206,6 +6247,78 @@ do_check_arch() {
     JCLAW_TEST_BACKEND="$rules" JCLAW_TEST_FRONTEND=0 do_test
 }
 
+land_refuse() {
+    echo "Not landed: $1" >&2
+    exit 1
+}
+
+# Whether the branch changes a frontend input: the factory gate's FRONTEND_INPUTS, read as .githooks/pre-push reads
+# them. A list that cannot be read counts as a change, so the frontend checks run.
+land_touches_frontend() {
+    local wt="$1" tip="$2" inputs
+    local -a list
+    inputs=$(node -e '
+        import(require("node:url").pathToFileURL(process.argv[1]).href).then(({ FRONTEND_INPUTS: inputs }) => {
+          if (!Array.isArray(inputs) || !inputs.every((p) => typeof p === "string" && /^\S+$/.test(p))) process.exit(1);
+          console.log(inputs.join(" "));
+        })' "$wt/.sandcastle/frontend-gate.ts" 2>/dev/null) || return 0
+    [[ -n "$inputs" ]] || return 0
+    read -r -a list <<< "$inputs"
+    [[ -n "$(/usr/bin/git -C "$wt" diff --name-only "refs/heads/main...$tip" -- "${list[@]}")" ]]
+}
+
+# One check, run by the branch's own jclaw.sh in its worktree, so its tip is what is checked.
+land_step() {
+    local wt="$1" log="$1/logs/land-$2.log" rc=0 logs
+    shift
+    mkdir -p "$wt/logs"
+    echo "==> ${INVOKE} $* in $wt"
+    (cd "$wt" && ./jclaw.sh "$@") 2>&1 | tee "$log" || rc=$?
+    [[ "$rc" -eq 0 ]] && return 0
+    if [[ "$1" == check ]]; then
+        logs=$(awk -v dir="$wt/logs" '/^ [a-z-]+ *: FAILED/ { sub(/ *:.*/, ""); print "  " dir "/check-" substr($0, 2) ".log" }' "$log")
+    else
+        logs="  $wt/logs/test-backend.log"
+    fi
+    [[ -n "$logs" ]] || logs="  $log"
+    land_refuse "${INVOKE} $1 failed on $LAND_BRANCH, and main has not moved. The failing step's log:"$'\n'"$logs"
+}
+
+# Lands a ticket's branch, or a command's worktree branch, on main (JF-1580). The fast-forward takes the commit the
+# checks ran on, so one made on the branch meanwhile is not landed unchecked.
+do_land() {
+    local branch="$LAND_BRANCH" list main_root wt tip dirty started="$SECONDS"
+    local -a check=(check --backend-only)
+    [[ -n "$branch" ]] || { usage_land >&2; exit 1; }
+    tip=$(/usr/bin/git -C "$SCRIPT_DIR" rev-parse --verify --quiet "refs/heads/$branch^{commit}" || true)
+    [[ -n "$tip" ]] || land_refuse "there is no branch $branch."
+    if /usr/bin/git -C "$SCRIPT_DIR" merge-base --is-ancestor "$tip" refs/heads/main; then
+        echo "$branch is already on main: nothing to land."
+        return 0
+    fi
+    list=$(/usr/bin/git -C "$SCRIPT_DIR" worktree list --porcelain) || land_refuse "git cannot list the worktrees."
+    main_root=$(awk '/^worktree / { print substr($0, 10); exit }' <<< "$list")
+    wt=$(awk -v ref="branch refs/heads/$branch" '/^worktree / { w = substr($0, 10) } $0 == ref { print w; exit }' <<< "$list")
+    [[ -n "$wt" && "$wt" != "$main_root" ]] || land_refuse "$branch has no worktree of its own to check it in."
+    [[ "$(/usr/bin/git -C "$main_root" symbolic-ref --quiet --short HEAD || true)" == main ]] \
+        || land_refuse "the main checkout $main_root is not on main."
+    dirty=$(/usr/bin/git -C "$wt" status --porcelain) || land_refuse "git cannot read the status of $wt."
+    [[ -z "$dirty" ]] || land_refuse "$wt has uncommitted changes: commit them first."$'\n'"$dirty"
+    /usr/bin/git -C "$main_root" merge-base --is-ancestor refs/heads/main "$tip" \
+        || land_refuse "main is not an ancestor of $branch: rebase it onto main, rerun the tests it touches, and land again."
+    if land_touches_frontend "$wt" "$tip"; then check=(check); fi
+    land_step "$wt" "${check[@]}"
+    land_step "$wt" check-arch
+    [[ "$(/usr/bin/git -C "$main_root" rev-parse "refs/heads/$branch" || true)" == "$tip" ]] \
+        || land_refuse "$branch moved during the checks: land it again."
+    /usr/bin/git -C "$main_root" merge-base --is-ancestor refs/heads/main "$tip" \
+        || land_refuse "main moved during the checks: rebase $branch onto main, rerun the tests it touches, and land again."
+    /usr/bin/git -C "$main_root" merge --ff-only "$tip" \
+        || land_refuse "the fast-forward failed, for the reason git gave above. If uncommitted edits in $main_root block it, they are another session's: stop and ask, and never stash, commit or discard them."
+    echo "Landed $branch: main is at $tip, after $((SECONDS - started)) s."
+    echo "Once you are done with it: /usr/bin/git worktree remove $wt && /usr/bin/git branch -d $branch"
+}
+
 # Emit a shell completion script for `jclaw` (the installed shim) and `jclaw.sh`.
 # The completable command + option lists track this install's audience, so a
 # dist exposes the end-user surface and a developer clone the full one — driven
@@ -6242,6 +6355,7 @@ do_completion() {
             diagnostics   "Report build and test failures as JSON"
             check         "Run what fails without running a test"
             check-arch    "Run the ArchUnit and conformance tests"
+            land          "Check a branch and fast-forward main to it"
             test          "Run backend + frontend tests"
             e2e           "Run the Playwright end-to-end suite"
             dist          "Build the developer-distribution zip"
@@ -7909,6 +8023,9 @@ case "$COMMAND" in
     check-arch)
         check_prereqs
         do_check_arch
+        ;;
+    land)
+        do_land
         ;;
     test)
         check_prereqs
