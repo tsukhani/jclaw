@@ -1,3 +1,4 @@
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -48,7 +49,59 @@ class ShimScriptTest extends UnitTest {
         assertEquals("", run.err());
     }
 
+    @Test
+    void theShimNamesTheInstallAsTheOperatorDoes() throws Exception {
+        var root = tmp.toRealPath();
+        var real = Files.createDirectory(root.resolve("real"));
+        var link = Files.createSymbolicLink(root.resolve("link"), real);
+        var other = Files.createDirectory(root.resolve("other"));
+        Files.copy(REPO.resolve("jclaw.sh"), real.resolve("jclaw.sh"));
+
+        assertEquals(link, shimTarget(link, null));
+        assertEquals(real, shimTarget(real, null));
+        assertEquals(link, shimTarget(real, link), "JClaw calls the script by the real folder, and passes the name on");
+        assertEquals(real, shimTarget(real, other), "a name that leads elsewhere is not this install's");
+        assertEquals(real, shimTarget(real, root.resolve("gone")));
+        assertEquals(link, shimTarget(link, other), "the name the operator called it by comes first");
+    }
+
+    /** The bundle's launcher gives the JVM the folder it is started by, so a link changed later is no part of it. */
+    @Test
+    void aBundleCalledThroughALinkRunsItsLauncherInTheRealFolder() throws Exception {
+        var root = tmp.toRealPath();
+        var real = Files.createDirectories(root.resolve("real"));
+        var link = Files.createSymbolicLink(root.resolve("link"), real);
+        Files.copy(REPO.resolve("jclaw.sh"), real.resolve("jclaw.sh"));
+        Files.createDirectory(real.resolve("certs"));
+        Files.writeString(Files.createDirectory(real.resolve("conf")).resolve("application.conf"),
+                "application.secret=${PLAY_SECRET}\n");
+        var launcher = Files.writeString(real.resolve("play"),
+                "#!/bin/sh\necho \"$0 $1\" > calls\necho PLAY_SECRET=new >> certs/.env\n");
+        assertTrue(launcher.toFile().setExecutable(true));
+
+        var done = finish(new ProcessBuilder("/bin/bash", link.resolve("jclaw.sh").toString(), "secret").directory(tmp.toFile())
+                .redirectErrorStream(true));
+
+        assertEquals(0, done.exitCode, done.run.out());
+        assertEquals(launcher + " secret\n", Files.readString(real.resolve("calls")));
+    }
+
     // --- helpers ---
+
+    /** The folder the shim runs jclaw.sh in, written by the script in {@code dir} with {@code handedOn} as the install's name. */
+    private Path shimTarget(Path dir, @Nullable Path handedOn) throws Exception {
+        var bin = Files.createDirectories(tmp.resolve("bin"));
+        var write = new ProcessBuilder("/bin/bash", dir.resolve("jclaw.sh").toString(), "shim").directory(tmp.toFile())
+                .redirectErrorStream(true);
+        write.environment().put("JCLAW_BIN_DIR", bin.toString());
+        write.environment().remove("JCLAW_INSTALL_PATH");
+        if (handedOn != null) write.environment().put("JCLAW_INSTALL_PATH", handedOn.toString());
+        var done = finish(write);
+        assertEquals(0, done.exitCode, done.run.out());
+        var exec = Files.readAllLines(bin.resolve("jclaw")).getLast();
+        assertTrue(exec.startsWith("exec \"") && exec.endsWith("/jclaw.sh\" \"$@\""), exec);
+        return Path.of(exec.substring("exec \"".length(), exec.length() - "/jclaw.sh\" \"$@\"".length()));
+    }
 
     private record Run(String out, String err) {}
 

@@ -1,0 +1,352 @@
+import agents.SkillLoader;
+import jobs.OwnFoldersJob;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import play.Play;
+import play.test.UnitTest;
+import services.ConfigService;
+import services.KeptSkillFiles;
+import services.RestartService;
+import services.UpgradeService;
+import services.WorkspaceFiles;
+import services.database.DatabaseService;
+import tools.HarnessSandbox;
+import tools.HarnessSandbox.FencedStart;
+import tools.HarnessSandbox.MainFence;
+import tools.HarnessSandbox.ProgramLock;
+import utils.OwnFolders;
+import utils.SandboxHiddenRoots;
+import utils.SubprocessEnv;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * JF-1611: an operator may name JClaw's own folders by paths with links in them. JClaw and every sandbox it builds go on
+ * using the folders those links led to when it started, whatever a command makes of the links meanwhile.
+ */
+class LinkedOwnFoldersTest extends UnitTest {
+
+    private static final String WORKSPACE_PATH_KEY = "jclaw.workspace.path";
+    private static final String KEPT_PATH_KEY = "jclaw.skills.keptPath";
+    private static final String INSTALL_PATH_PROPERTY = "jclaw.install.path";
+
+    /** Each folder of JClaw's own that a stand-in install here is given through a link. */
+    private enum Own {
+        INSTALL("links/jclaw"), FRAMEWORK("links/play"), GRADLE("home/.gradle"), WORKSPACES("links/workspaces"),
+        SKILLS("links/skills"), KEPT("links/kept"), BACKUPS("links/backups");
+
+        private final String link;
+
+        Own(String link) {
+            this.link = link;
+        }
+    }
+
+    private Path root;
+    private File checkout;
+    private File framework;
+    private String savedHome;
+    private String savedWorkspaces;
+    private String savedKept;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        checkout = Play.applicationPath;
+        framework = Play.frameworkPath;
+        savedHome = System.getProperty("user.home");
+        savedWorkspaces = Play.configuration.getProperty(WORKSPACE_PATH_KEY);
+        savedKept = Play.configuration.getProperty(KEPT_PATH_KEY);
+        root = SandboxHiddenRoots.canonical(Path.of("/var/tmp")).resolve("jf1611-" + UUID.randomUUID());
+        for (var own : Own.values()) {
+            Files.createDirectories(real(own));
+            Files.createDirectories(link(own).getParent());
+            Files.createSymbolicLink(link(own), real(own));
+            Files.writeString(real(own).resolve("kept.txt"), "JClaw's own\n");
+        }
+        for (var name : List.of("data", "certs", "logs", ".git")) Files.createDirectory(real(Own.INSTALL).resolve(name));
+        Files.writeString(real(Own.INSTALL).resolve("data/notes.txt"), "secret\n");
+        Files.createDirectory(real(Own.WORKSPACES).resolve("main"));
+        var script = Files.writeString(real(Own.INSTALL).resolve("jclaw.sh"), "#!/bin/sh\n");
+        assertTrue(script.toFile().setExecutable(true));
+
+        Play.applicationPath = link(Own.INSTALL).toFile();
+        Play.frameworkPath = link(Own.FRAMEWORK).toFile();
+        System.setProperty("user.home", root.resolve("home").toString());
+        Play.configuration.setProperty(WORKSPACE_PATH_KEY, link(Own.WORKSPACES).toString());
+        Play.configuration.setProperty(KEPT_PATH_KEY, link(Own.KEPT).toString());
+        SkillsPathFixture.point(link(Own.SKILLS));
+        DatabaseService.backupsDirForTest = link(Own.BACKUPS);
+    }
+
+    @AfterEach
+    void tearDown() throws IOException {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
+        Play.applicationPath = checkout;
+        Play.frameworkPath = framework;
+        System.setProperty("user.home", savedHome);
+        System.clearProperty(INSTALL_PATH_PROPERTY);
+        putBack(WORKSPACE_PATH_KEY, savedWorkspaces);
+        putBack(KEPT_PATH_KEY, savedKept);
+        SkillsPathFixture.restore();
+        DatabaseService.backupsDirForTest = null;
+        delete(root);
+    }
+
+    private static void delete(Path folder) throws IOException {
+        if (!Files.exists(folder, LinkOption.NOFOLLOW_LINKS)) return;
+        try (var files = Files.walk(folder)) {
+            for (var p : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+        }
+    }
+
+    private static void putBack(String key, String value) {
+        if (value == null) Play.configuration.remove(key);
+        else Play.configuration.setProperty(key, value);
+    }
+
+    private Path link(Own own) {
+        return root.resolve(own.link);
+    }
+
+    private Path real(Own own) {
+        return root.resolve("real").resolve(own.name().toLowerCase(Locale.ROOT));
+    }
+
+    /** What a command that may write where the link is can make of it: a folder of its own, by the same name. */
+    private Path replaced(Own own) throws IOException {
+        Files.delete(link(own));
+        return Files.createDirectory(link(own));
+    }
+
+    // ===== what JClaw and its sandboxes go by, on any host =====
+
+    private record Seen(MainFence main, MainFence codingRun, List<Path> confined, List<Path> customAgent, List<Path> own,
+                        List<Path> used) {
+        static Seen now() {
+            var workspaces = WorkspaceFiles.workspaceRoot().toFile();
+            return new Seen(MainFence.current(workspaces), MainFence.codingRun(workspaces), SandboxHiddenRoots.confined(),
+                    HarnessSandbox.customAgentHiddenRoots(), HarnessSandbox.ownSecretFolders(),
+                    List.of(WorkspaceFiles.workspaceRoot(), SkillLoader.globalSkillsPath(), KeptSkillFiles.root(),
+                            DatabaseService.backupsDir()));
+        }
+    }
+
+    @Test
+    void aReplacedLinkChangesNeitherWhatASandboxCoversNorTheFoldersJClawUses() throws IOException {
+        var before = Seen.now();
+        assertEquals(List.of(real(Own.WORKSPACES), real(Own.SKILLS), real(Own.KEPT), real(Own.BACKUPS)), before.used());
+        assertEquals(List.of(real(Own.INSTALL), real(Own.FRAMEWORK), real(Own.GRADLE)), before.main().readOnly().subList(0, 3));
+
+        for (var own : Own.values()) {
+            replaced(own);
+            assertEquals(before, Seen.now(), own + " replaced by a folder");
+        }
+    }
+
+    @Test
+    void everyLinkIsFollowedAtTheStart() throws IOException {
+        new OwnFoldersJob().doJob();
+
+        for (var own : Own.values()) {
+            replaced(own);
+            assertEquals(real(own), OwnFolders.at(link(own)));
+        }
+    }
+
+    @Test
+    void aCodingRunIsRefusedTheFolderJClawRunsFromWhereverItsLinkLeadsNow() throws IOException {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        Seen.now();
+        for (var own : List.of(Own.INSTALL, Own.FRAMEWORK, Own.GRADLE, Own.KEPT, Own.BACKUPS)) {
+            replaced(own);
+            var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.wrap(
+                    List.of("true"), real(own).toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY, true), own.name());
+            assertEquals(("sandbox: %1$s, the folder the coding run would work in, is %1$s, a folder JClaw runs from or keeps its"
+                    + " own files in, which a confined run may not change. Give the run a folder of its own, such as a project"
+                    + " folder, and start it again").formatted(real(own)), refused.getMessage());
+        }
+    }
+
+    /** The operator moved the folder and set the link to where it is now: no command can move a folder a sandbox covers. */
+    @Test
+    void aFolderTheOperatorMovedIsUsedWhereTheLinkLeadsSince() throws IOException {
+        Seen.now();
+        var moved = Files.move(real(Own.WORKSPACES), root.resolve("moved"));
+        Files.delete(link(Own.WORKSPACES));
+        Files.createSymbolicLink(link(Own.WORKSPACES), moved);
+
+        assertEquals(moved, WorkspaceFiles.workspaceRoot());
+        assertEquals(moved, MainFence.current(WorkspaceFiles.workspaceRoot().toFile()).writable());
+    }
+
+    @Test
+    void aBackupFolderSetWhileJClawRunsIsUsedAtOnce() throws IOException {
+        Seen.now();
+        var other = Files.createDirectory(root.resolve("other"));
+        DatabaseService.backupsDirForTest = Files.createSymbolicLink(root.resolve("links/other"), other);
+
+        assertEquals(other, DatabaseService.backupsDir());
+        assertEquals(List.of(other), MainFence.current(WorkspaceFiles.workspaceRoot().toFile()).readable());
+    }
+
+    @Test
+    void aFolderNamedWithNoLinkOnTheWayIsUsedAsItIsWritten() {
+        Play.configuration.setProperty(WORKSPACE_PATH_KEY, "workspace");
+
+        assertEquals(Path.of("workspace"), WorkspaceFiles.workspaceRoot());
+    }
+
+    // ===== a restart JClaw starts itself, on any host =====
+
+    @Test
+    void jclawRestartsOrUpgradesItselfThroughNoLinkThatHasChanged() throws IOException {
+        // As jclaw.sh starts it: the program in the real folder, the name it was started by beside it.
+        Play.applicationPath = real(Own.INSTALL).toFile();
+        System.setProperty(INSTALL_PATH_PROPERTY, link(Own.INSTALL).toString());
+        Seen.now();
+        assertNull(RestartService.unavailableReason());
+
+        for (var own : Own.values()) {
+            var now = replaced(own);
+            var why = ("%1$s led to %2$s when JClaw started and leads to %3$s now. JClaw still uses %2$s, and neither restarts"
+                    + " nor upgrades itself until you settle this. If you changed the link, run jclaw.sh restart in a"
+                    + " terminal, and JClaw uses the new folder. If you did not, point the link at %2$s again.")
+                    .formatted(link(own), real(own), now);
+            assertEquals(why, RestartService.unavailableReason());
+            assertEquals(why, UpgradeService.unavailableReason(false, false));
+            Files.delete(now);
+            Files.createSymbolicLink(now, real(own));
+            assertNull(RestartService.unavailableReason(), own + " put back");
+        }
+    }
+
+    // ===== real runs, on Linux =====
+
+    private enum Fence { MAIN, MCP_SERVER, CODING_RUN }
+
+    /** What JClaw kept in {@code own} as a second command reads it, and as the host has it once that command wrote to it. */
+    private String nextCommandGetsAt(Fence fence, Own own) throws Exception {
+        assertEquals("replaced\nexit 0", fenced(fence, "rm %1$s && mkdir %1$s && echo mine > %1$s/kept.txt && echo replaced"
+                .formatted(link(own))), "the link is the operator's, in a folder a command may write");
+        var kept = real(own).resolve("kept.txt");
+        var read = fenced(fence, "cat %1$s 2>/dev/null || echo unread; (echo changed > %1$s) 2>/dev/null; true".formatted(kept));
+        return read + ", then " + Files.readString(kept);
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aCommandThatReplacesALinkGivesTheNextOneNoMoreThanItHadItself() throws Exception {
+        assumeWorkingSandbox();
+        for (var fence : List.of(Fence.MAIN, Fence.MCP_SERVER)) {
+            for (var own : List.of(Own.INSTALL, Own.FRAMEWORK, Own.GRADLE)) {
+                assertEquals("JClaw's own\nexit 0, then JClaw's own\n", nextCommandGetsAt(fence, own), fence + ", " + own);
+                assertHiddenStaysHidden(fence, own);
+            }
+        }
+        for (var fence : Fence.values()) {
+            assertEquals("unread\nexit 0, then JClaw's own\n", nextCommandGetsAt(fence, Own.KEPT), fence + ", KEPT");
+            assertHiddenStaysHidden(fence, Own.KEPT);
+        }
+        assertEquals("unread\nexit 0, then JClaw's own\n", nextCommandGetsAt(Fence.CODING_RUN, Own.BACKUPS));
+        assertHiddenStaysHidden(Fence.CODING_RUN, Own.BACKUPS);
+        // The rest of the install is a coding run's to change.
+        nextCommandGetsAt(Fence.CODING_RUN, Own.INSTALL);
+        assertHiddenStaysHidden(Fence.CODING_RUN, Own.INSTALL);
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void whatJClawHidesInTheWorkspacesStaysHiddenOnceTheirLinkIsReplaced() throws Exception {
+        assumeWorkingSandbox();
+        for (var fence : Fence.values()) {
+            fenced(fence, "true");
+            var staged = Files.writeString(real(Own.WORKSPACES).resolve(".skill-staging/key.txt"), "secret\n");
+            nextCommandGetsAt(fence, Own.WORKSPACES);
+            assertEquals("unread\nexit 0", fenced(fence, "cat %s 2>/dev/null || echo unread".formatted(staged)), fence + "");
+            assertHiddenStaysHidden(fence, Own.WORKSPACES);
+        }
+    }
+
+    /** Puts {@code own}'s link back after a look at the install's secrets, which no fence shows. */
+    private void assertHiddenStaysHidden(Fence fence, Own own) throws Exception {
+        assertEquals("unread\nexit 0", fenced(fence, "cat %s 2>/dev/null || echo unread"
+                .formatted(real(Own.INSTALL).resolve("data/notes.txt"))), fence + ", " + own);
+        delete(link(own));
+        Files.createSymbolicLink(link(own), real(own));
+        Files.writeString(real(own).resolve("kept.txt"), "JClaw's own\n");
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void commandsRunInAnInstallKeptBehindLinks() throws Exception {
+        assumeWorkingSandbox();
+        for (var fence : Fence.values()) {
+            assertEquals("JClaw's own\nunread\nexit 0", fenced(fence, ("cat %1$s/kept.txt; cat %1$s/data/notes.txt 2>/dev/null"
+                    + " || echo unread; echo %3$s > %2$s/main/mine.txt").formatted(link(Own.INSTALL), link(Own.WORKSPACES), fence)));
+            assertEquals(fence + "\n", Files.readString(real(Own.WORKSPACES).resolve("main/mine.txt")));
+        }
+    }
+
+    /** Nothing is left there to hide, and an operator may have removed it on purpose. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aHiddenFolderThatIsGoneStopsNoCommandAndIsHiddenAgainOnceItIsBack() throws Exception {
+        assumeWorkingSandbox();
+        var certs = real(Own.INSTALL).resolve("certs");
+        for (var fence : Fence.values()) {
+            assertEquals("exit 0", fenced(fence, "true"));
+            Files.delete(certs);
+            Files.delete(real(Own.KEPT).resolve("kept.txt"));
+            Files.delete(real(Own.KEPT));
+
+            assertEquals("started\nexit 0", fenced(fence, "echo started"), fence + "");
+
+            assertTrue(Files.isDirectory(real(Own.KEPT)), "JClaw makes a folder it writes secrets to itself");
+            var key = Files.writeString(Files.createDirectory(certs).resolve("key.txt"), "secret\n");
+            var kept = Files.writeString(real(Own.KEPT).resolve("kept.txt"), "secret\n");
+            assertEquals("unread\nunread\nexit 0", fenced(fence, "cat %s 2>/dev/null || echo unread; cat %s 2>/dev/null || echo unread"
+                    .formatted(key, kept)), fence + "");
+            Files.delete(key);
+        }
+    }
+
+    private String fenced(Fence fence, String script) throws Exception {
+        var start = start(fence, List.of("/bin/sh", "-c", script));
+        var builder = new ProcessBuilder(new ArrayList<>(start.argv())).redirectErrorStream(true).directory(new File("/"));
+        SubprocessEnv.apply(builder, start.environment());
+        var process = builder.start();
+        process.getOutputStream().close();
+        var out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        return out + "exit " + process.waitFor();
+    }
+
+    private static FencedStart start(Fence fence, List<String> argv) {
+        var workspaces = WorkspaceFiles.workspaceRoot().toFile();
+        var environment = SubprocessEnv.filteredHostEnv();
+        return switch (fence) {
+            case MAIN -> HarnessSandbox.wrapMainFence(argv, workspaces, environment);
+            case MCP_SERVER -> HarnessSandbox.wrapMcpServer(argv, workspaces, List.of(), false, environment);
+            case CODING_RUN -> HarnessSandbox.wrapCodingRunFence(argv, workspaces, environment, ProgramLock.NONE);
+        };
+    }
+
+    private static void assumeWorkingSandbox() {
+        var availability = HarnessSandbox.availability();
+        assumeTrue(availability.available(), "no working sandbox here: " + availability.reason());
+    }
+}

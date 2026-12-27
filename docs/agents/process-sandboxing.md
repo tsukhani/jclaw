@@ -68,11 +68,10 @@ on each folder above a hidden one, up to the root (`HarnessSandbox.macStayInPlac
 another, removed or covered by a mount, nor made while it is missing. The Main Agent's fence, a stdio MCP server's and a
 coding run's have that rule on the workspaces folder itself too, which they write in, and on the folders above each read-only
 one. Every macOS wrap but a script's adds it for each link JClaw follows to a folder of its own or to the shared skills
-(`macOwnLinksStayInPlace`), since the next command's rules name the place that link leads to by then. `HarnessSandbox.Way`
-walks such a path one name at a time and keeps every link on it, each by the name Seatbelt matches, and every folder a
+(`macOwnLinksStayInPlace`), which JClaw's next start follows again (JF-1611, below). `HarnessSandbox.Way` walks such a path one name at a time and keeps every link on it, each by the name Seatbelt matches, and every folder a
 link's target goes into and out of again with `..`: those stay too. JClaw takes the `..` out of a path the operator
-configures before it opens it (`WorkspaceFiles.workspaceRoot`, `DatabaseService.backupsDir`, `SkillLoader.globalSkillsPath`),
-so it opens the folder the rules name.
+configures before it opens it (`WorkspaceFiles.workspaceRootAsNamed`, `DatabaseService.backupsDirAsNamed`,
+`SkillLoader.globalSkillsPathAsNamed`), so it opens the folder the rules name.
 
 The rule names the folder alone, so what is in it is made, renamed and deleted as before. `rename`, `renameat`,
 `renameatx_np` with `RENAME_SWAP` or `RENAME_EXCL`, `rmdir`, and a rename by a relative path or through a link,
@@ -89,8 +88,8 @@ none, its own folder included. A disk image opened with no folder named still op
 service of macOS's mounts an image, unlike the file system `mount_devfs` mounts, so `MacFolderPlaceTest` tries both.
 
 An operator may keep the workspaces folder or another of JClaw's behind a link, and may change that link while JClaw runs,
-so JClaw refuses none it finds there (the agent's decision of 2026-12-27, delegated by the operator). `MacFolderPlaceTest`
-runs the three fences, a confined coding run, an approved edit of JClaw, a custom agent's command and the Main Agent's under
+so JClaw refuses no command for one it finds there (the agent's decision of 2026-12-27, delegated by the operator).
+`MacFolderPlaceTest` runs the three fences, a confined coding run, an approved edit of JClaw, a custom agent's command and the Main Agent's under
 `shell.sandbox` in the real sandbox, with a stand-in for the install.
 
 **An allowance that a link leads into a hidden folder is not opened (JF-1515).** An allowance is opened below a hidden
@@ -693,6 +692,34 @@ The mounts keep the folder in place and leave moves and links alone on bubblewra
 it. The operator still can, while such a command runs too. Comparing each folder's device and inode with those JClaw
 started with was turned down: it does nothing about a command still running, and refuses every command after a move the
 operator made until JClaw restarts.
+
+**JClaw follows a link to a folder of its own once, at its start (JF-1611).** A mount holds the folder a link leads to and
+never the link. So `utils.OwnFolders` keeps the folder it found behind each path JClaw's own folders and the shared skills are
+named by, and JClaw and every sandbox it builds use that one for as long as it is there. `OwnFoldersJob` follows them all
+before any channel or MCP server starts; a path set since, such as the backup folder in Settings, is followed when first read.
+Where no link is on the way, the path stays as it is written. The link is followed again only once the folder it led to is
+gone and it leads to another, as after an operator moved the folder and set the link anew: no command can move or remove a
+folder its fence covers (above). Read such a folder through its accessor (`WorkspaceFiles.workspaceRoot`,
+`DatabaseService.backupsDir`, `KeptSkillFiles.root`, `SkillLoader.globalSkillsPath`) or `OwnFolders.real`, and give a new one
+an `…AsNamed` twin listed in `OwnFolders.allAsNamed`, or JClaw and its fence can use different folders.
+
+`Play.applicationPath` is the real folder too: `jclaw.sh` starts a bundle by it, and Gradle starts a checkout by it. The name
+the operator started a bundle by goes to the JVM in `-Djclaw.install.path`, and to the `jclaw.sh` the JVM calls for a restart
+in `JCLAW_INSTALL_PATH`. With it the macOS rules keep that link in place, the `jclaw` command keeps the name, and
+`kill_orphan_jvms` finds the JVM by it after the operator points the link at another install.
+
+A new start follows every link anew, so JClaw asks for none while one leads elsewhere than it did: a restart, an upgrade and
+the database maintenance that restarts are refused with the link, both folders and what to do (`OwnFolders.changedLink`), and
+asked again once the turn that wanted the restart has ended. An operator who changed the link runs `jclaw.sh restart` in a
+terminal. Refusing each command once a link has changed was turned down: it would stop all of an operator's commands for a
+change of their own. So was holding the link in place, which on Linux takes a mount on its whole parent folder (the agent's
+decision of 2026-12-28, delegated by the operator).
+
+A hidden folder that was there at the start and is gone stops no command either: an operator may have removed it, and nothing
+is left there to hide. JClaw makes its own secret folders again before the command starts (`HarnessSandbox.ownSecretFolders`),
+and any other is hidden again once it is back. `LinkedOwnFoldersTest` runs the three fences in the real sandbox with every
+folder behind a link. Building a fence took as long as before: medians of 0.7 to 3.0 ms with the change and 1.3 to 2.4 ms
+without, 300 a round, in the dev image on a busy VM.
 
 **A fenced command gets no mount namespace of its own (JF-1572).** A mount of the fence holds in the namespace bwrap
 made. So `MainFenceSignalFilter` refuses with EPERM a `clone` or `unshare` that asks for a mount namespace and a `setns`

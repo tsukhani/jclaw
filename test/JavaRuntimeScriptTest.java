@@ -668,7 +668,7 @@ class JavaRuntimeScriptTest extends UnitTest {
     private String run(Path home, Map<String, String> env, String commands) throws Exception {
         var script = Files.readString(repo().resolve("jclaw.sh"));
         var harness = new StringBuilder("set -euo pipefail\nSCRIPT_DIR='" + home.resolve("jclaw")
-                + "'\nIS_WINDOWS=" + env.getOrDefault("IS_WINDOWS", "0") + "\n");
+                + "'\nREAL_DIR=\"$SCRIPT_DIR\"\nIS_WINDOWS=" + env.getOrDefault("IS_WINDOWS", "0") + "\n");
         for (var name : VARIABLES) {
             var m = Pattern.compile("(?m)^" + Pattern.quote(name) + "=.*\\n").matcher(script);
             assertTrue(m.find(), "jclaw.sh no longer sets " + name);

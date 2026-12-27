@@ -12,6 +12,7 @@ import play.cache.CacheConfig;
 import play.cache.Caches;
 import play.db.jpa.JPA;
 import utils.NoFollowWrite;
+import utils.OwnFolders;
 import utils.SandboxHiddenRoots;
 import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
@@ -75,8 +76,13 @@ public final class WorkspaceFiles {
     private static final WorkspaceSizeGauge sizeGauge =
             new WorkspaceSizeGauge(() -> directorySizeBytes(workspaceRoot()), Duration.ofSeconds(60));
 
-    /** Normalized, as every sandbox names it: the kernel leaves a link in {@code link/..} by the folder it leads to. */
+    /** The agents' workspaces folder, where {@link OwnFolders} found it. */
     public static Path workspaceRoot() {
+        return OwnFolders.at(workspaceRootAsNamed());
+    }
+
+    /** Normalized, as every sandbox names it: the kernel leaves a link in {@code link/..} by the folder it leads to. */
+    public static Path workspaceRootAsNamed() {
         return Path.of(Play.configuration.getProperty("jclaw.workspace.path", "workspace")).normalize();
     }
 

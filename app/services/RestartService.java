@@ -7,6 +7,7 @@ import play.Play;
 import utils.AppClock;
 import utils.HandoffShell;
 import utils.JvmShutdown;
+import utils.OwnFolders;
 import utils.RestartNarrator;
 import utils.RetryScheduler;
 import utils.TestJvm;
@@ -175,7 +176,7 @@ public final class RestartService {
         if (HandoffShell.locate() == null) {
             return "No shell was found to run jclaw.sh — " + HandoffShell.MISSING_SHELL_HINT;
         }
-        return null;
+        return OwnFolders.changedLink();
     }
 
     /**
@@ -395,6 +396,9 @@ public final class RestartService {
                 // A test that forgot the stub would launch the real helper against this checkout.
                 throw new IllegalStateException(TEST_MODE_REFUSAL);
             }
+            // Asked again, since the turn that asked may have run commands before it ended.
+            var changed = OwnFolders.changedLink();
+            if (changed != null) throw new IllegalStateException(changed);
             // Before the helper is spawned, since nothing of this JVM runs after.
             if (kind != null) event = SystemEvents.record(kind, agent, askingConversationId, detail);
             EventLogger.warn(CATEGORY, warning, String.join(" ", plan.command()));

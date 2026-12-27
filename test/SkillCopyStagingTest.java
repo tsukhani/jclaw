@@ -50,7 +50,7 @@ class SkillCopyStagingTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() throws IOException {
         Fixtures.deleteDatabase();
-        globalSkillsDir = Files.createTempDirectory("jf406-registry-");
+        globalSkillsDir = Files.createTempDirectory("jf406-registry-").toRealPath();
         outside = Files.createTempDirectory("jf406-outside-");
         SkillsPathFixture.point(globalSkillsDir);
         SkillLoader.clearCache();

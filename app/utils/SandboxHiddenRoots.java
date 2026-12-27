@@ -58,7 +58,7 @@ public final class SandboxHiddenRoots {
      * checkout's code, {@code certs/.env} and test data of its own (JF-1241). A bundle install has neither.
      */
     public static List<Path> repository() {
-        return repositoryAsNamed().map(SandboxHiddenRoots::canonical).toList();
+        return repositoryAsNamed().map(OwnFolders::real).toList();
     }
 
     private static Stream<Path> repositoryAsNamed() {
@@ -78,8 +78,8 @@ public final class SandboxHiddenRoots {
      * either of which an operator may move out of {@code data/}, and the folder in the workspace root
      * where JClaw builds an agent's copy of a skill ({@link WorkspaceFiles#skillStagingRoot}), which
      * holds the credentials an update carries over, and the one holding loosened MCP servers' own runner
-     * files ({@link WorkspaceFiles#mcpRunnerFilesRoot}). Canonical, because Seatbelt matches
-     * after symlink resolution. A root nested in another is kept, so
+     * files ({@link WorkspaceFiles#mcpRunnerFilesRoot}). Each where {@link OwnFolders} found it, canonical, because Seatbelt
+     * matches after symlink resolution. A root nested in another is kept, so
      * {@link #beneath} sees the default {@code data/backups}.
      */
     public static List<Path> current() {
@@ -95,7 +95,7 @@ public final class SandboxHiddenRoots {
     }
 
     private static List<Path> roots(List<String> stateDirs) {
-        return asNamed(stateDirs).stream().map(SandboxHiddenRoots::canonical).distinct().toList();
+        return asNamed(stateDirs).stream().map(OwnFolders::real).distinct().toList();
     }
 
     private static List<Path> asNamed(List<String> stateDirs) {
@@ -103,15 +103,12 @@ public final class SandboxHiddenRoots {
         bases.add(Play.applicationPath.toPath());
         var cwd = System.getProperty("user.dir", "");
         if (!cwd.isBlank()) bases.add(Path.of(cwd));
-        var roots = new ArrayList<Path>();
-        for (var base : bases) {
-            for (var dir : stateDirs) roots.add(base.resolve(dir));
-        }
-        roots.add(DatabaseService.backupsDir());
-        roots.add(KeptSkillFiles.root());
-        roots.add(WorkspaceFiles.skillStagingRoot());
-        roots.add(WorkspaceFiles.mcpRunnerFilesRoot());
-        return roots;
+        var workspaces = WorkspaceFiles.workspaceRootAsNamed().toAbsolutePath().normalize();
+        var state = bases.stream().flatMap(base -> stateDirs.stream().map(base::resolve));
+        var inWorkspaces = Stream.of(WorkspaceFiles.skillStagingRoot(), WorkspaceFiles.mcpRunnerFilesRoot())
+                .map(dir -> workspaces.resolve(dir.getFileName()));
+        return Stream.concat(Stream.concat(state, Stream.of(DatabaseService.backupsDirAsNamed(), KeptSkillFiles.rootAsNamed())),
+                inWorkspaces).toList();
     }
 
     /**

@@ -806,6 +806,25 @@ class RestartProgressScriptTest extends UnitTest {
         assertEquals(-1, indexOf(calls(), "taskkill "), calls().toString());
     }
 
+    @Test
+    void aBundleStartedThroughALinkTellsTheJvmTheNameItWasStartedBy() throws Exception {
+        distInstall();
+        Files.delete(home.resolve("server.pid"));
+        var linked = Map.of("JCLAW_AOT", "off", "INSTALL_PATH", tmp.resolve("the link").toString());
+
+        assertEquals(List.of(), installNames(linked), "a checkout's play splits an option at a space");
+        executable(home.resolve("play"), "#!/bin/sh\n");
+        assertEquals(List.of("-Djclaw.install.path=" + tmp.resolve("the link")), installNames(linked));
+        assertEquals(List.of(), installNames(Map.of("JCLAW_AOT", "off")), "no link, nothing to tell");
+    }
+
+    /** What a start of {@code play} is told about the install's name. */
+    private List<String> installNames(Map<String, String> env) throws Exception {
+        var run = harness(env, false, "do_start_prod; rm server.pid");
+        assertEquals(0, run.exit(), run.out());
+        return Files.readAllLines(tmp.resolve("calls.log.start")).stream().filter(a -> a.contains("install.path")).toList();
+    }
+
     // --- harness ---
 
     private record Run(int exit, String out, long pid) {}
@@ -824,7 +843,8 @@ class RestartProgressScriptTest extends UnitTest {
 
     private Run harness(Map<String, String> env, boolean realReadyWait, String command) throws Exception {
         var script = Files.readString(repo().resolve("jclaw.sh"));
-        var harness = new StringBuilder("set -euo pipefail\nSCRIPT_DIR='" + home + "'\nIS_WINDOWS=" + env.getOrDefault("IS_WINDOWS", "0")
+        var harness = new StringBuilder("set -euo pipefail\nSCRIPT_DIR='" + home + "'\nREAL_DIR=\"$SCRIPT_DIR\"\nINSTALL_PATH='"
+                + env.getOrDefault("INSTALL_PATH", home.toString()) + "'\nIS_WINDOWS=" + env.getOrDefault("IS_WINDOWS", "0")
                 + "\nIS_LINUX=" + env.getOrDefault("IS_LINUX", "0")
                 + "\nBACKEND_PORT=" + port + "\nINVOKE=./jclaw.sh\n");
         var globals = Pattern.compile("(?m)^RESTART_STATUS_FILE=\"\"\\n(?:[A-Z_]+=.*\\n)+").matcher(script);

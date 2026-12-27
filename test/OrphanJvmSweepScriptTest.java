@@ -70,6 +70,25 @@ class OrphanJvmSweepScriptTest extends UnitTest {
         assertTrue(server.waitFor(Duration.ofSeconds(5)), "the server outlived kill -9");
     }
 
+    @Test
+    void theServerStartedThroughALinkIsTerminatedOnceTheLinkLeadsToAnotherInstall() throws Exception {
+        var link = checkout + "/link";
+        var other = checkout + "/next";
+        var started = start(EXITS_ON_SIGTERM, "-Dapplication.path=" + checkout, "-Djclaw.install.path=" + link,
+                "play.server.Server");
+        assertEquals(terminating(started), sweep(other, link));
+        assertTrue(started.waitFor(Duration.ofSeconds(5)), "the server started by the link's name outlived the sweep");
+
+        var byAnEarlierRelease = start(EXITS_ON_SIGTERM, "-Dapplication.path=" + link, "play.server.Server");
+        assertEquals(terminating(byAnEarlierRelease), sweep(other, link));
+        assertTrue(byAnEarlierRelease.waitFor(Duration.ofSeconds(5)), "an earlier release's server outlived the sweep");
+
+        var ofAnotherLink = start(EXITS_ON_SIGTERM, "-Dapplication.path=" + checkout, "-Djclaw.install.path=" + link + "-old",
+                "play.server.Server");
+        assertEquals("", sweep(other, link));
+        assertTrue(ofAnotherLink.isAlive(), "the sweep ended the server of an install named by another link");
+    }
+
     // --- helpers ---
 
     /** A process whose command line reads {@code /bin/bash -c <loop> jvm <words…>}, as ps shows a JVM's. */
@@ -87,12 +106,17 @@ class OrphanJvmSweepScriptTest extends UnitTest {
     }
 
     private String sweep() throws Exception {
+        return sweep(checkout, checkout);
+    }
+
+    private static String sweep(String realDir, String installPath) throws Exception {
         var script = Files.readString(Path.of(Play.applicationPath.getAbsolutePath(), "jclaw.sh"));
         var m = Pattern.compile("(?ms)^kill_orphan_jvms\\(\\) \\{\\n.*?^\\}\\n").matcher(script);
         assertTrue(m.find(), "jclaw.sh no longer defines kill_orphan_jvms");
         var pb = new ProcessBuilder("/bin/bash", "-c", "set -euo pipefail\n" + m.group() + "kill_orphan_jvms\n")
                 .redirectErrorStream(true);
-        pb.environment().put("SCRIPT_DIR", checkout);
+        pb.environment().put("REAL_DIR", realDir);
+        pb.environment().put("INSTALL_PATH", installPath);
         var p = pb.start();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertTrue(p.waitFor(Duration.ofSeconds(30)), "the sweep hung");

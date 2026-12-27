@@ -7,6 +7,15 @@ set -euo pipefail
 pwd -P >/dev/null 2>&1 || cd "${0%/*}" 2>/dev/null || cd / 2>/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# JClaw runs from the real folder and calls this script there, so no link to the install is followed while it runs (JF-1611).
+REAL_DIR="$(cd "$SCRIPT_DIR" && pwd -P)"
+# The install as the operator names it, which the JVM hands on when it calls this script by the real folder.
+INSTALL_PATH="$SCRIPT_DIR"
+if [[ "$SCRIPT_DIR" == "$REAL_DIR" && -n "${JCLAW_INSTALL_PATH:-}" \
+    && "$(cd "$JCLAW_INSTALL_PATH" 2>/dev/null && pwd -P || true)" == "$REAL_DIR" ]]; then
+    INSTALL_PATH="$JCLAW_INSTALL_PATH"
+fi
+export JCLAW_INSTALL_PATH="$INSTALL_PATH"
 FRONTEND_PID_FILE="frontend.pid"
 
 # Git Bash / MSYS2 / Cygwin drive NATIVE Windows binaries (the java.exe the
@@ -89,7 +98,7 @@ port_answers() {
 # user-facing command example below.
 INVOKE='./jclaw.sh'
 _invoke_shim="$(command -v jclaw 2>/dev/null || true)"
-if [[ -n "$_invoke_shim" ]] && grep -qF "$SCRIPT_DIR/jclaw.sh" "$_invoke_shim" 2>/dev/null; then
+if [[ -n "$_invoke_shim" ]] && grep -qF "$INSTALL_PATH/jclaw.sh" "$_invoke_shim" 2>/dev/null; then
     INVOKE='jclaw'
 fi
 unset _invoke_shim
@@ -104,7 +113,7 @@ unset _invoke_shim
 # (always needed when any command shells out to play) from prerequisite
 # validation (only needed for build/run paths).
 if [[ -x "$SCRIPT_DIR/play" ]]; then
-    export PATH="$SCRIPT_DIR:$PATH"
+    export PATH="$REAL_DIR:$PATH"
 fi
 
 # Every bin/java under $1, one per line. Matches both `java` (Unix) and `java.exe`
@@ -3628,7 +3637,7 @@ jre_install_staged() {
 # on with the current one; either way the outcome goes to data/java-runtime.status.
 apply_staged_jre() {
     local home outcome version vendor rc version_re='^[0-9]+(\.[0-9]+)*$'
-    home="$(cd "$SCRIPT_DIR/.." && pwd)"
+    home="$(cd "$REAL_DIR/.." && pwd)"
     # The JVM writes the manifest last, so a download it never finished is never picked up. The status
     # line describes only the start that installed or refused a runtime, so a start with none clears it.
     if [[ ! -f "$home/jre.staged/manifest" ]]; then
@@ -4343,6 +4352,10 @@ do_start_prod() {
     # defense-in-depth in case a future Play release decouples the
     # implication.
     jvm_opts+=( "-Dprecompiled=true" )
+    # Only a bundle's play passes an option on whole: a checkout's splits it at a space, and Gradle never starts it at a link.
+    if [[ -x "$REAL_DIR/play" && "$INSTALL_PATH" != "$REAL_DIR" ]]; then
+        jvm_opts+=( "-Djclaw.install.path=$INSTALL_PATH" )
+    fi
     local mode_label="prod, precompiled"
 
     echo "==> Starting Play backend on port $BACKEND_PORT ($mode_label)..."
@@ -4395,7 +4408,9 @@ kill_orphan_jvms() {
     for pid in $candidates; do
         cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
         # The whole argument, as a string: a substring or pattern match on .../jclaw also takes .../jclaw-old (JCLAW-1436).
-        [[ " $cmd " == *" -Dapplication.path=$SCRIPT_DIR "* ]] || continue
+        # The install's name too: a link the operator has set elsewhere since still names the JVM it started.
+        [[ " $cmd " == *" -Dapplication.path=$REAL_DIR "* || " $cmd " == *" -Dapplication.path=$INSTALL_PATH "* \
+            || " $cmd " == *" -Djclaw.install.path=$INSTALL_PATH "* ]] || continue
         # The fork puts that path on every JVM it starts, test JVMs and playEvolutions among them: killing one fails that run.
         [[ " $cmd " == *" play.server.Server "* ]] || continue
         # A test server (`play test`) carries the same path but is live: killing it fails the run.
@@ -6574,7 +6589,7 @@ write_shim() {
 # instead of behind a getcwd error. An external pwd, since zsh's builtin
 # answers "." there and succeeds.
 env pwd -P >/dev/null 2>&1 || cd / 2>/dev/null
-exec "$SCRIPT_DIR/jclaw.sh" "\$@"
+exec "$INSTALL_PATH/jclaw.sh" "\$@"
 EOF
     chmod +x "$bin_dir/jclaw"
 
@@ -6599,7 +6614,7 @@ EOF
     if [[ "$IS_WINDOWS" == 1 ]]; then
         local bash_win cmd_body
         bash_win="$(native_path "$(command -v bash)")" || return 1
-        cmd_body="$(printf '@echo off\n"%s" -l "%s/jclaw.sh" %%*\n' "$bash_win" "$SCRIPT_DIR")"
+        cmd_body="$(printf '@echo off\n"%s" -l "%s/jclaw.sh" %%*\n' "$bash_win" "$INSTALL_PATH")"
         printf '%s' "$cmd_body" > "$bin_dir/jclaw.cmd"
         printf '%s' "$cmd_body" > "$SCRIPT_DIR/jclaw.cmd"
     fi
@@ -6614,7 +6629,7 @@ shim_is_free() {
     [[ -z "$shim" && -f "${JCLAW_BIN_DIR:-$HOME/.local/bin}/jclaw" ]] \
         && shim="${JCLAW_BIN_DIR:-$HOME/.local/bin}/jclaw"
     [[ -z "$shim" ]] && return 0
-    grep -qF "$SCRIPT_DIR/jclaw.sh" "$shim" 2>/dev/null
+    grep -qF "$INSTALL_PATH/jclaw.sh" "$shim" 2>/dev/null
 }
 
 # Remove an installed JClaw entirely. Refuses on a dev clone. Resolves the

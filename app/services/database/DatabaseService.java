@@ -16,6 +16,7 @@ import services.TimezoneResolver;
 import services.Tx;
 import utils.AppClock;
 import utils.DbPoolStats;
+import utils.OwnFolders;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -146,8 +147,13 @@ public final class DatabaseService {
         return override != null ? override : Play.applicationPath.toPath().resolve("data");
     }
 
-    /** Normalized, as every sandbox names it ({@link services.WorkspaceFiles#workspaceRoot}). */
+    /** The backup folder, where {@link OwnFolders} found it. */
     public static Path backupsDir() {
+        return OwnFolders.at(backupsDirAsNamed());
+    }
+
+    /** Normalized, as every sandbox names it ({@link services.WorkspaceFiles#workspaceRootAsNamed}). */
+    public static Path backupsDirAsNamed() {
         var override = backupsDirForTest;
         if (override != null) {
             return override;
@@ -610,7 +616,7 @@ public final class DatabaseService {
                 health.probeMs(), DbPoolStats.snapshot().orElse(null),
                 health.trace().last24h(), health.trace().last7d(), first == null ? null : first.toString(),
                 newest == null ? null : newest.createdAt(), age,
-                backups, backupsDir().toString(), retention(), schedule(),
+                backups, backupsDirAsNamed().toString(), retention(), schedule(),
                 TimezoneResolver.browserId(TimezoneResolver.appZone()),
                 scheduledAt == null ? null : scheduledAt.toString(), lastScheduledError,
                 manifest, cleanupReason == null, cleanupReason,

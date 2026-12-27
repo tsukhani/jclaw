@@ -8,6 +8,7 @@ import play.Play;
 import utils.AppClock;
 import utils.HandoffShell;
 import utils.HttpFactories;
+import utils.OwnFolders;
 
 import java.io.File;
 import java.io.IOException;
@@ -162,7 +163,7 @@ public final class UpgradeService {
             return "The parent of " + Play.applicationPath.getAbsolutePath()
                     + " is not writable — the upgrade needs to swap the install directory.";
         }
-        return null;
+        return OwnFolders.changedLink();
     }
 
     /**

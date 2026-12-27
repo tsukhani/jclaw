@@ -4,6 +4,7 @@ import models.Agent;
 import org.jspecify.annotations.Nullable;
 import play.Play;
 import utils.AppClock;
+import utils.OwnFolders;
 import utils.WorkspacePathGuard;
 
 import java.io.File;
@@ -89,8 +90,13 @@ public final class KeptSkillFiles {
 
     private KeptSkillFiles() {}
 
-    /** Relative paths resolve against the application root, so a subprocess and the server agree whatever their cwd. */
+    /** The folder the kept files are in, where {@link OwnFolders} found it. */
     public static Path root() {
+        return OwnFolders.at(rootAsNamed());
+    }
+
+    /** Relative paths resolve against the application root, so a subprocess and the server agree whatever their cwd. */
+    public static Path rootAsNamed() {
         var configured = Play.configuration.getProperty(ROOT_PROPERTY, DEFAULT_ROOT);
         var path = Path.of(configured.isBlank() ? DEFAULT_ROOT : configured.strip());
         return (path.isAbsolute() ? path : Play.applicationPath.toPath().resolve(path)).normalize();

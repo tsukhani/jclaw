@@ -13,6 +13,7 @@ import services.SkillSecrets;
 import services.SkillVaultConverter;
 import services.Tx;
 import services.WorkspaceFiles;
+import utils.OwnFolders;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -469,7 +470,12 @@ public class SkillLoader {
         }
     }
 
+    /** The shared skills folder, where {@link OwnFolders} found it. */
     public static Path globalSkillsPath() {
+        return OwnFolders.at(globalSkillsPathAsNamed());
+    }
+
+    public static Path globalSkillsPathAsNamed() {
         return Path.of(Play.configuration.getProperty("jclaw.skills.path", SKILLS)).normalize();
     }
 

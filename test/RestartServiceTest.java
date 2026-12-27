@@ -2,6 +2,7 @@ import models.Agent;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import play.Play;
 import play.test.UnitTest;
 import services.ConversationQueue;
@@ -39,6 +40,7 @@ class RestartServiceTest extends UnitTest {
     void clearSeam() throws IOException {
         RestartService.spawnerForTest = null;
         RestartService.resetHandOffForTest();
+        SkillsPathFixture.restore();
         deleteRecursively(SystemEvents.file());
     }
 
@@ -607,6 +609,41 @@ class RestartServiceTest extends UnitTest {
         RestartService.spawnerForTest = spawned::add;
         RestartService.requestRestart(null, null);
         assertEquals(1, spawned.size(), "the failed hand-off no longer holds the next restart back");
+    }
+
+    /** The turn that asked may have run commands since, and JClaw's next start would follow what they left. */
+    @Test
+    void aLinkChangedBeforeTheAskingTurnEndsKeepsJClawUp(@TempDir Path tmp) throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        var root = tmp.toRealPath();
+        var skills = Files.createDirectory(root.resolve("skills"));
+        var link = Files.createSymbolicLink(root.resolve("link"), skills);
+        SkillsPathFixture.point(link);
+        long conversation = ASKING + 12;
+        var generation = holdTurn(conversation);
+
+        var errors = EventLogger.captureMatchingForTest(
+                e -> "restart".equals(e.category()) && "ERROR".equals(e.level()), seen -> {
+                    try {
+                        RestartService.requestRestart("main", conversation);
+                        Files.delete(link);
+                        Files.createDirectory(link);
+                        ConversationQueue.releaseOwnership(conversation, generation);
+                        awaitSize(seen, 1);
+                    } catch (IOException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+
+        assertEquals(List.of("The restart could not start after the turn that asked for it ended, so JClaw stays up"
+                + " | java.lang.IllegalStateException: " + link + " led to " + skills + " when JClaw started and leads to "
+                + link + " now. JClaw still uses " + skills + ", and neither restarts nor upgrades itself until you settle"
+                + " this. If you changed the link, run jclaw.sh restart in a terminal, and JClaw uses the new folder. If you did"
+                + " not, point the link at " + skills + " again."),
+                errors.stream().map(e -> e.message() + " | " + e.details()).toList());
+        assertEquals(List.of(), spawned);
+        assertFalse(ConversationQueue.isBusy(conversation), "JClaw stays up, so the held conversation is let go");
     }
 
     @Test

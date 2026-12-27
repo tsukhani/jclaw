@@ -5,7 +5,6 @@ import agents.SkillLoader;
 import agents.ToolContext;
 import com.sun.security.auth.module.UnixSystem;
 import org.jspecify.annotations.Nullable;
-import play.Play;
 import services.ConfigService;
 import services.EventLogger;
 import services.ExecutableProbeSupport;
@@ -19,6 +18,7 @@ import services.secrets.SecretProxy;
 import utils.AppClock;
 import utils.BuiltInSkills;
 import utils.ChannelOriginTrust;
+import utils.OwnFolders;
 import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
 import utils.UnixFileType;
@@ -986,23 +986,6 @@ public final class HarnessSandbox {
         else if (!onMac()) throw noSandboxHere(ACP_SANDBOX_KEY);
     }
 
-    /**
-     * The folders JClaw's program runs from, canonical: its application folder, the Play framework, which a bundle keeps
-     * inside that one, and the Gradle cache a restart loads its jars from.
-     */
-    private static List<Path> ownProgramFolders(String home) {
-        return ownProgramFoldersAsNamed(home).stream().map(SandboxHiddenRoots::canonical).toList();
-    }
-
-    /** {@link #ownProgramFolders} by the paths JClaw opens them at, no link followed. */
-    private static List<Path> ownProgramFoldersAsNamed(String home) {
-        var folders = new ArrayList<Path>();
-        folders.add(Play.applicationPath.toPath());
-        if (Play.frameworkPath != null) folders.add(Play.frameworkPath.toPath());
-        if (!home.isBlank()) folders.add(Objects.requireNonNull(SandboxHiddenRoots.lexical(absHome(home, ".gradle"))));
-        return folders;
-    }
-
     private static boolean onMac() {
         var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         return os.contains("mac") || os.contains("darwin");
@@ -1054,8 +1037,7 @@ public final class HarnessSandbox {
 
         /** The fence for this install, around the workspaces under {@code workspaceRoot}. */
         public static MainFence current(File workspaceRoot) {
-            var home = System.getProperty("user.home", "");
-            var readOnly = new ArrayList<>(ownProgramFolders(home));
+            var readOnly = new ArrayList<>(OwnFolders.program());
             var trust = SecretProxy.trustFolder();
             if (trust != null) readOnly.add(SandboxHiddenRoots.canonical(trust));
             var backups = SandboxHiddenRoots.canonical(DatabaseService.backupsDir());
@@ -1900,9 +1882,11 @@ public final class HarnessSandbox {
      * @throws SandboxUnavailableException naming the folder, JClaw's own, each link between them and what to change
      */
     private static void refuseFolderOfJclawsOwn(Path folder, Path named) {
-        var program = Stream.concat(ownProgramFoldersAsNamed(System.getProperty("user.home", "")).stream(),
-                JavaRuntimeService.runtimeFolders().stream()).distinct().map(Way::to).toList();
-        var hidden = SandboxHiddenRoots.confinedAsNamed().stream().distinct().map(Way::to);
+        // As named for the links on the way, and by its real path since such a link may lead elsewhere by now.
+        var program = Stream.of(OwnFolders.programAsNamed(), OwnFolders.program(), JavaRuntimeService.runtimeFolders())
+                .flatMap(List::stream).distinct().map(Way::to).toList();
+        var hidden = Stream.concat(SandboxHiddenRoots.confinedAsNamed().stream(), SandboxHiddenRoots.confined().stream())
+                .distinct().map(Way::to);
         for (var own : Stream.concat(program.stream(), hidden).toList()) {
             var how = own.heldBy(folder);
             if (how != null) {
@@ -2514,13 +2498,11 @@ public final class HarnessSandbox {
 
     /**
      * {@link #macStayInPlace} for each link JClaw follows to the shared skills or to a folder of its own that a sandbox hides
-     * or keeps unchanged, and for each folder such a link's target goes into and out of again. With one of these replaced, the
-     * next command's rules would name the folder the link leads to by then.
+     * or keeps unchanged, and for each folder such a link's target goes into and out of again. JClaw's next start follows each
+     * again ({@link OwnFolders}).
      */
     private static String macOwnLinksStayInPlace() {
-        var named = Stream.of(SandboxHiddenRoots.confinedAsNamed(), List.of(SkillLoader.globalSkillsPath()),
-                ownProgramFoldersAsNamed(System.getProperty("user.home", ""))).flatMap(List::stream);
-        return macStayInPlace(named.distinct().flatMap(path -> Way.to(path).steps()).toList(), List.of());
+        return macStayInPlace(OwnFolders.allAsNamed().stream().flatMap(path -> Way.to(path).steps()).toList(), List.of());
     }
 
     /**
@@ -4811,7 +4793,7 @@ public final class HarnessSandbox {
             var real = writeRoot.real();
             var workspaces = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
             var java = JavaRuntimeService.runtimeFolders().stream().map(SandboxHiddenRoots::canonical);
-            return Stream.concat(ownProgramFolders(home).stream(), java)
+            return Stream.concat(OwnFolders.program().stream(), java)
                     .filter(program -> isIn(program, real) || isInProgram(real, program, workspaces))
                     .findFirst().orElse(null);
         }
