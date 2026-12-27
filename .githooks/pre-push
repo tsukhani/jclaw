@@ -4,7 +4,8 @@
 # (bin/select-tests.mjs), the frontend checks only when a frontend input
 # changed, and the bin/ scripts' node tests only when a bin/ file changed;
 # Jenkins runs the whole Java suite on every push no candidate tested. A release commit a green
-# /release-check candidate tested runs only the fast checks and the bin/ tests.
+# /release-check candidate tested runs only the fast checks and the bin/ tests, and skips those
+# too when /release-check recorded passing them on that commit within the last day.
 # Skips the run when the current HEAD has already been tested (so the two-remote deploy flow, origin
 # then github, pays once). Cache lives inside $GIT_DIR so it stays local to this
 # clone and is automatically scoped per worktree.
@@ -178,7 +179,8 @@ frontend_changed() {
 
 # The release commit a green /release-check candidate build tested (JF-444, JF-448): Jenkins ran the whole backend
 # suite and the frontend tests on this very commit, so only what Jenkins never runs is run here, the fast checks and
-# the bin/ tests. A commit the hook cannot confirm runs everything below.
+# the bin/ tests, and not those either when /release-check's step 9 recorded passing all of them on this commit and its
+# tree within the last day (bin/release-checked.mjs, JF-1587). A commit the hook cannot confirm runs everything below.
 if [[ -n "$pushed_sha" ]]; then
     if vouch=$(node "$repo_root/bin/candidate-vouch.mjs" "$current_sha" 2>&1); then
         echo "[jclaw pre-push] Candidate build $vouch passed $current_sha whole: skipping the backend and frontend tests."
@@ -189,8 +191,14 @@ if [[ -n "$pushed_sha" ]]; then
             frontend_changed "$pushed_over...$current_sha" || frontend=""
             grep -qE '^bin/' <<< "$changed" || bin_changed=0
         fi
-        fast_checks "$frontend"
-        [[ "$bin_changed" == 0 ]] || run_bin_tests
+        # Only its own answer counts as a pass: a script that exits 0 having printed nothing checked nothing.
+        if checked=$(node "$repo_root/bin/release-checked.mjs" check "$current_sha" 2>&1) && [[ "$checked" == "recorded "* ]]; then
+            echo "[jclaw pre-push] /release-check passed the fast checks and the bin/ tests on $current_sha ($checked): skipping them too."
+        else
+            echo "[jclaw pre-push] /release-check recorded no pass of the fast checks on $current_sha to reuse ($checked)."
+            fast_checks "$frontend"
+            [[ "$bin_changed" == 0 ]] || run_bin_tests
+        fi
         echo "$current_sha" > "$cache_file"
         echo "[jclaw pre-push] Checks passed — proceeding with push."
         exit 0

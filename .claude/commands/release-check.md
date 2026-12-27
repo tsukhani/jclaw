@@ -115,6 +115,7 @@ Every other step runs as written: a new signed release commit over the new `HEAD
    ./jclaw.sh check
    (unset $(/usr/bin/git rev-parse --local-env-vars) && node --test bin/*.test.mjs)
    ```
+   Once both have passed, run `node bin/release-checked.mjs record` in the worktree. It writes `<REL>` and its tree to `jclaw-release-checked.json` in `$(/usr/bin/git rev-parse --git-common-dir)`, the git directory every worktree of this clone shares, so that the pre-push hook of `/deploy`'s push of this very commit, within 24 hours, skips these two rather than running them again (JF-1587). It refuses, recording nothing, when the worktree holds a change or a file `<REL>` does not. A refusal fails nothing: the hook then runs the checks itself.
    Then, in the worktree, run `/secret-scan` with no argument, as written there: it scans every tracked file across every commit after the last `v*` tag up to this release commit, and those commits' messages, this one's release notes included, which is everything the release publishes. Any finding it reports fails the gate, whatever its severity, because a reported finding has already passed the scan's own verification and the release would publish it to GitHub. Go to step 14 then. A CLEAN verdict counts only with its control passed, as the scan's report states.
 
 **Run the candidate**

@@ -17,6 +17,8 @@ trees. Nothing here ships in a `play dist` tarball.
 | `candidate-registry.test.mjs` | Its tests: `node --test bin/candidate-registry.test.mjs` |
 | `candidate-vouch.mjs` | Whether a green `/release-check` candidate build tested a commit, for `.githooks/pre-push` — see below |
 | `candidate-vouch.test.mjs` | Its tests, the hook's candidate skip among them: `node --test bin/candidate-vouch.test.mjs` |
+| `release-checked.mjs` | Records the commit `/release-check`'s step 9 passed the fast checks and the `bin/` tests on, and tells `.githooks/pre-push` whether a pushed commit is one — see below |
+| `release-checked.test.mjs` | Its tests: `node --test bin/release-checked.test.mjs`; the hook's use of it is tested in `candidate-vouch.test.mjs` |
 | `candidate-builds.mjs` | The green and the kept candidate builds, read from the build records on the Jenkins host, for the Jenkinsfile — see below |
 | `candidate-builds.test.mjs` | Its tests: `node --test bin/candidate-builds.test.mjs` |
 | `candidate-job.mjs` | Creates or updates the `JClaw-candidate` Jenkins job from the `JClaw` job's config — see below |
@@ -291,6 +293,27 @@ It asks Jenkins with the Authorization header and URL of the `jenkins` MCP serve
 (`JCLAW_CLAUDE_JSON` names another file), so it needs no secret of its own, and gives up after 10 seconds. Exit 0 printed the build; exit
 1 means no green candidate build tested the commit; exit 2 means it could not ask, for a sha that is not a full one,
 a config without the server, a refusal or a Jenkins that is down. Anything but 0 runs every test as before.
+
+## release-checked.mjs
+
+```bash
+node bin/release-checked.mjs record              # in /release-check's worktree, once step 9's checks have passed
+node bin/release-checked.mjs check <full sha>    # prints "recorded 12 min ago" when a pass vouches for the commit
+```
+
+`/release-check`'s step 9 runs `./jclaw.sh check` and the `bin/` tests on the release commit, minutes before `/deploy`
+pushes that commit, and the pre-push hook ran the same checks again on it (JF-1587). `record` writes the checkout's
+`HEAD`, its tree and the time to `jclaw-release-checked.json` in `git rev-parse --git-common-dir`, which every worktree
+of the clone shares, so the main checkout's hook reads what the release worktree wrote. It keeps the newest 20 passes
+that still vouch. It refuses, exit 1, when `git status --porcelain` lists anything, since the checks then ran on a tree
+that is not the commit's.
+
+When a green candidate vouches for the pushed commit (`candidate-vouch.mjs`), the hook asks `check`, and skips the fast
+checks and the `bin/` tests only on exit 0 with its `recorded …` line: a pass recorded for that very commit, whose tree
+is the commit's tree, no more than 24 hours old, since the tools the checks run with can move in a day. Exit 1, with
+the reason on stderr, means no such pass: none recorded, one for another commit or another tree, one older than a day or
+later than now, or a record it cannot read. Exit 2 means a sha that is not a full one, a commit the clone lacks, or other
+arguments. Anything but 0 runs the checks as before.
 
 ## candidate-builds.mjs
 

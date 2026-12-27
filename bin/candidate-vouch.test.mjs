@@ -176,7 +176,7 @@ const inReleaseRepo = (respond, body, { tracking = false } = {}) => withJenkins(
   for (const d of [".githooks", ".sandcastle", "bin", "conf", "frontend"]) mkdirSync(join(work, d));
   copyFileSync(join(ROOT, ".githooks", "pre-push"), join(work, ".githooks", "pre-push"));
   for (const f of ["frontend-gate.ts", "package.json"]) copyFileSync(join(ROOT, ".sandcastle", f), join(work, ".sandcastle", f));
-  for (const f of ["policy-guard.mjs", "candidate-vouch.mjs"]) copyFileSync(join(ROOT, "bin", f), join(work, "bin", f));
+  for (const f of ["policy-guard.mjs", "candidate-vouch.mjs", "release-checked.mjs"]) copyFileSync(join(ROOT, "bin", f), join(work, "bin", f));
   writeFileSync(join(work, "bin", "ok.test.mjs"), 'import { test } from "node:test";\ntest("ok", () => {});\n');
   if (tracking) writeFileSync(join(work, "bin", "select-tests.mjs"), 'console.log("NONE");\n');
   for (const f of ["jclaw.sh", "gradlew"]) {
@@ -207,7 +207,10 @@ const inReleaseRepo = (respond, body, { tracking = false } = {}) => withJenkins(
   });
   const stubbed = () => (existsSync(stubLog) ? readFileSync(stubLog, "utf8").trim().split("\n") : []);
   const onOrigin = () => git(join(dir, "origin.git"), "rev-parse", "main").stdout.trim();
-  await body({ commit, push, stubbed, onOrigin, seen });
+  const recordPass = () => spawnSync(process.execPath, [join(work, "bin", "release-checked.mjs"), "record"], { cwd: work, env, encoding: "utf8" });
+  const record = join(work, ".git", "jclaw-release-checked.json");
+  const treeOf = (sha) => git(work, "rev-parse", `${sha}^{tree}`).stdout.trim();
+  await body({ commit, push, stubbed, onOrigin, seen, recordPass, record, treeOf });
 });
 
 const BUMP = { "conf/application.conf": "application.name=t\napplication.version=1.0.1\n" };
@@ -225,6 +228,7 @@ test("the release commit a green candidate tested runs only the fast checks and 
     strictEqual(pushed.code, 0, pushed.lines.join("\n"));
     deepStrictEqual(pushed.lines, [
       `[jclaw pre-push] Candidate build #1418 passed ${release} whole: skipping the backend and frontend tests.`,
+      `[jclaw pre-push] /release-check recorded no pass of the fast checks on ${release} to reuse (no pass recorded).`,
       "[jclaw pre-push] Running the fast checks...",
       "[jclaw pre-push] Running the bin/ script tests...",
       "[jclaw pre-push] Checks passed — proceeding with push.",
@@ -257,6 +261,70 @@ test("over a candidate whose range touched only chrome-extension/, the fast chec
     const pushed = await push();
     strictEqual(pushed.code, 0, pushed.lines.join("\n"));
     deepStrictEqual(stubbed(), ["jclaw.sh check"]);
+  });
+});
+
+test("the release commit /release-check recorded passing the fast checks on skips them and the bin/ tests too", async () => {
+  let builds = [];
+  await inReleaseRepo((req, res) => json({ builds })(req, res), async ({ commit, push, stubbed, onOrigin, recordPass }) => {
+    commit("feat: a page and a script", { "frontend/a.ts": "a\n", "bin/b.mjs": "b\n" });
+    const release = commit("Release v1.0.1", BUMP);
+    strictEqual(recordPass().status, 0);
+    builds = [testedAs(release, { number: 1418 })];
+    const pushed = await push();
+    strictEqual(pushed.code, 0, pushed.lines.join("\n"));
+    deepStrictEqual(pushed.lines, [
+      `[jclaw pre-push] Candidate build #1418 passed ${release} whole: skipping the backend and frontend tests.`,
+      `[jclaw pre-push] /release-check passed the fast checks and the bin/ tests on ${release} (recorded 0 min ago): skipping them too.`,
+      "[jclaw pre-push] Checks passed — proceeding with push.",
+    ]);
+    deepStrictEqual(stubbed(), []);
+    strictEqual(onOrigin(), release);
+  });
+});
+
+test("a pass recorded for another commit, for another tree, over a day ago or in a corrupt record leaves the fast checks to run", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const cases = [
+    ["no pass recorded for this commit", ({ feature, tree }) => ({ entries: [{ commit: feature, tree, checkedAt: new Date().toISOString() }] })],
+    ["the pass recorded for this commit names another tree", ({ release }) => ({ entries: [{ commit: release, tree: "2".repeat(40),
+      checkedAt: new Date().toISOString() }] })],
+    ["the pass was recorded 24 h ago, over the 24 h limit", ({ release, tree }) => ({ entries: [{ commit: release, tree,
+      checkedAt: new Date(Date.now() - day - 60_000).toISOString() }] })],
+    ["the record is unreadable", () => "{ not json"],
+  ];
+  for (const [reason, written] of cases) {
+    let builds = [];
+    await inReleaseRepo((req, res) => json({ builds })(req, res), async ({ commit, push, stubbed, record, treeOf }) => {
+      const feature = commit("feat: a page and a script", { "frontend/a.ts": "a\n", "bin/b.mjs": "b\n" });
+      const release = commit("Release v1.0.1", BUMP);
+      const content = written({ feature, release, tree: treeOf(release) });
+      writeFileSync(record, typeof content === "string" ? content : JSON.stringify(content));
+      builds = [testedAs(release)];
+      const pushed = await push();
+      strictEqual(pushed.code, 0, pushed.lines.join("\n"));
+      deepStrictEqual(pushed.lines.slice(1, 4), [
+        `[jclaw pre-push] /release-check recorded no pass of the fast checks on ${release} to reuse (${reason}).`,
+        "[jclaw pre-push] Running the fast checks...",
+        "[jclaw pre-push] Running the bin/ script tests...",
+      ], reason);
+      deepStrictEqual(stubbed(), ["jclaw.sh check"], reason);
+    });
+  }
+});
+
+test("a recorded pass does not let failed fast checks through once it no longer vouches", async () => {
+  let builds = [];
+  await inReleaseRepo((req, res) => json({ builds })(req, res), async ({ commit, push, onOrigin, recordPass }) => {
+    const before = onOrigin();
+    commit("feat: x", { "frontend/a.ts": "a\n" });
+    strictEqual(recordPass().status, 0);
+    const release = commit("Release v1.0.1", BUMP);
+    builds = [testedAs(release)];
+    const pushed = await push({ STUB_CHECK_RC: "1" });
+    strictEqual(pushed.code, 1);
+    strictEqual(pushed.lines.at(-1), "[jclaw pre-push] The fast checks failed: see the output above.");
+    strictEqual(onOrigin(), before);
   });
 });
 
@@ -305,6 +373,7 @@ test("a factory gate whose FRONTEND_INPUTS the hook cannot read, or that lists n
       deepStrictEqual(pushed.lines, [
         "[jclaw pre-push] .sandcastle/frontend-gate.ts gave no FRONTEND_INPUTS, so the frontend checks run whatever the push changed.",
         `[jclaw pre-push] Candidate build #1418 passed ${release} whole: skipping the backend and frontend tests.`,
+        `[jclaw pre-push] /release-check recorded no pass of the fast checks on ${release} to reuse (no pass recorded).`,
         "[jclaw pre-push] Running the fast checks...",
         "[jclaw pre-push] Checks passed — proceeding with push.",
       ], gate);
