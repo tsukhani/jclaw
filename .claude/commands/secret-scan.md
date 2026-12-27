@@ -1,5 +1,5 @@
 ---
-description: Scan everything a release publishes since the last release, the newest v* tag (every tracked file across every commit in that range, and the commit messages, release notes included), for hardcoded secrets, API keys, tokens, private keys, connection strings, PII and details of the operator's own machines — project-aware false-positive filtering, redacted evidence, rotate-first remediation. /release-check runs it on every release. Read-only.
+description: Scan everything a release publishes since the last release, the newest v* tag, or for a second release candidate since the base of the red one before it (every tracked file across every commit in that range, and the commit messages, release notes included), for hardcoded secrets, API keys, tokens, private keys, connection strings, PII and details of the operator's own machines — project-aware false-positive filtering, redacted evidence, rotate-first remediation. /release-check runs it on every release. Read-only.
 ---
 
 **Secret & sensitive-data scan**
@@ -10,6 +10,8 @@ Surface anything sensitive hardcoded **in what the repository publishes**: API k
 
 **Range — since the last release.** By default the scan covers only what changed after the last version `/deploy` shipped: the commits after the newest `v*` tag reachable from `HEAD`, since `/deploy` tags each version it ships. What that tag holds has already shipped, and `history` audits it; scanning it again on every release only buries the new lines. Every commit in the range is scanned, not only the tree at `HEAD`, because `/deploy` publishes each commit to the public GitHub mirror: a secret added and deleted again before the release still ships in history. For the same reason the range reads **every tracked file**, not only the four source trees (`bin/`, `skills/`, `.claude/`, `docs/`, `conf/` and the rest ship too), and **every commit message**, since a release commit's body becomes the public release notes. Only new lines are read there, so the docs and scripts the source-only scope above keeps out of a whole-history scan cost little here. `/release-check` runs this scan on every release (its step 9), and a finding fails that release.
 
+**A second candidate's range starts at the red candidate's base** (JF-1584). When a version's candidate went red and fixes landed, `/release-check`'s next candidate for that version runs `/secret-scan since <base>`, the commit the red candidate was made over. That candidate's own scan passed before its build started, and covered every commit up to its release commit, so what is left to read is the fixes after its base and the new release commit, whose message is the notes. A version's first candidate, and any check `/release-check` sends down its full path, scans from the last release as above.
+
 The bar is **signal over noise**: verify every candidate in context before reporting it, and suppress this repo's known-safe patterns (below). Do **not** dump a wall of raw grep hits.
 
 ---
@@ -17,6 +19,7 @@ The bar is **signal over noise**: verify every candidate in context before repor
 **Arguments** — `$ARGUMENTS` may be:
 
 - *(empty)* → scan **every tracked file** except this one, and **every commit message**, over **every commit since the last release**: `BASE=$(/usr/bin/git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD)` and the commits `$BASE..HEAD`. With no `v*` tag there is no release yet: say so and run `history` instead.
+- `since <commit>` → the same scan as with no argument, over `<commit>..HEAD` instead of the last release: `/release-check` passes the base of the red candidate a second candidate follows. Every `secret-scan-range.mjs` call below then takes `--since <commit>` right after its command, and `BASE` is that commit. The script refuses a commit `HEAD` does not contain (exit 2), since that range would hold commits the release does not publish.
 - a **path** (e.g. `app/services`, `bin/`, `skills/`, `docs/`) → scan that subtree instead, over the same range, without the commit messages.
 - `staged` → scan only the **staged** source changes (`git diff --cached`) — a pre-commit gate against typing a secret into code.
 - `history` → scan the **git history** of the source files, every reachable commit. A secret that was committed to code and later removed is **still in history and is compromised**; run this before making the repo public, after any suspected leak, or to audit what shipped before the last release.
@@ -25,7 +28,7 @@ Reject anything else with a clear message; do not guess.
 
 **Phase 1 — Establish the source scope**
 
-Enumerate the target source files with `git ls-files -- <scope>` restricted to source extensions — `*.java`, `*.vue`, `*.ts`, `*.js`, `*.mjs`, `*.py` (`history`'s scope: `app/ test/ frontend/ sidecar/`). Use `git grep` for the detection passes; it searches exactly the tracked set and is fast. Exclude this command file itself (`.claude/commands/secret-scan.md`) — it documents the regexes below and would self-match. For the range, the pathspec is `-- . ':!.claude/commands/secret-scan.md'` (every tracked file but this one), any extension, since `-I` already skips binaries; record `BASE` and the commit count, both for the report, which `node bin/secret-scan-range.mjs range` prints (`v1.0.30 15`). A count of 0 means nothing since `BASE`, so the verdict is CLEAN once the control below has passed. For `staged`, use `git diff --cached`; for `history`, plan the cross-revision pass (Phase 4).
+Enumerate the target source files with `git ls-files -- <scope>` restricted to source extensions — `*.java`, `*.vue`, `*.ts`, `*.js`, `*.mjs`, `*.py` (`history`'s scope: `app/ test/ frontend/ sidecar/`). Use `git grep` for the detection passes; it searches exactly the tracked set and is fast. Exclude this command file itself (`.claude/commands/secret-scan.md`) — it documents the regexes below and would self-match. For the range, the pathspec is `-- . ':!.claude/commands/secret-scan.md'` (every tracked file but this one), any extension, since `-I` already skips binaries; record `BASE` and the commit count, both for the report, which `node bin/secret-scan-range.mjs range` prints (`v1.0.30 15`; with `since`, `range --since <commit>` prints the commit's full SHA in place of the tag). A count of 0 means nothing since `BASE`, so the verdict is CLEAN once the control below has passed. For `staged`, use `git diff --cached`; for `history`, plan the cross-revision pass (Phase 4).
 
 **Phase 2 — Detection battery (grep source files, then verify each hit in context)**
 
@@ -105,7 +108,7 @@ Do **not** report a candidate that is any of the following. Note it in the "chec
 
 - **Environment placeholders**: `<admin>@<test-host>`, `test-host.local`, the documentation ranges (192.0.2.x, 198.51.100.x and 203.0.113.x), a generic fixture address such as 192.168.1.x or 10.0.0.x, and the placeholder home folders the pattern above skips. A line that matches an entry of `.claude/env-identifiers.local` is never dismissed as test data.
 - **The README's build badge** (the operator's decision, JF-1564, and the only exception to the local environment details): the Jenkins server's host on the line of `README.md`'s header badge row whose image has `alt="Build Status"`. That host anywhere else, in `README.md` too, is a finding, and so is any other listed identifier on that line.
-- **Already released** (the range only): the recipe drops a line `BASE` held, but one moved or re-indented in the range comes back. When `git log -S<value>` shows the value was already in `BASE`, list it among the dismissed as released in `BASE`, which a `history` scan audits.
+- **Already released** (the range only): the recipe drops a line `BASE` held, but one moved or re-indented in the range comes back. When `git log -S<value>` shows the value was already in `BASE`, list it among the dismissed as released in `BASE`, which a `history` scan audits, or with `since`, as held at `BASE`, which the red candidate's scan covered.
 
 A real-looking secret is still a finding **even inside a test file** — it's committed and, if live, compromised. Fake-but-real-shaped test data is not, unless its format is one GitHub's push protection refuses (Phase 2).
 
