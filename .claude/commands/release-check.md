@@ -1,6 +1,6 @@
 ---
 name: release-check
-description: Before /deploy releases anything, make the next signed release commit (the version bump and its release notes) over main's HEAD without putting it on main, push it to a candidate/v<version>-rc.<N> branch, and have Jenkins run the whole suite and Sonar on that very commit, passing only when Sonar shows 0 open issues, while this Mac runs the tests Jenkins cannot and scans every commit since the last release for secrets. /deploy runs it itself when it finds no green candidate.
+description: "Make the next signed release commit over main's HEAD and test it before /deploy ships it: Jenkins runs the suite and Sonar on a candidate branch while this Mac runs what Jenkins cannot and scans for secrets. /deploy runs it itself when needed."
 category: Release
 tags: [release, jenkins, sonar, deploy]
 argument-hint: "[empty | patch | minor | major | x.y.z]"

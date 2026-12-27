@@ -1,6 +1,6 @@
 ---
 name: renovate
-description: Audit what Renovate cannot see — version caps whose lift conditions have expired, and vendored specs with no artifact to bump — then discover origin/renovate/* branches, merge each into local main one at a time, and validate by ecosystem — the full test suite (./gradlew test) for backend bumps, pnpm test/lint/typecheck/stylelint for frontend bumps (with a full lockfile regen). Stops at the local merges; hand off to /deploy to push.
+description: Merge the pending origin/renovate/* dependency bumps into local main one at a time, testing each by ecosystem, after checking what Renovate cannot see (expired version caps, vendored specs). Stops at the local merges; /deploy pushes.
 category: Maintenance
 tags: [renovate, dependencies, merge, git, frontend, backend, tests]
 argument-hint: "[empty | caps | frontend | backend | <branch-substring>]"

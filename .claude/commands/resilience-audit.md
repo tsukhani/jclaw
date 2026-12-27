@@ -1,5 +1,5 @@
 ---
-description: Adversarially verified static audit of how app/ behaves when dependencies are slow or failing, messages arrive twice, writers race and load rises — timeouts, retries with jitter, breakers, bulkheads, backpressure, rate limits, pooling, idempotency, delivery guarantees, dead letters, dual writes, consistency, locking, query shape, cache correctness, tail latency, tracing and SLOs. Checks open Jira issues first, scores 30 concepts, and ends in a ranked, deduplicated proposal of remediation epics and stories. Files nothing without approval.
+description: Static audit of how app/ behaves when dependencies are slow or failing, messages arrive twice, writers race and load rises (timeouts, retries, idempotency, locking). Ends in a proposed backlog. For code structure and per-path cost, use /code-audit.
 argument-hint: "[group-id ...] [--offline] [--no-backlog]   (default: all nine groups)"
 ---
 

@@ -1,5 +1,5 @@
 ---
-description: Load-test the running JClaw backend through jclaw.sh's harness — two identical mock passes plus one real-provider pass (OpenRouter nemotron-3.5-lightning by default) — while sampling the JVM throughout, then report JClaw-attributable memory leaks, memory bottlenecks and performance bottlenecks, or say plainly that there are none. Provider latency is out of scope.
+description: Load-test the running JClaw backend with jclaw.sh's harness (two mock passes and one real-provider pass) while sampling the JVM, and report JClaw's own memory leaks and memory or performance bottlenecks. Provider latency is out of scope.
 argument-hint: "[--provider P --model M] [--concurrency N --turns N]   (sizes the real pass; default openrouter nvidia/nemotron-3.5-lightning, 10 x 5)"
 ---
 

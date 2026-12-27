@@ -1,5 +1,5 @@
 ---
-description: Adversarially verified static audit of app/ Java on two axes — clean code (OOP, SOLID, GRASP, DRY, Java 25 type structure) and what each code path costs (N+1, unbounded state, leaks, hot-path blocking, allocation). Checks open Jira issues first so known defects are not re-found, reviews in lanes with a skeptic per unit, and ends in a ranked, deduplicated proposal of remediation epics and stories. Files nothing without approval.
+description: Static audit of app/ Java for clean-code faults and what each code path costs (N+1, leaks, unbounded state, hot-path blocking). Ends in a proposed backlog; files nothing without approval. For slow dependencies, races and load, use /resilience-audit.
 argument-hint: "[pathspec ...] [max-loc-per-unit] [--lanes N] [--max-output TOKENS] [--offline] [--no-backlog]   (default: app 3000 --lanes 6)"
 ---
 

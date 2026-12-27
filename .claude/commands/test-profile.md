@@ -1,6 +1,6 @@
 ---
 name: test-profile
-description: Find where the slowest backend test classes, or the ones named, spend their time — async-profiler sampling CPU in one test JVM of a temporary worktree — report each class's hottest frames, the code calling them and its CPU by area, and propose JF or PF tickets for what is worth fixing. Files nothing without approval.
+description: Find where the slowest backend test classes, or the ones named, spend their time, by profiling CPU with async-profiler in a temporary worktree. Reports the hottest frames and their callers, and proposes tickets; files nothing without approval.
 category: Quality
 tags: [testing, performance, profiling, async-profiler]
 argument-hint: "[empty | ClassA,ClassB | top <n>]"

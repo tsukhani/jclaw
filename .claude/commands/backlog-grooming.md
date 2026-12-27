@@ -1,6 +1,6 @@
 ---
 name: backlog-grooming
-description: Groom the JF Jira backlog — consolidate duplicate and overlapping stories, link every open story to a matching epic (creating epics where none fits), estimate unpointed stories, and plan them into the active and future v<major>.<minor> sprints within measured velocity, each sprint with a real goal and a feature/NFR balance. Plans first; writes to Jira only after approval.
+description: "Groom the JF Jira backlog: merge duplicate stories, link each to an epic, estimate, and plan them into the v<major>.<minor> Jira sprints within velocity. Writes only after approval. Not for BMAD's sprint-status file, which bmad-sprint-planning owns."
 category: Planning
 tags: [jira, backlog, sprint, planning, estimation, consolidation]
 argument-hint: "[empty | plan] [capacity=<points>] [nfr=<percent>]"

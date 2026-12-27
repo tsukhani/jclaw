@@ -1,5 +1,5 @@
 ---
-description: File an approved /code-audit or /resilience-audit backlog proposal into Jira JF through REST — new epics, stories carrying priority, labels and epic link, links to the issues they extend or depend on, and comments on the open issues that already cover a finding. Writes only what the operator approved; estimates and sprints stay with /backlog-grooming.
+description: "File an approved /code-audit or /resilience-audit proposal into Jira JF: new epics, stories with priority, labels and links, and comments on open issues that already cover a finding. Writes only what was approved; sprints stay with /backlog-grooming."
 argument-hint: "<backlog.json> [approved: all | ranks 1-N | refs ...] [afk: refs ...]"
 ---
 

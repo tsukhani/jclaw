@@ -1,6 +1,6 @@
 ---
 name: sonar
-description: Triage and fix SonarQube issues, security hotspots (blocker→info), AND excessive code duplication (>60% file density) for abundent:jclaw — fix legitimate ones in an isolated worktree, mark false positives/accepts/safe with justifications, and validate via ./jclaw.sh test in that worktree. In this repository use this command rather than the generic sonarqube-review: it carries the worktree, test and marking rules.
+description: Triage and fix SonarQube issues, security hotspots and files over 60% duplicated for abundent:jclaw in an isolated worktree, marking false positives and accepts with a reason. For a review of the marks already made, use /sonar-audit.
 category: Quality
 tags: [sonarqube, quality, triage, refactor, security, hotspots, duplication, worktree]
 argument-hint: "[empty | blocker|critical|major|minor|info | duplication | <rule-key>]"

@@ -1,6 +1,6 @@
 ---
 name: deploy
-description: Ship a release end to end without a question. Unless a green /release-check candidate already tested a release commit over main's HEAD, run /release-check's steps to make and test one; then fast-forward main to it, push it to both git remotes (origin + github), tag the version (at once over a green candidate, without one once its push build passes), record it in Jira as the Fix Version of the tickets it ships and move them to Done, and, given release, publish it as a GitHub Release.
+description: "Ship a release end to end without a question: run /release-check unless a green candidate exists, push main to both remotes, tag the version, record it in Jira and, given release, publish the GitHub Release."
 category: Release
 tags: [release, version, git, deploy]
 argument-hint: "[patch | minor | major | x.y.z] [release]"

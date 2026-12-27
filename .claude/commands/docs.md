@@ -1,6 +1,6 @@
 ---
 name: docs
-description: Detect and fix documentation drift across every kind of documentation docs/README.md catalogs — README.md, AGENTS.md, the user guide, the component READMEs, and the comments and Javadoc in source and config files — fixing stale and incorrect text in place, correcting wrong facts in the architecture snapshot without expanding it, and reporting drift in text that ships as behaviour.
+description: "Find and fix documentation drift in every kind of documentation docs/README.md catalogs: README.md, AGENTS.md, the user guide, component READMEs, comments and Javadoc. Reports, without editing, drift in text that ships as behavior."
 category: Documentation
 tags: [docs, documentation, drift, comments, javadoc, maintenance]
 argument-hint: "[check] [empty | <path|cluster> | comments]"

@@ -1,5 +1,5 @@
 ---
-description: Measure Core Web Vitals (LCP, CLS, FCP, TTFB, INP) and when each page's data arrives, for every JClaw page against the running prod instance, report a verdict per page, and — only where a metric is outside "good" — propose remediation options for the user to choose from. All-good pages are reported as good and get no remediation.
+description: Measure Core Web Vitals (LCP, CLS, FCP, TTFB, INP) and when data arrives for every JClaw page on the running prod instance, with a verdict per page. Proposes fixes only where a metric is not good, for the user to choose from.
 argument-hint: "[pages to scope, optional — e.g. chat tasks settings]"
 ---
 

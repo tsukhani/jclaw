@@ -1,5 +1,5 @@
 ---
-description: Audit the agent setup — AGENTS.md, docs/agents/, .claude/commands/, .claude/skills/, bin/policy-guard.mjs, .githooks/ and .claude/settings*.json — for instructions stated twice or contradicting each other, rules a test or hook now enforces, skills and commands whose descriptions overlap, stale local settings, and what recent sessions spent tokens on. Outputs a deletion and move proposal; edits nothing.
+description: Audit the agent setup (AGENTS.md, docs/agents/, commands, skills, hooks, settings) for duplicated or contradicting rules, rules a check now enforces, overlapping descriptions, stale settings and token cost. Proposes deletions and moves; edits nothing.
 argument-hint: "[empty = all five passes | duplicates | enforced | overlap | settings | tokens]"
 ---
 

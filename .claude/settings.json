@@ -9,7 +9,9 @@
     "ralph-loop@claude-plugins-official": false,
     "frontend-design@claude-plugins-official": false,
     "skill-creator@claude-plugins-official": false,
-    "claude-code-setup@claude-plugins-official": false
+    "claude-code-setup@claude-plugins-official": false,
+    "explanatory-output-style@claude-plugins-official": false,
+    "sonarqube-review@synced": false
   },
   "hooks": {
     "PreToolUse": [

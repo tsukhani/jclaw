@@ -1,6 +1,6 @@
 ---
 name: quality
-description: Seven-pass source-quality sweep of app/ (the modernize pass also covers test/) — trim verbose/redundant comments, normalize British spellings to American, remove provably-dead code, modernize to Java 25 idiom, replace inline fully-qualified names with imports, drop unused dependencies, and retire config keys no code reads — each behavior-preserving, applied in an isolated worktree, and gated on spotlessApply + compile + the full test suite. Destructive passes (dead code, deps, config keys) present evidence and confirm before removing.
+description: "Source-quality sweep of app/ in an isolated worktree: comments, American spelling, dead code, Java 25 idiom (test/ too), imports, unused dependencies, dead config keys. Behavior-preserving and tested; confirms before removing code, dependencies or keys."
 category: Quality
 tags: [quality, refactor, cleanup, dead-code, java25, modernization, imports, dependencies, comments, spelling, worktree]
 argument-hint: "[empty | comments | spelling | deadcode | modernize | imports | deps | configkeys] [path-scope]"

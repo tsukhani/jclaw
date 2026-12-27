@@ -1,5 +1,5 @@
 ---
-description: Scan everything a release publishes since the last release, the newest v* tag, or for a second release candidate since the base of the red one before it (every tracked file across every commit in that range, and the commit messages, release notes included), for hardcoded secrets, API keys, tokens, private keys, connection strings, PII and details of the operator's own machines — project-aware false-positive filtering, redacted evidence, rotate-first remediation. /release-check runs it on every release. Read-only.
+description: Read-only scan of everything published since the last release, commit messages included, for hardcoded secrets, API keys, tokens, private keys, PII and details of the operator's machines. Redacts what it reports. /release-check runs it on every release.
 ---
 
 **Secret & sensitive-data scan**

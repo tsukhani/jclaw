@@ -1,5 +1,5 @@
 ---
-description: Raise blended (Sonar-style) code coverage to a target (default 75%) with meaningful tests over critical functionality and edge cases — measured locally, no coverage gaming.
+description: "When a coverage percentage is the goal: raise blended (Sonar-style) code coverage to a target (default 75%) with meaningful tests over critical functionality and edge cases, measured locally, no coverage gaming."
 ---
 
 **Coverage Workflow**

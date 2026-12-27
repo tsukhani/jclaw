@@ -1,5 +1,5 @@
 ---
-description: Turn a finished or corrected session into the smallest verified changes to the agent workflow (a check, a command step, a topic-guide line, an AGENTS.md rule or a memory), each tested against what the setup already says. Proposes only; changes nothing without approval.
+description: Turn a finished or corrected session into the smallest verified changes to the agent workflow, each tested against the current setup. Proposes only. For a completed epic use bmad-retrospective; for the whole agent setup, /agent-setup-audit.
 argument-hint: "[empty = this session | <the correction or failure to examine>]"
 ---
 

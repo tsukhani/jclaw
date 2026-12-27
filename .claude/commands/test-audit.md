@@ -1,5 +1,5 @@
 ---
-description: Judge whether the suite's tests check what they claim, and find critical behaviour no test asserts. A reviewer per unit writes cards, and a skeptic proves each one by breaking the code in a scratch worktree and running the tests. Proposes deletes, merges, stronger assertions, renames and new tests; changes nothing without approval.
+description: Judge whether the suite's tests check what they claim, and find critical behavior no test asserts, proving each finding by breaking the code in a scratch worktree. Changes nothing without approval. For a coverage percentage, use /coverage.
 argument-hint: "[pathspec ...] [max-loc-per-unit] [--lanes N] [--reviewers N] [--max-output TOKENS]   (default: test frontend/test 2000 --lanes 2 --reviewers 4)"
 ---
 

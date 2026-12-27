@@ -1,6 +1,6 @@
 ---
 name: sonar-audit
-description: Read-only audit of every SonarQube issue abundent:jclaw holds as accepted or false positive — judge each mark against the code as it stands now and report which still hold, which carry the wrong status, and which should now be fixed. Changes nothing; the operator decides what to do from the report. Periodic, never part of a release.
+description: "Read-only audit of every SonarQube issue abundent:jclaw holds as accepted or false positive: which marks still hold, which carry the wrong status, which should now be fixed. Periodic, never part of a release."
 category: Quality
 tags: [sonarqube, quality, audit, triage, report]
 argument-hint: "[empty | accepted | false-positive | <rule-key> | <path>]"
