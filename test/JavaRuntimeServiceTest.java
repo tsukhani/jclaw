@@ -793,10 +793,12 @@ class JavaRuntimeServiceTest extends UnitTest {
         assertEquals("h2 SocketTimeoutException: timeout", stalledDownload(Protocol.HTTP_2, SocketEffect.Stall.INSTANCE));
     }
 
+    // OkHttp reports a drop as CANCEL if it reads the clean end first, else as the TCP reset its read or write hit.
     @Test
     void anHttp2DownloadOverTlsWhoseConnectionDropsMidBodyEndsAndStagesNothing() throws Exception {
-        assertEquals("h2 StreamResetException: stream was reset: CANCEL",
-                stalledDownload(Protocol.HTTP_2, new SocketEffect.CloseSocket()));
+        var ended = stalledDownload(Protocol.HTTP_2, new SocketEffect.CloseSocket());
+        assertTrue(Set.of("h2 StreamResetException: stream was reset: CANCEL", "h2 SocketException: Connection reset",
+                "h2 SocketException: Connection or outbound has been closed").contains(ended), ended);
     }
 
     @Test
@@ -807,13 +809,15 @@ class JavaRuntimeServiceTest extends UnitTest {
 
     @Test
     void anHttp2DownloadWhoseConnectionDropsMidBodyEndsAndStagesNothing() throws Exception {
-        assertEquals("h2_prior_knowledge StreamResetException: stream was reset: CANCEL",
-                stalledDownload(Protocol.H2_PRIOR_KNOWLEDGE, new SocketEffect.CloseSocket()));
+        var ended = stalledDownload(Protocol.H2_PRIOR_KNOWLEDGE, new SocketEffect.CloseSocket());
+        assertTrue(Set.of("h2_prior_knowledge StreamResetException: stream was reset: CANCEL",
+                "h2_prior_knowledge SocketException: Connection reset", "h2_prior_knowledge SocketException: Broken pipe")
+                .contains(ended), ended);
     }
 
     // OkHttp 5 puts an HTTP/1.1 read timeout on the socket (the JDK's "Read timed out") and on Okio's source ("timeout")
-    // alike, so whichever fires first names it (RealConnection.kt). HTTP/2 sets soTimeout to 0, which is why its cases
-    // pin one message.
+    // alike, so whichever fires first names it (RealConnection.kt). HTTP/2 sets soTimeout to 0, which is why its stall
+    // cases pin one message.
     @Test
     void anHttp1DownloadWhoseServerStallsMidBodyEndsAtTheReadTimeoutAndStagesNothing() throws Exception {
         var ended = stalledDownload(Protocol.HTTP_1_1, SocketEffect.Stall.INSTANCE);
