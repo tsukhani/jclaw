@@ -1,10 +1,11 @@
 # Every @SuppressWarnings name in app/ and test/ that can silence a gate, and every comment that turns Sonar off for
-# its line (NOSONAR), outside the vendored app/com/aspose/ (JF-1577). Every name counts but javac's lints the build does
-# not fail on and the IDE's unused, so each Error Prone check, Sonar rule and "all" does. Seeded with main's sites on
-# 2026-12-27. GateSuppressionConformanceTest fails on a site this file does not list: fix the code the check reports,
-# or ask the operator before adding its line. A line listing more sites than the source holds passes and is printed
-# in the test's output: delete the line, or lower its count, by hand. A member is Class.method, Class.field or Class,
-# <init> a constructor.
+# its line (NOSONAR), outside the vendored app/com/aspose/ (JF-1577). Every name counts but javac's lints the build
+# does not fail on, so each Error Prone check, Sonar rule and "all" does, and unused, which Error Prone's
+# UnusedVariable reads (JF-1431). Seeded with main's sites on 2026-12-27, unused's on the same day.
+# GateSuppressionConformanceTest fails on a site this file does not list: fix the code the check reports, or ask the
+# operator before adding its line. A line listing more sites than the source holds passes and is printed in the test's
+# output: delete the line, or lower its count, by hand. A member is Class.method, Class.field or Class, <init> a
+# constructor.
 # file | suppressed name | enclosing member | count
 app/agents/AgentPromptPreparer.java | java:S107 | AgentPromptPreparer.fitted | 1
 app/agents/AgentPromptPreparer.java | java:S107 | AgentPromptPreparer.sourceOf | 1
@@ -169,6 +170,9 @@ app/controllers/ApiProvidersController.java | java:S2259 | ApiProvidersControlle
 app/controllers/ApiProvidersController.java | java:S2259 | ApiProvidersController.discoverModels | 1
 app/controllers/ApiProvidersController.java | java:S2259 | ApiProvidersController.reachable | 1
 app/controllers/ApiProvidersController.java | java:S2259 | ApiProvidersController.updateDisplayName | 1
+app/controllers/ApiProvidersController.java | unused | ApiProvidersController.CreateProviderRequest | 1
+app/controllers/ApiProvidersController.java | unused | ApiProvidersController.DisplayNameRequest | 1
+app/controllers/ApiProvidersController.java | unused | ApiProvidersController.ModelInfoRequest | 1
 app/controllers/ApiSchedulingMetaController.java | java:S2259 | ApiSchedulingMetaController.deliveryAdvisory | 1
 app/controllers/ApiSchedulingMetaController.java | java:S2259 | ApiSchedulingMetaController.timezones | 1
 app/controllers/ApiSkillsController.java | java:S2259 | ApiSkillsController.catalogImport | 1
@@ -346,6 +350,8 @@ app/services/SessionCompactor.java | java:S112 | SessionCompactor.summarizeParen
 app/services/SessionCompactor.java | java:S2077 | SessionCompactor.rowTime | 1
 app/services/SkillBinaryScanner.java | java:S1141 | SkillBinaryScanner.scan | 1
 app/services/SubagentRegistry.java | java:S2077 | SubagentRegistry.deleteRunsStartedBy | 1
+app/services/SubagentRegistry.java | unused | SubagentRegistry.isActive | 1
+app/services/SubagentRegistry.java | unused | SubagentRegistry.isOwnedBy | 1
 app/services/SubscriptionValue.java | java:S107 | SubscriptionValue.compute | 1
 app/services/SubscriptionValue.java | java:S107 | SubscriptionValue.value | 1
 app/services/TaskExecutionHandler.java | java:S3077 | TaskExecutionHandler.schedulerClient | 1
@@ -440,9 +446,11 @@ test/McpProtocolEraHttpTest.java | MustBeClosed | McpProtocolEraHttpTest.clients
 test/McpRedirectSavedHeadersTest.java | MustBeClosed | McpRedirectSavedHeadersTest.newClient | 1
 test/McpStreamableHttpTransportTest.java | MustBeClosed | McpStreamableHttpTransportTest.newClient | 1
 test/ModelDiscoveryServiceTest.java | java:S125 | ModelDiscoveryServiceTest.parseModelsHandlesBareJsonArray | 1
+test/OpenAiCompatibleTranscriptionClientTest.java | unused | OpenAiCompatibleTranscriptionClientTest._UNUSED_IO_HOLDER | 1
 test/PlaywrightToolTest.java | MustBeClosed | PlaywrightToolTest.newProxy | 1
 test/RenewedSecretCaptureTest.java | MustBeClosed | RenewedSecretCaptureTest.running | 3
 test/RenewedSecretCaptureTest.java | MustBeClosed | RenewedSecretCaptureTest.runningFor | 1
+test/ScannerTest.java | unused | ScannerTest.suppress | 1
 test/SecretPathBindingTest.java | MustBeClosed | SecretPathBindingTest.start | 1
 test/SecretProxyTest.java | MustBeClosed | SecretProxyTest.start | 1
 test/SimulatedDelay.java | java:S2925 | SimulatedDelay.of | 1

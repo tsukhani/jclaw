@@ -55,11 +55,12 @@ import java.util.stream.Stream;
  * {@code @SuppressWarnings} name in {@code app/} and {@code test/} that can silence one, and every comment that turns
  * Sonar off for its line, is listed in {@code archunit_store/gate-suppressions}: a new one fails until the code is
  * fixed or its line is added, with the operator's yes for an Error Prone check or a gated javac lint, or as a verdict
- * {@code /sonar}'s rules allow for a Sonar rule, which {@code /deploy} applies without asking. Every name counts but javac's lints the build does not fail on and the
- * IDE's {@code unused}, so an Error Prone check, built in or added later, needs no edit here. Lines name the member,
- * not a line number, so an edit above a site leaves the store alone. A line listing more sites than the source holds
- * passes and is printed, to be pruned by hand: until it is, a suppression of that name can come back in that member
- * unwatched. The vendored {@code app/com/aspose/} is not JClaw code.
+ * {@code /sonar}'s rules allow for a Sonar rule, which {@code /deploy} applies without asking. Every name counts but
+ * javac's lints the build does not fail on, so an Error Prone check, built in or added later, needs no edit here;
+ * {@code unused} counts as well, since Error Prone's UnusedVariable, which fails the compile, reads it (JF-1431). Lines
+ * name the member, not a line number, so an edit above a site leaves the store alone. A line listing more sites than
+ * the source holds passes and is printed, to be pruned by hand: until it is, a suppression of that name can come back
+ * in that member unwatched. The vendored {@code app/com/aspose/} is not JClaw code.
  */
 class GateSuppressionConformanceTest extends UnitTest {
 
@@ -123,7 +124,7 @@ class GateSuppressionConformanceTest extends UnitTest {
                     @SuppressWarnings("java:S1186")
                     Probe() { }
 
-                    @SuppressWarnings({"rawtypes", "java:S107"})
+                    @SuppressWarnings({"rawtypes", "unused", "java:S107"})
                     void plain() { }
 
                     @SuppressWarnings(value = {LEAK, "all"})
@@ -148,7 +149,7 @@ class GateSuppressionConformanceTest extends UnitTest {
                 }
                 """;
         assertEquals(List.of("x.java:5 java:S1186 in Probe.<init>", "x.java:8 java:S107 in Probe.plain",
-                "x.java:11 MustBeClosed in Probe.named", "x.java:11 all in Probe.named",
+                "x.java:8 unused in Probe.plain", "x.java:11 MustBeClosed in Probe.named", "x.java:11 all in Probe.named",
                 "x.java:12 NullAway in Probe.named", "x.java:13 MustBeClosed in Probe.named",
                 "x.java:14 <unreadable: Elsewhere.NAME> in Probe.named", "x.java:17 this-escape in Probe.field",
                 "x.java:18 NOSONAR in Probe.field", "x.java:21 PatternMatchingInstanceof in Probe.task.run",
@@ -175,7 +176,7 @@ class GateSuppressionConformanceTest extends UnitTest {
                 .toList();
     }
 
-    /** javac's lints the build does not fail on, which no gate turns on, and the IDE's {@code unused}. */
+    /** javac's lints the build does not fail on, which no gate turns on. */
     private static Set<String> unwatchedNames() {
         var help = new ByteArrayOutputStream();
         ToolProvider.getSystemJavaCompiler().run(null, help, help, "--help-lint");
@@ -184,7 +185,6 @@ class GateSuppressionConformanceTest extends UnitTest {
         names.removeAll(GATED_LINTS);
         // Error Prone and Sonar read "all" as every check and rule of theirs.
         names.remove("all");
-        names.add("unused");
         return Set.copyOf(names);
     }
 
