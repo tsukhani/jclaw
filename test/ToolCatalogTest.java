@@ -63,6 +63,24 @@ class ToolCatalogTest extends UnitTest {
     }
 
     @Test
+    void categoriesOutsideTheCanonicalSetFollowItInFirstSeenOrder() {
+        ToolRegistry.publish(List.of(
+                stubTool("zeta",  "Zebra",  "Z one"),
+                stubTool("notes", "Files",  "Keep notes"),
+                stubTool("alpha", "Apple",  "A one"),
+                stubTool("zulu",  "Zebra",  "Z two"),
+                stubTool("sudo",  "System", "Elevated shell commands")));
+
+        var lines = ToolCatalog.formatCatalogForPrompt(Set.of()).lines()
+                .filter(line -> line.startsWith("### ") || line.startsWith("| `")).toList();
+
+        assertEquals(List.of("### System", "| `sudo` | Elevated shell commands |",
+                "### Files", "| `notes` | Keep notes |",
+                "### Zebra", "| `zeta` | Z one |", "| `zulu` | Z two |",
+                "### Apple", "| `alpha` | A one |"), lines);
+    }
+
+    @Test
     void catalogExcludesGroupedToolsBecauseTheyOwnTheirOwnSection() {
         // JCLAW-281: MCP servers (and any other grouped tool source) render
         // in their own ## MCP Servers section via McpServerCatalog, so the

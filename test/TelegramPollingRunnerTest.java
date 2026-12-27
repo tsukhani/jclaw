@@ -506,6 +506,22 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     }
 
     @Test
+    void parseReactionKeepsTheOrderOfSeveralEmojiAndNamesARepeatedOneOnce() {
+        var delta = TelegramReactionNotifier.parseReaction(updateFromJson("{\"update_id\":1,\"message_reaction\":{"
+                + "\"chat\":{\"id\":1,\"type\":\"private\"},\"message_id\":9,\"date\":1,"
+                + "\"old_reaction\":[" + emojiJson("🔥") + "," + emojiJson("👎") + "," + emojiJson("👀") + "],"
+                + "\"new_reaction\":[" + emojiJson("👀") + "," + emojiJson("🎉") + "," + emojiJson("👍") + ","
+                + emojiJson("🎉") + "," + emojiJson("❤") + "]}}"));
+        assertNotNull(delta);
+        assertEquals(List.of("🎉", "👍", "❤"), delta.added());
+        assertEquals(List.of("🔥", "👎"), delta.removed());
+    }
+
+    private static String emojiJson(String emoji) {
+        return "{\"type\":\"emoji\",\"emoji\":\"" + emoji + "\"}";
+    }
+
+    @Test
     void parseReactionReturnsNullForNonReactionUpdate() {
         // A plain text-message update carries no message_reaction → null.
         var update = updateFromJson("{\"update_id\":1,\"message\":{\"message_id\":1,"

@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-271 functional coverage for {@code GET /api/subagent-runs} +
@@ -658,6 +659,25 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         assertNull(Tx.run(() -> SubagentRun.findById(data[1])), "target COMPLETED run swept");
         assertNotNull(Tx.run(() -> SubagentRun.findById(data[2])), "target RUNNING run skipped");
         assertNotNull(Tx.run(() -> SubagentRun.findById(data[3])), "other agent's run untouched by scoped filter");
+    }
+
+    /** The filter delete works in chunks of 100, so 101 matches cross into a second one. */
+    @Test
+    void deleteBulkByFilterDeletesPastTheFirstChunk() {
+        login();
+        var parentId = Tx.run(() -> {
+            var parent = AgentService.create("api-bulk-chunk-p", "openrouter", "gpt-4.1");
+            var child = AgentService.create("api-bulk-chunk-c", "openrouter", "gpt-4.1");
+            var pc = ConversationService.create(parent, "web", "u");
+            IntStream.range(0, 101).forEach(_ -> persistRun(parent, child, pc, pc, SubagentRun.Status.COMPLETED));
+            return parent.id;
+        });
+
+        var resp = deleteWithJsonBody("/api/subagent-runs", "{\"filter\":{\"parentAgentId\":" + parentId + "}}");
+
+        assertIsOk(resp);
+        assertEquals(101, JsonParser.parseString(getContent(resp)).getAsJsonObject().get("deleted").getAsInt());
+        assertEquals(0L, (long) Tx.run(() -> SubagentRun.count("parentAgent.id = ?1", parentId)));
     }
 
     @Test
