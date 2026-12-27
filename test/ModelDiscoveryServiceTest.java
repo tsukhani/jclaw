@@ -484,9 +484,9 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 """).getAsJsonObject();
         var models = ModelCatalogParser.parseModels(json);
         assertEquals(2, models.size());
-        assertEquals("model-1", models.get(0).get("id"));
-        assertEquals("Model One", models.get(0).get("name"));
-        assertEquals(128000, models.get(0).get("contextWindow"));
+        assertEquals("model-1", models.getFirst().get("id"));
+        assertEquals("Model One", models.getFirst().get("name"));
+        assertEquals(128000, models.getFirst().get("contextWindow"));
     }
 
     @Test
@@ -498,8 +498,8 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 """).getAsJsonObject();
         var models = ModelCatalogParser.parseModels(json);
         assertEquals(1, models.size());
-        assertEquals("alt-model", models.get(0).get("id"));
-        assertEquals(8000, models.get(0).get("contextWindow"));
+        assertEquals("alt-model", models.getFirst().get("id"));
+        assertEquals(8000, models.getFirst().get("contextWindow"));
     }
 
     @Test
@@ -512,7 +512,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 """).getAsJsonObject();
         var models = ModelCatalogParser.parseModels(json);
         assertEquals(1, models.size());
-        assertEquals("valid", models.get(0).get("id"));
+        assertEquals("valid", models.getFirst().get("id"));
     }
 
     @Test
@@ -545,8 +545,8 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 """);
         var models = ModelCatalogParser.parseModels(json);
         assertEquals(2, models.size());
-        assertEquals("moonshotai/Kimi-K2.5", models.get(0).get("id"));
-        assertEquals(262144, models.get(0).get("contextWindow"));
+        assertEquals("moonshotai/Kimi-K2.5", models.getFirst().get("id"));
+        assertEquals(262144, models.getFirst().get("contextWindow"));
         assertEquals("meta-llama/Llama-3.3-70B-Instruct-Turbo", models.get(1).get("id"));
     }
 
@@ -574,7 +574,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 """).getAsJsonObject();
         var models = ModelCatalogParser.parseModels(json);
         assertEquals(1, models.size());
-        assertEquals("model-name", models.get(0).get("name"));
+        assertEquals("model-name", models.getFirst().get("name"));
     }
 
     // ─── Ollama native discovery (JCLAW-118) ─────────────────────────
@@ -604,7 +604,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 """).getAsJsonObject();
         var ids = ModelCatalogParser.extractTagIds(json);
         assertEquals(3, ids.size());
-        assertEquals("kimi-k2.5", ids.get(0));
+        assertEquals("kimi-k2.5", ids.getFirst());
         assertEquals("gpt-oss:20b", ids.get(1));
         assertEquals("glm-5", ids.get(2));
     }
@@ -617,7 +617,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 """).getAsJsonObject();
         var ids = ModelCatalogParser.extractTagIds(json);
         assertEquals(1, ids.size());
-        assertEquals("qwen3-next:80b", ids.get(0));
+        assertEquals("qwen3-next:80b", ids.getFirst());
     }
 
     @Test
@@ -798,7 +798,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
         var models = ModelCatalogParser.parseLmStudioNativeResponse(json);
 
         assertEquals(1, models.size());
-        var m = models.get(0);
+        var m = models.getFirst();
         assertEquals(true, m.get("supportsVision"));
         assertEquals(true, m.get("visionDetectedFromProvider"));
         assertEquals(131072, m.get("contextWindow"));
@@ -817,7 +817,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
         var models = ModelCatalogParser.parseLmStudioNativeResponse(json);
 
         assertEquals(1, models.size());
-        var m = models.get(0);
+        var m = models.getFirst();
         assertEquals(false, m.get("supportsThinking"));
         assertEquals(false, m.get("thinkingDetectedFromProvider"));
         assertEquals(false, m.get("supportsAudio"));
@@ -831,7 +831,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 """).getAsJsonObject();
         var models = ModelCatalogParser.parseLmStudioNativeResponse(json);
         assertEquals(1, models.size());
-        assertEquals("valid", models.get(0).get("id"));
+        assertEquals("valid", models.getFirst().get("id"));
     }
 
     @Test
@@ -879,7 +879,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
             assertEquals(2, ok.models().size(),
                     "embedding-model entry must be filtered out by EmbeddingModelFilter");
             // Sort is alphabetical when no rankings — gpt-4.1 before gpt-4.1-mini.
-            assertEquals("gpt-4.1", ok.models().get(0).get("id"));
+            assertEquals("gpt-4.1", ok.models().getFirst().get("id"));
         }
     }
 
@@ -895,7 +895,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                     "togetherai", baseUrlOf(server), "sk-test");
             var ok = (DiscoveryResult.Ok) result;
             assertEquals(1, ok.models().size());
-            assertEquals("moonshotai/Kimi-K2.5", ok.models().get(0).get("id"));
+            assertEquals("moonshotai/Kimi-K2.5", ok.models().getFirst().get("id"));
         }
     }
 
@@ -1024,9 +1024,9 @@ class ModelDiscoveryServiceTest extends UnitTest {
                     "ollama happy path must be Ok: " + result);
             var ok = (DiscoveryResult.Ok) result;
             assertEquals(1, ok.models().size());
-            assertEquals("glm-5", ok.models().get(0).get("id"));
-            assertEquals(131072, ok.models().get(0).get("contextWindow"));
-            assertEquals(true, ok.models().get(0).get("supportsThinking"));
+            assertEquals("glm-5", ok.models().getFirst().get("id"));
+            assertEquals(131072, ok.models().getFirst().get("contextWindow"));
+            assertEquals(true, ok.models().getFirst().get("supportsThinking"));
         }
     }
 
@@ -1117,7 +1117,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                     "fallback path must yield Ok: " + result);
             var ok = (DiscoveryResult.Ok) result;
             assertEquals(1, ok.models().size());
-            assertEquals("qwen3-32b", ok.models().get(0).get("id"));
+            assertEquals("qwen3-32b", ok.models().getFirst().get("id"));
         }
     }
 
@@ -1178,8 +1178,8 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 assertTrue(result instanceof DiscoveryResult.Ok);
                 var ok = (DiscoveryResult.Ok) result;
                 // gpt-5 ranked 1, claude ranked 2, unknown unranked (sorted last alphabetically).
-                assertEquals("openai/gpt-5", ok.models().get(0).get("id"));
-                assertEquals(1, ok.models().get(0).get("leaderboardRank"));
+                assertEquals("openai/gpt-5", ok.models().getFirst().get("id"));
+                assertEquals(1, ok.models().getFirst().get("leaderboardRank"));
                 assertEquals("anthropic/claude-opus-4-6", ok.models().get(1).get("id"));
                 assertEquals(2, ok.models().get(1).get("leaderboardRank"));
                 assertEquals("unknown/model", ok.models().get(2).get("id"));
@@ -1226,8 +1226,8 @@ class ModelDiscoveryServiceTest extends UnitTest {
                         providerName, baseUrlOf(modelsServer), "sk-test");
                 var ok = (DiscoveryResult.Ok) result;
                 // HTML leaderboard parsed → gpt-5 ranked first.
-                assertEquals("openai/gpt-5", ok.models().get(0).get("id"));
-                assertEquals(1, ok.models().get(0).get("leaderboardRank"));
+                assertEquals("openai/gpt-5", ok.models().getFirst().get("id"));
+                assertEquals(1, ok.models().getFirst().get("leaderboardRank"));
             } finally {
                 ConfigService.set(
                         "provider." + providerName + ".leaderboardUrl", "");
@@ -1259,8 +1259,8 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 var ok = (DiscoveryResult.Ok) result;
                 assertEquals(2, ok.models().size());
                 // Alphabetical order, no rankings.
-                assertEquals("anthropic/claude-opus-4-6", ok.models().get(0).get("id"));
-                assertNull(ok.models().get(0).get("leaderboardRank"));
+                assertEquals("anthropic/claude-opus-4-6", ok.models().getFirst().get("id"));
+                assertNull(ok.models().getFirst().get("leaderboardRank"));
             } finally {
                 ConfigService.set(
                         "provider." + providerName + ".leaderboardUrl", "");
@@ -1281,7 +1281,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                           "max_tokens": 16384}]}
                 """).getAsJsonObject();
         var models = ModelCatalogParser.parseModels(json);
-        assertEquals(4096, models.get(0).get("maxTokens"));
+        assertEquals(4096, models.getFirst().get("maxTokens"));
     }
 
     @Test
@@ -1289,7 +1289,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
         var json = JsonParser.parseString("""
                 {"data":[{"id":"x", "max_completion_tokens": 8192}]}
                 """).getAsJsonObject();
-        assertEquals(8192, ModelCatalogParser.parseModels(json).get(0).get("maxTokens"));
+        assertEquals(8192, ModelCatalogParser.parseModels(json).getFirst().get("maxTokens"));
     }
 
     @Test
@@ -1297,7 +1297,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
         var json = JsonParser.parseString("""
                 {"data":[{"id":"x", "max_tokens": 16384}]}
                 """).getAsJsonObject();
-        assertEquals(16384, ModelCatalogParser.parseModels(json).get(0).get("maxTokens"));
+        assertEquals(16384, ModelCatalogParser.parseModels(json).getFirst().get("maxTokens"));
     }
 
     @Test
@@ -1306,7 +1306,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 {"data":[{"id":"x",
                           "pricing":{"prompt":"0","completion":"0"}}]}
                 """).getAsJsonObject();
-        assertEquals(true, ModelCatalogParser.parseModels(json).get(0).get("isFree"));
+        assertEquals(true, ModelCatalogParser.parseModels(json).getFirst().get("isFree"));
     }
 
     @Test
@@ -1315,7 +1315,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 {"data":[{"id":"x",
                           "pricing":{"prompt":"0.000001","completion":"0"}}]}
                 """).getAsJsonObject();
-        assertEquals(false, ModelCatalogParser.parseModels(json).get(0).get("isFree"));
+        assertEquals(false, ModelCatalogParser.parseModels(json).getFirst().get("isFree"));
     }
 
     @Test
@@ -1325,7 +1325,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                           "pricing":{"prompt":"NaN","completion":"0"}}]}
                 """).getAsJsonObject();
         // NumberFormatException short-circuits to false in inferIsFree.
-        assertEquals(false, ModelCatalogParser.parseModels(json).get(0).get("isFree"));
+        assertEquals(false, ModelCatalogParser.parseModels(json).getFirst().get("isFree"));
     }
 
     @Test
@@ -1336,7 +1336,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
         var json = JsonParser.parseString("""
                 [{"id":"Qwen/Qwen3.7-Plus","pricing":{"input":0.32,"output":1.28}}]
                 """);
-        var model = ModelCatalogParser.parseModels(json).get(0);
+        var model = ModelCatalogParser.parseModels(json).getFirst();
         assertEquals(0.32, ((Number) model.get("promptPrice")).doubleValue(), 0.0001);
         assertEquals(1.28, ((Number) model.get("completionPrice")).doubleValue(), 0.0001);
     }
@@ -1348,7 +1348,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
         var json = JsonParser.parseString("""
                 [{"id":"free/model","pricing":{"input":0,"output":0}}]
                 """);
-        assertEquals(true, ModelCatalogParser.parseModels(json).get(0).get("isFree"));
+        assertEquals(true, ModelCatalogParser.parseModels(json).getFirst().get("isFree"));
     }
 
     @Test

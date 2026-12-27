@@ -140,7 +140,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
 
     /** Every path the stub has no route for answers {@code reply}: the sign-in, however its path is spelled. */
     private void signInAnswers(SecretProxyFixture.Reply reply) {
-        stub.replyToEveryOtherPath(r -> reply);
+        stub.replyToEveryOtherPath(_ -> reply);
     }
 
     @MustBeClosed
@@ -262,7 +262,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
 
     /** What {@code /echo-body} answers when the command sends {@code text}: the stub's reply as the command reads it. */
     private String stubEcho(SecretGrant grant, String text) throws Exception {
-        stub.route("/echo-body", r -> ("echoed " + text).getBytes(StandardCharsets.UTF_8));
+        stub.route("/echo-body", _ -> ("echoed " + text).getBytes(StandardCharsets.UTF_8));
         try (var response = SecretProxyFixture.through(grant).newCall(new Request.Builder()
                 .url("https://" + bound() + "/echo-body").build()).execute()) {
             return response.body().string();
@@ -584,7 +584,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             var bothIn = new CyclicBarrier(2);
             var n = new AtomicInteger();
             var prefix = KEY + "-" + round + "-";
-            stub.replyToEveryOtherPath(r -> {
+            stub.replyToEveryOtherPath(_ -> {
                 try {
                     bothIn.await(10, TimeUnit.SECONDS);
                 } catch (Exception e) {
@@ -645,7 +645,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         long boundMs = connectionWaitMs * 4 / 5;
         saveRule("json", "session");
         var n = new AtomicInteger();
-        stub.replyToEveryOtherPath(r -> SecretProxyFixture.Reply.json(201, "{\"session\":\"" + KEY + "-"
+        stub.replyToEveryOtherPath(_ -> SecretProxyFixture.Reply.json(201, "{\"session\":\"" + KEY + "-"
                 + n.incrementAndGet() + "\"}"));
         var inStore = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -785,14 +785,14 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         saveRule("json", "session");
         saveRule(REFRESH, "POST", SIGN_IN, "json", "refresh");
         var changed = new AtomicReference<Integer>();
-        stub.replyToEveryOtherPath(r -> {
+        stub.replyToEveryOtherPath(_ -> {
             if (changed.get() == null) {
                 changed.set(put(NAME, "{\"hosts\":[\"" + bound() + "\"],\"capture\":" + rule("POST", SIGN_IN, "json",
                         "token", PASSWORD_NAME, "form password") + "}").status);
             }
             return SecretProxyFixture.Reply.json(201, "{\"session\":\"" + KEY + "\",\"refresh\":\"" + REFRESH_KEY + "\"}");
         });
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             try (var grant = running("bash skills/backoffice/run.sh")) {
                 assertEquals(withheld(), signIn(grant));
             } catch (Exception e) {
@@ -812,7 +812,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     @Test
     void eachValueAnAnswerCannotGiveIsWithheldAndTheLogNamesItsReason() {
         var tooLong = "k".repeat(SkillSecrets.MAX_VALUE_CHARS + 1);
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             saveRule("json", "session");
             for (var body : List.of("{\"session\":\"fake-first-jf442\",\"session\":\"fake-second-jf442\"}",
                     "{\"session\":\"\"}", "{\"session\":7}", "{\"session\":\"" + tooLong + "\"}")) {
@@ -914,7 +914,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     void noEventHoldsTheKeyAndAToolResultMasksItAtOnce() {
         saveRule("json", "session");
         assertEquals("signed in as " + KEY, maskedOnAToolThread("signed in as " + KEY));
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             try (var grant = running("bash skills/backoffice/run.sh")) {
                 signIn(grant);
                 signInAnswers(SecretProxyFixture.Reply.json(201, "{\"user\":\"admin\"}"));
@@ -1127,7 +1127,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     @Test
     void aStrayPasswordIsLoggedByNameWithoutItsValue() {
         saveRule("json", "session");
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             try (var grant = running("bash skills/backoffice/run.sh")) {
                 assertEquals(withheld(), call(grant, toSignIn(SIGN_IN).header("X-Password", passwordStandIn(grant))
                         .post(form("user=admin&password=" + passwordStandIn(grant)))));
@@ -1240,7 +1240,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     @Test
     void aCapturedValueHoldingALineBreakOrANulIsWithheldAndTheLogSaysWhy() {
         saveRule("json", "session");
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             for (var escape : List.of("n", "r", "u0000")) {
                 signInAnswers(SecretProxyFixture.Reply.json(201, "{\"session\":\"fake-broken-session" + "\\" + escape
                         + "jf374\"}"));
@@ -1334,7 +1334,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
                 row.save();
                 return null;
             });
-            var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+            var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
                 for (int i = 0; i < 3; i++) {
                     assertEquals(List.of(), Tx.run(() -> SkillSecrets.renewable(Agent.findById(agentId))));
                 }
@@ -1497,7 +1497,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             var key = KEY + "-" + n++;
             signInAnswers(SecretProxyFixture.Reply.json(201, "{\"session\":\"" + key + "\"}"));
             try (var grant = running("bash skills/backoffice/run.sh")) {
-                var got = send(grant, SecretProxyFixture.BOUND, "POST", request.get(0), request.get(1) + passwordStandIn(grant));
+                var got = send(grant, SecretProxyFixture.BOUND, "POST", request.getFirst(), request.get(1) + passwordStandIn(grant));
                 if (!got.equals("201 {\"session\":\"" + grant.environment().get(NAME) + "\"}") || !key.equals(stored())) {
                     missed.add(request + " -> " + got);
                 }
@@ -1556,7 +1556,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     @Test
     void aRulesReadThatFailsSendsNothingAndRepliesThatItCouldNotBeChecked() {
         saveRule("json", "session");
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             try (var grant = running("bash skills/backoffice/run.sh", () -> {
                 throw new IllegalStateException("fake rules read failure");
             }, () -> { })) {
@@ -1578,7 +1578,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     @Test
     void aStoreThatFailsWithholdsTheAnswerAndStoresNothing() {
         saveRule("json", "session");
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             try (var grant = running("bash skills/backoffice/run.sh", () -> { }, () -> {
                 throw new IllegalStateException("fake store failure " + KEY);
             })) {

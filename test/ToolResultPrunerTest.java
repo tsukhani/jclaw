@@ -90,7 +90,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     void aStubOfACompressedResultCarriesTheOriginalsHandle() {
         var original = bigJsonArray();
         var compressed = (String) CompressionPipeline.compressMessages(
-                List.of(tool("c1", "web_search", original)), "gpt-4o", 250).get(0).content();
+                List.of(tool("c1", "web_search", original)), "gpt-4o", 250).getFirst().content();
         var messages = List.of(
                 ChatMessage.system("sys"),
                 ChatMessage.user("first ask"),
@@ -109,7 +109,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     void aStubOfATruncatedCompressedResultCarriesTheOriginalsHandle() {
         var original = bigJsonArray();
         var compressed = (String) CompressionPipeline.compressMessages(
-                List.of(tool("c1", "web_search", original)), "gpt-4o", 250).get(0).content();
+                List.of(tool("c1", "web_search", original)), "gpt-4o", 250).getFirst().content();
         var truncated = ContextWindowManager.truncateToolResultContent(compressed, 40, 10);
         assertFalse(truncated.contains("for the full original]"), "the cut takes the marker with it: " + truncated);
         var messages = List.of(
@@ -129,7 +129,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     @Test
     void aStubOfTextEqualToCompressedOutputNamesItsOwnHandle() {
         var compressed = (String) CompressionPipeline.compressMessages(
-                List.of(tool("c1", "web_search", bigJsonArray())), "gpt-4o", 250).get(0).content();
+                List.of(tool("c1", "web_search", bigJsonArray())), "gpt-4o", 250).getFirst().content();
         var sameText = String.valueOf(compressed.toCharArray());
         var messages = List.of(
                 ChatMessage.system("sys"),
@@ -433,7 +433,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     void aStepOfOneStubsThePreviousTurnsResultEveryTurnAsBefore() {
         var sent = sentPerTurn(4, 1, 1);
 
-        assertEquals(List.of(), stubbedCallIds(sent.get(0).first()));
+        assertEquals(List.of(), stubbedCallIds(sent.getFirst().first()));
         assertEquals(List.of("t1c0"), stubbedCallIds(sent.get(1).first()));
         assertEquals(List.of("t1c0", "t2c0"), stubbedCallIds(sent.get(2).first()));
         assertEquals(List.of("t1c0", "t2c0", "t3c0"), stubbedCallIds(sent.get(3).first()));
@@ -699,7 +699,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 FLOOR_CHARS, null, null, true);
 
         assertEquals("a".repeat(1_999) + shortenedLine(40_000, ContentHash.handle(paste)) + "c".repeat(999),
-                sent.get(0).content());
+                sent.getFirst().content());
     }
 
     @Test

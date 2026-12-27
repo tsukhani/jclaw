@@ -815,14 +815,14 @@ class ApiToolsControllerTest extends FunctionalTest {
         ToolRegistryFixture.withCanonicalTools(() -> {
             var rows = readArray("/api/agents/" + id + "/tools");
             for (var pair : List.of(List.of("datetime", "true"), List.of("printer", "false"))) {
-                var tool = ToolRegistry.lookupTool(pair.get(0));
+                var tool = ToolRegistry.lookupTool(pair.getFirst());
                 assertNotNull(tool);
                 var expected = new JsonObject();
-                expected.addProperty("name", pair.get(0));
+                expected.addProperty("name", pair.getFirst());
                 expected.add("group", JsonNull.INSTANCE);
                 expected.addProperty("enabled", Boolean.parseBoolean(pair.get(1)));
                 expected.addProperty("shortDescription", tool.shortDescription());
-                assertEquals(expected, rowNamed(rows, pair.get(0)));
+                assertEquals(expected, rowNamed(rows, pair.getFirst()));
             }
         });
     }
@@ -952,7 +952,7 @@ class ApiToolsControllerTest extends FunctionalTest {
                 tools.add(new McpServerTool(server));
                 for (int j = i; j < adapters; j += servers) {
                     var def = new McpToolDef("search_records_number_" + j, description, new JsonObject());
-                    tools.add(new McpToolAdapter(server, def, (s, t, a) -> {
+                    tools.add(new McpToolAdapter(server, def, (_, _, _) -> {
                         throw new AssertionError("a catalog test runs no tool");
                     }));
                     adapterChars[0] += description.length();

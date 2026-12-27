@@ -90,7 +90,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         // JCLAW-436: the standalone health-probe calls getMe. Default it to "token
         // accepted" so no test dials api.telegram.org; the disable test overrides it.
         // (clear() above reset it to the real getMe probe.)
-        TelegramPollingRunnerTestHooks.setTokenRejectedCheck(t -> false);
+        TelegramPollingRunnerTestHooks.setTokenRejectedCheck(_ -> false);
         // JCLAW-361: redirect the offset store at a per-test temp dir so the
         // runner's offset persist/seed lands in tmp, never production state.
         offsetTmp = Files.createTempDirectory("jclaw-tg-offset-runner-");

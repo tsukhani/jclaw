@@ -475,7 +475,7 @@ class EntityResolverTest extends UnitTest {
             stream.forEach(mention -> run(mention, settings));
             runs.add(graph);
         }
-        assertEquals(runs.get(0), runs.get(1));
+        assertEquals(runs.getFirst(), runs.get(1));
     }
 
     // ---- merge and undo ----

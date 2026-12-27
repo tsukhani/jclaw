@@ -58,7 +58,7 @@ class NotificationBusTest extends UnitTest {
         var type = "test.typed-" + System.nanoTime();
         var thrown = new AtomicInteger();
         var seen = new CopyOnWriteArrayList<String>();
-        unsubscribers.add(NotificationBus.subscribeEvents((t, d) -> {
+        unsubscribers.add(NotificationBus.subscribeEvents((t, _) -> {
             if (!t.equals(type)) return;
             thrown.incrementAndGet();
             throw new IllegalStateException("listener failure");
@@ -78,7 +78,7 @@ class NotificationBusTest extends UnitTest {
     void anUnsubscribedEventListenerHearsNothingMore() {
         var type = "test.typed-" + System.nanoTime();
         var heard = new AtomicInteger();
-        var unsubscribe = NotificationBus.subscribeEvents((t, d) -> {
+        var unsubscribe = NotificationBus.subscribeEvents((t, _) -> {
             if (t.equals(type)) heard.incrementAndGet();
         });
 
@@ -94,7 +94,7 @@ class NotificationBusTest extends UnitTest {
         var type = "test.listeners-only-" + System.nanoTime();
         var heard = new CopyOnWriteArrayList<String>();
         var thrown = new AtomicInteger();
-        unsubscribers.add(NotificationBus.subscribeEvents((t, d) -> {
+        unsubscribers.add(NotificationBus.subscribeEvents((t, _) -> {
             if (!t.equals(type)) return;
             thrown.incrementAndGet();
             throw new IllegalStateException("listener failure");
@@ -216,7 +216,7 @@ class NotificationBusTest extends UnitTest {
     @Test
     void subscribeIncreasesListenerCount() {
         int before = NotificationBus.listenerCount();
-        var unsub = subscribe(msg -> {});
+        var unsub = subscribe(_ -> {});
         assertEquals(before + 1, NotificationBus.listenerCount());
         unsub.run();
         assertEquals(before, NotificationBus.listenerCount());
@@ -225,7 +225,7 @@ class NotificationBusTest extends UnitTest {
     @Test
     void unsubscribeRemovesListener() {
         int before = NotificationBus.listenerCount();
-        var unsub = subscribe(msg -> {});
+        var unsub = subscribe(_ -> {});
         unsub.run();
         // Remove from our cleanup list too since already unsubscribed
         unsubscribers.remove(unsub);
@@ -280,7 +280,7 @@ class NotificationBusTest extends UnitTest {
     void failedListenerIsAutoRemoved() {
         int before = NotificationBus.listenerCount();
         // Subscribe a listener that always throws
-        NotificationBus.subscribe(msg -> { throw new RuntimeException("boom"); });
+        NotificationBus.subscribe(_ -> { throw new RuntimeException("boom"); });
 
         // Publish to trigger the failure
         NotificationBus.publishDetached("fail.event", Map.of("x", "y"));
@@ -295,8 +295,8 @@ class NotificationBusTest extends UnitTest {
     @Test
     void listenerCountReturnsCorrectCount() {
         int before = NotificationBus.listenerCount();
-        var unsub1 = subscribe(msg -> {});
-        var unsub2 = subscribe(msg -> {});
+        var unsub1 = subscribe(_ -> {});
+        var unsub2 = subscribe(_ -> {});
 
         assertEquals(before + 2, NotificationBus.listenerCount());
 
@@ -335,7 +335,7 @@ class NotificationBusTest extends UnitTest {
         // Slow listener: blocks past the per-listener timeout. Tracked too — even though
         // the fan-out will remove it, the unsubscribe handle is a safe no-op if already gone.
         var slowEntered = new CountDownLatch(1);
-        subscribe("timeout.test", msg -> {
+        subscribe("timeout.test", _ -> {
             slowEntered.countDown();
             try {
                 slowRelease.await();
@@ -377,7 +377,7 @@ class NotificationBusTest extends UnitTest {
         var release = new CountDownLatch(1);
         var ended = new CountDownLatch(1);
         var interrupted = new AtomicBoolean();
-        subscribe(type, msg -> {
+        subscribe(type, _ -> {
             entered.countDown();
             try {
                 release.await();
@@ -463,7 +463,7 @@ class NotificationBusTest extends UnitTest {
     private long publishPastTheTimeout(int count, String event,
                                        CountDownLatch entered) {
         for (int i = 0; i < count; i++) {
-            subscribe(event, msg -> {
+            subscribe(event, _ -> {
                 if (entered != null) entered.countDown();
                 try {
                     slowRelease.await();

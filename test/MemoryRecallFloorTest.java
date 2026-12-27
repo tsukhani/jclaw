@@ -56,7 +56,7 @@ class MemoryRecallFloorTest extends UnitTest {
     void normalizeByTopScalesToBestHit() {
         var norm = DirectLuceneMessageSearchRepository.normalizeByTop(
                 List.of(new ScoredId(1, 8.0), new ScoredId(2, 4.0), new ScoredId(3, 2.0)));
-        assertEquals(1.0, norm.get(0).score(), 1e-9);
+        assertEquals(1.0, norm.getFirst().score(), 1e-9);
         assertEquals(0.5, norm.get(1).score(), 1e-9);
         assertEquals(0.25, norm.get(2).score(), 1e-9);
         // ids and order preserved
@@ -69,7 +69,7 @@ class MemoryRecallFloorTest extends UnitTest {
         // A non-positive top score degrades to uniform 1.0 rather than dividing by zero.
         var uniform = DirectLuceneMessageSearchRepository.normalizeByTop(
                 List.of(new ScoredId(1, 0.0), new ScoredId(2, 0.0)));
-        assertEquals(1.0, uniform.get(0).score(), 1e-9);
+        assertEquals(1.0, uniform.getFirst().score(), 1e-9);
         assertEquals(1.0, uniform.get(1).score(), 1e-9);
     }
 }

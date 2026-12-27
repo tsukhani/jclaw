@@ -176,8 +176,8 @@ class ApiProvidersDeleteTest extends FunctionalTest {
         var listed = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("references").asList().stream()
                 .map(r -> r.getAsJsonObject()).map(r -> r.get("kind").getAsString() + " " + r.get("id").getAsString()
                         + (r.get("field").isJsonNull() ? "" : " " + r.get("field").getAsString())).toList();
-        assertEquals(List.of("agent " + ids.get(0) + " modelId", "agent " + ids.get(0) + " fallbackModelId",
-                "agent " + ids.get(0) + " compactionModel", "agent " + ids.get(0) + " memoryAutocaptureModel",
+        assertEquals(List.of("agent " + ids.getFirst() + " modelId", "agent " + ids.getFirst() + " fallbackModelId",
+                "agent " + ids.getFirst() + " compactionModel", "agent " + ids.getFirst() + " memoryAutocaptureModel",
                 "task " + ids.get(1) + " modelId", "setting caption.model", "setting router.classifier.model",
                 "setting router.coding.models", "setting llm.primaryProvider", "setting memory.jpa.vector.provider",
                 "setting memory.rerank.provider"), listed);
@@ -205,7 +205,7 @@ class ApiProvidersDeleteTest extends FunctionalTest {
         var response = delete();
 
         assertIsOk(response);
-        assertEquals("{\"removed\":\"%s\",\"clearedChats\":[%d,%d]}".formatted(provider, chats.get(0), chats.get(1)),
+        assertEquals("{\"removed\":\"%s\",\"clearedChats\":[%d,%d]}".formatted(provider, chats.getFirst(), chats.get(1)),
                 getContent(response));
         assertEquals(List.of("none", "none", "other/m"), Tx.run(() -> chats.stream().map(id -> {
             Conversation chat = Conversation.findById(id);

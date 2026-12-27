@@ -568,7 +568,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     @Test
     void savingARuleIsLoggedWithTheRuleAndNoValue() {
         seedPassword();
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             assertIsOk(put("SESSION_KEY", "{\"hosts\":[\"api.example.com\"],\"capture\":" + RULE + "}"));
             assertIsOk(put("SESSION_KEY", "{\"value\":\"" + VALUE + "\",\"hosts\":[\"api.example.com\"]}"));
             assertIsOk(put("SESSION_KEY", "{\"hosts\":[\"api.example.com\"],\"capture\":null}"));
@@ -1470,7 +1470,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     @Test
     void noLogLineOrResponseCarriesTheValue() {
         var bodies = new ArrayList<String>();
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             bodies.add(getContent(put("NAS_PASSWORD", "{\"value\":\"" + VALUE + "\",\"hosts\":[\"nas.example.com\"]}")));
             bodies.add(getContent(put("NAS_PASSWORD", "{\"value\":\"" + VALUE + "-2\",\"hosts\":[\"nas.example.com\"]}")));
             bodies.add(getContent(put("NAS_PASSWORD", "{\"hosts\":[\"nas.example.com\",\"b.example.com\"]}")));
@@ -1677,7 +1677,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
                 setting NAS_PORT=5001   # Optional. The DSM port
                 """);
         var bodies = new ArrayList<String>();
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             try {
                 var id = keep("credentials/nas.env", "export NAS_PASS='" + VALUE + "'   # the password\nNAS_USER=operator\n");
 
@@ -1887,7 +1887,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         var copy = putBack("credentials/gamma-api-key.txt", VALUE + "\n");
 
         var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()),
-                seen -> assertIsOk(put("GAMMA_API_KEY", "{" + keptJson(id) + ",\"hosts\":[\"public-api.gamma.app\"]}")));
+                _ -> assertIsOk(put("GAMMA_API_KEY", "{" + keptJson(id) + ",\"hosts\":[\"public-api.gamma.app\"]}")));
 
         assertEquals(List.of(), keptPaths());
         assertFalse(Files.exists(copy, LinkOption.NOFOLLOW_LINKS), "no plain copy of the key is left in the skill");
@@ -2150,7 +2150,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     @Test
     void noLogLineOrResponseCarriesAKeptFilesContent() {
         var bodies = new ArrayList<String>();
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             try {
                 var key = keep("credentials/gamma-api-key.txt", VALUE + "\n");
                 var config = keep("config.env", "SITE_URL=https://site.example.org\n");

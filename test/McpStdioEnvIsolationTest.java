@@ -68,7 +68,7 @@ class McpStdioEnvIsolationTest extends UnitTest {
             var dump = new CompletableFuture<JsonRpc.Response>();
             transport.start(msg -> {
                 if (msg instanceof JsonRpc.Response r && r.id().equals(1L)) dump.complete(r);
-            }, err -> { });
+            }, _ -> { });
 
             transport.send(new JsonRpc.Request(1L, "env/dump", null));
 

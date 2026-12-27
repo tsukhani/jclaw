@@ -317,7 +317,7 @@ class TelegramMarkdownFormatterTest extends UnitTest {
     void chunkHtmlReturnsSingleChunkWhenUnderLimit() {
         var chunks = TelegramMarkdownFormatter.chunkHtml("<b>short</b>", 4000);
         assertEquals(1, chunks.size());
-        assertEquals("<b>short</b>", chunks.get(0));
+        assertEquals("<b>short</b>", chunks.getFirst());
     }
 
     @Test

@@ -508,7 +508,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
                  {"id":%d,"text":"Can I move my booking to the 14th?","attachmentNames":[],"position":2,"paused":false,
                   "queuedAt":"%s","batch":2,"fromChat":false,"senderName":"Arjun Nair","steer":null,"steerRefusal":null,
                   "messageKind":null,"metadata":null}]
-                """.formatted(id(convo, "Hi, is the pool open on Sunday?"), rows.get(0).get(2),
+                """.formatted(id(convo, "Hi, is the pool open on Sunday?"), rows.getFirst().get(2),
                 id(convo, "Can I move my booking to the 14th?"), rows.get(1).get(2))), pending);
     }
 

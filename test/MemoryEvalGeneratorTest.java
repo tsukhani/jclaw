@@ -138,7 +138,7 @@ class MemoryEvalGeneratorTest extends TransactionalUnitTest {
         seed("Alpha fact about kayaking");
         seed("Beta fact about welding");
         var calls = new int[]{0};
-        QuestionWriter flaky = msgs -> {
+        QuestionWriter flaky = _ -> {
             if (calls[0]++ == 0) throw new IllegalStateException("provider down");
             return "q?";
         };
@@ -318,7 +318,7 @@ class MemoryEvalGeneratorTest extends TransactionalUnitTest {
         seed("Shared subject sailing concerns the mainsail rigging");
         seed("Shared subject sailing concerns the keel ballast");
         seed("Shared subject sailing concerns the rudder linkage");
-        QuestionWriter failing = msgs -> {
+        QuestionWriter failing = _ -> {
             throw new IllegalStateException("provider down");
         };
 

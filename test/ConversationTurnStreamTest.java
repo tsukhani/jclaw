@@ -81,7 +81,7 @@ class ConversationTurnStreamTest extends UnitTest {
 
         var heard = sink.awaitData(COMPLETE);
         var raw = sink.raw();
-        assertEquals(List.of("id: " + heard.get(0).id() + "\ndata: " + INIT + "\n\n",
+        assertEquals(List.of("id: " + heard.getFirst().id() + "\ndata: " + INIT + "\n\n",
                 "id: " + heard.get(1).id() + "\ndata: " + COMPLETE + "\n\n"), raw);
         unsubscribe.run();
     }
@@ -97,7 +97,7 @@ class ConversationTurnStreamTest extends UnitTest {
         turn.end(json(COMPLETE));
 
         var raw = sink.awaitRaw(4);
-        assertEquals(List.of(INIT, STATUS), data(List.of(parse(raw.get(0)), parse(raw.get(1)))));
+        assertEquals(List.of(INIT, STATUS), data(List.of(parse(raw.getFirst()), parse(raw.get(1)))));
         assertEquals(CAUGHT_UP, raw.get(2), "no id, so the client's last id still names the last kept frame");
         assertEquals(COMPLETE, parse(raw.get(3)).data());
         assertEquals(4, sink.raw().size());
@@ -114,7 +114,7 @@ class ConversationTurnStreamTest extends UnitTest {
         turn.end(json(COMPLETE));
 
         var raw = sink.awaitRaw(3);
-        assertEquals(CAUGHT_UP, raw.get(0));
+        assertEquals(CAUGHT_UP, raw.getFirst());
         assertEquals(List.of(INIT, COMPLETE), data(List.of(parse(raw.get(1)), parse(raw.get(2)))));
         unsubscribe.run();
     }
@@ -134,7 +134,7 @@ class ConversationTurnStreamTest extends UnitTest {
         turn.end(json(COMPLETE));
 
         var raw = sink.awaitRaw(3);
-        assertEquals("id: " + seen.get(1).id() + "\ndata: " + STATUS + "\n\n", raw.get(0));
+        assertEquals("id: " + seen.get(1).id() + "\ndata: " + STATUS + "\n\n", raw.getFirst());
         assertEquals(CAUGHT_UP, raw.get(1));
         assertEquals(COMPLETE, parse(raw.get(2)).data());
         unsubscribe.run();
@@ -152,7 +152,7 @@ class ConversationTurnStreamTest extends UnitTest {
         ConversationTurnStream.queueChanged(conversation);
 
         var raw = watching.awaitRaw(3);
-        var init = parse(raw.get(0));
+        var init = parse(raw.getFirst());
         assertEquals(INIT, init.data());
         assertEquals(List.of(ROWS_CUE, QUEUE_CUE), raw.subList(1, 3));
 
@@ -160,7 +160,7 @@ class ConversationTurnStreamTest extends UnitTest {
         var unsubscribeReconnect = ConversationTurnStream.subscribe(conversation, init.id(), reconnect, true);
         turn.end(json(COMPLETE));
         var resumed = reconnect.awaitRaw(2);
-        assertEquals(CAUGHT_UP, resumed.get(0), "the cues are not kept, so nothing after init is missed");
+        assertEquals(CAUGHT_UP, resumed.getFirst(), "the cues are not kept, so nothing after init is missed");
         assertEquals(COMPLETE, parse(resumed.get(1)).data());
         assertEquals(2, reconnect.raw().size());
         unsubscribeReconnect.run();
@@ -433,7 +433,7 @@ class ConversationTurnStreamTest extends UnitTest {
         turn.publish(json(token("a")));
         var seen = watching.awaitData(token("a"));
         long foreign = watchingOther.awaitData(INIT).getFirst().id();
-        assertTrue(seen.get(0).id() < foreign && foreign < seen.get(1).id(), "test precondition: inside the range");
+        assertTrue(seen.getFirst().id() < foreign && foreign < seen.get(1).id(), "test precondition: inside the range");
 
         var confused = new RecordingSink();
         var unsubscribe = ConversationTurnStream.subscribe(watched, foreign, confused);
@@ -817,7 +817,7 @@ class ConversationTurnStreamTest extends UnitTest {
 
         var heard = data(sink.awaitData(complete("done")));
         assertEquals(5, heard.size(), "init, the first token, the merged text, the live token, the end: " + heard.size());
-        assertEquals("init", type(heard.get(0)));
+        assertEquals("init", type(heard.getFirst()));
         assertEquals("It ", JsonParser.parseString(heard.get(1)).getAsJsonObject().get("content").getAsString());
         assertEquals(delta(TurnFrames.Chunk.TOKEN, text.toString()), heard.get(2));
         assertEquals(delta(TurnFrames.Chunk.TOKEN, "live"), heard.get(3));
@@ -890,7 +890,7 @@ class ConversationTurnStreamTest extends UnitTest {
         broadcast.complete("done");
 
         var resynced = merged.awaitData(complete("done"));
-        assertEquals(List.of(RESYNC, live.get(0).data(), live.get(1).data(), delta(TurnFrames.Chunk.TOKEN, "bc"),
+        assertEquals(List.of(RESYNC, live.getFirst().data(), live.get(1).data(), delta(TurnFrames.Chunk.TOKEN, "bc"),
                 complete("done")), data(resynced));
         assertIncreasing(resynced);
         assertEquals(live.get(3).id(), resynced.get(3).id(), "the merged frame carries the id of the last delta in it");
@@ -914,12 +914,12 @@ class ConversationTurnStreamTest extends UnitTest {
         var heard = opened.awaitData(last);
 
         assertEquals(ConversationTurnStream.MAX_REPLAY_FRAMES + 1, heard.size(), "init, the resync, and every frame kept");
-        assertEquals("init", type(heard.get(0).data()));
+        assertEquals("init", type(heard.getFirst().data()));
         assertEquals(RESYNC, heard.get(1).data());
         assertEquals(status("s11"), heard.get(2).data(), "the oldest frames after init went first");
         assertIncreasing(heard);
         var fromInit = new RecordingSink();
-        var unsubscribeFromInit = ConversationTurnStream.subscribe(conversation, heard.get(0).id(), fromInit);
+        var unsubscribeFromInit = ConversationTurnStream.subscribe(conversation, heard.getFirst().id(), fromInit);
         assertEquals(heard, fromInit.awaitData(last), "a client that saw only init missed the dropped frames");
         var fromResync = new RecordingSink();
         var unsubscribeFromResync = ConversationTurnStream.subscribe(conversation, heard.get(1).id(), fromResync);
@@ -948,7 +948,7 @@ class ConversationTurnStreamTest extends UnitTest {
 
         var heard = data(sink.awaitData(complete("done")));
         var caughtUp = heard.subList(0, heard.size() - 1);
-        assertEquals("init", type(caughtUp.get(0)));
+        assertEquals("init", type(caughtUp.getFirst()));
         assertEquals("It ", content(caughtUp.get(1)), "the first token is kept as it came");
         assertEquals(List.of("token"), caughtUp.subList(2, caughtUp.size()).stream()
                 .map(ConversationTurnStreamTest::type).distinct().toList(), "no resync, only the run's text");
@@ -975,7 +975,7 @@ class ConversationTurnStreamTest extends UnitTest {
 
         var heard = data(sink.awaitData(complete("done")));
         var caughtUp = heard.subList(0, heard.size() - 1);
-        assertEquals("init", type(caughtUp.get(0)));
+        assertEquals("init", type(caughtUp.getFirst()));
         assertEquals(RESYNC, caughtUp.get(1));
         var kept = caughtUp.subList(2, caughtUp.size());
         assertEquals(List.of("token"), kept.stream().map(ConversationTurnStreamTest::type).distinct().toList());
@@ -983,7 +983,7 @@ class ConversationTurnStreamTest extends UnitTest {
         assertTrue(text.toString().endsWith(keptText), "what is kept is the run's newest text");
         assertTrue(keptText.length() > ConversationTurnStream.MAX_REPLAY_BYTES / 2,
                 "most of the cap still holds text: " + keptText.length());
-        long replayed = caughtUp.get(0).length() + kept.stream().mapToLong(String::length).sum();
+        long replayed = caughtUp.getFirst().length() + kept.stream().mapToLong(String::length).sum();
         assertTrue(replayed <= ConversationTurnStream.MAX_REPLAY_BYTES, "the replay is held under its cap: " + replayed);
         unsubscribe.run();
     }
@@ -1598,7 +1598,7 @@ class ConversationTurnStreamTest extends UnitTest {
 
     /** A delta of 1,000 ASCII bytes that names its place in the run. */
     private static String thousandBytes(int i) {
-        return String.format("%06d", i) + "x".repeat(994);
+        return "%06d".formatted(i) + "x".repeat(994);
     }
 
     private static String content(String frame) {

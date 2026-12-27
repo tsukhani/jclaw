@@ -446,7 +446,7 @@ class RestartNarratorTest extends UnitTest {
         var pidFile = tmp.resolve("narrator.pid");
         var oldJvm = TestPorts.bindNonEphemeral();
         int https = oldJvm.getLocalPort();
-        try {
+        try (oldJvm) {
             var narrator = launch(writeStatus("{\"state\":\"running\",\"phases\":[]}"), pidFile, TestPorts.freeNonEphemeral(),
                     ProcessHandle.current().pid(), "--https", Integer.toString(https), "--cert", pem[0].toString(), "--key", pem[1].toString());
             awaitBound(narrator, pidFile);
@@ -455,8 +455,6 @@ class RestartNarratorTest extends UnitTest {
             AwaitFixture.await().during(Duration.ofSeconds(1)).untilAsserted(() -> assertThrows(IOException.class,
                     () -> httpsProgress(https, pem[0]),
                     "the old JVM's listener takes the connection and never answers the handshake"));
-        } finally {
-            oldJvm.close();
         }
         AwaitFixture.await().ignoreExceptionsInstanceOf(IOException.class).untilAsserted(() -> assertEquals(200,
                 httpsProgress(https, pem[0]), "HTTPS once the old JVM let go"));

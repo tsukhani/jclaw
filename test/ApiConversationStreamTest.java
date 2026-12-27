@@ -173,7 +173,7 @@ class ApiConversationStreamTest extends FunctionalTest {
             var chunks = read(conversation, "caughtUp=true", Map.of(), heard -> heard.getLast().contains(COMPLETE));
 
             var all = ids.awaitData(COMPLETE);
-            assertEquals(List.of(OPEN, event(all.get(0)), event(all.get(1)), CAUGHT_UP, event(all.get(2)), event(all.get(3))),
+            assertEquals(List.of(OPEN, event(all.getFirst()), event(all.get(1)), CAUGHT_UP, event(all.get(2)), event(all.get(3))),
                     chunks);
             join(publisher);
         } finally {
@@ -225,8 +225,8 @@ class ApiConversationStreamTest extends FunctionalTest {
 
             assertEquals(4, stale.size(), "the open comment, a resync, then the turn's two frames: " + stale);
             assertEquals(RESYNC, ConversationTurnStreamTest.parse(stale.get(1)).data());
-            assertEquals(List.of(event(seen.get(0)), event(seen.get(1))), stale.subList(2, 4));
-            assertEquals(List.of(OPEN, event(seen.get(0)), event(seen.get(1))), garbled);
+            assertEquals(List.of(event(seen.getFirst()), event(seen.get(1))), stale.subList(2, 4));
+            assertEquals(List.of(OPEN, event(seen.getFirst()), event(seen.get(1))), garbled);
         } finally {
             turn.end(bytes(COMPLETE));
             unsubscribeIds.run();
@@ -313,7 +313,7 @@ class ApiConversationStreamTest extends FunctionalTest {
         var watching = new ConversationTurnStreamTest.RecordingSink();
         Runnable unsubscribeWatching = () -> { };
         // Three deltas, then the rest once the viewer is open.
-        try (var model = new HeldModel((held, exchange, request) -> {
+        try (var model = new HeldModel((held, exchange, _) -> {
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
             try (var out = exchange.getResponseBody()) {
@@ -356,13 +356,13 @@ class ApiConversationStreamTest extends FunctionalTest {
             var chunks = read(conversation, "", Map.of(), heard -> heard.getLast().contains("\"complete\""));
 
             var live = watching.awaitUntil(events -> events.getLast().data().contains("\"complete\""), "heard the end");
-            var init = JsonParser.parseString(live.get(0).data()).getAsJsonObject();
+            var init = JsonParser.parseString(live.getFirst().data()).getAsJsonObject();
             assertEquals("init", init.get("type").getAsString());
             assertDoesNotThrow(() -> Instant.parse(init.get("startedAt").getAsString()));
             assertEquals(token(" now"), live.get(3).data(), "test precondition: three deltas before the viewer opened");
             var expected = new ArrayList<String>();
             expected.add(OPEN);
-            expected.add(event(live.get(0)));
+            expected.add(event(live.getFirst()));
             expected.add(event(live.get(1)));
             expected.add("id: " + live.get(3).id() + "\ndata: " + token(" is now") + "\n\n");
             for (var event : live.subList(4, live.size())) expected.add(event(event));
@@ -382,7 +382,7 @@ class ApiConversationStreamTest extends FunctionalTest {
         var watching = new ConversationTurnStreamTest.RecordingSink();
         Runnable unsubscribeWatching = () -> { };
         // The rest of the reply comes only once the view has shown its first token.
-        try (var model = new HeldModel((held, exchange, request) -> {
+        try (var model = new HeldModel((held, exchange, _) -> {
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
             try (var out = exchange.getResponseBody()) {

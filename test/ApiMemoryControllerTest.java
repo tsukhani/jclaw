@@ -587,7 +587,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
         }
         assertEquals(Set.of("11/111", "22/222"), turns);
 
-        var source = provenanceOf(getContent(GET("/api/memories")), ids.get(0));
+        var source = provenanceOf(getContent(GET("/api/memories")), ids.getFirst());
         assertEquals(11L, source.get("sourceConversationId").getAsLong());
         assertEquals(111L, source.get("sourceMessageId").getAsLong());
         assertEquals("extractor/m1", source.get("actor").getAsString());

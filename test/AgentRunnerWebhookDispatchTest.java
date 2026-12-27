@@ -52,7 +52,7 @@ class AgentRunnerWebhookDispatchTest extends TransactionalUnitTest {
         var sendCalled = new AtomicBoolean(false);
 
         AgentRunner.processWebhookMessage("slack", "C-no-route", "hello",
-                (peer, text) -> sendCalled.set(true),
+                (_, _) -> sendCalled.set(true),
                 noRouteCaptured::set);
 
         assertEquals("C-no-route", noRouteCaptured.get(),
@@ -69,7 +69,7 @@ class AgentRunnerWebhookDispatchTest extends TransactionalUnitTest {
         var sendCalled = new AtomicBoolean(false);
 
         AgentRunner.processWebhookMessage("slack", "C-no-route-silent", "hello",
-                (peer, text) -> sendCalled.set(true),
+                (_, _) -> sendCalled.set(true),
                 null);
 
         assertFalse(sendCalled.get(),
@@ -162,7 +162,7 @@ class AgentRunnerWebhookDispatchTest extends TransactionalUnitTest {
 
         var receivedText = new AtomicReference<String>();
         AgentRunner.processInboundForAgent(agent, "slack", "U-new", "/new",
-                (peer, text) -> receivedText.set(text));
+                (_, text) -> receivedText.set(text));
 
         assertNotNull(receivedText.get(),
                 "/new must surface its canned response through sendResponse");

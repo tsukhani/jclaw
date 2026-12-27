@@ -225,7 +225,7 @@ class JobLifecycleTest extends TransactionalUnitTest {
                     .filter(r -> r.method().equalsIgnoreCase("editMessageText"))
                     .toList();
             assertFalse(editRequests.isEmpty(), "expected at least one editMessageText");
-            var body = editRequests.get(0).body();
+            var body = editRequests.getFirst().body();
             assertTrue(body.contains("interrupted"),
                     "body should contain INTERRUPT_NOTE (\"...interrupted...\"); got: " + body);
             assertTrue(body.contains("\"message_id\":999"),

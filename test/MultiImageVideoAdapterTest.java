@@ -30,7 +30,7 @@ class MultiImageVideoAdapterTest extends UnitTest {
         var parts = MultiImageVideoAdapter.contentParts(fakeFrames(), 130.0);
         assertEquals(4, parts.size(), "1 text header + 3 image parts");
 
-        var head = parts.get(0);
+        var head = parts.getFirst();
         assertEquals("text", head.get("type"));
         var text = (String) head.get("text");
         assertTrue(text.contains("3 images"), "states frame count: " + text);

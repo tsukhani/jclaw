@@ -627,7 +627,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         input.put("b.md", "also short"); // 10 chars × 2 = 20 bytes
         var result = invokeBuildBatchesBySize(input, 1000);
         assertEquals(1, result.size(), "everything fits in one batch");
-        assertEquals(2, result.get(0).size());
+        assertEquals(2, result.getFirst().size());
     }
 
     @Test
@@ -655,7 +655,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         input.put("huge.md", "x".repeat(5000)); // 10_000 bytes
         var result = invokeBuildBatchesBySize(input, 100); // limit way smaller
         assertEquals(1, result.size(), "single oversize entry yields one batch");
-        assertEquals(1, result.get(0).size());
+        assertEquals(1, result.getFirst().size());
     }
 
     @Test

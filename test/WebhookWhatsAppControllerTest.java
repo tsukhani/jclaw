@@ -277,7 +277,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
 
         var events = loggedFor(agentId, () -> assertIsOk(postWithSig(body, sign(body))));
         assertEquals(1, events.size(), () -> "events: " + events);
-        var e = events.get(0);
+        var e = events.getFirst();
         assertEquals("WARN", e.level());
         assertEquals("channel", e.category());
         assertEquals("whatsapp", e.channel());
@@ -373,8 +373,8 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
 
         var events = loggedFor(agentId, () -> assertIsOk(postWithSig(body, sign(body))));
         assertEquals(1, events.size(), () -> "events: " + events);
-        assertTrue(events.get(0).message().contains("16505551234"), events.get(0).message());
-        assertTrue(events.get(0).message().contains("no error detail"), events.get(0).message());
+        assertTrue(events.getFirst().message().contains("16505551234"), events.getFirst().message());
+        assertTrue(events.getFirst().message().contains("no error detail"), events.getFirst().message());
         var b = reload(bindingId);
         assertEquals(Instant.ofEpochSecond(1751142888L), b.lastDeliveryFailureAt);
         assertNull(b.lastDeliveryFailureCode);
@@ -624,8 +624,8 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var logged = loggedWhilePosting(body, 200, wamid, from);
 
         assertEquals(2, logged.size(), logged::toString);
-        assertTrue(logged.get(0).matches("Delayed WhatsApp message " + Pattern.quote(wamid)
-                + " accepted 60[0-9] s after it was sent"), logged.get(0));
+        assertTrue(logged.getFirst().matches("Delayed WhatsApp message " + Pattern.quote(wamid)
+                + " accepted 60[0-9] s after it was sent"), logged.getFirst());
         assertEquals(served(from), logged.get(1));
         assertTrue(isRecorded(wamid));
     }

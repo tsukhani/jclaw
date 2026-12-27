@@ -179,7 +179,7 @@ class McpAllowlistTest extends UnitTest {
 
         assertEquals(2, written, "only the top-level agent is broadcast to");
         Tx.run(() -> {
-            assertTrue(allowed(ids.get(0), "svc", "a"));
+            assertTrue(allowed(ids.getFirst(), "svc", "a"));
             assertFalse(allowed(ids.get(1), "svc", "a"),
                     "subagent must not be granted by the broadcast");
         });
@@ -441,7 +441,7 @@ class McpAllowlistTest extends UnitTest {
             assertEquals(0, mcpToolRows(ids.get(1)));
             assertEquals(1, AgentToolConfig.count("agent.id = ?1", ids.get(1)), "its native row stays");
             assertEquals(2, mcpToolRows(ids.get(2)), "a copy with a run in flight keeps its rows");
-            assertEquals(1, mcpToolRows(ids.get(0)), "a top-level agent keeps its rows");
+            assertEquals(1, mcpToolRows(ids.getFirst()), "a top-level agent keeps its rows");
         });
     }
 
@@ -465,8 +465,8 @@ class McpAllowlistTest extends UnitTest {
 
         assertEquals(3, removed, "the settled copy's two MCP tool rows and its allowlist row");
         Tx.run(() -> {
-            assertEquals(2, mcpToolRows(ids.get(0)), "a copy with a run in flight keeps its tool rows");
-            assertEquals(1, AgentSkillAllowedTool.count("agent.id = ?1", ids.get(0)), "and its allowlist row");
+            assertEquals(2, mcpToolRows(ids.getFirst()), "a copy with a run in flight keeps its tool rows");
+            assertEquals(1, AgentSkillAllowedTool.count("agent.id = ?1", ids.getFirst()), "and its allowlist row");
             assertEquals(0, mcpToolRows(ids.get(1)));
             assertEquals(0, AgentSkillAllowedTool.count("agent.id = ?1", ids.get(1)));
         });
@@ -503,7 +503,7 @@ class McpAllowlistTest extends UnitTest {
         assertEquals(2, Tx.run(() -> McpAllowlist.sweepStaleGrants(Set.of(SERVER), Set.of(ids.get(2)))));
 
         Tx.run(() -> {
-            assertEquals(List.of("a-skill browser", "mcp:jf906svc fetch", "mcp:jf906svc search"), grantsOf(ids.get(0)));
+            assertEquals(List.of("a-skill browser", "mcp:jf906svc fetch", "mcp:jf906svc search"), grantsOf(ids.getFirst()));
             assertEquals(List.of("a-skill browser"), grantsOf(ids.get(1)));
             assertEquals(List.of("a-skill browser", "mcp:jf906svc fetch", "mcp:jf906svc search"), grantsOf(ids.get(2)));
         });

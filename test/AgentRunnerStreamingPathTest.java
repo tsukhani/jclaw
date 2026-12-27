@@ -461,7 +461,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         var released = new CountDownLatch(0);
         ToolRegistryFixture.withTools(List.of(holdTool(new CountDownLatch(1), released)), () -> {
             try {
-                var drops = captureEvents(droppedRows(agent), live -> {
+                var drops = captureEvents(droppedRows(agent), _ -> {
                     var h = streamAndAwait(agent, convo.id, "web", convo.peerId, "run it", new AtomicBoolean(false));
                     assertTrue(h.terminated.await(60, TimeUnit.SECONDS));
                     assertEquals("done", h.completed.get());
@@ -514,7 +514,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
 
         try {
-            var dropped = captureEvents(droppedRows(agent), live -> {
+            var dropped = captureEvents(droppedRows(agent), _ -> {
                 var h = streamAndAwait(agent, convo.id, "web", convo.peerId, "question", new AtomicBoolean(false));
                 assertTrue(arrived.await(30, TimeUnit.SECONDS));
                 // Ownership leaves the turn with its flag unset, so only the fence stands between it and a save.
@@ -1154,8 +1154,8 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         assertEquals("Recovered reply", harness.completed.get());
         assertEquals(2, calls.get(),
                 "exactly two LLM calls: the rejected passthrough + the transcript retry");
-        assertTrue(requestBodies.get(0).contains("input_audio"),
-                "round 1 must carry native audio: " + requestBodies.get(0));
+        assertTrue(requestBodies.getFirst().contains("input_audio"),
+                "round 1 must carry native audio: " + requestBodies.getFirst());
         assertTrue(requestBodies.get(1).contains("meet me at noon"),
                 "round 2 must carry the Whisper transcript text: " + requestBodies.get(1));
         assertFalse(requestBodies.get(1).contains("input_audio"),
@@ -1244,7 +1244,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         assertTrue(harness.completed.get().contains("Answer as content."),
                 "the reasoning-off retry's content is the reply, got: " + harness.completed.get());
         assertEquals(2, bodies.size(), "first call + one retry");
-        assertTrue(bodies.get(0).contains("\"reasoning_effort\":\"high\""), "the first call carried the agent's level");
+        assertTrue(bodies.getFirst().contains("\"reasoning_effort\":\"high\""), "the first call carried the agent's level");
         assertTrue(bodies.get(1).contains("\"reasoning_effort\":\"none\""),
                 "the retry sends the explicit off-signal for a thinking-capable model, got: " + bodies.get(1));
         assertTrue(bodies.get(1).contains("Write the full answer now"), "the retry carries the answer nudge");

@@ -158,8 +158,8 @@ class TaskFireFunctionalTest extends TransactionalUnitTest {
     private void assertTaskRunTranscript(Long runId) {
         var msgs = loadMessages(runId);
         assertEquals(2, msgs.size(), "user + assistant turns persisted");
-        assertEquals(MessageRole.USER, msgs.get(0).role);
-        assertEquals("Summarize yesterday's activity.", msgs.get(0).content);
+        assertEquals(MessageRole.USER, msgs.getFirst().role);
+        assertEquals("Summarize yesterday's activity.", msgs.getFirst().content);
         assertEquals(MessageRole.ASSISTANT, msgs.get(1).role);
         assertEquals("Daily summary: nothing happened yesterday.", msgs.get(1).content);
     }
@@ -486,9 +486,8 @@ class TaskFireFunctionalTest extends TransactionalUnitTest {
     private void startLlmServer(String staticResponse) throws Exception {
         llmServer = HttpServer.create(
                 new InetSocketAddress("127.0.0.1", 0), 0);
-        llmServer.createContext("/chat/completions", exchange -> {
-            LlmReplyFixture.send(exchange, staticResponse);
-        });
+        llmServer.createContext("/chat/completions", exchange ->
+            LlmReplyFixture.send(exchange, staticResponse));
         llmServer.start();
         port = llmServer.getAddress().getPort();
     }

@@ -54,7 +54,7 @@ class SecondLevelCacheContextLoaderTest extends UnitTest {
 
         Object copied = onThread(system, () -> {
             cache.put("modes", new ArrayList<>(List.of(TableMode.CODE)));
-            return ((List<?>) cache.get("modes")).get(0);
+            return ((List<?>) cache.get("modes")).getFirst();
         });
 
         assertSame(TableMode.CODE, copied, "the copy must hold the app's TableMode, not the system loader's");

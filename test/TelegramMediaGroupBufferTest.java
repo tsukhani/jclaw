@@ -38,9 +38,9 @@ class TelegramMediaGroupBufferTest extends UnitTest {
         var second = photo("F2", "jf1024-album", "");
         var single = photo("F3", null, "one photo");
 
-        assertEquals(BufferOutcome.OPENED, TelegramMediaGroupBuffer.add(first, m -> handedOnBy.add("first")));
-        assertEquals(BufferOutcome.JOINED, TelegramMediaGroupBuffer.add(second, m -> handedOnBy.add("second")));
-        assertEquals(BufferOutcome.PASSED, TelegramMediaGroupBuffer.add(single, m -> handedOnBy.add("single")));
+        assertEquals(BufferOutcome.OPENED, TelegramMediaGroupBuffer.add(first, _ -> handedOnBy.add("first")));
+        assertEquals(BufferOutcome.JOINED, TelegramMediaGroupBuffer.add(second, _ -> handedOnBy.add("second")));
+        assertEquals(BufferOutcome.PASSED, TelegramMediaGroupBuffer.add(single, _ -> handedOnBy.add("single")));
         TelegramMediaGroupBuffer.flushForTest("jf1024-album");
 
         assertEquals(List.of("single", "first"), handedOnBy);

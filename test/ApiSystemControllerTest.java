@@ -553,7 +553,7 @@ class ApiSystemControllerTest extends FunctionalTest {
                 Path.of(System.getProperty("java.home")), current, System.getProperty("java.vendor"),
                 System.getProperty("os.name"), System.getProperty("os.arch"), false));
         JavaRuntimeService.setLatestForTest(release(current + ".1"));
-        JavaRuntimeService.setStagerForTest((r, home, p) -> stagings.add(r));
+        JavaRuntimeService.setStagerForTest((r, _, _) -> stagings.add(r));
 
         var body = json(GET("/api/system/java-runtime"));
         assertEquals("external", body.get("kind").getAsString());
@@ -573,7 +573,7 @@ class ApiSystemControllerTest extends FunctionalTest {
     void theBuiltInJavaDownloadsTheNewerPatchThenWaitsForTheNextRestart() throws Exception {
         login();
         JavaRuntimeService.setEnvironmentForTest(builtIn("25.0.4", false));
-        JavaRuntimeService.setStagerForTest((r, home, p) -> {
+        JavaRuntimeService.setStagerForTest((r, home, _) -> {
             stagings.add(r);
             writeStaging(home, r.version());
         });
@@ -621,7 +621,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         JavaRuntimeService.setEnvironmentForTest(env);
         Tx.run(() -> AgentService.create("jf542-operator", "openrouter", "gpt-4.1"));
         var url = "https://cdn.azul.com/zulu/bin/zulu-jre25.0.5.tar.gz";
-        JavaRuntimeService.Stager down = (r, home, p) -> {
+        JavaRuntimeService.Stager down = (_, _, _) -> {
             throw new IOException("HTTP 503 fetching " + url);
         };
 
@@ -671,7 +671,7 @@ class ApiSystemControllerTest extends FunctionalTest {
     void aBundleOnAHostJavaOffersTheSwitchAndStagesTheManagedJava() throws Exception {
         login();
         JavaRuntimeService.setEnvironmentForTest(hostJava("25.0.3"));
-        JavaRuntimeService.setStagerForTest((r, home, p) -> {
+        JavaRuntimeService.setStagerForTest((r, home, _) -> {
             stagings.add(r);
             writeStaging(home, r.version());
         });
@@ -704,7 +704,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         var respin = new JavaRuntimeService.Release("25.0.5", "https://cdn.azul.com/zulu/bin/zulu-jre25.0.5.tar.gz",
                 "c3".repeat(32), "zulu-jre25.0.5.tar.gz", null, "25.38.107");
         JavaRuntimeService.setLatestForTest(respin);
-        JavaRuntimeService.setStagerForTest((r, home, p) -> {
+        JavaRuntimeService.setStagerForTest((r, home, _) -> {
             stagings.add(r);
             writeStaging(home, r.version());
             Files.writeString(home.resolve("jre.staged/manifest"), "build=" + r.build() + "\n", StandardOpenOption.APPEND);
@@ -738,7 +738,7 @@ class ApiSystemControllerTest extends FunctionalTest {
     void aSwitchThatWouldGoBackToAnOlderPatchIsNeitherOfferedNorStaged() throws Exception {
         login();
         JavaRuntimeService.setEnvironmentForTest(hostJava("25.0.6"));
-        JavaRuntimeService.setStagerForTest((r, home, p) -> stagings.add(r));
+        JavaRuntimeService.setStagerForTest((r, _, _) -> stagings.add(r));
 
         var offered = json(GET("/api/system/java-runtime"));
         assertEquals("external", offered.get("kind").getAsString());
@@ -762,7 +762,7 @@ class ApiSystemControllerTest extends FunctionalTest {
                 "aarch64", false));
         JavaRuntimeService.setCatalogForTest(v -> new JavaRuntimeService.Answer(
                 v == JavaRuntimeService.Vendor.TEMURIN ? temurin("25.0.5.1") : release("25.0.5.1"), null));
-        JavaRuntimeService.setStagerForTest((r, home, p) -> stagings.add(r));
+        JavaRuntimeService.setStagerForTest((r, _, _) -> stagings.add(r));
         var zulu = "Zulu cannot run on this system (Linux aarch64): it did not start when JClaw tried it here.";
 
         var offered = json(GET("/api/system/java-runtime"));
@@ -789,7 +789,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         var patch = temurin("25.0.5.1");
         JavaRuntimeService.setCatalogForTest(v -> new JavaRuntimeService.Answer(
                 v == JavaRuntimeService.Vendor.TEMURIN ? patch : release("25.0.6"), null));
-        JavaRuntimeService.setStagerForTest((r, home, p) -> stagings.add(r));
+        JavaRuntimeService.setStagerForTest((r, _, _) -> stagings.add(r));
 
         var before = json(GET("/api/system/java-runtime"));
         assertEquals("built-in", before.get("kind").getAsString());
@@ -819,7 +819,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         var same = temurin("25.0.5.1");
         JavaRuntimeService.setCatalogForTest(v -> new JavaRuntimeService.Answer(
                 v == JavaRuntimeService.Vendor.TEMURIN ? same : release("25.0.5.1"), null));
-        JavaRuntimeService.setStagerForTest((r, home, p) -> {
+        JavaRuntimeService.setStagerForTest((r, home, _) -> {
             stagings.add(r);
             writeStaging(home, r.version());
             Files.writeString(home.resolve("jre.staged/manifest"), "vendor=" + r.vendor().label + "\n",
@@ -850,7 +850,7 @@ class ApiSystemControllerTest extends FunctionalTest {
     void aSwitchToAnOlderJavaOrToAVendorWithNoJreHereIsNeitherOfferedNorStaged() throws Exception {
         login();
         JavaRuntimeService.setEnvironmentForTest(builtIn("25.0.5.1", false));
-        JavaRuntimeService.setStagerForTest((r, home, p) -> stagings.add(r));
+        JavaRuntimeService.setStagerForTest((r, _, _) -> stagings.add(r));
 
         JavaRuntimeService.setCatalogForTest(v -> new JavaRuntimeService.Answer(
                 v == JavaRuntimeService.Vendor.TEMURIN ? temurin("25.0.5") : release("25.0.5.1"), null));
@@ -882,7 +882,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         var host = hostJava("25.0.3");
         JavaRuntimeService.setEnvironmentForTest(new JavaRuntimeService.Environment(host.app(), host.javaHome(), "25.0.3",
                 "Ubuntu", "Linux", "amd64", false, true));
-        JavaRuntimeService.setStagerForTest((r, home, p) -> stagings.add(r));
+        JavaRuntimeService.setStagerForTest((r, _, _) -> stagings.add(r));
 
         var offered = json(GET("/api/system/java-runtime"));
         assertEquals("external", offered.get("kind").getAsString());
@@ -900,7 +900,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         login();
         JavaRuntimeService.setEnvironmentForTest(builtIn("25.0.4", false));
         var release = new CountDownLatch(1);
-        JavaRuntimeService.setStagerForTest((r, home, p) -> {
+        JavaRuntimeService.setStagerForTest((r, _, p) -> {
             stagings.add(r);
             p.percent(40);
             try {
@@ -985,7 +985,7 @@ class ApiSystemControllerTest extends FunctionalTest {
     @Test
     void aContainerOrAnUpToDateJavaIsOfferedNoDownload() throws IOException {
         login();
-        JavaRuntimeService.setStagerForTest((r, home, p) -> stagings.add(r));
+        JavaRuntimeService.setStagerForTest((r, _, _) -> stagings.add(r));
 
         JavaRuntimeService.setEnvironmentForTest(builtIn("25.0.4", true));
         assertEquals("container", json(GET("/api/system/java-runtime")).get("kind").getAsString());

@@ -82,7 +82,7 @@ class DatabaseServiceTest extends UnitTest {
         var backups = backupsWith(BackupFixtures.aCopyTakenWhileWritesLanded(fx), BackupFixtures.aGoodBackup(fx));
         // H2 2.6.260 passes the torn copy; the first check answers as it did under 2.5.252, the second is the real one.
         var checks = new AtomicInteger();
-        H2Maintenance.setWriteCheckForTest(zip -> checks.getAndIncrement() == 0 ? H2Maintenance.REOPENED_WITHOUT_THE_WRITE : null);
+        H2Maintenance.setWriteCheckForTest(_ -> checks.getAndIncrement() == 0 ? H2Maintenance.REOPENED_WITHOUT_THE_WRITE : null);
 
         var info = DatabaseService.backupNow();
 
@@ -97,7 +97,7 @@ class DatabaseServiceTest extends UnitTest {
     void aBackupThatFailsTwiceIsKeptMarkedAndThePreRestoreCopyStays() throws Exception {
         var torn = BackupFixtures.aCopyTakenWhileWritesLanded(Files.createDirectories(tmp.resolve("fx")));
         var backups = backupsWith(torn, torn);
-        H2Maintenance.setWriteCheckForTest(zip -> H2Maintenance.REOPENED_WITHOUT_THE_WRITE);
+        H2Maintenance.setWriteCheckForTest(_ -> H2Maintenance.REOPENED_WITHOUT_THE_WRITE);
 
         var info = DatabaseService.backupNow();
 

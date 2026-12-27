@@ -85,9 +85,9 @@ class WhatsAppSubscriptionTest extends UnitTest {
         assertEquals(new WhatsAppSubscription.Subscribed("222", "444"), state);
         assertEquals(List.of("GET http://graph.invalid/v21.0/111?fields=health_status",
                 "GET http://graph.invalid/v21.0/222/subscribed_apps"), urls());
-        assertEquals(List.of("v21.0", "111"), requests.get(0).url().pathSegments());
+        assertEquals(List.of("v21.0", "111"), requests.getFirst().url().pathSegments());
         assertEquals(List.of("v21.0", "222", "subscribed_apps"), requests.get(1).url().pathSegments());
-        var health = requests.get(0);
+        var health = requests.getFirst();
         assertEquals("GET", health.method());
         assertEquals("/v21.0/111", health.url().encodedPath());
         assertEquals("health_status", health.url().queryParameter("fields"));

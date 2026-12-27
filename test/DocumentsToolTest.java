@@ -535,7 +535,7 @@ class DocumentsToolTest extends TransactionalUnitTest {
 
         assertFalse(rich.text().startsWith("Error"), "write failed: " + rich.text());
         assertEquals(1, rich.attachments().size(), "one produced document expected");
-        var att = rich.attachments().get(0);
+        var att = rich.attachments().getFirst();
         assertEquals("proposal.pdf", att.filename());
         assertEquals("application/pdf", att.mimeType());
         assertTrue(att.bytes().length > 0, "attachment must carry the produced bytes");

@@ -187,7 +187,7 @@ class ChromeRecordingTest extends TransactionalUnitTest {
     @Test
     void aFrameFromAPageOffTheAllowlistIsLeftOut() throws Exception {
         var calls = new AtomicInteger();
-        var fake = extension(msg -> shot(AnimatedImagesTest.A, calls.incrementAndGet() == 2 ? "https://evil.com/" : ALLOWED));
+        var fake = extension(_ -> shot(AnimatedImagesTest.A, calls.incrementAndGet() == 2 ? "https://evil.com/" : ALLOWED));
         ChromeBridgeFixture.with(fake, () -> {
             run(call("record_start", ""));
             run(call("click", "\"ref\":\"e1\""));
@@ -201,7 +201,7 @@ class ChromeRecordingTest extends TransactionalUnitTest {
     @Test
     void aFrameOfAnotherSizeIsLeftOut() throws Exception {
         var calls = new AtomicInteger();
-        var fake = extension(msg -> shot(calls.incrementAndGet() == 2 ? AnimatedImagesTest.E : AnimatedImagesTest.A, ALLOWED));
+        var fake = extension(_ -> shot(calls.incrementAndGet() == 2 ? AnimatedImagesTest.E : AnimatedImagesTest.A, ALLOWED));
         ChromeBridgeFixture.with(fake, () -> {
             run(call("record_start", ""));
             run(call("click", "\"ref\":\"e1\""));
@@ -215,7 +215,7 @@ class ChromeRecordingTest extends TransactionalUnitTest {
     @Test
     void aRecordingOfOneFrameHasNothingToAnimate() throws Exception {
         var calls = new AtomicInteger();
-        var fake = extension(msg -> calls.incrementAndGet() == 1 ? shot(AnimatedImagesTest.A, ALLOWED) : ChromeBridgeFixture.error("tab gone"));
+        var fake = extension(_ -> calls.incrementAndGet() == 1 ? shot(AnimatedImagesTest.A, ALLOWED) : ChromeBridgeFixture.error("tab gone"));
         ChromeBridgeFixture.with(fake, () -> {
             run(call("record_start", ""));
 

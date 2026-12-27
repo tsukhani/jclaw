@@ -501,7 +501,7 @@ class McpServerToolTest extends UnitTest {
     void aViewToolIsRefusedOffWebChatFromItsAdaptersOwnDefWhileTheServerStillConnects() {
         var called = new AtomicInteger();
         var server = "connecting-" + System.nanoTime();
-        var adapter = new McpToolAdapter(server, viewTool("search_table", List.of("model", "app")), (s, t, a) -> {
+        var adapter = new McpToolAdapter(server, viewTool("search_table", List.of("model", "app")), (_, _, _) -> {
             called.incrementAndGet();
             return new CallToolResult("ran", false);
         });

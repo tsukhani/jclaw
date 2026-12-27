@@ -930,7 +930,7 @@ class ApiSideIncludeTest extends FunctionalTest {
         var release = new CountDownLatch(1);
         // Holds the Include on its own news that the line changed: its answer waits there, and its queueing has not
         // returned, so the Cancel's recheck finds the Include still under way.
-        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+        var unsubscribe = NotificationBus.subscribeEvents((type, _) -> {
             if (!NotificationBus.BUS_CONVERSATION_BUSY.equals(type) || Thread.currentThread() != includer.get()) return;
             announced.countDown();
             try {
@@ -1488,7 +1488,7 @@ class ApiSideIncludeTest extends FunctionalTest {
     @Test
     void aRecheckOfAConversationWithNoLineSeesTheCopyAQueueAgainMakingTheLineTakesFromTheInterruptedList()
             throws Exception {
-        try (var model = new HeldModel((held, exchange, request) -> {
+        try (var model = new HeldModel((held, exchange, _) -> {
             held.awaitRelease();
             LlmReplyFixture.send(exchange, HeldModel.replyCompletion());
         })) {
@@ -1618,7 +1618,7 @@ class ApiSideIncludeTest extends FunctionalTest {
         long row = writeIncludedRow(parent, handOverUnrun(parent));
         ConversationQueue.releaseOwnership(parent.id);
         var read = new CopyOnWriteArrayList<List<String>>();
-        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+        var unsubscribe = NotificationBus.subscribeEvents((type, _) -> {
             if (NotificationBus.BUS_CONVERSATION_SIDES.equals(type)) read.add(committedMark(side));
         });
 

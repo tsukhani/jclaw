@@ -107,7 +107,7 @@ class TailscaleFunnelTest extends UnitTest {
 
     @Test
     void aComputerWithoutTailscaleSaysSoInPlainWords() {
-        var fake = new FakeRunner(cmd -> failed(""));
+        var fake = new FakeRunner(_ -> failed(""));
 
         var st = TailscaleFunnel.status(fake, tmp.resolve("Tailscale.app/Contents/MacOS/Tailscale"));
 
@@ -141,7 +141,7 @@ class TailscaleFunnelTest extends UnitTest {
     void aMacAppFileThatCannotRunIsNotInstalled() throws Exception {
         var app = Files.createFile(tmp.resolve("Tailscale"));
         assertTrue(app.toFile().setExecutable(false));
-        var fake = new FakeRunner(cmd -> failed(""));
+        var fake = new FakeRunner(_ -> failed(""));
 
         assertFalse(TailscaleFunnel.status(fake, app).installed());
     }
@@ -279,7 +279,7 @@ class TailscaleFunnelTest extends UnitTest {
 
     @Test
     void disableRunsFunnelReset() {
-        var fake = new FakeRunner(cmd -> ok(""));
+        var fake = new FakeRunner(_ -> ok(""));
         assertTrue(TailscaleFunnel.disable(fake));
         assertTrue(fake.ran("funnel", "reset"));
     }
@@ -404,7 +404,7 @@ class TailscaleFunnelTest extends UnitTest {
 
     @Test
     void reconcileDoesNothingOnceAStopHasBegun() {
-        var fake = new FakeRunner(cmd -> ok(""));
+        var fake = new FakeRunner(_ -> ok(""));
         plainStop(fake);
 
         assertEquals(new TailscaleFunnel.Status(false, null, "JClaw is stopping"), TailscaleFunnel.reconcile());
@@ -491,7 +491,7 @@ class TailscaleFunnelTest extends UnitTest {
         assertFalse(Files.exists(kept));
         var lines = logged(events);
         assertEquals(2, lines.size(), lines::toString);
-        assertTrue(lines.get(0).startsWith("WARN Funnel reset rather than left on for the restart: "), lines.get(0));
+        assertTrue(lines.getFirst().startsWith("WARN Funnel reset rather than left on for the restart: "), lines.getFirst());
         assertEquals("INFO Funnel reset", lines.get(1));
     }
 

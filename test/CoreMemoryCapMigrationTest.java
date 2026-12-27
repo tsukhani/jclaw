@@ -83,7 +83,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
 
     /** Answers with the same category for everything, which is enough to pin selection. */
     private static void classifyAllAs(String category) {
-        CoreMemoryCapMigration.setClassifierForTest((a, texts) -> {
+        CoreMemoryCapMigration.setClassifierForTest((_, texts) -> {
             var out = new ArrayList<String>();
             for (int i = 0; i < texts.size(); i++) out.add(category);
             return out;
@@ -177,7 +177,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
         // something the operator marked important, where staying over the cap is visible
         // and the button can simply be pressed again.
         for (int i = 0; i < cap() + 1; i++) storeCore("Core fact %02d".formatted(i), 0.9);
-        CoreMemoryCapMigration.setClassifierForTest((a, texts) -> {
+        CoreMemoryCapMigration.setClassifierForTest((_, texts) -> {
             var out = new ArrayList<String>();
             for (int i = 0; i < texts.size(); i++) out.add(null);
             return out;
@@ -227,7 +227,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
         for (int i = 0; i < cap(); i++) storeCore("KEEP core fact %02d".formatted(i), 0.95);
         storeCore("MOVE lower ranked", 0.20);
         var seen = new ArrayList<String>();
-        CoreMemoryCapMigration.setClassifierForTest((a, texts) -> {
+        CoreMemoryCapMigration.setClassifierForTest((_, texts) -> {
             seen.addAll(texts);
             return List.of(MemoryCategory.FACT.label);
         });

@@ -273,7 +273,7 @@ class ApiSideConversationsTest extends FunctionalTest {
 
             var parent = sentAt(chat.conversationId(), Long.MAX_VALUE);
             long through = Tx.run(() -> Conversation.<Conversation>findById(sideId).sideInheritedThrough);
-            assertEquals(List.of(parent.get(0), parent.get(2), parent.get(3)), sentAt(sideId, through),
+            assertEquals(List.of(parent.getFirst(), parent.get(2), parent.get(3)), sentAt(sideId, through),
                     "the quoted user row and the rows after the summary, each at the time it was sent");
             assertEquals(floor(chat.conversationId()), floor(sideId));
         }
@@ -298,7 +298,7 @@ class ApiSideConversationsTest extends FunctionalTest {
             AwaitFixture.awaitIdle(chat.conversationId());
 
             assertEquals(2, requests.size(), "the side's call, then the parent's");
-            var sideRequest = requests.get(0);
+            var sideRequest = requests.getFirst();
             var parentRequest = requests.get(1);
             var parentSummary = summaryPart(system(parentRequest));
             var blocks = List.of(parentSummary.split("\n\n"));
@@ -363,7 +363,7 @@ class ApiSideConversationsTest extends FunctionalTest {
             assertEquals(quote + "\n\n" + summarySection(chat.conversationId()), summaryPart(parentSystem),
                     "the parent's next turn quotes each summarized request in the operator's own words, the steered Ask "
                             + "without its framing and the included answer not at all, then reads the summary");
-            assertEquals(summaryPart(parentSystem), summaryPart(system(turns.get(0))),
+            assertEquals(summaryPart(parentSystem), summaryPart(system(turns.getFirst())),
                     "the side's first turn quotes and reads exactly the same");
             assertEquals(List.of("user " + ASKED, "user " + CHECKED, "user " + steered), behindFloor(sideId),
                     "of the summarized rows the side carries only the requests the quote reads");
@@ -393,7 +393,7 @@ class ApiSideConversationsTest extends FunctionalTest {
             assertEquals(SessionCompactor.VERBATIM_USER_HEADER + "\n\n" + quoted(chat, CHECKED, CHECKED) + "\n\n"
                             + quoted(chat, steered, MAY), quote(system(turns.get(1))),
                     "a budget that ends on a request quotes it whole and none before it");
-            assertEquals(quote(system(turns.get(1))), quote(system(turns.get(0))));
+            assertEquals(quote(system(turns.get(1))), quote(system(turns.getFirst())));
             assertEquals(List.of("user " + CHECKED, "user " + steered), behindFloor(exact));
             assertEquals(SessionCompactor.VERBATIM_USER_HEADER + "\n\n"
                             + quoted(chat, ASKED, "Wh\n[… 21 of 25 characters left out …]\ne?") + "\n\n"
@@ -478,7 +478,7 @@ class ApiSideConversationsTest extends FunctionalTest {
             assertEquals(2, turns.size(), "the side's call, then the parent's");
             assertEquals(summarySection(chat.conversationId()), summaryPart(system(turns.get(1))),
                     "the parent's next turn reads the summary unquoted");
-            assertEquals(summaryPart(system(turns.get(1))), summaryPart(system(turns.get(0))), "and so does the side");
+            assertEquals(summaryPart(system(turns.get(1))), summaryPart(system(turns.getFirst())), "and so does the side");
             assertEquals(floor(chat.conversationId()), floor(sideId), "the side's floor is the parent's");
             assertEquals(List.of(), behindFloor(sideId), "and it carries none of the summarized rows");
         }
@@ -495,7 +495,7 @@ class ApiSideConversationsTest extends FunctionalTest {
             nextTurn(chat);
 
             assertEquals(2, turns.size(), "the side's call, then the parent's");
-            assertEquals(List.of("", ""), List.of(summaryPart(system(turns.get(0))), summaryPart(system(turns.get(1)))),
+            assertEquals(List.of("", ""), List.of(summaryPart(system(turns.getFirst())), summaryPart(system(turns.get(1)))),
                     "neither prompt carries a quote, a summary or the search note");
             assertNull(floor(sideId), "a side of a parent with no floor gets none");
             assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED, "user " + PROMPT, "assistant " + SIDE_REPLY),
@@ -506,7 +506,7 @@ class ApiSideConversationsTest extends FunctionalTest {
     @Test
     void theSideListShowsASideRunningWhileItsTurnRunsThenFailedWithTheFailedTurnsReason() throws Exception {
         var detail = "upstream-request-" + UUID.randomUUID().toString().substring(0, 8);
-        try (var model = new HeldModel((held, exchange, request) -> {
+        try (var model = new HeldModel((held, exchange, _) -> {
             held.awaitRelease();
             refuse(exchange, detail);
         })) {
@@ -836,7 +836,7 @@ class ApiSideConversationsTest extends FunctionalTest {
             });
             assertEquals(3, copies.size());
             for (var copy : copies) {
-                assertEquals(List.of("true", copy.get(3)), List.of(copy.get(1), copy.get(2)), copy.get(0));
+                assertEquals(List.of("true", copy.get(3)), List.of(copy.get(1), copy.get(2)), copy.getFirst());
             }
             assertEquals(List.of("deleted.txt", "missing.txt", "renamed.txt"),
                     copies.stream().map(c -> c.getFirst()).sorted().toList());

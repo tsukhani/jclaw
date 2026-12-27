@@ -4073,7 +4073,7 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anArmoredPgpPrivateKeyInsideANoteIsReplacedInPlace() throws Exception {
-        var cut = "-----BEGIN PGP " + PGP_PRIVATE + "-----\n\n" + PGP_BODY.get(0) + "\n" + PGP_BODY.get(1);
+        var cut = "-----BEGIN PGP " + PGP_PRIVATE + "-----\n\n" + PGP_BODY.getFirst() + "\n" + PGP_BODY.get(1);
         var dir = skill("SKILL.md", HEAD,
                 "references/signing.md", "# Signing\n\nImport it first:\n\n```\n" + pgpBlock(PGP_PRIVATE) + "```\n\nThen sign.\n",
                 "references/truncated.md", "# Cut\n\n" + cut);
@@ -4528,7 +4528,7 @@ class SkillVaultConverterTest extends UnitTest {
                 List.of("locales/fr/auth.ini", "password = Mot de passe\n", "PASSWORD", "password"));
         for (var probe : vaulted) {
             SkillPromotionService.deleteRecursive(root.resolve("probe"));
-            var path = probe.get(0);
+            var path = probe.getFirst();
             var name = probe.get(2);
             var origin = path + " (" + probe.get(3) + ")";
             var dir = skill("SKILL.md", HEAD, path, probe.get(1), "locales/README.md", readme);

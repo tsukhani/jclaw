@@ -241,7 +241,7 @@ class SearchIndexRebuildTest extends UnitTest {
             Message.<Message>findById(ids.get(1)).delete();
         }));
 
-        assertEquals(List.of(ids.get(0), ids.get(2)), found("deletedtoken"));
+        assertEquals(List.of(ids.getFirst(), ids.get(2)), found("deletedtoken"));
         assertEquals(2, LuceneIndexer.docCount(CONVERSATION_MESSAGE));
     }
 
@@ -255,7 +255,7 @@ class SearchIndexRebuildTest extends UnitTest {
             LuceneIndexer.removeAll(CONVERSATION_MESSAGE, List.of(ids.get(1)));
         }));
 
-        assertEquals(List.of(ids.get(0), ids.get(2)), found("bulktoken"));
+        assertEquals(List.of(ids.getFirst(), ids.get(2)), found("bulktoken"));
         assertEquals(2, LuceneIndexer.docCount(CONVERSATION_MESSAGE));
     }
 
@@ -279,7 +279,7 @@ class SearchIndexRebuildTest extends UnitTest {
         rebuilt.countDown();
         assertTrue(deleting.join(Duration.ofSeconds(30)));
 
-        assertEquals(List.of(ids.get(0), ids.get(2)), found("uncommittedtoken"));
+        assertEquals(List.of(ids.getFirst(), ids.get(2)), found("uncommittedtoken"));
         assertEquals(2, LuceneIndexer.docCount(CONVERSATION_MESSAGE));
     }
 
@@ -289,12 +289,12 @@ class SearchIndexRebuildTest extends UnitTest {
         LuceneIndexer.wipeForTest();
 
         startAndRebuild(10, (_, _) -> Tx.run(() -> {
-            Message m = Message.findById(ids.get(0));
+            Message m = Message.findById(ids.getFirst());
             m.content = "newtexttoken";
             m.save();
         }));
 
-        assertEquals(List.of(ids.get(0)), found("newtexttoken"));
+        assertEquals(List.of(ids.getFirst()), found("newtexttoken"));
         assertEquals(List.of(ids.get(1)), found("oldtexttoken"));
     }
 
@@ -323,7 +323,7 @@ class SearchIndexRebuildTest extends UnitTest {
         startAndRebuild(10, SearchIndexRebuildTest::nothing);
 
         Tx.run(() -> {
-            Message m = Message.findById(ids.get(0));
+            Message m = Message.findById(ids.getFirst());
             m.content = "laterstoken";
             m.save();
         });

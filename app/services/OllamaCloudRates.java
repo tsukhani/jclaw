@@ -125,7 +125,7 @@ public final class OllamaCloudRates {
             for (var row : table.select("tbody tr")) {
                 var cells = row.select("td");
                 if (cells.size() < 4) continue;
-                var name = cells.get(0).text().trim();
+                var name = cells.getFirst().text().trim();
                 if (name.isEmpty()) continue;
                 var rates = new Rates(price(cells.get(1)), price(cells.get(2)), price(cells.get(3)));
                 if (name.toLowerCase(Locale.ROOT).endsWith(OFF_PEAK_SUFFIX)) {

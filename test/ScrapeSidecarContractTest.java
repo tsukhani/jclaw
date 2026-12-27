@@ -47,7 +47,7 @@ class ScrapeSidecarContractTest extends UnitTest {
         var stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
         assertEquals(0, proc.exitValue(), sidecar + " probe failed: " + stdout);
 
-        var answer = stdout.lines().filter(l -> l.startsWith(MARKER)).reduce((a, b) -> b);
+        var answer = stdout.lines().filter(l -> l.startsWith(MARKER)).reduce((_, b) -> b);
         assertTrue(answer.isPresent(), sidecar + " probe printed no answer: " + stdout);
         return JsonParser.parseString(answer.get().substring(MARKER.length())).getAsJsonObject();
     }

@@ -75,7 +75,7 @@ class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
         assertEquals(CLOSING + NOTE, outcome.content());
         assertFalse(outcome.truncated());
         assertEquals(3, llm.bodies().size(), "two tool rounds, then the closing call");
-        assertTrue(offersTools(llm.bodies().get(0)) && offersTools(llm.bodies().get(1)));
+        assertTrue(offersTools(llm.bodies().getFirst()) && offersTools(llm.bodies().get(1)));
         assertFalse(offersTools(llm.bodies().get(2)), "the closing call offers no tools");
         assertEquals(List.of("system:" + SYSTEM, "user:" + QUESTION, "assistant->r1", "tool<-r1",
                 "assistant->r2", "tool<-r2", "user:" + NUDGE), sent(llm.bodies().get(2)));
@@ -148,7 +148,7 @@ class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
         assertFalse(result.truncated());
         assertEquals(CLOSING + NOTE, String.join("", tokens), "the reader sees what is stored");
         assertEquals(2, llm.bodies().size(), "the continuation, then the closing call");
-        assertTrue(offersTools(llm.bodies().get(0)));
+        assertTrue(offersTools(llm.bodies().getFirst()));
         assertFalse(offersTools(llm.bodies().get(1)), "the closing call offers no tools");
         assertEquals(List.of("system:" + SYSTEM, "user:" + QUESTION, "assistant->r1", "tool<-r1", "user:" + NUDGE),
                 sent(llm.bodies().get(1)), "the tool call left over at the cap is not run or sent");

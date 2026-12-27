@@ -137,9 +137,9 @@ class ModelChoiceLogTest extends FunctionalTest {
                 "memory model", List.of("memoryAutocaptureProvider", "memoryAutocaptureModel"));
         slots.forEach((slot, fields) -> {
             assertLogged(null, "Agent '%s' %s set by the operator to %s / m3".formatted(agentName, slot, provider),
-                    () -> updateAgent("{\"%s\":\"%s\",\"%s\":\"m3\"}".formatted(fields.get(0), provider, fields.get(1))));
+                    () -> updateAgent("{\"%s\":\"%s\",\"%s\":\"m3\"}".formatted(fields.getFirst(), provider, fields.get(1))));
             assertLogged(null, "Agent '%s' %s cleared by the operator (was %s / m3)".formatted(agentName, slot, provider),
-                    () -> updateAgent("{\"%s\":null,\"%s\":null}".formatted(fields.get(0), fields.get(1))));
+                    () -> updateAgent("{\"%s\":null,\"%s\":null}".formatted(fields.getFirst(), fields.get(1))));
         });
     }
 

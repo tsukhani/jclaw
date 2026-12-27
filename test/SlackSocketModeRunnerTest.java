@@ -19,7 +19,7 @@ class SlackSocketModeRunnerTest extends UnitTest {
                 "{\"type\":\"events_api\",\"envelope_id\":\"e1\",\"payload\":{\"type\":\"event_callback\","
                         + "\"event\":{\"type\":\"message\",\"channel\":\"C1\",\"user\":\"U1\",\"text\":\"hi\"}}}");
         assertEquals(1, acks.size(), "an events_api envelope must be acked");
-        assertTrue(acks.get(0).contains("e1"), "the ack must echo the envelope_id");
+        assertTrue(acks.getFirst().contains("e1"), "the ack must echo the envelope_id");
     }
 
     @Test
@@ -28,7 +28,7 @@ class SlackSocketModeRunnerTest extends UnitTest {
         SlackSocketModeRunner.routeMessage(999L, acks::add,
                 "{\"type\":\"interactive\",\"envelope_id\":\"e2\",\"payload\":{\"type\":\"block_actions\"}}");
         assertEquals(1, acks.size());
-        assertTrue(acks.get(0).contains("e2"));
+        assertTrue(acks.getFirst().contains("e2"));
     }
 
     @Test

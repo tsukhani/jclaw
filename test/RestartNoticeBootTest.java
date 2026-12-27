@@ -39,7 +39,7 @@ class RestartNoticeBootTest extends FunctionalTest {
     void setup() throws IOException {
         Fixtures.deleteDatabase();
         ConfigService.set("app.timezone", ZONE.getId());
-        RestartService.spawnerForTest = plan -> { };
+        RestartService.spawnerForTest = _ -> { };
         Files.deleteIfExists(SystemEvents.file());
     }
 

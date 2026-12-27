@@ -37,7 +37,7 @@ class CompressionPipelineTest extends UnitTest {
         var out = CompressionPipeline.compressMessages(List.of(original), MODEL, 250);
 
         assertEquals(1, out.size());
-        var compressed = out.get(0);
+        var compressed = out.getFirst();
         assertNotSame(original, compressed, "tool message should have been compressed");
         assertEquals("tool", compressed.role());
         assertTrue(((String) compressed.content()).length() < bigJsonArray().length() / 2,
@@ -52,7 +52,7 @@ class CompressionPipelineTest extends UnitTest {
         var json = bigJsonArray();
         var original = ChatMessage.toolResult("call_1", "web_search", json);
         var out = CompressionPipeline.compressMessages(List.of(original), MODEL, 250);
-        var content = (String) out.get(0).content();
+        var content = (String) out.getFirst().content();
         assertTrue(content.contains("ccr_retrieve(\"" + ContentHash.handle(json) + "\")"),
                 "expected a ccr_retrieve handle in: " + content);
     }
@@ -70,7 +70,7 @@ class CompressionPipelineTest extends UnitTest {
         var original = ChatMessage.toolResult("call_1", "jclaw_api", sb.toString());
 
         var out = CompressionPipeline.compressMessages(List.of(original), MODEL, 250);
-        var content = (String) out.get(0).content();
+        var content = (String) out.getFirst().content();
         assertTrue(content.startsWith("HTTP 200\n"), "prefix preserved through the pipeline");
         assertTrue(content.contains("items elided"), "array elided");
         assertTrue(content.contains("ccr_retrieve(\"" + ContentHash.handle(sb.toString()) + "\")"),
@@ -83,7 +83,7 @@ class CompressionPipelineTest extends UnitTest {
         // would loop the LLM back to the elided view it was escaping.
         var msg = ChatMessage.toolResult("call_1", "ccr_retrieve", bigJsonArray());
         var out = CompressionPipeline.compressMessages(List.of(msg), MODEL, 250);
-        assertSame(msg, out.get(0), "ccr_retrieve output must pass through uncompressed");
+        assertSame(msg, out.getFirst(), "ccr_retrieve output must pass through uncompressed");
     }
 
     @Test
@@ -91,14 +91,14 @@ class CompressionPipelineTest extends UnitTest {
         // Same big JSON, but as a USER turn — never compressed.
         var user = ChatMessage.user(bigJsonArray());
         var out = CompressionPipeline.compressMessages(List.of(user), MODEL, 250);
-        assertSame(user, out.get(0), "user message must never be compressed");
+        assertSame(user, out.getFirst(), "user message must never be compressed");
     }
 
     @Test
     void skipsToolMessagesBelowMinTokens() {
         var small = ChatMessage.toolResult("call_2", "ping", "{\"ok\":true,\"n\":1}");
         var out = CompressionPipeline.compressMessages(List.of(small), MODEL, 250);
-        assertSame(small, out.get(0), "below the token floor — left as-is");
+        assertSame(small, out.getFirst(), "below the token floor — left as-is");
     }
 
     @Test
@@ -107,7 +107,7 @@ class CompressionPipelineTest extends UnitTest {
         var text = "The build step finished without issues. ".repeat(60);
         var msg = ChatMessage.toolResult("call_3", "shell", text);
         var out = CompressionPipeline.compressMessages(List.of(msg), MODEL, 250);
-        var compressed = out.get(0);
+        var compressed = out.getFirst();
         assertNotSame(msg, compressed, "repetitive TEXT should be compressed");
         assertTrue(((String) compressed.content()).contains(
                 "ccr_retrieve(\"" + ContentHash.handle(text) + "\")"), "ccr handle present");
@@ -129,7 +129,7 @@ class CompressionPipelineTest extends UnitTest {
         var original = ChatMessage.toolResult("call_c", "read_file", sb.toString());
 
         var out = CompressionPipeline.compressMessages(List.of(original), MODEL, 250);
-        var compressed = out.get(0);
+        var compressed = out.getFirst();
         assertNotSame(original, compressed, "code tool output should be compressed");
         var content = (String) compressed.content();
         assertTrue(content.contains("public class Service"), "signature preserved: " + content);
@@ -142,13 +142,13 @@ class CompressionPipelineTest extends UnitTest {
     private static void assertASecondPassChangesNothing(String original) {
         var firstPass = CompressionPipeline.compressMessages(
                 List.of(ChatMessage.toolResult("c1", "read_file", original)), MODEL, 250);
-        var compressed = (String) firstPass.get(0).content();
+        var compressed = (String) firstPass.getFirst().content();
         assertTrue(compressed.endsWith("ccr_retrieve(\"" + ContentHash.handle(original) + "\") for the full original]"),
                 "the first pass must leave the original's handle: " + compressed);
 
         var secondPass = CompressionPipeline.compressMessages(firstPass, MODEL, 250);
 
-        assertEquals(compressed, secondPass.get(0).content());
+        assertEquals(compressed, secondPass.getFirst().content());
     }
 
     private static String javaListing() {
@@ -221,7 +221,7 @@ class CompressionPipelineTest extends UnitTest {
         for (var body : List.of(midway, badHandle, forged)) {
             var out = CompressionPipeline.compressMessages(
                     List.of(ChatMessage.toolResult("c1", "read_file", body)), MODEL, 250);
-            var content = (String) out.get(0).content();
+            var content = (String) out.getFirst().content();
             assertTrue(content.endsWith("ccr_retrieve(\"" + ContentHash.handle(body) + "\") for the full original]"),
                     content);
         }
@@ -240,7 +240,7 @@ class CompressionPipelineTest extends UnitTest {
         var out = CompressionPipeline.compressMessages(
                 List.of(ChatMessage.toolResult("c1", "read_file", document)), MODEL, 250);
 
-        assertEquals(document, out.get(0).content());
+        assertEquals(document, out.getFirst().content());
     }
 
     @Test
@@ -252,7 +252,7 @@ class CompressionPipelineTest extends UnitTest {
 
         assertEquals("A fetched page.\n[\u2026 summarized \u2014 2 more lines/sentences]\n"
                 + "[compressed \u2014 call ccr_retrieve(\"" + ContentHash.handle(page) + "\") for the full original]",
-                out.get(0).content());
+                out.getFirst().content());
     }
 
     // ---- first view: a result the model has not read yet stays whole ----

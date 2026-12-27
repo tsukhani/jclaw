@@ -70,7 +70,7 @@ public final class HeldModel implements AutoCloseable {
 
     /** Each call waits for {@link #release}, then answers {@link #REPLY}. */
     public static HeldModel held() throws IOException {
-        return new HeldModel((model, exchange, request) -> {
+        return new HeldModel((model, exchange, _) -> {
             model.awaitRelease();
             LlmReplyFixture.send(exchange, replyCompletion());
         });
@@ -83,7 +83,7 @@ public final class HeldModel implements AutoCloseable {
 
     /** Each call answers {@link #REPLY} once {@code onCall} has run on the call's thread. */
     public static HeldModel answering(Runnable onCall) throws IOException {
-        return new HeldModel((model, exchange, request) -> {
+        return new HeldModel((_, exchange, _) -> {
             onCall.run();
             LlmReplyFixture.send(exchange, replyCompletion());
         });
@@ -91,7 +91,7 @@ public final class HeldModel implements AutoCloseable {
 
     /** Each call answers at once with the completion JSON {@code completion} makes of its request. */
     public static HeldModel replying(Function<JsonObject, String> completion) throws IOException {
-        return new HeldModel((model, exchange, request) -> LlmReplyFixture.send(exchange, completion.apply(request)));
+        return new HeldModel((_, exchange, request) -> LlmReplyFixture.send(exchange, completion.apply(request)));
     }
 
     /** As {@link #HeldModel(Responder)}, with every model priced at these USD per million prompt and completion tokens. */

@@ -306,7 +306,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
             var sends = mock.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
                     .toList();
-            assertTrue(sends.get(0).body().contains("parse_mode"),
+            assertTrue(sends.getFirst().body().contains("parse_mode"),
                     "first (rejected) send must carry parse_mode=HTML");
             assertFalse(sends.get(1).body().contains("parse_mode"),
                     "plain-text retry must omit parse_mode entirely");
@@ -871,9 +871,9 @@ class TelegramChannelTest extends TransactionalUnitTest {
         var msg = TelegramChannel.parseUpdate(json);
         assertNotNull(msg);
         assertEquals(1, msg.attachments().size());
-        assertEquals("VN", msg.attachments().get(0).telegramFileId());
+        assertEquals("VN", msg.attachments().getFirst().telegramFileId());
         assertEquals(MessageAttachment.KIND_FILE,
-                msg.attachments().get(0).kind(),
+                msg.attachments().getFirst().kind(),
                 "video_note maps to KIND_FILE");
     }
 
@@ -1243,8 +1243,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
                     .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
                     .map(MockTelegramServer.RecordedRequest::body)
                     .toList();
-            assertTrue(bodies.get(0).contains("\"quote\""),
-                    "the first attempt must carry the quote: " + bodies.get(0));
+            assertTrue(bodies.getFirst().contains("\"quote\""),
+                    "the first attempt must carry the quote: " + bodies.getFirst());
             assertFalse(bodies.get(1).contains("\"quote\""),
                     "the fallback plain reply must NOT carry the quote: " + bodies.get(1));
         } finally {

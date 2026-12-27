@@ -52,9 +52,9 @@ class AsrSidecarClientTest extends UnitTest {
         var segments = client().transcribe(audio, "large", null);
 
         assertEquals(2, segments.size());
-        assertEquals("hello there", segments.get(0).text());
-        assertEquals(0, segments.get(0).startMs());
-        assertEquals(1200, segments.get(0).endMs());
+        assertEquals("hello there", segments.getFirst().text());
+        assertEquals(0, segments.getFirst().startMs());
+        assertEquals(1200, segments.getFirst().endMs());
         assertEquals("general", segments.get(1).text());
 
         var recorded = server.takeRequest();

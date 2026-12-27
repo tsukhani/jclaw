@@ -484,7 +484,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
 
     @Test
     void aRequestThatNeverArrivesIsLoggedAsFailed() {
-        Interceptor down = chain -> {
+        Interceptor down = _ -> {
             throw new IOException("connection refused");
         };
 

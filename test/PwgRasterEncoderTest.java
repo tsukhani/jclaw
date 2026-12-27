@@ -75,7 +75,7 @@ class PwgRasterEncoderTest extends UnitTest {
 
     @Test
     void beginsWithTheBigEndianSyncWordAndAFixedHeader() throws Exception {
-        var page = image(8, 4, (x, y) -> Color.WHITE);
+        var page = image(8, 4, (_, _) -> Color.WHITE);
         var out = PwgRasterEncoder.encode(List.of(page), 300, "iso_a4_210x297mm", false, false, false);
 
         // "RaS2" declares big-endian. The little-endian variant is legal CUPS
@@ -88,7 +88,7 @@ class PwgRasterEncoderTest extends UnitTest {
 
     @Test
     void headerCarriesTheDimensionsThePrinterReadsPositionally() throws Exception {
-        var page = image(16, 9, (x, y) -> Color.WHITE);
+        var page = image(16, 9, (_, _) -> Color.WHITE);
         var out = PwgRasterEncoder.encode(List.of(page), 300, "iso_a4_210x297mm", false, false, false);
         // slice(), not wrap(array, offset, len): the latter sets position/limit but
         // leaves absolute getInt(i) indexing, so every offset below would have been
@@ -144,7 +144,7 @@ class PwgRasterEncoderTest extends UnitTest {
         // between. A wrong boundary here shears color channels rather than
         // failing loudly, which is why this decodes rather than eyeballs sizes.
         var w = 300;
-        var page = image(w, 2, (x, y) -> x < 200 ? Color.BLACK : (x % 2 == 0 ? Color.RED : Color.BLUE));
+        var page = image(w, 2, (x, _) -> x < 200 ? Color.BLACK : (x % 2 == 0 ? Color.RED : Color.BLUE));
         var out = PwgRasterEncoder.encode(List.of(page), 300, null, false, false, false);
 
         var rows = decodePage(out, SYNC_BYTES + HEADER_BYTES, w, 2);
@@ -171,8 +171,8 @@ class PwgRasterEncoderTest extends UnitTest {
 
     @Test
     void multiplePagesEachGetTheirOwnHeader() throws Exception {
-        var a = image(8, 4, (x, y) -> Color.WHITE);
-        var b = image(8, 4, (x, y) -> Color.BLACK);
+        var a = image(8, 4, (_, _) -> Color.WHITE);
+        var b = image(8, 4, (_, _) -> Color.BLACK);
         var one = PwgRasterEncoder.encode(List.of(a), 300, null, false, false, false);
         var two = PwgRasterEncoder.encode(List.of(a, b), 300, null, false, false, false);
 

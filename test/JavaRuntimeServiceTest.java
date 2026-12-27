@@ -476,7 +476,7 @@ class JavaRuntimeServiceTest extends UnitTest {
         assertEquals(List.of("api.adoptium.net"), asked, "a vendor that cannot run here is never asked for a Java");
         assertEquals(new Answer(null, zulu), HttpFactories.callWith(client, () -> JavaRuntimeService.offer(nix, null, false)));
         var e = assertThrows(IllegalStateException.class, () -> JavaRuntimeService.requestStage(nix,
-                JavaRuntimeService.offer(nix, Vendor.ZULU, false), new Download(), (r, home, p) -> fail("staged " + r)));
+                JavaRuntimeService.offer(nix, Vendor.ZULU, false), new Download(), (r, _, _) -> fail("staged " + r)));
         assertEquals(zulu, e.getMessage());
         assertEquals(List.of("api.adoptium.net"), asked);
 
@@ -1045,7 +1045,7 @@ class JavaRuntimeServiceTest extends UnitTest {
         var release = new CountDownLatch(1);
         var staging = new AtomicReference<Path>();
 
-        var started = JavaRuntimeService.requestStage(env, release("25.0.5"), progress, (r, home, p) -> {
+        var started = JavaRuntimeService.requestStage(env, release("25.0.5"), progress, (_, home, p) -> {
             staging.set(home);
             p.percent(40);
             awaitQuietly(release);
@@ -1055,7 +1055,7 @@ class JavaRuntimeServiceTest extends UnitTest {
         assertEquals("25.0.5", started.version());
         assertTrue(progress.active(), "the request reads as in flight before the download thread runs");
         var again = assertThrows(IllegalStateException.class,
-                () -> JavaRuntimeService.requestStage(env, release("25.0.5"), progress, (r, h, p) -> { }));
+                () -> JavaRuntimeService.requestStage(env, release("25.0.5"), progress, (_, _, _) -> { }));
         assertEquals("A newer Java is already downloading.", again.getMessage());
 
         release.countDown();
@@ -1072,7 +1072,7 @@ class JavaRuntimeServiceTest extends UnitTest {
         var progress = new Download();
         var thread = new AtomicReference<Thread>();
 
-        var staged = JavaRuntimeService.stageNow(env, release("25.0.5"), progress, (r, home, p) -> {
+        var staged = JavaRuntimeService.stageNow(env, release("25.0.5"), progress, (_, _, p) -> {
             thread.set(Thread.currentThread());
             p.percent(100);
         });
@@ -1090,7 +1090,7 @@ class JavaRuntimeServiceTest extends UnitTest {
         var app = install();
         var env = env(app, Files.createDirectories(tmp.resolve("jre/Home")), "25.0.4", false);
         var calls = new AtomicInteger();
-        JavaRuntimeService.Stager counting = (r, home, p) -> calls.incrementAndGet();
+        JavaRuntimeService.Stager counting = (_, _, _) -> calls.incrementAndGet();
 
         var running = new Download();
         running.begin();
@@ -1104,7 +1104,7 @@ class JavaRuntimeServiceTest extends UnitTest {
 
         var progress = new Download();
         var failed = assertThrows(IOException.class, () -> JavaRuntimeService.stageNow(env, release("25.0.5"), progress,
-                (r, home, p) -> {
+                (_, _, _) -> {
                     throw new IOException("the network went away");
                 }));
         assertEquals("the network went away", failed.getMessage());

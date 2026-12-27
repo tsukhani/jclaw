@@ -188,7 +188,7 @@ class McpToolDefTest extends UnitTest {
         @SuppressWarnings("unchecked")
         var values = (List<Object>) level.get("enum");
         assertEquals(3, values.size());
-        assertEquals("info", values.get(0));
+        assertEquals("info", values.getFirst());
         assertEquals("error", values.get(2));
     }
 
@@ -238,7 +238,7 @@ class McpToolDefTest extends UnitTest {
         @SuppressWarnings("unchecked")
         var required = (List<Object>) map.get("required");
         assertEquals(1, required.size());
-        assertEquals("a", required.get(0));
+        assertEquals("a", required.getFirst());
     }
 
     @Test

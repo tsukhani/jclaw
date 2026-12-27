@@ -515,7 +515,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var calls = new ArrayList<List<ChatMessage>>();
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model", new TurnRequest(turn, TOOLS),
-                (msgs, defs) -> {
+                (msgs, _) -> {
                     calls.add(msgs);
                     return reply(asSummary("LONG TURN SUMMARY"));
                 });
@@ -533,7 +533,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         seedOneLongTurn(conv, 31);
         commitAndReopen();
         var first = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> reply(asSummary("FIRST")));
+                new TurnRequest(turnMessages(conv.id), TOOLS), (_, _) -> reply(asSummary("FIRST")));
         assertTrue(first.compacted(), "reason=" + first.skipReason());
         commitAndReopen();
         for (int r = 31; r < 61; r++) {
@@ -549,7 +549,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var calls = new ArrayList<List<ChatMessage>>();
 
         var second = SessionCompactor.compact(conv.id, "openrouter/test-model", new TurnRequest(turn, TOOLS),
-                (msgs, defs) -> {
+                (msgs, _) -> {
                     calls.add(msgs);
                     return reply(asSummary("SECOND"));
                 });
@@ -592,7 +592,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var calls = new AtomicInteger();
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
+                new TurnRequest(turnMessages(conv.id), TOOLS), (_, _) -> {
                     calls.incrementAndGet();
                     return toolCallReply();
                 });
@@ -712,7 +712,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var calls = new AtomicInteger();
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
+                new TurnRequest(turnMessages(conv.id), TOOLS), (_, _) -> {
                     calls.incrementAndGet();
                     throw new IllegalStateException("provider down");
                 });
@@ -736,7 +736,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var request = new AtomicReference<List<ChatMessage>>();
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model", new TurnRequest(turn, TOOLS),
-                (msgs, defs) -> {
+                (msgs, _) -> {
                     request.set(msgs);
                     return reply(asSummary("DOCUMENT SUMMARY"));
                 });
@@ -763,7 +763,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var request = new AtomicReference<List<ChatMessage>>();
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model", new TurnRequest(turn, TOOLS),
-                (msgs, defs) -> {
+                (msgs, _) -> {
                     request.set(msgs);
                     return reply(asSummary("MEDIA SUMMARY"));
                 });
@@ -785,7 +785,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                msgs -> asSummary("This is the canned summary of the prior conversation."));
+                _ -> asSummary("This is the canned summary of the prior conversation."));
 
         assertTrue(result.compacted(), "expected compaction success, got reason=" + result.skipReason());
         assertTrue(result.turnsCompacted() > 0);
@@ -810,7 +810,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         seedMessages(conv, 25);
         commitAndReopen();
 
-        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> "");
+        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> "");
         assertEquals(SessionCompactor.CompactionResult.skipped(gaveUp(4, "an empty reply")), result);
 
         commitAndReopen();
@@ -825,7 +825,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                msgs -> { throw new RuntimeException("boom"); });
+                _ -> { throw new RuntimeException("boom"); });
         assertEquals(SessionCompactor.CompactionResult.skipped(gaveUp(4, "an error")), result);
 
         commitAndReopen();
@@ -870,7 +870,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var calls = new AtomicInteger();
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                msgs -> calls.incrementAndGet() == 1 ? "I acknowledge receipt of the seating log." : SummaryFixture.asSummary("REAL"));
+                _ -> calls.incrementAndGet() == 1 ? "I acknowledge receipt of the seating log." : SummaryFixture.asSummary("REAL"));
 
         assertTrue(result.compacted(), "reason=" + result.skipReason());
         assertEquals(2, calls.get());
@@ -883,7 +883,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         seedExchanges(conv, 7);
         commitAndReopen();
 
-        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> "OK, noted.");
+        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> "OK, noted.");
 
         assertEquals(SessionCompactor.CompactionResult.skipped(gaveUp(4, "a reply without the summary's sections")), result);
         assertEquals(List.of(), storedSummaries(conv.id));
@@ -941,7 +941,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var result = new AtomicReference<SessionCompactor.CompactionResult>();
 
         var events = EventLogger.captureForTest(() -> result.set(SessionCompactor.compact(conv.id,
-                "openrouter/test-model", msgs -> {
+                "openrouter/test-model", _ -> {
                     throw new LlmProvider.LlmException.ClientError(error, null, 400, "{}");
                 })));
 
@@ -1010,9 +1010,9 @@ class SessionCompactorTest extends TransactionalUnitTest {
             assertEquals(List.of(asSummary("SUMMARY " + (failures + 1)), asSummary("SUMMARY " + (failures + 2))),
                     segments.stream().map(s -> s.summary).toList());
             assertEquals(List.of(shorter, 19 - shorter), segments.stream().map(s -> s.turnCount).toList());
-            assertEquals(List.of(rows.get(0).createdAt(), rows.get(shorter - 1).createdAt(),
-                    rows.get(shorter).createdAt(), rows.get(18).createdAt()), List.of(segments.get(0).coversFrom,
-                    segments.get(0).coversTo, segments.get(1).coversFrom, segments.get(1).coversTo));
+            assertEquals(List.of(rows.getFirst().createdAt(), rows.get(shorter - 1).createdAt(),
+                    rows.get(shorter).createdAt(), rows.get(18).createdAt()), List.of(segments.getFirst().coversFrom,
+                    segments.getFirst().coversTo, segments.get(1).coversFrom, segments.get(1).coversTo));
             assertEquals(rows.get(19).createdAt(), Conversation.<Conversation>findById(conv.id).compactionSince);
         }
     }
@@ -1035,7 +1035,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertTrue(result.compacted(), "reason=" + result.skipReason());
         assertEquals(List.of(ChatMessage.system(CHECK_TEXT), ChatMessage.user("[Summary]\n\n" + asSummary("HALF SUMMARY") + "\n\n"
                 + "[The user's messages in the turns it covers]\n\n"
-                + SessionCompactor.renderTurns(List.of(rows.get(0), rows.get(4))).strip())), requests.get(3));
+                + SessionCompactor.renderTurns(List.of(rows.getFirst(), rows.get(4))).strip())), requests.get(3));
         commitAndReopen();
         assertEquals(asSummary("HALF SUMMARY, checked"), storedSummaries(conv.id).getFirst());
     }
@@ -1052,7 +1052,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             var calls = new AtomicInteger();
 
             var result = SessionCompactor.compact(conv.id, "openrouter/test-model", new TurnRequest(shifted, TOOLS),
-                    (msgs, defs) -> {
+                    (_, _) -> {
                         calls.incrementAndGet();
                         throw new IllegalStateException("provider down");
                     }, false, null, Integer.MAX_VALUE, max);
@@ -1198,7 +1198,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             commitAndReopen();
             var calls = new AtomicInteger();
 
-            var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+            var result = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> {
                 calls.incrementAndGet();
                 throw c.error();
             });
@@ -1278,14 +1278,14 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
         SessionCompactor.CompactionResult held;
         try {
-            held = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+            held = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> {
                 calls.incrementAndGet();
                 return asSummary("summary of the notice");
             }, true, null);
         } finally {
             BackgroundCompletion.release(conv.id, notice.id);
         }
-        var released = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+        var released = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> {
             calls.incrementAndGet();
             return asSummary("summary of the notice");
         }, true, null);
@@ -1423,7 +1423,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
                 "test precondition: the notice is the last of the oldest 41 rows");
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> reply(asSummary("the first chunk")),
+                new TurnRequest(turnMessages(conv.id), TOOLS), (_, _) -> reply(asSummary("the first chunk")),
                 false, null, Integer.MAX_VALUE, 1);
 
         assertTrue(result.compacted(), result.skipReason());
@@ -1574,7 +1574,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
         Instant floor;
         try {
-            var first = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> asSummary("first summary"));
+            var first = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> asSummary("first summary"));
             assertTrue(first.compacted(), first.skipReason());
             assertEquals(20, first.turnsCompacted(), "Early 0 to 3 and Later 0 to 15, the notice left out");
             commitAndReopen();
@@ -1616,7 +1616,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
 
         try {
-            var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> asSummary("the long turn"));
+            var result = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> asSummary("the long turn"));
             assertTrue(result.compacted(), result.skipReason());
             assertEquals(53, result.turnsCompacted(), "the prompt and rounds 0 to 25, the notice left out");
             commitAndReopen();
@@ -1646,7 +1646,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var take = BackgroundCompletion.class.getDeclaredMethod("take", Long.class, Long.class);
         take.setAccessible(true);
 
-        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> {
             assertEquals(true, take.invoke(null, conv.id, notice.get().id), "test precondition: the notice was held");
             return asSummary("summary without the notice");
         });
@@ -1772,7 +1772,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             var result = ScopedValue.where(CompactionProgress.SINK, frames::add).call(() ->
                     CompactionProgress.open(5_000).around(() ->
                             SessionCompactor.compact(conv.id, "openrouter/test-model",
-                                    new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
+                                    new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, _) -> {
                                         calls.add(msgs);
                                         return reply(asSummary("SUMMARY " + calls.size()));
                                     })));
@@ -1818,7 +1818,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         });
         commitAndReopen();
         var calls = new ArrayList<List<ChatMessage>>();
-        SessionCompactor.ModelCall call = (msgs, defs) -> {
+        SessionCompactor.ModelCall call = (msgs, _) -> {
             calls.add(msgs);
             return reply(asSummary("SUMMARY " + calls.size()));
         };
@@ -1913,7 +1913,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         });
         commitAndReopen();
         try {
-            var first = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> asSummary("summary of Early"));
+            var first = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> asSummary("summary of Early"));
             assertEquals(10, first.turnsCompacted(), "test precondition: Early 0 to 9, up to the turn's prompt");
         } finally {
             BackgroundCompletion.release(conv.id, notice.get().id);
@@ -1987,7 +1987,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
         var calls = new AtomicInteger();
 
-        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> {
             calls.incrementAndGet();
             return asSummary("would summarize");
         });
@@ -2003,11 +2003,11 @@ class SessionCompactorTest extends TransactionalUnitTest {
         seedMessages(conv, 8);
         commitAndReopen();
 
-        var auto = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> asSummary("s"));
+        var auto = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> asSummary("s"));
         assertFalse(auto.compacted(), "auto should skip");
 
         var forced = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                msgs -> asSummary("Forced summary."), /*force*/ true, null);
+                _ -> asSummary("Forced summary."), /*force*/ true, null);
         assertTrue(forced.compacted(), "forced should compact; reason=" + forced.skipReason());
         assertEquals(2, forced.turnsCompacted(),
                 "all eight fit /compact's budget, so it summarizes as far as its minimum needs: the first exchange");
@@ -2029,7 +2029,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var calls = new ArrayList<List<ChatMessage>>();
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
+                new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, _) -> {
                     calls.add(msgs);
                     return reply(asSummary("FOUR-ROW SUMMARY"));
                 }, false, null, SessionCompactor.summaryCallTokens(mi), SessionCompactor.MAX_SUMMARY_CALLS);
@@ -2051,7 +2051,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "web", "user1");
         seedRows(conv, 6, i -> i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, 1_600);
         commitAndReopen();
-        SessionCompactor.ModelCall call = (msgs, defs) -> reply(asSummary("SLASH SUMMARY"));
+        SessionCompactor.ModelCall call = (_, _) -> reply(asSummary("SLASH SUMMARY"));
 
         var auto = SessionCompactor.compact(conv.id, "openrouter/test-model",
                 new TurnRequest(turnMessages(conv.id), TOOLS), call, false, null, 10_000, Integer.MAX_VALUE);
@@ -2072,7 +2072,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         // Capture the system prompt the summarizer sees to verify the extra hint is present.
         var captured = new AtomicReference<String>();
         SessionCompactor.Summarizer capturing = msgs -> {
-            captured.set(msgs.get(0).content() instanceof String s ? s : "");
+            captured.set(msgs.getFirst().content() instanceof String s ? s : "");
             return asSummary("Summary with hint applied.");
         };
 
@@ -2112,7 +2112,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
         var before = Message.count("conversation", Conversation.<Conversation>findById(conv.id));
 
-        SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> asSummary("Summary."));
+        SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> asSummary("Summary."));
 
         commitAndReopen();
         var after = Message.count("conversation", Conversation.<Conversation>findById(conv.id));
@@ -2140,7 +2140,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
         assertTrue(result.compacted(), "reason=" + result.skipReason());
         assertEquals(List.of(List.of(), List.of(), List.of()), toolLists, "rows the turn never loaded go as the transcript");
-        assertTranscript(rows.subList(0, 40), calls.get(0));
+        assertTranscript(rows.subList(0, 40), calls.getFirst());
         assertTranscript(rows.subList(40, 80), calls.get(1));
         assertTranscript(rows.subList(80, 90), calls.get(2));
         assertEquals(90, result.turnsCompacted());
@@ -2166,7 +2166,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
         var rows = allRows(conv.id);
         var calls = new ArrayList<List<ChatMessage>>();
-        SessionCompactor.ModelCall call = (msgs, defs) -> {
+        SessionCompactor.ModelCall call = (msgs, _) -> {
             calls.add(msgs);
             return reply(asSummary("SUMMARY " + calls.size()));
         };
@@ -2308,9 +2308,9 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertEquals(SECTIONS, headings(merge.getFirst().content()));
         assertTrue(((String) merge.getFirst().content()).lines().toList().contains(CARRY_FORWARD),
                 () -> "merge instruction: " + merge.getFirst().content());
-        assertEquals(ChatMessage.user(labels.get(0) + "\n\n" + texts.get(0) + "\n\n" + labels.get(1) + "\n\n"
+        assertEquals(ChatMessage.user(labels.getFirst() + "\n\n" + texts.getFirst() + "\n\n" + labels.get(1) + "\n\n"
                 + texts.get(1) + "\n\n" + labels.get(2) + "\n\n" + texts.get(2)), merge.get(1));
-        int mergedEnd = counts.get(0) + counts.get(1) + counts.get(2) - 1;
+        int mergedEnd = counts.getFirst() + counts.get(1) + counts.get(2) - 1;
         assertEquals("SYS\n\n" + SessionCompactor.PRIOR_SUMMARY_HEADER
                         + "\n\n" + label(rows.getFirst().createdAt(), rows.get(mergedEnd).createdAt())
                         + "\n\nMERGED: LeaveFlow commit 76781a2"
@@ -2325,7 +2325,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
                 segments.stream().map(sc -> sc.mergedIntoId).toList(), "exactly the oldest three are marked merged");
         assertEquals(rows.getFirst().createdAt(), result.coversFrom);
         assertEquals(rows.get(mergedEnd).createdAt(), result.coversTo);
-        assertEquals(counts.get(0) + counts.get(1) + counts.get(2), result.turnCount);
+        assertEquals(counts.getFirst() + counts.get(1) + counts.get(2), result.turnCount);
     }
 
     // ─── A merge carries the facts sections word for word (JF-423) ───────
@@ -2954,8 +2954,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertEquals(2, merges.size(), "the merge, then its rewrite");
         assertEquals(SECTIONS, headings(merges.get(1).getFirst().content()));
         assertTrue(((String) merges.get(1).getFirst().content()).lines().toList().contains(CARRY_FORWARD));
-        assertEquals(merges.get(0).get(1).content().toString().substring(0,
-                merges.get(0).get(1).content().toString().indexOf("\n\n[The carried identifiers")), merges.get(1).get(1).content());
+        assertEquals(merges.getFirst().get(1).content().toString().substring(0,
+                merges.getFirst().get(1).content().toString().indexOf("\n\n[The carried identifiers")), merges.get(1).get(1).content());
         var segments = storedSegments(conv.id);
         assertEquals("WHOLE MERGE", segments.getLast().summary);
         var result = segments.getLast().id;
@@ -3169,7 +3169,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "web", "user1");
         seedMinutes(conv, BASE, 25, "Before");
         commitAndReopen();
-        assertTrue(SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> asSummary("PRE-RESET SEGMENT")).compacted());
+        assertTrue(SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> asSummary("PRE-RESET SEGMENT")).compacted());
         commitAndReopen();
         var reset = Conversation.<Conversation>findById(conv.id);
         reset.contextSince = AppClock.now();
@@ -3178,7 +3178,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var after = seedMinutes(Conversation.findById(conv.id), Instant.now().plusSeconds(60), 25, "After");
         commitAndReopen();
 
-        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> asSummary("POST-RESET SEGMENT"));
+        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> asSummary("POST-RESET SEGMENT"));
 
         assertTrue(result.compacted(), "reason=" + result.skipReason());
         commitAndReopen();
@@ -3288,7 +3288,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
         assertTrue(result.compacted(), "reason=" + result.skipReason());
         assertEquals(2, requests.size(), "the summary, then the merge of the two segments past the budget");
-        var summaryLines = ((String) requests.get(0).getFirst().content()).lines().toList();
+        var summaryLines = ((String) requests.getFirst().getFirst().content()).lines().toList();
         var mergeLines = ((String) requests.get(1).getFirst().content()).lines().toList();
         assertEquals(1, summaryLines.stream().filter(PEOPLE_LINE::equals).count(), () -> "summary: " + summaryLines);
         assertEquals("### Goals and constraints", summaryLines.get(summaryLines.indexOf(PEOPLE_LINE) - 2));
@@ -3699,7 +3699,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var calls = new AtomicLong();
         var failed = new AtomicReference<SessionCompactor.CompactionResult>();
         var events = EventLogger.captureForTest(() -> failed.set(SessionCompactor.compact(failing.id,
-                "openrouter/test-model", msgs -> {
+                "openrouter/test-model", _ -> {
                     if (calls.incrementAndGet() == 2) throw new IOException("connection reset");
                     return asSummary("UNCHECKED SUMMARY");
                 })));
@@ -3717,7 +3717,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             commitAndReopen();
             var made = new AtomicLong();
             var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                    msgs -> made.incrementAndGet() == 1 ? asSummary("UNCHECKED SUMMARY") : reply);
+                    _ -> made.incrementAndGet() == 1 ? asSummary("UNCHECKED SUMMARY") : reply);
             assertTrue(result.compacted(), "reason=" + result.skipReason());
             commitAndReopen();
             assertEquals(List.of(asSummary("UNCHECKED SUMMARY")), storedSummaries(conv.id), "reply: [" + reply + "]");
@@ -3778,7 +3778,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         seedOneLongTurn(conv, 31);
         commitAndReopen();
         var first = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> reply(asSummary("FIRST")));
+                new TurnRequest(turnMessages(conv.id), TOOLS), (_, _) -> reply(asSummary("FIRST")));
         assertTrue(first.compacted(), "reason=" + first.skipReason());
         commitAndReopen();
         for (int r = 31; r < 61; r++) {
@@ -3793,7 +3793,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var requests = new ArrayList<List<ChatMessage>>();
 
         var second = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
+                new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, _) -> {
                     requests.add(msgs);
                     return reply(asSummary("SECOND"));
                 });
@@ -4327,7 +4327,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
         var made = new AtomicLong();
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                msgs -> made.incrementAndGet() == 1 ? summary : checkReply);
+                _ -> made.incrementAndGet() == 1 ? summary : checkReply);
         assertTrue(result.compacted(), "reason=" + result.skipReason());
         commitAndReopen();
         return conv.id;

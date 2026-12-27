@@ -337,7 +337,7 @@ class SubscriptionValueTest extends UnitTest {
         var other = new Turn(Instant.parse("2026-12-21T14:00:00Z"), "other-sub",
                 "{\"prompt\":1000,\"completion\":10,\"total\":1010,\"modelId\":\"m\"}");
         var all = SubscriptionValue.compute(List.of(new Plan("other-sub", 30, null, null, MeasureFrom.RESET)), List.of(other), null, NOW,
-                ZoneOffset.UTC, name -> null);
+                ZoneOffset.UTC, _ -> null);
 
         var value = all.getFirst();
         var week = window(value, "7d");
@@ -396,7 +396,7 @@ class SubscriptionValueTest extends UnitTest {
         var table = new OllamaCloudRates.Table(Map.of("deepseek-v4.1-flash",
                 new ModelRates(FLASH_PEAK, new Rates(0.15, null, 0.60))), NOW);
         var week = window(SubscriptionValue.compute(List.of(plan("2026-03-17")), List.of(FLASH_OFF_PEAK_TURN), null,
-                NOW, ZoneOffset.UTC, name -> table).getFirst(), "7d");
+                NOW, ZoneOffset.UTC, _ -> table).getFirst(), "7d");
 
         assertEquals(0.03 + 0.06, week.value(), CENT);
         assertEquals(800_000, week.unpricedTokens());
@@ -609,7 +609,7 @@ class SubscriptionValueTest extends UnitTest {
         var models = byModel.models();
         assertEquals(List.of("kimi-k3.1-pro", "deepseek-v4.1-flash", "clef", "web_search", "minimax-m3.5"),
                 names(models));
-        assertModel(models.get(0), "kimi-k3.1-pro", 0d, 0, 1.50);
+        assertModel(models.getFirst(), "kimi-k3.1-pro", 0d, 0, 1.50);
         assertModel(models.get(1), "deepseek-v4.1-flash", 0.1848 + 0.0924, 0, 0.30);
         assertModel(models.get(2), "clef", 0.24 + CLEF_INPUT, 10, 0.25);
         assertModel(models.get(3), "web_search", 0d, 0, 0.05);
@@ -632,7 +632,7 @@ class SubscriptionValueTest extends UnitTest {
         var byModel = share.byModel();
         assertEquals("2026-12-21T00:00:00Z", byModel.from(), "Ollama's day holds its charges from before 11:15");
         assertEquals(List.of("kimi-k3.1-pro", "clef", "deepseek-v4.1-flash"), names(byModel.models()));
-        assertModel(byModel.models().get(0), "kimi-k3.1-pro", 0.20, 0, 0.40);
+        assertModel(byModel.models().getFirst(), "kimi-k3.1-pro", 0.20, 0, 0.40);
         assertModel(byModel.models().get(1), "clef", 0.24 + CLEF_INPUT, 10, 0.30);
         assertModel(byModel.models().get(2), "deepseek-v4.1-flash", 0.1848, 0, null);
     }
@@ -647,7 +647,7 @@ class SubscriptionValueTest extends UnitTest {
 
         assertEquals("2026-12-21T13:00:00Z", byModel.from());
         assertEquals(List.of("clef", "deepseek-v4.1-flash"), names(byModel.models()));
-        assertModel(byModel.models().get(0), "clef", 0.24 + CLEF_INPUT, 10, 0.30);
+        assertModel(byModel.models().getFirst(), "clef", 0.24 + CLEF_INPUT, 10, 0.30);
         assertModel(byModel.models().get(1), "deepseek-v4.1-flash", 0.1848, 0, null);
     }
 
@@ -661,7 +661,7 @@ class SubscriptionValueTest extends UnitTest {
 
         assertEquals("2026-12-21T00:00:00Z", byModel.from(), "the running day's requests may not be priced yet");
         assertEquals(List.of("clef", "deepseek-v4.1-flash"), names(byModel.models()));
-        assertModel(byModel.models().get(0), "clef", 0.24 + CLEF_INPUT, 10, 0.30);
+        assertModel(byModel.models().getFirst(), "clef", 0.24 + CLEF_INPUT, 10, 0.30);
         assertModel(byModel.models().get(1), "deepseek-v4.1-flash", 0.1848, 0, null);
     }
 
@@ -688,7 +688,7 @@ class SubscriptionValueTest extends UnitTest {
                 "the Dec 16 search ran before the period began, and another provider's call is not this one's");
         var models = share.byModel().models();
         assertEquals(List.of("kimi-k3.1-pro", "web_search", "clef", "deepseek-v4.1-flash"), names(models));
-        assertModel(models.get(0), "kimi-k3.1-pro", 0.30, 0, 1.00);
+        assertModel(models.getFirst(), "kimi-k3.1-pro", 0.30, 0, 1.00);
         assertModel(models.get(1), "web_search", 0.03, 0, 0.30);
         assertModel(models.get(2), "clef", 0.24 + CLEF_INPUT, 10, null);
         assertModel(models.get(3), "deepseek-v4.1-flash", 0.1848, 0, null);
@@ -699,7 +699,7 @@ class SubscriptionValueTest extends UnitTest {
         var noSearchCharged = compute(plan("2026-03-17"), TURNS, history(
                 day("2026-12-21", charged("kimi-k3.1-pro", 4, 1.00))), OUTSIDE_TURNS).accountShare();
         var noHistory = SubscriptionValue.compute(List.of(plan("2026-03-17")), TURNS, null, NOW, ZoneOffset.UTC,
-                name -> TABLE, _ -> UNREAD, OUTSIDE_TURNS).getFirst().accountShare();
+                _ -> TABLE, _ -> UNREAD, OUTSIDE_TURNS).getFirst().accountShare();
 
         for (var share : List.of(noSearchCharged, noHistory)) {
             assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT + 0.30, share.value(), CENT, "the call counts, the searches not");
@@ -715,7 +715,7 @@ class SubscriptionValueTest extends UnitTest {
     @Test
     void whileOllamasHistoryIsStillBeingReadTheShareSaysSoAndItsSearchesArePricedOnceItLands() {
         var pending = SubscriptionValue.compute(List.of(plan("2026-03-17")), TURNS, null, NOW, ZoneOffset.UTC,
-                name -> TABLE, _ -> new CachedHistory(null, HistoryState.PENDING), OUTSIDE_TURNS).getFirst()
+                _ -> TABLE, _ -> new CachedHistory(null, HistoryState.PENDING), OUTSIDE_TURNS).getFirst()
                 .accountShare();
         var landed = compute(plan("2026-03-17"), TURNS, history(
                 day("2026-12-21", charged("kimi-k3.1-pro", 4, 1.00), charged("web_search", 30, 0.30))), OUTSIDE_TURNS)

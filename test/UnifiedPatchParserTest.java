@@ -29,7 +29,7 @@ class UnifiedPatchParserTest extends UnitTest {
                 *** End Patch
                 """);
         assertEquals(1, ops.size());
-        var add = assertInstanceOf(FileOp.Add.class, ops.get(0));
+        var add = assertInstanceOf(FileOp.Add.class, ops.getFirst());
         assertEquals("new.txt", add.path());
         assertEquals("line 1\nline 2", add.content());
     }
@@ -46,14 +46,14 @@ class UnifiedPatchParserTest extends UnitTest {
                 *** End Patch
                 """);
         assertEquals(1, ops.size());
-        var upd = assertInstanceOf(FileOp.Update.class, ops.get(0));
+        var upd = assertInstanceOf(FileOp.Update.class, ops.getFirst());
         assertEquals("existing.md", upd.path());
         assertTrue(upd.newPath().isEmpty());
         assertEquals(1, upd.chunks().size());
-        var chunk = upd.chunks().get(0);
+        var chunk = upd.chunks().getFirst();
         assertTrue(chunk.anchor().isEmpty());
         assertEquals(2, chunk.lines().size());
-        var removed = assertInstanceOf(UnifiedPatchParser.PatchLine.RemoveLine.class, chunk.lines().get(0));
+        var removed = assertInstanceOf(UnifiedPatchParser.PatchLine.RemoveLine.class, chunk.lines().getFirst());
         assertEquals("old line", removed.text());
         var added = assertInstanceOf(UnifiedPatchParser.PatchLine.AddLine.class, chunk.lines().get(1));
         assertEquals("new line", added.text());
@@ -74,10 +74,10 @@ class UnifiedPatchParserTest extends UnitTest {
                 *** End of File
                 *** End Patch
                 """);
-        var upd = assertInstanceOf(FileOp.Update.class, ops.get(0));
+        var upd = assertInstanceOf(FileOp.Update.class, ops.getFirst());
         assertEquals(2, upd.chunks().size());
-        assertEquals(Optional.of("first anchor"), upd.chunks().get(0).anchor());
-        assertEquals(2, upd.chunks().get(0).lines().size());
+        assertEquals(Optional.of("first anchor"), upd.chunks().getFirst().anchor());
+        assertEquals(2, upd.chunks().getFirst().lines().size());
         assertEquals(Optional.of("second anchor"), upd.chunks().get(1).anchor());
         assertEquals(2, upd.chunks().get(1).lines().size());
     }
@@ -94,12 +94,12 @@ class UnifiedPatchParserTest extends UnitTest {
                 *** End of File
                 *** End Patch
                 """);
-        var upd = assertInstanceOf(FileOp.Update.class, ops.get(0));
+        var upd = assertInstanceOf(FileOp.Update.class, ops.getFirst());
         assertEquals(1, upd.chunks().size());
-        var lines = upd.chunks().get(0).lines();
+        var lines = upd.chunks().getFirst().lines();
         assertEquals(3, lines.size());
-        assertInstanceOf(UnifiedPatchParser.PatchLine.RemoveLine.class, lines.get(0));
-        assertEquals("first old", lines.get(0).text());
+        assertInstanceOf(UnifiedPatchParser.PatchLine.RemoveLine.class, lines.getFirst());
+        assertEquals("first old", lines.getFirst().text());
     }
 
     // (e) Chunk at the very end of the Update body (flush() must not drop the last line)
@@ -114,8 +114,8 @@ class UnifiedPatchParserTest extends UnitTest {
                 *** End of File
                 *** End Patch
                 """);
-        var upd = assertInstanceOf(FileOp.Update.class, ops.get(0));
-        var lines = upd.chunks().get(0).lines();
+        var upd = assertInstanceOf(FileOp.Update.class, ops.getFirst());
+        var lines = upd.chunks().getFirst().lines();
         assertEquals(3, lines.size());
         var last = assertInstanceOf(UnifiedPatchParser.PatchLine.AddLine.class, lines.get(2));
         assertEquals("last new", last.text());
@@ -134,7 +134,7 @@ class UnifiedPatchParserTest extends UnitTest {
                 *** End of File
                 *** End Patch
                 """);
-        var add = assertInstanceOf(FileOp.Add.class, ops.get(0));
+        var add = assertInstanceOf(FileOp.Add.class, ops.getFirst());
         assertEquals("alpha\nbeta\n", add.content());
     }
 
@@ -152,10 +152,10 @@ class UnifiedPatchParserTest extends UnitTest {
                 *** End Patch\r
                 """;
         var ops = UnifiedPatchParser.parse(patch);
-        var upd = assertInstanceOf(FileOp.Update.class, ops.get(0));
-        var lines = upd.chunks().get(0).lines();
+        var upd = assertInstanceOf(FileOp.Update.class, ops.getFirst());
+        var lines = upd.chunks().getFirst().lines();
         assertEquals(3, lines.size());
-        assertEquals("context", lines.get(0).text());
+        assertEquals("context", lines.getFirst().text());
         assertEquals("old", lines.get(1).text());
         assertEquals("new", lines.get(2).text());
     }
@@ -218,7 +218,7 @@ class UnifiedPatchParserTest extends UnitTest {
                 *** End Patch
                 """);
         assertEquals(1, ops.size());
-        var del = assertInstanceOf(FileOp.Delete.class, ops.get(0));
+        var del = assertInstanceOf(FileOp.Delete.class, ops.getFirst());
         assertEquals("gone.txt", del.path());
     }
 
@@ -233,7 +233,7 @@ class UnifiedPatchParserTest extends UnitTest {
                 *** End of File
                 *** End Patch
                 """);
-        var upd = assertInstanceOf(FileOp.Update.class, ops.get(0));
+        var upd = assertInstanceOf(FileOp.Update.class, ops.getFirst());
         assertEquals("old-name.md", upd.path());
         assertEquals(Optional.of("new-name.md"), upd.newPath());
     }
@@ -249,8 +249,8 @@ class UnifiedPatchParserTest extends UnitTest {
                 *** End of File
                 *** End Patch
                 """);
-        var upd = assertInstanceOf(FileOp.Update.class, ops.get(0));
-        assertTrue(upd.chunks().get(0).anchor().isEmpty());
+        var upd = assertInstanceOf(FileOp.Update.class, ops.getFirst());
+        assertTrue(upd.chunks().getFirst().anchor().isEmpty());
     }
 
     @Test

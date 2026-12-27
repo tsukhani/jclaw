@@ -137,7 +137,7 @@ class CompressionIntegrationTest extends TransactionalUnitTest {
         // Compress (pure seam): the compressed view must carry the original's handle.
         var compressed = CompressionPipeline.compressMessages(
                 List.of(ChatMessage.toolResult("c1", "web_search", json)), "gpt-4o", 250);
-        var view = (String) compressed.get(0).content();
+        var view = (String) compressed.getFirst().content();
         assertTrue(view.length() < json.length(), "the view is shorter than the original");
         assertTrue(view.contains("ccr_retrieve(\"" + ContentHash.handle(json) + "\")"),
                 "the compressed view carries the original's retrieval handle");

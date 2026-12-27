@@ -98,7 +98,7 @@ class CookieJarProxyTest extends FunctionalTest {
         writeSkill("books", BOOKS_MD);
         writeSkill("other", OTHER_MD);
         stub = new SecretProxyFixture();
-        stub.replyToEveryOtherPath(r -> new SecretProxyFixture.Reply(200, echo.isEmpty() ? Map.of("X-Answer", "kept")
+        stub.replyToEveryOtherPath(_ -> new SecretProxyFixture.Reply(200, echo.isEmpty() ? Map.of("X-Answer", "kept")
                 : Map.of("X-Answer", "kept", "X-Echo", echo), (echo.isEmpty() ? "ok" : "you sent " + echo)
                 .getBytes(StandardCharsets.UTF_8), Map.of("Set-Cookie", setCookies)));
         assertIsOk(POST("/api/auth/login", "application/json", "{\"username\":\"admin\",\"password\":\"changeme\"}"));
@@ -487,7 +487,7 @@ class CookieJarProxyTest extends FunctionalTest {
     @Test
     void aJarReadThatFailsSendsNothing() {
         storeJar();
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             try (var grant = running("bash skills/books/fetch.sh", () -> {
                 throw new IllegalStateException("fake jar read failure");
             }, () -> { })) {
@@ -511,7 +511,7 @@ class CookieJarProxyTest extends FunctionalTest {
     @Test
     void aStoreThatFailsStillKeepsTheSetCookieFromTheCommandAndSaysWhy() {
         storeJar();
-        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+        var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             try (var grant = running("bash skills/books/fetch.sh", () -> { }, () -> {
                 throw new IllegalStateException("fake store failure " + RENEWED);
             })) {

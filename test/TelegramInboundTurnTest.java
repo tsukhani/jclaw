@@ -1068,7 +1068,7 @@ class TelegramInboundTurnTest extends UnitTest {
     /** A model whose first call waits for {@link HeldModel#release}; every call answers {@link HeldModel#REPLY}. */
     private static HeldModel heldOnFirstCall() throws Exception {
         var first = new AtomicBoolean(true);
-        return new HeldModel((model, exchange, request) -> {
+        return new HeldModel((model, exchange, _) -> {
             if (first.getAndSet(false)) model.awaitRelease();
             LlmReplyFixture.send(exchange, HeldModel.replyCompletion());
         });

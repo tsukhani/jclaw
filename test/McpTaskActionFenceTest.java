@@ -322,7 +322,7 @@ class McpTaskActionFenceTest extends TransactionalUnitTest {
         var failure = new Throwable[1];
         var events = EventLogger.captureMatchingForTest(
                 e -> e.category().equals(TaskToolPolicy.EVENT_CATEGORY) && e.message().contains("do not offer"),
-                live -> {
+                _ -> {
                     var fire = Thread.ofVirtual().start(() -> {
                         try {
                             var a = Tx.run(() -> (Agent) Agent.findById(agent.id));

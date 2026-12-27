@@ -518,7 +518,7 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
     }
 
     private static JsonObject frame(List<String> frames, String phase) {
-        return frames.stream().filter(f -> phase.equals(phase(f))).reduce((first, second) -> second)
+        return frames.stream().filter(f -> phase.equals(phase(f))).reduce((_, second) -> second)
                 .map(f -> JsonParser.parseString(f).getAsJsonObject().getAsJsonObject("compaction"))
                 .orElseThrow(() -> new AssertionError("no " + phase + " frame in " + frames));
     }

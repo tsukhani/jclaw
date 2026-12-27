@@ -61,7 +61,7 @@ class WebDeliveryTaskApiTest extends FunctionalTest {
             replies.add(refusal(id, asAgent(() -> POST(agentRequest(own.agentId()), "/api/tasks", "application/json",
                     newTask(own.agentId(), name, "web:" + id)))));
         }
-        assertEquals(replies.get(0), replies.get(1), "another agent's conversation and a missing one must read alike");
+        assertEquals(replies.getFirst(), replies.get(1), "another agent's conversation and a missing one must read alike");
         assertEquals(0L, (long) Tx.run(() -> Task.count("name = ?1", name)));
 
         var created = asAgent(() -> POST(agentRequest(own.agentId()), "/api/tasks", "application/json",
@@ -78,7 +78,7 @@ class WebDeliveryTaskApiTest extends FunctionalTest {
             replies.add(refusal(id, asAgent(() -> patch(agentRequest(own.agentId()), path,
                     "{\"description\":\"rewritten\",\"delivery\":\"web:%d\"}".formatted(id)))));
         }
-        assertEquals(replies.get(0), replies.get(1), "another agent's conversation and a missing one must read alike");
+        assertEquals(replies.getFirst(), replies.get(1), "another agent's conversation and a missing one must read alike");
         // Refused before any field is applied: the description in the same patch is not saved either.
         assertEquals(List.of("web:" + own.conversationId(), "the prompt"), Tx.run(() -> {
             var task = (Task) Task.findById(own.taskId());

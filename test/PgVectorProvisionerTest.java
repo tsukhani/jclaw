@@ -34,7 +34,7 @@ class PgVectorProvisionerTest extends UnitTest {
         var ddl = PgVectorProvisioner.ddlStatements(768);
 
         assertEquals(3, ddl.size());
-        assertEquals("CREATE EXTENSION IF NOT EXISTS vector", ddl.get(0));
+        assertEquals("CREATE EXTENSION IF NOT EXISTS vector", ddl.getFirst());
         assertTrue(ddl.get(1).contains("ALTER TABLE memory ADD COLUMN IF NOT EXISTS embedding vector(768)"),
                 "the embedding column must carry the configured dimensions");
         assertTrue(ddl.get(2).contains("CREATE INDEX IF NOT EXISTS"),

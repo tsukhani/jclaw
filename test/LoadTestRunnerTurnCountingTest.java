@@ -141,7 +141,7 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
         assertEquals(3, byConversation.size(), byConversation::toString);
         // The workers' conversations are made first, then the warmup's, which takes one turn.
         var ids = List.copyOf(byConversation.keySet());
-        assertEquals(turnsOnTheStreamPath(ids.get(0), 3), byConversation.get(ids.get(0)));
+        assertEquals(turnsOnTheStreamPath(ids.getFirst(), 3), byConversation.get(ids.getFirst()));
         assertEquals(turnsOnTheStreamPath(ids.get(1), 3), byConversation.get(ids.get(1)));
         assertEquals(turnsOnTheStreamPath(ids.get(2), 1), byConversation.get(ids.get(2)));
     }
@@ -173,7 +173,7 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
         assertEquals(3, byConversation.size(), byConversation::toString);
         // The workers' conversations are made first, then the warmup's, which takes one turn.
         var ids = List.copyOf(byConversation.keySet());
-        assertEquals(turnsOnTheTurnPath(ids.get(0), 3), byConversation.get(ids.get(0)));
+        assertEquals(turnsOnTheTurnPath(ids.getFirst(), 3), byConversation.get(ids.getFirst()));
         assertEquals(turnsOnTheTurnPath(ids.get(1), 3), byConversation.get(ids.get(1)));
         assertEquals(turnsOnTheTurnPath(ids.get(2), 1), byConversation.get(ids.get(2)));
     }
@@ -197,7 +197,7 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
         assertEquals(0, r.clientTtftMeanMs(), r::toString);
         var byConversation = requestsByConversation();
         var ids = List.copyOf(byConversation.keySet());
-        assertEquals(turnsOnTheTurnPath(ids.get(0), 3), byConversation.get(ids.get(0)));
+        assertEquals(turnsOnTheTurnPath(ids.getFirst(), 3), byConversation.get(ids.getFirst()));
         assertEquals(turnsOnTheTurnPath(ids.get(1), 3), byConversation.get(ids.get(1)));
     }
 

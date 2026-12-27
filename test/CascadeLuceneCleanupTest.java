@@ -212,7 +212,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
             run.save();
             return List.of(pc.id, child.id, parent.id);
         });
-        long parentConvoId = ids.get(0);
+        long parentConvoId = ids.getFirst();
         long childAgentId = ids.get(1);
         long parentAgentId = ids.get(2);
 
@@ -250,7 +250,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
             return List.of(chat.id, reused.id, inline.id);
         });
 
-        Tx.run(() -> ConversationService.deleteByIds(List.of(ids.get(0))));
+        Tx.run(() -> ConversationService.deleteByIds(List.of(ids.getFirst())));
 
         assertNull(Tx.run(() -> SubagentRun.<SubagentRun>findById(ids.get(2))), "the run goes with its chat");
         assertNotNull(Tx.run(() -> Agent.<Agent>findById(ids.get(1))),

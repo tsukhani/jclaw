@@ -104,7 +104,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
         assertEquals((long) ids.getLast(), outline.get("lastId").getAsLong());
         assertEquals(Tx.run(() -> TimezoneResolver.browserId(TimezoneResolver.appZone())), outline.get("timezone").getAsString());
         assertEquals(List.of(
-                prompt(ids.get(0), 1, 0, "Why does the Telegram webhook 404?",
+                prompt(ids.getFirst(), 1, 0, "Why does the Telegram webhook 404?",
                         "Why does the Telegram webhook 404?\nIt started after the renewal.", List.of()),
                 prompt(ids.get(3), 4, 3, "Then rotate the token", "Then rotate the token", List.of()),
                 prompt(ids.get(6), 7, 6, "", "", List.of("incident-timeline.png", "guest-faq-notes.md"))),
@@ -136,7 +136,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
         var redirect = prompt(ids.get(4), 5, 4, "Only staging, skip production.", "Only staging, skip production.",
                 List.of());
         redirect.addProperty("receivedAt", queuedAt.toString());
-        assertEquals(List.of(prompt(ids.get(0), 1, 0, "Check the three nginx configs, then summarise them.",
+        assertEquals(List.of(prompt(ids.getFirst(), 1, 0, "Check the three nginx configs, then summarise them.",
                 "Check the three nginx configs, then summarise them.", List.of()), ask, redirect), prompts);
     }
 
@@ -149,7 +149,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
         var prompts = objects(outline(seeded.conversationId()).getAsJsonArray("prompts"));
 
         var ids = seeded.messageIds();
-        assertEquals(List.of(prompt(ids.get(0), 1, 0, "Check the configs", "Check the configs", List.of()),
+        assertEquals(List.of(prompt(ids.getFirst(), 1, 0, "Check the configs", "Check the configs", List.of()),
                 prompt(ids.get(1), 2, 1, "x", "x", List.of()), prompt(ids.get(2), 3, 2, "x", "x…", List.of())), prompts);
     }
 
@@ -181,7 +181,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
 
         var ids = seeded.messageIds();
         assertEquals(6, outline.get("rows").getAsInt());
-        assertEquals(List.of(prompt(ids.get(0), 1, 0, "Check the three nginx configs, then summarise them.",
+        assertEquals(List.of(prompt(ids.getFirst(), 1, 0, "Check the three nginx configs, then summarise them.",
                         "Check the three nginx configs, then summarise them.", List.of()),
                 prompt(ids.get(5), 6, 5, "Then rotate the token", "Then rotate the token", List.of())),
                 objects(outline.getAsJsonArray("prompts")));
@@ -260,7 +260,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
         var prompts = objects(outline(seeded.conversationId()).getAsJsonArray("prompts"));
 
         var ids = seeded.messageIds();
-        assertEquals(List.of(prompt(ids.get(0), 1, 0, "x", "x", List.of()), prompt(ids.get(1), 2, 1, "x", "x…", List.of())),
+        assertEquals(List.of(prompt(ids.getFirst(), 1, 0, "x", "x", List.of()), prompt(ids.get(1), 2, 1, "x", "x…", List.of())),
                 prompts);
     }
 
@@ -278,7 +278,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
 
         var ids = seeded.messageIds();
         assertEquals(List.of(
-                prompt(ids.get(0), 1, 0, "Then rotate the token", "Then rotate the token\n\ny", List.of()),
+                prompt(ids.getFirst(), 1, 0, "Then rotate the token", "Then rotate the token\n\ny", List.of()),
                 prompt(ids.get(1), 2, 1, "Then rotate the token", "Then rotate the token…", List.of())), prompts);
     }
 
@@ -304,7 +304,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
 
         var outline = outline(seeded.conversationId());
 
-        assertEquals(json(topic(first, "Telegram webhook 404s after the renewal", 1, 2, ids.get(0), ids.get(1)),
+        assertEquals(json(topic(first, "Telegram webhook 404s after the renewal", 1, 2, ids.getFirst(), ids.get(1)),
                 topic(second, "Rotating the bot token", 3, 4, ids.get(2), ids.get(3))), outline.getAsJsonArray("topics"));
         assertFalse(outline.get("summarizing").getAsBoolean());
         assertEquals(JsonNull.INSTANCE, outline.get("unavailable"));
@@ -327,7 +327,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
         var outline = outline(seeded.conversationId());
 
         assertEquals(4, outline.get("rows").getAsInt());
-        assertEquals(json(topic(first, "The first topic", 1, 1, ids.get(0), ids.get(0)),
+        assertEquals(json(topic(first, "The first topic", 1, 1, ids.getFirst(), ids.getFirst()),
                 topic(third, "The third topic", 2, 3, ids.get(4), ids.get(5))), outline.getAsJsonArray("topics"));
         assertEquals(List.of(1, 2, 4), rows(outline));
     }

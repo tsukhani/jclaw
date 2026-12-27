@@ -73,7 +73,7 @@ class FactoryProcessTest extends UnitTest {
     /** Holds the drainer in its sink until 400 ms after {@code timeout} fires, inside the 2 s the kill waits for it. */
     private static FactoryProcess.ExecResult runWithLateDrainer(List<String> command, Duration timeout) {
         long wakeAt = System.nanoTime() + timeout.plusMillis(400).toNanos();
-        return FactoryProcess.runStreaming(command, timeout, (buf, off, len) -> {
+        return FactoryProcess.runStreaming(command, timeout, (_, _, _) -> {
             try {
                 // Late on the wall clock FactoryProcess times out on: the sink has no handle on the process to await its kill.
                 SimulatedDelay.of(Math.max(0, TimeUnit.NANOSECONDS.toMillis(wakeAt - System.nanoTime())));
@@ -180,7 +180,7 @@ class FactoryProcessTest extends UnitTest {
 
     @Test
     void aThreeArgumentRunnerStillFeedsTheSink() {
-        FactoryProcess.setRunnerForTest((List<String> c, File d, Duration t) ->
+        FactoryProcess.setRunnerForTest((List<String> _, File _, Duration _) ->
                 new FactoryProcess.ExecResult(0, "canned\n", false));
         try {
             var seen = new StringBuilder();
@@ -196,7 +196,7 @@ class FactoryProcessTest extends UnitTest {
     @Test
     void inTestModeStreamingTheInstallerIsRefusedWithoutARunner() {
         var e = assertThrows(IllegalStateException.class, () -> FactoryProcess.runStreaming(
-                List.of("/checkout/.sandcastle/install-agent.sh"), Duration.ofSeconds(5), (b, off, n) -> { }));
+                List.of("/checkout/.sandcastle/install-agent.sh"), Duration.ofSeconds(5), (_, _, _) -> { }));
         assertTrue(e.getMessage().contains("refused in test mode"), e.getMessage());
     }
 

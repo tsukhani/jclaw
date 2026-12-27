@@ -31,8 +31,8 @@ class SlackOutboundPlannerTest extends TransactionalUnitTest {
                 "Here is the shot: [capture.png](<capture.png>) as requested.", agent.name);
 
         assertEquals(1, files.size(), () -> "image must dedup to one upload, got: " + files);
-        assertEquals("capture.png", files.get(0).displayName());
-        assertTrue(files.get(0).file().exists(), "resolved file must exist");
+        assertEquals("capture.png", files.getFirst().displayName());
+        assertTrue(files.getFirst().file().exists(), "resolved file must exist");
     }
 
     @Test
@@ -43,7 +43,7 @@ class SlackOutboundPlannerTest extends TransactionalUnitTest {
         var files = SlackOutboundPlanner.fileSegments("See [the report](<report.pdf>).", agent.name);
 
         assertEquals(1, files.size());
-        assertTrue(files.get(0).file().getName().contains("report"));
+        assertTrue(files.getFirst().file().getName().contains("report"));
     }
 
     @Test

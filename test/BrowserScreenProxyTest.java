@@ -456,7 +456,7 @@ class BrowserScreenProxyTest extends UnitTest {
             assertEquals(REP_HOST_UNREACHABLE, replyTo(client, byName(CMD_CONNECT, PUBLIC_HOST, PUBLIC_PORT)));
         }
         assertEquals(2, lines.size(), lines.toString());
-        assertTrue(lines.get(0).startsWith("WARN Browser network screen: cannot reach host 1.1.1.1 through the scrape proxy: "),
+        assertTrue(lines.getFirst().startsWith("WARN Browser network screen: cannot reach host 1.1.1.1 through the scrape proxy: "),
                 lines.toString());
         assertTrue(lines.get(1).endsWith("the proxy answered CONNECT with SOCKS5 reply 5"), lines.toString());
     }

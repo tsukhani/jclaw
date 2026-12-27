@@ -261,15 +261,15 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         assertEquals(3, files.size(), files.toString());
         var tag = Pattern.quote("-t" + run);
         assertTrue(Pattern.matches(Pattern.quote(ToolImages.FOLDER + "/jf862-snap-") + "\\d{13}-\\d+" + tag + "\\.png",
-                files.get(0)), files.toString());
+                files.getFirst()), files.toString());
         assertTrue(Pattern.matches(Pattern.quote(ToolImages.FOLDER + "/jf862-snap-") + "\\d{13}-\\d+" + tag + "\\.png",
                 files.get(1)), files.toString());
         assertTrue(Pattern.matches(Pattern.quote(ToolImages.FOLDER + "/screenshot-") + "\\d{13}" + tag + "\\.png",
                 files.get(2)), files.toString());
         assertEquals(3, toolHeard.size(), toolHeard.toString());
         assertEquals("screenshot saved", toolHeard.get(1));
-        assertEquals(Set.of(ToolImages.fileLine(files.get(0)), ToolImages.fileLine(files.get(1))),
-                Set.of(toolHeard.get(0), toolHeard.get(2)));
+        assertEquals(Set.of(ToolImages.fileLine(files.getFirst()), ToolImages.fileLine(files.get(1))),
+                Set.of(toolHeard.getFirst(), toolHeard.get(2)));
         assertEquals(List.of(TaskRun.Status.COMPLETED.name(), CLOSING), Tx.run(() -> {
             TaskRun closed = TaskRun.findById(run);
             return List.of(closed.status.name(), closed.outputSummary);

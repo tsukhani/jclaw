@@ -162,7 +162,7 @@ class MemoryStoreTest extends TransactionalUnitTest {
         var core = Memory.findCore(agentId("agent-1"), 0.8, 10);
         assertEquals(2, core.size());
         // Ranked by importance DESC — high before low; the fact is excluded by category.
-        assertEquals("High core note", core.get(0).text);
+        assertEquals("High core note", core.getFirst().text);
         assertEquals("Low core note", core.get(1).text);
     }
 

@@ -147,7 +147,7 @@ class ChannelReplyOrderTest extends UnitTest {
 
     @Test
     void aStreamedTelegramReplyReachesTheChatWholeBeforeTheWaitingMessagesReply() throws Exception {
-        assertEquals(List.of("(1/2)", "(2/2)", REPLY), chatWithAMessageWaitingBehind((token, conversationId) ->
+        assertEquals(List.of("(1/2)", "(2/2)", REPLY), chatWithAMessageWaitingBehind((token, _) ->
                 AgentRunner.processInboundForAgentStreaming(agent(), "telegram", PEER, ASK,
                         id -> new TelegramStreamingSink(token, PEER, agent(), id, "private", null, null))));
     }

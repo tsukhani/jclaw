@@ -417,7 +417,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
                 new DirectLuceneMessageSearchRepository());
         try {
             var outcome = fillCase(store, "vec-guest-fill-lucene", "widget gadget sprocket");
-            assertEquals(outcome.get(1), outcome.get(0));
+            assertEquals(outcome.get(1), outcome.getFirst());
         } finally {
             MessageSearchTestHooks.setRepository(null);
         }
@@ -429,7 +429,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
                 new DirectLuceneMessageSearchRepository());
         try {
             var outcome = fillCase(new JpaMemoryStore(false, false), "vec-guest-fill-keyword", "widget gadget sprocket");
-            assertEquals(outcome.get(1), outcome.get(0));
+            assertEquals(outcome.get(1), outcome.getFirst());
         } finally {
             MessageSearchTestHooks.setRepository(null);
         }
@@ -439,7 +439,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
     void theVectorLegAloneFillsTheLimitPastAnotherCustomersNearerMemories() {
         // No stored text shares a word with the query, so the keyword leg returns nothing.
         var outcome = fillCase(store, "vec-guest-fill-vector", NONSENSE_QUERY);
-        assertEquals(outcome.get(1), outcome.get(0));
+        assertEquals(outcome.get(1), outcome.getFirst());
     }
 
     @Test
@@ -447,7 +447,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
         // No search backend installed: keyword recall is the substring scan, which reads in id order.
         MessageSearchTestHooks.setRepository(null);
         var outcome = fillCase(new JpaMemoryStore(false, false), "vec-guest-fill-like", "widget");
-        assertEquals(outcome.get(1), outcome.get(0));
+        assertEquals(outcome.get(1), outcome.getFirst());
     }
 
     // --- JF-1060: on a guest's turn of main, the owner's memories are excluded before ranking ---
@@ -503,7 +503,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
                 new DirectLuceneMessageSearchRepository());
         try {
             var outcome = mainGuestFillCase(store, "widget gadget sprocket");
-            assertEquals(outcome.get(1), outcome.get(0));
+            assertEquals(outcome.get(1), outcome.getFirst());
         } finally {
             MessageSearchTestHooks.setRepository(null);
         }
@@ -515,7 +515,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
                 new DirectLuceneMessageSearchRepository());
         try {
             var outcome = mainGuestFillCase(new JpaMemoryStore(false, false), "widget gadget sprocket");
-            assertEquals(outcome.get(1), outcome.get(0));
+            assertEquals(outcome.get(1), outcome.getFirst());
         } finally {
             MessageSearchTestHooks.setRepository(null);
         }
@@ -524,13 +524,13 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
     @Test
     void theVectorLegAloneFillsAGuestsRecallOnMainPastTheOwnersNearerMemories() {
         var outcome = mainGuestFillCase(store, NONSENSE_QUERY);
-        assertEquals(outcome.get(1), outcome.get(0));
+        assertEquals(outcome.get(1), outcome.getFirst());
     }
 
     @Test
     void theLikeFallbackFillsAGuestsRecallOnMainPastTheOwnersEarlierMemories() {
         MessageSearchTestHooks.setRepository(null);
         var outcome = mainGuestFillCase(new JpaMemoryStore(false, false), "widget");
-        assertEquals(outcome.get(1), outcome.get(0));
+        assertEquals(outcome.get(1), outcome.getFirst());
     }
 }

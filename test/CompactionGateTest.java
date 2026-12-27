@@ -475,11 +475,11 @@ class CompactionGateTest extends TransactionalUnitTest {
                 .run(() -> rebuilt.set(CompactionGate.maybeCompactAndRebuild(agent, conv.id, Set.of(), primary, current)));
 
         assertEquals(3, frames.size(), frames.toString());
-        var start = JsonParser.parseString(frames.get(0)).getAsJsonObject().getAsJsonObject("compaction");
+        var start = JsonParser.parseString(frames.getFirst()).getAsJsonObject().getAsJsonObject("compaction");
         var progress = JsonParser.parseString(frames.get(1)).getAsJsonObject().getAsJsonObject("compaction");
         var done = JsonParser.parseString(frames.get(2)).getAsJsonObject().getAsJsonObject("compaction");
         assertEquals("start", start.get("phase").getAsString());
-        assertTrue(start.get("rows").getAsInt() > 0, frames.get(0));
+        assertTrue(start.get("rows").getAsInt() > 0, frames.getFirst());
         assertEquals("progress", progress.get("phase").getAsString());
         assertEquals(start.get("rows").getAsInt(), progress.get("total").getAsInt());
         assertEquals(progress.get("total").getAsInt(), progress.get("done").getAsInt(), "the one summary call reaches the tail");

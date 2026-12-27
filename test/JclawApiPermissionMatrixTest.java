@@ -209,7 +209,7 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
             }
             inTable = true;
             var cells = Arrays.stream(line.substring(1, line.length() - 1).split("\\|")).map(String::strip).toList();
-            if (cells.get(0).equals("What") || cells.get(0).startsWith("---")) continue;
+            if (cells.getFirst().equals("What") || cells.getFirst().startsWith("---")) continue;
             rows.add(String.join(" | ", cells));
         }
         return rows;

@@ -150,7 +150,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "A red bicycle.", false, List.of(), null,
                 false), outcome);
         assertEquals(3, bodies.size());
-        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(1)), "round 2 first sent the image");
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)), "the resend carries no image");
         assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(2)));
@@ -175,7 +175,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "A red bicycle.", false, List.of(), null,
                 false), outcome);
         assertEquals(2, bodies.size());
-        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)));
         assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(1)));
         assertEquals(List.of("user: " + ASK, "assistant: A red bicycle."), rowsAfterTheSeededExchange(convo.id));
@@ -197,8 +197,8 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "A red bicycle.", false, List.of(), null,
                 false), outcome);
         assertEquals(1, bodies.size());
-        assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)), "no image_url is sent");
-        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(0)));
+        assertEquals(List.of("text"), mediaPartTypes(bodies.getFirst()), "no image_url is sent");
+        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.getFirst()));
         assertEquals(List.of("provider=%s model=%s outcome=not_attempted sent_as=caption".formatted(provider, MODEL)),
                 imagePassthroughLines(events));
     }
@@ -212,7 +212,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         var events = new ArrayList<EventLogger.Captured>();
         captured(events, () -> runOnCallerThread(convo, true));
 
-        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("provider=%s model=%s outcome=accepted sent_as=pixels".formatted(provider, MODEL)),
                 imagePassthroughLines(events));
     }
@@ -244,7 +244,7 @@ class StreamedTurnRoundsTest extends UnitTest {
 
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "A red bicycle.", false, List.of(), null,
                 false), outcome);
-        assertEquals(PICTURE_QUESTION + CANNOT_OPEN_DOCUMENT + captionBlock(both), mediaText(bodies.get(0)));
+        assertEquals(PICTURE_QUESTION + CANNOT_OPEN_DOCUMENT + captionBlock(both), mediaText(bodies.getFirst()));
     }
 
     @Test
@@ -289,7 +289,7 @@ class StreamedTurnRoundsTest extends UnitTest {
 
         assertFailed(outcome, convo.id, IMAGE_REFUSAL);
         assertEquals(1, bodies.size(), "the model was sent the caption already");
-        assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("provider=%s model=%s outcome=error sent_as=caption error_tag=ClientError:4xx"
                 .formatted(blind, MODEL)), imagePassthroughLines(events));
     }
@@ -324,8 +324,8 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "At noon.", false, List.of(), null, false),
                 outcome);
         assertEquals(1, bodies.size());
-        assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)), "no input_audio is sent");
-        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(0)));
+        assertEquals(List.of("text"), mediaPartTypes(bodies.getFirst()), "no input_audio is sent");
+        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.getFirst()));
         assertEquals(List.of("provider=%s model=%s outcome=not_attempted sent_as=transcript transcript_awaited=true"
                 .formatted(provider, MODEL)), audioPassthroughLines(events));
     }
@@ -339,7 +339,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         var events = new ArrayList<EventLogger.Captured>();
         captured(events, () -> runOnCallerThread(convo, true));
 
-        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("provider=%s model=%s outcome=accepted sent_as=audio transcript_awaited=false"
                 .formatted(provider, MODEL)), audioPassthroughLines(events));
     }
@@ -356,7 +356,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "At noon.", false, List.of(), null, false),
                 outcome);
         assertEquals(2, bodies.size());
-        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.getFirst()));
         assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(1)));
         assertEquals(List.of("provider=%s model=%s outcome=downgraded sent_as=transcript transcript_awaited=true"
                 .formatted(provider, MODEL)), audioPassthroughLines(events));
@@ -479,7 +479,7 @@ class StreamedTurnRoundsTest extends UnitTest {
             assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "At noon.", false, List.of(), null,
                     false), outcome);
             assertEquals(2, bodies.size());
-            assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+            assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.getFirst()));
             assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)));
             assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(1)));
             assertNull(whisperFailure.get());
@@ -532,7 +532,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Both understood.", false, List.of(), null,
                 false), outcome);
         assertEquals(2, bodies.size());
-        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)), "the picture went as its caption");
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.getFirst()), "the picture went as its caption");
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)), "the transcript did not bring the image back");
         assertEquals(PICTURE_QUESTION + transcriptBlock(both) + captionBlock(both), mediaText(bodies.get(1)));
     }
@@ -717,7 +717,7 @@ class StreamedTurnRoundsTest extends UnitTest {
                 false), outcome);
         assertEquals(List.of(MODEL, MODEL, FALLBACK_MODEL), models(),
                 "the model that refused the image is sent its caption before the router's next model is asked");
-        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)));
         assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(1)));
         assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(2)));
@@ -758,7 +758,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Both understood.", false, List.of(), null,
                 false), outcome);
         assertEquals(3, bodies.size());
-        assertEquals(List.of("text", "image_url", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url", "input_audio"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(1)), "the next model takes no audio");
         assertEquals(PICTURE_QUESTION + transcriptBlock(both) + "\n[The image above is in your workspace at \""
                 + workspacePath(both, MessageAttachment.KIND_IMAGE) + "\"]", mediaText(bodies.get(1)));
@@ -777,7 +777,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "A red bicycle.", false, List.of(), null,
                 false), outcome);
         assertEquals(List.of(MODEL, FALLBACK_MODEL, MODEL), models());
-        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(1)), "the fallback gets the picture itself");
         assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(2)));
     }
@@ -793,7 +793,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "At noon.", false, List.of(), null, false),
                 outcome);
         assertEquals(List.of(MODEL, FALLBACK_MODEL, MODEL), models());
-        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(1)), "the fallback gets the voice note itself");
         assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(2)));
     }
@@ -815,7 +815,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Both understood.", false, List.of(), null,
                 false), outcome);
         assertEquals(3, bodies.size());
-        assertEquals(List.of("text", "image_url", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url", "input_audio"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(1)), "the next model takes no audio");
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)), "the agent's fallback takes neither");
         assertEquals(PICTURE_QUESTION + transcriptBlock(both) + captionBlock(both), mediaText(bodies.get(2)));
@@ -833,7 +833,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "A red bicycle.", false, List.of(), null,
                 false), outcome);
         assertEquals(2, bodies.size());
-        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)), "the model with vision got the image");
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.getFirst()), "the model with vision got the image");
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)));
         assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(1)));
     }

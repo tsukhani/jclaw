@@ -57,7 +57,7 @@ class PagedJpqlQueryTest extends TransactionalUnitTest {
 
         assertEquals(4L, first.total());
         assertEquals(4L, second.total());
-        assertNotEquals(first.rows().get(0).id, second.rows().get(0).id,
+        assertNotEquals(first.rows().getFirst().id, second.rows().getFirst().id,
                 "offset must return a different window");
     }
 
@@ -95,7 +95,7 @@ class PagedJpqlQueryTest extends TransactionalUnitTest {
 
         assertEquals(2L, page.total());
         assertEquals(2, page.rows().size());
-        assertNotNull(page.rows().get(0).agent, "JOIN FETCH eagerly loads the agent");
+        assertNotNull(page.rows().getFirst().agent, "JOIN FETCH eagerly loads the agent");
     }
 
     @Test

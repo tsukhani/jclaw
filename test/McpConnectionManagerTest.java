@@ -1070,7 +1070,7 @@ class McpConnectionManagerTest extends UnitTest {
             AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> initSessions.size() >= 2
                     && McpConnectionManager.status(name) == McpServer.Status.CONNECTED);
             assertEquals(2, initSessions.size(), "the session loss must reconnect: " + initSessions);
-            assertEquals(Optional.empty(), initSessions.get(0));
+            assertEquals(Optional.empty(), initSessions.getFirst());
             assertEquals(Optional.empty(), initSessions.get(1), "the reconnect must not resend the old session id");
             awaitState(name, McpServer.Status.CONNECTED, 10);
             assertFalse(McpConnectionManager.callTool(name, "t", new JsonObject()).isError());
@@ -1146,7 +1146,7 @@ class McpConnectionManagerTest extends UnitTest {
                     .<EventLog>fetch();
             assertFalse(unregEvents.isEmpty(),
                     "MCP_TOOL_UNREGISTER event must be persisted on stop");
-            assertEquals("Removed 1 MCP allowlist row(s) for server 'fixture'", unregEvents.get(0).message);
+            assertEquals("Removed 1 MCP allowlist row(s) for server 'fixture'", unregEvents.getFirst().message);
         });
     }
 
@@ -1199,7 +1199,7 @@ class McpConnectionManagerTest extends UnitTest {
                     .<EventLog>fetch();
             assertFalse(events.isEmpty(),
                     "successful invoke must log an MCP_TOOL_INVOKE row at INFO");
-            var ev = events.get(events.size() - 1);
+            var ev = events.getLast();
             assertEquals("fixture/echo by 'alpha' [allowed]", ev.message);
             assertTrue(ev.details.contains("world"), "details must carry args JSON");
         });

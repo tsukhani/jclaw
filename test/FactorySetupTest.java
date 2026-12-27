@@ -32,7 +32,7 @@ class FactorySetupTest extends UnitTest {
     @BeforeEach
     void setup() {
         FactoryHome.setHomeForTest(home);
-        FactoryProcess.setRunnerForTest((List<String> command, File dir, Duration timeout) -> {
+        FactoryProcess.setRunnerForTest((List<String> command, File _, Duration _) -> {
             var joined = String.join(" ", command);
             return replies.entrySet().stream().filter(e -> joined.startsWith(e.getKey())).findFirst()
                     .map(Map.Entry::getValue).orElseGet(() -> new FactoryProcess.ExecResult(0, "", false));
@@ -148,7 +148,7 @@ class FactorySetupTest extends UnitTest {
 
     @Test
     void aProbeThatThrowsIsUnknown() {
-        FactoryProcess.setRunnerForTest((List<String> c, File d, Duration t) -> {
+        FactoryProcess.setRunnerForTest((List<String> _, File _, Duration _) -> {
             throw new IllegalStateException("boom");
         });
         var p = prerequisites("Mac OS X");
@@ -166,8 +166,8 @@ class FactorySetupTest extends UnitTest {
     void nodeBoundary() {
         for (var c : List.of(List.of("v24.0.0", FactorySetup.OK), List.of("v25.1.0", FactorySetup.OK),
                 List.of("v23.9.9", FactorySetup.MISSING))) {
-            replies.put("node", new FactoryProcess.ExecResult(0, c.get(0) + "\n", false));
-            assertEquals(c.get(1), prerequisites("Mac OS X").get("node").state(), c.get(0));
+            replies.put("node", new FactoryProcess.ExecResult(0, c.getFirst() + "\n", false));
+            assertEquals(c.get(1), prerequisites("Mac OS X").get("node").state(), c.getFirst());
         }
     }
 

@@ -163,7 +163,7 @@ class ApiConversationMessageReadsTest extends FunctionalTest {
         assertEquals("subagent_announce", announce.get("messageKind").getAsString());
         assertEquals(List.of("metadata"), strings(announce.getAsJsonArray("cut")));
         var ids = s.messageIds();
-        assertEquals("Messages " + ids.get(0) + ", " + ids.get(1) + ", " + ids.get(2) + " are cut at " + BOUND
+        assertEquals("Messages " + ids.getFirst() + ", " + ids.get(1) + ", " + ids.get(2) + " are cut at " + BOUND
                         + " characters; GET /api/conversations/" + s.conversationId()
                         + "/messages/{messageId} returns one whole.",
                 resp.getHeader(RequestPrincipal.AGENT_NOTE_HEADER));
@@ -378,7 +378,7 @@ class ApiConversationMessageReadsTest extends FunctionalTest {
     @Test
     void anotherAgentIsRefusedTheMessage() {
         var s = seed(1, m -> m.content = "private");
-        var alien = seed(0, m -> {});
+        var alien = seed(0, _ -> {});
 
         var resp = asAgent(alien.agentId(),
                 "/api/conversations/" + s.conversationId() + "/messages/" + s.messageIds().getFirst());

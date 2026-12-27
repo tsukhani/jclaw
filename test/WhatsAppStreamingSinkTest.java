@@ -108,7 +108,7 @@ class WhatsAppStreamingSinkTest extends UnitTest {
         var failure = new LlmErrorTemplates.Failure(
                 LlmErrorTemplates.Remedy.QUOTA_EXHAUSTED, "openrouter", "gpt-4.1", null, null);
         sink.errorFallback(new LlmProvider.LlmException.ClientError("HTTP 402 from openrouter", failure));
-        var sent = ch.sent.get(0);
+        var sent = ch.sent.getFirst();
         assertFalse(sent.contains("openrouter"), sent);
         assertFalse(sent.contains("gpt-4.1"), sent);
         assertFalse(sent.toLowerCase().contains("credit"), sent);
@@ -123,7 +123,7 @@ class WhatsAppStreamingSinkTest extends UnitTest {
         // JCLAW-1133: a 3-part notice, plain — WhatsApp formatting is its own dialect, so the
         // renderer emits none. The old assertion pinned the word "error", which the template
         // deliberately avoids: naming what broke beats labeling it.
-        var sent = ch.sent.get(0);
+        var sent = ch.sent.getFirst();
         assertTrue(sent.contains("What broke"), sent);
         assertTrue(sent.contains("How to retry"), sent);
         assertFalse(sent.contains("**"), "no markdown on the plain path: " + sent);

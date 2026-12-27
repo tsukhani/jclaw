@@ -456,7 +456,7 @@ final class SkillKeyFinder {
                 var onLine = SkillValueFiles.hostVariables(line.strip());
                 // By where each value starts, so a line setting thousands is not searched once per value.
                 variables = onLine == null ? null : onLine.stream().collect(Collectors.toUnmodifiableMap(
-                        SkillValueFiles.HostVariable::start, v -> v, (first, later) -> first));
+                        SkillValueFiles.HostVariable::start, v -> v, (first, _) -> first));
             }
             var at = !span.exact() || variables == null ? null : variables.get(span.start() - valuesFrom);
             var variable = at != null && valuesFrom + at.end() == span.end() ? at : null;
@@ -485,7 +485,7 @@ final class SkillKeyFinder {
             if (named == null) continue;
             var run = named.run();
             if (taken == null) {
-                taken = masked.stream().collect(Collectors.toMap(Span::start, s -> s, (a, b) -> a, TreeMap::new));
+                taken = masked.stream().collect(Collectors.toMap(Span::start, s -> s, (a, _) -> a, TreeMap::new));
             }
             // An element inside another's text, in a CDATA section or a comment, is part of that value: replace and
             // coversAll walk the spans in order, so none may overlap another. An attribute's value the redactor

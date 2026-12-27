@@ -158,7 +158,7 @@ public final class CoverageReport {
                     && e.type().equals(q.types().getFirst()) && (!"occurs".equals(facet) || e.occurs() != null));
         }
         for (var r : c.relations()) {
-            if (!asserted(r, relation) || !endpoints(c, r, q.types().get(0), q.types().get(1))) continue;
+            if (!asserted(r, relation) || !endpoints(c, r, q.types().getFirst(), q.types().get(1))) continue;
             if (facet == null || claimPresent(c, r, facet, schema)) return true;
         }
         return false;
@@ -200,7 +200,7 @@ public final class CoverageReport {
                     int memories = count(counted, h -> h.labels().relations().stream()
                             .anyMatch(r -> asserted(r, relation) && endpoints(h.labels(), r, from, to)));
                     var needing = questions == null ? List.<String>of() : questions.stream()
-                            .filter(q -> relation.equals(q.relation()) && q.types().get(0).equals(from)
+                            .filter(q -> relation.equals(q.relation()) && q.types().getFirst().equals(from)
                                     && q.types().get(1).equals(to))
                             .map(Question::id).toList();
                     if (memories > 0) covered++;

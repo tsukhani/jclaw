@@ -140,10 +140,10 @@ class ConversationDeletedDuringItsTurnTest extends FunctionalTest {
         assertEquals(2, files.size(), files.toString());
         var tag = Pattern.quote("-c" + conversation);
         assertTrue(Pattern.matches(Pattern.quote(ToolImages.FOLDER + "/jf865-snap-") + "\\d{13}-\\d+" + tag + "\\.png",
-                files.get(0)), files.toString());
+                files.getFirst()), files.toString());
         assertTrue(Pattern.matches(Pattern.quote(ToolImages.FOLDER + "/screenshot-") + "\\d{13}" + tag + "\\.png",
                 files.get(1)), files.toString());
-        assertEquals(List.of(ToolImages.fileLine(files.get(0)), "screenshot saved"), toolHeard);
+        assertEquals(List.of(ToolImages.fileLine(files.getFirst()), "screenshot saved"), toolHeard);
         assertEquals(CLOSING, Tx.run(() -> Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC",
                 conversation, MessageRole.ASSISTANT.value).<Message>first().content));
     }

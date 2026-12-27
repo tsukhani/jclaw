@@ -78,7 +78,7 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
         TelegramPollingRunnerTestHooks.setApp(fakeApp);
         // Default the health-probe to "token accepted" so nothing dials
         // api.telegram.org; individual tests override or restore the real probe.
-        TelegramPollingRunnerTestHooks.setTokenRejectedCheck(t -> false);
+        TelegramPollingRunnerTestHooks.setTokenRejectedCheck(_ -> false);
         offsetTmp = Files.createTempDirectory("jclaw-tg-dispatch-");
         System.setProperty(TelegramOffsetStore.OFFSET_PATH_PROPERTY, offsetTmp.toString());
         mock = new MockTelegramServer();

@@ -1305,7 +1305,7 @@ public final class McpConnectionManager {
      * the connection that decided the change, is still the server's.
      */
     private static boolean updateRow(Entry decidedBy, McpServer server, String change, Consumer<McpServer> write) {
-        return updateRow(server, change, row -> connections.get(server.name) == decidedBy, write);
+        return updateRow(server, change, _ -> connections.get(server.name) == decidedBy, write);
     }
 
     /**

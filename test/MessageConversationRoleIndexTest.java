@@ -59,7 +59,7 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
         login();
 
         var plans = messagePlansOf(() -> {
-            var row = listRow(ids.get(0));
+            var row = listRow(ids.getFirst());
             assertEquals(EXCHANGES_PER_CONVERSATION, row.get("userPromptCount").getAsInt());
             assertEquals(ROWS_PER_EXCHANGE * EXCHANGES_PER_CONVERSATION, row.get("messageRowCount").getAsInt());
         });
@@ -74,7 +74,7 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
         login();
 
         var plans = messagePlansOf(() -> {
-            var body = JsonParser.parseString(getContent(GET("/api/conversations/" + ids.get(0)))).getAsJsonObject();
+            var body = JsonParser.parseString(getContent(GET("/api/conversations/" + ids.getFirst()))).getAsJsonObject();
             assertEquals(EXCHANGES_PER_CONVERSATION, body.get("userPromptCount").getAsInt());
         });
 
@@ -88,7 +88,7 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
         var ids = seedUsedConversations();
 
         var plans = messagePlansOf(() -> assertEquals(ids.get(2),
-                Tx.run(() -> MemoryAutoCapture.latestUserMessageId(ids.get(0)))));
+                Tx.run(() -> MemoryAutoCapture.latestUserMessageId(ids.getFirst()))));
 
         assertEquals(ROLE_INDEX, planOf(plans, sql -> sql.contains("role=? and (m1_0.message_kind is null")),
                 plans.toString());
@@ -99,7 +99,7 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
         var ids = seedUsedConversations();
 
         var plans = messagePlansOf(() -> assertFalse(ConversationService.appendStopMarkerIfUnanswered(
-                ids.get(0), ConversationTurnStream.Unsaved.NONE), "the conversation's newest request is answered"));
+                ids.getFirst(), ConversationTurnStream.Unsaved.NONE), "the conversation's newest request is answered"));
 
         assertEquals(ROLE_INDEX, planOf(plans, sql -> sql.contains("subagent_run_id is null order by")),
                 plans.toString());
@@ -109,7 +109,7 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
     void theRoutersPriorUserMessageReadsTheConversationRoleIndex() throws SQLException {
         var ids = seedUsedConversations();
 
-        var plans = messagePlansOf(() -> Tx.run(() -> TurnRouting.readPriorTurn(ids.get(0), null)));
+        var plans = messagePlansOf(() -> Tx.run(() -> TurnRouting.readPriorTurn(ids.getFirst(), null)));
 
         assertEquals(ROLE_INDEX, planOf(plans, sql -> sql.contains("created_at<? and (m1_0.message_kind is null")),
                 plans.toString());
@@ -122,7 +122,7 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
         var plans = messagePlanTextsOf(() -> assertNotNull(InboundRecoverySweep.previousRunStopped(AppClock.now())));
 
         assertFalse(plans.isEmpty(), "the lookup sent no statement to the message table");
-        plans.forEach((sql, plan) -> {
+        plans.forEach((_, plan) -> {
             assertEquals("IDX_MESSAGE_ROLE_CREATED", indexOf(plan), plan);
             // Without it H2 reads every row of the role from the same index, 75,000 of them on a used install.
             assertTrue(plan.contains("/* index sorted */"), plan);
@@ -183,7 +183,7 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
     /** Each statement {@code action} sent that reads the {@code message} table, and the index its plan reads. */
     private static Map<String, String> messagePlansOf(Runnable action) throws SQLException {
         var plans = messagePlanTextsOf(action);
-        plans.replaceAll((sql, plan) -> indexOf(plan));
+        plans.replaceAll((_, plan) -> indexOf(plan));
         return plans;
     }
 

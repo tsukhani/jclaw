@@ -46,7 +46,7 @@ class ChromeBridgeTest extends UnitTest {
             ChromeBridge.call("tabs_list", new JsonObject());
             ChromeBridge.call("tabs_list", new JsonObject());
 
-            assertNotEquals(fake.sent.get(0).get("id").getAsLong(), fake.sent.get(1).get("id").getAsLong());
+            assertNotEquals(fake.sent.getFirst().get("id").getAsLong(), fake.sent.get(1).get("id").getAsLong());
         });
     }
 

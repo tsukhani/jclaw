@@ -1209,9 +1209,9 @@ class ApiProvidersControllerTest extends FunctionalTest {
 
         assertIsOk(resp);
         assertEquals(json("{\"provider\":\"test-provider\",\"removed\":\"vendor/m\",\"count\":1,\"clearedChats\":["
-                + named.get(0) + "," + named.get(1) + "]}"), json(getContent(resp)));
+                + named.getFirst() + "," + named.get(1) + "]}"), json(getContent(resp)));
         assertEquals(Arrays.asList(null, null, "test-provider/vendor/b", "other/vendor/m"),
-                chatChoices(named.get(0), named.get(1), otherModel, otherProvider));
+                chatChoices(named.getFirst(), named.get(1), otherModel, otherProvider));
     }
 
     private static void seedModels(String json) {

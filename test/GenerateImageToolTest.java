@@ -74,7 +74,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
 
         assertEquals(1, result.attachments().size(),
                 "a successful generation must carry the image on the result");
-        var image = result.attachments().get(0);
+        var image = result.attachments().getFirst();
         assertArrayEquals(REPLICATE_PNG, image.bytes());
         assertEquals("image/png", image.mimeType());
         assertTrue(image.metadata().contains("a red bicycle"), image.metadata());
@@ -89,7 +89,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
         var result = new GenerateImageTool().executeRich(
                 "{\"prompt\":\"a kite\",\"aspect_ratio\":\"16:9\"}", agent());
 
-        var meta = result.attachments().get(0).metadata();
+        var meta = result.attachments().getFirst().metadata();
         assertTrue(meta.contains("\"width\":1536"), meta);
         assertTrue(meta.contains("\"height\":864"), meta);
     }
@@ -149,7 +149,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
                 null, "[]", List.of(new GeneratedAttachment(bytes, "image/png", meta)), null);
         // JCLAW-228: the sink returns the persisted rows so the runner can ship them on the live SSE frame.
         assertEquals(1, returned.size(), "the sink must return the persisted attachment for the live tool_call frame");
-        assertTrue(returned.get(0).generated);
+        assertTrue(returned.getFirst().generated);
 
         var att = (MessageAttachment) MessageAttachment.find("generated = ?1", true).first();
         assertNotNull(att, "a generated attachment must be persisted onto the assistant turn");
@@ -213,7 +213,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
 
         assertEquals(1, result.attachments().size(), result.text());
         assertEquals(List.of("/models/" + CATALOGED + "/predictions"), predictionPaths());
-        var meta = result.attachments().get(0).metadata();
+        var meta = result.attachments().getFirst().metadata();
         assertTrue(meta.contains("replicate:" + CATALOGED), meta);
         assertEquals(CONFIGURED, ConfigService.get("imagegen.replicate.model"),
                 "a per-call model must never rewrite the instance-wide setting");

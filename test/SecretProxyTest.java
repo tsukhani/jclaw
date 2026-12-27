@@ -105,9 +105,9 @@ class SecretProxyTest extends UnitTest {
         post("text/plain", "key " + placeholder);
 
         var seen = stub.received;
-        assertEquals("/echo?apikey=p%40ss%20w%26rd%221%2F%C3%A9%2B", seen.get(0).target());
+        assertEquals("/echo?apikey=p%40ss%20w%26rd%221%2F%C3%A9%2B", seen.getFirst().target());
         assertEquals("Basic " + Base64.getEncoder().encodeToString(("admin:" + VALUE).getBytes(StandardCharsets.UTF_8)),
-                seen.get(0).header("Authorization"));
+                seen.getFirst().header("Authorization"));
         assertEquals("{\"password\":\"p@ss w&rd\\\"1/é+\"}", seen.get(1).bodyText());
         assertEquals("user=admin&passwd=" + URLEncoder.encode(VALUE, StandardCharsets.UTF_8), seen.get(2).bodyText());
         assertEquals("key " + VALUE, seen.get(3).bodyText());
@@ -442,7 +442,7 @@ class SecretProxyTest extends UnitTest {
 
         var download = new StringBuilder();
         for (int i = 0; i < 300; i++) download.append("x".repeat(16_381 + i % 7)).append(VALUE);
-        stub.route("/download", r -> download.toString().getBytes(StandardCharsets.UTF_8));
+        stub.route("/download", _ -> download.toString().getBytes(StandardCharsets.UTF_8));
         try (var r = client.newCall(new Request.Builder().url(url(SecretProxyFixture.BOUND, "/download")).build()).execute()) {
             assertEquals(download.toString().replace(VALUE, placeholder), text(r));
         }

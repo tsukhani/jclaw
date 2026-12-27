@@ -282,9 +282,9 @@ class TelegramEntityParseTest extends UnitTest {
                 "sticker note must carry emoji + set name, got: " + msg.text());
         assertEquals(1, msg.attachments().size(),
                 "a static sticker should stage one WEBP image attachment");
-        assertEquals("STK1", msg.attachments().get(0).telegramFileId());
+        assertEquals("STK1", msg.attachments().getFirst().telegramFileId());
         assertEquals(MessageAttachment.KIND_IMAGE,
-                msg.attachments().get(0).kind(),
+                msg.attachments().getFirst().kind(),
                 "static sticker stages as KIND_IMAGE");
     }
 

@@ -340,7 +340,7 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
         var expected = new TreeSet<>(fromWeb);
         expected.remove("jclaw_api");
         expected.remove("agent_spawn");
-        assertEquals(expected, catalogTools(chatPrompts.get(0)), "a hosted app's compacted turn");
+        assertEquals(expected, catalogTools(chatPrompts.getFirst()), "a hosted app's compacted turn");
     }
 
     private static Conversation seededConversation(Agent agent, String channel, String peerId) {

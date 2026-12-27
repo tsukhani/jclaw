@@ -105,12 +105,12 @@ class SlackFileUploaderTest extends UnitTest {
         IMPL_FIELD.set(null, fake);
         openDmFor.clear();
         listedNames.clear();
-        DmOpener opener = (botToken, userId) -> {
+        DmOpener opener = (_, userId) -> {
             openDmFor.add(userId);
             return new ChannelResolution(dmChannel, dmChannel == null ? "dm_open_failed" : null);
         };
         DM_OPENER_FIELD.set(null, opener);
-        ChannelLister lister = (botToken, name) -> {
+        ChannelLister lister = (_, name) -> {
             listedNames.add(name);
             return new ChannelLookup(new ChannelInfo("C0NAMED123", true), null);
         };

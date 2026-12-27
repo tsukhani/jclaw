@@ -80,14 +80,14 @@ class GraphCasesConformanceTest extends UnitTest {
         if (relations(cases, (c, r) -> !r.noise() && c.scoredStatus(r, SCHEMA).equals(GraphCases.ENDED)) < 75) {
             out.add("at least 75 ended relations");
         }
-        if (relations(cases, (c, r) -> r.status().equals(GraphCases.DENIED)) < 100) out.add("at least 100 denied relations");
-        if (relations(cases, (c, r) -> r.status().equals(GraphCases.UNASSERTED)) < 50) {
+        if (relations(cases, (_, r) -> r.status().equals(GraphCases.DENIED)) < 100) out.add("at least 100 denied relations");
+        if (relations(cases, (_, r) -> r.status().equals(GraphCases.UNASSERTED)) < 50) {
             out.add("at least 50 unasserted relations");
         }
-        long times = relations(cases, (c, r) -> r.valid() != null)
+        long times = relations(cases, (_, r) -> r.valid() != null)
                 + cases.stream().flatMap(c -> c.entities().stream()).filter(e -> e.occurs() != null).count();
         if (times < 105) out.add("at least 105 time values");
-        if (relations(cases, (c, r) -> r.valence() != null) < 35) out.add("at least 35 valence values");
+        if (relations(cases, (_, r) -> r.valence() != null) < 35) out.add("at least 35 valence values");
         var used = new HashSet<String>();
         for (var c : cases) {
             c.dates().forEach(d -> used.addAll(shapes(d.value())));
@@ -399,7 +399,7 @@ class GraphCasesConformanceTest extends UnitTest {
     void aGuestCaseRelatedToTheOperatorIsRefused() throws Exception {
         var guests = committed().stream().filter(GraphCasesConformanceTest::guest)
                 .filter(c -> !c.relations().isEmpty()).toList();
-        var related = guests.get(0);
+        var related = guests.getFirst();
         var person = related.entities().getFirst();
         var withOperator = new Case(related.id(), related.tags(), related.text(), related.entities(),
                 List.of(Relation.of(GraphCases.OPERATOR, "family_of", person.id())), related.negatives());

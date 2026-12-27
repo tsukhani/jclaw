@@ -67,7 +67,7 @@ class MemoryAutoCaptureDeferredEmbeddingTest extends TransactionalUnitTest {
     @Test
     void captureStoresTheRowAndEmbedsItAfterTheWriteTx() {
         var agent = agentId("cap-defer");
-        MemoryAutoCapture.Extractor extractor = msgs ->
+        MemoryAutoCapture.Extractor extractor = _ ->
                 "{\"memories\":[{\"text\":\"" + FACT + "\",\"category\":\"fact\",\"importance\":0.6}]}";
 
         var result = MemoryAutoCapture.capture(agent, "cap-defer",

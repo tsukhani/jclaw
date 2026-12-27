@@ -466,7 +466,7 @@ class MessageHydratorTest extends TransactionalUnitTest {
 
         var messages = MessageHydrator.buildMessages("SP", fresh).messages();
         assertEquals(5, messages.size());
-        assertEquals(MessageRole.SYSTEM.value, messages.get(0).role());
+        assertEquals(MessageRole.SYSTEM.value, messages.getFirst().role());
         assertEquals(MessageRole.USER.value, messages.get(1).role());
         assertEquals(MessageRole.ASSISTANT.value, messages.get(2).role());
         assertEquals(MessageRole.TOOL.value, messages.get(3).role());

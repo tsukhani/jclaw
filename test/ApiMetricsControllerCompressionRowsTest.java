@@ -476,7 +476,7 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
         assertEquals(newestFirst(ids, 1, 6), ids(five));
         assertEquals(ids.get(1).longValue(), five.get("nextBefore").getAsLong());
         var rest = read("/api/metrics/compression/rows" + SINCE + "&limit=5&before=" + ids.get(1));
-        assertEquals(List.of(ids.get(0)), ids(rest));
+        assertEquals(List.of(ids.getFirst()), ids(rest));
         assertTrue(rest.get("nextBefore").isJsonNull(), "no cursor on the last page: " + rest);
     }
 

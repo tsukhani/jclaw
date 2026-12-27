@@ -144,7 +144,7 @@ class StealthNetworkScreenTest extends UnitTest {
                 fail("the stealth renders did not finish in 240 s");
             }
             var stdout = Files.readString(output, StandardCharsets.UTF_8);
-            var answer = stdout.lines().filter(l -> l.startsWith("PROBE:")).reduce((a, b) -> b);
+            var answer = stdout.lines().filter(l -> l.startsWith("PROBE:")).reduce((_, b) -> b);
             assertTrue(answer.isPresent(), "the driver printed no answer; exit " + proc.exitValue() + ": " + stdout);
             var result = JsonParser.parseString(answer.get().substring("PROBE:".length())).getAsJsonObject();
             if (result.has("error")) {

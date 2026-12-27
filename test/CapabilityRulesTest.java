@@ -97,7 +97,7 @@ class CapabilityRulesTest extends UnitTest {
      */
     @Test
     void onlyFrozenHoldersSpawnOsProcesses() {
-        assertFloor(sourceFilesAccessing(PROCESS_SPAWN, javaClass -> true),
+        assertFloor(sourceFilesAccessing(PROCESS_SPAWN, _ -> true),
                 FROZEN_PROCESS_SPAWNER_FILES, "process-spawning source files");
 
         ArchRule rule = noClasses()
@@ -437,7 +437,7 @@ class CapabilityRulesTest extends UnitTest {
     private static String renderPath(Map<String, String> parent, String from, JavaMethod root) {
         var chain = new ArrayList<String>();
         for (String at = from; at != null; at = parent.get(at)) {
-            chain.add(0, at);
+            chain.addFirst(at);
             if (at.equals(root.getFullName())) break;
         }
         return String.join(" -> ", chain);
@@ -871,7 +871,7 @@ class CapabilityRulesTest extends UnitTest {
         assertTrue(missing.isEmpty(), missing + " is gone, so this rule would pass while guarding nothing. "
                 + "Point GRAPH_STORE_METHODS at the methods that now hand out the raw records");
         // The allowed callers prove the predicate still matches something.
-        assertFloor(sourceFilesAccessing(GRAPH_STORE_READ, c -> true), 1, "GraphStore read/update/index callers");
+        assertFloor(sourceFilesAccessing(GRAPH_STORE_READ, _ -> true), 1, "GraphStore read/update/index callers");
 
         ArchRule rule = noClasses()
                 .that().resideOutsideOfPackages("memory.graph..", "services.grapheval..")
@@ -998,7 +998,7 @@ class CapabilityRulesTest extends UnitTest {
         private String folder = "archunit_store";
 
         Allowlist(String fileName, Map<String, String> overrides) {
-            this.files = new TextFileBasedViolationStore(description -> fileName);
+            this.files = new TextFileBasedViolationStore(_ -> fileName);
             this.fileName = fileName;
             this.overrides = overrides;
         }

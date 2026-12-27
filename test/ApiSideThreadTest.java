@@ -237,7 +237,7 @@ class ApiSideThreadTest extends FunctionalTest {
 
             var held = SideThreads.of(chat.conversationId());
             var exchanges = new JsonArray();
-            exchanges.add(exchangeJson(held.get(0).id(), ASK, HeldModel.REPLY, held.get(0).askedAt().toString()));
+            exchanges.add(exchangeJson(held.getFirst().id(), ASK, HeldModel.REPLY, held.getFirst().askedAt().toString()));
             exchanges.add(exchangeJson(held.get(1).id(), "When does it run?", HeldModel.REPLY,
                     held.get(1).askedAt().toString()));
             var expected = new JsonObject();

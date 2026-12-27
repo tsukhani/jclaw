@@ -181,12 +181,12 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
                 if (key.startsWith("r") || key.startsWith("n") || key.startsWith("e")) {
                     boolean yes;
                     if (key.startsWith("e")) {
-                        var event = c.entityAt(spans.get(0));
+                        var event = c.entityAt(spans.getFirst());
                         var label = dateLabel(c, spans.get(1));
                         yes = event != null && event.occurs() != null && label != null
                                 && label.equals(EdtfInterval.parse(event.occurs()).toString());
                     } else {
-                        var r = labeled(c, rules, spans.get(0), spans.get(1), key.startsWith("n"));
+                        var r = labeled(c, rules, spans.getFirst(), spans.get(1), key.startsWith("n"));
                         yes = r != null && (r.denied() || c.holdsOrEnded(r, SCHEMA));
                     }
                     var noul = new JsonObject();
@@ -209,13 +209,13 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
                 } else if (key.startsWith("t")) {
                     choice = tense(c, spans.getFirst());
                 } else if (key.startsWith("s")) {
-                    var r = labeled(c, rules, spans.get(0), spans.get(1), false);
+                    var r = labeled(c, rules, spans.getFirst(), spans.get(1), false);
                     var status = r == null ? ExtractionPipeline.UNSTATED : c.scoredStatus(r, SCHEMA);
                     choice = status.equals(ExtractionPipeline.HOLDS) || status.equals(ExtractionPipeline.ENDED) ? status
                             : ExtractionPipeline.UNSTATED;
                 } else if (key.startsWith("d")) {
                     var r = labeled(c, rules, spans.get(1), spans.get(2), false);
-                    var label = dateLabel(c, spans.get(0));
+                    var label = dateLabel(c, spans.getFirst());
                     choice = r == null || r.valid() == null || label == null ? ExtractionPipeline.NEITHER
                             : slot(EdtfInterval.parse(label), EdtfInterval.parse(r.valid()));
                 } else {

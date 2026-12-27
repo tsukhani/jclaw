@@ -32,8 +32,8 @@ class TtsModelTest extends UnitTest {
 
     @Test
     void defaultForEngineIsTheFirstListed() {
-        assertSame(TtsModel.forEngine(TtsEngine.SIDECAR).get(0), TtsModel.defaultFor(TtsEngine.SIDECAR));
-        assertSame(TtsModel.forEngine(TtsEngine.JVM).get(0), TtsModel.defaultFor(TtsEngine.JVM));
+        assertSame(TtsModel.forEngine(TtsEngine.SIDECAR).getFirst(), TtsModel.defaultFor(TtsEngine.SIDECAR));
+        assertSame(TtsModel.forEngine(TtsEngine.JVM).getFirst(), TtsModel.defaultFor(TtsEngine.JVM));
     }
 
     @Test

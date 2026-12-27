@@ -58,8 +58,8 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
         // the cached value proves the short-circuit.
         var parts = TextSummaryVideoAdapter.contentParts(att, null);
         assertEquals(1, parts.size());
-        assertEquals("text", parts.get(0).get("type"));
-        assertTrue(((String) parts.get(0).get("text")).contains("[00:00:05] a cat"));
+        assertEquals("text", parts.getFirst().get("type"));
+        assertTrue(((String) parts.getFirst().get("text")).contains("[00:00:05] a cat"));
     }
 
     // --- happy path: real frames + mocked caption/overview → persisted [hh:mm:ss] timeline ---
@@ -90,7 +90,7 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
         var att = persistVideoAttachmentWithFile(agent, 40);
 
         var parts = TextSummaryVideoAdapter.contentParts(att, agent);
-        var text = (String) parts.get(0).get("text");
+        var text = (String) parts.getFirst().get("text");
 
         // 40 s at default 10 s/frame → 4 frames (≤ the cap, 8); timestamps 5/15/25/35 s.
         assertTrue(text.contains("4 frames sampled"), "header states frame count: " + text);
@@ -110,14 +110,14 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
         var agent = newAgent("video-summary-compat", "gpt-4o-mini");
         var att = persistVideoAttachmentWithFile(agent, 40);
 
-        var first = (String) TextSummaryVideoAdapter.contentParts(att, agent).get(0).get("text");
+        var first = (String) TextSummaryVideoAdapter.contentParts(att, agent).getFirst().get("text");
 
         assertEquals(List.of("[00:00:05] (frame caption unavailable)", "[00:00:15] (frame caption unavailable)",
                 "[00:00:25] (frame caption unavailable)", "[00:00:35] (frame caption unavailable)"), timeline(first));
         assertNull(((MessageAttachment) MessageAttachment.findById(att.id)).videoSummary);
 
         for (int i = 0; i < 5; i++) server.enqueue(captioned("a frame caption")); // four frames, then the overview
-        var second = (String) TextSummaryVideoAdapter.contentParts(att, agent).get(0).get("text");
+        var second = (String) TextSummaryVideoAdapter.contentParts(att, agent).getFirst().get("text");
 
         assertEquals(List.of("[00:00:05] a frame caption", "[00:00:15] a frame caption",
                 "[00:00:25] a frame caption", "[00:00:35] a frame caption"), timeline(second));
@@ -134,7 +134,7 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
         var agent = newAgent("video-summary-compat", "gpt-4o-mini");
         var att = persistVideoAttachmentWithFile(agent, 40);
 
-        var text = (String) TextSummaryVideoAdapter.contentParts(att, agent).get(0).get("text");
+        var text = (String) TextSummaryVideoAdapter.contentParts(att, agent).getFirst().get("text");
 
         assertEquals(List.of("[00:00:05] a red ball", "[00:00:15] (frame caption unavailable)",
                 "[00:00:25] (frame caption unavailable)", "[00:00:35] (frame caption unavailable)"), timeline(text));

@@ -213,7 +213,7 @@ class ConversationSearchToolTest extends UnitTest {
             ConversationService.appendUserMessage(current, "asking about " + token);
             return List.of(agent.id, current.id, older.id);
         });
-        var caller = Tx.run(() -> Agent.<Agent>findById(ids.get(0)));
+        var caller = Tx.run(() -> Agent.<Agent>findById(ids.getFirst()));
 
         var out = ToolContext.withConversation(ids.get(1), () -> search(tool, caller, token));
 
@@ -443,7 +443,7 @@ class ConversationSearchToolTest extends UnitTest {
             writtenAt(ConversationService.create(agent, "web", "web-" + System.nanoTime()), 5, "the owner's plan " + token);
             return List.of(agent.id, guest.id, matches(token, summarized), matches(token, summarized, inView));
         });
-        long agentId = (Long) seeded.get(0);
+        long agentId = (Long) seeded.getFirst();
         long guestId = (Long) seeded.get(1);
 
         assertEquals(seeded.get(2), searchAs(false, agentId, guestId, query));
@@ -462,7 +462,7 @@ class ConversationSearchToolTest extends UnitTest {
             return List.of(agent.id, dm.id, matches(token, web));
         });
 
-        assertEquals(seeded.get(2), searchAs(true, (Long) seeded.get(0), (Long) seeded.get(1),
+        assertEquals(seeded.get(2), searchAs(true, (Long) seeded.getFirst(), (Long) seeded.get(1),
                 "{\"query\":\"" + token + "\"}"));
     }
 
@@ -477,7 +477,7 @@ class ConversationSearchToolTest extends UnitTest {
         });
 
         assertEquals("No messages matched \"" + token + "\".",
-                searchAs(true, seeded.get(0), seeded.get(1), "{\"query\":\"" + token + "\"}"));
+                searchAs(true, seeded.getFirst(), seeded.get(1), "{\"query\":\"" + token + "\"}"));
     }
 
     @Test
@@ -504,7 +504,7 @@ class ConversationSearchToolTest extends UnitTest {
             return List.of(helper.id, helperConversation(helper, webChat).id, matches(token, earlier));
         });
 
-        assertEquals(seeded.get(2), searchAs(false, (Long) seeded.get(0), (Long) seeded.get(1),
+        assertEquals(seeded.get(2), searchAs(false, (Long) seeded.getFirst(), (Long) seeded.get(1),
                 "{\"query\":\"" + token + "\"}"));
     }
 
@@ -520,7 +520,7 @@ class ConversationSearchToolTest extends UnitTest {
         });
 
         assertEquals("No messages matched \"" + token + "\".",
-                searchAs(false, seeded.get(0), seeded.get(1), "{\"query\":\"" + token + "\"}"));
+                searchAs(false, seeded.getFirst(), seeded.get(1), "{\"query\":\"" + token + "\"}"));
     }
 
     /** JF-900: an agent that finds nothing in an index still filling must not tell its operator that it was never said. */

@@ -123,8 +123,8 @@ public final class CompetencyQuestions {
             if (types.size() != 2) {
                 throw new IllegalArgumentException(where + ": a question with a relation names two types, From and To");
             }
-            if (!schema.allows(relation, types.get(0), types.get(1))) {
-                throw new IllegalArgumentException(where + ": the schema does not allow " + types.get(0) + " "
+            if (!schema.allows(relation, types.getFirst(), types.get(1))) {
+                throw new IllegalArgumentException(where + ": the schema does not allow " + types.getFirst() + " "
                         + relation + " " + types.get(1));
             }
         }

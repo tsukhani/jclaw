@@ -84,12 +84,12 @@ class DbSchedulerBootstrapJobIsH2Test extends UnitTest {
             return (Connection) Proxy.newProxyInstance(
                     getClass().getClassLoader(),
                     new Class<?>[]{Connection.class},
-                    (proxy, method, args) -> {
+                    (_, method, _) -> {
                         if ("getMetaData".equals(method.getName())) {
                             return (DatabaseMetaData) Proxy.newProxyInstance(
                                     getClass().getClassLoader(),
                                     new Class<?>[]{DatabaseMetaData.class},
-                                    (p2, m2, a2) -> {
+                                    (_, m2, _) -> {
                                         if ("getDatabaseProductName".equals(m2.getName())) return productName;
                                         if ("isWrapperFor".equals(m2.getName())) return false;
                                         // Return zero-ish defaults for any other reflective call.

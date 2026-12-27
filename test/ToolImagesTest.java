@@ -945,7 +945,7 @@ class ToolImagesTest extends UnitTest {
 
         var woven = images.weave(view, true);
 
-        assertEquals(List.of(view.get(0), view.get(1), view.get(2), carrierOf(first), view.get(3), view.get(4),
+        assertEquals(List.of(view.getFirst(), view.get(1), view.get(2), carrierOf(first), view.get(3), view.get(4),
                 view.get(5), carrierOf(second)), woven);
     }
 
@@ -1026,7 +1026,7 @@ class ToolImagesTest extends UnitTest {
             view.add(ChatMessage.assistant("", List.of(call("c" + i))));
             view.add(tool("c" + i));
         }
-        assertEquals(List.of(carrierOf(shots.get(0)), carrierOf(shots.get(1)), carrierOf(shots.get(2))),
+        assertEquals(List.of(carrierOf(shots.getFirst()), carrierOf(shots.get(1)), carrierOf(shots.get(2))),
                 carriers(images.weave(view, true)));
 
         var fourth = new ToolImage("s4.png", JPEG, 2, 2, 2, 2);
@@ -1044,7 +1044,7 @@ class ToolImagesTest extends UnitTest {
         var shots = new ArrayList<ToolImage>();
         for (var i = 1; i <= 4; i++) shots.add(new ToolImage("s" + i + ".png", JPEG, 2, 2, 2, 2));
         addRound(images, List.of(call("c1"), call("c2")), new ToolRegistry.ToolResult[] {
-                result(shots.get(0)), result(shots.get(1))});
+                result(shots.getFirst()), result(shots.get(1))});
         addRound(images, List.of(call("c3"), call("c4")), new ToolRegistry.ToolResult[] {
                 result(shots.get(2)), result(shots.get(3))});
         var view = List.of(ChatMessage.user("look"),
@@ -1156,7 +1156,7 @@ class ToolImagesTest extends UnitTest {
 
         var captioned = ToolImages.withCaptions(request);
 
-        assertEquals(List.of(view.get(0), view.get(1), view.get(2), captionOf("one.png", "A red bicycle."), view.get(3),
+        assertEquals(List.of(view.getFirst(), view.get(1), view.get(2), captionOf("one.png", "A red bicycle."), view.get(3),
                 view.get(4), captionOf("two.png", "A red bicycle.")), captioned);
         assertEquals(2, asked.get());
         assertEquals(2, request.stream().filter(m -> m.content() instanceof List).count(),

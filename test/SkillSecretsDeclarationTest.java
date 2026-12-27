@@ -319,8 +319,8 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 ```
                 """;
         var declared = SkillSecrets.declaredIn(skillMd);
-        assertEquals(List.of("api.from.example.com", "fromage.example.com"), declared.get(0).exampleHosts());
-        assertEquals(null, declared.get(0).suggested());
+        assertEquals(List.of("api.from.example.com", "fromage.example.com"), declared.getFirst().exampleHosts());
+        assertEquals(null, declared.getFirst().suggested());
         assertEquals(false, declared.get(1).renewed());
         assertEquals(null, declared.get(1).suggested());
     }

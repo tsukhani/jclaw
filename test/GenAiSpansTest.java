@@ -248,7 +248,7 @@ class GenAiSpansTest extends UnitTest {
             var p = provider(server.url("/v1").toString());
 
             var chat = one(OtelRuntime.captureForTest(() -> p.chatStreamAccumulate("gpt-x", List.of(ChatMessage.user("hi")),
-                    null, t -> { }, r -> { }, null, null, "web").cancel()), "chat gpt-x");
+                    null, _ -> { }, _ -> { }, null, null, "web").cancel()), "chat gpt-x");
             assertEquals(List.of("interrupted"), chat.getAttributes().get(GenAiAttributes.GEN_AI_RESPONSE_FINISH_REASONS));
         }
     }
@@ -267,7 +267,7 @@ class GenAiSpansTest extends UnitTest {
                 var trace = LatencyTrace.forTurn("web", null);
                 try (var _ = LatencyTrace.bind(trace)) {
                     var acc = p.chatStreamAccumulate("gpt-x", List.of(ChatMessage.user("hi")), null,
-                            t -> { }, r -> { }, null, null, "web");
+                            _ -> { }, _ -> { }, null, null, "web");
                     try {
                         assertTrue(acc.awaitCompletion(10_000), "stream completed");
                     } catch (InterruptedException e) {

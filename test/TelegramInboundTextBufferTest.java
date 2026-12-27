@@ -65,9 +65,9 @@ class TelegramInboundTextBufferTest extends UnitTest {
         var tail = textMsg("chat", 7, "user", "the end", 101, false, null);
         var shortText = textMsg("chat", 8, "user", "hello", 102, false, null);
 
-        assertEquals(BufferOutcome.OPENED, TelegramInboundTextBuffer.add(head, m -> handedOnBy.add("head")));
-        assertEquals(BufferOutcome.JOINED, TelegramInboundTextBuffer.add(tail, m -> handedOnBy.add("tail")));
-        assertEquals(BufferOutcome.PASSED, TelegramInboundTextBuffer.add(shortText, m -> handedOnBy.add("short")));
+        assertEquals(BufferOutcome.OPENED, TelegramInboundTextBuffer.add(head, _ -> handedOnBy.add("head")));
+        assertEquals(BufferOutcome.JOINED, TelegramInboundTextBuffer.add(tail, _ -> handedOnBy.add("tail")));
+        assertEquals(BufferOutcome.PASSED, TelegramInboundTextBuffer.add(shortText, _ -> handedOnBy.add("short")));
         TelegramInboundTextBuffer.flushForTest(head);
 
         assertEquals(List.of("short", "head"), handedOnBy);

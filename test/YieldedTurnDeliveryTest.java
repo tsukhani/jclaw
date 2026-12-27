@@ -117,7 +117,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
         var sent = new CopyOnWriteArrayList<String>();
 
         onFreshThread(() -> AgentRunner.processInboundForAgent(agent(), "telegram", PEER, ASK,
-                (peer, text) -> sent.add(text)));
+                (_, text) -> sent.add(text)));
 
         assertEquals(List.of(), sent);
         assertTrue(yielded(yieldOn), "the turn suspended on the run");
@@ -137,7 +137,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
         var sent = new CopyOnWriteArrayList<String>();
 
         onFreshThread(() -> AgentRunner.processWebhookMessage("slack", "C-yield", ASK,
-                (peer, text) -> sent.add(text), peer -> sent.add("no route for " + peer)));
+                (_, text) -> sent.add(text), peer -> sent.add("no route for " + peer)));
 
         assertEquals(List.of(), sent);
         assertTrue(yielded(yieldOn), "the turn suspended on the run");
@@ -229,7 +229,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
         var sent = new CopyOnWriteArrayList<String>();
 
         stopWhileTheModelIsCalled(conversationId, () -> AgentRunner.processInboundForAgent(agent(), "telegram", PEER,
-                ASK, (peer, text) -> sent.add(text)));
+                ASK, (_, text) -> sent.add(text)));
 
         assertEquals(List.of(), sent);
     }
@@ -248,7 +248,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
         var sent = new CopyOnWriteArrayList<String>();
 
         stopWhileTheModelIsCalled(conversationId, () -> AgentRunner.processWebhookMessage("slack", "C-stopped", ASK,
-                (peer, text) -> sent.add(text), peer -> sent.add("no route for " + peer)));
+                (_, text) -> sent.add(text), peer -> sent.add("no route for " + peer)));
 
         assertEquals(List.of(), sent);
     }

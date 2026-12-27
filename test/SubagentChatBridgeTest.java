@@ -382,7 +382,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
 
             var heard = ConversationTurnStreamTest.data(chat.sink.awaitData(complete("done")));
             assertEquals(6, heard.size(), "four tokens, one tool call, the end: " + heard);
-            var first = JsonParser.parseString(heard.get(0)).getAsJsonObject();
+            var first = JsonParser.parseString(heard.getFirst()).getAsJsonObject();
             assertEquals(Set.of("type", "content", "timestamp"), first.keySet(), "the turn's first token is stamped");
             assertEquals(nonce + "-Hel", first.get("content").getAsString());
             assertEquals(List.of(delta("lo "), WRITE_CALL, delta("wor"), delta("ld"), complete("done")),

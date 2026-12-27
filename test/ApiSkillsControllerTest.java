@@ -3181,7 +3181,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("---------"));
         try {
             var events = EventLogger.captureMatchingForTest(e -> "keep-remove-fails".equals(e.agentId()),
-                    seen -> assertIsOk(deleteConfirmed(base)));
+                    _ -> assertIsOk(deleteConfirmed(base)));
 
             assertFalse(Files.exists(copyOf("keep-remove-fails", "gamma")), "the skill's folder is still removed");
             var warnings = events.stream().filter(e -> "WARN".equals(e.level())).map(Captured::message).toList();

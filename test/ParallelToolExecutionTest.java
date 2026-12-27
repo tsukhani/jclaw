@@ -369,7 +369,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         // Order invariant: tool results appear in the same order as the
         // input tool calls — LLM history would break if they didn't.
         assertEquals(3, messages.size());
-        assertEquals("call-a", messages.get(0).toolCallId());
+        assertEquals("call-a", messages.getFirst().toolCallId());
         assertEquals("call-b", messages.get(1).toolCallId());
         assertEquals("call-c", messages.get(2).toolCallId());
     }
@@ -407,7 +407,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         // Declared order preserved in results AND in the actual start order
         // recorded by the tool itself.
         assertEquals(3, messages.size());
-        assertEquals("nav",   messages.get(0).toolCallId());
+        assertEquals("nav",   messages.getFirst().toolCallId());
         assertEquals("click", messages.get(1).toolCallId());
         assertEquals("shot",  messages.get(2).toolCallId());
         assertEquals(List.of("slow_a:start", "slow_a:start", "slow_a:start"), executionOrder,
@@ -1680,7 +1680,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 Set.copyOf(heard.subList(0, heard.size() - 1)), "both calls had started: " + heard);
         assertEquals(5, heard.size(), "and only the second had ended: " + heard);
         assertEquals(0, framesBySecondsEnd.get(), "no tool_call frame before the round's last call ends");
-        assertEquals(List.of(heard.get(0), heard.get(1), heard.get(2), heard.get(3), secondsEnd,
+        assertEquals(List.of(heard.getFirst(), heard.get(1), heard.get(2), heard.get(3), secondsEnd,
                 "{\"toolEnd\":{\"id\":\"c1\",\"resultText\":\"first-done\"}}"), statuses);
         assertEquals(List.of("c1", "c2"), frames.stream().map(AgentRunner.ToolCallEvent::id).toList(),
                 "the round's results are still sent in the order the model declared the calls");

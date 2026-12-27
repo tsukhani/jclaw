@@ -1010,7 +1010,7 @@ class DangerousActionGateTest extends UnitTest {
                 queuedIn(agent, group), new ConversationQueue.QueuedMessage("mine", "telegram", TG_USER, agent)));
         var rulings = withTheOwnersDmTag(() -> List.of(DangerousActionGate.ownerInitiatedIn("telegram", TG_USER),
                 DangerousActionGate.ownerInitiatedIn("telegram", "-100")));
-        var owners = enqueued.get(0);
+        var owners = enqueued.getFirst();
         var guests = enqueued.get(1);
 
         assertEquals(List.of(true, false, false),

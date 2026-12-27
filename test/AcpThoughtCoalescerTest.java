@@ -28,8 +28,8 @@ class AcpThoughtCoalescerTest extends UnitTest {
 
         var out = c.accept(new AgentMessageChunk(new TextContent("Created")));
         assertEquals(2, out.size(), out.toString());
-        assertEquals(HarnessEvent.THOUGHT, out.get(0).kind());
-        assertEquals("The user wants files.", out.get(0).text());
+        assertEquals(HarnessEvent.THOUGHT, out.getFirst().kind());
+        assertEquals("The user wants files.", out.getFirst().text());
         assertEquals(HarnessEvent.TOKEN, out.get(1).kind());
         assertEquals("Created", out.get(1).text());
     }
@@ -40,7 +40,7 @@ class AcpThoughtCoalescerTest extends UnitTest {
         c.accept(thought("plan"));
         var out = c.accept(new UsageUpdate(1L, 2L));
         assertEquals(1, out.size(), "the block is emitted even though usage itself maps to nothing");
-        assertEquals("plan", out.get(0).text());
+        assertEquals("plan", out.getFirst().text());
     }
 
     @Test
@@ -52,7 +52,7 @@ class AcpThoughtCoalescerTest extends UnitTest {
         c.accept(thought("tail thought"));
         var out = c.flush();
         assertEquals(1, out.size());
-        assertEquals("tail thought", out.get(0).text());
+        assertEquals("tail thought", out.getFirst().text());
         assertEquals(List.of(), c.flush(), "a flushed block is not emitted twice");
     }
 
@@ -62,7 +62,7 @@ class AcpThoughtCoalescerTest extends UnitTest {
         var announced = c.accept(new ToolCall(null, "w1", "Preparing file…", null, ToolKind.EDIT, ToolCallStatus.PENDING,
                 null, List.of(), null, null, null));
         assertEquals(1, announced.size());
-        assertEquals("Preparing file… (pending)", announced.get(0).text());
+        assertEquals("Preparing file… (pending)", announced.getFirst().text());
 
         assertEquals(List.of(), c.accept(new ToolCallUpdateNotification(null, "w1", "Write a.txt", null, null, null,
                 null, List.of(new ToolCallLocation("/work/a.txt", null)), null, null, null)));
@@ -71,7 +71,7 @@ class AcpThoughtCoalescerTest extends UnitTest {
         var out = c.accept(new ToolCallUpdateNotification(null, "w1", null, null, null, ToolCallStatus.COMPLETED,
                 null, null, null, null, null));
         assertEquals(2, out.size(), out.toString());
-        assertEquals(HarnessEvent.THOUGHT, out.get(0).kind());
+        assertEquals(HarnessEvent.THOUGHT, out.getFirst().kind());
         assertEquals(HarnessEvent.TOOL_CALL, out.get(1).kind());
         assertEquals("Write a.txt: /work/a.txt (completed)", out.get(1).text());
     }
@@ -81,6 +81,6 @@ class AcpThoughtCoalescerTest extends UnitTest {
         var c = new AcpThoughtCoalescer();
         var out = c.accept(new AgentMessageChunk(new TextContent("x")));
         assertEquals(1, out.size());
-        assertEquals(HarnessEvent.TOKEN, out.get(0).kind());
+        assertEquals(HarnessEvent.TOKEN, out.getFirst().kind());
     }
 }

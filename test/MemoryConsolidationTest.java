@@ -132,8 +132,8 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var store = MemoryStoreFactory.get();
         var berlinId = Long.valueOf(store.store(agent, BERLIN, "fact", 0.7));
 
-        MemoryAutoCapture.Extractor extractor = msgs -> PORTO_JSON;
-        MemoryAutoCapture.Consolidator consolidator = msgs -> SUPERSEDE_JSON;
+        MemoryAutoCapture.Extractor extractor = _ -> PORTO_JSON;
+        MemoryAutoCapture.Consolidator consolidator = _ -> SUPERSEDE_JSON;
         var result = MemoryAutoCapture.capture(agent, "consolidate",
                 "Quick update: I moved from Berlin to Porto last month",
                 "Noted — Porto it is.", extractor, consolidator, freshBreaker());
@@ -170,8 +170,8 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var agent = agentId("narrower");
         var fullId = Long.valueOf(MemoryStoreFactory.get().store(agent, full, "fact", 0.7));
 
-        MemoryAutoCapture.Extractor extractor = msgs -> extractorJson(thin);
-        MemoryAutoCapture.Consolidator consolidator = msgs -> SUPERSEDE_JSON;
+        MemoryAutoCapture.Extractor extractor = _ -> extractorJson(thin);
+        MemoryAutoCapture.Consolidator consolidator = _ -> SUPERSEDE_JSON;
         MemoryAutoCapture.capture(agent, "narrower",
                 "Reminder that my osteopath is Ines.", "Noted.",
                 extractor, consolidator, freshBreaker());
@@ -194,8 +194,8 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var agent = agentId("richer");
         var olderId = Long.valueOf(MemoryStoreFactory.get().store(agent, older, "fact", 0.7));
 
-        MemoryAutoCapture.Extractor extractor = msgs -> extractorJson(richer);
-        MemoryAutoCapture.Consolidator consolidator = msgs -> SUPERSEDE_JSON;
+        MemoryAutoCapture.Extractor extractor = _ -> extractorJson(richer);
+        MemoryAutoCapture.Consolidator consolidator = _ -> SUPERSEDE_JSON;
         MemoryAutoCapture.capture(agent, "richer",
                 "I swapped the Xpeng for a Volvo EX30 in March.", "Noted.",
                 extractor, consolidator, freshBreaker());
@@ -238,10 +238,10 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var portoId = Long.valueOf(store.store(agent, PORTO, "fact", 0.7));
         Memory.<Memory>findById(berlinId).supersede(portoId);
 
-        MemoryAutoCapture.Extractor extractor = msgs ->
+        MemoryAutoCapture.Extractor extractor = _ ->
                 "{\"memories\":[{\"text\":\"" + BERLIN + "\",\"category\":\"fact\",\"importance\":0.7}]}";
         // Judge pairs the re-captured Berlin against the active Porto row.
-        MemoryAutoCapture.Consolidator consolidator = msgs -> SUPERSEDE_JSON;
+        MemoryAutoCapture.Consolidator consolidator = _ -> SUPERSEDE_JSON;
         var result = MemoryAutoCapture.capture(agent, "moveback",
                 "Actually I have moved back to Berlin now",
                 "Welcome back to Berlin.", extractor, consolidator, freshBreaker());
@@ -261,8 +261,8 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var store = MemoryStoreFactory.get();
         var berlinId = Long.valueOf(store.store(agent, BERLIN, "fact", 0.7));
 
-        MemoryAutoCapture.Extractor extractor = msgs -> PORTO_JSON;
-        MemoryAutoCapture.Consolidator consolidator = msgs -> {
+        MemoryAutoCapture.Extractor extractor = _ -> PORTO_JSON;
+        MemoryAutoCapture.Consolidator consolidator = _ -> {
             throw new RuntimeException("judge model unreachable");
         };
         var result = MemoryAutoCapture.capture(agent, "judge-fail",
@@ -281,8 +281,8 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var store = MemoryStoreFactory.get();
         var berlinId = Long.valueOf(store.store(agent, BERLIN, "fact", 0.7));
 
-        MemoryAutoCapture.Extractor extractor = msgs -> PORTO_JSON;
-        MemoryAutoCapture.Consolidator consolidator = msgs -> "I think the first one supersedes!";
+        MemoryAutoCapture.Extractor extractor = _ -> PORTO_JSON;
+        MemoryAutoCapture.Consolidator consolidator = _ -> "I think the first one supersedes!";
         MemoryAutoCapture.capture(agent, "judge-garble",
                 "Quick update: I moved from Berlin to Porto last month",
                 "Noted.", extractor, consolidator, freshBreaker());
@@ -297,7 +297,7 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var store = MemoryStoreFactory.get();
         store.store(agent, BERLIN, "fact", 0.7);
 
-        MemoryAutoCapture.Extractor extractor = msgs -> PORTO_JSON;
+        MemoryAutoCapture.Extractor extractor = _ -> PORTO_JSON;
         var result = MemoryAutoCapture.capture(agent, "no-judge",
                 "Quick update: I moved from Berlin to Porto last month",
                 "Noted.", extractor, freshBreaker());   // six-arg overload
@@ -322,9 +322,9 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
                 "The user has gym sessions at 7:00 pm on Mondays, Wednesdays, and Fridays",
                 "fact", 0.7));
 
-        MemoryAutoCapture.Extractor extractor = msgs -> extractorJson(
+        MemoryAutoCapture.Extractor extractor = _ -> extractorJson(
                 "The user stops work emails and messages by 7 pm to separate work and personal life");
-        MemoryAutoCapture.Consolidator consolidator = msgs -> SUPERSEDE_JSON;
+        MemoryAutoCapture.Consolidator consolidator = _ -> SUPERSEDE_JSON;
         MemoryAutoCapture.capture(agent, "no-shared-subject",
                 "I stop checking work email by 7pm so I can switch off.",
                 "That's a healthy boundary.", extractor, consolidator, freshBreaker());
@@ -352,10 +352,10 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
                 "The user has maintained a daily tidying routine for 3 weeks and feels proud "
                         + "of this accomplishment.", "fact", 0.7));
 
-        MemoryAutoCapture.Extractor extractor = msgs -> extractorJson(
+        MemoryAutoCapture.Extractor extractor = _ -> extractorJson(
                 "The user's daily tidying routine has made a significant positive difference "
                         + "in their apartment.");
-        MemoryAutoCapture.Consolidator consolidator = msgs -> SUPERSEDE_JSON;
+        MemoryAutoCapture.Consolidator consolidator = _ -> SUPERSEDE_JSON;
         MemoryAutoCapture.capture(agent, "value-destroyed",
                 "My daily tidying routine has really changed how the apartment feels.",
                 "That's great to hear.", extractor, consolidator, freshBreaker());
@@ -377,9 +377,9 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var flightId = Long.valueOf(store.store(agent,
                 "The user's flight to Lisbon is at 08:00", "fact", 0.7));
 
-        MemoryAutoCapture.Extractor extractor = msgs -> extractorJson(
+        MemoryAutoCapture.Extractor extractor = _ -> extractorJson(
                 "The user's flight to Lisbon is at 11:30 from Gate 4");
-        MemoryAutoCapture.Consolidator consolidator = msgs -> SUPERSEDE_JSON;
+        MemoryAutoCapture.Consolidator consolidator = _ -> SUPERSEDE_JSON;
         MemoryAutoCapture.capture(agent, "value-refilled",
                 "My Lisbon flight got moved to 11:30, leaving from Gate 4.", "Noted.",
                 extractor, consolidator, freshBreaker());
@@ -396,8 +396,8 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var store = MemoryStoreFactory.get();
         var berlinId = Long.valueOf(store.store(agent, BERLIN, "fact", 0.7));
 
-        MemoryAutoCapture.Extractor extractor = msgs -> PORTO_JSON;
-        MemoryAutoCapture.Consolidator consolidator = msgs -> SUPERSEDE_JSON;
+        MemoryAutoCapture.Extractor extractor = _ -> PORTO_JSON;
+        MemoryAutoCapture.Consolidator consolidator = _ -> SUPERSEDE_JSON;
         MemoryAutoCapture.capture(agent, "subject-survives",
                 "I moved from Berlin to Porto last month", "Noted.", extractor, consolidator,
                 freshBreaker());
@@ -478,7 +478,7 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
     private List<EventLogger.Captured> captureWeather(String agent, MemoryAutoCapture.Consolidator judge,
                                                       MemoryProvenance provenance) {
         return EventLogger.captureForTest(() -> MemoryAutoCapture.capture(agent, "routine", WEATHER_TURN, "Done.",
-                msgs -> extractorJson(WEATHER), judge, freshBreaker(), provenance));
+                _ -> extractorJson(WEATHER), judge, freshBreaker(), provenance));
     }
 
     private List<EventLogger.Captured> captureWeather(String agent, MemoryAutoCapture.Consolidator judge) {
@@ -612,8 +612,8 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var berlinId = Long.valueOf(MemoryStoreFactory.get().store(agent, BERLIN, "fact", 0.7));
 
         MemoryAutoCapture.capture(agent, "ext-garbled", "Quick update: I moved from Berlin to Porto last month",
-                "Noted.", msgs -> PORTO_JSON,
-                msgs -> "{\"supersessions\":[{\"new\":0,\"old\":[0]}],\"extensions\":\"oops\"}", freshBreaker());
+                "Noted.", _ -> PORTO_JSON,
+                _ -> "{\"supersessions\":[{\"new\":0,\"old\":[0]}],\"extensions\":\"oops\"}", freshBreaker());
 
         var porto = onlyNewRow(agent, berlinId);
         assertEquals(porto.id, Memory.<Memory>findById(berlinId).supersededById);
@@ -626,8 +626,8 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var berlinId = Long.valueOf(MemoryStoreFactory.get().store(agent, BERLIN, "fact", 0.7));
 
         var events = EventLogger.captureForTest(() -> MemoryAutoCapture.capture(agent, "ext-both",
-                "Quick update: I moved from Berlin to Porto last month", "Noted.", msgs -> PORTO_JSON,
-                msgs -> "{\"supersessions\":[{\"new\":0,\"old\":[0]}],\"extensions\":[{\"new\":0,\"extends\":0}]}",
+                "Quick update: I moved from Berlin to Porto last month", "Noted.", _ -> PORTO_JSON,
+                _ -> "{\"supersessions\":[{\"new\":0,\"old\":[0]}],\"extensions\":[{\"new\":0,\"extends\":0}]}",
                 freshBreaker()));
 
         var porto = onlyNewRow(agent, berlinId);
@@ -670,7 +670,7 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
 
         var events = EventLogger.captureForTest(() -> MemoryAutoCapture.capture(agent, "ext-same-turn",
                 WEATHER_TURN + " Also, I switched to green tea and skim the headlines now.", "Done.",
-                msgs -> "{\"memories\":[{\"text\":\"" + WEATHER + "\",\"category\":\"fact\",\"importance\":0.7},"
+                _ -> "{\"memories\":[{\"text\":\"" + WEATHER + "\",\"category\":\"fact\",\"importance\":0.7},"
                         + "{\"text\":\"" + corrected + "\",\"category\":\"fact\",\"importance\":0.7}]}",
                 msgs -> {
                     int idx = existingIndex(msgs, ROUTINE);
@@ -708,7 +708,7 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var agent = agentId(agentName);
         MemoryStoreFactory.get().store(agent, stored, "fact", 0.7);
         var seen = new AtomicReference<String>();
-        MemoryAutoCapture.capture(agent, agentName, candidate, "Noted.", msgs -> extractorJson(candidate), msgs -> {
+        MemoryAutoCapture.capture(agent, agentName, candidate, "Noted.", _ -> extractorJson(candidate), msgs -> {
             var rendered = String.valueOf(msgs.get(1).content());
             seen.set(rendered.substring(rendered.indexOf("EXISTING:")));
             return "{\"supersessions\":[],\"extensions\":[]}";
@@ -770,7 +770,7 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         MemoryStoreFactory.get().store(agent, strong, "fact", 0.7);
         for (var d : decoys) MemoryStoreFactory.get().store(agent, d, "fact", 0.7);
         var seen = new AtomicReference<String>();
-        MemoryAutoCapture.capture(agent, "shortlist-ranked", candidate, "Noted.", msgs -> extractorJson(candidate),
+        MemoryAutoCapture.capture(agent, "shortlist-ranked", candidate, "Noted.", _ -> extractorJson(candidate),
                 msgs -> {
                     var rendered = String.valueOf(msgs.get(1).content());
                     seen.set(rendered.substring(rendered.indexOf("EXISTING:")));
@@ -800,7 +800,7 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
                 "as built, the shared name alone carries a third of the candidate");
 
         var seen = new AtomicReference<String>();
-        MemoryAutoCapture.capture(agent, "shortlist-common-word", candidate, "Noted.", msgs -> extractorJson(candidate),
+        MemoryAutoCapture.capture(agent, "shortlist-common-word", candidate, "Noted.", _ -> extractorJson(candidate),
                 msgs -> {
                     var rendered = String.valueOf(msgs.get(1).content());
                     seen.set(rendered.substring(rendered.indexOf("EXISTING:")));

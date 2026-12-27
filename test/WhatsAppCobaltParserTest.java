@@ -167,7 +167,7 @@ class WhatsAppCobaltParserTest extends UnitTest {
         // The caption rides in text(), like the Cloud-API parser.
         assertEquals("a pelican", msg.text());
         assertEquals(1, msg.media().size());
-        var part = msg.media().get(0);
+        var part = msg.media().getFirst();
         // mediaId is the message id — the downloader resolves it on the session.
         assertEquals("MEDIA-1", part.mediaId());
         assertEquals("image/jpeg", part.mimeType());

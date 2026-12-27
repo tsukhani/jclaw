@@ -316,7 +316,7 @@ class SystemEventDeliveryTest extends UnitTest {
             var held = new ArrayList<Integer>();
             whatsAppEvents = EventLogger.captureMatchingForTest(
                     e -> e.agentId() != null && whatsAppAgents.contains(e.agentId()) && e.category().equals("restart"),
-                    seen -> {
+                    _ -> {
                         deliverAt(BACK, restart, null, null);
                         // Every send but WhatsApp Web's has run by now; those wait for their session to log in.
                         for (var binding : List.of(ownerBinding, pairedOnlyBinding, cloudBinding)) {
@@ -452,7 +452,7 @@ class SystemEventDeliveryTest extends UnitTest {
 
         var warned = EventLogger.captureMatchingForTest(
                 e -> slackAgent.name.equals(e.agentId()) && e.level().equals("WARN"),
-                seen -> {
+                _ -> {
                     deliverAt(BACK, restart, null, null);
                     awaitDelivered(restart);
                 });
@@ -571,7 +571,7 @@ class SystemEventDeliveryTest extends UnitTest {
         var opened = new CopyOnWriteArrayList<String>();
         try {
             // The DM channel Slack opens for the owner's user id; tokens are fresh because resolution is cached.
-            DM_OPENER_FIELD.set(null, (DmOpener) (botToken, userId) -> {
+            DM_OPENER_FIELD.set(null, (DmOpener) (_, userId) -> {
                 opened.add(userId);
                 return new ChannelResolution("D0OWNERDM", null);
             });
@@ -740,7 +740,7 @@ class SystemEventDeliveryTest extends UnitTest {
         SystemEvents.markStopped(HANDED_OFF.plus(Duration.ofHours(1)).plusSeconds(1), HANDED_OFF);
         recordAt(later, Kind.RESTART, null, null);
         SystemEvents.markStopped(later.plus(Duration.ofHours(1)), later);
-        var stale = SystemEvents.allForTest().get(0);
+        var stale = SystemEvents.allForTest().getFirst();
         var lastChance = SystemEvents.allForTest().get(1);
 
         List<Sent> sent;
@@ -1041,7 +1041,7 @@ class SystemEventDeliveryTest extends UnitTest {
             TelegramChannel.installForTest(token, telegram.telegramUrl());
             writeUpgradeStatus("failed", "Download failed.", "2030-01-01T00:00:01Z");
             recordedAt(UpgradeService.statusFile(), stopped.minusMillis(1));
-            deliverAt(stopped.plusSeconds(30), events.get(0), null, null);
+            deliverAt(stopped.plusSeconds(30), events.getFirst(), null, null);
             writeUpgradeStatus("failed", "Could not replace the install directory.", "2030-01-01T00:20:01Z");
             recordedAt(UpgradeService.statusFile(), later.plusSeconds(5));
             deliverAt(later.plusSeconds(60), events.get(1), null, null);

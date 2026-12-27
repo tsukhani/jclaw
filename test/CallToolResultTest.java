@@ -49,7 +49,7 @@ class CallToolResultTest extends UnitTest {
                 + "{\"type\":\"text\",\"text\":\"x\"},{\"type\":\"image\",\"data\":\"RE\\nVG\"}]}").imageParts();
         assertEquals(List.of(new CallToolResult.ImagePart("image/png", "QUJD"),
                 new CallToolResult.ImagePart("unknown", "RE\nVG")), parts);
-        assertArrayEquals("ABC".getBytes(StandardCharsets.US_ASCII), parts.get(0).decoded());
+        assertArrayEquals("ABC".getBytes(StandardCharsets.US_ASCII), parts.getFirst().decoded());
         assertArrayEquals("DEF".getBytes(StandardCharsets.US_ASCII), parts.get(1).decoded(), "line breaks in the data are dropped");
         assertEquals(List.of(), parse("{\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}").imageParts());
         assertEquals(List.of(), parse("{\"structuredContent\":{}}").imageParts());

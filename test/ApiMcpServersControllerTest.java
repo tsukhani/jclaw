@@ -531,7 +531,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         McpConnectionManager.failAllowlistClearsForTest(true);
         List<EventLogger.Captured> warned;
         try {
-            warned = EventLogger.captureMatchingForTest(e -> e.message().startsWith(prefix), seen -> {
+            warned = EventLogger.captureMatchingForTest(e -> e.message().startsWith(prefix), _ -> {
                 var resp = DELETE("/api/mcp-servers/" + id);
                 assertIsOk(resp);
                 assertEquals("{\"status\":\"ok\",\"deleted\":true}", getContent(resp));
@@ -1284,10 +1284,10 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             var both = viewCall(conversation, server, "search_table", "{}");
             assertEquals(getContent(appOnly), getContent(both));
             assertEquals(List.of("refresh", "search_table"), calls.stream().map(c -> c.params().get("name").getAsString()).toList());
-            assertEquals("{\"page\":2}", calls.get(0).params().get("arguments").toString());
+            assertEquals("{\"page\":2}", calls.getFirst().params().get("arguments").toString());
             var refreshed = "INFO " + server + "/refresh by 'viewer' from its view [allowed] {\"page\":2}";
             var searched = "INFO " + server + "/search_table by 'viewer' from its view [allowed] {}";
-            assertEquals(List.of(refreshed), calls.get(0).auditAtCall(), "the grant and its audit row commit before the call goes out");
+            assertEquals(List.of(refreshed), calls.getFirst().auditAtCall(), "the grant and its audit row commit before the call goes out");
             assertEquals(List.of(refreshed, searched), calls.get(1).auditAtCall());
             assertAudit(server, List.of(refreshed, searched));
         });
@@ -1328,7 +1328,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             body.addProperty("tool", "refresh");
             assertIsOk(POST("/api/mcp-servers/view/call", "application/json", body.toString()));
             assertEquals(1, calls.size());
-            assertEquals("{}", calls.get(0).params().get("arguments").toString());
+            assertEquals("{}", calls.getFirst().params().get("arguments").toString());
         });
     }
 
@@ -1617,7 +1617,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                     result.get(10, TimeUnit.SECONDS),
                     "the tool's result reaches the agent, with the line saying the operator answered");
             assertEquals(2, calls.size());
-            assertEquals(ELICITING, calls.get(0).getAsJsonObject("_meta").get("io.modelcontextprotocol/clientCapabilities").toString());
+            assertEquals(ELICITING, calls.getFirst().getAsJsonObject("_meta").get("io.modelcontextprotocol/clientCapabilities").toString());
             assertEquals("st/1", calls.get(1).get("requestState").getAsString());
             assertEquals("{\"email\":{\"action\":\"accept\",\"content\":{\"email\":\"ops@example.com\"}}}",
                     calls.get(1).get("inputResponses").toString());
@@ -1676,7 +1676,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                             + " tool.")), text);
             assertEquals(1, calls.size(), "no answer and no retry");
             assertEquals(NOT_ELICITING,
-                    calls.get(0).getAsJsonObject("_meta").get("io.modelcontextprotocol/clientCapabilities").toString());
+                    calls.getFirst().getAsJsonObject("_meta").get("io.modelcontextprotocol/clientCapabilities").toString());
             assertEquals(List.of(), asked, "no form was announced anywhere");
             assertEquals("[]", getContent(pendingIn(telegram)));
             assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(server));
@@ -1709,7 +1709,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             assertEquals(expected, JsonParser.parseString(getContent(response)));
             assertEquals(1, calls.size(), "no answer and no retry");
             assertEquals(NOT_ELICITING,
-                    calls.get(0).getAsJsonObject("_meta").get("io.modelcontextprotocol/clientCapabilities").toString());
+                    calls.getFirst().getAsJsonObject("_meta").get("io.modelcontextprotocol/clientCapabilities").toString());
             assertEquals("[]", getContent(pendingIn(conversation)), "a view never shows a form");
         });
     }

@@ -132,9 +132,9 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
         syncTurn(conversationId, "bicycle");
 
         assertEquals(2, chatRequests.size());
-        assertEquals(systemOf(chatRequests.get(0)), systemOf(chatRequests.get(1)),
+        assertEquals(systemOf(chatRequests.getFirst()), systemOf(chatRequests.get(1)),
                 "a recall that changes between turns must leave the system message, and the history behind it, cached");
-        assertEquals(clock() + recalled("[fact] " + KAYAK), trailingOf(chatRequests.get(0)));
+        assertEquals(clock() + recalled("[fact] " + KAYAK), trailingOf(chatRequests.getFirst()));
         assertEquals(clock() + recalled("[preference] " + BICYCLE), trailingOf(chatRequests.get(1)));
     }
 
@@ -165,7 +165,7 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
         syncTurn(conversation("web", null), "kayak");
 
         assertEquals(2, chatRequests.size(), "a tool round, then the answer");
-        var first = chatRequests.get(0);
+        var first = chatRequests.getFirst();
         var second = chatRequests.get(1);
         assertEquals(3, first.size());
         assertEquals(5, second.size(), "the tool round's assistant and tool messages follow the trailing message");

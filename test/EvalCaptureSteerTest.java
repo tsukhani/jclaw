@@ -132,7 +132,7 @@ class EvalCaptureSteerTest extends FunctionalTest {
         assertEquals(List.of(), EvalScorer.failures(ask, response), "a turn that does it right passes the case");
 
         assertEquals(3, bodies.size());
-        assertEquals(List.of(ask.input()), userTexts(bodies.get(0)), "the first call carries the task alone");
+        assertEquals(List.of(ask.input()), userTexts(bodies.getFirst()), "the first call carries the task alone");
         assertEquals(userMessage(FRAMING + ask.steer().input()), lastMessage(bodies.get(1)),
                 "the Ask joins the call after round one, framed, as Chat's does");
         assertEquals("tool", role(nextToLast(bodies.get(1))), "after the round's result");
@@ -193,7 +193,7 @@ class EvalCaptureSteerTest extends FunctionalTest {
         var captured = new ArrayList<EvalCapture.Capture>();
 
         var conversation = steeredConversation(() -> captured.add(EvalCapture.run(steeredSuite("ask", "Still there?"),
-                agent, 1, (a, prompt, sink, steer) -> {
+                agent, 1, (_, _, sink, steer) -> {
                     // A stop of the case's turn: the queue refuses to steer into a turn that is stopping.
                     Objects.requireNonNull(steer, "a steered case hands its turn the conversation").turnFlag().set(true);
                     sink.appendAssistantMessage(null, callJson("call_calc", "datetime", CALCULATE_ARGS), null, null,
@@ -213,7 +213,7 @@ class EvalCaptureSteerTest extends FunctionalTest {
         var midTurn = new ArrayList<List<Long>>();
 
         var conversation = steeredConversation(() -> EvalCapture.run(steeredSuite("ask", "Still there?"), agent, 1,
-                (a, prompt, sink, steer) -> {
+                (_, _, _, _) -> {
                     midTurn.add(Tx.run(() -> List.of(Conversation.count("agent.id = ?1", agent.id),
                             PendingInbound.count("agent.id = ?1", agent.id))));
                     return "Done.";
@@ -228,7 +228,7 @@ class EvalCaptureSteerTest extends FunctionalTest {
         var captured = new ArrayList<EvalCapture.Capture>();
 
         var conversation = steeredConversation(() -> captured.add(EvalCapture.run(steeredSuite("ask", "Still there?"),
-                agent, 1, (a, prompt, sink, steer) -> {
+                agent, 1, (_, _, _, _) -> {
                     throw new IllegalStateException("provider unreachable");
                 })));
 

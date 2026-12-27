@@ -799,7 +799,7 @@ public final class MemoryAutoCapture {
         var messageId = provenance.sourceMessageId();
         @Nullable Instant said = null;
         if (messageId != null) {
-            said = Tx.<@Nullable Instant>run(() -> {
+            said = Tx.run(() -> {
                 Message source = Message.findById(messageId);
                 return source == null ? null : source.createdAt;
             });

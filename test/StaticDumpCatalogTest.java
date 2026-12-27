@@ -71,7 +71,7 @@ class StaticDumpCatalogTest extends UnitTest {
         assertEquals(5, r.catalogSize());
         assertEquals("2026-01-30T04:51:07.907Z", r.scrapedAt());
 
-        var top = r.results().get(0);   // most-installed
+        var top = r.results().getFirst();   // most-installed
         assertEquals("git-commit-helper", top.skillId());
         assertEquals("https://github.com/a/tools", top.url());
         assertEquals(100L, top.installs());
@@ -102,7 +102,7 @@ class StaticDumpCatalogTest extends UnitTest {
         var page0 = CatalogRegistry.MASTRA.query(q("", null, 0, 2));
         assertEquals(5, page0.total());
         assertEquals(2, page0.results().size());
-        assertEquals("git-commit-helper", page0.results().get(0).skillId());
+        assertEquals("git-commit-helper", page0.results().getFirst().skillId());
 
         var page1 = CatalogRegistry.MASTRA.query(q("", null, 1, 2));
         assertEquals(List.of("docker-deploy", "react-router-guide"),
@@ -113,8 +113,8 @@ class StaticDumpCatalogTest extends UnitTest {
     void facetsCountOverBaseWithAllFirst() {
         var facets = CatalogRegistry.MASTRA.query(q("", null, 0, 50)).facets();
 
-        assertEquals("All", facets.get(0).category());
-        assertEquals(5, facets.get(0).count());
+        assertEquals("All", facets.getFirst().category());
+        assertEquals(5, facets.getFirst().count());
         assertEquals("Web & Frontend", facets.get(1).category());
         assertEquals(2, facets.get(1).count());
         var rest = facets.subList(2, facets.size()).stream()
@@ -130,7 +130,7 @@ class StaticDumpCatalogTest extends UnitTest {
         assertEquals(2, r.total());
         assertEquals(List.of("react-dashboard", "react-router-guide"),
                 r.results().stream().map(CatalogSkill::skillId).toList());
-        assertEquals(5, r.facets().get(0).count());
+        assertEquals(5, r.facets().getFirst().count());
     }
 
     @Test

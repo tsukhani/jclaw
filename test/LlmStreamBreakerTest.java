@@ -459,7 +459,7 @@ class LlmStreamBreakerTest extends UnitTest {
         var error = new AtomicReference<Exception>();
         var done = new CountDownLatch(1);
         provider.chatStream("x", List.of(ChatMessage.user("hi")), null,
-                chunk -> { },
+                _ -> { },
                 done::countDown,
                 e -> { error.set(e); done.countDown(); },
                 null, null, null);

@@ -91,7 +91,7 @@ class SlackWebApiResolveTest extends UnitTest {
         fakeDm = new CountingDmOpener();
         DM_OPENER_FIELD.set(null, fakeDm);
         scopeProbeError = null;
-        ScopeProber prober = botToken -> scopeProbeError;
+        ScopeProber prober = _ -> scopeProbeError;
         PROBER_FIELD.set(null, prober);
     }
 

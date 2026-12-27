@@ -217,7 +217,7 @@ class JpaMemoryStorePgDialectTest extends TransactionalUnitTest {
             assertEquals(rows.get(i).id.toString(), entries.get(i).id(),
                     "input ordering (the DB score order) must be preserved");
         }
-        assertEquals(1.0, entries.get(0).relevance(), 1e-9);
+        assertEquals(1.0, entries.getFirst().relevance(), 1e-9);
         assertEquals(0.5, entries.get(1).relevance(), 1e-9);
         assertEquals(0.0, entries.get(2).relevance(), 1e-9);
     }

@@ -719,7 +719,7 @@ class SkillPromotionServiceEdgeTest extends TransactionalUnitTest {
 
         var logged = EventLogger.captureForTest(() -> {
             var thrown = Assertions.assertThrows(UncheckedIOException.class, () -> AtomicDirSwap.callWithMoveHookForTest(
-                    (from, to) -> {
+                    (_, to) -> {
                         if (to.equals(target)) throw new IOException("no space left on device (test)");
                     }, () -> {
                         update(agent, "gamma");
@@ -769,9 +769,9 @@ class SkillPromotionServiceEdgeTest extends TransactionalUnitTest {
 
         var listed = KeptSkillFiles.list(agent, "gamma");
         assertEquals(2, listed.size());
-        assertEquals("second\n", Files.readString(KeptSkillFiles.find(agent, "gamma", listed.get(0).id())));
+        assertEquals("second\n", Files.readString(KeptSkillFiles.find(agent, "gamma", listed.getFirst().id())));
         assertEquals("first\n", Files.readString(KeptSkillFiles.find(agent, "gamma", listed.get(1).id())));
-        assertFalse(listed.get(0).keptAt().isBefore(listed.get(1).keptAt()));
+        assertFalse(listed.getFirst().keptAt().isBefore(listed.get(1).keptAt()));
     }
 
     @Test

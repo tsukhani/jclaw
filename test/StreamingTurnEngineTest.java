@@ -751,7 +751,7 @@ class StreamingTurnEngineTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "From the fallback.", false, List.of(),
                 null, false), outcome);
         assertEquals(2, bodies.size());
-        assertEquals(MODEL, model(bodies.get(0)));
+        assertEquals(MODEL, model(bodies.getFirst()));
         assertEquals(FALLBACK_MODEL, model(bodies.get(1)));
     }
 
@@ -2674,7 +2674,7 @@ class StreamingTurnEngineTest extends UnitTest {
             for (var row : List.of(List.of("user", question), List.of("assistant", answer))) {
                 var message = new Message();
                 message.conversation = managed;
-                message.role = row.get(0);
+                message.role = row.getFirst();
                 message.content = row.get(1);
                 message.save();
             }

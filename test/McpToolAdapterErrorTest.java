@@ -29,7 +29,7 @@ class McpToolAdapterErrorTest extends UnitTest {
 
     private static McpToolAdapter adapterThatThrows(Exception failure) {
         var def = new McpToolDef("drive_search", "Search Drive", new JsonObject());
-        return new McpToolAdapter(SERVER, def, (s, t, a) -> {
+        return new McpToolAdapter(SERVER, def, (_, _, _) -> {
             if (failure instanceof IOException io) throw io;
             throw (McpException) failure;
         });

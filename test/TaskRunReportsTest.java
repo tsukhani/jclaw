@@ -36,7 +36,7 @@ class TaskRunReportsTest extends UnitTest {
     private static final String DO_NOT_REPEAT = " Tell the user how the run ended, without fetching or repeating its output here.";
     private final List<Agent> agents = new ArrayList<>();
     private final List<String> turns = new CopyOnWriteArrayList<>();
-    private final TaskRunReports.CompletionTurn recorder = (agent, conversation, notice, ownerInitiated) ->
+    private final TaskRunReports.CompletionTurn recorder = (agent, conversation, _, ownerInitiated) ->
             turns.add(agent.id + "/" + conversation.id + "/" + ownerInitiated + "/"
                     + DangerousActionGate.ownerInitiatedIn(conversation.channelType, conversation.peerId));
 

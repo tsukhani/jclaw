@@ -137,7 +137,7 @@ class MemoryCaptureSourceTest extends UnitTest {
         var rows = userRows(conv.id);
         assertEquals(List.of(REQUEST, CHILD_TASK), rows.stream().map(m -> m.content).toList(),
                 "test precondition: the child's task is the newest USER row when the parent stores");
-        assertEquals(List.of(OPERATOR_FACT, "human:operator", MemoryAuthorType.HUMAN_TURN, rows.get(0).id),
+        assertEquals(List.of(OPERATOR_FACT, "human:operator", MemoryAuthorType.HUMAN_TURN, rows.getFirst().id),
                 memoryOf(parent));
         assertEquals(List.of(CHILD_FACT, "process:subagent/" + child.id, MemoryAuthorType.AGENT_SYNTHESIZED,
                 rows.get(1).id), memoryOf(child));

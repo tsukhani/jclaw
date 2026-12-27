@@ -90,7 +90,7 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
         var crawl = new HeldCrawl(release);
         var scrape = Tx.run(() -> ScrapeJobService.submitForTest(agent, chat, ScrapeJobRequest.forOperator(
                 JsonParser.parseString("{\"url\":\"https://held.test/\"}").getAsJsonObject()), false, crawl,
-                (a, c, n, o) -> {}).id);
+                (_, _, _, _) -> {}).id);
         liveJobs.add(scrape);
         assertTrue(crawl.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
         var taskRun = Tx.run(() -> {

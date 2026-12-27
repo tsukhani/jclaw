@@ -28,8 +28,8 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var md = "Click [here](<foo.png>) to see.";
         var segments = TelegramOutboundPlanner.plan(md, null);
         assertEquals(1, segments.size());
-        assertTrue(segments.get(0) instanceof TelegramOutboundPlanner.TextSegment);
-        var ts = (TelegramOutboundPlanner.TextSegment) segments.get(0);
+        assertTrue(segments.getFirst() instanceof TelegramOutboundPlanner.TextSegment);
+        var ts = (TelegramOutboundPlanner.TextSegment) segments.getFirst();
         assertEquals(md, ts.markdown());
     }
 
@@ -37,7 +37,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
     void markdownWithoutLinksReturnsSingleTextSegment() {
         var segments = TelegramOutboundPlanner.plan("Just some prose.", "agent-x");
         assertEquals(1, segments.size());
-        assertTrue(segments.get(0) instanceof TelegramOutboundPlanner.TextSegment);
+        assertTrue(segments.getFirst() instanceof TelegramOutboundPlanner.TextSegment);
     }
 
     // ── External URLs stay as text (they're real links, not workspace paths) ──
@@ -47,8 +47,8 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var md = "See [example](https://example.com) for docs.";
         var segments = TelegramOutboundPlanner.plan(md, "agent-x");
         assertEquals(1, segments.size());
-        assertTrue(segments.get(0) instanceof TelegramOutboundPlanner.TextSegment);
-        var ts = (TelegramOutboundPlanner.TextSegment) segments.get(0);
+        assertTrue(segments.getFirst() instanceof TelegramOutboundPlanner.TextSegment);
+        var ts = (TelegramOutboundPlanner.TextSegment) segments.getFirst();
         assertEquals(md, ts.markdown(),
                 "external URL must pass through as markdown text for the formatter");
     }
@@ -60,7 +60,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var md = "Look at [file](/etc/passwd) maybe.";
         var segments = TelegramOutboundPlanner.plan(md, "agent-x");
         assertEquals(1, segments.size());
-        assertTrue(segments.get(0) instanceof TelegramOutboundPlanner.TextSegment);
+        assertTrue(segments.getFirst() instanceof TelegramOutboundPlanner.TextSegment);
     }
 
     @Test
@@ -91,7 +91,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var md = "Jump to [section](#intro) here.";
         var segments = TelegramOutboundPlanner.plan(md, "agent-x");
         assertEquals(1, segments.size());
-        assertTrue(segments.get(0) instanceof TelegramOutboundPlanner.TextSegment);
+        assertTrue(segments.getFirst() instanceof TelegramOutboundPlanner.TextSegment);
     }
 
     // ── Resolved workspace files ──
@@ -112,11 +112,11 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         // " as requested." stays a standalone text segment.
         assertEquals(3, segments.size(),
                 () -> "photo(captioned) + document + text: " + segments);
-        assertTrue(segments.get(0) instanceof TelegramOutboundPlanner.FileSegment);
+        assertTrue(segments.getFirst() instanceof TelegramOutboundPlanner.FileSegment);
         assertTrue(segments.get(1) instanceof TelegramOutboundPlanner.FileSegment);
         assertTrue(segments.get(2) instanceof TelegramOutboundPlanner.TextSegment);
 
-        var photoSeg = (TelegramOutboundPlanner.FileSegment) segments.get(0);
+        var photoSeg = (TelegramOutboundPlanner.FileSegment) segments.getFirst();
         var docSeg = (TelegramOutboundPlanner.FileSegment) segments.get(1);
         assertEquals("capture.png", photoSeg.displayName());
         assertTrue(photoSeg.isImage(), "first image segment must be photo");
@@ -143,8 +143,8 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         // JCLAW-364: "Your report:" folds into the document's caption, leaving
         // a single document segment (no standalone leading text).
         assertEquals(1, segments.size(), () -> "captioned document only: " + segments);
-        assertTrue(segments.get(0) instanceof TelegramOutboundPlanner.FileSegment);
-        var fs = (TelegramOutboundPlanner.FileSegment) segments.get(0);
+        assertTrue(segments.getFirst() instanceof TelegramOutboundPlanner.FileSegment);
+        var fs = (TelegramOutboundPlanner.FileSegment) segments.getFirst();
         assertFalse(fs.isImage(), "pdf must be classified as document");
         assertEquals(TelegramOutboundPlanner.MediaKind.DOCUMENT, fs.kind());
         assertEquals("Your report:", fs.caption(),
@@ -271,7 +271,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var segments = TelegramOutboundPlanner.plan(
                 longProse + " [track](<track.mp3>)", agent.name);
         assertEquals(2, segments.size(), () -> "leading text + audio: " + segments);
-        assertTrue(segments.get(0) instanceof TelegramOutboundPlanner.TextSegment);
+        assertTrue(segments.getFirst() instanceof TelegramOutboundPlanner.TextSegment);
         var fs = (TelegramOutboundPlanner.FileSegment) segments.get(1);
         assertEquals(TelegramOutboundPlanner.MediaKind.AUDIO, fs.kind());
         assertNull(fs.caption(), "over-limit prose must not become a caption");
@@ -285,7 +285,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
                 .map(TelegramOutboundPlanner.FileSegment.class::cast)
                 .toList();
         assertEquals(1, files.size(), () -> "expected exactly one FileSegment: " + segments);
-        return files.get(0);
+        return files.getFirst();
     }
 
     // ── Fallback: unresolvable paths ──
@@ -297,8 +297,8 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var md = "Link: [missing.png](<missing.png>)";
         var segments = TelegramOutboundPlanner.plan(md, agent.name);
         assertEquals(1, segments.size(), () -> "missing file must fall through to text: " + segments);
-        assertTrue(segments.get(0) instanceof TelegramOutboundPlanner.TextSegment);
-        var ts = (TelegramOutboundPlanner.TextSegment) segments.get(0);
+        assertTrue(segments.getFirst() instanceof TelegramOutboundPlanner.TextSegment);
+        var ts = (TelegramOutboundPlanner.TextSegment) segments.getFirst();
         assertEquals(md, ts.markdown(),
                 "unresolved link must stay in the text so the user at least sees the attempt");
     }
@@ -311,7 +311,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var md = "[escape](<../secrets>)";
         var segments = TelegramOutboundPlanner.plan(md, agent.name);
         assertEquals(1, segments.size());
-        assertTrue(segments.get(0) instanceof TelegramOutboundPlanner.TextSegment);
+        assertTrue(segments.getFirst() instanceof TelegramOutboundPlanner.TextSegment);
     }
 
     // ── Multi-file ordering + text merging ──
@@ -335,7 +335,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         assertEquals(6, segments.size(),
                 () -> "a-photo, a-doc, b-doc, c-photo, c-doc, outro: " + segments);
 
-        var fsAPhoto = (TelegramOutboundPlanner.FileSegment) segments.get(0);
+        var fsAPhoto = (TelegramOutboundPlanner.FileSegment) segments.getFirst();
         var fsADoc = (TelegramOutboundPlanner.FileSegment) segments.get(1);
         var fsBDoc = (TelegramOutboundPlanner.FileSegment) segments.get(2);
         var fsCPhoto = (TelegramOutboundPlanner.FileSegment) segments.get(3);
@@ -363,7 +363,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         // empty leading text segment.
         assertEquals(3, segments.size(),
                 () -> "no empty leading text; photo + document + tail: " + segments);
-        assertTrue(segments.get(0) instanceof TelegramOutboundPlanner.FileSegment);
+        assertTrue(segments.getFirst() instanceof TelegramOutboundPlanner.FileSegment);
         assertTrue(segments.get(1) instanceof TelegramOutboundPlanner.FileSegment);
         assertTrue(segments.get(2) instanceof TelegramOutboundPlanner.TextSegment);
     }
@@ -498,7 +498,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
                 .map(TelegramOutboundPlanner.MediaGroupSegment.class::cast)
                 .toList();
         assertEquals(1, groups.size(), () -> "expected exactly one MediaGroupSegment: " + segments);
-        return groups.get(0);
+        return groups.getFirst();
     }
 
     @Test
@@ -604,7 +604,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
                 .map(TelegramOutboundPlanner.MediaGroupSegment.class::cast)
                 .toList();
         assertEquals(1, groups.size(), () -> "11 photos -> one 10-item album + a lone 11th: " + segments);
-        assertEquals(10, groups.get(0).items().size(), "the album holds 10 (the Telegram cap)");
+        assertEquals(10, groups.getFirst().items().size(), "the album holds 10 (the Telegram cap)");
         // The remaining (11th) photo is a single FOREGROUND FileSegment, NOT a 1-item
         // group (sendMediaGroup rejects < 2). Background original-quality documents
         // (JCLAW-123) are emitted per image separately and are excluded here.
@@ -614,7 +614,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
                 .filter(f -> !f.isBackground())
                 .toList();
         assertEquals(1, foreground.size(), () -> "the 11th photo must be a lone foreground FileSegment: " + segments);
-        assertEquals("p10.png", foreground.get(0).displayName(), "the lone send must be the 11th photo");
+        assertEquals("p10.png", foreground.getFirst().displayName(), "the lone send must be the 11th photo");
     }
 
     @Test
@@ -629,7 +629,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var segments = TelegramOutboundPlanner.plan(md, agent.name);
         var group = onlyMediaGroup(segments);
         assertEquals(2, group.items().size(), () -> "video + photo must group together: " + segments);
-        assertEquals(TelegramOutboundPlanner.MediaKind.VIDEO, group.items().get(0).kind());
+        assertEquals(TelegramOutboundPlanner.MediaKind.VIDEO, group.items().getFirst().kind());
         assertEquals(TelegramOutboundPlanner.MediaKind.PHOTO, group.items().get(1).kind());
     }
 
@@ -657,7 +657,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var group = onlyMediaGroup(segments);
         assertEquals(2, group.items().size(),
                 () -> "two distinct images must group into a 2-item album: " + segments);
-        assertEquals("First", group.items().get(0).displayName(),
+        assertEquals("First", group.items().getFirst().displayName(),
                 () -> "first distinct file preserved in album order: " + segments);
         assertEquals("Second", group.items().get(1).displayName(),
                 () -> "second distinct file preserved in album order: " + segments);

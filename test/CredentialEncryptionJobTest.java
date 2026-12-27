@@ -159,7 +159,7 @@ class CredentialEncryptionJobTest extends UnitTest {
         try (var seeded = seed()) {
             var dueAtCommit = new AtomicReference<CredentialCopies.OldCopies>();
             var conn = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
-                    new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                    new Class<?>[] {Connection.class}, (_, method, args) -> {
                         if (method.getName().equals("commit")) dueAtCommit.set(CredentialCopies.read(dataDir).due());
                         return method.invoke(seeded, args);
                     });

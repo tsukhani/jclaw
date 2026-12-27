@@ -46,7 +46,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         // Default: every Cloud-API probe verifies. Failure tests override this.
-        WhatsAppCloudApiProbe.installForTest((phoneNumberId, accessToken) ->
+        WhatsAppCloudApiProbe.installForTest((_, _) ->
                 new WhatsAppCloudApiProbe.Verified("Test Biz", "+1 555-0000"));
     }
 
@@ -684,7 +684,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
     void createCachesVerifiedNameAndDisplayNumberOnSuccess() {
         login();
         var agentId = seedAgent("wb-verify-ok");
-        WhatsAppCloudApiProbe.installForTest((p, t) ->
+        WhatsAppCloudApiProbe.installForTest((_, _) ->
                 new WhatsAppCloudApiProbe.Verified("Acme Corp", "+1 555-0100"));
         var body = """
                 {"transport": "CLOUD_API", "phoneNumberId": "phone-verify",
@@ -702,7 +702,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
     void createRejectsFailedProbeWith422AndDoesNotPersist() {
         login();
         var agentId = seedAgent("wb-verify-fail");
-        WhatsAppCloudApiProbe.installForTest((p, t) ->
+        WhatsAppCloudApiProbe.installForTest((_, _) ->
                 new WhatsAppCloudApiProbe.Failed("Invalid OAuth access token"));
         var body = """
                 {"transport": "CLOUD_API", "phoneNumberId": "phone-bad",
@@ -724,7 +724,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         login();
         var agentId = seedAgent("wb-web-noprobe");
         // Install a probe that would FAIL if called — WHATSAPP_WEB must never call it.
-        WhatsAppCloudApiProbe.installForTest((p, t) -> {
+        WhatsAppCloudApiProbe.installForTest((_, _) -> {
             throw new AssertionError("WhatsApp-Web create must not probe the Graph API");
         });
         var response = POST("/api/channels/whatsapp/bindings", "application/json",
@@ -737,7 +737,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         login();
         var agentId = seedAgent("wb-upd-reprobe");
         var bindingId = seedCloudBinding(agentId, "phone-reprobe");
-        WhatsAppCloudApiProbe.installForTest((p, t) ->
+        WhatsAppCloudApiProbe.installForTest((_, _) ->
                 new WhatsAppCloudApiProbe.Failed("token revoked"));
         var response = PUT("/api/channels/whatsapp/bindings/" + bindingId,
                 "application/json", "{\"accessToken\": \"new-bad-token\"}");
@@ -751,7 +751,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         var agentId = seedAgent("wb-upd-noprobe");
         var bindingId = seedCloudBinding(agentId, "phone-noprobe");
         // A probe that fails if called — toggling enabled must not re-probe.
-        WhatsAppCloudApiProbe.installForTest((p, t) -> {
+        WhatsAppCloudApiProbe.installForTest((_, _) -> {
             throw new AssertionError("an unrelated update must not re-probe");
         });
         var response = PUT("/api/channels/whatsapp/bindings/" + bindingId,
@@ -1027,7 +1027,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         login();
         var agentId = seedAgent("wb-phone-reprobe-fail");
         var bindingId = seedCloudBinding(agentId, "phone-orig");
-        WhatsAppCloudApiProbe.installForTest((p, t) ->
+        WhatsAppCloudApiProbe.installForTest((_, _) ->
                 new WhatsAppCloudApiProbe.Failed("number not registered"));
         var response = PUT("/api/channels/whatsapp/bindings/" + bindingId,
                 "application/json", "{\"phoneNumberId\": \"phone-changed\"}");
@@ -1042,7 +1042,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         login();
         var agentId = seedAgent("wb-phone-reprobe-ok");
         var bindingId = seedCloudBinding(agentId, "phone-before");
-        WhatsAppCloudApiProbe.installForTest((p, t) ->
+        WhatsAppCloudApiProbe.installForTest((_, _) ->
                 new WhatsAppCloudApiProbe.Verified("Renamed Biz", "+1 555-0199"));
         var response = PUT("/api/channels/whatsapp/bindings/" + bindingId,
                 "application/json", "{\"phoneNumberId\": \"phone-after\"}");

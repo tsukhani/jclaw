@@ -40,8 +40,8 @@ class DatabaseHealthTest extends UnitTest {
                 """);
         var events = DatabaseHealth.corruptionEvents(trace);
         assertEquals(2, events.size(), () -> "events: " + events);
-        assertEquals(Instant.parse("2026-09-08T02:30:49.557839Z"), events.get(0).at());
-        assertEquals("Unable to read the page", events.get(0).phrase());
+        assertEquals(Instant.parse("2026-09-08T02:30:49.557839Z"), events.getFirst().at());
+        assertEquals("Unable to read the page", events.getFirst().phrase());
         assertEquals(Instant.parse("2026-09-09T13:15:00Z"), events.get(1).at());
         assertEquals("has been closed", events.get(1).phrase());
     }

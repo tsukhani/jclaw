@@ -44,7 +44,7 @@ class SecretPathBindingTest extends UnitTest {
     @SuppressWarnings("MustBeClosed") // the grant lives for one test and stop() closes it
     void start() throws Exception {
         stub = new SecretProxyFixture();
-        stub.replyToEveryOtherPath(r -> SecretProxyFixture.Reply.json(200, "{\"ok\":true}"));
+        stub.replyToEveryOtherPath(_ -> SecretProxyFixture.Reply.json(200, "{\"ok\":true}"));
         bound = SecretProxyFixture.BOUND + ":" + stub.port();
         grant = SecretGrants.openForTest(List.of(
                 new SkillSecrets.Usable("backoffice", "PASSWORD", PASSWORD, List.of(bound + "/v1/sessions/current")),

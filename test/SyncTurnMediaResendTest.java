@@ -136,7 +136,7 @@ class SyncTurnMediaResendTest extends UnitTest {
 
             assertEquals("At noon.", result.response());
             assertEquals(2, bodies.size(), "the round is sent again once");
-            assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+            assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.getFirst()));
             assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)), "the resend carries no audio");
             assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(1)));
             assertEquals(List.of("user: " + ASK, "assistant: At noon."), rowsAfterTheSeededExchange(convo.id));
@@ -192,8 +192,8 @@ class SyncTurnMediaResendTest extends UnitTest {
 
         assertEquals("At noon.", result.response());
         assertEquals(1, bodies.size());
-        assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)), "no audio is sent");
-        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(0)));
+        assertEquals(List.of("text"), mediaPartTypes(bodies.getFirst()), "no audio is sent");
+        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.getFirst()));
     }
 
     @Test
@@ -205,8 +205,8 @@ class SyncTurnMediaResendTest extends UnitTest {
         var result = runSync(convo);
 
         assertEquals("I cannot hear audio.", result.response());
-        assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)));
-        assertEquals(PICTURE_QUESTION + cannotHearBlock(voiceNote), mediaText(bodies.get(0)),
+        assertEquals(List.of("text"), mediaPartTypes(bodies.getFirst()));
+        assertEquals(PICTURE_QUESTION + cannotHearBlock(voiceNote), mediaText(bodies.getFirst()),
                 "the transcript stored on the voice note is not this agent's");
     }
 
@@ -220,7 +220,7 @@ class SyncTurnMediaResendTest extends UnitTest {
 
         assertEquals("Understood.", result.response());
         assertEquals(2, bodies.size());
-        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.getFirst()));
         assertEquals(PICTURE_QUESTION + unavailableBlock(voiceNote), mediaText(bodies.get(1)));
     }
 
@@ -238,7 +238,7 @@ class SyncTurnMediaResendTest extends UnitTest {
 
         assertEquals("Both understood.", result.response());
         assertEquals(2, bodies.size());
-        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)), "the picture went as its caption");
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.getFirst()), "the picture went as its caption");
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)), "the transcript did not bring the image back");
         assertEquals(PICTURE_QUESTION + transcriptBlock(both) + captionBlock(both), mediaText(bodies.get(1)));
     }
@@ -253,7 +253,7 @@ class SyncTurnMediaResendTest extends UnitTest {
 
         assertEquals("Both understood.", result.response());
         assertEquals(3, bodies.size());
-        assertEquals(List.of("text", "image_url", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url", "input_audio"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(1)), "the image went first");
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)), "the transcript did not bring the image back");
         assertEquals(PICTURE_QUESTION + transcriptBlock(both) + captionBlock(both), mediaText(bodies.get(2)));
@@ -269,7 +269,7 @@ class SyncTurnMediaResendTest extends UnitTest {
 
         assertEquals("Both understood.", result.response());
         assertEquals(2, bodies.size());
-        assertEquals(List.of("text", "image_url", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url", "input_audio"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(1)), "only the audio was taken out");
         assertEquals(PICTURE_QUESTION + transcriptBlock(both) + imagePathNote(both), mediaText(bodies.get(1)));
     }
@@ -287,8 +287,8 @@ class SyncTurnMediaResendTest extends UnitTest {
 
         assertEquals("A red bicycle.", result.get().response());
         assertEquals(1, bodies.size());
-        assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)), "no image_url is sent");
-        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(0)));
+        assertEquals(List.of("text"), mediaPartTypes(bodies.getFirst()), "no image_url is sent");
+        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.getFirst()));
         assertEquals(List.of("provider=%s model=%s outcome=not_attempted sent_as=caption".formatted(provider, MODEL)),
                 imagePassthroughLines(events));
     }
@@ -301,7 +301,7 @@ class SyncTurnMediaResendTest extends UnitTest {
 
         var events = EventLogger.captureForTest(() -> runSync(convo));
 
-        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("provider=%s model=%s outcome=accepted sent_as=pixels".formatted(provider, MODEL)),
                 imagePassthroughLines(events));
     }
@@ -317,7 +317,7 @@ class SyncTurnMediaResendTest extends UnitTest {
 
         assertEquals("A red bicycle.", result.get().response());
         assertEquals(2, bodies.size());
-        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.getFirst()));
         assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(1)));
         assertEquals(List.of("provider=%s model=%s outcome=downgraded sent_as=caption".formatted(provider, MODEL)),
                 imagePassthroughLines(events));
@@ -349,8 +349,8 @@ class SyncTurnMediaResendTest extends UnitTest {
 
         assertEquals("At noon.", result.get().response());
         assertEquals(1, bodies.size());
-        assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)), "no input_audio is sent");
-        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(0)));
+        assertEquals(List.of("text"), mediaPartTypes(bodies.getFirst()), "no input_audio is sent");
+        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.getFirst()));
         assertEquals(List.of("provider=%s model=%s outcome=not_attempted sent_as=transcript transcript_awaited=true"
                 .formatted(provider, MODEL)), audioPassthroughLines(events));
     }
@@ -363,7 +363,7 @@ class SyncTurnMediaResendTest extends UnitTest {
 
         var events = EventLogger.captureForTest(() -> runSync(convo));
 
-        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.getFirst()));
         assertEquals(List.of("provider=%s model=%s outcome=accepted sent_as=audio transcript_awaited=false"
                 .formatted(provider, MODEL)), audioPassthroughLines(events));
     }
@@ -379,7 +379,7 @@ class SyncTurnMediaResendTest extends UnitTest {
 
         assertEquals("At noon.", result.get().response());
         assertEquals(2, bodies.size());
-        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.getFirst()));
         assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(1)));
         assertEquals(List.of("provider=%s model=%s outcome=downgraded sent_as=transcript transcript_awaited=true"
                 .formatted(provider, MODEL)), audioPassthroughLines(events));
@@ -409,7 +409,7 @@ class SyncTurnMediaResendTest extends UnitTest {
         var both = seedPictureAndDocument(convo);
 
         assertEquals("Seen.", runSync(convo).response());
-        assertEquals(PICTURE_QUESTION + CANNOT_OPEN_DOCUMENT + captionBlock(both), mediaText(bodies.get(0)));
+        assertEquals(PICTURE_QUESTION + CANNOT_OPEN_DOCUMENT + captionBlock(both), mediaText(bodies.getFirst()));
     }
 
     @Test
@@ -421,7 +421,7 @@ class SyncTurnMediaResendTest extends UnitTest {
         var both = seedPictureAndDocument(convo);
 
         assertEquals("Seen.", runSync(convo).response());
-        assertEquals(PICTURE_QUESTION + documentPathNote(both) + captionBlock(both), mediaText(bodies.get(0)));
+        assertEquals(PICTURE_QUESTION + documentPathNote(both) + captionBlock(both), mediaText(bodies.getFirst()));
     }
 
     @Test
@@ -433,7 +433,7 @@ class SyncTurnMediaResendTest extends UnitTest {
         assertEquals("Seen.", runSync(convo).response());
         assertEquals(2, bodies.size());
         assertEquals(PICTURE_QUESTION + CANNOT_OPEN_DOCUMENT + "\n[The image above is in your workspace at \""
-                + workspacePath(both, MessageAttachment.KIND_IMAGE) + "\"]", mediaText(bodies.get(0)));
+                + workspacePath(both, MessageAttachment.KIND_IMAGE) + "\"]", mediaText(bodies.getFirst()));
         assertEquals(PICTURE_QUESTION + CANNOT_OPEN_DOCUMENT + captionBlock(both), mediaText(bodies.get(1)));
     }
 

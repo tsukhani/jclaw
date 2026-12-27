@@ -96,7 +96,7 @@ class AgentExecutionSinkTest extends UnitTest {
         var sink = new Recorder();
         sink.appendAssistantMessage("hello", "[{\"name\":\"echo\"}]");
         assertEquals(1, sink.assistants.size());
-        var got = sink.assistants.get(0);
+        var got = sink.assistants.getFirst();
         assertEquals("hello", got.content());
         assertEquals("[{\"name\":\"echo\"}]", got.toolCalls());
         assertNull(got.usageJson(), "default usageJson must be null");
@@ -109,7 +109,7 @@ class AgentExecutionSinkTest extends UnitTest {
         var sink = new Recorder();
         sink.appendToolResult("call_abc123", "{\"ok\":true}");
         assertEquals(1, sink.tools.size());
-        var got = sink.tools.get(0);
+        var got = sink.tools.getFirst();
         assertEquals("call_abc123", got.toolCallId());
         assertEquals("{\"ok\":true}", got.result());
         assertNull(got.structuredJson(),
@@ -126,16 +126,16 @@ class AgentExecutionSinkTest extends UnitTest {
         sink.appendToolResult("call_x", "tool out", "{\"chips\":[]}");
 
         assertEquals(1, sink.userMessages.size());
-        assertEquals("user said", sink.userMessages.get(0));
-        assertNull(sink.userAttachments.get(0), "null attachments must pass through unchanged");
+        assertEquals("user said", sink.userMessages.getFirst());
+        assertNull(sink.userAttachments.getFirst(), "null attachments must pass through unchanged");
 
         assertEquals(1, sink.assistants.size());
-        var assistant = sink.assistants.get(0);
+        var assistant = sink.assistants.getFirst();
         assertTrue(assistant.truncated(), "truncated=true must propagate");
         assertEquals("reasoning trace", assistant.reasoning());
 
         assertEquals(1, sink.tools.size());
-        assertEquals("{\"chips\":[]}", sink.tools.get(0).structuredJson(),
+        assertEquals("{\"chips\":[]}", sink.tools.getFirst().structuredJson(),
                 "structuredJson must pass through when present");
     }
 }

@@ -278,9 +278,9 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         var kinds = rows.stream().map(m -> JsonParser.parseString(m.metadata).getAsJsonObject().get("kind").getAsString()).toList();
         assertEquals(List.of(HarnessEvent.TOKEN, HarnessEvent.TOOL_CALL, HarnessEvent.TOKEN), kinds,
                 "one token row per block around the tool call, not one per token: " + rows.stream().map(m -> m.content).toList());
-        assertEquals(nonce + "-Hello ", rows.get(0).content);
+        assertEquals(nonce + "-Hello ", rows.getFirst().content);
         assertEquals("world", rows.get(2).content);
-        assertEquals(1, JsonParser.parseString(rows.get(0).metadata).getAsJsonObject().get("seq").getAsInt(),
+        assertEquals(1, JsonParser.parseString(rows.getFirst().metadata).getAsJsonObject().get("seq").getAsInt(),
                 "a block is filed at its first token's seq");
         assertEquals(4, JsonParser.parseString(rows.get(2).metadata).getAsJsonObject().get("seq").getAsInt());
 

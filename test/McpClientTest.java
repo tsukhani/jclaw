@@ -88,7 +88,7 @@ class McpClientTest extends UnitTest {
             driver.join(5000);
             assertEquals(McpClient.State.READY, client.state());
             assertEquals(1, client.tools().size());
-            assertEquals("echo", client.tools().get(0).name());
+            assertEquals("echo", client.tools().getFirst().name());
         }
     }
 
@@ -787,7 +787,7 @@ class McpClientTest extends UnitTest {
             assertEquals("opaque/1+=", client.callTool("echo", args).content());
             var calls = transports.getFirst().requests.stream().filter(r -> r.method().equals("tools/call")).toList();
             assertEquals(2, calls.size());
-            assertNotEquals(calls.get(0).id(), calls.get(1).id());
+            assertNotEquals(calls.getFirst().id(), calls.get(1).id());
             var retry = (JsonObject) Objects.requireNonNull(calls.get(1).params());
             assertEquals("opaque/1+=", retry.get("requestState").getAsString());
             assertEquals(args, retry.get("arguments"));
@@ -956,7 +956,7 @@ class McpClientTest extends UnitTest {
             assertFalse(got.isError());
             var sent = calls(transports.getFirst());
             assertEquals(2, sent.size());
-            assertNotEquals(sent.get(0).id(), sent.get(1).id());
+            assertNotEquals(sent.getFirst().id(), sent.get(1).id());
             var retry = (JsonObject) Objects.requireNonNull(sent.get(1).params());
             assertEquals("st/1", retry.get("requestState").getAsString());
             assertEquals("{\"email\":{\"action\":\"accept\",\"content\":{\"email\":\"ops@example.com\"}}}",
@@ -1004,7 +1004,7 @@ class McpClientTest extends UnitTest {
                 assertTrue(result.isError(), turn + ": the call ended unfinished");
                 var sent = calls(transports.getFirst());
                 assertEquals(1, sent.size(), turn + ": no answer and no retry");
-                assertEquals(UI_CAPABILITIES, capabilities(sent.get(0)), turn + ": the request declared no elicitation");
+                assertEquals(UI_CAPABILITIES, capabilities(sent.getFirst()), turn + ": the request declared no elicitation");
                 assertEquals(List.of(), McpElicitations.pendingFor(telegram), turn);
                 assertEquals(McpClient.State.READY, client.state(), "the connection stands");
             }
@@ -1266,7 +1266,7 @@ class McpClientTest extends UnitTest {
                 assertEquals(List.of("t1", "t2"), client.tools().stream().map(McpToolDef::name).toList(), "modern=" + modern);
                 var lists = transports.getFirst().requests.stream().filter(r -> r.method().equals("tools/list")).toList();
                 assertEquals(2, lists.size());
-                assertNull(((JsonObject) Objects.requireNonNull(lists.get(0).params())).get("cursor"));
+                assertNull(((JsonObject) Objects.requireNonNull(lists.getFirst().params())).get("cursor"));
                 assertEquals("p2", ((JsonObject) Objects.requireNonNull(lists.get(1).params())).get("cursor").getAsString());
             }
         }

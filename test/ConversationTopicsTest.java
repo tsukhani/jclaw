@@ -792,7 +792,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void withoutACompactionModelTheAgentsOwnModelNamesTheTopic() {
-        var seeded = seed(a -> {}, recent(), 5);
+        var seeded = seed(_ -> {}, recent(), 5);
 
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
         awaitSummary(seeded.conversationId());
@@ -803,7 +803,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aConversationsOwnModelOverrideIsAskedForNoHeading() {
-        var seeded = seed(a -> {}, recent(), 5);
+        var seeded = seed(_ -> {}, recent(), 5);
         Tx.run(() -> {
             Conversation conversation = Conversation.findById(seeded.conversationId());
             conversation.modelProviderOverride = stub.compaction;
@@ -1192,7 +1192,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void anOwnModelThatFailsIsUnavailableAsTheAgents() {
-        var seeded = seed(a -> {}, recent(), 5);
+        var seeded = seed(_ -> {}, recent(), 5);
         stub.fail(stub.own, 400);
 
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));

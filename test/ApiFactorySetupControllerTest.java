@@ -37,7 +37,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
     @TempDir
     Path home;
 
-    private volatile FactoryProcess.Runner installer = (c, d, t) -> new FactoryProcess.ExecResult(0, "", false);
+    private volatile FactoryProcess.Runner installer = (_, _, _) -> new FactoryProcess.ExecResult(0, "", false);
     private final List<List<String>> calls = new ArrayList<>();
     private final List<String> started = new ArrayList<>();
 
@@ -222,7 +222,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
     @Test
     void installReturns202AtOnceAndThePollShowsTheOutcome() {
         var release = new CountDownLatch(1);
-        installer = (c, d, t) -> {
+        installer = (_, _, _) -> {
             await(release);
             return new FactoryProcess.ExecResult(0, "step 1\ndone\n", false);
         };
@@ -248,12 +248,12 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
     @Test
     void aNonZeroExitOrAThrowingRunnerIsFailed() {
         login();
-        installer = (c, d, t) -> new FactoryProcess.ExecResult(2, "boom\n", false);
+        installer = (_, _, _) -> new FactoryProcess.ExecResult(2, "boom\n", false);
         var failed = awaitDone(startInstall().get("id").getAsString());
         assertEquals("failed", failed.get("state").getAsString(), failed.toString());
         assertEquals(2, failed.get("exitCode").getAsInt());
 
-        installer = (c, d, t) -> {
+        installer = (_, _, _) -> {
             throw new IllegalStateException("runner exploded");
         };
         var threw = awaitDone(startInstall().get("id").getAsString());
@@ -264,7 +264,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
     @Test
     void aTimedOutOrUnstartableInstallIsFailedWithItsReason() {
         login();
-        installer = (c, d, t) -> new FactoryProcess.ExecResult(-1, "", true);
+        installer = (_, _, _) -> new FactoryProcess.ExecResult(-1, "", true);
         var timedOut = awaitDone(startInstall().get("id").getAsString());
         assertEquals("failed", timedOut.get("state").getAsString(), timedOut.toString());
         assertTrue(timedOut.get("timedOut").getAsBoolean(), timedOut.toString());
@@ -291,7 +291,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
     @Test
     void outputOverTheCapKeepsTheTailAndIsTruncated() {
         var big = "x".repeat(600 * 1024) + "THE-END\n";
-        FactoryProcess.setRunnerForTest((c, d, t) -> new FactoryProcess.ExecResult(0, big, false));
+        FactoryProcess.setRunnerForTest((_, _, _) -> new FactoryProcess.ExecResult(0, big, false));
         login();
         var done = awaitDone(startInstall().get("id").getAsString());
         assertEquals("succeeded", done.get("state").getAsString());
@@ -367,7 +367,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
         Files.writeString(home.resolve(".env"), "x");
         Files.writeString(home.resolve("jira.env"), "x");
         var release = new CountDownLatch(1);
-        installer = (c, d, t) -> {
+        installer = (_, _, _) -> {
             await(release);
             return new FactoryProcess.ExecResult(0, "", false);
         };
@@ -384,7 +384,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
             release.countDown();
         }
         awaitDone(id);
-        installer = (c, d, t) -> new FactoryProcess.ExecResult(0, "", false);
+        installer = (_, _, _) -> new FactoryProcess.ExecResult(0, "", false);
         startInstall();
     }
 

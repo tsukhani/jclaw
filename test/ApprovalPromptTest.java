@@ -624,7 +624,7 @@ class ApprovalPromptTest extends UnitTest {
     /** Arguments of exactly {@code length} characters whose every stretch differs, so a gap or a swap shows. */
     private static String numbered(int length) {
         var body = new StringBuilder();
-        for (int i = 0; body.length() < length; i++) body.append(String.format("%05d ", i));
+        for (int i = 0; body.length() < length; i++) body.append("%05d ".formatted(i));
         return "{\"command\":\"" + body.substring(0, length - 14) + "\"}";
     }
 

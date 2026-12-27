@@ -148,7 +148,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         assertEquals(List.of(memA), aHits.stream().map(s -> s.id()).toList());
         assertEquals(List.of(memB), bHits.stream().map(s -> s.id()).toList());
         // JCLAW-532: the sole hit is the top hit, so its relevance normalizes to 1.0.
-        assertEquals(1.0, aHits.get(0).score(), 1e-9);
+        assertEquals(1.0, aHits.getFirst().score(), 1e-9);
 
         // A term in neither memory matches nothing.
         assertTrue(repo.searchMemoryIds(String.valueOf(aId), "nonexistent", 10).isEmpty());
@@ -209,7 +209,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
 
         var hits = repo.search("brown", 10);
         assertEquals(1, hits.size(), "expected one hit for 'brown'");
-        assertEquals("the quick brown fox jumps over the lazy dog", hits.get(0).content);
+        assertEquals("the quick brown fox jumps over the lazy dog", hits.getFirst().content);
     }
 
     @Test

@@ -98,7 +98,7 @@ class EvalFanOutTest extends UnitTest {
         var key = ContextKey.<String>named("eval-fan-out-test");
         List<String> seen;
         try (var _ = Context.current().with(key, "sweep-span").makeCurrent()) {
-            seen = EvalFanOut.mapCasesBounded(cases(3), 2, testCase -> Context.current().get(key));
+            seen = EvalFanOut.mapCasesBounded(cases(3), 2, _ -> Context.current().get(key));
         }
 
         assertEquals(List.of("sweep-span", "sweep-span", "sweep-span"), seen);

@@ -90,7 +90,7 @@ class DeliveryAdvisorTest extends UnitTest {
     void slackDeliveryToUnreachableChannelReturnsActionableAdvisory() throws Exception {
         var agent = createAgent("da-unreach");
         enableSlack(agent, "xoxb-da-unreach");
-        setLister((token, name) -> new ChannelLookup(null, null)); // not found / bot not in a private channel
+        setLister((_, _) -> new ChannelLookup(null, null)); // not found / bot not in a private channel
         var advisory = DeliveryAdvisor.advisoryFor(agent, "slack:#daily-briefings");
         assertNotNull(advisory, "an unreachable Slack channel must produce an advisory");
         assertTrue(advisory.contains("#daily-briefings"), advisory);
@@ -101,7 +101,7 @@ class DeliveryAdvisorTest extends UnitTest {
     void slackDeliveryToReachableChannelHasNoAdvisory() throws Exception {
         var agent = createAgent("da-reach");
         enableSlack(agent, "xoxb-da-reach");
-        setLister((token, name) -> new ChannelLookup(new ChannelInfo("C0OK", true), null)); // bot is a member
+        setLister((_, _) -> new ChannelLookup(new ChannelInfo("C0OK", true), null)); // bot is a member
         assertNull(DeliveryAdvisor.advisoryFor(agent, "slack:ops"));
     }
 }

@@ -125,7 +125,7 @@ class CoverageReportTest extends UnitTest {
         var view = List.of(q("q01", "holds_view_on", null, "Person", "Topic"), q("q02", null, null, "Person"));
         var counts = CoverageReport.sections(List.of(C2, C5), view, SCHEMA).questions();
         assertNotNull(counts);
-        assertEquals(1, counts.get(0).represented());
+        assertEquals(1, counts.getFirst().represented());
         assertEquals(0, counts.get(1).represented());
     }
 

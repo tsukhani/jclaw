@@ -84,8 +84,8 @@ class McpStreamableHttpTransportTest extends UnitTest {
             assertTrue(latch.await(3, TimeUnit.SECONDS), "response should arrive within 3s");
             assertNull(error.get(), "no error on a clean JSON response");
             assertEquals(1, received.size());
-            assertTrue(received.get(0) instanceof JsonRpc.Response);
-            assertEquals(1L, ((JsonRpc.Response) received.get(0)).id());
+            assertTrue(received.getFirst() instanceof JsonRpc.Response);
+            assertEquals(1L, ((JsonRpc.Response) received.getFirst()).id());
         }
     }
 
@@ -99,7 +99,7 @@ class McpStreamableHttpTransportTest extends UnitTest {
                     .build());
 
             var latch = new CountDownLatch(1);
-            transport.start(msg -> latch.countDown(), error::set);
+            transport.start(_ -> latch.countDown(), error::set);
             transport.send(new JsonRpc.Request(1L, "ping", null));
             assertTrue(latch.await(3, TimeUnit.SECONDS));
 
@@ -136,7 +136,7 @@ class McpStreamableHttpTransportTest extends UnitTest {
             assertTrue(latch.await(3, TimeUnit.SECONDS), "both SSE events should arrive within 3s");
             assertNull(error.get());
             assertEquals(2, received.size());
-            assertTrue(received.get(0) instanceof JsonRpc.Notification);
+            assertTrue(received.getFirst() instanceof JsonRpc.Notification);
             assertTrue(received.get(1) instanceof JsonRpc.Response);
             assertEquals(1L, ((JsonRpc.Response) received.get(1)).id());
         }
@@ -162,7 +162,7 @@ class McpStreamableHttpTransportTest extends UnitTest {
             transport.send(new JsonRpc.Request(1L, "ping", null));
             assertTrue(latch.await(3, TimeUnit.SECONDS));
             assertEquals(1, received.size());
-            assertTrue(received.get(0) instanceof JsonRpc.Response);
+            assertTrue(received.getFirst() instanceof JsonRpc.Response);
         }
     }
 
@@ -348,7 +348,7 @@ class McpStreamableHttpTransportTest extends UnitTest {
             transport.start(msg -> { received.add(msg); latch.countDown(); }, (_, _) -> {}, error::set);
             transport.send(new JsonRpc.Request(1L, "tools/call", null));
             assertTrue(latch.await(10, TimeUnit.SECONDS), "the response arrives");
-            var s = ((JsonRpc.Response) received.get(0)).result().getAsJsonObject().get("s").getAsString();
+            var s = ((JsonRpc.Response) received.getFirst()).result().getAsJsonObject().get("s").getAsString();
             assertEquals("x".repeat(McpTransport.MAX_MESSAGE_BYTES - responseShell(1).length()), s);
             assertNull(error.get());
         }
@@ -370,7 +370,7 @@ class McpStreamableHttpTransportTest extends UnitTest {
             server.enqueue(ok("application/json").body(responseOfBytes(8, 100)).build());
             transport.send(new JsonRpc.Request(8L, "tools/call", null));
             assertTrue(next.await(10, TimeUnit.SECONDS), "the next request is answered");
-            assertEquals(8L, ((JsonRpc.Response) received.get(0)).id());
+            assertEquals(8L, ((JsonRpc.Response) received.getFirst()).id());
             assertNull(error.get(), "the connection stands");
         }
     }
@@ -661,7 +661,7 @@ class McpStreamableHttpTransportTest extends UnitTest {
                     .build());
 
             var latch = new CountDownLatch(1);
-            transport.start(msg -> latch.countDown(), error::set);
+            transport.start(_ -> latch.countDown(), error::set);
             var args = new JsonObject();
             args.addProperty("k", "v");
             transport.send(new JsonRpc.Request(1L, "tools/call", args));

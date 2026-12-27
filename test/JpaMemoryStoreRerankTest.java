@@ -87,10 +87,10 @@ class JpaMemoryStoreRerankTest extends TransactionalUnitTest {
         var results = store.search(agent, QUERY, 5);
 
         assertEquals(3, results.size());
-        assertEquals(VIM, results.get(0).text(), "the rerank's top pick must lead");
+        assertEquals(VIM, results.getFirst().text(), "the rerank's top pick must lead");
         assertEquals(BERLIN, results.get(1).text());
         assertEquals(FINANCE, results.get(2).text(), "the fused winner drops to last");
-        assertEquals(1.0, results.get(0).relevance(), 1e-9,
+        assertEquals(1.0, results.getFirst().relevance(), 1e-9,
                 "rerank output carries rank-derived relevance, top = 1.0");
         assertEquals(0.5, results.get(1).relevance(), 1e-9);
         assertEquals(0.0, results.get(2).relevance(), 1e-9);
@@ -113,7 +113,7 @@ class JpaMemoryStoreRerankTest extends TransactionalUnitTest {
         var results = store.search(agent, VIM_NEAR_BERLIN_QUERY, 2);
 
         assertEquals(2, results.size(), "the caller's limit still caps the output");
-        assertEquals(BERLIN, results.get(0).text(),
+        assertEquals(BERLIN, results.getFirst().text(),
                 "a fused-last candidate promoted by the rerank must survive the cut");
         assertEquals(VIM, results.get(1).text());
     }
@@ -128,7 +128,7 @@ class JpaMemoryStoreRerankTest extends TransactionalUnitTest {
         var results = store.search(agent, QUERY, 5);
 
         assertEquals(3, results.size(), "a rerank failure must never lose results");
-        assertEquals(FINANCE, results.get(0).text(), "fused (KNN) order stands");
+        assertEquals(FINANCE, results.getFirst().text(), "fused (KNN) order stands");
         assertEquals(BERLIN, results.get(1).text());
         assertEquals(VIM, results.get(2).text());
         assertEquals(1.0, results.getFirst().relevance(), 1e-9,

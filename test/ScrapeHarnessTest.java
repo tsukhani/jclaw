@@ -239,12 +239,12 @@ class ScrapeHarnessTest extends UnitTest {
         Files.writeString(f, json);
         var corpus = ScrapeCorpus.load(f);
 
-        ScrapeHarness.Rung stub = url ->
+        ScrapeHarness.Rung stub = _ ->
                 obs("<html><body>x</body></html>", "site-specific gate phrase " + ARTICLE_TEXT);
         var rep = ScrapeHarness.run("stub", stub, corpus, 1);
 
         assertEquals(0, rep.ok(), "ground truth must veto a classifier OK");
-        assertEquals(ScrapeReason.JS_CHALLENGE, rep.results().get(0).reason());
+        assertEquals(ScrapeReason.JS_CHALLENGE, rep.results().getFirst().reason());
         Files.deleteIfExists(f);
     }
 
@@ -551,7 +551,7 @@ class ScrapeHarnessTest extends UnitTest {
         }, corpus, 2);
 
         assertEquals(Map.of("managed; cleared; clicks=1", 1, "managed; unsolved; clicks=3", 1), rep.byChallenge());
-        assertEquals("managed; cleared; clicks=1", rep.results().get(0).challenge());
+        assertEquals("managed; cleared; clicks=1", rep.results().getFirst().challenge());
         assertEquals("managed; unsolved; clicks=3", rep.results().get(1).challenge());
         assertNull(rep.results().get(2).challenge(), "a page that met no challenge records none");
     }
@@ -620,7 +620,7 @@ class ScrapeHarnessTest extends UnitTest {
     void aRunThatClearsEveryFloorPasses() throws Exception {
         // The floors are JCLAW-1091's, asserted here so a silent retune shows up as a
         // test change rather than only as a nicer number.
-        var rep = ScrapeHarness.run("stub", url -> obs("<html><body>x</body></html>", ARTICLE_TEXT),
+        var rep = ScrapeHarness.run("stub", _ -> obs("<html><body>x</body></html>", ARTICLE_TEXT),
                 fourStratumCorpus(), 2);
 
         assertTrue(rep.gate().pass(), "every stratum read: " + rep.gate().checks());

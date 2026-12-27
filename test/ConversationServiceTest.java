@@ -674,7 +674,7 @@ class ConversationServiceTest extends TransactionalUnitTest {
 
         var loaded = ConversationService.loadRecentMessages(conv);
         assertEquals(3, loaded.size());
-        assertEquals("first", loaded.get(0).content);
+        assertEquals("first", loaded.getFirst().content);
         assertEquals("second", loaded.get(1).content);
         assertEquals("third", loaded.get(2).content);
     }
@@ -978,7 +978,7 @@ class ConversationServiceTest extends TransactionalUnitTest {
         var loaded = ConversationService.loadRecentMessages(conv);
         assertEquals(2, loaded.size(),
                 "group history limit (2) must cap loadRecentMessages to the 2 most recent");
-        assertEquals("two", loaded.get(0).content);
+        assertEquals("two", loaded.getFirst().content);
         assertEquals("three", loaded.get(1).content);
     }
 

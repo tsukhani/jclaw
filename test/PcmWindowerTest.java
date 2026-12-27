@@ -27,7 +27,7 @@ class PcmWindowerTest extends UnitTest {
         List<float[]> got = new ArrayList<>();
         w.accept(le16(0, 16384, -16384, 32767, 100), 10, got::add); // 5 samples, window=4
         assertEquals(1, got.size());
-        var win = got.get(0);
+        var win = got.getFirst();
         assertEquals(0f, win[0], 1e-6);
         assertEquals(0.5f, win[1], 1e-4);   // 16384/32768
         assertEquals(-0.5f, win[2], 1e-4);
@@ -49,7 +49,7 @@ class PcmWindowerTest extends UnitTest {
         assertEquals(0, got.size());
         w.accept(new byte[]{ full[3] }, 1, got::add);
         assertEquals(1, got.size());
-        assertEquals(2000 / 32768f, got.get(0)[1], 1e-6);
+        assertEquals(2000 / 32768f, got.getFirst()[1], 1e-6);
     }
 
     @Test
@@ -60,6 +60,6 @@ class PcmWindowerTest extends UnitTest {
         w.reset();
         w.accept(le16(10, 20, 30, 40), 8, got::add); // a clean window
         assertEquals(1, got.size());
-        assertEquals(10 / 32768f, got.get(0)[0], 1e-6);
+        assertEquals(10 / 32768f, got.getFirst()[0], 1e-6);
     }
 }

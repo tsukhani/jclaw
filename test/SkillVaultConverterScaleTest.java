@@ -189,7 +189,7 @@ class SkillVaultConverterScaleTest extends UnitTest {
         var converted = convertedInTimeProportionalToItsValues("tools/data.xml",
                 count -> xml.formatted(joined(count, i -> "<password>" + value(i) + "</password>")));
 
-        assertConvertedWithEveryValueNumbered(converted, "tools/data.xml", i -> 3,
+        assertConvertedWithEveryValueNumbered(converted, "tools/data.xml", _ -> 3,
                 xml.formatted(joined(i -> "<password>$" + password(i) + "</password>")));
     }
 
@@ -214,7 +214,7 @@ class SkillVaultConverterScaleTest extends UnitTest {
         var converted = convertedInTimeProportionalToItsValues("references/notes.md",
                 count -> "# Notes\n\n" + joined(count, i -> "password=" + value(i) + words) + "\n");
 
-        assertConvertedWithEveryValueNumbered(converted, "references/notes.md", i -> 3,
+        assertConvertedWithEveryValueNumbered(converted, "references/notes.md", _ -> 3,
                 "# Notes\n\n" + joined(i -> "password=$" + password(i) + words) + "\n");
     }
 

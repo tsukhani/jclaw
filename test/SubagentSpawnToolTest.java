@@ -689,7 +689,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         commitAndReopen();
 
         // The test thread's transaction stands in for a turn run inside one, as /api/chat/send's was before JF-163.
-        var events = captureFor(parent.name, live -> assertEquals(IN_TRANSACTION_REFUSAL,
+        var events = captureFor(parent.name, _ -> assertEquals(IN_TRANSACTION_REFUSAL,
                 ToolContext.withConversation(conv.id, () -> new SubagentSpawnTool().execute(spawnArgs, parent))));
 
         JPA.em().flush();
@@ -3559,7 +3559,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
     /** {@link #invokeOnVirtualThread}, capturing the events recorded for {@code agent} meanwhile. */
     private Spawned invokeCapturing(Agent agent, String argsJson) throws Exception {
         var reply = new AtomicReference<String>();
-        var events = captureFor(agent.name, live -> reply.set(invokeOnVirtualThread(agent.id, argsJson)));
+        var events = captureFor(agent.name, _ -> reply.set(invokeOnVirtualThread(agent.id, argsJson)));
         return new Spawned(reply.get(), events);
     }
 

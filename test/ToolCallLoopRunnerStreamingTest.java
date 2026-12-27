@@ -333,7 +333,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
                 """));
         var primary = openAiProviderForStreamingServer("jclaw1184-primary");
         var secondary = openAiProviderFor(secondaryServer, "jclaw1184-secondary");
-        try {
+        try (secondaryServer) {
             LlmResilience.breakerFor("jclaw1184-primary").trip();
             var agent = persistAgent("jclaw1184-failover-agent");
             var convo = persistConversation(agent);
@@ -354,7 +354,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
             assertEquals(0, streamingServer.getRequestCount(), "an open breaker never reaches the primary's wire");
             assertEquals(1, secondaryServer.getRequestCount());
         } finally {
-            secondaryServer.close();
             CircuitBreakers.remove(LlmResilience.breakerName("jclaw1184-primary"));
             CircuitBreakers.remove(LlmResilience.breakerName("jclaw1184-secondary"));
         }
@@ -542,7 +541,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         streamingServer.enqueue(sseResponse(REASONING_ONLY_LENGTH_BODY));
         var secondaryServer = new MockWebServer();
         secondaryServer.start();
-        try {
+        try (secondaryServer) {
             secondaryServer.enqueue(sseResponse("""
                     data: {"id":"r","object":"chat.completion.chunk","model":"x","choices":[{"index":0,"delta":{"content":"Fallback wrote it."},"finish_reason":"stop"}]}
 
@@ -571,8 +570,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
             assertTrue(result.contains("Fallback wrote it."), "the fallback's content is the reply, got: " + result);
             assertEquals(2, streamingServer.getRequestCount(), "primary: continuation + reasoning-off retry");
             assertEquals(1, secondaryServer.getRequestCount(), "then one call on the fallback");
-        } finally {
-            secondaryServer.close();
         }
     }
 

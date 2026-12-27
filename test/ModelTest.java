@@ -251,11 +251,11 @@ class ModelTest extends TransactionalUnitTest {
         // LIKE-fallback backends.
         var aResults = Memory.searchByText(String.valueOf(agentA.id), "widget", 10);
         assertEquals(1, aResults.size(), "search must be scoped to the calling agent");
-        assertEquals(agentA.id, aResults.get(0).agent.id);
+        assertEquals(agentA.id, aResults.getFirst().agent.id);
 
         var bResults = Memory.searchByText(String.valueOf(agentB.id), "widget", 10);
         assertEquals(1, bResults.size());
-        assertEquals(agentB.id, bResults.get(0).agent.id);
+        assertEquals(agentB.id, bResults.getFirst().agent.id);
 
         assertEquals(0, Memory.searchByText(String.valueOf(agentA.id), "nonexistent", 10).size());
     }

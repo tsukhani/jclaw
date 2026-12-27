@@ -887,7 +887,7 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals("A red bicycle.", result.response());
         assertEquals(2, bodies.size());
-        assertTheFallbackGotItAsText(convo, picture, bodies.get(0), bodies.get(1));
+        assertTheFallbackGotItAsText(convo, picture, bodies.getFirst(), bodies.get(1));
     }
 
     @Test
@@ -900,7 +900,7 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals(replied(convo, "A red bicycle."), outcome);
         assertEquals(2, bodies.size());
-        assertTheFallbackGotItAsText(convo, picture, bodies.get(0), bodies.get(1));
+        assertTheFallbackGotItAsText(convo, picture, bodies.getFirst(), bodies.get(1));
     }
 
     @Test
@@ -969,12 +969,12 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
         assertEquals(2, bodies.size());
-        var primary = messages(bodies.get(0));
+        var primary = messages(bodies.getFirst());
         var parts = primary.get(pictureIndex(primary)).getAsJsonObject().getAsJsonArray("content");
         var upload = besideClip(pictureAsPixels(picture), clip).getAsJsonArray("content");
         assertEquals(upload.get(0), parts.get(0));
         assertEquals(upload.get(1), parts.get(1), "the upload's pixels come before the clip's frames");
-        assertEquals(3, imageParts(bodies.get(0)), "the primary got the picture and the clip's two frames");
+        assertEquals(3, imageParts(bodies.getFirst()), "the primary got the picture and the clip's two frames");
         var expected = primary.deepCopy();
         var question = new JsonObject();
         question.addProperty("role", "user");
@@ -999,10 +999,10 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
         assertEquals(2, bodies.size(), "the primary, then the fallback: " + bodies);
-        assertEquals(3, imageParts(bodies.get(0)), "the primary got the picture and the clip's two frames");
+        assertEquals(3, imageParts(bodies.getFirst()), "the primary got the picture and the clip's two frames");
         var summary = "Video summary (duration 00:00:04, 2 frames sampled):\n[00:00:01] " + CAPTION + "\n[00:00:03] "
                 + CAPTION;
-        var expected = messages(bodies.get(0)).deepCopy();
+        var expected = messages(bodies.getFirst()).deepCopy();
         var question = new JsonObject();
         question.addProperty("role", "user");
         question.addProperty("content", pictureAsCaption(picture).getAsJsonArray("content").get(0).getAsJsonObject()
@@ -1154,7 +1154,7 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals(replied(convo, "Noon at the harbor."), outcome);
         assertEquals(2, bodies.size());
-        var primary = messages(bodies.get(0));
+        var primary = messages(bodies.getFirst());
         assertEquals(recordingAsAudio(recording), primary.get(questionIndex(primary, RECORDING_QUESTION)));
         assertEquals(primary, messages(bodies.get(1)));
     }
@@ -1172,7 +1172,7 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
         assertEquals(2, bodies.size());
-        var primary = messages(bodies.get(0));
+        var primary = messages(bodies.getFirst());
         var sent = primary.get(pictureIndex(primary)).getAsJsonObject().getAsJsonArray("content");
         var upload = besideClip(pictureAsPixels(picture), clip).getAsJsonArray("content");
         assertEquals(List.of(upload.get(0), upload.get(1)), List.of(sent.get(0), sent.get(1)));
@@ -1202,7 +1202,7 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
         assertEquals(2, bodies.size());
-        var primary = messages(bodies.get(0));
+        var primary = messages(bodies.getFirst());
         assertEquals(List.of("text", "image_url", "video_url"),
                 partTypes(primary.get(pictureIndex(primary)).getAsJsonObject().getAsJsonArray("content")));
         assertEquals(primary, messages(bodies.get(1)));
@@ -1265,8 +1265,8 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals("A bicycle, a pattern and noon.", engine.reply(this, convo));
 
         assertEquals(2, bodies.size());
-        var primary = messages(bodies.get(0));
-        assertFalse(bodies.get(0).contains("_url") || bodies.get(0).contains("input_audio"),
+        var primary = messages(bodies.getFirst());
+        assertFalse(bodies.getFirst().contains("_url") || bodies.getFirst().contains("input_audio"),
                 "precondition: the primary got them as text");
         var expected = primary.deepCopy();
         expected.set(textIndex(expected, PICTURE_QUESTION), wholePictureAndClip(picture, clip));
@@ -1372,7 +1372,7 @@ class ToolImageTurnTest extends UnitTest {
         }
 
         assertEquals(2, bodies.size());
-        var expected = messages(bodies.get(0)).deepCopy();
+        var expected = messages(bodies.getFirst()).deepCopy();
         expected.set(pictureIndex(expected), withNote(pictureAsPixels(picture),
                 PICTURE_NOT_VIEWED));
         expected.set(questionIndex(expected, RECORDING_QUESTION), withNote(recordingAsAudio(recording),
@@ -1473,7 +1473,7 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals(List.of(false, true, false, false), bodies.stream().map(b -> b.contains("input_audio")).toList(),
                 "the primary, the fallback with the audio it refused, then both again without it");
-        assertEquals(messages(bodies.get(0)), messages(bodies.get(2)));
+        assertEquals(messages(bodies.getFirst()), messages(bodies.get(2)));
         var last = messages(bodies.get(3));
         assertEquals(recordingAsTranscript(recording), last.get(questionIndex(last, RECORDING_QUESTION)));
     }
@@ -1490,8 +1490,8 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals("I could not hear it.", engine.reply(this, convo));
 
         assertEquals(List.of(false, true, false, false), bodies.stream().map(b -> b.contains("input_audio")).toList());
-        assertEquals(messages(bodies.get(0)), messages(bodies.get(2)));
-        assertEquals(messages(bodies.get(0)), messages(bodies.get(3)));
+        assertEquals(messages(bodies.getFirst()), messages(bodies.get(2)));
+        assertEquals(messages(bodies.getFirst()), messages(bodies.get(3)));
     }
 
     @ParameterizedTest
@@ -1574,7 +1574,7 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals(List.of(0, 1, 0, 0), bodies.stream().map(ToolImageTurnTest::imageParts).toList(),
                 "the primary, the fallback with the pixels it refused, then both again without them");
-        assertEquals(messages(bodies.get(0)), messages(bodies.get(2)));
+        assertEquals(messages(bodies.getFirst()), messages(bodies.get(2)));
         var last = messages(bodies.get(3));
         assertEquals(pictureAsCaption(picture), last.get(pictureIndex(last)));
     }
@@ -1789,7 +1789,7 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals("Seen.", withoutCompaction(() -> engine.reply(this, convo)));
 
         assertEquals(4, bodies.size());
-        assertEquals(messages(bodies.get(0)), messages(bodies.get(1)), "the whole conversation");
+        assertEquals(messages(bodies.getFirst()), messages(bodies.get(1)), "the whole conversation");
         var expected = messages(bodies.get(2)).deepCopy();
         for (var earlier : List.of(EARLIER_ANSWER, EARLIER_QUESTION)) {
             var message = expected.remove(earlier.equals(EARLIER_ANSWER) ? 2 : 1).getAsJsonObject();
@@ -1874,7 +1874,7 @@ class ToolImageTurnTest extends UnitTest {
         question.addProperty("role", "user");
         question.addProperty("content", pictureAsCaption(picture).getAsJsonArray("content").get(0).getAsJsonObject()
                 .get("text").getAsString() + clipNote(clip) + "\n\n" + DESCRIBED + WATERFALL);
-        assertEquals(turnAfter(question), betweenPromptAndClock(bodies.get(0)));
+        assertEquals(turnAfter(question), betweenPromptAndClock(bodies.getFirst()));
         assertEquals(question, betweenPromptAndClock(bodies.get(1)).get(0), "the second turn's request carried the same");
         assertEquals(List.of(WATERFALL, "openrouter/" + VIDEO_MODEL), Tx.run(() -> {
             MessageAttachment att = MessageAttachment.findById(clip);
@@ -1903,7 +1903,7 @@ class ToolImageTurnTest extends UnitTest {
         var question = new JsonObject();
         question.addProperty("role", "user");
         question.add("content", frames);
-        assertEquals(turnAfter(question), betweenPromptAndClock(bodies.get(0)));
+        assertEquals(turnAfter(question), betweenPromptAndClock(bodies.getFirst()));
         assertEquals(question, betweenPromptAndClock(bodies.get(1)).get(0), "the second turn's request carried the same");
     }
 
@@ -2117,7 +2117,7 @@ class ToolImageTurnTest extends UnitTest {
      */
     private void assertTheFallbackGotTheTranscript(Recording recording) {
         assertEquals(2, bodies.size(), "the primary, then the fallback: " + bodies);
-        var primary = messages(bodies.get(0));
+        var primary = messages(bodies.getFirst());
         var index = questionIndex(primary, RECORDING_QUESTION);
         assertEquals(recordingAsAudio(recording), primary.get(index));
         var expected = primary.deepCopy();

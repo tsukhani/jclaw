@@ -79,7 +79,7 @@ class EvalRunnerTest extends UnitTest {
         var report = runWith(Map.of("alpha", new EvalScorer.Response("alpha", List.of(), 1)));
 
         assertEquals(2, report.results().size());
-        assertTrue(report.results().get(0).passed());
+        assertTrue(report.results().getFirst().passed());
         assertFalse(report.results().get(1).passed());
         assertTrue(report.results().get(1).failures().getFirst().contains("no response recorded"),
                 report.results().get(1).failures().toString());
@@ -176,7 +176,7 @@ class EvalRunnerTest extends UnitTest {
     @Test
     void perCaseLatencyReflectsTheResponder() {
         var report = EvalRunner.run(new EvalSuite("slow", "fixture", List.of(caseSaying("slow", "ok"))),
-                testCase -> {
+                _ -> {
                     // EvalRunner times a case on System.nanoTime, which no fake clock reaches.
                     SimulatedDelay.of(200);
                     return new EvalScorer.Response("ok", List.of(), 1);
@@ -188,7 +188,7 @@ class EvalRunnerTest extends UnitTest {
 
     @Test
     void anEmptySuiteScoresNoCases() {
-        var report = EvalRunner.run(new EvalSuite("empty", "fixture", List.of()), testCase -> {
+        var report = EvalRunner.run(new EvalSuite("empty", "fixture", List.of()), _ -> {
             throw new AssertionError("no case to answer");
         });
 

@@ -336,7 +336,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
 
         // Text part is the first element so the LLM reads user intent before
         // the media parts. image and audio may appear in either order.
-        assertEquals("text", ((Map<?, ?>) parts.get(0)).get("type"),
+        assertEquals("text", ((Map<?, ?>) parts.getFirst()).get("type"),
                 "text part must lead the content-parts array");
     }
 
@@ -351,7 +351,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
 
         var sent = VisionAudioAssembler.forModel(request, TEXT_ONLY);
 
-        assertEquals(List.of(request.get(0), VisionAudioAssembler.userMessageFor(fresh, false, false), request.get(2)),
+        assertEquals(List.of(request.getFirst(), VisionAudioAssembler.userMessageFor(fresh, false, false), request.get(2)),
                 sent);
         assertNull(firstPartOfType((List<?>) sent.get(1).content(), "image_url"));
         assertNotNull(firstPartOfType((List<?>) request.get(1).content(), "image_url"),
@@ -476,7 +476,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
 
         var sent = VisionAudioAssembler.forModel(request, model(true, false, true));
 
-        assertEquals(List.of(request.get(0), userParts(Map.of("type", "text", "text", "what's in these?"
+        assertEquals(List.of(request.getFirst(), userParts(Map.of("type", "text", "text", "what's in these?"
                 + transcriptBlock(clip))), request.get(2)), sent);
         assertNotNull(firstPartOfType((List<?>) request.get(1).content(), "input_audio"),
                 "the request built with audio keeps it");

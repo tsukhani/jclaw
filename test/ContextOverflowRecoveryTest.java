@@ -180,10 +180,10 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals("Answer from the smaller request.", outcome.content());
         assertEquals(List.of("primary", "primary"), calls);
         assertEquals(List.of("system:" + SYSTEM, "user:" + OLDEST, "assistant:" + SHORT_ANSWER, "user:" + CURRENT),
-                sent(primary.bodies.get(0)));
+                sent(primary.bodies.getFirst()));
         assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + SHORT_ANSWER, "user:" + CURRENT),
                 sent(primary.bodies.get(1)));
-        assertTrue(primary.bodies.get(1).length() < primary.bodies.get(0).length(),
+        assertTrue(primary.bodies.get(1).length() < primary.bodies.getFirst().length(),
                 "the retried request is smaller than the refused one");
     }
 
@@ -337,7 +337,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
         assertEquals("The fallback's larger window took it.", outcome.content());
         assertEquals(List.of("primary", "fallback"), calls);
-        assertEquals(sent(primary.bodies.get(0)), sent(secondary.bodies.get(0)),
+        assertEquals(sent(primary.bodies.getFirst()), sent(secondary.bodies.getFirst()),
                 "the fallback is sent the list the primary refused, untrimmed");
     }
 
@@ -352,7 +352,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals("Answer after the fallback refused.", outcome.content());
         assertEquals(List.of("primary", "fallback", "primary"), calls);
         assertEquals(List.of("system:" + SYSTEM, "user:" + OLDEST, "assistant:" + SHORT_ANSWER, "user:" + CURRENT),
-                sent(secondary.bodies.get(0)));
+                sent(secondary.bodies.getFirst()));
         assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + SHORT_ANSWER, "user:" + CURRENT),
                 sent(primary.bodies.get(1)));
     }
@@ -496,7 +496,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
         assertEquals("Answer after two tool rounds.", outcome.content());
         assertEquals(List.of("primary", "fallback", "primary", "primary", "primary"), calls);
-        assertEquals(List.of("text", "image_url"), firstQuestionParts(primary.bodies.get(0)));
+        assertEquals(List.of("text", "image_url"), firstQuestionParts(primary.bodies.getFirst()));
         assertEquals(List.of("text"), firstQuestionParts(primary.bodies.get(1)),
                 "the fallback refused the picture, so the round is sent again with its caption");
         assertEquals(List.of("system:" + SYSTEM, "user:", "assistant->tc1", "tool<-tc1", "assistant->tc2", "tool<-tc2"),
@@ -558,7 +558,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals("Answer after trimming.", result);
         assertEquals(List.of("primary", "primary"), calls);
         assertEquals(List.of("system:" + SYSTEM, "user:" + OLDEST, "assistant:" + SHORT_ANSWER, "user:" + CURRENT,
-                "assistant->tc1", "tool<-tc1"), sent(primary.bodies.get(0)));
+                "assistant->tc1", "tool<-tc1"), sent(primary.bodies.getFirst()));
         assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + SHORT_ANSWER, "user:" + CURRENT,
                 "assistant->tc1", "tool<-tc1"), sent(primary.bodies.get(1)));
     }
@@ -611,7 +611,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
         assertEquals("The fallback's larger window took it.", result);
         assertEquals(List.of("primary", "fallback"), calls);
-        assertEquals(sent(primary.bodies.get(0)), sent(secondary.bodies.get(0)),
+        assertEquals(sent(primary.bodies.getFirst()), sent(secondary.bodies.getFirst()),
                 "the fallback is sent the list the primary refused, untrimmed");
     }
 
@@ -732,7 +732,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals("The fallback's larger window took it.", result);
         assertEquals(List.of("primary", "fallback"), calls);
         assertEquals(2, builds.get(), "the failover's build, then the recovery's");
-        assertEquals(sent(primary.bodies.get(0)), sent(secondary.bodies.get(0)),
+        assertEquals(sent(primary.bodies.getFirst()), sent(secondary.bodies.getFirst()),
                 "the fallback is sent the list the primary refused, untrimmed");
     }
 
@@ -750,8 +750,8 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
         assertEquals("The fallback's larger window took it.", result);
         assertEquals(List.of("primary", "fallback"), calls);
-        assertEquals(4096, maxTokens(primary.bodies.get(0)), "precondition: the catalog's window gave the whole cap");
-        assertEquals(4096, maxTokens(secondary.bodies.get(0)),
+        assertEquals(4096, maxTokens(primary.bodies.getFirst()), "precondition: the catalog's window gave the whole cap");
+        assertEquals(4096, maxTokens(secondary.bodies.getFirst()),
                 "the list the primary refused is over the window it reported, which would leave the fallback 256");
     }
 
@@ -875,7 +875,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
         assertEquals("Answer after two tool rounds.", result);
         assertEquals(List.of("primary", "fallback", "primary", "primary"), calls);
-        assertEquals(List.of("text", "image_url"), firstQuestionParts(primary.bodies.get(0)));
+        assertEquals(List.of("text", "image_url"), firstQuestionParts(primary.bodies.getFirst()));
         assertEquals(List.of("text"), firstQuestionParts(primary.bodies.get(1)),
                 "the fallback refused the picture, so the continuation is sent again with its caption");
         assertEquals(List.of("system:" + SYSTEM, "user:", "assistant->tc1", "tool<-tc1", "assistant->tc2", "tool<-tc2"),
@@ -923,10 +923,10 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals("Answer after trimming.", harness.completed.get());
         assertEquals(List.of("primary", "primary"), calls);
         assertEquals(List.of("user:" + OLDEST, "assistant:" + SHORT_ANSWER, "user:" + CURRENT, CLOCK),
-                sentAfterSystem(primary.bodies.get(0)));
+                sentAfterSystem(primary.bodies.getFirst()));
         assertEquals(List.of("assistant:" + SHORT_ANSWER, "user:" + CURRENT, CLOCK),
                 sentAfterSystem(primary.bodies.get(1)), "the retry drops the oldest history and keeps the question");
-        assertTrue(primary.bodies.get(1).length() < primary.bodies.get(0).length(),
+        assertTrue(primary.bodies.get(1).length() < primary.bodies.getFirst().length(),
                 "the retried request is smaller than the refused one");
     }
 
@@ -946,7 +946,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals("Answer within the reported window.", harness.completed.get());
         assertEquals(List.of("primary", "primary"), calls);
         assertEquals(List.of("user:" + OLDEST, "assistant:" + MIDDLE, "user:" + CURRENT, CLOCK),
-                sentAfterSystem(primary.bodies.get(0)));
+                sentAfterSystem(primary.bodies.getFirst()));
         assertEquals(List.of("user:" + CURRENT, CLOCK), sentAfterSystem(primary.bodies.get(1)),
                 "the reported window taken in the estimate's tokens would keep the middle answer; converted by the "
                         + "provider's count, it has no room for it");
@@ -1012,7 +1012,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals("HTTP 500: " + serverError().body(), harness.error.get().getMessage());
         assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls,
                 "the first round's one retry after a 5xx, and no trimmed resend");
-        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)), "the same request, sent again");
+        assertEquals(sent(primary.bodies.getFirst()), sent(primary.bodies.get(1)), "the same request, sent again");
     }
 
     @Test
@@ -1032,9 +1032,9 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals("The fallback's larger window took it.", harness.completed.get());
         assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls,
                 "the question alone leaves the trim nothing to drop, so the first round's one 5xx retry is made");
-        assertEquals(List.of("user:" + CURRENT, CLOCK), sentAfterSystem(primary.bodies.get(0)));
-        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)), "the same request, sent again");
-        assertEquals(sent(secondary.bodies.get(0)), sent(secondary.bodies.get(1)), "the same request, sent again");
+        assertEquals(List.of("user:" + CURRENT, CLOCK), sentAfterSystem(primary.bodies.getFirst()));
+        assertEquals(sent(primary.bodies.getFirst()), sent(primary.bodies.get(1)), "the same request, sent again");
+        assertEquals(sent(secondary.bodies.getFirst()), sent(secondary.bodies.get(1)), "the same request, sent again");
     }
 
     @Test
@@ -1068,7 +1068,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
         assertEquals("Answer after the retry.", harness.completed.get());
         assertEquals(List.of("primary", "primary"), calls);
-        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)), "the same request, sent again");
+        assertEquals(sent(primary.bodies.getFirst()), sent(primary.bodies.get(1)), "the same request, sent again");
     }
 
     @Test
@@ -1123,7 +1123,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var last = sent(primary.bodies.get(3));
         assertEquals(List.of("user:" + CURRENT, CLOCK, "assistant->tc1", "tool<-tc1", "assistant->tc2", "tool<-tc2"),
                 last.subList(1, last.size()), "no trim spent the turn's budget, so no round is left out");
-        assertEquals(sent(primary.bodies.get(0)).getFirst(), last.getFirst(), "the system prompt carries no trim notice");
+        assertEquals(sent(primary.bodies.getFirst()).getFirst(), last.getFirst(), "the system prompt carries no trim notice");
     }
 
     @Test
@@ -1142,7 +1142,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
         assertEquals("The primary answered the retry in full.", harness.completed.get());
         assertEquals(List.of("primary", "fallback", "primary"), calls);
-        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)),
+        assertEquals(sent(primary.bodies.getFirst()), sent(primary.bodies.get(1)),
                 "only the fallback refused for length, so the primary is sent the same request again");
     }
 
@@ -1161,7 +1161,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals(List.of("Partial answer", "Answer after the retry."), harness.tokens);
         assertEquals("Answer after the retry.", harness.completed.get());
         assertEquals(List.of("primary", "primary"), calls);
-        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)),
+        assertEquals(sent(primary.bodies.getFirst()), sent(primary.bodies.get(1)),
                 "no smaller resend follows output the reader saw: the second call is round 1's untrimmed 5xx retry");
     }
 
@@ -1308,7 +1308,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals(List.of("primary", "primary"), calls);
         assertEquals(List.of("user:" + OLDEST, "assistant:" + SHORT_ANSWER, "user:" + CURRENT, CLOCK),
                 sentAfterSystem(primary.bodies.get(1)), "the retry keeps the oldest history: the request fit");
-        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)), "the same request, sent again");
+        assertEquals(sent(primary.bodies.getFirst()), sent(primary.bodies.get(1)), "the same request, sent again");
     }
 
     @Test
@@ -1375,7 +1375,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
         assertEquals("The fallback's larger window took it.", harness.completed.get());
         assertEquals(List.of("primary", "fallback"), calls);
-        assertEquals(sent(primary.bodies.get(0)), sent(secondary.bodies.get(0)),
+        assertEquals(sent(primary.bodies.getFirst()), sent(secondary.bodies.getFirst()),
                 "the fallback is sent the list the primary refused, untrimmed");
     }
 
@@ -1405,7 +1405,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var harness = turn.get();
         assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
         assertEquals("Answer after trimming.", harness.completed.get());
-        assertEquals(List.of("text", "image_url", "input_audio"), firstQuestionParts(primary.bodies.get(0)));
+        assertEquals(List.of("text", "image_url", "input_audio"), firstQuestionParts(primary.bodies.getFirst()));
         assertEquals(List.of(notBuilt, notBuilt), builds.stream().map(EventLogger.Captured::message).toList(),
                 "the call's failover and then the recovery each fail to build the fallback's request");
         assertEquals(List.of("primary", "primary"), calls, "the fallback is never asked");
@@ -1429,7 +1429,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals("Answer after the fallback failed.", harness.completed.get());
         assertEquals(2, builds.get(), "the failover's build, then the recovery's");
         assertEquals(List.of("primary", "fallback", "primary"), calls);
-        assertEquals(sent(primary.bodies.get(0)), sent(secondary.bodies.get(0)),
+        assertEquals(sent(primary.bodies.getFirst()), sent(secondary.bodies.getFirst()),
                 "the fallback asked alone is sent the list the primary refused, untrimmed");
         assertEquals(List.of("assistant:" + SHORT_ANSWER, "user:" + CURRENT, CLOCK),
                 sentAfterSystem(primary.bodies.get(1)));
@@ -1453,7 +1453,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals(2, builds.get(), "the failover's build, then the recovery's");
         assertEquals(List.of("primary", "fallback"), calls,
                 "the question alone leaves the trim nothing to drop, so no resend follows the fallback's failure");
-        assertEquals(List.of("user:" + CURRENT, CLOCK), sentAfterSystem(secondary.bodies.get(0)));
+        assertEquals(List.of("user:" + CURRENT, CLOCK), sentAfterSystem(secondary.bodies.getFirst()));
     }
 
     // ─── a window the provider reported, on later turns (JF-1275) ──────────

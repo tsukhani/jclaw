@@ -516,7 +516,7 @@ public final class TelegramPollingRunner {
     private static void disableBindingForInvalidToken(Long bindingId) {
         try {
             Tx.run(() -> {
-                TelegramBinding b = TelegramBinding.<TelegramBinding>findById(bindingId);
+                TelegramBinding b = TelegramBinding.findById(bindingId);
                 if (b != null) {
                     b.enabled = false;
                     b.save();

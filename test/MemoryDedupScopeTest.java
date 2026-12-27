@@ -60,7 +60,7 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
 
     /** Drive capture with one canned candidate; returns how many rows it stored. */
     private int captureOne(String agentId, String candidateText) {
-        MemoryAutoCapture.Extractor extractor = msgs ->
+        MemoryAutoCapture.Extractor extractor = _ ->
                 "{\"memories\":[{\"text\":\"%s\",\"category\":\"fact\",\"importance\":0.7}]}"
                         .formatted(candidateText.replace("\"", "\\\""));
         var result = MemoryAutoCapture.capture(agentId, "dedup-agent",
@@ -80,7 +80,7 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
     void aWithinTurnDuplicateStoresOneRowAndCorroboratesNothing() {
         var agent = agentId("dedup-within-turn");
         var item = "{\"text\":\"The user drives a Tesla Model Y in Malaysia.\",\"category\":\"fact\",\"importance\":0.7}";
-        MemoryAutoCapture.Extractor extractor = msgs -> "{\"memories\":[" + item + "," + item + "]}";
+        MemoryAutoCapture.Extractor extractor = _ -> "{\"memories\":[" + item + "," + item + "]}";
         var result = MemoryAutoCapture.capture(agent, "dedup-agent",
                 "Here is something durable worth remembering about my setup.",
                 "Understood, noted.", extractor, freshBreaker());
@@ -96,7 +96,7 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
         var agent = agentId("dedup-once-per-turn");
         var stored = "The user has a NAS at home with IP address 192.168.0.50 with various SMB shares.";
         MemoryStoreFactory.get().store(agent, stored, "fact", 0.7);
-        MemoryAutoCapture.Extractor extractor = msgs -> ("{\"memories\":["
+        MemoryAutoCapture.Extractor extractor = _ -> ("{\"memories\":["
                 + "{\"text\":\"%s\",\"category\":\"fact\",\"importance\":0.7},"
                 + "{\"text\":\"The user's NAS/SMB server is at IP address 192.168.0.50.\",\"category\":\"fact\",\"importance\":0.6}]}")
                 .formatted(stored);
@@ -113,7 +113,7 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
     // ─── JCLAW-1353: a guest's restatement is a duplicate but not a corroboration ──
 
     private int captureAs(String agentId, String candidateText, MemoryProvenance provenance) {
-        MemoryAutoCapture.Extractor extractor = msgs ->
+        MemoryAutoCapture.Extractor extractor = _ ->
                 "{\"memories\":[{\"text\":\"%s\",\"category\":\"fact\",\"importance\":0.7}]}"
                         .formatted(candidateText);
         return MemoryAutoCapture.capture(agentId, "dedup-agent",
@@ -179,9 +179,9 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
         var agent = agentId("dedup-guest-contradicts");
         var operatorsRow = Long.valueOf(MemoryStoreFactory.get().store(agent, "The user drives an Xpeng G6", "fact", 0.7));
         var judged = new AtomicBoolean();
-        MemoryAutoCapture.Extractor extractor = msgs ->
+        MemoryAutoCapture.Extractor extractor = _ ->
                 "{\"memories\":[{\"text\":\"The user drives a Volvo EX30 since March\",\"category\":\"fact\",\"importance\":0.7}]}";
-        MemoryAutoCapture.Consolidator consolidator = msgs -> {
+        MemoryAutoCapture.Consolidator consolidator = _ -> {
             judged.set(true);
             return "{\"supersessions\":[{\"new\":0,\"old\":[0]}]}";
         };
@@ -220,9 +220,9 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
         var ownersRow = Long.valueOf(MemoryStoreFactory.get().storeDeferred(main, "The user drives an Xpeng G6",
                 "fact", 0.7, null, MemoryProvenance.extractor("m1")));
         var judged = new AtomicBoolean();
-        MemoryAutoCapture.Extractor extractor = msgs ->
+        MemoryAutoCapture.Extractor extractor = _ ->
                 "{\"memories\":[{\"text\":\"The user drives a Volvo EX30 since March\",\"category\":\"fact\",\"importance\":0.7}]}";
-        MemoryAutoCapture.Consolidator consolidator = msgs -> {
+        MemoryAutoCapture.Consolidator consolidator = _ -> {
             judged.set(true);
             return "{\"supersessions\":[{\"new\":0,\"old\":[0]}]}";
         };

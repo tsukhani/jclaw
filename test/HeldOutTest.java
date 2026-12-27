@@ -224,7 +224,7 @@ class HeldOutTest extends TransactionalUnitTest {
         assertEquals(new HeldOut.Coverage(List.of(), List.of(), false),
                 HeldOut.load(empty, OntologySchema.seed()).cases().getFirst().coverage());
 
-        var none = labeledWith(o -> {});
+        var none = labeledWith(_ -> {});
         assertNull(HeldOut.load(none, OntologySchema.seed()).cases().getFirst().coverage(), "an older file loads");
         var some = labeledWith(o -> o.add("numbers", array("date")));
         assertNull(HeldOut.load(some, OntologySchema.seed()).cases().getFirst().coverage(), "one field is not enough");

@@ -209,7 +209,7 @@ class FactoryStatusTest extends UnitTest {
         assertEquals("running", running.state());
         assertEquals("gate-1", running.phase());
         assertTrue(running.autoMerge());
-        assertEquals(List.of("JCLAW-7-implement.log"), board.stories().get(0).logs());
+        assertEquals(List.of("JCLAW-7-implement.log"), board.stories().getFirst().logs());
     }
 
     @Test

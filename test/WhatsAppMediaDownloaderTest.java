@@ -125,7 +125,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
         var metaReq = graph.takeRequest();
         assertEquals("Bearer tok", metaReq.getHeaders().get("Authorization"));
         // The CDN leg carried the Bearer token too (Graph media CDN requires it).
-        assertEquals("Bearer tok", seen.get(0).header("Authorization"));
+        assertEquals("Bearer tok", seen.getFirst().header("Authorization"));
         var staging = AgentService.acquireWorkspacePath(agent.name, "attachments/staging");
         Path staged = staging.resolve(input.attachmentId());
         assertTrue(Files.exists(staged), "bytes must land in staging: " + staged);
@@ -140,7 +140,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
                 .code(200)
                 .body("{\"url\":\"https://evil.example.com/d/abc.enc\"}")
                 .build());
-        installCdnClient(req -> { throw new AssertionError("must refuse before any CDN request"); });
+        installCdnClient(_ -> { throw new AssertionError("must refuse before any CDN request"); });
 
         var input = WhatsAppMediaDownloader.downloadOne(
                 "tok", media("1002", "image/jpeg", null), agent.name,
@@ -154,7 +154,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
     void metadataLookupFailureYieldsNull() throws Exception {
         var agent = AgentService.create("wa-dl-meta", "openrouter", "gpt-4.1");
         graph.enqueue(new MockResponse.Builder().code(404).body("{\"error\":{\"message\":\"not found\"}}").build());
-        installCdnClient(req -> { throw new AssertionError("no CDN request on metadata failure"); });
+        installCdnClient(_ -> { throw new AssertionError("no CDN request on metadata failure"); });
 
         var input = WhatsAppMediaDownloader.downloadOne(
                 "tok", media("1003", "image/jpeg", null), agent.name,
@@ -206,8 +206,8 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
         assertNotNull(input, "Meta's lookaside address must be downloaded");
         assertEquals("image/jpeg", input.mimeType());
         assertEquals(1, seen.size());
-        assertEquals("lookaside.fbsbx.com", seen.get(0).url().host());
-        assertEquals("Bearer tok", seen.get(0).header("Authorization"));
+        assertEquals("lookaside.fbsbx.com", seen.getFirst().url().host());
+        assertEquals("Bearer tok", seen.getFirst().header("Authorization"));
         var staged = AgentService.acquireWorkspacePath(agent.name, "attachments/staging").resolve(input.attachmentId());
         assertEquals(payload.length, Files.size(staged));
     }
@@ -219,7 +219,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
                 .code(200)
                 .body("{\"url\":\"https://cdn.fbsbx.com/v/t59/abc.jpg\"}")
                 .build());
-        installCdnClient(req -> { throw new AssertionError("must refuse before any CDN request"); });
+        installCdnClient(_ -> { throw new AssertionError("must refuse before any CDN request"); });
 
         var input = WhatsAppMediaDownloader.downloadOne(
                 "tok", media("1006", "image/jpeg", null), agent.name,
@@ -320,7 +320,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
                 agent.name, graph.url("/v21.0/").toString());
 
         assertEquals(1, downloads.staged().size());
-        assertEquals("whatsapp-2003", downloads.staged().get(0).originalFilename());
+        assertEquals("whatsapp-2003", downloads.staged().getFirst().originalFilename());
         assertEquals(1, downloads.missed());
         assertEquals(0, downloads.tooLarge(), "a failed lookup is not a size refusal");
     }
@@ -409,7 +409,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
     @Test
     void metadataWithoutAUsableUrlYieldsNull() throws Exception {
         var agent = AgentService.create("wa-dl-nourl", "openrouter", "gpt-4.1");
-        installCdnClient(req -> { throw new AssertionError("no CDN request without a CDN url"); });
+        installCdnClient(_ -> { throw new AssertionError("no CDN request without a CDN url"); });
         var apiBase = graph.url("/v21.0/").toString();
 
         graph.enqueue(new MockResponse.Builder().code(200).body("{\"id\":\"1005\"}").build());
@@ -432,7 +432,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
     @Test
     void malformedMetadataJsonYieldsNull() throws Exception {
         var agent = AgentService.create("wa-dl-badjson", "openrouter", "gpt-4.1");
-        installCdnClient(req -> { throw new AssertionError("no CDN request on a metadata parse error"); });
+        installCdnClient(_ -> { throw new AssertionError("no CDN request on a metadata parse error"); });
         graph.enqueue(new MockResponse.Builder().code(200).body("not-json{").build());
 
         assertNull(WhatsAppMediaDownloader.downloadOne(
@@ -445,7 +445,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
     @Test
     void metadataConnectionFailureYieldsNull() throws Exception {
         var agent = AgentService.create("wa-dl-conn", "openrouter", "gpt-4.1");
-        installCdnClient(req -> { throw new AssertionError("no CDN request when the Graph host is down"); });
+        installCdnClient(_ -> { throw new AssertionError("no CDN request when the Graph host is down"); });
         var dead = new MockWebServer();
         dead.start();
         var deadBase = dead.url("/v21.0/").toString();
@@ -551,7 +551,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
 
     @Test
     void blankMediaIdYieldsNullWithoutAnyRequest() throws Exception {
-        installCdnClient(req -> { throw new AssertionError("no request for a blank media id"); });
+        installCdnClient(_ -> { throw new AssertionError("no request for a blank media id"); });
         assertNull(WhatsAppMediaDownloader.downloadOne(
                 "tok", media("  ", "image/jpeg", null), "wa-dl-blank-one",
                 graph.url("/v21.0/").toString()));
@@ -575,8 +575,8 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
 
         assertNotNull(input, "a numeric media id must still download");
         assertEquals(List.of("https://graph.facebook.com/v21.0/1037543291543636"), graphUrls());
-        assertEquals(List.of("v21.0", "1037543291543636"), graphSeen.get(0).url().pathSegments());
-        assertEquals("Bearer tok", graphSeen.get(0).header("Authorization"));
+        assertEquals(List.of("v21.0", "1037543291543636"), graphSeen.getFirst().url().pathSegments());
+        assertEquals("Bearer tok", graphSeen.getFirst().header("Authorization"));
         assertEquals(payload.length, input.sizeBytes());
     }
 

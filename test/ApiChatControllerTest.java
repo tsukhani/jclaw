@@ -400,7 +400,7 @@ class ApiChatControllerTest extends FunctionalTest {
         login();
         var params = new HashMap<String, String>();
         params.put("agentId", "999999");
-        var response = POST("/api/chat/upload", params, new HashMap<String, File>());
+        var response = POST("/api/chat/upload", params, new HashMap<>());
         assertEquals(404, response.status.intValue());
     }
 
@@ -410,7 +410,7 @@ class ApiChatControllerTest extends FunctionalTest {
         var id = createAgent("upload-no-files");
         var params = new HashMap<String, String>();
         params.put("agentId", id);
-        var response = POST("/api/chat/upload", params, new HashMap<String, File>());
+        var response = POST("/api/chat/upload", params, new HashMap<>());
         assertEquals(400, response.status.intValue());
     }
 
@@ -1665,7 +1665,7 @@ class ApiChatControllerTest extends FunctionalTest {
                     "content", Commands.HELP_TEXT, "saved", "true"), flat(json(started)));
             var frames = getContent(streamed).lines().filter(l -> l.startsWith("data: "))
                     .map(l -> JsonParser.parseString(l.substring("data: ".length())).getAsJsonObject()).toList();
-            assertEquals(chat.conversationId(), frames.get(0).get("conversationId").getAsLong());
+            assertEquals(chat.conversationId(), frames.getFirst().get("conversationId").getAsLong());
             assertEquals(Commands.HELP_TEXT, frames.get(1).get("content").getAsString());
             assertEquals(0, model.calls.get(), "a command never reaches the model");
         }
@@ -2728,7 +2728,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
     /** A model whose streamed reply arrives as one delta per token. */
     private static HeldModel streamingTokens(String... tokens) throws IOException {
-        return new HeldModel((model, exchange, request) -> {
+        return new HeldModel((_, exchange, _) -> {
             var sse = new StringBuilder();
             for (var token : tokens) {
                 sse.append("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":")

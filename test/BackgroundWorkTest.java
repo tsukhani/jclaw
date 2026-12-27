@@ -241,7 +241,7 @@ class BackgroundWorkTest extends UnitTest {
         var task = task(agent, "elsewhere", "web:" + otherChat, null);
         taskRun(task, r -> r.ranFromConversationId = otherChat);
         // A run a task fire started belongs to that fire, not to any chat.
-        var fire = taskRun(task(agent, "fire", null, null), r -> {});
+        var fire = taskRun(task(agent, "fire", null, null), _ -> {});
         Tx.run(() -> {
             var run = newRun(agent, helper, null, helperChat);
             run.parentTaskRun = TaskRun.findById(fire);
@@ -262,10 +262,10 @@ class BackgroundWorkTest extends UnitTest {
         var otherTelegram = chat(other, "telegram", "777");
 
         var asked = taskRun(task(agent, "asked", null, null), r -> r.ranFromConversationId = ranFrom);
-        var toWeb = taskRun(task(agent, "to-web", "web:" + webTarget, null), r -> {});
-        var toTelegram = taskRun(task(agent, "to-telegram", "telegram:777", null), r -> {});
+        var toWeb = taskRun(task(agent, "to-web", "web:" + webTarget, null), _ -> {});
+        var toTelegram = taskRun(task(agent, "to-telegram", "telegram:777", null), _ -> {});
         // The same peer id under another agent's binding is another chat.
-        var othersTelegram = taskRun(task(other, "others-telegram", "telegram:777", null), r -> {});
+        var othersTelegram = taskRun(task(other, "others-telegram", "telegram:777", null), _ -> {});
         // A reminder's fire is a nudge, listed on the Reminders page rather than as work.
         taskRun(task(agent, "reminder", "web:" + webTarget, "reminder"), r -> r.ranFromConversationId = ranFrom);
 
@@ -284,9 +284,9 @@ class BackgroundWorkTest extends UnitTest {
         var longerPeer = chat(agent, "telegram", "7770");
         var heard = listen(Set.of(web, telegram, longerPeer));
         try {
-            var toWeb = taskRun(task(agent, "to-web", "WEB:" + web, null), r -> {});
-            var toTelegram = taskRun(task(agent, "to-telegram", "Telegram:777", null), r -> {});
-            var toLongerPeer = taskRun(task(agent, "to-longer-peer", "TELEGRAM:7770", null), r -> {});
+            var toWeb = taskRun(task(agent, "to-web", "WEB:" + web, null), _ -> {});
+            var toTelegram = taskRun(task(agent, "to-telegram", "Telegram:777", null), _ -> {});
+            var toLongerPeer = taskRun(task(agent, "to-longer-peer", "TELEGRAM:7770", null), _ -> {});
 
             BackgroundWork.announceTaskRun(toWeb);
             BackgroundWork.announceTaskRun(toTelegram);
@@ -315,8 +315,8 @@ class BackgroundWorkTest extends UnitTest {
             child.save();
             return child.id;
         });
-        subagentRun(caller, callee, callerChat, handOff, r -> {});
-        var run = taskRun(task(callee, "to-group", "telegram:-100881", null), r -> {});
+        subagentRun(caller, callee, callerChat, handOff, _ -> {});
+        var run = taskRun(task(callee, "to-group", "telegram:-100881", null), _ -> {});
 
         assertEquals(Map.of(own, 1), going(List.of(own, handOff), EVERYONE));
         assertEquals(List.of(List.of(run), List.of()),
@@ -444,7 +444,7 @@ class BackgroundWorkTest extends UnitTest {
         var quiet = chat(agent, "web", null);
         var mine = List.of(runs, scrapes, stalled, ranFrom, webTarget, telegram, quiet);
 
-        subagentRun(agent, helper, runs, chat(helper, "web", null), r -> {});
+        subagentRun(agent, helper, runs, chat(helper, "web", null), _ -> {});
         subagentRun(agent, helper, runs, chat(helper, "web", null), r -> r.runtime = "acp");
         subagentRun(agent, helper, runs, chat(helper, "web", null), r -> ended(r, SubagentRun.Status.COMPLETED, 5, "done"));
         // Seeded waiting: the scheduler is inert in test mode, nothing in this test dispatches, and cleanUp deletes it.
@@ -459,8 +459,8 @@ class BackgroundWorkTest extends UnitTest {
         taskRun(task(agent, "asked", null, null), r -> r.ranFromConversationId = ranFrom);
         taskRun(task(agent, "asked-before", null, null), r -> ended(r, ranFrom, TaskRun.Status.COMPLETED, 5, null, "ok"));
         taskRun(task(agent, "nudge", "web:" + ranFrom, "reminder"), r -> r.ranFromConversationId = ranFrom);
-        taskRun(task(agent, "to-web", "web:" + webTarget, null), r -> {});
-        taskRun(task(agent, "to-telegram", "Telegram:778", null), r -> {});
+        taskRun(task(agent, "to-web", "web:" + webTarget, null), _ -> {});
+        taskRun(task(agent, "to-telegram", "Telegram:778", null), _ -> {});
 
         var going = going(mine, EVERYONE);
 
@@ -477,13 +477,13 @@ class BackgroundWorkTest extends UnitTest {
         var agent = agent("bw-going-owner");
         var other = agent("bw-going-other");
         var chat = chat(agent, "web", null);
-        subagentRun(agent, other, chat, chat(other, "web", null), r -> {});
-        subagentRun(other, agent, chat, chat(agent, "web", null), r -> {});
+        subagentRun(agent, other, chat, chat(other, "web", null), _ -> {});
+        subagentRun(other, agent, chat, chat(agent, "web", null), _ -> {});
         scrapeJob(other, chat, "https://others.test/", j -> {
             j.state = ScrapeJob.State.RUNNING;
             j.startedAt = NOW.minusSeconds(5);
         });
-        taskRun(task(other, "others-task", "web:" + chat, null), r -> {});
+        taskRun(task(other, "others-task", "web:" + chat, null), _ -> {});
 
         assertEquals(Map.of(chat, 4), going(List.of(chat), EVERYONE));
         assertEquals(Map.of(chat, 1), going(List.of(chat), agent.id));
@@ -642,7 +642,7 @@ class BackgroundWorkTest extends UnitTest {
         var helperChat = chat(helper, "subagent", null);
         var heard = listen(Set.of(chat, helperChat));
         try {
-            var plain = subagentRun(agent, helper, chat, helperChat, r -> {});
+            var plain = subagentRun(agent, helper, chat, helperChat, _ -> {});
             var coding = subagentRun(agent, helper, chat, helperChat, r -> r.runtime = "acp");
             for (var id : List.of(plain, coding)) {
                 SubagentRegistry.publishRunEvent(NotificationBus.BUS_SUBAGENT_RUN_STARTED,
@@ -664,7 +664,7 @@ class BackgroundWorkTest extends UnitTest {
         var agent = agent("bw-fire-bus");
         var helper = agent("bw-fire-bus-helper");
         var helperChat = chat(helper, "subagent", null);
-        var fire = taskRun(task(agent, "fire", null, null), r -> {});
+        var fire = taskRun(task(agent, "fire", null, null), _ -> {});
         var heard = listenToAll();
         try {
             var id = Tx.run(() -> {
@@ -690,7 +690,7 @@ class BackgroundWorkTest extends UnitTest {
         try {
             var crawl = new HeldCrawl();
             var id = Tx.run(() -> ScrapeJobService.submitForTest(agent, chat, request("https://held.test/"), false,
-                    crawl, (a, c, n, o) -> {}).id);
+                    crawl, (_, _, _, _) -> {}).id);
             liveJobs.add(id);
             assertTrue(crawl.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
             awaitHeard(heard, "the job is announced waiting, then running",
@@ -761,7 +761,7 @@ class BackgroundWorkTest extends UnitTest {
         var otherPeer = chat(agent, "telegram", "778");
         var heard = listen(Set.of(telegram, othersTelegram, otherPeer));
         try {
-            var run = taskRun(task(agent, "to-telegram", "telegram:777", null), r -> {});
+            var run = taskRun(task(agent, "to-telegram", "telegram:777", null), _ -> {});
 
             BackgroundWork.announceTaskRun(run);
             new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(run))).onFailure("boom");
@@ -848,7 +848,7 @@ class BackgroundWorkTest extends UnitTest {
         try {
             var crawl = new GatedCrawl();
             var id = Tx.run(() -> ScrapeJobService.submitForTest(agent, chat, request("https://gated.test/"), false,
-                    crawl, (a, c, n, o) -> {}).id);
+                    crawl, (_, _, _, _) -> {}).id);
             liveJobs.add(id);
             assertTrue(crawl.started.tryAcquire(WAIT.toSeconds(), TimeUnit.SECONDS));
             awaitHeard(heard, "the job is announced waiting, then running",
@@ -881,7 +881,7 @@ class BackgroundWorkTest extends UnitTest {
         var crawl = new PagedCrawl();
         var id = Tx.run(() -> {
             var job = ScrapeJobService.submitForTest(agent, chat, request("https://paged.test/"), false,
-                    crawl, (a, c, n, o) -> {});
+                    crawl, (_, _, _, _) -> {});
             // What earlier runs took, as a resumed job's row holds it when it is queued again.
             job.runtimeMillis = 40_000;
             job.save();

@@ -140,7 +140,7 @@ class SlackChannelTest extends UnitTest {
         // unique token + name dodge the process-wide resolution cache.
         Object original = LISTER_FIELD.get(null);
         SlackWebApi.ChannelLister failing =
-                (token, name) -> new SlackWebApi.ChannelLookup(null, "missing_scope");
+                (_, _) -> new SlackWebApi.ChannelLookup(null, "missing_scope");
         LISTER_FIELD.set(null, failing);
         try {
             var out = deliverLive("xoxb-slackchanneltest-scope", "#slackchanneltest-scope", "hi");
@@ -322,7 +322,7 @@ class SlackChannelTest extends UnitTest {
         // The no-URL file object is skipped; the two with URLs survive.
         assertEquals(2, msg.files().size());
 
-        var fallback = msg.files().get(0);
+        var fallback = msg.files().getFirst();
         assertEquals("F1", fallback.id());
         assertEquals("https://files.slack.com/p1", fallback.urlPrivateDownload(),
                 "url_private is the fallback when url_private_download is absent");

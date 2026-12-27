@@ -43,7 +43,7 @@ class AdjudicationsTest extends UnitTest {
                 new Verdict("c018", "term:Fenwick:System", "agreed", "right", GUIDE, "model:<name>", 0.2, "agree", "")),
                 parsed);
         assertTrue(parsed.get(1).byModel());
-        assertFalse(parsed.get(0).byModel());
+        assertFalse(parsed.getFirst().byModel());
     }
 
     @Test

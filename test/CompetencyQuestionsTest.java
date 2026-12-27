@@ -70,7 +70,7 @@ class CompetencyQuestionsTest extends UnitTest {
         assertEquals(20, questions.size());
         assertEquals(new CompetencyQuestions.Question("q01",
                 "Where does the owner work now, and where did they work before?", List.of("Person", "Organization"),
-                "works_at", "status"), questions.get(0));
+                "works_at", "status"), questions.getFirst());
         assertNull(questions.get(1).facet());
         assertEquals("valence", questions.get(2).facet());
         assertEquals(new CompetencyQuestions.Question("q04", "What does the owner plan to do?", List.of("Person"),
@@ -97,7 +97,7 @@ class CompetencyQuestionsTest extends UnitTest {
                 "{\"id\": \"q02\", \"text\": \"Since when has the owner worked where they work?\","
                         + " \"types\": [\"Person\", \"Organization\"], \"relation\": \"works_at\", \"facet\": \"valid\"}"),
                 20));
-        assertEquals("occurs", questions.get(0).facet());
+        assertEquals("occurs", questions.getFirst().facet());
         assertEquals("valid", questions.get(1).facet());
     }
 

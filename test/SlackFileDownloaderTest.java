@@ -95,7 +95,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
         assertEquals("photo.png", ok.input().originalFilename());
         assertEquals(MessageAttachment.KIND_IMAGE, ok.input().kind());
         assertEquals("image/png", ok.input().mimeType());
-        assertEquals("Bearer xoxb-t", seen.get(0).header("Authorization"),
+        assertEquals("Bearer xoxb-t", seen.getFirst().header("Authorization"),
                 "bot token attached on the same-host download");
         var staging = AgentService.acquireWorkspacePath(agent.name, "attachments/staging");
         Path staged = staging.resolve(ok.input().attachmentId() + ".png");
@@ -124,7 +124,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     @Test
     void rejectsOversizeFromReportedSize() {
         var agent = AgentService.create("sk-dl-size", "openrouter", "gpt-4.1");
-        install(req -> { throw new AssertionError("must reject before any request"); });
+        install(_ -> { throw new AssertionError("must reject before any request"); });
 
         var result = SlackFileDownloader.download("xoxb-t",
                 file("https://files.slack.com/files-pri/T1/F3/big.bin", "big.bin", "application/octet-stream",
@@ -138,7 +138,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     @Test
     void refusesNonSlackHost() {
         var agent = AgentService.create("sk-dl-host", "openrouter", "gpt-4.1");
-        install(req -> { throw new AssertionError("must refuse before any request"); });
+        install(_ -> { throw new AssertionError("must refuse before any request"); });
 
         var result = SlackFileDownloader.download("xoxb-t",
                 file("https://evil.example.com/files/photo.png", "photo.png", "image/png", 10, null),
@@ -160,7 +160,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
 
         assertTrue(result instanceof SlackFileDownloader.Ok, "a *.slack-edge.com file → Ok, got: " + result);
         assertEquals(List.of("https://files.slack-edge.com/files-pri/T0/F6/photo.png"), urlsSeen());
-        assertEquals("Bearer xoxb-t", seen.get(0).header("Authorization"));
+        assertEquals("Bearer xoxb-t", seen.getFirst().header("Authorization"));
     }
 
     @Test
@@ -285,7 +285,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
 
         assertTrue(result instanceof SlackFileDownloader.Ok, "CDN redirect → Ok, got: " + result);
         assertEquals(2, seen.size(), "exactly one redirect hop");
-        assertEquals("Bearer xoxb-t", seen.get(0).header("Authorization"), "auth on the first (slack.com) leg");
+        assertEquals("Bearer xoxb-t", seen.getFirst().header("Authorization"), "auth on the first (slack.com) leg");
         assertNull(seen.get(1).header("Authorization"), "auth dropped on the cross-origin CDN leg");
     }
 

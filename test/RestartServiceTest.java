@@ -44,7 +44,7 @@ class RestartServiceTest extends UnitTest {
 
     @Test
     void aFailedLaunchLeavesNoEvent() {
-        RestartService.spawnerForTest = plan -> {
+        RestartService.spawnerForTest = _ -> {
             throw new IllegalStateException("the helper did not start");
         };
 
@@ -56,7 +56,7 @@ class RestartServiceTest extends UnitTest {
 
     @Test
     void aRestartRefusedInsideAnotherAskersHoldKeepsThatAskersEvent() throws Exception {
-        RestartService.spawnerForTest = plan -> { };
+        RestartService.spawnerForTest = _ -> { };
         at(HANDED_OFF, () -> RestartService.requestRestart("main", 7L));
 
         assertThrows(IllegalStateException.class,
@@ -90,7 +90,7 @@ class RestartServiceTest extends UnitTest {
 
     @Test
     void aRestartAskedForFromAConversationRecordsWhoAskedWhereAndWhen() throws Exception {
-        RestartService.spawnerForTest = plan -> { };
+        RestartService.spawnerForTest = _ -> { };
 
         at(HANDED_OFF, () -> RestartService.requestRestart("main", 42L));
 
@@ -99,7 +99,7 @@ class RestartServiceTest extends UnitTest {
 
     @Test
     void theOperatorsRestartRecordsNoAgentAndNoConversation() throws Exception {
-        RestartService.spawnerForTest = plan -> { };
+        RestartService.spawnerForTest = _ -> { };
 
         at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
 
@@ -108,7 +108,7 @@ class RestartServiceTest extends UnitTest {
 
     @Test
     void eachMaintenanceHandOffRecordsItsKindAndARestoreItsBackup() throws Exception {
-        RestartService.spawnerForTest = plan -> { };
+        RestartService.spawnerForTest = _ -> { };
 
         at(HANDED_OFF, () -> RestartService.requestMaintenance("restore", List.of("jclaw-20261112T115900Z.zip", "--yes")));
         RestartService.resetHandOffForTest();
@@ -124,7 +124,7 @@ class RestartServiceTest extends UnitTest {
 
     @Test
     void aSubcommandWithNoEventRecordsNone() throws Exception {
-        RestartService.spawnerForTest = plan -> { };
+        RestartService.spawnerForTest = _ -> { };
 
         RestartService.requestMaintenance("jf351-no-such-subcommand", List.of());
 
@@ -133,7 +133,7 @@ class RestartServiceTest extends UnitTest {
 
     @Test
     void aRefusedHandOffRecordsNothing() throws Exception {
-        RestartService.spawnerForTest = plan -> { };
+        RestartService.spawnerForTest = _ -> { };
         at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
 
         assertThrows(IllegalStateException.class,
@@ -190,7 +190,7 @@ class RestartServiceTest extends UnitTest {
 
     @Test
     void theRestartsLastLogLineNamesWhoAskedForIt() {
-        RestartService.spawnerForTest = plan -> { };
+        RestartService.spawnerForTest = _ -> { };
 
         var events = EventLogger.captureForTest(() -> {
             try {

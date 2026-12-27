@@ -122,7 +122,7 @@ class ChannelTurnBroadcastTest extends UnitTest {
 
                 // The model sends each delta only once the chat shows the one before it.
                 awaitChat(telegram, List.of("sendmessage It"));
-                gates.get(0).countDown();
+                gates.getFirst().countDown();
                 awaitChat(telegram, List.of("sendmessage It", "editmessagetext It is"));
                 gates.get(1).countDown();
                 awaitChat(telegram, List.of("sendmessage It", "editmessagetext It is", "editmessagetext It is now."));
@@ -210,7 +210,7 @@ class ChannelTurnBroadcastTest extends UnitTest {
                         var unsubscribe = ConversationTurnStream.subscribe(conversation.id, null, watcher);
                         try {
                             var warnings = EventLogger.captureMatchingForTest(
-                                    e -> agent.name.equals(e.agentId()) && "WARN".equals(e.level()), seen -> {
+                                    e -> agent.name.equals(e.agentId()) && "WARN".equals(e.level()), _ -> {
                                         AgentRunner.processInboundForAgentStreaming(agent, "slack", peer, ASK,
                                                 _ -> new SlackStreamingSink("C-round", null, "U1", slack, 0L, agent.name));
                                         heard.set(ConversationTurnStreamTest.data(

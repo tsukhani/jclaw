@@ -44,7 +44,7 @@ class TtsSentenceChunkerTest extends UnitTest {
     void paragraphsDoNotMergeAcrossTheBreak() {
         var chunks = TtsSentenceChunker.chunk("First paragraph text here.\n\nSecond paragraph text here.");
         assertEquals(2, chunks.size());
-        assertTrue(chunks.get(0).startsWith("First"));
+        assertTrue(chunks.getFirst().startsWith("First"));
         assertTrue(chunks.get(1).startsWith("Second"));
     }
 

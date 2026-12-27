@@ -28,7 +28,7 @@ class McpStdioReaderThreadsTest extends UnitTest {
     void bothReadersOfAStdioServerAreDaemonPlatformThreads() throws Exception {
         var name = "jf1513-" + System.nanoTime();
         try (var transport = new McpStdioTransport(name, List.of("/bin/sh", "-c", "exec sleep 30"), Map.of(), List.of())) {
-            transport.start(message -> { }, error -> { });
+            transport.start(_ -> { }, _ -> { });
             assertEquals(Map.of("mcp-stdio-" + name, "daemon", "mcp-stderr-" + name, "daemon"),
                     platformThreadsEndingWith(name));
         }

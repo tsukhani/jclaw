@@ -37,11 +37,11 @@ class WhatsAppSubscriptionControllerTest extends FunctionalTest {
         checkAnswer.set(new WhatsAppSubscription.NotSubscribed("222", "444"));
         subscribeAnswer.set(new WhatsAppSubscription.Done("222"));
         WhatsAppSubscription.installForTest(
-                (phoneNumberId, accessToken) -> {
+                (_, _) -> {
                     checks.incrementAndGet();
                     return checkAnswer.get();
                 },
-                (phoneNumberId, accessToken) -> {
+                (_, _) -> {
                     subscribes.incrementAndGet();
                     return subscribeAnswer.get();
                 });

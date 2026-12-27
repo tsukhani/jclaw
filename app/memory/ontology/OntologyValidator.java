@@ -289,14 +289,14 @@ public final class OntologyValidator {
             var valid = e.valid();
             if (status != null) {
                 var name = status.name().toLowerCase(Locale.ROOT);
-                if (pairs.stream().noneMatch(p -> schema.effectiveStatuses(p.get(0), p.get(1)).contains(name))) {
+                if (pairs.stream().noneMatch(p -> schema.effectiveStatuses(p.getFirst(), p.get(1)).contains(name))) {
                     add(e.id(), Kind.CLAIM_NOT_ALLOWED, label(e) + ": status " + name + " is not allowed on "
-                            + pairs.getFirst().get(0) + " from " + pairs.getFirst().get(1));
+                            + pairs.getFirst().getFirst() + " from " + pairs.getFirst().get(1));
                 }
             }
-            if (valid != null && pairs.stream().noneMatch(p -> schema.validAllowed(p.get(0), p.get(1)))) {
+            if (valid != null && pairs.stream().noneMatch(p -> schema.validAllowed(p.getFirst(), p.get(1)))) {
                 add(e.id(), Kind.CLAIM_NOT_ALLOWED, label(e) + ": valid is not allowed on "
-                        + pairs.getFirst().get(0) + " from " + pairs.getFirst().get(1));
+                        + pairs.getFirst().getFirst() + " from " + pairs.getFirst().get(1));
             }
             if (status == Status.DENIED && valid != null) {
                 var anchor = e.anchor();

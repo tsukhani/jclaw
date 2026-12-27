@@ -364,7 +364,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
     @Test
     void aStreamedTurnsReasoningReachesItsWatchersAsItsTabGetsIt() throws Exception {
         toolRounds = 0;
-        responder = (exchange, request) -> LlmReplyFixture.send(exchange, """
+        responder = (exchange, _) -> LlmReplyFixture.send(exchange, """
                 {"choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"Checking the clock.",
                 "content":"It is now."},"finish_reason":"stop"}],
                 "usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124}}""");
@@ -384,7 +384,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
 
     @Test
     void aStreamedTurnThatFailsAfterInitEndsItsWatchersOnTheErrorItsTabGets() throws Exception {
-        responder = (exchange, request) -> {
+        responder = (exchange, _) -> {
             var body = "{\"error\":{\"message\":\"model is busy\",\"type\":\"invalid_request_error\"}}"
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
@@ -421,10 +421,10 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         assertEquals(List.of("init", "status", "status", "status", "tool_call", "complete"),
                 heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList());
         assertEquals(normalized(List.of(json(TurnFrames.init(convo.agent, convo)))), normalized(heard.subList(0, 1)));
-        assertDoesNotThrow(() -> Instant.parse(field(heard.get(0), "startedAt")));
-        assertEquals(String.valueOf(savedRequestId(convo.id)), field(heard.get(0), "messageId"),
+        assertDoesNotThrow(() -> Instant.parse(field(heard.getFirst(), "startedAt")));
+        assertEquals(String.valueOf(savedRequestId(convo.id)), field(heard.getFirst(), "messageId"),
                 "the id of the message the turn saved, which the page's reply bubble pairs by (JF-942)");
-        assertNull(field(heard.get(0), "after"), "a turn that saved its request names no other row (JF-1472)");
+        assertNull(field(heard.getFirst(), "after"), "a turn that saved its request names no other row (JF-1472)");
         assertEquals(json(TurnFrames.status("Using tool: datetime")), heard.get(1));
         assertEquals(json(TurnFrames.status(FIRST_CALL_STARTS)), heard.get(2));
         assertEquals("datetime", field(heard.get(4), "name"));
@@ -681,7 +681,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
 
     @Test
     void aFailedWebTurnsTabGetsTheClassifiedErrorItsWatchersGetNeverTheProvidersText() throws Exception {
-        responder = (exchange, request) -> {
+        responder = (exchange, _) -> {
             var body = "{\"error\":{\"message\":\"model is busy\",\"type\":\"invalid_request_error\"}}"
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
@@ -733,7 +733,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         var heard = ConversationTurnStreamTest.data(sink.awaitData(MARK));
         assertEquals(5, heard.size(), "the child's status, call start and end and tool call, then the parent's own end: "
                 + heard);
-        assertEquals(json(TurnFrames.status("Using tool: datetime")), heard.get(0));
+        assertEquals(json(TurnFrames.status("Using tool: datetime")), heard.getFirst());
         assertEquals(json(TurnFrames.status(FIRST_CALL_STARTS)), heard.get(1));
         assertEquals("call_0", JsonParser.parseString(field(heard.get(2), "content")).getAsJsonObject()
                 .getAsJsonObject("toolEnd").get("id").getAsString());
@@ -963,7 +963,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         broadcast.complete(REPLY);
 
         var heard = ConversationTurnStreamTest.data(sink.awaitData(json(TurnFrames.complete(REPLY))));
-        var first = JsonParser.parseString(heard.get(0)).getAsJsonObject();
+        var first = JsonParser.parseString(heard.getFirst()).getAsJsonObject();
         assertEquals(Set.of("type", "content", "timestamp"), first.keySet());
         assertEquals("It ", first.get("content").getAsString());
         assertDoesNotThrow(() -> Instant.parse(first.get("timestamp").getAsString()));
@@ -1079,7 +1079,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
      */
     private static Runnable recordQueueAtFirstTerminal(Long conversationId, AtomicReference<QueueAtTerminal> atTerminal) {
         var recorded = new AtomicBoolean();
-        return ConversationTurnStream.observeTerminalFramesForTest((id, frame) -> {
+        return ConversationTurnStream.observeTerminalFramesForTest((id, _) -> {
             if (id.equals(conversationId) && recorded.compareAndSet(false, true)) {
                 atTerminal.set(new QueueAtTerminal(ConversationQueue.getQueueSize(id), ConversationQueue.isBusy(id)));
             }
@@ -1135,7 +1135,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
      * {@code end} does: until then a flag set with no stop's cancel actions leaves the runner waiting on the stream.
      */
     private static Responder holdAfterFirstToken(CountDownLatch rest, CountDownLatch end) {
-        return (exchange, request) -> {
+        return (exchange, _) -> {
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
             try (var out = exchange.getResponseBody()) {

@@ -187,11 +187,11 @@ class WhatsAppBindingTest extends UnitTest {
 
         var cloud = Tx.run(() -> WhatsAppBinding.findAllEnabledByTransport(WhatsAppTransport.CLOUD_API));
         assertEquals(1, cloud.size(), "only the enabled Cloud-API binding matches");
-        assertEquals("phone-tx", cloud.get(0).phoneNumberId);
+        assertEquals("phone-tx", cloud.getFirst().phoneNumberId);
 
         var web = Tx.run(() -> WhatsAppBinding.findAllEnabledByTransport(WhatsAppTransport.WHATSAPP_WEB));
         assertEquals(1, web.size(), "the disabled WhatsApp-Web binding is excluded");
-        assertEquals(WhatsAppTransport.WHATSAPP_WEB, web.get(0).transport);
+        assertEquals(WhatsAppTransport.WHATSAPP_WEB, web.getFirst().transport);
     }
 
     private Agent createAgent(String name) {

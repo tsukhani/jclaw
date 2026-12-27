@@ -110,9 +110,9 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         assertEquals(MemoryAuthorType.CONSOLIDATION_DERIVED, m.authorType);
         List<MemoryDerivation> links = MemoryDerivation.find("derivedMemory.id = ?1 ORDER BY id", m.id).fetch();
         assertEquals(2, links.size());
-        assertEquals(Long.parseLong(a), links.get(0).inputMemoryId);
-        assertEquals(1L, links.get(0).inputConversationId);
-        assertEquals(10L, links.get(0).inputMessageId);
+        assertEquals(Long.parseLong(a), links.getFirst().inputMemoryId);
+        assertEquals(1L, links.getFirst().inputConversationId);
+        assertEquals(10L, links.getFirst().inputMessageId);
         assertEquals(Long.parseLong(b), links.get(1).inputMemoryId);
         assertEquals(2L, links.get(1).inputConversationId);
         assertEquals(20L, links.get(1).inputMessageId);
@@ -143,7 +143,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         ConversationService.appendAssistantMessage(conv, "Noted.", null);
         assertEquals(user.id, MemoryAutoCapture.latestUserMessageId(conv.id));
 
-        MemoryAutoCapture.Extractor extractor = msgs ->
+        MemoryAutoCapture.Extractor extractor = _ ->
                 "{\"memories\":[{\"text\":\"The user lives in Porto.\",\"category\":\"fact\",\"importance\":0.7}]}";
         var result = MemoryAutoCapture.capture(aid(), agent.name,
                 "Here is something durable worth remembering about my setup: I live in Porto.", "Noted.", extractor, null,

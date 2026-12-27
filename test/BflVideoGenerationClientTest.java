@@ -99,7 +99,7 @@ class BflVideoGenerationClientTest extends UnitTest {
         client.submit(new VideoGenRequest("short", null, 2, "5:4", null));
         client.submit(new VideoGenRequest("long", null, 60, null, null));
 
-        var shortBody = bodyOf(sent.get(0));
+        var shortBody = bodyOf(sent.getFirst());
         assertEquals(5, shortBody.get("duration").getAsInt());
         assertFalse(shortBody.has("aspect_ratio"), shortBody.toString());
         assertEquals(20, bodyOf(sent.get(1)).get("duration").getAsInt());

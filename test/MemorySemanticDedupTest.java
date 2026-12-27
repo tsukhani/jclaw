@@ -81,7 +81,7 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
     }
 
     private int captureOne(String agentId, String text) {
-        MemoryAutoCapture.Extractor extractor = msgs ->
+        MemoryAutoCapture.Extractor extractor = _ ->
                 "{\"memories\":[{\"text\":\"%s\",\"category\":\"fact\",\"importance\":0.7}]}".formatted(text);
         return MemoryAutoCapture.capture(agentId, "semantic-dedup-agent",
                 "Here is something durable worth remembering about my setup.",
@@ -106,7 +106,7 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
     void aGuestSemanticRestatementIsDroppedWithoutCorroborating() {
         var agent = agentId();
         MemoryStoreFactory.get().store(agent, STORED, "core", 0.9);
-        MemoryAutoCapture.Extractor extractor = msgs ->
+        MemoryAutoCapture.Extractor extractor = _ ->
                 "{\"memories\":[{\"text\":\"%s\",\"category\":\"fact\",\"importance\":0.7}]}".formatted(PARAPHRASE);
 
         var captured = MemoryAutoCapture.capture(agent, "semantic-dedup-agent",
@@ -166,7 +166,7 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
     void anotherCustomersParaphraseIsStoredRatherThanDroppedAsADuplicate() {
         var agent = agentId();
         var second = storedByAnotherCustomer(agent);
-        MemoryAutoCapture.Extractor extractor = msgs ->
+        MemoryAutoCapture.Extractor extractor = _ ->
                 "{\"memories\":[{\"text\":\"%s\",\"category\":\"fact\",\"importance\":0.7}]}".formatted(PARAPHRASE);
 
         var captured = MemoryAutoCapture.capture(agent, "semantic-dedup-agent",
@@ -216,7 +216,7 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
             return text.equals(guestsRow) ? new float[] {0.95f, 0.3122f, 0f, 0f} : new float[] {1f, 0f, 0f, 0f};
         });
         store.embedStored(store.storeDeferred(mainId, guestsRow, "fact", 0.6, null, guestIn(group)));
-        MemoryAutoCapture.Extractor extractor = msgs ->
+        MemoryAutoCapture.Extractor extractor = _ ->
                 "{\"memories\":[{\"text\":\"%s\",\"category\":\"fact\",\"importance\":0.7}]}".formatted(restated);
 
         var captured = MemoryAutoCapture.capture(mainId, "semantic-dedup-agent",

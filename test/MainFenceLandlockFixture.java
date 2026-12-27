@@ -44,7 +44,7 @@ public final class MainFenceLandlockFixture {
     public static String answer(int scopes) throws Exception {
         var ask = Files.isExecutable(Path.of("/usr/bin/python3")) ? List.of("/usr/bin/python3", "-c", BY_PYTHON)
                 : List.of("/usr/bin/perl", "-e", BY_PERL);
-        var process = new ProcessBuilder(ask.get(0), ask.get(1), ask.get(2), Integer.toString(scopes))
+        var process = new ProcessBuilder(ask.getFirst(), ask.get(1), ask.get(2), Integer.toString(scopes))
                 .redirectErrorStream(true).start();
         var answer = new String(process.getInputStream().readAllBytes(), StandardCharsets.US_ASCII).strip();
         process.waitFor();

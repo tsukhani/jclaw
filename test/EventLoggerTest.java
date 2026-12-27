@@ -229,7 +229,7 @@ class EventLoggerTest extends TransactionalUnitTest {
     void aShutdownBatchWhoseWriteFailsIsStillWritten() {
         var batch = List.of(row("eltest.retry", "first"), row("eltest.retry", "second"));
 
-        EventLogger.writeShutdownBatch(batch, rows -> {
+        EventLogger.writeShutdownBatch(batch, _ -> {
             throw new IllegalStateException("JDBC begin transaction failed");
         });
 
@@ -253,7 +253,7 @@ class EventLoggerTest extends TransactionalUnitTest {
         var writes = new AtomicInteger();
 
         EventLogger.writeShutdownBatch(List.of(row("eltest.no-retry", "stored by the write")),
-                rows -> writes.incrementAndGet());
+                _ -> writes.incrementAndGet());
 
         assertEquals(1, writes.get());
         assertEquals(List.of(), messages("eltest.no-retry"));
@@ -262,7 +262,7 @@ class EventLoggerTest extends TransactionalUnitTest {
     // A null message breaks the NOT NULL column, standing in for a database neither connection can write.
     @Test
     void aShutdownBatchNeitherWriteCanStoreIsDroppedWithoutThrowing() {
-        EventLogger.writeShutdownBatch(List.of(row("eltest.unstorable", null)), rows -> {
+        EventLogger.writeShutdownBatch(List.of(row("eltest.unstorable", null)), _ -> {
             throw new IllegalStateException("JDBC begin transaction failed");
         });
 

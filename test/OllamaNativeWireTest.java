@@ -243,9 +243,9 @@ class OllamaNativeWireTest extends TransactionalUnitTest {
         assertEquals("tool_calls", choice.finishReason(), "a stop that produced tool calls reads tool_calls, as the shim reports it");
         var calls = choice.message().toolCalls();
         assertEquals(2, calls.size());
-        assertEquals("call_zy4pkytc", calls.get(0).id());
-        assertEquals("weather_get", calls.get(0).function().name());
-        assertEquals("{\"city\":\"Paris\"}", calls.get(0).function().arguments(), "arguments are a JSON string downstream");
+        assertEquals("call_zy4pkytc", calls.getFirst().id());
+        assertEquals("weather_get", calls.getFirst().function().name());
+        assertEquals("{\"city\":\"Paris\"}", calls.getFirst().function().arguments(), "arguments are a JSON string downstream");
         assertEquals("", calls.get(1).id(), "an id the daemon did not give reads as empty, as it does through /v1");
     }
 
@@ -343,14 +343,14 @@ class OllamaNativeWireTest extends TransactionalUnitTest {
     void thinkingIsTheReasoningDeltaAndEveryToolCallGetsItsOwnSlot() {
         var chunks = streamThroughCanned(THINKING_TOOL_STREAM);
 
-        assertEquals("The", chunks.get(0).choices().getFirst().delta().reasoning(),
+        assertEquals("The", chunks.getFirst().choices().getFirst().delta().reasoning(),
                 "the native thinking field is what extractReasoningFromDelta reads as reasoning");
-        assertNull(chunks.get(0).choices().getFirst().delta().content());
+        assertNull(chunks.getFirst().choices().getFirst().delta().content());
         var calls = chunks.get(2).choices().getFirst().delta().toolCalls();
         assertEquals(2, calls.size());
-        assertEquals(0, calls.get(0).index());
+        assertEquals(0, calls.getFirst().index());
         assertEquals(1, calls.get(1).index(), "the daemon indexes every call 0; distinct slots keep parallel calls apart");
-        assertEquals("call_zy4pkytc", calls.get(0).id());
+        assertEquals("call_zy4pkytc", calls.getFirst().id());
         assertEquals("{\"city\":\"Lyon\"}", calls.get(1).function().arguments());
         assertEquals("tool_calls", chunks.getLast().choices().getFirst().finishReason(),
                 "the final stop reads tool_calls once a call has streamed");

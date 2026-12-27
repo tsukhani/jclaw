@@ -811,7 +811,7 @@ class WebFetchToolTest extends UnitTest {
         assertFalse(record.has("content"), "extract replaces the page content: " + result);
         assertFalse(record.has("links"), "a link list would undo what extract saves: " + result);
         // A site offering markdown would leave the selectors nothing to match.
-        assertEquals("text/html,application/xhtml+xml", queue.requests.get(0).header("Accept"));
+        assertEquals("text/html,application/xhtml+xml", queue.requests.getFirst().header("Accept"));
     }
 
     @Test

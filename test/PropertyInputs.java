@@ -55,7 +55,7 @@ final class PropertyInputs {
         var sb = new StringBuilder("\"");
         s.codePoints().forEach(cp -> {
             if (cp >= 0x20 && cp != '"' && cp != '\\') sb.appendCodePoint(cp);
-            else sb.append('\\').append('u').append(String.format("%04x", cp));
+            else sb.append('\\').append('u').append("%04x".formatted(cp));
         });
         return sb.append('"').toString();
     }

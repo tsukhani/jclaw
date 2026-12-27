@@ -81,7 +81,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
     private MemoryAutoCapture.CaptureResult capture(String name, String text,
             MemoryAutoCapture.Consolidator consolidator) {
         return MemoryAutoCapture.capture(agentId(name), name, "Worth remembering: " + text, "Noted.",
-                msgs -> extractorJson(text), consolidator, freshBreaker());
+                _ -> extractorJson(text), consolidator, freshBreaker());
     }
 
     private Memory only(String name) {
@@ -101,7 +101,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
 
         var result = at(appZoneInstant(D.plusDays(1), LocalTime.of(0, 30)), () -> MemoryAutoCapture.capture(
                 agentId("anchor-source"), a.name, "I moved to Porto yesterday, worth remembering.", "Noted.",
-                msgs -> extractorJson("The user moved to Porto yesterday."), null, freshBreaker(),
+                _ -> extractorJson("The user moved to Porto yesterday."), null, freshBreaker(),
                 MemoryProvenance.extractor("m1").withSource(conv.id, user.id)));
 
         assertEquals(1, result.captured());
@@ -123,7 +123,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
         var conv = ConversationService.create(a, "web", "u-dates");
         var result = at(appZoneInstant(D.plusDays(1), LocalTime.of(0, 30)), () -> MemoryAutoCapture.capture(
                 agentId("anchor-missing"), a.name, "Worth remembering: I moved to Porto yesterday.", "Noted.",
-                msgs -> extractorJson("The user moved to Porto yesterday."), null, freshBreaker(),
+                _ -> extractorJson("The user moved to Porto yesterday."), null, freshBreaker(),
                 MemoryProvenance.extractor("m1").withSource(conv.id, Long.MAX_VALUE)));
 
         assertEquals(1, result.captured());
@@ -142,7 +142,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
     void aCandidateSourcedFromTheAssistantIsStillDropped() {
         var result = on(D, () -> MemoryAutoCapture.capture(agentId("filtered"), "filtered",
                 "Who is my accountant again?", "Your optometrist Dr Sena moved her clinic yesterday.",
-                msgs -> extractorJson("Optometrist Dr Sena moved her clinic yesterday."), null, freshBreaker()));
+                _ -> extractorJson("Optometrist Dr Sena moved her clinic yesterday."), null, freshBreaker()));
 
         assertEquals("all_filtered", result.skipReason());
         assertTrue(Memory.findByAgent(agentId("filtered")).isEmpty());
@@ -154,7 +154,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
         // filter, while the rewritten text would touch nothing in the user turn and be dropped.
         var result = on(D, () -> MemoryAutoCapture.capture(agentId("raw-verdict"), "raw-verdict",
                 "Busy day yesterday.", "Your optometrist Dr Sena moved her clinic yesterday.",
-                msgs -> extractorJson("Optometrist Dr Sena moved her clinic yesterday."), null, freshBreaker()));
+                _ -> extractorJson("Optometrist Dr Sena moved her clinic yesterday."), null, freshBreaker()));
 
         assertEquals(1, result.captured(), () -> "skip: " + result.skipReason());
         assertEquals("Optometrist Dr Sena moved her clinic on 2 October 2026.", only("raw-verdict").text);
@@ -179,7 +179,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
                 + "\"importance\":0.83,\"questions\":[\"Did the user move yesterday?\",\"Where did the user move last"
                 + " year?\"]}]}";
         on(D, () -> MemoryAutoCapture.capture(agentId("key"), "key", "Worth remembering: I moved to Porto yesterday.",
-                "Noted.", msgs -> json, null, freshBreaker()));
+                "Noted.", _ -> json, null, freshBreaker()));
 
         var m = only("key");
         assertEquals("The user moved to Porto on 2 October 2026.", m.text);
@@ -196,7 +196,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
         var older = only("values-dateless");
         assertEquals("The user joined the Vela studio in 2025.", older.text);
 
-        on(D, () -> capture("values-dateless", "The user left the Vela studio.", msgs -> SUPERSEDE_JSON));
+        on(D, () -> capture("values-dateless", "The user left the Vela studio.", _ -> SUPERSEDE_JSON));
 
         assertNull(Memory.<Memory>findById(older.id).supersededAt, "the year the older row pinned would be lost");
     }
@@ -206,7 +206,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
         on(D, () -> capture("values-dated", "The user joined the Vela studio last year.", null));
         var older = only("values-dated");
 
-        on(D, () -> capture("values-dated", "The user left the Vela studio last year.", msgs -> SUPERSEDE_JSON));
+        on(D, () -> capture("values-dated", "The user left the Vela studio last year.", _ -> SUPERSEDE_JSON));
 
         assertNotNull(Memory.<Memory>findById(older.id).supersededAt);
         assertEquals("The user left the Vela studio in 2025.", only("values-dated").text);
@@ -218,7 +218,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
         var older = only("subject-month");
         assertEquals("The user adopted a cat in September 2026.", older.text);
 
-        on(D, () -> capture("subject-month", "The user sold the car last month.", msgs -> SUPERSEDE_JSON));
+        on(D, () -> capture("subject-month", "The user sold the car last month.", _ -> SUPERSEDE_JSON));
 
         assertNotNull(Memory.<Memory>findById(older.id).supersededAt, "september is now a shared content token");
     }
@@ -229,7 +229,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
         var older = only("subject-day");
         assertEquals("The user adopted a cat on 14 September 2026.", older.text);
 
-        on(D, () -> capture("subject-day", "The user sold the car yesterday.", msgs -> SUPERSEDE_JSON));
+        on(D, () -> capture("subject-day", "The user sold the car yesterday.", _ -> SUPERSEDE_JSON));
 
         assertNull(Memory.<Memory>findById(older.id).supersededAt, "the pair shares only digits now");
         assertEquals(2, Memory.findByAgent(agentId("subject-day")).size());
@@ -241,7 +241,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
         var olderId = Long.valueOf(MemoryStoreFactory.get().store(agentId(name),
                 "The user moved to Porto with Ana and Rui and Bea.", "fact", 0.7));
 
-        on(D, () -> capture(name, "The user moved to Lisbon yesterday.", msgs -> SUPERSEDE_JSON));
+        on(D, () -> capture(name, "The user moved to Lisbon yesterday.", _ -> SUPERSEDE_JSON));
 
         assertNotNull(Memory.<Memory>findById(olderId).supersededAt,
                 "five content tokens against five; the raw text's three fell below 0.75");

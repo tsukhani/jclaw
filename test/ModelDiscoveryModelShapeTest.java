@@ -32,7 +32,7 @@ class ModelDiscoveryModelShapeTest extends UnitTest {
         var json = JsonParser.parseString("""
                 {"data":[{"id":"vendor/model","context_length":128000}]}
                 """).getAsJsonObject();
-        var model = ModelCatalogParser.parseModels(json).get(0);
+        var model = ModelCatalogParser.parseModels(json).getFirst();
         assertEquals(EXPECTED_KEYS, model.keySet());
     }
 
@@ -41,7 +41,7 @@ class ModelDiscoveryModelShapeTest extends UnitTest {
         var json = JsonParser.parseString("""
                 {"data":[{"id":"qwen3-32b","type":"llm","max_context_length":131072}]}
                 """).getAsJsonObject();
-        var model = ModelCatalogParser.parseLmStudioNativeResponse(json).get(0);
+        var model = ModelCatalogParser.parseLmStudioNativeResponse(json).getFirst();
         assertEquals(EXPECTED_KEYS, model.keySet());
         // The previously-dropped video keys are present and default to false.
         assertEquals(false, model.get("supportsVideo"));
@@ -92,7 +92,7 @@ class ModelDiscoveryModelShapeTest extends UnitTest {
         var json = JsonParser.parseString("""
                 {"data":[{"id":"some-cloud-model"}]}
                 """).getAsJsonObject();
-        var model = ModelCatalogParser.parseModels(json).get(0);
+        var model = ModelCatalogParser.parseModels(json).getFirst();
         assertEquals(true, model.get("supportsTools"));
         assertEquals(false, model.get("toolsDetectedFromProvider"),
                 "defaulted, not reported — the UI must not lock this one");

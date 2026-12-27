@@ -108,7 +108,7 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         // right role, messageKind, and metadata source discriminator.
         var msgs = childMessagesFor(childConv);
         assertEquals(1, msgs.size(), "exactly one new message on child conversation");
-        var msg = msgs.get(0);
+        var msg = msgs.getFirst();
         assertEquals("user", msg.role, "parent→child rides as USER so child LLM sees it");
         assertEquals("check radarr", msg.content);
         assertEquals(ConversationSendTool.MESSAGE_KIND, msg.messageKind,
@@ -170,7 +170,7 @@ class ConversationSendToolTest extends TransactionalUnitTest {
 
         var msgs = childMessagesFor(parentConv);
         assertEquals(1, msgs.size());
-        var msg = msgs.get(0);
+        var msg = msgs.getFirst();
         assertEquals("user", msg.role, "child→parent rides as USER so parent LLM sees it");
         assertEquals("status: scanning", msg.content);
         assertEquals(ConversationSendTool.MESSAGE_KIND, msg.messageKind);
@@ -252,8 +252,8 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         var _ = JsonParser.parseString(json).getAsJsonObject(); // smoke-check parses
         var msgs = childMessagesFor(parentConv);
         assertEquals(1, msgs.size());
-        assertTrue(msgs.get(0).metadata.contains("\"payloadType\":\"json\""),
-                "explicit payloadType must land in metadata, got: " + msgs.get(0).metadata);
+        assertTrue(msgs.getFirst().metadata.contains("\"payloadType\":\"json\""),
+                "explicit payloadType must land in metadata, got: " + msgs.getFirst().metadata);
     }
 
     @Test

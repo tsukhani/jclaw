@@ -484,7 +484,7 @@ class AnthropicMessagesWireTest extends UnitTest {
         provider.chat(model, List.of(ChatMessage.user("again")), null, 32_000, "high", "web");
 
         assertEquals(3, bodies.size());
-        assertEquals("adaptive", json(bodies.get(0)).getAsJsonObject().getAsJsonObject("thinking").get("type").getAsString());
+        assertEquals("adaptive", json(bodies.getFirst()).getAsJsonObject().getAsJsonObject("thinking").get("type").getAsString());
         assertEquals(json("{\"type\":\"enabled\",\"budget_tokens\":16384}"), json(bodies.get(1)).getAsJsonObject().get("thinking"));
         assertFalse(json(bodies.get(1)).getAsJsonObject().has("output_config"));
         assertEquals(json("{\"type\":\"enabled\",\"budget_tokens\":16384}"), json(bodies.get(2)).getAsJsonObject().get("thinking"),
@@ -502,7 +502,7 @@ class AnthropicMessagesWireTest extends UnitTest {
         provider.chat(model, List.of(ChatMessage.user("hi")), null, null, null, "web");
 
         assertEquals(2, bodies.size());
-        assertEquals(json("{\"type\":\"disabled\"}"), json(bodies.get(0)).getAsJsonObject().get("thinking"));
+        assertEquals(json("{\"type\":\"disabled\"}"), json(bodies.getFirst()).getAsJsonObject().get("thinking"));
         assertFalse(json(bodies.get(1)).getAsJsonObject().has("thinking"));
     }
 }

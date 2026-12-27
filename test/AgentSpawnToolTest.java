@@ -636,7 +636,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         pipelineHandOff(main.id, guestDm.id, false, callee.id, "Look it up.");
 
         assertEquals(4, requests.size(), "one model call per hand-off: " + requests);
-        var fromWeb = requests.get(0).tools();
+        var fromWeb = requests.getFirst().tools();
         // The callee is one of the operator's own agents, so it works with the jclaw_api it was granted (JF-293).
         assertTrue(fromWeb.contains("jclaw_api") && fromWeb.contains("agent_spawn"), "from web chat: " + fromWeb);
         // Only a Telegram chat carries the Yes/No question confirmation_request asks (JF-1398).

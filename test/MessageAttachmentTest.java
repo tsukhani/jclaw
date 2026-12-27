@@ -71,7 +71,7 @@ class MessageAttachmentTest extends TransactionalUnitTest {
 
         var all = MessageAttachment.findByMessage(message);
         assertEquals(3, all.size());
-        assertEquals(first.id, all.get(0).id);
+        assertEquals(first.id, all.getFirst().id);
         assertEquals(second.id, all.get(1).id);
         assertEquals(third.id, all.get(2).id);
     }

@@ -164,7 +164,7 @@ class UpgradeServiceTest extends UnitTest {
     @Test
     void anUpgradeRecordsItsEventForTheNextBootBeforeTheHelperIsSpawned() throws IOException {
         var seenAtSpawn = new ArrayList<List<String>>();
-        UpgradeService.spawnerForTest = plan -> seenAtSpawn.add(described(SystemEvents.allForTest()));
+        UpgradeService.spawnerForTest = _ -> seenAtSpawn.add(described(SystemEvents.allForTest()));
 
         var plan = UpgradeService.handOff(UpgradeService.plan("1.0.40"));
 

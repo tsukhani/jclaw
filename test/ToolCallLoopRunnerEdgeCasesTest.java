@@ -322,7 +322,7 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
         assertEquals(MessageRole.TOOL.value, singleMessages.getFirst().role());
         assertEquals("c1", singleMessages.getFirst().toolCallId());
 
-        assertEquals(MessageRole.TOOL.value, multiMessages.get(0).role());
+        assertEquals(MessageRole.TOOL.value, multiMessages.getFirst().role());
         assertEquals(MessageRole.TOOL.value, multiMessages.get(1).role());
         assertEquals(List.of("c2", "c3"),
                 multiMessages.stream().map(ChatMessage::toolCallId).toList(),

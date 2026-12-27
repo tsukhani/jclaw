@@ -110,9 +110,9 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var att = videoAttachmentWithFile(agent, "web", 40); // small generated clip, under the cap
         var parts = VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent);
         assertEquals(1, parts.size(), "native-video is a single video_url part");
-        assertEquals("video_url", parts.get(0).get("type"));
+        assertEquals("video_url", parts.getFirst().get("type"));
         @SuppressWarnings("unchecked")
-        var url = (Map<String, Object>) parts.get(0).get("video_url");
+        var url = (Map<String, Object>) parts.getFirst().get("video_url");
         assertTrue(String.valueOf(url.get("url")).startsWith("data:video/mp4;base64,"),
                 "video_url carries the whole clip as a data URL");
     }
@@ -223,7 +223,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             var att = videoAttachmentWithFile(agent, "web", 40);
             var parts = VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent);
 
-            assertEquals("video_url", parts.get(0).get("type"),
+            assertEquals("video_url", parts.getFirst().get("type"),
                     "video-capable chat model interprets natively, not via the dedicated model");
             assertEquals(0, server.getRequestCount(), "dedicated video model must not be called");
         } finally {
@@ -240,7 +240,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var att = videoAttachmentWithFile(agent, "web", 40);
         var parts = VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent);
         assertTrue(parts.size() >= 2, "multi-image is a leading text + image parts");
-        assertEquals("text", parts.get(0).get("type"));
+        assertEquals("text", parts.getFirst().get("type"));
         assertEquals("image_url", parts.get(1).get("type"));
     }
 
@@ -267,7 +267,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
         var spliced = VisionAudioAssembler.applyVideoForCapability(hydration.messages(), videoBearers, agent,
                 listed(agent), MediaAccess.of(agent));
-        var userMsg = spliced.get(videoBearers.get(0).chatMessageIndex());
+        var userMsg = spliced.get(videoBearers.getFirst().chatMessageIndex());
         assertInstanceOf(List.class, userMsg.content(), "content is a parts array");
         @SuppressWarnings("unchecked")
         var parts = (List<Map<String, Object>>) userMsg.content();
@@ -301,7 +301,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
             var spliced = VisionAudioAssembler.applyVideoForCapability(hydration.messages(), videoBearers, agent,
                     listed(agent), MediaAccess.of(agent));
-            var userMsg = spliced.get(videoBearers.get(0).chatMessageIndex());
+            var userMsg = spliced.get(videoBearers.getFirst().chatMessageIndex());
             assertInstanceOf(String.class, userMsg.content(),
                     "a pure-text interpretation must splice as a plain string, not a parts array");
             var content = (String) userMsg.content();

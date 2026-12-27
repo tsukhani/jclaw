@@ -736,7 +736,7 @@ class RoutedTurnHandoverTest extends UnitTest {
 
         var requests = bodies.get(Who.NEXT);
         assertEquals(2, requests.size());
-        assertEquals(List.of(), assistantContents(requests.get(0)));
+        assertEquals(List.of(), assistantContents(requests.getFirst()));
         assertEquals(List.of(json("""
                         [{"type":"thinking","thinking":"Look it up.","signature":"sig-1"},
                          {"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}]""")),
@@ -759,7 +759,7 @@ class RoutedTurnHandoverTest extends UnitTest {
         assertEquals(List.of(3000, 3000), requests.stream().map(r -> r.get("max_tokens").getAsInt()).toList());
         assertEquals(List.of(json("""
                         [{"type":"tool_use","id":"call_first","name":"lookup","input":{}}]""")),
-                assistantContents(requests.get(0)), "the first model's round");
+                assistantContents(requests.getFirst()), "the first model's round");
         assertEquals(json("""
                         [{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}]"""),
                 assistantContents(requests.get(1)).getLast());

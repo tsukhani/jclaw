@@ -501,7 +501,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         ConversationQueue.releaseOwnership(convId);
         var next = ConversationQueue.drain(convId);
         assertEquals(1, next.size(), "C is next after B");
-        assertEquals("C", next.get(0).text());
+        assertEquals("C", next.getFirst().text());
         ConversationQueue.releaseOwnership(convId);
     }
 
@@ -899,7 +899,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
         // Drain pops B but keeps ownership.
         var firstDrain = ConversationQueue.drain(convId);
-        assertEquals("B", firstDrain.get(0).text());
+        assertEquals("B", firstDrain.getFirst().text());
 
         // C arrives right now — must queue, not overtake B.
         var cAcquired = ConversationQueue.tryAcquire(convId,
@@ -910,7 +910,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         ConversationQueue.releaseOwnership(convId);
         var secondDrain = ConversationQueue.drain(convId);
         assertEquals(1, secondDrain.size());
-        assertEquals("C", secondDrain.get(0).text(),
+        assertEquals("C", secondDrain.getFirst().text(),
                 "C runs after B — FIFO order preserved across the race window");
 
         ConversationQueue.releaseOwnership(convId);

@@ -422,7 +422,7 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
                 case '\r' -> sb.append("\\r");
                 case '\t' -> sb.append("\\t");
                 default -> {
-                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                    if (c < 0x20) sb.append("\\u%04x".formatted((int) c));
                     else sb.append(c);
                 }
             }

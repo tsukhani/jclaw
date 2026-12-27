@@ -95,8 +95,8 @@ class EvalDatasetLoaderTest extends UnitTest {
         assertEquals("hello", evalCase.input());
         assertEquals("the agent answers rather than calling a tool", evalCase.rubric());
         assertEquals(3, evalCase.checks().size());
-        assertEquals(EvalCheck.Kind.CONTAINS_ALL, evalCase.checks().get(0).kind());
-        assertEquals(2, evalCase.checks().get(0).args().size());
+        assertEquals(EvalCheck.Kind.CONTAINS_ALL, evalCase.checks().getFirst().kind());
+        assertEquals(2, evalCase.checks().getFirst().args().size());
         assertEquals("web_search", evalCase.checks().get(1).arg());
         assertEquals(1, evalCase.checks().get(2).limit());
     }
@@ -111,7 +111,7 @@ class EvalDatasetLoaderTest extends UnitTest {
         var suites = EvalDatasetLoader.loadAll(dir);
 
         assertEquals(2, suites.size());
-        assertEquals("beta", suites.get(0).id(), "sorted by filename so report order is stable");
+        assertEquals("beta", suites.getFirst().id(), "sorted by filename so report order is stable");
         assertEquals("sample", suites.get(1).id());
     }
 

@@ -321,7 +321,7 @@ class AgentSystemTest extends TransactionalUnitTest {
         var yaml = "tools:\n  - filesystem\n  - exec\n";
         var result = SkillLoader.extractYamlList(yaml, "tools");
         assertEquals(2, result.size());
-        assertEquals("filesystem", result.get(0));
+        assertEquals("filesystem", result.getFirst());
         assertEquals("exec", result.get(1));
     }
 

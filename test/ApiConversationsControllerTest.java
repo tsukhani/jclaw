@@ -1625,8 +1625,8 @@ class ApiConversationsControllerTest extends FunctionalTest {
         var url = "/api/conversations/" + seeded.getFirst() + "/usage";
         var m = seeded.subList(1, seeded.size());
 
-        assertEquals(List.of(m.get(0), m.get(3), m.get(6)), idsAt(url));
-        assertEquals(List.of(m.get(0), m.get(3)), idsAt(url + "?before=" + m.get(6)));
+        assertEquals(List.of(m.getFirst(), m.get(3), m.get(6)), idsAt(url));
+        assertEquals(List.of(m.getFirst(), m.get(3)), idsAt(url + "?before=" + m.get(6)));
         var body = JsonParser.parseString(getContent(GET(url + "?before=" + m.get(6)))).getAsJsonArray();
         assertEquals(3, body.get(1).getAsJsonObject().getAsJsonObject("usage").get("prompt").getAsInt());
     }

@@ -309,7 +309,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
     /** Sends {@code request} with Slack's {@code auth.test} stubbed, counting the probes it made. */
     private static Sent sendCountingAuthTests(Supplier<Http.Response> request) {
         var calls = new AtomicInteger();
-        var live = swapAuthTester(token -> {
+        var live = swapAuthTester(_ -> {
             calls.incrementAndGet();
             return new SlackWebApi.AuthTestResult(false, null, null, null, null, "invalid_auth");
         });
@@ -683,11 +683,11 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
     private static Sent sendWithAuthTestAndUsersInfo(SlackWebApi.AuthTestResult answer,
                                                      Supplier<Http.Response> request) {
         var calls = new AtomicInteger();
-        var liveAuth = swapAuthTester(token -> {
+        var liveAuth = swapAuthTester(_ -> {
             calls.incrementAndGet();
             return answer;
         });
-        var liveScopes = swapScopeProber(token -> null);
+        var liveScopes = swapScopeProber(_ -> null);
         try {
             return new Sent(request.get(), calls.get());
         } finally {

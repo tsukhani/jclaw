@@ -214,7 +214,7 @@ class SystemEventsTest extends UnitTest {
         assertFalse(kept.contains(events.get(1).id()));
         assertFalse(kept.contains(events.get(3).id()));
         assertTrue(kept.contains(events.get(5).id()), "only as many as the file runs over are dropped");
-        assertTrue(kept.containsAll(List.of(events.get(0).id(), twentyFirst.id(), twentySecond.id())));
+        assertTrue(kept.containsAll(List.of(events.getFirst().id(), twentyFirst.id(), twentySecond.id())));
     }
 
     @Test

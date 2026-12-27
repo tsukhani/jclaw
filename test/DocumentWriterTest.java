@@ -158,7 +158,7 @@ class DocumentWriterTest extends UnitTest {
         try (var in = Files.newInputStream(target); var doc = new XWPFDocument(in)) {
             var tables = doc.getTables();
             assertEquals(1, tables.size(), "expected exactly one table");
-            var table = tables.get(0);
+            var table = tables.getFirst();
 
             assertEquals(3, table.getRows().size(), "header row plus two body rows");
 
@@ -438,7 +438,7 @@ class DocumentWriterTest extends UnitTest {
         assertEquals(List.of("1 FAQ: What's new in v2?", "1 Notes", "1 Notes", "1 The exec_tool flag"),
                 pdf.outline().stream().map(e -> e.replaceFirst(" p\\d+@\\d+$", "")).toList());
         var targets = pdf.outline().stream().map(e -> "goto " + e.substring(e.lastIndexOf(' ') + 1)).toList();
-        assertEquals(List.of(targets.get(0), targets.get(1), targets.get(2), targets.get(3)), pdf.links());
+        assertEquals(List.of(targets.getFirst(), targets.get(1), targets.get(2), targets.get(3)), pdf.links());
         assertEquals(4, Set.copyOf(targets).size(), "each heading lands at its own place");
     }
 

@@ -809,7 +809,7 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
         write("square.png", png(64, 48));
         write("note.wav", wav());
         var lost = new CopyOnWriteArrayList<String>();
-        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+        var unsubscribe = NotificationBus.subscribeEvents((type, _) -> {
             if (NotificationBus.BUS_SUBAGENT_RUN_STARTED.equals(type)) {
                 var leaf = staged().stream().filter(name -> name.endsWith(".wav")).findFirst().orElseThrow();
                 assertDoesNotThrow(() -> Files.delete(stagingFolder().resolve(leaf)));

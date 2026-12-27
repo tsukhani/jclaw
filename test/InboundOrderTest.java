@@ -149,7 +149,7 @@ class InboundOrderTest extends UnitTest {
         var bounded = new InboundOrder(Duration.ofMillis(400));
         var stuck = new CompletableFuture<Void>();
         var warned = EventLogger.captureMatchingForTest(
-                e -> "WARN".equals(e.level()) && "whatsapp".equals(e.channel()), events -> {
+                e -> "WARN".equals(e.level()) && "whatsapp".equals(e.channel()), _ -> {
             bounded.submit("whatsapp", "chat", "test-inbound", handOff("first", stuck));
             bounded.submit("whatsapp", "chat", "test-inbound", handOff("second", taken()));
             awaitEntered(List.of("first"));

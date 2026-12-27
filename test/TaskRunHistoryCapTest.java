@@ -40,7 +40,7 @@ class TaskRunHistoryCapTest extends TransactionalUnitTest {
         assertEquals((long) TaskExecutor.MAX_RUNS_PER_TASK,
                 TaskRun.count("task.id = ?1", task.id),
                 "only the N most recent runs are kept");
-        assertEquals(0L, TaskRun.count("id = ?1", ids.get(0)), "oldest run pruned");
+        assertEquals(0L, TaskRun.count("id = ?1", ids.getFirst()), "oldest run pruned");
         assertEquals(0L, TaskRun.count("id = ?1", ids.get(1)), "second-oldest run pruned");
         assertEquals(1L, TaskRun.count("id = ?1", ids.get(2)), "third-oldest run retained");
         assertEquals(1L, TaskRun.count("id = ?1", ids.getLast()), "newest run retained");

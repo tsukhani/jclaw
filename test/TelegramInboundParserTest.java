@@ -111,8 +111,8 @@ class TelegramInboundParserTest extends UnitTest {
         assertNotNull(msg, "an attachment-only message must NOT be dropped");
         assertEquals("", msg.text(), "no caption and no text → empty text, not null");
         assertEquals(1, msg.attachments().size());
-        assertEquals("P1", msg.attachments().get(0).telegramFileId());
-        assertEquals(0L, msg.attachments().get(0).sizeBytes(),
+        assertEquals("P1", msg.attachments().getFirst().telegramFileId());
+        assertEquals(0L, msg.attachments().getFirst().sizeBytes(),
                 "absent file_size must default to 0 bytes");
     }
 
@@ -191,7 +191,7 @@ class TelegramInboundParserTest extends UnitTest {
         assertEquals("holiday pics", msg.text(), "caption populates text for media messages");
         assertEquals("mg-7", msg.mediaGroupId(), "media_group_id is carried through");
         assertEquals(1, msg.attachments().size(), "only ONE photo attachment per photo message");
-        var a = msg.attachments().get(0);
+        var a = msg.attachments().getFirst();
         assertEquals("P_big", a.telegramFileId(),
                 "the LAST PhotoSize (highest resolution) must be picked");
         assertEquals(MessageAttachment.KIND_IMAGE, a.kind());
@@ -429,7 +429,7 @@ class TelegramInboundParserTest extends UnitTest {
                 """);
         assertNotNull(msg);
         assertEquals(1, msg.attachments().size());
-        var a = msg.attachments().get(0);
+        var a = msg.attachments().getFirst();
         assertEquals("V1", a.telegramFileId());
         assertEquals(MessageAttachment.KIND_AUDIO, a.kind(), "voice → KIND_AUDIO");
         assertEquals("audio/ogg", a.mimeType());
@@ -448,7 +448,7 @@ class TelegramInboundParserTest extends UnitTest {
                 """);
         assertNotNull(msg);
         assertEquals(1, msg.attachments().size());
-        var a = msg.attachments().get(0);
+        var a = msg.attachments().getFirst();
         assertEquals("A1", a.telegramFileId());
         assertEquals(MessageAttachment.KIND_AUDIO, a.kind(), "audio file → KIND_AUDIO");
         assertEquals("song.mp3", a.suggestedFilename());
@@ -466,7 +466,7 @@ class TelegramInboundParserTest extends UnitTest {
                     "file_name":"report.pdf","mime_type":"application/pdf","file_size":1234}}}
                 """);
         assertNotNull(msg);
-        var a = msg.attachments().get(0);
+        var a = msg.attachments().getFirst();
         assertEquals(MessageAttachment.KIND_FILE, a.kind(), "non-image document → KIND_FILE");
         assertEquals("report.pdf", a.suggestedFilename());
         assertEquals("application/pdf", a.mimeType());
@@ -486,7 +486,7 @@ class TelegramInboundParserTest extends UnitTest {
                     "file_name":"scan.png","mime_type":"image/png","file_size":2048}}}
                 """);
         assertNotNull(msg);
-        assertEquals(MessageAttachment.KIND_IMAGE, msg.attachments().get(0).kind(),
+        assertEquals(MessageAttachment.KIND_IMAGE, msg.attachments().getFirst().kind(),
                 "an image/* document must stay KIND_IMAGE");
     }
 
@@ -499,7 +499,7 @@ class TelegramInboundParserTest extends UnitTest {
                   "document":{"file_id":"D3","file_unique_id":"du3"}}}
                 """);
         assertNotNull(msg);
-        var a = msg.attachments().get(0);
+        var a = msg.attachments().getFirst();
         assertEquals(MessageAttachment.KIND_FILE, a.kind(),
                 "a null MIME can't match image/* → KIND_FILE");
         assertNull(a.mimeType());
@@ -517,7 +517,7 @@ class TelegramInboundParserTest extends UnitTest {
                     "duration":12,"file_name":"clip.mp4","mime_type":"video/mp4","file_size":999}}}
                 """);
         assertNotNull(msg);
-        var a = msg.attachments().get(0);
+        var a = msg.attachments().getFirst();
         assertEquals(MessageAttachment.KIND_FILE, a.kind(), "video → KIND_FILE");
         assertEquals("VID1", a.telegramFileId());
         assertEquals("clip.mp4", a.suggestedFilename());
@@ -534,7 +534,7 @@ class TelegramInboundParserTest extends UnitTest {
                   "video_note":{"file_id":"VN1","file_unique_id":"vn1","length":240,"duration":10}}}
                 """);
         assertNotNull(msg);
-        var a = msg.attachments().get(0);
+        var a = msg.attachments().getFirst();
         assertEquals(MessageAttachment.KIND_FILE, a.kind(), "video note → KIND_FILE");
         assertEquals("VN1", a.telegramFileId());
         assertNull(a.suggestedFilename(), "video notes have no filename");
@@ -558,7 +558,7 @@ class TelegramInboundParserTest extends UnitTest {
         assertEquals("[sticker: (set AnimalsPack)]", msg.text(),
                 "no emoji → the set name rides directly after the colon");
         assertEquals(1, msg.attachments().size(), "a static sticker still stages its WEBP");
-        var a = msg.attachments().get(0);
+        var a = msg.attachments().getFirst();
         assertEquals("STK9", a.telegramFileId());
         assertEquals("image/webp", a.mimeType());
         assertEquals(MessageAttachment.KIND_IMAGE, a.kind());

@@ -111,7 +111,7 @@ class FirstStartSecretScriptTest extends UnitTest {
         assertEquals(1, run.exit(), run.out());
         var lines = run.out().lines().toList();
         assertEquals(3, lines.size(), run.out());
-        assertEquals("==> First run detected — no certs/.env and no PLAY_SECRET in env.", lines.get(0));
+        assertEquals("==> First run detected — no certs/.env and no PLAY_SECRET in env.", lines.getFirst());
         // bash's own line, worded by its version: 3.2, 5.1 and 5.3 say "bad interpreter", 5.2 "required file not found".
         assertTrue(Pattern.matches("(jclaw\\.sh|environment)(: line \\d+)?: " + Pattern.quote(tmp.resolve("bin/play").toString())
                 + ": (/nonexistent/bash: bad interpreter: No such file or directory|cannot execute: required file not found)",

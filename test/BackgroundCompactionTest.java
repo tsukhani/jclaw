@@ -227,7 +227,7 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
         try {
             assertTrue(read.await(30, TimeUnit.SECONDS), "test precondition: the turn read the conversation's row");
             var compaction = CompletableFuture.supplyAsync(() -> SessionCompactor.compact(convo.id, provider + "/" + MODEL,
-                    messages -> SummaryFixture.asSummary("SUMMARY 1")), r -> Thread.ofPlatform().start(r));
+                    _ -> SummaryFixture.asSummary("SUMMARY 1")), r -> Thread.ofPlatform().start(r));
             var result = compaction.get(30, TimeUnit.SECONDS);
             assertTrue(result.compacted(), "test precondition: the summary was stored, but " + result);
             boundary = compactionSince(convo.id);

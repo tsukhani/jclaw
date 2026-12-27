@@ -391,7 +391,7 @@ public final class RestartNarrator {
         var out = new StringBuilder(s.length() + 2).append('"');
         s.chars().forEach(c -> {
             if (c == '"' || c == '\\') out.append('\\').append((char) c);
-            else if (c < 0x20 || c == '\u2028' || c == '\u2029') out.append(String.format("\\u%04x", c));
+            else if (c < 0x20 || c == '\u2028' || c == '\u2029') out.append("\\u%04x".formatted(c));
             else out.append((char) c);
         });
         return out.append('"').toString();

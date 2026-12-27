@@ -197,7 +197,7 @@ class McpElicitationsTest extends UnitTest {
                     + " 'srv' within 0.2 seconds.", answered(answer), "the line names the wait applied");
             assertEquals(List.of(), McpElicitations.pendingFor(conversation));
             awaitSize(events, 2);
-            var asked = event(events.get(0));
+            var asked = event(events.getFirst());
             var id = asked.getAsJsonObject("data").get("id").getAsString();
             assertEquals(JsonParser.parseString("{\"type\":\"mcp.elicitation\",\"data\":{\"id\":\"" + id
                     + "\",\"conversationId\":" + conversation + ",\"toolCallId\":\"" + CALL_ID
@@ -273,7 +273,7 @@ class McpElicitationsTest extends UnitTest {
         assertTrue(turnMs < NotificationBus.LISTENER_TIMEOUT_MS / 2,
                 "the turn's tool call waited " + turnMs + " ms on a blocked client");
         assertEquals(2, events.size(), String.valueOf(events));
-        var id = event(events.get(0)).getAsJsonObject("data").get("id").getAsString();
+        var id = event(events.getFirst()).getAsJsonObject("data").get("id").getAsString();
         assertEquals(List.of(
                 JsonParser.parseString("{\"type\":\"mcp.elicitation\",\"data\":{\"id\":\"" + id + "\",\"conversationId\":"
                         + conversation + ",\"toolCallId\":\"" + CALL_ID + "\",\"server\":\"srv\",\"message\":\"Quick?\",\"requestedSchema\":" + FORM

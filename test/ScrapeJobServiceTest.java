@@ -64,7 +64,7 @@ class ScrapeJobServiceTest extends UnitTest {
 
     private static final Duration WAIT = Duration.ofSeconds(20);
     private static final String MODEL = "scrape-reply-model";
-    private static final ScrapeJobService.CompletionTurn NO_TURN = (agent, conversation, notice, owner) -> {};
+    private static final ScrapeJobService.CompletionTurn NO_TURN = (_, _, _, _) -> {};
     private static final String JOB_FINISHED = "Background scrape job 1 finished.";
 
     private final List<Agent> agents = new ArrayList<>();
@@ -108,8 +108,8 @@ class ScrapeJobServiceTest extends UnitTest {
                 rows.stream().map(PageRow::outcome).toList());
         assertEquals("TURNSTILE", rows.get(1).reason());
         assertNull(rows.get(1).file(), "a page that was not retrieved has no file");
-        assertEquals("scrapes/%d/0001.md".formatted(id), rows.get(0).file());
-        assertEquals("# Alpha", read(agent, rows.get(0).file()));
+        assertEquals("scrapes/%d/0001.md".formatted(id), rows.getFirst().file());
+        assertEquals("# Alpha", read(agent, rows.getFirst().file()));
 
         var combined = read(agent, "scrapes/%d/combined.md".formatted(id));
         assertTrue(combined.startsWith("Scraped 3 pages"), combined);
@@ -139,7 +139,7 @@ class ScrapeJobServiceTest extends UnitTest {
     void aJobThatRetrievesNoPageFailsWithTheSeedsReason() {
         var agent = agent("sj-fail");
         var blockedSeed = submit(agent, null, crawler(null, blocked("https://jobs.test/")), NO_TURN);
-        var refusedSeed = submit(agent, null, (request, listener, resume) ->
+        var refusedSeed = submit(agent, null, (_, _, _) ->
                 new WebScrapeTool.JobCrawl("Scraped 0 pages\n", null, "disallowed by robots.txt"), NO_TURN);
 
         var blockedEnd = awaitEnd(blockedSeed);
@@ -154,7 +154,7 @@ class ScrapeJobServiceTest extends UnitTest {
     @Test
     void aCrawlThatThrowsFailsTheJobRatherThanLeavingItRunning() {
         var agent = agent("sj-crash");
-        var id = submit(agent, null, (request, listener, resume) -> {
+        var id = submit(agent, null, (_, _, _) -> {
             throw new IllegalStateException("boom");
         }, NO_TURN);
 
@@ -231,7 +231,7 @@ class ScrapeJobServiceTest extends UnitTest {
             assertTrue(blocker.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
         }
         var ran = new AtomicBoolean();
-        var waiting = submit(agent, null, (request, listener, resume) -> {
+        var waiting = submit(agent, null, (_, _, _) -> {
             ran.set(true);
             return new WebScrapeTool.JobCrawl("", null, null);
         }, NO_TURN);
@@ -259,7 +259,7 @@ class ScrapeJobServiceTest extends UnitTest {
         var turned = new AtomicBoolean();
         var conversationId = conversation(agent, "web", "u-sj-pause");
         var id = Tx.run(() -> ScrapeJobService.submitForTest(agent, conversationId, request("https://jobs.test/"),
-                false, resumable(runs), (a, c, notice, owner) -> turned.set(true)).id);
+                false, resumable(runs), (_, _, _, _) -> turned.set(true)).id);
         await(() -> runs.size() == 1 && pagesOf(id) == 1, "the first run reads its first page");
 
         assertEquals(ScrapeJobService.PauseResult.PAUSING, Tx.run(() -> ScrapeJobService.pause(id)));
@@ -279,7 +279,7 @@ class ScrapeJobServiceTest extends UnitTest {
         assertEquals(2, end.pagesRead(), "the page read before the pause is not read again");
         assertEquals(List.of(1, 2), pages(id).stream().map(PageRow::index).toList());
         assertTrue(runs.get(1).recorded().containsKey("https://jobs.test/one"), "the resumed run is handed the page it had");
-        assertTrue(runs.get(1).timeLeft().compareTo(runs.get(0).timeLeft()) < 0,
+        assertTrue(runs.get(1).timeLeft().compareTo(runs.getFirst().timeLeft()) < 0,
                 "the time limit counts the time the first run spent");
         await(turned::get, "the ending is posted");
         assertNull(Tx.run(() -> ((ScrapeJobPage) ScrapeJobPage.find("job.id = ?1", id).first()).harvest),
@@ -301,7 +301,7 @@ class ScrapeJobServiceTest extends UnitTest {
             assertTrue(blocker.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
         }
         var ran = new AtomicBoolean();
-        var waiting = submit(agent, null, (request, listener, resume) -> {
+        var waiting = submit(agent, null, (_, listener, _) -> {
             ran.set(true);
             listener.page(fetched("https://jobs.test/w", "# W"));
             return new WebScrapeTool.JobCrawl("", null, null);
@@ -403,7 +403,7 @@ class ScrapeJobServiceTest extends UnitTest {
     @Test
     void aJobRecordsWhereItsCrawlWentOut() {
         var agent = agent("sj-egress");
-        var id = submit(agent, null, (request, listener, resume) -> {
+        var id = submit(agent, null, (_, listener, _) -> {
             listener.egress("http://74.81.81.81:823");
             listener.page(fetched("https://jobs.test/a", "# Alpha"));
             return new WebScrapeTool.JobCrawl("Scraped 1 page\n", null, null);
@@ -475,7 +475,7 @@ class ScrapeJobServiceTest extends UnitTest {
         var turns = new CopyOnWriteArrayList<List<Object>>();
         var id = Tx.run(() -> ScrapeJobService.submitForTest(agent, conversationId, request("https://jobs.test/"),
                 true, crawler(null, fetched("https://jobs.test/a", "# Alpha")),
-                (a, c, notice, owner) -> turns.add(List.of(a.id, c.id, owner))).id);
+                (a, c, _, owner) -> turns.add(List.of(a.id, c.id, owner))).id);
 
         awaitEnd(id);
         await(() -> !turns.isEmpty(), "the completion turn runs");
@@ -488,7 +488,7 @@ class ScrapeJobServiceTest extends UnitTest {
             return m == null ? null : List.of(m.role, m.content, m.metadata);
         });
         assertNotNull(message);
-        assertEquals("user", message.get(0), "USER-role, so the model reads it on the turn that follows");
+        assertEquals("user", message.getFirst(), "USER-role, so the model reads it on the turn that follows");
         assertTrue(message.get(1).startsWith("Background scrape job %d finished".formatted(id)), message.get(1));
         assertEquals(id, JsonParser.parseString(message.get(2)).getAsJsonObject().get("jobId").getAsLong());
     }
@@ -498,7 +498,7 @@ class ScrapeJobServiceTest extends UnitTest {
         var agent = agent("sj-silent");
         var turned = new AtomicBoolean();
         var id = submit(agent, null, crawler(null, fetched("https://jobs.test/a", "# Alpha")),
-                (a, c, notice, owner) -> turned.set(true));
+                (_, _, _, _) -> turned.set(true));
 
         awaitEnd(id);
         holdsFor(Duration.ofMillis(300), () -> assertFalse(turned.get(), "a job with no conversation posts nothing"));
@@ -621,7 +621,7 @@ class ScrapeJobServiceTest extends UnitTest {
      * {@code two} and finishes. Records what each run was handed.
      */
     private static ScrapeJobService.Crawler resumable(List<CrawlListener.Resume> runs) {
-        return (request, listener, resume) -> {
+        return (_, listener, resume) -> {
             runs.add(resume);
             listener.discovered(2);
             if (!resume.recorded().containsKey("https://jobs.test/one")) {
@@ -659,7 +659,7 @@ class ScrapeJobServiceTest extends UnitTest {
     }
 
     private static ScrapeJobService.Crawler crawler(String stoppedBecause, CrawlListener.Page... pages) {
-        return (request, listener, resume) -> {
+        return (request, listener, _) -> {
             listener.discovered(pages.length);
             for (var page : pages) listener.page(page);
             return new WebScrapeTool.JobCrawl("Scraped %d pages from %s\n".formatted(pages.length, request.url()),

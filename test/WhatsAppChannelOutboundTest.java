@@ -43,7 +43,7 @@ class WhatsAppChannelOutboundTest extends UnitTest {
     void shortTextIsASingleChunk() {
         var chunks = WhatsAppChannel.chunkText("hello world", WhatsAppChannel.MAX_TEXT_CHARS);
         assertEquals(1, chunks.size());
-        assertEquals("hello world", chunks.get(0));
+        assertEquals("hello world", chunks.getFirst());
     }
 
     @Test
@@ -72,7 +72,7 @@ class WhatsAppChannelOutboundTest extends UnitTest {
         var text = head + " tail";
         var chunks = WhatsAppChannel.chunkText(text, WhatsAppChannel.MAX_TEXT_CHARS);
         assertEquals(2, chunks.size());
-        assertTrue(chunks.get(0).endsWith(" "),
+        assertTrue(chunks.getFirst().endsWith(" "),
                 "first chunk should break at the space (inclusive)");
         assertEquals("tail", chunks.get(1));
         assertEquals(text, String.join("", chunks));
@@ -142,7 +142,7 @@ class WhatsAppChannelOutboundTest extends UnitTest {
         assertTrue(md.length() > WhatsAppChannel.MAX_TEXT_CHARS);
         var bodies = sendCapturing(md);
         assertEquals(1, bodies.size(), "chunking must measure the converted text");
-        assertEquals(4094, bodies.get(0).length());
+        assertEquals(4094, bodies.getFirst().length());
     }
 
     @Test
@@ -220,7 +220,7 @@ class WhatsAppChannelOutboundTest extends UnitTest {
 
     @Test
     void aTransportExceptionRecordsNothing() {
-        var b = sendThroughPersistedBinding(chain -> {
+        var b = sendThroughPersistedBinding(_ -> {
             throw new IOException("connection reset");
         });
         assertNull(b.lastDeliveryFailureAt);
@@ -297,8 +297,8 @@ class WhatsAppChannelOutboundTest extends UnitTest {
 
         assertEquals(Channel.SendResult.sent(List.of("wamid.M")), result);
         assertEquals(List.of("POST https://graph.facebook.com/v21.0/106540352242922/messages"), lines(sent));
-        assertEquals(List.of("v21.0", PHONE_NUMBER_ID, "messages"), sent.get(0).url().pathSegments());
-        assertEquals("Bearer EAAG-tok", sent.get(0).header("Authorization"));
+        assertEquals(List.of("v21.0", PHONE_NUMBER_ID, "messages"), sent.getFirst().url().pathSegments());
+        assertEquals("Bearer EAAG-tok", sent.getFirst().header("Authorization"));
     }
 
     @Test
@@ -307,7 +307,7 @@ class WhatsAppChannelOutboundTest extends UnitTest {
         HttpFactories.runWith(graph(sent), () -> channelFor(PHONE_NUMBER_ID).startTyping(PEER, "wamid.IN"));
 
         assertEquals(List.of("POST https://graph.facebook.com/v21.0/106540352242922/messages"), lines(sent));
-        assertEquals("Bearer EAAG-tok", sent.get(0).header("Authorization"));
+        assertEquals("Bearer EAAG-tok", sent.getFirst().header("Authorization"));
     }
 
     @Test
@@ -321,7 +321,7 @@ class WhatsAppChannelOutboundTest extends UnitTest {
             assertEquals(Channel.SendResult.sent(List.of("wamid.M")), result);
             assertEquals(List.of("POST https://graph.facebook.com/v21.0/106540352242922/media",
                     "POST https://graph.facebook.com/v21.0/106540352242922/messages"), lines(sent));
-            assertEquals(List.of("v21.0", PHONE_NUMBER_ID, "media"), sent.get(0).url().pathSegments());
+            assertEquals(List.of("v21.0", PHONE_NUMBER_ID, "media"), sent.getFirst().url().pathSegments());
             assertEquals(List.of("Bearer EAAG-tok", "Bearer EAAG-tok"),
                     sent.stream().map(r -> r.header("Authorization")).toList());
         } finally {

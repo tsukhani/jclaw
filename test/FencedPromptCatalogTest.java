@@ -473,7 +473,7 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         var topLevel = Tx.run(() -> JPA.em().createQuery("SELECT c.id FROM Conversation c WHERE c.agent.id = :agent"
                         + " AND c.channelType = 'telegram' AND c.peerId = :peer AND " + ConversationService.TOP_LEVEL, Long.class)
                 .setParameter("agent", agentId).setParameter("peer", group).getResultList());
-        assertEquals(List.of(topLevel, List.of(false, false, true)), List.of(List.of(turn.get(0)), turn.get(1)),
+        assertEquals(List.of(topLevel, List.of(false, false, true)), List.of(List.of(turn.getFirst()), turn.get(1)),
                 "[[landed in], the tag in [A's chat, the hand-off chat, the chat landed in]]");
     }
 

@@ -115,7 +115,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         var summaries = requests.stream().filter(CompactionSummaryRequestTest::isSummary).toList();
         var turnRequests = requests.stream().filter(r -> !isSummary(r)).toList();
         assertEquals(1, summaries.size());
-        var turnOne = turnRequests.get(0).getAsJsonArray("messages");
+        var turnOne = turnRequests.getFirst().getAsJsonArray("messages");
         var summary = summaries.getFirst().getAsJsonArray("messages");
         var turnThree = turnRequests.get(2).getAsJsonArray("messages");
         assertFalse(content(turnRequests.get(1).getAsJsonArray("messages").get(0))
@@ -124,8 +124,8 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         // Everything turn one sent but its trailing clock message is the summary call's prefix.
         int shared = turnOne.size() - 1;
         assertEquals(slice(turnOne, 0, shared), slice(summary, 0, shared));
-        assertEquals(List.of(TOOL), toolNames(turnRequests.get(0)));
-        assertEquals(turnRequests.get(0).get("tools"), summaries.getFirst().get("tools"));
+        assertEquals(List.of(TOOL), toolNames(turnRequests.getFirst()));
+        assertEquals(turnRequests.getFirst().get("tools"), summaries.getFirst().get("tools"));
         assertEquals(turnRequests.get(1).get("tools"), summaries.getFirst().get("tools"),
                 "the turn whose prefix is summarized");
         var instruction = summary.get(summary.size() - 1).getAsJsonObject();
@@ -167,7 +167,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         var summaries = requests.stream().filter(CompactionSummaryRequestTest::isSummary).toList();
         assertEquals(3, requests.size(), "the turn, the summary and its retry");
         assertEquals(2, summaries.size());
-        assertEquals(List.of(TOOL), toolNames(summaries.get(0)));
+        assertEquals(List.of(TOOL), toolNames(summaries.getFirst()));
         var retry = summaries.get(1);
         assertFalse(retry.has("tools"), "the retry carries no tools");
         var retryMessages = retry.getAsJsonArray("messages");
@@ -216,10 +216,10 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         });
 
         assertEquals(2, requests.size(), "the turn, then the /compact summary");
-        var turn = requests.get(0).getAsJsonArray("messages");
+        var turn = requests.getFirst().getAsJsonArray("messages");
         var summary = requests.get(1).getAsJsonArray("messages");
-        assertEquals(List.of(TOOL), toolNames(requests.get(0)));
-        assertEquals(requests.get(0).get("tools"), requests.get(1).get("tools"));
+        assertEquals(List.of(TOOL), toolNames(requests.getFirst()));
+        assertEquals(requests.getFirst().get("tools"), requests.get(1).get("tools"));
         // The summarized rows follow the turn's own system message, as the turn sent them.
         int shared = summary.size() - 1;
         assertEquals(slice(turn, 0, shared), slice(summary, 0, shared));
@@ -232,7 +232,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
 
     @Test
     void aSlashCompactHintFollowsTheInstruction() throws Exception {
-        startProvider(n -> text(SummaryFixture.asSummaryInJson("SUMMARY-HINTED")));
+        startProvider(_ -> text(SummaryFixture.asSummaryInJson("SUMMARY-HINTED")));
         var agent = createAgent();
         var convo = ConversationService.create(agent, "web", "u-jf154-hint");
         seed(convo, 12, 400);
@@ -260,7 +260,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         ToolRegistryFixture.withTools(List.of(countingTool()), () -> result.set(slashCompact(agent, convo, null)));
 
         assertEquals(2, requests.size(), "the summary, then its retry");
-        assertEquals(List.of(TOOL), toolNames(requests.get(0)));
+        assertEquals(List.of(TOOL), toolNames(requests.getFirst()));
         var retry = requests.get(1);
         assertFalse(retry.has("tools"), "the retry carries no tools");
         var retryMessages = retry.getAsJsonArray("messages");
@@ -298,7 +298,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
             inputs.add(content(request.getAsJsonArray("messages").get(1)));
         }
         // Each chunk goes alone, with no earlier summary folded in (JF-161).
-        assertTrue(inputs.get(0).startsWith("[USER] " + rows.get(0)), inputs.get(0));
+        assertTrue(inputs.getFirst().startsWith("[USER] " + rows.getFirst()), inputs.getFirst());
         assertTrue(inputs.get(1).startsWith("[USER] " + rows.get(12)), inputs.get(1));
         assertFalse(inputs.get(1).contains(rows.get(18)), inputs.get(1));
         assertEquals(2L, (long) Tx.run(() -> SessionCompaction.count("conversation.id = ?1", convo.id)));
@@ -482,7 +482,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
 
     private void startProvider(IntFunction<String> replyForCall) throws Exception {
         var calls = new AtomicInteger();
-        startProviderBy(request -> replyForCall.apply(calls.incrementAndGet()));
+        startProviderBy(_ -> replyForCall.apply(calls.incrementAndGet()));
     }
 
     /** A provider answering each request by what it asks, for a turn and a summary that run at the same time. */

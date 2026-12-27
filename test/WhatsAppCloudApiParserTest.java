@@ -71,7 +71,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
         assertEquals(WhatsAppInboundMessage.MessageType.IMAGE, msg.type());
         assertEquals("a cat", msg.text(), "caption becomes the message text");
         assertEquals(1, msg.media().size());
-        var media = msg.media().get(0);
+        var media = msg.media().getFirst();
         assertEquals("MEDIA-9", media.mediaId());
         assertEquals("image/jpeg", media.mimeType());
         assertFalse(media.voiceNote());
@@ -87,7 +87,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
         assertNotNull(msg);
         assertEquals(WhatsAppInboundMessage.MessageType.DOCUMENT, msg.type());
         assertEquals("see attached", msg.text());
-        assertEquals("invoice.pdf", msg.media().get(0).filename());
+        assertEquals("invoice.pdf", msg.media().getFirst().filename());
     }
 
     @Test
@@ -98,7 +98,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                 """));
         assertNotNull(msg);
         assertEquals(WhatsAppInboundMessage.MessageType.AUDIO, msg.type());
-        assertTrue(msg.media().get(0).voiceNote(), "voice:true must flag the PendingMedia as a voice note");
+        assertTrue(msg.media().getFirst().voiceNote(), "voice:true must flag the PendingMedia as a voice note");
         assertNull(msg.text(), "audio carries no caption");
     }
 
@@ -109,7 +109,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                  "audio":{"id":"MEDIA-AUD","mime_type":"audio/mpeg"}}
                 """));
         assertNotNull(msg);
-        assertFalse(msg.media().get(0).voiceNote(), "absent voice flag → not a voice note");
+        assertFalse(msg.media().getFirst().voiceNote(), "absent voice flag → not a voice note");
     }
 
     @Test
@@ -283,7 +283,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
     void parsesMetasFailedStatusExample() {
         var list = WhatsAppCloudApiParser.parseStatuses(json(META_FAILED_EXAMPLE));
         assertEquals(1, list.size());
-        var s = list.get(0);
+        var s = list.getFirst();
         assertEquals("wamid.HBgLMTY1MDM4Nzk0MzkVAgARGBI0QUQ2MjA4NEYyRkExNjMyREUA", s.messageId());
         assertEquals("failed", s.status());
         assertTrue(s.failed());
@@ -299,7 +299,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
     void parsesMetasDeliveredStatusExample() {
         var list = WhatsAppCloudApiParser.parseStatuses(json(META_DELIVERED_EXAMPLE));
         assertEquals(1, list.size());
-        var s = list.get(0);
+        var s = list.getFirst();
         assertEquals("wamid.HBgLMTY1MDM4Nzk0MzkVAgARGBI3MTE5MjVBOTE3MDk5QUVFM0YA", s.messageId());
         assertEquals("delivered", s.status());
         assertFalse(s.failed());
@@ -316,7 +316,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                 [{"id":"wamid.NOERR","status":"failed","timestamp":"100","recipient_id":"447900000001"}]
                 """));
         assertEquals(1, list.size());
-        var s = list.get(0);
+        var s = list.getFirst();
         assertTrue(s.failed());
         assertEquals("447900000001", s.recipientId());
         assertNull(s.errorCode());
@@ -351,7 +351,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                  {"id":"wamid.OBJ","status":"failed","recipient_id":{"a":1},"errors":"nope"}]
                 """));
         assertEquals(2, list.size());
-        var bad = list.get(0);
+        var bad = list.getFirst();
         assertEquals("wamid.BADCODE", bad.messageId());
         assertNull(bad.errorCode(), "a non-numeric code yields null");
         assertEquals("t", bad.errorTitle());
@@ -405,7 +405,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                 text("wamid.A", "447900000001", "1751142000") + "," + text("wamid.B", "447900000002", "1751142060")));
 
         assertEquals(List.of("wamid.A", "wamid.B"), ids(received));
-        assertEquals(Instant.ofEpochSecond(1751142000L), received.get(0).sentAt());
+        assertEquals(Instant.ofEpochSecond(1751142000L), received.getFirst().sentAt());
         assertEquals(Instant.ofEpochSecond(1751142060L), received.get(1).sentAt());
         assertEquals("body of wamid.B", received.get(1).message().text());
         assertEquals("447900000002", received.get(1).message().from());
@@ -430,7 +430,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                 """));
 
         assertEquals(List.of("wamid.NOTS", "wamid.BADTS"), ids(received));
-        assertNull(received.get(0).sentAt());
+        assertNull(received.getFirst().sentAt());
         assertNull(received.get(1).sentAt());
     }
 

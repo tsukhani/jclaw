@@ -326,10 +326,10 @@ class CircuitBreakerTest extends UnitTest {
         cb.recordSuccess();
 
         assertEquals(3, seen.size());
-        assertEquals(CircuitBreaker.State.CLOSED, seen.get(0).from());
-        assertEquals(CircuitBreaker.State.OPEN, seen.get(0).to());
-        assertEquals(CircuitBreaker.Reason.FAILURE_RATE, seen.get(0).reason());
-        assertEquals(1.0, seen.get(0).stats().failureRate(), 0.0);
+        assertEquals(CircuitBreaker.State.CLOSED, seen.getFirst().from());
+        assertEquals(CircuitBreaker.State.OPEN, seen.getFirst().to());
+        assertEquals(CircuitBreaker.Reason.FAILURE_RATE, seen.getFirst().reason());
+        assertEquals(1.0, seen.getFirst().stats().failureRate(), 0.0);
         assertEquals(CircuitBreaker.Reason.COOLDOWN_ELAPSED, seen.get(1).reason());
         assertEquals(CircuitBreaker.State.HALF_OPEN, seen.get(1).to());
         assertEquals(CircuitBreaker.Reason.PROBE_SUCCEEDED, seen.get(2).reason());
@@ -343,7 +343,7 @@ class CircuitBreakerTest extends UnitTest {
         var cb = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 60_000));
         var observed = new AtomicReference<CircuitBreaker.State>();
         var probed = new CountDownLatch(1);
-        cb.setTransitionListener(t -> {
+        cb.setTransitionListener(_ -> {
             var probe = new Thread(() -> {
                 observed.set(cb.state());
                 probed.countDown();
@@ -366,7 +366,7 @@ class CircuitBreakerTest extends UnitTest {
     void aThrowingListenerDoesNotBreakTheProtectedPathAndIsLoggedToTheEventLog() {
         var cb = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 60_000));
         var blewUp = new IllegalStateException("listener blew up");
-        cb.setTransitionListener(t -> {
+        cb.setTransitionListener(_ -> {
             throw blewUp;
         });
 
@@ -487,7 +487,7 @@ class CircuitBreakerTest extends UnitTest {
         assertTrue(cb.allowRequest());
         assertEquals(0, cb.stats().samples());  // reset clears the window
 
-        assertEquals(CircuitBreaker.Reason.MANUAL_TRIP, seen.get(0).reason());
+        assertEquals(CircuitBreaker.Reason.MANUAL_TRIP, seen.getFirst().reason());
         assertEquals(CircuitBreaker.Reason.MANUAL_RESET, seen.get(1).reason());
     }
 
@@ -546,7 +546,7 @@ class CircuitBreakerTest extends UnitTest {
         var observed = new AtomicReference<CircuitBreaker.State>();
         var probed = new CountDownLatch(1);
         var probedInsideTheListener = new AtomicReference<Boolean>();
-        cb.setTransitionListener(t -> {
+        cb.setTransitionListener(_ -> {
             var probe = new Thread(() -> {
                 observed.set(cb.state());
                 probed.countDown();

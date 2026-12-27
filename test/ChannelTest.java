@@ -99,7 +99,7 @@ class ChannelTest extends TransactionalUnitTest {
         assertNotNull(msg);
         assertEquals("look at this", msg.text());
         assertEquals(1, msg.attachments().size());
-        var att = msg.attachments().get(0);
+        var att = msg.attachments().getFirst();
         assertEquals("LARGE", att.telegramFileId(),
                 "highest-resolution PhotoSize (last in array) must win");
         assertEquals(MessageAttachment.KIND_IMAGE, att.kind());
@@ -144,7 +144,7 @@ class ChannelTest extends TransactionalUnitTest {
         var msg = TelegramChannel.parseUpdate(json);
         assertNotNull(msg);
         assertEquals(1, msg.attachments().size());
-        assertEquals(MessageAttachment.KIND_AUDIO, msg.attachments().get(0).kind());
+        assertEquals(MessageAttachment.KIND_AUDIO, msg.attachments().getFirst().kind());
     }
 
     @Test
@@ -167,7 +167,7 @@ class ChannelTest extends TransactionalUnitTest {
         assertNotNull(msg);
         assertEquals("Transcribe verbatim", msg.text());
         assertEquals(1, msg.attachments().size());
-        var att = msg.attachments().get(0);
+        var att = msg.attachments().getFirst();
         assertEquals(MessageAttachment.KIND_AUDIO, att.kind());
         assertEquals("harvard.wav", att.suggestedFilename());
     }
@@ -192,7 +192,7 @@ class ChannelTest extends TransactionalUnitTest {
         assertNotNull(msg);
         assertEquals("Summarize this", msg.text());
         assertEquals(MessageAttachment.KIND_FILE,
-                msg.attachments().get(0).kind());
+                msg.attachments().getFirst().kind());
     }
 
     @Test
@@ -216,7 +216,7 @@ class ChannelTest extends TransactionalUnitTest {
         var msg = TelegramChannel.parseUpdate(json);
         assertNotNull(msg);
         assertEquals(MessageAttachment.KIND_IMAGE,
-                msg.attachments().get(0).kind(),
+                msg.attachments().getFirst().kind(),
                 "document with image/* MIME must classify as IMAGE");
     }
 
@@ -239,7 +239,7 @@ class ChannelTest extends TransactionalUnitTest {
         var msg = TelegramChannel.parseUpdate(json);
         assertNotNull(msg);
         assertEquals(MessageAttachment.KIND_FILE,
-                msg.attachments().get(0).kind());
+                msg.attachments().getFirst().kind());
     }
 
     @Test
@@ -625,7 +625,7 @@ class ChannelTest extends TransactionalUnitTest {
         var msg = SlackChannel.parseEvent(json, null);
         assertNotNull(msg, "file_share must be admitted, not dropped");
         assertEquals(1, msg.files().size());
-        var f = msg.files().get(0);
+        var f = msg.files().getFirst();
         assertEquals("https://files.slack.com/files-pri/T/F1/pic.png", f.urlPrivateDownload());
         assertEquals("pic.png", f.name());
         assertEquals("image/png", f.mimeType());
@@ -656,7 +656,7 @@ class ChannelTest extends TransactionalUnitTest {
         var msg = SlackChannel.parseEvent(json, null);
         assertNotNull(msg);
         assertEquals(1, msg.files().size());
-        assertEquals("slack_audio", msg.files().get(0).subtype());
+        assertEquals("slack_audio", msg.files().getFirst().subtype());
     }
 
     @Test

@@ -195,7 +195,7 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         assertEquals(1, f.fallbackPosts.size());
         // JCLAW-1133: the notice is the 3-part template, converted to Slack mrkdwn — CommonMark
         // ** would arrive as literal asterisks, which is what SlackMarkdownFormatter prevents.
-        var posted = f.fallbackPosts.get(0);
+        var posted = f.fallbackPosts.getFirst();
         assertTrue(posted.contains("What broke"), posted);
         assertTrue(posted.contains("How to retry"), posted);
         assertFalse(posted.contains("**"), "mrkdwn, not raw CommonMark: " + posted);
@@ -210,7 +210,7 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         var failure = new LlmErrorTemplates.Failure(
                 LlmErrorTemplates.Remedy.INVALID_KEY, "openrouter", "gpt-4.1", null, null);
         sink.errorFallback(new LlmProvider.LlmException.ClientError("HTTP 401 from openrouter", failure));
-        var posted = f.fallbackPosts.get(0);
+        var posted = f.fallbackPosts.getFirst();
         assertFalse(posted.contains("openrouter"), posted);
         assertFalse(posted.contains("gpt-4.1"), posted);
         assertFalse(posted.contains("API key"), posted);
@@ -228,7 +228,7 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         sink.seal("**Hi there**");  // final edit → mrkdwn-formatted
         assertEquals(List.of("Hi"), f.posted, "first token posts the draft placeholder");
         assertEquals(2, f.edited.size(), "a live edit + the final formatted edit");
-        assertEquals("Hi there", f.edited.get(0), "live edit shows the raw accumulated text");
+        assertEquals("Hi there", f.edited.getFirst(), "live edit shows the raw accumulated text");
         assertFalse(f.edited.get(1).contains("**"), "final edit is mrkdwn-formatted, not raw CommonMark");
         assertTrue(f.edited.get(1).contains("Hi there"));
         assertTrue(f.fallbackPosts.isEmpty(), "draft path must not post a fallback");
@@ -395,7 +395,7 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         sink.errorFallback(new RuntimeException("boom"));
         assertEquals(List.of("partial"), f.posted);
         assertEquals(1, f.edited.size(), "error edits the draft in place");
-        var edited = f.edited.get(0);
+        var edited = f.edited.getFirst();
         assertTrue(edited.contains("What broke"), edited);
         assertTrue(edited.contains("How to retry"), edited);
         assertFalse(edited.contains("**"), "mrkdwn, not raw CommonMark: " + edited);

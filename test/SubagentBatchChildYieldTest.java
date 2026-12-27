@@ -118,7 +118,7 @@ class SubagentBatchChildYieldTest extends TransactionalUnitTest {
 
         assertNull(holdFailure.get());
         assertEquals(2, spawnedRunIds.size(), "the batch started both children: " + spawnedRunIds);
-        var runA = spawnedRunIds.get(0);
+        var runA = spawnedRunIds.getFirst();
         var runB = spawnedRunIds.get(1);
         assertFalse(result.yielded(), "the turn did not suspend");
         assertEquals(SAW + outcome(runA, REPLY_A), result.response(),

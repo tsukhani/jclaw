@@ -153,7 +153,7 @@ class ExtractionPipelineTest extends UnitTest {
                     var key = switch (prefix) {
                         case "r" -> relationIn(rules);
                         case "n" -> "not " + relationIn(rules);
-                        default -> quoted.get(0) + " @ " + quoted.get(1);
+                        default -> quoted.getFirst() + " @ " + quoted.get(1);
                     };
                     answers.add(q.getKey(), noul(confidence.getOrDefault(key, 0.02)));
                     continue;
@@ -636,7 +636,7 @@ class ExtractionPipelineTest extends UnitTest {
         Decider missing = _ -> new JsonObject();
         assertEquals(JevApi.INVALID, run(TEXT, spans("Dana Reyes"), missing).decisions().getFirst().failure());
 
-        Decider unknownChoice = request -> {
+        Decider unknownChoice = _ -> {
             var answers = new JsonObject();
             answers.add("m0", answer(Set.of("Spaceship", "Person"), "Spaceship", 0.9));
             var response = new JsonObject();
@@ -1329,7 +1329,7 @@ class ExtractionPipelineTest extends UnitTest {
         assertFalse(status.isEmpty(), "works_at is qualified");
         status.forEach(d -> assertFalse(d.probabilities().isEmpty(), "withFloor carries it: " + d));
 
-        var failed = run(text, CandidateGenerator.generate(text), request -> new JsonObject());
+        var failed = run(text, CandidateGenerator.generate(text), _ -> new JsonObject());
         var unanswered = stage(failed, ExtractionPipeline.TERM).stream().filter(Decision::failed).toList();
         assertFalse(unanswered.isEmpty());
         unanswered.forEach(d -> assertEquals(Map.of(), d.probabilities(), d.toString()));

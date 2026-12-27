@@ -78,7 +78,7 @@ class AnimatedImagesTest extends UnitTest {
         assertEquals(out.length - 8, (out[4] & 0xFF) | (out[5] & 0xFF) << 8 | (out[6] & 0xFF) << 16 | (out[7] & 0xFF) << 24);
         var top = chunksOf(out, 12, out.length);
         assertEquals(List.of("VP8X", "ANIM", "ANMF", "ANMF", "ANMF"), top.stream().map(Chunk::id).toList());
-        var vp8x = top.get(0);
+        var vp8x = top.getFirst();
         assertEquals(0x02, out[vp8x.start()] & 0xFF, "animation, no alpha");
         assertEquals(23, le24(out, vp8x.start() + 4), "canvas width - 1");
         assertEquals(15, le24(out, vp8x.start() + 7), "canvas height - 1");
@@ -94,7 +94,7 @@ class AnimatedImagesTest extends UnitTest {
         var out = AnimatedImages.webp(List.of(A, D), 100);
 
         var top = chunksOf(out, 12, out.length);
-        assertEquals(0x12, out[top.get(0).start()] & 0xFF, "animation and alpha");
+        assertEquals(0x12, out[top.getFirst().start()] & 0xFF, "animation and alpha");
         var second = top.get(3);
         assertEquals(List.of("ALPH", "VP8 "), chunksOf(out, second.start() + 16, second.end()).stream().map(Chunk::id).toList());
     }

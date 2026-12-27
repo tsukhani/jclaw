@@ -674,7 +674,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
             assertEquals(List.of("2000", "medium"), maxTokensAndEffort(body));
         }
         assertEquals(List.of("system", "user", "assistant", "user", "user", "assistant", "tool"),
-                roles(perTokenBodies.get(0)), "the tool round the first model ran is kept");
+                roles(perTokenBodies.getFirst()), "the tool round the first model ran is kept");
         assertEquals(List.of("system", "user", "assistant", "user", "user", "assistant", "tool", "assistant", "tool"),
                 roles(perTokenBodies.get(1)));
     }

@@ -188,7 +188,7 @@ public final class SecretProxyFixture implements AutoCloseable {
     public OkHttpClient upstream() {
         return HttpFactories.general().newBuilder()
                 .sslSocketFactory(trustingStub.getSocketFactory(), stubTrust)
-                .dns(hostname -> List.of(InetAddress.getLoopbackAddress()))
+                .dns(_ -> List.of(InetAddress.getLoopbackAddress()))
                 .followRedirects(false).followSslRedirects(false)
                 .build();
     }
@@ -263,7 +263,7 @@ public final class SecretProxyFixture implements AutoCloseable {
         return HttpFactories.general().newBuilder()
                 .proxy(new Proxy(Proxy.Type.HTTP, new InetSocketAddress(InetAddress.getLoopbackAddress(),
                         SecretProxy.portForTest())))
-                .proxyAuthenticator((route, response) -> response.request().header("Proxy-Authorization") != null ? null
+                .proxyAuthenticator((_, response) -> response.request().header("Proxy-Authorization") != null ? null
                         : response.request().newBuilder().header("Proxy-Authorization", Credentials.basic(user, token)).build())
                 .sslSocketFactory(context.getSocketFactory(), trust)
                 .followRedirects(false).followSslRedirects(false)

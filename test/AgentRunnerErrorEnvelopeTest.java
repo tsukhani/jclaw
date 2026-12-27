@@ -159,9 +159,8 @@ class AgentRunnerErrorEnvelopeTest extends TransactionalUnitTest {
         // IndexOutOfBounds in choices.getFirst().
         var emptyChoices = """
             {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":0}}""";
-        startLlmServer(exchange -> {
-            LlmReplyFixture.send(exchange, emptyChoices);
-        });
+        startLlmServer(exchange ->
+            LlmReplyFixture.send(exchange, emptyChoices));
         configureProvider();
 
         var agent = createAgent("envelope-empty-choices", "envelope-provider", "test-model");

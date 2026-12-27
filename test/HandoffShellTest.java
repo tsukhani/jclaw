@@ -23,9 +23,9 @@ class HandoffShellTest extends UnitTest {
     @Test
     void posixHostsHandOffThroughBinSh() {
         assertEquals("/bin/sh",
-                HandoffShell.locate("Mac OS X", env(Map.of()), path -> fail("must not probe on POSIX")));
+                HandoffShell.locate("Mac OS X", env(Map.of()), _ -> fail("must not probe on POSIX")));
         assertEquals("/bin/sh",
-                HandoffShell.locate("Linux", env(Map.of()), path -> fail("must not probe on POSIX")));
+                HandoffShell.locate("Linux", env(Map.of()), _ -> fail("must not probe on POSIX")));
     }
 
     @Test
@@ -80,7 +80,7 @@ class HandoffShellTest extends UnitTest {
 
     @Test
     void windowsReportsNoShellRatherThanGuessing() {
-        assertNull(HandoffShell.locate("Windows 11", env(Map.of()), path -> false));
+        assertNull(HandoffShell.locate("Windows 11", env(Map.of()), _ -> false));
     }
 
     @Test

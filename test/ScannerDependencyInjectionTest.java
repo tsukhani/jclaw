@@ -59,13 +59,13 @@ class ScannerDependencyInjectionTest extends UnitTest {
         var deps = new FakeDeps();
         deps.config.put("scanner.virustotal.url", "https://vt.example/v3/");
         deps.config.put("scanner.virustotal.apiKey", "key-vt");
-        deps.responder = (req, timeoutMs) -> stubResponse(req, 200,
+        deps.responder = (req, _) -> stubResponse(req, 200,
                 "{\"data\":{\"attributes\":{\"last_analysis_stats\":{\"malicious\":0}}}}");
 
         new VirusTotalScanner(deps.build()).lookup(SHA);
 
         assertEquals(1, deps.requests.size(), "exactly one request must fire");
-        var req = deps.requests.get(0);
+        var req = deps.requests.getFirst();
         assertEquals("GET", req.method());
         assertEquals("https://vt.example/v3/files/" + SHA, req.url().toString());
         assertEquals("key-vt", req.header("x-apikey"));
@@ -80,13 +80,13 @@ class ScannerDependencyInjectionTest extends UnitTest {
         var deps = new FakeDeps();
         deps.config.put("scanner.metadefender.url", "https://md.example/v4/");
         deps.config.put("scanner.metadefender.apiKey", "key-md");
-        deps.responder = (req, timeoutMs) -> stubResponse(req, 200,
+        deps.responder = (req, _) -> stubResponse(req, 200,
                 "{\"scan_results\":{\"scan_all_result_i\":0}}");
 
         new MetaDefenderCloudScanner(deps.build()).lookup(SHA);
 
         assertEquals(1, deps.requests.size());
-        var req = deps.requests.get(0);
+        var req = deps.requests.getFirst();
         assertEquals("GET", req.method());
         assertEquals("https://md.example/v4/hash/" + SHA, req.url().toString());
         assertEquals("key-md", req.header("apikey"));
@@ -101,13 +101,13 @@ class ScannerDependencyInjectionTest extends UnitTest {
         var deps = new FakeDeps();
         deps.config.put("scanner.malwarebazaar.url", "https://mb.example/api/v1/");
         deps.config.put("scanner.malwarebazaar.authKey", "key-mb");
-        deps.responder = (req, timeoutMs) -> stubResponse(req, 200,
+        deps.responder = (req, _) -> stubResponse(req, 200,
                 "{\"query_status\":\"hash_not_found\"}");
 
         new MalwareBazaarScanner(deps.build()).lookup(SHA);
 
         assertEquals(1, deps.requests.size());
-        var req = deps.requests.get(0);
+        var req = deps.requests.getFirst();
         assertEquals("POST", req.method());
         assertEquals("https://mb.example/api/v1/", req.url().toString());
         assertEquals("key-mb", req.header("Auth-Key"));
@@ -133,13 +133,13 @@ class ScannerDependencyInjectionTest extends UnitTest {
         var deps = new FakeDeps();
         deps.config.put("scanner.malwarebazaar.url", "https://mb.example/api/v1/");
         deps.config.put("scanner.malwarebazaar.authKey", "");
-        deps.responder = (req, timeoutMs) -> stubResponse(req, 200,
+        deps.responder = (req, _) -> stubResponse(req, 200,
                 "{\"query_status\":\"hash_not_found\"}");
 
         new MalwareBazaarScanner(deps.build()).lookup(SHA);
 
         assertEquals(1, deps.requests.size());
-        assertNull(deps.requests.get(0).header("Auth-Key"),
+        assertNull(deps.requests.getFirst().header("Auth-Key"),
                 "blank authKey must result in no Auth-Key header at all");
     }
 
@@ -155,15 +155,15 @@ class ScannerDependencyInjectionTest extends UnitTest {
         // wired up correctly without needing to mutate ConfigService.
         var deps = new FakeDeps();
         deps.config.put("scanner.virustotal.apiKey", "key");
-        deps.responder = (req, timeoutMs) -> stubResponse(req, 200,
+        deps.responder = (req, _) -> stubResponse(req, 200,
                 "{\"data\":{\"attributes\":{\"last_analysis_stats\":{\"malicious\":0}}}}");
 
         new VirusTotalScanner(deps.build()).lookup(SHA);
 
         assertEquals(1, deps.requests.size());
-        assertTrue(deps.requests.get(0).url().toString().startsWith("https://www.virustotal.com/api/v3/"),
+        assertTrue(deps.requests.getFirst().url().toString().startsWith("https://www.virustotal.com/api/v3/"),
                 "default URL must be applied via the config fallback path: "
-                        + deps.requests.get(0).url());
+                        + deps.requests.getFirst().url());
     }
 
     // =====================================================================
@@ -173,13 +173,13 @@ class ScannerDependencyInjectionTest extends UnitTest {
     @Test
     void virusTotal_logsHttp500WithStatusAndFailOpenMarker() {
         var deps = configuredVtDeps();
-        deps.responder = (req, timeoutMs) -> stubResponse(req, 500, "internal server error");
+        deps.responder = (req, _) -> stubResponse(req, 500, "internal server error");
 
         var verdict = new VirusTotalScanner(deps.build()).lookup(SHA);
 
         assertFalse(verdict.malicious(), "5xx must fail open to clean");
         assertFalse(deps.warnings.isEmpty(), "5xx must log a warning");
-        var warning = deps.warnings.get(0);
+        var warning = deps.warnings.getFirst();
         assertTrue(warning.contains("VirusTotal"), "warning must name the scanner: " + warning);
         assertTrue(warning.contains("HTTP 500"), "warning must include the status code: " + warning);
         assertTrue(warning.contains("failing open"), "warning must mark the fail-open behavior: " + warning);
@@ -193,13 +193,13 @@ class ScannerDependencyInjectionTest extends UnitTest {
         // the HttpServer mock can simulate a 5xx but cannot make OkHttp
         // throw before reading a response.
         var deps = configuredMdDeps();
-        deps.responder = (req, timeoutMs) -> { throw new IOException("simulated network failure"); };
+        deps.responder = (_, _) -> { throw new IOException("simulated network failure"); };
 
         var verdict = new MetaDefenderCloudScanner(deps.build()).lookup(SHA);
 
         assertFalse(verdict.malicious(), "network exception must fail open");
         assertFalse(deps.warnings.isEmpty(), "network exception must log a warning");
-        var warning = deps.warnings.get(0);
+        var warning = deps.warnings.getFirst();
         assertTrue(warning.contains("MetaDefender"), "warning must name the scanner: " + warning);
         assertTrue(warning.contains("simulated network failure"),
                 "warning must surface the root-cause message: " + warning);
@@ -213,15 +213,15 @@ class ScannerDependencyInjectionTest extends UnitTest {
         // The DI lets us assert that the warning carries the unknown status
         // verbatim so an operator reading the log knows what came back.
         var deps = configuredMbDeps();
-        deps.responder = (req, timeoutMs) -> stubResponse(req, 200,
+        deps.responder = (req, _) -> stubResponse(req, 200,
                 "{\"query_status\":\"illegal_auth_key\"}");
 
         var verdict = new MalwareBazaarScanner(deps.build()).lookup(SHA);
 
         assertFalse(verdict.malicious(), "unknown query_status must fail open");
         assertFalse(deps.warnings.isEmpty(), "unknown status must log a warning");
-        assertTrue(deps.warnings.get(0).contains("illegal_auth_key"),
-                "warning must include the unexpected status verbatim: " + deps.warnings.get(0));
+        assertTrue(deps.warnings.getFirst().contains("illegal_auth_key"),
+                "warning must include the unexpected status verbatim: " + deps.warnings.getFirst());
     }
 
     @Test
@@ -232,7 +232,7 @@ class ScannerDependencyInjectionTest extends UnitTest {
         // worth alerting on). MalwareBazaar's lookup uses cleanOnNotFound=false
         // because it conveys not-found via the JSON body, not the status code.
         var deps = configuredVtDeps();
-        deps.responder = (req, timeoutMs) -> stubResponse(req, 404, "");
+        deps.responder = (req, _) -> stubResponse(req, 404, "");
 
         var verdict = new VirusTotalScanner(deps.build()).lookup(SHA);
 
@@ -250,7 +250,7 @@ class ScannerDependencyInjectionTest extends UnitTest {
         // OkHttp reports a read timeout as SocketTimeoutException, an InterruptedIOException with no interrupt behind
         // it, and the caller's thread goes on to use H2, which an interrupt would break.
         var deps = configuredVtDeps();
-        deps.responder = (req, timeoutMs) -> { throw new SocketTimeoutException("timeout"); };
+        deps.responder = (_, _) -> { throw new SocketTimeoutException("timeout"); };
         Thread.interrupted();
 
         var verdict = new VirusTotalScanner(deps.build()).lookup(SHA);
@@ -265,7 +265,7 @@ class ScannerDependencyInjectionTest extends UnitTest {
     void anInterruptedLookupKeepsTheThreadsFlagAndSaysItWasInterrupted() {
         // Okio checks the flag without clearing it before it throws InterruptedIOException("interrupted").
         var deps = configuredVtDeps();
-        deps.responder = (req, timeoutMs) -> {
+        deps.responder = (_, _) -> {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("interrupted");
         };
@@ -348,7 +348,7 @@ class ScannerDependencyInjectionTest extends UnitTest {
         final Map<String, String> config = new HashMap<>();
         final List<Request> requests = new ArrayList<>();
         final List<String> warnings = new ArrayList<>();
-        ScannerHttpClient responder = (req, timeoutMs) -> stubResponse(req, 200, "{}");
+        ScannerHttpClient responder = (req, _) -> stubResponse(req, 200, "{}");
 
         ScannerDependencies build() {
             return new ScannerDependencies(

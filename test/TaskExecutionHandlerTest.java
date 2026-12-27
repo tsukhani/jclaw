@@ -876,9 +876,8 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
     private void startLlmServer(String staticResponse) throws Exception {
         llmServer = HttpServer.create(
                 new InetSocketAddress("127.0.0.1", 0), 0);
-        llmServer.createContext("/chat/completions", exchange -> {
-            LlmReplyFixture.send(exchange, staticResponse);
-        });
+        llmServer.createContext("/chat/completions", exchange ->
+            LlmReplyFixture.send(exchange, staticResponse));
         llmServer.start();
         port = llmServer.getAddress().getPort();
     }

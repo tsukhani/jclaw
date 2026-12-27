@@ -373,7 +373,7 @@ class ApiDatabaseControllerTest extends FunctionalTest {
     void aBackupThatFailsItsWriteCheckTwiceIsStillWrittenAndListedAsFailed() throws Exception {
         login();
         var torn = BackupFixtures.aCopyTakenWhileWritesLanded(Files.createDirectories(tmp.resolve("fx")));
-        H2Maintenance.setWriteCheckForTest(zip -> H2Maintenance.REOPENED_WITHOUT_THE_WRITE);
+        H2Maintenance.setWriteCheckForTest(_ -> H2Maintenance.REOPENED_WITHOUT_THE_WRITE);
         var json = backUpWith(torn, torn);
 
         assertEquals("FAILED", json.get("check").getAsString());

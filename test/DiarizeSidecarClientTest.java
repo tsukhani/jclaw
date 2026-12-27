@@ -52,11 +52,11 @@ class DiarizeSidecarClientTest extends UnitTest {
         var turns = client().diarize(audio, null, false, null);
 
         assertEquals(2, turns.size());
-        assertEquals(1769, turns.get(0).startMs());
-        assertEquals(2393, turns.get(0).endMs());
-        assertEquals("SPEAKER_00", turns.get(0).speaker());
+        assertEquals(1769, turns.getFirst().startMs());
+        assertEquals(2393, turns.getFirst().endMs());
+        assertEquals("SPEAKER_00", turns.getFirst().speaker());
         assertEquals("SPEAKER_01", turns.get(1).speaker());
-        assertNull(turns.get(0).emotion(), "no emotion field → null");
+        assertNull(turns.getFirst().emotion(), "no emotion field → null");
 
         var recorded = server.takeRequest();
         assertEquals("/diarize", recorded.getUrl().encodedPath());
@@ -94,7 +94,7 @@ class DiarizeSidecarClientTest extends UnitTest {
         var body = server.takeRequest().getBody().utf8();
         assertTrue(body.contains("\"emotions\":true"), "request carries the emotions flag");
         assertTrue(body.contains("MERaLiON/MERaLiON-SER-v1"), "request carries the emotion model");
-        var emo = turns.get(0).emotion();
+        var emo = turns.getFirst().emotion();
         assertNotNull(emo, "first turn parsed an emotion");
         assertEquals("angry", emo.label());
         assertEquals(0.85, emo.arousal(), 1e-9);

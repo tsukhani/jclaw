@@ -130,7 +130,7 @@ class DeliveryDispatcherTest extends UnitTest {
         var msgs = Tx.run(() -> Message.find(
                 "conversation = ?1 ORDER BY id ASC", rootConv).fetch());
         assertEquals(1, msgs.size(), "exactly one message appended to the root conversation");
-        var msg = (Message) msgs.get(0);
+        var msg = (Message) msgs.getFirst();
         assertEquals("user", msg.role, "web routing writes USER-role so the chat UI shows it");
         assertEquals("live progress 42%", msg.content);
         assertEquals("subagent_send", msg.messageKind,
@@ -160,7 +160,7 @@ class DeliveryDispatcherTest extends UnitTest {
                 "conversation = ?1 ORDER BY id ASC", rootConv).fetch());
         assertEquals(1, msgs.size(),
                 "message landed on the parent-chain root, not the child conversation");
-        assertEquals("from subagent", ((Message) msgs.get(0)).content);
+        assertEquals("from subagent", ((Message) msgs.getFirst()).content);
     }
 
     @Test
@@ -703,7 +703,7 @@ class DeliveryDispatcherTest extends UnitTest {
         var agent = createAgent("ds-tg-alert");
         var token = telegramToken();
         enableTelegram(agent, token);
-        onTelegram(token, mock -> {
+        onTelegram(token, _ -> {
             var result = Tx.run(() -> DeliveryDispatcher.dispatchSpec(agent, "telegram:12345", "an alert"));
 
             assertTrue(result.ok(), result.reason());

@@ -269,7 +269,7 @@ class CompilerLintGateConformanceTest extends UnitTest {
             var line = script.substring(at, lineEnd < 0 ? script.length() : lineEnd).strip();
             var added = ARGS_ADDED.matcher(script).region(at, script.length());
             var owner = blocks.stream().filter(block -> block.open() < at && at < block.close())
-                    .reduce((outer, inner) -> inner);
+                    .reduce((_, inner) -> inner);
             if (!added.lookingAt()) {
                 problems.add("build.gradle.kts: compilerArgs changed in a form this test does not read: " + line);
             } else if (owner.isEmpty()) {

@@ -298,7 +298,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
                 "conversation = ?1 AND role = ?2 ORDER BY id ASC",
                 convo, MessageRole.ASSISTANT.value).fetch();
         assertFalse(rows.isEmpty(), "Should have persisted at least one assistant message");
-        Message lastAssistant = rows.get(rows.size() - 1);
+        Message lastAssistant = rows.getLast();
         assertTrue(lastAssistant.truncated,
                 "Persisted assistant Message must carry truncated=true");
     }

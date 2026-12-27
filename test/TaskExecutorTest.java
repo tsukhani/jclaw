@@ -189,7 +189,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
         var rows = loadMessages(fresh.id);
         assertEquals(2, rows.size(), "user + assistant turns persisted, got: " + rows.size());
 
-        var user = rows.get(0);
+        var user = rows.getFirst();
         assertEquals(MessageRole.USER, user.role);
         assertEquals(0, user.turnIndex);
         assertEquals("Summarize yesterday's activity and report.", user.content);
@@ -233,7 +233,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
 
         var rows = loadMessages(fresh.id);
         assertEquals(2, rows.size());
-        assertEquals("Ping the API", rows.get(0).content,
+        assertEquals("Ping the API", rows.getFirst().content,
                 "blank description should fall back to task.name");
     }
 

@@ -73,7 +73,7 @@ class UsageServingHostTest extends UnitTest {
                           "cacheCreation":0,"completion":20},
                          {"provider":"Relace","servedBy":["Relace (relace)"],"prompt":20000,"cached":0,
                           "cacheCreation":0,"completion":2000}]"""), usage.get("hostGroups"));
-                assertPrices(prices.get(0), 0.1, 0.5, 0.0025, 0.1);
+                assertPrices(prices.getFirst(), 0.1, 0.5, 0.0025, 0.1);
                 assertPrices(prices.get(1), 0.1, 0.4, 0.002, 0.1);
             } finally {
                 OpenRouterHostsTest.forget(provider);
@@ -101,7 +101,7 @@ class UsageServingHostTest extends UnitTest {
                           "cacheCreation":0,"completion":2500},
                          {"provider":"Cohere","servedBy":["Cohere (cohere/fp8)"],"prompt":10000,"cached":0,
                           "cacheCreation":0,"completion":20}]"""), usage.get("hostGroups"));
-                assertPrices(prices.get(0), 0.1, 0.4, 0.002, 0.1);
+                assertPrices(prices.getFirst(), 0.1, 0.4, 0.002, 0.1);
                 assertEquals(JsonParser.parseString("[\"RELACE\",\"Cohere\"]"), usage.get("servingProviders"));
             } finally {
                 OpenRouterHostsTest.forget(provider);
@@ -130,7 +130,7 @@ class UsageServingHostTest extends UnitTest {
                           "cacheCreation":6000,"completion":300},
                          {"provider":"Cohere","servedBy":["Cohere (cohere/fp8)"],"prompt":10000,"cached":0,
                           "cacheCreation":0,"completion":20}]"""), usage.get("hostGroups"));
-                assertPrices(prices.get(0), 3, 15, 0.3, 3.75);
+                assertPrices(prices.getFirst(), 3, 15, 0.3, 3.75);
                 assertPrices(prices.get(1), 0.1, 0.5, 0.0025, 0.1);
             } finally {
                 OpenRouterHostsTest.forget(provider);
