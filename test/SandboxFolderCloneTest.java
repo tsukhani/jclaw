@@ -21,7 +21,11 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -36,13 +40,18 @@ class SandboxFolderCloneTest extends TransactionalUnitTest {
 
     /**
      * {@code clonefileat(2)} and {@code fclonefileat(2)}, by number, as macOS has no command that clones a whole folder;
-     * then what the process reads in the clone.
+     * then what the process reads in the clone. A call other than "path" and "open folder" is the name
+     * {@code clonefileat} looks up from the open folder.
      */
     private static final String CLONE = """
             my ($call, $from, $to, $inside) = @ARGV;
             my $result;
             if ($call eq 'path') { $result = syscall(462, -2, $from, -2, $to, 0) }
-            else { open(my $folder, '<', $from) or die "open: $!"; $result = syscall(517, fileno($folder), -2, $to, 0) }
+            else {
+                open(my $folder, '<', $from) or die "open: $!";
+                $result = $call eq 'open folder' ? syscall(517, fileno($folder), -2, $to, 0)
+                        : syscall(462, fileno($folder), $call, -2, $to, 0);
+            }
             print $result == 0 ? "cloned" : $!;
             if (open(my $file, '<', "$to/$inside")) { print ", with ", <$file> }
             """;
@@ -67,7 +76,9 @@ class SandboxFolderCloneTest extends TransactionalUnitTest {
         home = Files.createDirectories(base.resolve("homes/operator"));
         run = Files.createDirectory(base.resolve("run"));
         holdingAFile(jclaw.resolve("data"));
+        // One name before "data" and one after it, so a copy that stops at the hidden folder misses the second.
         holdingAFile(jclaw.resolve("bin"));
+        holdingAFile(jclaw.resolve("lib"));
         holdingAFile(home.resolve(".ssh"));
         holdingAFile(home.resolve(".config/gcloud"));
         holdingAFile(run.resolve("project/src"));
@@ -232,6 +243,11 @@ class SandboxFolderCloneTest extends TransactionalUnitTest {
                 }
             }
         }
+        for (var wrapper : List.of(Wrapper.MAIN_AGENTS_FENCE, Wrapper.CODING_RUN)) {
+            assertNotCloned(wrapper, "jclaw", jclaw.getParent().toString(), "data/key.txt");
+            assertNotCloned(wrapper, ".", jclaw.toString(), "data/key.txt");
+            assertNotCloned(wrapper, "..", jclaw.resolve("bin").toString(), "data/key.txt");
+        }
         var fromInside = clone("path", ".", newName(), "data/key.txt");
         assertEquals(REFUSED, output(Wrapper.MAIN_AGENTS_FENCE.argv(fromInside, run), jclaw), "the working folder");
     }
@@ -281,6 +297,7 @@ class SandboxFolderCloneTest extends TransactionalUnitTest {
 
         assertEquals("cp: " + jclaw + "/data: " + REFUSED, printed);
         assertEquals(MADE_UP, Files.readString(to.resolve("bin/key.txt")));
+        assertEquals(MADE_UP, Files.readString(to.resolve("lib/key.txt")));
         assertFalse(Files.exists(to.resolve("data/key.txt")), "the hidden file was copied");
     }
 
@@ -288,33 +305,64 @@ class SandboxFolderCloneTest extends TransactionalUnitTest {
         return profile.lines().filter(line -> line.contains("file-clone")).toList();
     }
 
-    /** The text alone, so on any system: every folder above a hidden one once, and none below, beside or at one. */
-    @Test
-    void everyProfileRefusesToCloneTheFoldersAboveWhatItHidesAndNamesNoOther() {
-        var hidden = List.of(Path.of("/srv/jclaw/data"), Path.of("/srv/jclaw/data/backups"), Path.of("/var/kept"));
-        var jclawAlone = "(literal \"/srv\") (literal \"/srv/jclaw\") (literal \"/srv/jclaw/data\") (literal \"/var\")";
-        var withHome = List.of("(deny file-clone (literal \"/h\") (literal \"/h/u\") (literal \"/h/u/.config\") "
-                + jclawAlone + ")");
+    private static final List<Path> HIDDEN = List.of(Path.of("/srv/jclaw/data"), Path.of("/srv/jclaw/data/backups"),
+            Path.of("/var/kept"));
+
+    /** What each profile builder that hides the home folder's secrets writes, for {@link #HIDDEN} and home {@code /h/u}. */
+    private static List<String> profilesHidingHomeSecrets() {
         var project = new File("/h/u/project");
         var folders = new HarnessSandbox.MacUserFolders(Path.of("/private/var/folders/ab/cd/0"),
                 Path.of("/private/var/folders/ab/cd/T"), Path.of("/private/var/folders/ab/cd/C"));
         var attach = "jclaw-0123456789abcdef";
+        return List.of(
+                HarnessSandbox.macosProfile(project, List.of(), "/h/u", HIDDEN, false),
+                HarnessSandbox.keyConfinedMacosProfile(project, List.of(), "/h/u", HIDDEN, false, List.of(), folders,
+                        attach, 42),
+                HarnessSandbox.keyConfinedMacosProfile(project, List.of(), "/h/u", HIDDEN, true, List.of(), folders,
+                        null, 42),
+                HarnessSandbox.customAgentMacosProfile(project, "/h/u", HIDDEN, false, List.of("/h/u/bin"),
+                        "/private/var/folders/ab/cd/T/own"),
+                HarnessSandbox.scriptMacosProfile(Path.of("/private/tmp/scratch"), Path.of("/opt/node"), "/h/u", HIDDEN),
+                HarnessSandbox.jclawEditMacosProfile(
+                        new HarnessSandbox.JclawEditFence(Path.of("/srv/jclaw"), List.of(), HIDDEN), List.of(), "/h/u",
+                        List.of(), folders, attach, 42));
+    }
 
-        assertEquals(withHome, cloneRules(HarnessSandbox.macosProfile(project, List.of(), "/h/u", hidden, false)));
-        assertEquals(withHome, cloneRules(HarnessSandbox.keyConfinedMacosProfile(project, List.of(), "/h/u", hidden, false,
-                List.of(), folders, attach, 42)));
-        assertEquals(withHome, cloneRules(HarnessSandbox.keyConfinedMacosProfile(project, List.of(), "/h/u", hidden, true,
-                List.of(), folders, null, 42)));
-        assertEquals(withHome, cloneRules(HarnessSandbox.customAgentMacosProfile(project, "/h/u", hidden, false,
-                List.of("/h/u/bin"), "/private/var/folders/ab/cd/T/own")));
-        assertEquals(withHome, cloneRules(HarnessSandbox.scriptMacosProfile(Path.of("/private/tmp/scratch"),
-                Path.of("/opt/node"), "/h/u", hidden)));
-        assertEquals(withHome, cloneRules(HarnessSandbox.jclawEditMacosProfile(
-                new HarnessSandbox.JclawEditFence(Path.of("/srv/jclaw"), List.of(), hidden), List.of(), "/h/u", List.of(),
-                folders, attach, 42)));
-        assertEquals(List.of("(deny file-clone " + jclawAlone + ")"), cloneRules(HarnessSandbox.mainFenceMacosProfile(
-                new HarnessSandbox.MainFence(List.of(Path.of("/srv/jclaw")), Path.of("/srv/jclaw/workspace"), hidden,
-                        List.of(Path.of("/srv/jclaw/data/backups")), 42), null)));
+    private static String mainFenceProfile() {
+        return HarnessSandbox.mainFenceMacosProfile(new HarnessSandbox.MainFence(List.of(Path.of("/srv/jclaw")),
+                Path.of("/srv/jclaw/workspace"), HIDDEN, List.of(Path.of("/srv/jclaw/data/backups")), 42), null);
+    }
+
+    /** The text alone, so on any system: every folder above a hidden one once, and none below, beside or at one. */
+    @Test
+    void everyProfileRefusesToCloneTheFoldersAboveWhatItHidesAndNamesNoOther() {
+        var jclawAlone = "(literal \"/srv\") (literal \"/srv/jclaw\") (literal \"/srv/jclaw/data\") (literal \"/var\")";
+        var withHome = List.of("(deny file-clone (literal \"/h\") (literal \"/h/u\") (literal \"/h/u/.config\") "
+                + jclawAlone + ")");
+
+        for (var profile : profilesHidingHomeSecrets()) assertEquals(withHome, cloneRules(profile), profile);
+        assertEquals(List.of("(deny file-clone " + jclawAlone + ")"), cloneRules(mainFenceProfile()));
+    }
+
+    private static final Pattern PLACE = Pattern.compile("\\((?:subpath|literal) \"([^\"]+)\"\\)");
+    /** A rule that hides places by path; one that hides them by pattern has no folder to name. */
+    private static final Pattern HIDES = Pattern.compile("\\(deny [^(]*file-read(?!.*\\(regex ).*");
+
+    private static Stream<String> places(String rules) {
+        return PLACE.matcher(rules).results().map(place -> place.group(1));
+    }
+
+    /** Read from the profile itself, so a rule that comes to hide one more place fails here until its folders are named. */
+    @Test
+    void theCloneRuleNamesTheFoldersAboveEveryPlaceItsOwnProfileHides() {
+        for (var profile : Stream.concat(profilesHidingHomeSecrets().stream(), Stream.of(mainFenceProfile())).toList()) {
+            var above = profile.lines().filter(line -> HIDES.matcher(line).matches()).flatMap(SandboxFolderCloneTest::places)
+                    .flatMap(place -> Stream.iterate(Path.of(place).getParent(), p -> p.getParent() != null, Path::getParent))
+                    .map(Path::toString).collect(Collectors.toCollection(TreeSet::new));
+
+            assertEquals(above, places(String.join("", cloneRules(profile)))
+                    .collect(Collectors.toCollection(TreeSet::new)), profile);
+        }
     }
 
     /** A volume's root cannot be cloned, and a rule with no folder in it would refuse every clone. */

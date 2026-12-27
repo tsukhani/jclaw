@@ -53,10 +53,13 @@ and `onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheShellSandbox` drive the ro
 case, its name under `/System/Volumes/Data` or `/.vol` and an open descriptor are refused alike, and a folder missing as the
 run starts is covered once it is made. The rule names those folders and not every folder: `uv sync` and `bun install` clone
 whole folders out of their caches, and both fail where that is refused (measured, uv 0.9.9 and bun 1.3.14). `cp -c`,
-`cp -Rc` and `ditto` go file by file, so they still work, and of a folder that holds a hidden one they copy the rest and
-report the hidden one. `file-clone` is no part of `file*`, so no grant reopens it whatever the order (measured on macOS
+`cp -Rc` and `ditto` go file by file, so they still work. Of a folder that holds a hidden one, `cp` copies the rest and
+reports the hidden one, and `ditto` stops there with an error, leaving out what comes after it, as it does under the read
+rule alone (measured). `file-clone` is no part of `file*`, so no grant reopens it whatever the order (measured on macOS
 27.3), and a volume's root needs no rule, since macOS clones none. A profile that names an operation macOS does not know
-does not load: the operation lists published for macOS 10.14, 10.15, 14 and 15 have `file-clone`, and JDK 25 needs macOS 11.
+does not load, and JDK 25 needs macOS 11. The operation lists published for macOS 10.14, 10.15, 14 and 15 have
+`file-clone`, and a profile published for `sandbox-exec` on macOS 11.5 names it (read, not run; no list was found for 12
+or 13).
 `SandboxFolderCloneTest` runs each wrapper on macOS and pins the rule's text on any system.
 
 **An allowance that a link leads into a hidden folder is not opened (JF-1515).** An allowance is opened below a hidden
