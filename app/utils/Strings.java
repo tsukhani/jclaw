@@ -3,6 +3,7 @@ package utils;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
 import java.util.function.IntFunction;
 
 /**
@@ -63,10 +64,7 @@ public final class Strings {
 
     /** First value that is non-null and not blank, or null if none qualify. */
     public static @Nullable String firstNonBlank(@Nullable String... values) {
-        for (var v : values) {
-            if (v != null && !v.isBlank()) return v;
-        }
-        return null;
+        return Arrays.stream(values).filter(v -> v != null && !v.isBlank()).findFirst().orElse(null);
     }
 
     /**

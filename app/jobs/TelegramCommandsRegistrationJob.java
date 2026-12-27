@@ -11,7 +11,7 @@ import services.EventLogger;
 import services.Tx;
 import slash.Commands;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -118,17 +118,10 @@ public class TelegramCommandsRegistrationJob extends Job<Void> {
      * as a public API — callers should invoke {@link #registerAll}.
      */
     public static List<BotCommand> toBotCommands() {
-        // Plain for-loop rather than stream().map(...).toList() — the
-        // telegrambots BotCommand uses a Lombok @SuperBuilder whose build()
-        // returns a wildcard type that .toList() infers as List<?>, which
-        // won't assign to List<BotCommand>.
-        var out = new ArrayList<BotCommand>(Commands.Command.values().length);
-        for (var c : Commands.Command.values()) {
-            out.add(BotCommand.builder()
-                    .command(c.bareName())
-                    .description(c.shortDescription)
-                    .build());
-        }
-        return out;
+        // <BotCommand> is needed: the builder's build() returns a wildcard type, which toList() would keep as List<?>.
+        return Arrays.stream(Commands.Command.values()).<BotCommand>map(c -> BotCommand.builder()
+                .command(c.bareName())
+                .description(c.shortDescription)
+                .build()).toList();
     }
 }

@@ -7,6 +7,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -59,10 +60,7 @@ public class Prompt extends TimestampedModel {
          *  400 (create/update) or a coerce-to-{@link #CUSTOM} (lenient import). */
         public static Category fromValue(String raw) {
             if (raw == null) return null;
-            for (var c : values()) {
-                if (c.name().equalsIgnoreCase(raw.trim())) return c;
-            }
-            return null;
+            return Arrays.stream(values()).filter(c -> c.name().equalsIgnoreCase(raw.trim())).findFirst().orElse(null);
         }
     }
 

@@ -57,12 +57,7 @@ public final class HandoffShell {
         if (!isWindows(osName)) {
             return POSIX_SHELL;
         }
-        for (var candidate : windowsCandidates(env)) {
-            if (executable.test(candidate)) {
-                return candidate;
-            }
-        }
-        return null;
+        return windowsCandidates(env).stream().filter(executable).findFirst().orElse(null);
     }
 
     /**

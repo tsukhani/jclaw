@@ -9,7 +9,6 @@ import services.ConversationDeletionCascade;
 import services.EventLogger;
 import services.Tx;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -45,8 +44,7 @@ public class VoiceConversationSweepJob extends Job<Void> {
                 // stream compiles and then fails at runtime.
                 List<?> rows = Conversation.find("channelType = ?1", VOICE_CHANNEL).fetch();
                 if (rows.isEmpty()) return 0;
-                var ids = new ArrayList<Long>(rows.size());
-                for (Object row : rows) ids.add(((Conversation) row).id);
+                var ids = rows.stream().map(row -> ((Conversation) row).id).toList();
                 // Cascade, not a bare delete: messages, child conversations,
                 // SubagentRuns and the Lucene entries all have to go with it.
                 return ConversationDeletionCascade.deleteByIds(ids);

@@ -37,6 +37,8 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Entity
 @Table(name = "memory", indexes = {
@@ -685,8 +687,7 @@ public class Memory extends Model {
         // superseded but whose removal hasn't landed yet (JCLAW-525).
         List<Memory> rows = findVisible(scope,
                 "agent.id = ?1 AND id IN (?2) AND supersededAt IS NULL", pk, ids).fetch();
-        var byId = new HashMap<Long, Memory>();
-        for (var m : rows) byId.put(m.id, m);
+        var byId = rows.stream().collect(Collectors.toMap(m -> m.id, Function.identity(), (_, last) -> last, HashMap::new));
         var ordered = new ArrayList<ScoredMemory>(scored.size());
         for (var s : scored) {
             var m = byId.get(s.id());

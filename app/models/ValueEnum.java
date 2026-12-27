@@ -1,7 +1,10 @@
 package models;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Shared contract for the string-backed enums whose constants are persisted
@@ -27,11 +30,8 @@ public interface ValueEnum {
      * input rather than throwing.
      */
     static <E extends Enum<E> & ValueEnum> Map<String, E> indexOf(E[] constants) {
-        var index = HashMap.<String, E>newHashMap(constants.length);
-        for (var c : constants) {
-            index.put(c.wireValue(), c);
-        }
-        return index;
+        return Arrays.stream(constants)
+                .collect(Collectors.toMap(ValueEnum::wireValue, Function.identity(), (_, last) -> last, HashMap::new));
     }
 
     /**

@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
 
 /**
  * In-memory HdrHistogram-backed latency stats, partitioned by channel.
@@ -209,10 +210,8 @@ public final class LatencyStats {
     public static @NonNull Runnable captureResetPoint() {
         Map<String, Map<String, HistogramCopy>> snap = new HashMap<>();
         for (var channelEntry : BY_CHANNEL.entrySet()) {
-            var inner = new HashMap<String, HistogramCopy>();
-            for (var e : channelEntry.getValue().entrySet()) {
-                inner.put(e.getKey(), e.getValue().copy());
-            }
+            var inner = channelEntry.getValue().entrySet().stream().collect(
+                    Collectors.toMap(Map.Entry::getKey, e -> e.getValue().copy(), (_, last) -> last, HashMap::new));
             snap.put(channelEntry.getKey(), inner);
         }
         return () -> {

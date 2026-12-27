@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * The JSON columns that hold third-party credentials among other settings (JCLAW-1455). A value is secret where the
@@ -68,12 +69,9 @@ public enum JsonCredential {
     /** Each secret value in {@code json}, an entity's decrypted attribute, by its path (JF-361). */
     public Map<String, String> secretValues(@Nullable String json) {
         var parsed = parse(json);
-        var out = new LinkedHashMap<String, String>();
-        if (parsed == null) return out;
-        var slots = new ArrayList<Slot>();
-        collect(parsed, slots);
-        for (var slot : slots) out.put(slot.path(), slot.value());
-        return out;
+        if (parsed == null) return Map.of();
+        return slots(parsed).stream()
+                .collect(Collectors.toMap(Slot::path, Slot::value, (_, last) -> last, LinkedHashMap::new));
     }
 
     /** The cipher's additional authenticated data for the value at {@code path}. */

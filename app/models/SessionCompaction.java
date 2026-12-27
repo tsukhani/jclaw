@@ -13,7 +13,6 @@ import play.db.jpa.Model;
 import utils.AppClock;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
@@ -103,9 +102,6 @@ public class SessionCompaction extends Model {
                 ? find("conversation = ?1 AND mergedIntoId IS NULL", conversation).fetch()
                 : find("conversation = ?1 AND mergedIntoId IS NULL AND compactedAt > ?2", conversation,
                         conversation.contextSince).fetch();
-        var live = new ArrayList<SessionCompaction>(rows.size());
-        for (SessionCompaction row : rows) live.add(row);
-        live.sort(OLDEST_FIRST);
-        return live;
+        return rows.stream().sorted(OLDEST_FIRST).toList();
     }
 }

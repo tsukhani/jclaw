@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * JCLAW-21: at JVM start, register existing non-terminal
@@ -283,10 +284,8 @@ public class BootConsistencyCheck extends Job<Void> {
         // Build the set of task_instance ids currently scheduled, so we can
         // skip Tasks that already have a row. One query (typically a small
         // set — most Tasks complete and remove their row).
-        var alreadyScheduled = new HashSet<String>();
-        for (var row : scheduler.getScheduledExecutionsForTask(TaskExecutionHandler.TASK_NAME)) {
-            alreadyScheduled.add(row.getTaskInstance().getId());
-        }
+        var alreadyScheduled = scheduler.getScheduledExecutionsForTask(TaskExecutionHandler.TASK_NAME).stream()
+                .map(row -> row.getTaskInstance().getId()).collect(Collectors.toCollection(HashSet::new));
 
         // JCLAW-1103: reconcile stranded RUNNING Tasks before the alive scan below,
         // so this same pass re-registers whatever it returns to an alive state.

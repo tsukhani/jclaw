@@ -7,7 +7,7 @@ import play.jobs.Every;
 import services.BackgroundProcesses;
 import services.Tx;
 
-import java.util.ArrayList;
+import java.util.List;
 
 /** Stops background processes past their lifetime and bounds their output files (JCLAW-1565). */
 @Every("10mn")
@@ -19,9 +19,8 @@ public class BackgroundProcessSweepJob extends PeriodicJob {
         if (Play.runningInTestMode()) return;
         // A subagent works in its root agent's workspace, so the root agents cover every workspace.
         var roots = Tx.run(() -> {
-            var found = new ArrayList<Agent>();
-            for (Object agent : Agent.find("parentAgent is null").fetch()) found.add((Agent) agent);
-            return found;
+            List<?> rows = Agent.find("parentAgent is null").fetch();
+            return rows.stream().map(Agent.class::cast).toList();
         });
         BackgroundProcesses.sweep(roots);
     }

@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 /**
  * Finds many fixed strings in one pass over a text (Aho-Corasick), and replaces each leftmost, longest match. Built
@@ -184,11 +185,11 @@ public final class MultiStringMatcher<L> {
 
     private void fillDenseRow(int state) {
         int base = denseRow[state];
-        for (int c = 1; c < width; c++) {
+        IntStream.range(1, width).forEach(c -> {
             int child = child(state, c);
             if (child >= 0) dense[base + c] = child;
             else dense[base + c] = state == 0 ? 0 : step(fail[state], c);
-        }
+        });
     }
 
     private void sortChildren(int from, int to) {

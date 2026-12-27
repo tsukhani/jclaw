@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * JCLAW-779: the single source of truth for the environment a spawned child
@@ -63,14 +64,9 @@ public final class SubprocessEnv {
      */
     public static boolean isSensitive(String name) {
         var upper = name.toUpperCase(Locale.ROOT);
-        for (var prefix : SENSITIVE_PREFIXES) {
-            if (upper.startsWith(prefix)) return true;
-        }
         var lower = name.toLowerCase(Locale.ROOT);
-        for (var pattern : SENSITIVE_NAME_PATTERNS) {
-            if (lower.contains(pattern)) return true;
-        }
-        return false;
+        return SENSITIVE_PREFIXES.stream().anyMatch(upper::startsWith)
+                || SENSITIVE_NAME_PATTERNS.stream().anyMatch(lower::contains);
     }
 
     /**
@@ -80,13 +76,8 @@ public final class SubprocessEnv {
      * callers can layer their own entries on top.
      */
     public static Map<String, String> filteredHostEnv() {
-        var env = new LinkedHashMap<String, String>();
-        for (var entry : System.getenv().entrySet()) {
-            if (!isSensitive(entry.getKey())) {
-                env.put(entry.getKey(), entry.getValue());
-            }
-        }
-        return env;
+        return System.getenv().entrySet().stream().filter(entry -> !isSensitive(entry.getKey()))
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (_, last) -> last, LinkedHashMap::new));
     }
 
     /**

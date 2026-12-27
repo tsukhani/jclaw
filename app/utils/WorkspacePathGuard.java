@@ -9,6 +9,7 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.stream.IntStream;
 
 /**
  * General filesystem-boundary guard: resolve a caller-supplied relative path
@@ -184,9 +185,7 @@ public final class WorkspacePathGuard {
         if (!normalized.startsWith(root)) return new String[] {""};
         var rel = root.relativize(normalized);
         if (rel.toString().isEmpty()) return new String[0];
-        var out = new String[rel.getNameCount()];
-        for (int i = 0; i < out.length; i++) out[i] = rel.getName(i).toString();
-        return out;
+        return IntStream.range(0, rel.getNameCount()).mapToObj(i -> rel.getName(i).toString()).toArray(String[]::new);
     }
 
     /**

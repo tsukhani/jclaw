@@ -94,10 +94,8 @@ public final class UrlPaths {
     public static boolean matches(Readings readings, String rulePath) {
         var rule = forMatching(rulePath);
         var bareRule = withoutSuffix(rule);
-        for (var form : readings.forms()) {
-            if (form.equals(rule) || rule.equals(withoutSuffix(form)) || form.equals(bareRule)) return true;
-        }
-        return false;
+        return readings.forms().stream()
+                .anyMatch(form -> form.equals(rule) || rule.equals(withoutSuffix(form)) || form.equals(bareRule));
     }
 
     private static @Nullable String withoutSuffix(String form) {

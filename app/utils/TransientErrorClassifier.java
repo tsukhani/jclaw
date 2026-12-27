@@ -2,6 +2,7 @@ package utils;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Set;
@@ -150,10 +151,8 @@ public final class TransientErrorClassifier {
     private static boolean isTransient(@Nullable Throwable t, int depth, Set<Throwable> visited) {
         if (t == null || depth >= MAX_CAUSE_DEPTH || !visited.add(t)) return false;
         if (matchesClassName(t) || matchesMessage(t.getMessage())) return true;
-        for (var suppressed : t.getSuppressed()) {
-            if (isTransient(suppressed, depth + 1, visited)) return true;
-        }
-        return isTransient(t.getCause(), depth + 1, visited);
+        return Arrays.stream(t.getSuppressed()).anyMatch(suppressed -> isTransient(suppressed, depth + 1, visited))
+                || isTransient(t.getCause(), depth + 1, visited);
     }
 
     private static boolean matchesClassName(Throwable t) {

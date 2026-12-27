@@ -58,11 +58,7 @@ app/controllers/ApiToolApprovalsController.java | ApiToolApprovalsController.lis
 app/controllers/ApiTtsController.java | ApiTtsController.jvmEntry | collect | 1
 app/controllers/ApiTtsController.java | ApiTtsController.sidecarEntry | collect | 1
 app/controllers/PagedJpqlQuery.java | PagedJpqlQuery.bind | index | 1
-app/jobs/BackgroundProcessSweepJob.java | BackgroundProcessSweepJob.doJob | collect | 1
-app/jobs/BootConsistencyCheck.java | BootConsistencyCheck.reArmOrphans | collect | 1
-app/jobs/TelegramCommandsRegistrationJob.java | TelegramCommandsRegistrationJob.toBotCommands | collect | 1
-app/jobs/TokenizerCalibrationJob.java | TokenizerCalibrationJob.applyCalibrations | fold | 1
-app/jobs/VoiceConversationSweepJob.java | VoiceConversationSweepJob.doJob | collect | 1
+app/jobs/TokenizerCalibrationJob.java | TokenizerCalibrationJob.applyCalibrations | fold | 1 | maybeUpdateMultiplier writes the configuration and logs
 app/llm/ImageTokens.java | ImageTokens.Chars.read | index | 1 | runs once per character of an image encoded as base64
 app/mcp/LoosenedServerPrograms.java | LoosenedServerPrograms.shells | collect | 3
 app/mcp/McpAllowlist.java | McpAllowlist.registerForAllAgents | collect | 2
@@ -81,11 +77,6 @@ app/mcp/McpServerFence.java | McpServerFence.normalize | collect | 1
 app/mcp/McpServerFence.java | McpServerFence.runningProcessesRefusal | collect | 1
 app/mcp/McpServerTool.java | McpServerTool.renderRead | fold | 1
 app/mcp/McpToolDef.java | McpToolDef.jsonToMap | collect | 1
-app/models/JsonCredential.java | JsonCredential.secretValues | collect | 1
-app/models/Memory.java | Memory.searchByTextScored | collect | 1
-app/models/Prompt.java | Prompt.Category.fromValue | match | 1
-app/models/SessionCompaction.java | SessionCompaction.findLive | collect | 1
-app/models/ValueEnum.java | ValueEnum.indexOf | collect | 1
 app/services/AgentDeletionCascade.java | AgentDeletionCascade.workspacesOf | collect | 1
 app/services/AgentService.java | AgentService.configuredModelKeys | collect | 1
 app/services/BackgroundProcesses.java | BackgroundProcesses.hostOf | index | 1
@@ -345,19 +336,9 @@ app/tools/WebSearchTool.java | WebSearchTool.renderMarkdown | index | 1
 app/tools/jev/JevActionSpace.java | JevActionSpace.recent | index | 1
 app/tools/jev/JevRun.java | JevRun.Outcome.appendSteps | index | 1
 app/tools/scrape/ScrapeOutput.java | ScrapeOutput.formatNamed | match | 1
-app/utils/HandoffShell.java | HandoffShell.locate | match | 1
-app/utils/LatencyStats.java | LatencyStats.captureResetPoint | collect | 1
-app/utils/MultiStringMatcher.java | MultiStringMatcher.fillDenseRow | index | 1
-app/utils/MultiStringMatcher.java | MultiStringMatcher.linkFailuresAndFillRows | index | 1
-app/utils/MultiStringMatcher.java | MultiStringMatcher.sortChildren | index | 1
-app/utils/RestartNarrator.java | RestartNarrator.progressJson | index | 1
-app/utils/SandboxHiddenRoots.java | SandboxHiddenRoots.roots | collect | 1
-app/utils/Strings.java | Strings.firstNonBlank | match | 1
-app/utils/SubprocessEnv.java | SubprocessEnv.filteredHostEnv | collect | 1
-app/utils/SubprocessEnv.java | SubprocessEnv.isSensitive | match | 2
-app/utils/TransientErrorClassifier.java | TransientErrorClassifier.isTransient | match | 1
-app/utils/UrlPaths.java | UrlPaths.matches | match | 1
-app/utils/WorkspacePathGuard.java | WorkspacePathGuard.skillSegments | index | 1
+app/utils/MultiStringMatcher.java | MultiStringMatcher.linkFailuresAndFillRows | index | 1 | runs once per character of the strings the matcher holds
+app/utils/MultiStringMatcher.java | MultiStringMatcher.sortChildren | index | 1 | runs once per character of the strings the matcher holds
+app/utils/SandboxHiddenRoots.java | SandboxHiddenRoots.roots | collect | 1 | canonical reads the filesystem to resolve each folder's links
 test/AdjudicationsTest.java | AdjudicationsTest.agreed | index | 1
 test/AdjudicationsTest.java | AdjudicationsTest.configured | collect | 1
 test/AgentOwnRowsScopeTest.java | AgentOwnRowsScopeTest.anAgentsCompressionEventsAreItsOwn | collect | 1

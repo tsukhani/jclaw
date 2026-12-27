@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.stream.IntStream;
 
 /**
  * Answers the Restart panel's progress route while no JClaw JVM serves the browser. {@code jclaw.sh restart}
@@ -373,12 +374,12 @@ public final class RestartNarrator {
         var json = new StringBuilder("{\"source\":\"narrator\",\"state\":").append(quote(progress.state()))
                 .append(",\"failure\":").append(progress.failure().isEmpty() ? "null" : quote(progress.failure()))
                 .append(",\"steps\":[");
-        for (int i = 0; i < progress.steps().size(); i++) {
+        IntStream.range(0, progress.steps().size()).forEach(i -> {
             var step = progress.steps().get(i);
             if (i > 0) json.append(',');
             json.append("{\"id\":").append(quote(step.id())).append(",\"label\":").append(quote(step.label()))
                     .append(",\"state\":").append(quote(step.state())).append(",\"seconds\":").append(step.seconds()).append('}');
-        }
+        });
         return json.append("],\"services\":null}").toString();
     }
 
