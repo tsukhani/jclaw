@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Predicate;
 
 /**
  * Strict end-to-end scoring of extraction runs against the case labels (JCLAW-1356, JCLAW-1366), from what
@@ -158,12 +159,10 @@ public final class GraphEvalScorer {
         for (var entry : configuration.relations().entrySet()) {
             var type = entry.getKey();
             var outcome = at.at(run, entry.getValue(), classes);
-            for (var c : outcome.relations()) {
-                if (c.type().equals(type) && spans.contains(c.from()) && spans.contains(c.to())) relations.add(c);
-            }
-            for (var c : outcome.denials()) {
-                if (c.type().equals(type) && spans.contains(c.from()) && spans.contains(c.to())) denials.add(c);
-            }
+            Predicate<Statements.Claim> written =
+                    c -> c.type().equals(type) && spans.contains(c.from()) && spans.contains(c.to());
+            relations.addAll(outcome.relations().stream().filter(written).toList());
+            denials.addAll(outcome.denials().stream().filter(written).toList());
         }
         return new Statements.Outcome(false, terms.terms(), relations, denials, conflict);
     }

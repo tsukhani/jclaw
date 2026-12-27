@@ -31,6 +31,9 @@ import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 
 /**
  * Resolves one typed mention to a Term (JCLAW-1370): owner, identifier key, canonical key, fuzzy match, then a
@@ -265,8 +268,7 @@ public final class EntityResolver {
 
     /** Positions ordered by value descending, a null last, ties by position. */
     public static List<Long> signalOrder(List<@Nullable Double> values) {
-        var out = new ArrayList<Long>();
-        for (long i = 0; i < values.size(); i++) out.add(i);
+        var out = LongStream.range(0, values.size()).boxed().collect(Collectors.toCollection(ArrayList::new));
         out.sort((a, b) -> {
             var x = values.get(a.intValue());
             var y = values.get(b.intValue());
@@ -292,8 +294,8 @@ public final class EntityResolver {
     }
 
     private static Set<String> optionIds(int options) {
-        var ids = new LinkedHashSet<String>();
-        for (int i = 1; i <= options; i++) ids.add("t" + i);
+        var ids = IntStream.rangeClosed(1, options).mapToObj(i -> "t" + i)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
         ids.add(NEW);
         return ids;
     }
@@ -304,7 +306,8 @@ public final class EntityResolver {
      */
     public static JsonObject shortlistQuestion(String wording, String mention, List<Option> options) {
         var criteria = new JsonObject();
-        for (int i = 0; i < options.size(); i++) criteria.addProperty("t" + (i + 1), options.get(i).criterion());
+        IntStream.range(0, options.size())
+                .forEach(i -> criteria.addProperty("t" + (i + 1), options.get(i).criterion()));
         criteria.addProperty(NEW, "None of these, or it cannot be told");
         var instructions = new JsonObject();
         instructions.addProperty("rules", WORDING_SLOT.matcher(wording)

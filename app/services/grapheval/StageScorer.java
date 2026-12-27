@@ -14,6 +14,7 @@ import services.grapheval.GraphCases.Case;
 import services.grapheval.GraphCases.Entity;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -24,6 +25,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Scores each extraction stage with gold swapped in for the stages before it (JCLAW-1356), so a stage's score is its
@@ -395,8 +399,8 @@ public final class StageScorer {
      * is scored over all such entities.
      */
     public static Coverage coverage(List<Case> cases, @Nullable String ownerName) {
-        var bySource = new EnumMap<Source, Count>(Source.class);
-        for (var s : Source.values()) if (s != Source.OPERATOR) bySource.put(s, new Count());
+        var bySource = Arrays.stream(Source.values()).filter(s -> s != Source.OPERATOR).collect(Collectors.toMap(
+                Function.identity(), _ -> new Count(), (_, last) -> last, () -> new EnumMap<>(Source.class)));
         var before = new Count();
         var after = new Count();
         var loadBefore = new Tally();
@@ -457,9 +461,8 @@ public final class StageScorer {
         }
         var clusterOf = new HashMap<String, Integer>();
         var clusters = ExactMatchResolver.resolve(mentions, ownerName);
-        for (int i = 0; i < clusters.size(); i++) {
-            for (var ref : clusters.get(i)) clusterOf.put(ref, i);
-        }
+        IntStream.range(0, clusters.size()).forEach(i -> clusterOf.putAll(clusters.get(i).stream()
+                .collect(Collectors.toUnmodifiableMap(Function.identity(), _ -> i, (_, last) -> last))));
         var seen = new HashSet<Integer>();
         var scored = new ArrayList<Scored>();
         for (var m : mentions) {

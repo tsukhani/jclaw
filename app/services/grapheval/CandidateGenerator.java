@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * The spans of a memory that may name a term, found by fixed rules rather than a model (JCLAW-1356, JCLAW-1357,
@@ -564,7 +565,7 @@ public final class CandidateGenerator {
         var tokens = new ArrayList<>(run);
         run.clear();
         var segment = new ArrayList<Token>();
-        for (int i = 0; i < tokens.size(); i++) {
+        IntStream.range(0, tokens.size()).forEach(i -> {
             var token = tokens.get(i);
             var next = i + 1 < tokens.size() ? tokens.get(i + 1) : null;
             boolean opensName = next != null && !next.connector() && !time(next);
@@ -574,7 +575,7 @@ public final class CandidateGenerator {
             } else {
                 segment.add(token);
             }
-        }
+        });
         closeSegment(segment, implicit, found);
     }
 

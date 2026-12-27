@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.DoubleFunction;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 /**
  * Certifies decision models for graph extraction (JCLAW-1344, JCLAW-1356): every stage and the end-to-end pipeline
@@ -317,11 +318,8 @@ public final class GraphEvalHarness {
         var runWalks = data.stream().map(d -> classWalks(cases, d.e2e(), symmetric)).toList();
         var classes = new ArrayList<ClassWalk>();
         if (!runWalks.isEmpty()) {
-            int count = runWalks.getFirst().size();
-            for (int i = 0; i < count; i++) {
-                int k = i;
-                classes.add(Certifier.combineClass(runWalks.stream().map(w -> w.get(k)).toList()));
-            }
+            IntStream.range(0, runWalks.getFirst().size())
+                    .forEach(k -> classes.add(Certifier.combineClass(runWalks.stream().map(w -> w.get(k)).toList())));
         }
         var config = new Statements.Classes(threshold(classes, GraphEvalScorer.STATUS),
                 threshold(classes, GraphEvalScorer.TIME), threshold(classes, GraphEvalScorer.NEGATIVE), null);
@@ -329,12 +327,11 @@ public final class GraphEvalHarness {
         var walks = grids.stream().map(g -> Certifier.walk(g, recallFloor)).toList();
         var threshold = Certifier.combine(walks).threshold();
         double listedAt = threshold == null ? LISTING_FLOOR : threshold;
-        var reports = new ArrayList<RunReport>();
-        for (int r = 0; r < data.size(); r++) {
+        var reports = IntStream.range(0, data.size()).mapToObj(r -> {
             var d = data.get(r);
-            reports.add(new RunReport(r + 1, d.stages(), runWalks.get(r), grids.get(r), walks.get(r),
-                    counts(cases, d, symmetric, listedAt, config, classes)));
-        }
+            return new RunReport(r + 1, d.stages(), runWalks.get(r), grids.get(r), walks.get(r),
+                    counts(cases, d, symmetric, listedAt, config, classes));
+        }).toList();
         var certificate = new Certificate(threshold, classes, schema.fingerprint(),
                 ExtractionPipeline.fingerprint(schema));
         return new Scoring(reports, classes, config, threshold, listedAt, certificate);
@@ -397,8 +394,7 @@ public final class GraphEvalHarness {
      */
     static @Nullable Double reweighted(List<Case> cases, List<CaseRun> e2e, Set<String> symmetric, double t,
                                        Statements.Classes config) {
-        var groups = new ArrayList<List<Case>>();
-        for (int i = 0; i <= STRATA.size(); i++) groups.add(new ArrayList<>());
+        var groups = IntStream.rangeClosed(0, STRATA.size()).<List<Case>>mapToObj(_ -> new ArrayList<>()).toList();
         for (var c : cases) {
             int at = STRATA.size();
             for (int i = 0; i < STRATA.size(); i++) {

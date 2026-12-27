@@ -41,6 +41,8 @@ import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * The decision half of the graph-extraction design (JCLAW-1344, JCLAW-1356, JCLAW-1357, JCLAW-1365). Code finds the
@@ -349,10 +351,8 @@ public final class ExtractionPipeline {
          * confidence: the one place an unstated answer declines a relation.
          */
         public static List<Decision> vetoed(CaseRun run) {
-            var unstated = new HashSet<List<String>>();
-            for (var d : run.stage(STATUS)) {
-                if (UNSTATED.equals(d.choice())) unstated.add(Arrays.asList(d.from(), d.to()));
-            }
+            var unstated = run.stage(STATUS).stream().filter(d -> UNSTATED.equals(d.choice()))
+                    .map(d -> Arrays.asList(d.from(), d.to())).collect(Collectors.toUnmodifiableSet());
             return run.stage(RELATION).stream()
                     .filter(d -> !d.failed() && unstated.contains(Arrays.asList(d.from(), d.to()))).toList();
         }
@@ -383,10 +383,8 @@ public final class ExtractionPipeline {
     public static CaseRun run(OntologySchema schema, String caseId, String text, List<Candidate> candidates,
                               String model, Decider decider, Inputs inputs) {
         var voice = inputs.voice();
-        var counts = new LinkedHashMap<String, Integer>();
-        for (var stage : List.of(OVERLAP, LINEAGE, TERM, TENSE, RELATION, NEGATION, OCCURS, STATUS, SLOT)) {
-            counts.put(stage, 0);
-        }
+        var counts = Stream.of(OVERLAP, LINEAGE, TERM, TENSE, RELATION, NEGATION, OCCURS, STATUS, SLOT)
+                .collect(Collectors.toMap(Function.identity(), _ -> 0, (_, last) -> last, LinkedHashMap::new));
         Set<Request> sent = ConcurrentHashMap.newKeySet();
         var decisions = new ArrayList<Decision>();
         var typed = new ArrayList<Typed>();
@@ -562,13 +560,11 @@ public final class ExtractionPipeline {
     private record OverlapStage(List<List<String>> groups, Map<String, JsonObject> questions,
                                 List<Set<String>> ids) {
         List<Overlap> read(Map<String, Answer> answers) {
-            var out = new ArrayList<Overlap>();
-            for (int i = 0; i < groups.size(); i++) {
+            return IntStream.range(0, groups.size()).mapToObj(i -> {
                 var spans = groups.get(i);
-                out.add(new Overlap(spans, decision(OVERLAP, String.join(" | ", spans), null, null,
-                        answers.get("o" + i), ids.get(i))));
-            }
-            return out;
+                return new Overlap(spans, decision(OVERLAP, String.join(" | ", spans), null, null,
+                        answers.get("o" + i), ids.get(i)));
+            }).toList();
         }
     }
 
@@ -576,30 +572,25 @@ public final class ExtractionPipeline {
         var groups = overlapGroups(candidates);
         var questions = new LinkedHashMap<String, JsonObject>();
         var ids = new ArrayList<Set<String>>();
-        for (int i = 0; i < groups.size(); i++) {
+        IntStream.range(0, groups.size()).forEach(i -> {
             var spans = groups.get(i);
             questions.put("o" + i, overlapQuestion(spans));
             var options = new LinkedHashSet<>(spans);
             options.add(NEITHER);
             ids.add(options);
-        }
+        });
         return new OverlapStage(groups, questions, ids);
     }
 
     /** The spans of each connected set of two or more overlapping candidates, in text order. */
     static List<List<String>> overlapGroups(List<Candidate> candidates) {
         int n = candidates.size();
-        var parent = new int[n];
-        for (int i = 0; i < n; i++) parent[i] = i;
-        for (int i = 0; i < n; i++) {
-            for (int j = i + 1; j < n; j++) {
-                if (candidates.get(i).overlaps(candidates.get(j))) parent[root(parent, i)] = root(parent, j);
-            }
-        }
-        var groups = new LinkedHashMap<Integer, List<String>>();
-        for (int i = 0; i < n; i++) {
-            groups.computeIfAbsent(root(parent, i), _ -> new ArrayList<>()).add(candidates.get(i).span());
-        }
+        var parent = IntStream.range(0, n).toArray();
+        IntStream.range(0, n).forEach(i -> IntStream.range(i + 1, n).forEach(j -> {
+            if (candidates.get(i).overlaps(candidates.get(j))) parent[root(parent, i)] = root(parent, j);
+        }));
+        var groups = IntStream.range(0, n).boxed().collect(Collectors.groupingBy(i -> root(parent, i), LinkedHashMap::new,
+                Collectors.mapping(i -> candidates.get(i).span(), Collectors.toUnmodifiableList())));
         return groups.values().stream().filter(g -> g.size() > 1).toList();
     }
 
@@ -618,7 +609,7 @@ public final class ExtractionPipeline {
         var termIds = new LinkedHashSet<>(schema.termTypes().keySet());
         termIds.add(NOT_AN_ENTITY);
         var questions = new LinkedHashMap<String, JsonObject>();
-        for (int i = 0; i < spans.size(); i++) questions.put("m" + i, termQuestion(schema, spans.get(i)));
+        IntStream.range(0, spans.size()).forEach(i -> questions.put("m" + i, termQuestion(schema, spans.get(i))));
         return new Stage(questions, answers -> {
             var out = new ArrayList<Decision>();
             for (int i = 0; i < spans.size(); i++) {
@@ -670,7 +661,7 @@ public final class ExtractionPipeline {
                                            BiPredicate<String, String> asks, int[] pruned,
                                            BiPredicate<String, String> relationAsked) {
         var out = new ArrayList<List<Asked>>();
-        for (int i = 0; i < terms.size(); i++) {
+        IntStream.range(0, terms.size()).forEach(i -> {
             for (int j = i + 1; j < terms.size(); j++) {
                 var a = terms.get(i);
                 var b = terms.get(j);
@@ -696,7 +687,7 @@ public final class ExtractionPipeline {
                 }
                 if (askedPair && !asked.isEmpty()) out.add(asked);
             }
-        }
+        });
         return out;
     }
 
@@ -777,10 +768,10 @@ public final class ExtractionPipeline {
                 (relation, fromType) -> schema.effectiveStatuses(relation, fromType).contains(DENIED))
                 .forEach(flat::addAll);
         var questions = new LinkedHashMap<String, JsonObject>();
-        for (int i = 0; i < flat.size(); i++) {
+        IntStream.range(0, flat.size()).forEach(i -> {
             var q = flat.get(i);
             questions.put("n" + i, negationQuestion(schema, q.relation(), q.from(), q.to()));
-        }
+        });
         return new Stage(questions, answers -> {
             var out = new ArrayList<Decision>();
             for (int i = 0; i < flat.size(); i++) {
@@ -835,10 +826,10 @@ public final class ExtractionPipeline {
         var asked = kept.stream()
                 .filter(k -> schema.effectiveStatuses(k.type(), k.fromType()).contains(ENDED)).toList();
         var questions = new LinkedHashMap<String, JsonObject>();
-        for (int i = 0; i < asked.size(); i++) {
+        IntStream.range(0, asked.size()).forEach(i -> {
             var k = asked.get(i);
             questions.put("s" + i, statusQuestion(schema, k.type(), k.from(), k.to(), voice));
-        }
+        });
         var ids = Set.of(HOLDS, ENDED, UNSTATED);
         return new Stage(questions, answers -> {
             var out = new ArrayList<Decision>();
@@ -896,8 +887,8 @@ public final class ExtractionPipeline {
 
     /** Each slot decision floored at the confidence of its relation's status decision, when one was asked. */
     private static List<Decision> floorSlots(List<Decision> slots, List<Decision> statuses) {
-        var confidence = new HashMap<List<String>, Double>();
-        for (var s : statuses) confidence.put(Arrays.asList(s.from(), s.to()), s.confidence());
+        var confidence = statuses.stream().collect(Collectors.toMap(s -> Arrays.asList(s.from(), s.to()),
+                Decision::confidence, (_, last) -> last, HashMap::new));
         return slots.stream().map(d -> {
             var c = confidence.get(Arrays.asList(d.from(), d.to()));
             return c == null ? d : d.withFloor(Math.min(d.floor(), c));
@@ -912,7 +903,7 @@ public final class ExtractionPipeline {
                                          Decider decider) {
         var ids = Set.of(RESTATEMENT, UPDATE, CORRECTION);
         var out = new ArrayList<Decision>();
-        for (int i = 0; i < predecessors.size(); i++) {
+        IntStream.range(0, predecessors.size()).forEach(i -> {
             var p = predecessors.get(i);
             var state = new JsonObject();
             state.addProperty("memory", text);
@@ -920,7 +911,7 @@ public final class ExtractionPipeline {
             var key = "l" + i;
             var answers = ask(model, state, Map.of(key, lineageQuestion()), decider);
             out.add(decision(LINEAGE, caseId + " <- " + p.id(), caseId, p.id(), answers.get(key), ids));
-        }
+        });
         return out;
     }
 
@@ -1270,10 +1261,9 @@ public final class ExtractionPipeline {
                         }
                     }
                     if (schema.validAllowed(relation, from)) {
-                        for (var kind : List.of(TemporalExpressions.Kind.DAY, TemporalExpressions.Kind.DURATION,
-                                TemporalExpressions.Kind.RANGE)) {
-                            out.add(pair + " " + slotQuestion(schema, relation, "X", "Y", kind, "D"));
-                        }
+                        out.addAll(Stream.of(TemporalExpressions.Kind.DAY, TemporalExpressions.Kind.DURATION,
+                                        TemporalExpressions.Kind.RANGE)
+                                .map(kind -> pair + " " + slotQuestion(schema, relation, "X", "Y", kind, "D")).toList());
                     }
                 }
             }

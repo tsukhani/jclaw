@@ -150,10 +150,8 @@ public final class GraphCases {
 
         /** The entity a span names: by mention or alias, or the operator for "the user" in any case. */
         public @Nullable Entity entityAt(String span) {
-            for (var e : entities) {
-                if (e.answersTo(span)) return e;
-            }
-            return span.equalsIgnoreCase(IMPLICIT_OPERATOR_SPAN) ? entity(OPERATOR) : null;
+            return entities.stream().filter(e -> e.answersTo(span)).findFirst()
+                    .orElseGet(() -> span.equalsIgnoreCase(IMPLICIT_OPERATOR_SPAN) ? entity(OPERATOR) : null);
         }
 
         /** The positive (holds, ended or unasserted) label from one id to another, either way round when symmetric. */

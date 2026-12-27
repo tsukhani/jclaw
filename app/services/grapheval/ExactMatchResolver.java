@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Clusters typed mentions across memories by type plus canonical key, or by identifier key for a URL, path, ticket
@@ -59,9 +60,7 @@ public final class ExactMatchResolver {
     /** Berries to berry, glasses to glass, oat milks to oat milk; bus, analysis and glass stay. No dictionary. */
     static String singular(String token) {
         if (token.length() > 3 && token.endsWith("ies")) return token.substring(0, token.length() - 3) + "y";
-        for (var ending : List.of("sses", "xes", "ches", "shes")) {
-            if (token.endsWith(ending)) return token.substring(0, token.length() - 2);
-        }
+        if (Stream.of("sses", "xes", "ches", "shes").anyMatch(token::endsWith)) return token.substring(0, token.length() - 2);
         if (token.length() > 1 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us")
                 && !token.endsWith("is")) {
             return token.substring(0, token.length() - 1);

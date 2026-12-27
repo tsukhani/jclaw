@@ -31,6 +31,7 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static utils.GsonHolder.GSON;
 
@@ -64,10 +65,8 @@ public record StoredRun(String split, String model, String digest, String schema
             if (p.stages().isJsonObject() && p.stages().getAsJsonObject().has("failures")) {
                 n += p.stages().getAsJsonObject().get("failures").getAsInt();
             }
-            for (var r : p.cases()) n += failed(r);
-            for (var chain : p.chains()) {
-                for (var r : chain) n += failed(r);
-            }
+            n += Stream.concat(p.cases().stream(), p.chains().stream().flatMap(List::stream))
+                    .mapToInt(StoredRun::failed).sum();
         }
         return n;
     }

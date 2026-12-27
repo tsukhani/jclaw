@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 /**
  * Turns one memory's statements into graph records (JCLAW-1367): one Term per term id and one Relation per relation
@@ -109,19 +110,13 @@ public final class StatementRecords {
      */
     public static Facts fromStatements(Statements.Outcome terms, List<Statements.Claim> relations,
                                        List<Statements.Claim> denials, UnaryOperator<String> termId) {
-        var termFacts = new ArrayList<TermFact>();
-        for (var t : terms.terms()) {
-            termFacts.add(new TermFact(termId.apply(t.span()), t.span(), t.type(), t.confidence(), t.occurs()));
-        }
-        var claims = new ArrayList<ClaimFact>();
-        for (var c : relations) {
-            claims.add(new ClaimFact(termId.apply(c.from()), c.type(), termId.apply(c.to()), c.status(), c.valid(),
-                    c.valence(), c.confidence()));
-        }
-        for (var c : denials) {
-            claims.add(new ClaimFact(termId.apply(c.from()), c.type(), termId.apply(c.to()), Status.DENIED, c.valid(),
-                    null, c.confidence()));
-        }
+        var termFacts = terms.terms().stream()
+                .map(t -> new TermFact(termId.apply(t.span()), t.span(), t.type(), t.confidence(), t.occurs())).toList();
+        var claims = Stream.concat(
+                relations.stream().map(c -> new ClaimFact(termId.apply(c.from()), c.type(), termId.apply(c.to()),
+                        c.status(), c.valid(), c.valence(), c.confidence())),
+                denials.stream().map(c -> new ClaimFact(termId.apply(c.from()), c.type(), termId.apply(c.to()),
+                        Status.DENIED, c.valid(), null, c.confidence()))).toList();
         return new Facts(termFacts, claims);
     }
 

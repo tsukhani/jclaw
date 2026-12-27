@@ -284,12 +284,10 @@ public final class CertificationRun {
                                     List<GraphEvalScorer.GateRecord> inScope) {
         var texts = new HashMap<String, String>();
         cases.forEach(c -> texts.put(c.id(), c.text()));
-        var records = new ArrayList<GraphEvalScorer.GateRecord>();
-        for (var r : inScope) {
-            if (!r.agreed() || book.sampled(r)) records.add(r);
-        }
-        records.sort((a, b) -> a.caseId().equals(b.caseId()) ? a.record().compareTo(b.record())
-                : a.caseId().compareTo(b.caseId()));
+        var records = inScope.stream().filter(r -> !r.agreed() || book.sampled(r))
+                .sorted((a, b) -> a.caseId().equals(b.caseId()) ? a.record().compareTo(b.record())
+                        : a.caseId().compareTo(b.caseId()))
+                .toList();
         var out = new JsonArray();
         for (var r : records) {
             var o = new JsonObject();

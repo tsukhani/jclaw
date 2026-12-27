@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.SplittableRandom;
+import java.util.stream.IntStream;
 
 /**
  * The memory-clustered {@link GateBounds} (JCLAW-1369, option A): the sampled unit is the writing memory, so n is the
@@ -73,7 +74,7 @@ public final class MemoryBounds implements GateBounds {
         double point = (double) right / gold;
         var random = new SplittableRandom(BOOTSTRAP_SEED);
         var ratios = new double[RESAMPLES];
-        for (int r = 0; r < RESAMPLES; r++) {
+        IntStream.range(0, RESAMPLES).forEach(r -> {
             long sumRight = 0;
             long sumGold = 0;
             for (int i = 0; i < memories.length; i++) {
@@ -82,7 +83,7 @@ public final class MemoryBounds implements GateBounds {
                 sumGold += m.gold();
             }
             ratios[r] = (double) sumRight / sumGold;
-        }
+        });
         Arrays.sort(ratios);
         int at = Math.min(RESAMPLES - 1, (int) Math.floor(tail * RESAMPLES));
         return Math.min(ratios[at], point);

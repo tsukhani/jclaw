@@ -37,7 +37,6 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -47,6 +46,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Runs the sequence set (JCLAW-1367): each chain through the production pipeline memory by memory, every question
@@ -135,16 +136,12 @@ public final class SequenceHarness {
         for (int r = 0; r < runs; r++) {
             for (var m : models) {
                 int p = pass++;
-                for (int c = 0; c < chains.size(); c++) {
-                    int chainIndex = c;
-                    tasks.add(() -> {
-                        progress.caseStarted(p);
-                        var asked = ask(schema, set.ownerName(), chains.get(chainIndex), chainIndex, m.name(),
-                                m.decider(), zone);
-                        progress.caseFinished(p, failed(asked));
-                        return asked;
-                    });
-                }
+                IntStream.range(0, chains.size()).forEach(c -> tasks.add(() -> {
+                    progress.caseStarted(p);
+                    var asked = ask(schema, set.ownerName(), chains.get(c), c, m.name(), m.decider(), zone);
+                    progress.caseFinished(p, failed(asked));
+                    return asked;
+                }));
             }
         }
         var results = FanOut.run(tasks, concurrency);
@@ -168,10 +165,8 @@ public final class SequenceHarness {
     public static ModelReport scoreAt(OntologySchema schema, List<Chain> chains, String model,
                                       List<List<List<CaseRun>>> runs, Configuration configuration, double start,
                                       @Nullable SequenceSpotCheck spotCheck, ZoneId zone, GateBounds bounds) {
-        var runReports = new ArrayList<RunReport>();
-        for (int r = 0; r < runs.size(); r++) {
-            runReports.add(score(schema, chains, runs.get(r), r, configuration, start, zone, bounds));
-        }
+        var runReports = IntStream.range(0, runs.size())
+                .mapToObj(r -> score(schema, chains, runs.get(r), r, configuration, start, zone, bounds)).toList();
         var walks = runReports.stream().map(RunReport::lineage).toList();
         var lineage = runs.size() == 1 ? walks.getFirst() : SequenceScorer.combineLineage(walks);
         var state = lineage.state();
@@ -192,7 +187,7 @@ public final class SequenceHarness {
         if (ownerName != null) known.add(ownerName);
         var out = new ArrayList<CaseRun>();
         var memories = chain.memories();
-        for (int i = 0; i < memories.size(); i++) {
+        IntStream.range(0, memories.size()).forEach(i -> {
             var memory = memories.get(i);
             var labels = memory.labels();
             long id = syntheticId(chainIndex, i);
@@ -205,11 +200,10 @@ public final class SequenceHarness {
                     dates(resolver, id, labels.text(), labels.capturedAt()), predecessors, false, id);
             var run = ExtractionPipeline.run(schema, memory.id(), labels.text(),
                     CandidateGenerator.generate(labels.text(), known, ownerName), model, decider, inputs);
-            for (var d : run.stage(ExtractionPipeline.TERM)) {
-                if (d.writes(ExtractionPipeline.KEPT)) known.add(d.subject());
-            }
+            known.addAll(run.stage(ExtractionPipeline.TERM).stream().filter(d -> d.writes(ExtractionPipeline.KEPT))
+                    .map(Decision::subject).toList());
             out.add(run);
-        }
+        });
         return out;
     }
 
@@ -229,10 +223,8 @@ public final class SequenceHarness {
             long id = syntheticId(chainIndex, i);
             var stamp = stamp(chain, i, zone);
             var retirement = Retirement.of(stamp, id);
-            var retirements = new HashMap<String, Retirement>();
-            for (var predId : memory.supersedes().keySet()) {
-                retirements.put(source(chainIndex, chain, predId), retirement);
-            }
+            var retirements = memory.supersedes().keySet().stream().collect(Collectors.toMap(
+                    predId -> source(chainIndex, chain, predId), _ -> retirement, (_, last) -> last, HashMap::new));
             records = GraphWithdrawal.retire(records, retirements).records();
 
             var run = variant == Variant.GOLD_CLAIMS_GOLD_LINEAGE ? null : runs.get(i);
@@ -240,10 +232,8 @@ public final class SequenceHarness {
                 out.add(records);
                 continue;
             }
-            var withEvidence = new HashSet<String>();
-            for (var r : records) {
-                if (r instanceof Evidence e) withEvidence.add(e.source());
-            }
+            var withEvidence = records.stream().filter(Evidence.class::isInstance).map(Evidence.class::cast)
+                    .map(Evidence::source).collect(Collectors.toUnmodifiableSet());
             var decisions = new LinkedHashMap<String, LineageDecision>();
             if (run == null) {
                 memory.supersedes().forEach((predId, lineage) -> {
@@ -319,7 +309,7 @@ public final class SequenceHarness {
                                      Variant variant, Configuration configuration, @Nullable Double threshold,
                                      ZoneId zone) {
         var answers = new ArrayList<Answered>();
-        for (int c = 0; c < chains.size(); c++) {
+        IntStream.range(0, chains.size()).forEach(c -> {
             var chain = chains.get(c);
             var sets = replay(schema, chain, c, runs.get(c), variant, configuration, threshold, zone);
             var last = sets.isEmpty() ? List.<OntologyRecord>of() : sets.getLast();
@@ -327,7 +317,7 @@ public final class SequenceHarness {
                 var a = probe(schema, chain, p, last, zone);
                 answers.add(new Answered(p.truth(), p.assumed(), a.truth(), a.assumed()));
             }
-        }
+        });
         return SequenceScorer.timeline(answers);
     }
 
@@ -336,10 +326,8 @@ public final class SequenceHarness {
                                               List<List<CaseRun>> first, int concurrency, ZoneId zone) {
         var sample = new ArrayList<Integer>();
         for (int c = 0; c < set.chains().size(); c += CaseMeasurement.SPOT_CHECK_STRIDE) sample.add(c);
-        var tasks = new ArrayList<Callable<List<CaseRun>>>();
-        for (int c : sample) {
-            tasks.add(() -> ask(schema, set.ownerName(), set.chains().get(c), c, m.name(), m.decider(), zone));
-        }
+        var tasks = sample.stream().<Callable<List<CaseRun>>>map(
+                c -> () -> ask(schema, set.ownerName(), set.chains().get(c), c, m.name(), m.decider(), zone)).toList();
         var again = FanOut.run(tasks, concurrency);
         int decisions = 0;
         int differing = 0;
@@ -373,7 +361,7 @@ public final class SequenceHarness {
     private static AnchorResolver.Lookup lookup(Chain chain, int chainIndex, ZoneId zone) {
         var nodes = new HashMap<Long, AnchorResolver.Node>();
         var memories = chain.memories();
-        for (int i = 0; i < memories.size(); i++) {
+        IntStream.range(0, memories.size()).forEach(i -> {
             var memory = memories.get(i);
             var labels = memory.labels();
             var linked = new LinkedHashSet<String>(memory.supersedes().keySet());
@@ -386,7 +374,7 @@ public final class SequenceHarness {
             var message = memory.message();
             nodes.put(syntheticId(chainIndex, i), new AnchorResolver.Node(labels.text(), labels.capturedAt(),
                     message != null ? message : labels.text(), !memory.derivedFrom().isEmpty(), predecessors));
-        }
+        });
         return id -> Optional.ofNullable(nodes.get(id));
     }
 
@@ -418,10 +406,8 @@ public final class SequenceHarness {
                                     Configuration configuration) {
         var classes = configuration.statementClasses();
         var terms = Statements.at(run, configuration.terms(), classes);
-        var recorded = new HashMap<String, String>();
-        for (var r : records) {
-            if (r instanceof Term t) recorded.put(t.id(), t.type());
-        }
+        var recorded = records.stream().filter(Term.class::isInstance).map(Term.class::cast)
+                .collect(Collectors.toMap(Term::id, Term::type, (_, last) -> last, HashMap::new));
         var termIds = new HashMap<String, String>();
         for (var t : terms.terms()) {
             var entity = labels.entityAt(t.span());
@@ -439,12 +425,8 @@ public final class SequenceHarness {
         var denials = new ArrayList<Statements.Claim>();
         configuration.relations().forEach((type, threshold) -> {
             var at = Statements.at(run, threshold, classes);
-            for (var c : at.relations()) {
-                if (between(c, type, termIds.keySet())) relations.add(c);
-            }
-            for (var c : at.denials()) {
-                if (between(c, type, termIds.keySet())) denials.add(c);
-            }
+            relations.addAll(at.relations().stream().filter(c -> between(c, type, termIds.keySet())).toList());
+            denials.addAll(at.denials().stream().filter(c -> between(c, type, termIds.keySet())).toList());
         });
         return StatementRecords.fromStatements(terms, relations, denials,
                 span -> Objects.requireNonNull(termIds.get(span), "a written span has a term id"));

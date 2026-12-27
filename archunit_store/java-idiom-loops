@@ -148,51 +148,7 @@ app/services/compression/CodeCompressor.java | CodeCompressor.lineStarts | index
 app/services/compression/TextCompressor.java | TextCompressor.jaccard | fold | 1 | runs once per word for every pair of sentences it compares
 app/services/compression/TextCompressor.java | TextCompressor.tokenize | collect | 1 | runs once per word of the text it compresses
 app/services/decision/OllamaDecision.java | OllamaDecision.status | collect | 2 | describe reads each model from Ollama
-app/services/grapheval/CandidateGenerator.java | CandidateGenerator.close | index | 1
-app/services/grapheval/CaseMeasurement.java | CaseMeasurement.measure | collect | 1
-app/services/grapheval/CertificationRun.java | CertificationRun.sheet | collect | 1
-app/services/grapheval/Certifier.java | Certifier.noiseRate | match | 1
-app/services/grapheval/CoverageReport.java | CoverageReport.confusions | collect | 1
-app/services/grapheval/EntityResolver.java | EntityResolver.optionIds | index | 1
-app/services/grapheval/EntityResolver.java | EntityResolver.shortlistQuestion | index | 1
-app/services/grapheval/EntityResolver.java | EntityResolver.signalOrder | index | 1
-app/services/grapheval/EvalProgress.java | EvalProgress.plan | index | 1
-app/services/grapheval/ExactMatchResolver.java | ExactMatchResolver.singular | match | 1
-app/services/grapheval/ExtractionPipeline.java | ExtractionPipeline.OverlapStage.read | index | 1
-app/services/grapheval/ExtractionPipeline.java | ExtractionPipeline.Records.vetoed | collect | 1
-app/services/grapheval/ExtractionPipeline.java | ExtractionPipeline.fingerprintQuestions | collect | 1
-app/services/grapheval/ExtractionPipeline.java | ExtractionPipeline.floorSlots | collect | 1
-app/services/grapheval/ExtractionPipeline.java | ExtractionPipeline.lineage | index | 1
-app/services/grapheval/ExtractionPipeline.java | ExtractionPipeline.negationStage | index | 1
-app/services/grapheval/ExtractionPipeline.java | ExtractionPipeline.overlapGroups | index | 3
-app/services/grapheval/ExtractionPipeline.java | ExtractionPipeline.overlapStage | index | 1
-app/services/grapheval/ExtractionPipeline.java | ExtractionPipeline.pairs | index | 1
-app/services/grapheval/ExtractionPipeline.java | ExtractionPipeline.run | collect | 1
-app/services/grapheval/ExtractionPipeline.java | ExtractionPipeline.statusStage | index | 1
-app/services/grapheval/ExtractionPipeline.java | ExtractionPipeline.typeStage | index | 1
-app/services/grapheval/GraphCases.java | GraphCases.Case.entityAt | match | 1
-app/services/grapheval/GraphEvalHarness.java | GraphEvalHarness.reweighted | index | 1
-app/services/grapheval/GraphEvalHarness.java | GraphEvalHarness.scoring | index | 2
-app/services/grapheval/GraphEvalScorer.java | GraphEvalScorer.configured | collect | 2
-app/services/grapheval/MemoryBounds.java | MemoryBounds.recallLower | index | 1
-app/services/grapheval/SequenceHarness.java | SequenceHarness.answers | index | 1
-app/services/grapheval/SequenceHarness.java | SequenceHarness.ask | collect | 1
-app/services/grapheval/SequenceHarness.java | SequenceHarness.ask | index | 1
-app/services/grapheval/SequenceHarness.java | SequenceHarness.lookup | index | 1
-app/services/grapheval/SequenceHarness.java | SequenceHarness.modelFacts | collect | 3
-app/services/grapheval/SequenceHarness.java | SequenceHarness.replay | collect | 2
-app/services/grapheval/SequenceHarness.java | SequenceHarness.scoreAt | index | 1
-app/services/grapheval/SequenceHarness.java | SequenceHarness.spotCheck | collect | 1
-app/services/grapheval/SequenceHarness.java | SequenceHarness.timeline | index | 1
-app/services/grapheval/Sequencer.java | Sequencer.requirement | collect | 1
-app/services/grapheval/Sequencer.java | Sequencer.sequence | collect | 1
-app/services/grapheval/StageScorer.java | StageScorer.coverage | collect | 1
-app/services/grapheval/StageScorer.java | StageScorer.resolution | index | 1
-app/services/grapheval/StatementRecords.java | StatementRecords.fromStatements | collect | 3
-app/services/grapheval/StoredRun.java | StoredRun.failedDecisions | fold | 1
-app/services/grapheval/V2Scoring.java | V2Scoring.evaluation | collect | 1
-app/services/grapheval/V2Scoring.java | V2Scoring.tallies | index | 1
-app/services/grapheval/V2Scoring.java | V2Scoring.worst | collect | 1
+app/services/grapheval/Certifier.java | Certifier.noiseRate | match | 1 | a match that wrote nothing answers null, which must end the outer loop too
 app/services/pdf/ArabicShaping.java | ArabicShaping.needed | match | 1 | runs once per character of the text it draws
 app/services/pdf/FontLibrary.java | FontLibrary.covering | match | 1 | runs once per character the bundled font lacks, and covers opens a font file it has not read yet
 app/services/pdf/InlineText.java | InlineText.<init> | index | 1 | runs once per character of the text it draws

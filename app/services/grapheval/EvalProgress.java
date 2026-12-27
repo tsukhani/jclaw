@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /**
  * Progress of a certification run (JCLAW-1359): a {@code pass} event when one model finishes one run over the case
@@ -50,9 +51,9 @@ public final class EvalProgress {
         this.runs = runs;
         this.cases = cases;
         passes.clear();
-        for (int r = 1; r <= runs; r++) {
+        IntStream.rangeClosed(1, runs).forEach(r -> {
             for (var m : models) passes.add(new Pass(m, r));
-        }
+        });
     }
 
     synchronized void caseStarted(int pass) {

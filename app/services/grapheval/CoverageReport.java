@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * How much of what the held-out memories say the schema covers (JCLAW-1374), from their coverage labels and, per
@@ -90,8 +91,8 @@ public final class CoverageReport {
      * gold Project, System or Artifact mention, matched as the stage scorer matches it.
      */
     public static List<Confusion> confusions(List<HeldCase> cases, Map<String, List<StageRun>> byModel) {
-        var byId = new HashMap<String, Case>();
-        for (var h : counted(cases)) byId.put(String.valueOf(h.memoryId()), h.labels());
+        var byId = counted(cases).stream().collect(Collectors.toMap(h -> String.valueOf(h.memoryId()), HeldCase::labels,
+                (_, last) -> last, HashMap::new));
         var out = new ArrayList<Confusion>();
         byModel.forEach((model, runs) -> {
             var rows = new LinkedHashMap<String, Map<String, Integer>>();

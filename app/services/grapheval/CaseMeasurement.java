@@ -131,15 +131,13 @@ public final class CaseMeasurement {
         for (int r = 0; r < runs; r++) {
             for (var m : models) {
                 int p = pass++;
-                for (var c : cases) {
-                    tasks.add(() -> {
-                        progress.caseStarted(p);
-                        var result = askCase(schema, c, m, knownNames,
-                                inputs(c, ownerName, pairFilter, held.get(c.id())));
-                        progress.caseFinished(p, failures(result));
-                        return result;
-                    });
-                }
+                tasks.addAll(cases.stream().<Callable<CaseResult>>map(c -> () -> {
+                    progress.caseStarted(p);
+                    var result = askCase(schema, c, m, knownNames,
+                            inputs(c, ownerName, pairFilter, held.get(c.id())));
+                    progress.caseFinished(p, failures(result));
+                    return result;
+                }).toList());
             }
         }
         var results = FanOut.run(tasks, concurrency);

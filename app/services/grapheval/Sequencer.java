@@ -17,6 +17,7 @@ import java.util.TreeMap;
 import java.util.function.DoubleFunction;
 import java.util.function.Function;
 import java.util.function.ToIntFunction;
+import java.util.stream.Collectors;
 
 import static services.grapheval.Certifier.CERTIFIED;
 import static services.grapheval.Certifier.LABELS_NEED_FIXING;
@@ -230,10 +231,8 @@ public final class Sequencer {
         }
         var backOff = new ArrayList<BackOff>();
         while (true) {
-            var enabled = new TreeMap<String, Double>();
-            for (var g : relations) {
-                if (g.state().equals(ON)) enabled.put(g.name(), Objects.requireNonNull(g.threshold()));
-            }
+            var enabled = relations.stream().filter(g -> g.state().equals(ON)).collect(Collectors.toMap(Gate::name,
+                    g -> Objects.requireNonNull(g.threshold()), (_, last) -> last, TreeMap::new));
             var base = new Configuration(termsAt, enabled, new TreeMap<>());
             var walkedClasses = walkClasses(base, grid(start, 0), evaluate);
             var classes = walkedClasses.gates();
@@ -383,11 +382,10 @@ public final class Sequencer {
     /** {@code memoryLevel} is the gate's bounds when they count memories, null for a record-level gate. */
     private static Requirement requirement(String name, double tail, List<MemoryCounts> writing, int goldMemories,
                                            @Nullable GateBounds memoryLevel) {
-        var needed = new ArrayList<Needed>();
-        for (int wrong : NEEDED_WRONG) {
-            needed.add(new Needed(wrong, RecordBounds.INSTANCE.recordsNeeded(wrong, LIMIT, tail),
-                    memoryLevel == null ? null : memoryLevel.recordsNeeded(wrong, LIMIT, tail)));
-        }
+        var needed = NEEDED_WRONG.stream()
+                .map(wrong -> new Needed(wrong, RecordBounds.INSTANCE.recordsNeeded(wrong, LIMIT, tail),
+                        memoryLevel == null ? null : memoryLevel.recordsNeeded(wrong, LIMIT, tail)))
+                .toList();
         var atZero = needed.getFirst().memories();
         return new Requirement(name, certifyingSet(name), tail, RecordBounds.n(writing), MemoryBounds.n(writing),
                 goldMemories, needed, atZero == null ? null : goldMemories >= atZero);

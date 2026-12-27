@@ -19,6 +19,8 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /** Protocol v2 (JCLAW-1368): stored decisions scored gate by gate through the certifier's sequencing. */
 public final class V2Scoring {
@@ -170,13 +172,11 @@ public final class V2Scoring {
             }
             if (m.trapGold() > 0) trap.add(new MemoryCounts(m.caseId(), m.trapGold(), m.trapViolations(), 0, 0, 0));
         }
-        var gates = new HashMap<String, Sequencer.GateCounts>();
         var names = new TreeSet<>(writing.keySet());
         names.addAll(labeled.keySet());
-        for (var g : names) {
-            gates.put(g, new Sequencer.GateCounts(writing.getOrDefault(g, List.of()),
-                    labeled.getOrDefault(g, List.of())));
-        }
+        var gates = names.stream().collect(Collectors.toMap(Function.identity(),
+                g -> new Sequencer.GateCounts(writing.getOrDefault(g, List.of()), labeled.getOrDefault(g, List.of())),
+                (_, last) -> last, HashMap::new));
         return new Sequencer.Evaluation(gates, classes, written, trap);
     }
 
@@ -215,11 +215,10 @@ public final class V2Scoring {
             gates.put(g, new Sequencer.GateCounts(highest(counts.stream().map(Sequencer.GateCounts::writing).toList(),
                     bounds, Sequencer.BASE_GATE_TAIL), labeled));
         }
-        var classes = new HashMap<String, List<MemoryCounts>>();
-        for (var name : Sequencer.V2_CLASSES) {
-            classes.put(name, highest(runs.stream().map(e -> e.classes().getOrDefault(name, List.of())).toList(),
-                    RecordBounds.INSTANCE, tail));
-        }
+        var classes = Sequencer.V2_CLASSES.stream().collect(Collectors.toMap(Function.identity(),
+                name -> highest(runs.stream().map(e -> e.classes().getOrDefault(name, List.of())).toList(),
+                        RecordBounds.INSTANCE, tail),
+                (_, last) -> last, HashMap::new));
         return new Sequencer.Evaluation(gates, classes,
                 highest(runs.stream().map(Sequencer.Evaluation::written).toList(), bounds, tail),
                 highest(runs.stream().map(Sequencer.Evaluation::trap).toList(), RecordBounds.INSTANCE, tail));
@@ -255,11 +254,10 @@ public final class V2Scoring {
                 }
             }
         }
-        var byQuestions = new ArrayList<FailureShare>();
-        for (int i = 0; i < QUESTION_BUCKETS.size(); i++) {
-            byQuestions.add(new FailureShare(QUESTION_BUCKETS.get(i), bucketMemories[i], bucketFailed[i],
-                    bucketMemories[i] == 0 ? null : (double) bucketFailed[i] / bucketMemories[i]));
-        }
+        var byQuestions = IntStream.range(0, QUESTION_BUCKETS.size())
+                .mapToObj(i -> new FailureShare(QUESTION_BUCKETS.get(i), bucketMemories[i], bucketFailed[i],
+                        bucketMemories[i] == 0 ? null : (double) bucketFailed[i] / bucketMemories[i]))
+                .toList();
         var falsePositive = new TreeMap<String, Ratio>();
         tagMemories.forEach((tag, n) -> falsePositive.put(tag, Ratio.of(tagUnsupported.getOrDefault(tag, 0), n)));
         return new Tallies(memories, memories == 0 ? null : (double) questions / memories, failed,
