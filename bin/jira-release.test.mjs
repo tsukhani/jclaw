@@ -15,7 +15,8 @@ import { jiraFrom, ticketKeys } from "./jira-release.mjs";
 const SCRIPT = join(resolve(dirname(fileURLToPath(import.meta.url))), "jira-release.mjs");
 const TOKEN = "stand-in-token-123";
 const USAGE = "give tickets <from> <to>, record <vX.Y.Z> <YYYY-MM-DD> <description> [<key>…], done <vX.Y.Z> <key>…, "
-  + "close <key> <reason>, drop <key> <reason>, audit [<from>], or estimate <key>=<points>… on 1, 2, 3, 5, 8 or 13\n";
+  + "close <key> <reason>, drop <key> <reason>, move <key> <To Do|In Progress|Review>, audit [<from>], "
+  + "or estimate <key>=<points>… on 1, 2, 3, 5, 8 or 13\n";
 
 test("the keys are the JF tickets the subjects name, each once, in number order", () => {
   deepStrictEqual(ticketKeys([
@@ -681,3 +682,101 @@ test("estimate stops with exit 2 at Jira's first refusal, naming its answer, aft
     });
   }
 });
+
+const MOVE_READ = "?fields=status";
+// JF's workflow: each transition is named for the status it reaches, and Done's is offered beside the others.
+const JF_TRANSITIONS = { transitions: [{ id: "11", name: "To Do", to: { name: "To Do" } },
+  { id: "21", name: "In Progress", to: { name: "In Progress" } }, { id: "31", name: "Done", to: { name: "Done" } },
+  { id: "41", name: "Review", to: { name: "Review" } }] };
+
+/** A Jira stub for move: each ticket's status, the JF transitions, and the answers the test overrides. */
+const moveJira = (statuses, { offered = [200, JF_TRANSITIONS], posted = [204] } = {}) => (method, url) => {
+  const key = url.match(/\/issue\/(JF-\d+)/)?.[1];
+  if (method === "GET" && url.endsWith(MOVE_READ)) return statuses[key] ? [200, { fields: { status: { name: statuses[key] } } }] : [404];
+  if (method === "GET") return offered;
+  return posted;
+};
+
+test("move takes a ticket to In Progress or Review by the transition to that status, and prints one line", async () => {
+  await withJira(moveJira({ "JF-20": "To Do", "JF-21": "In Progress" }), async ({ config, seen }) => {
+    deepStrictEqual(await cli(["move", "JF-20", "In Progress"], config), { code: 0, stderr: "",
+      stdout: "JF-20: To Do to In Progress.\n" });
+    deepStrictEqual(calls(seen), [
+      `GET /rest/api/2/issue/JF-20${MOVE_READ}`,
+      "GET /rest/api/2/issue/JF-20/transitions",
+      ["POST /rest/api/2/issue/JF-20/transitions", { transition: { id: "21" } }],
+    ]);
+    strictEqual(seen.every((s) => s.auth === `Bearer ${TOKEN}`), true);
+    seen.length = 0;
+    deepStrictEqual(await cli(["move", "JF-21", "Review"], config), { code: 0, stderr: "", stdout: "JF-21: In Progress to Review.\n" });
+    deepStrictEqual(calls(seen), [
+      `GET /rest/api/2/issue/JF-21${MOVE_READ}`,
+      "GET /rest/api/2/issue/JF-21/transitions",
+      ["POST /rest/api/2/issue/JF-21/transitions", { transition: { id: "41" } }],
+    ]);
+  });
+});
+
+test("move takes a status by JF's transition id, by name in any case, or unquoted, and To Do too", async () => {
+  for (const [args, status, stdout, id] of [
+    [["21"], "To Do", "JF-20: To Do to In Progress.\n", "21"],
+    [["41"], "In Progress", "JF-20: In Progress to Review.\n", "41"],
+    [["11"], "Review", "JF-20: Review to To Do.\n", "11"],
+    [["To Do"], "In Progress", "JF-20: In Progress to To Do.\n", "11"],
+    [["in progress"], "To Do", "JF-20: To Do to In Progress.\n", "21"],
+    [["In", "Progress"], "To Do", "JF-20: To Do to In Progress.\n", "21"],
+    [["REVIEW"], "In Progress", "JF-20: In Progress to Review.\n", "41"],
+  ]) {
+    await withJira(moveJira({ "JF-20": status }), async ({ config, seen }) => {
+      deepStrictEqual(await cli(["move", "JF-20", ...args], config), { code: 0, stderr: "", stdout }, args.join(" "));
+      deepStrictEqual(calls(seen).at(-1), ["POST /rest/api/2/issue/JF-20/transitions", { transition: { id } }], args.join(" "));
+    });
+  }
+});
+
+test("move leaves a ticket already in that status, reading only its status", async () => {
+  await withJira(moveJira({ "JF-22": "In Progress", "JF-23": "Review" }), async ({ config, seen }) => {
+    deepStrictEqual(await cli(["move", "JF-22", "In Progress"], config), { code: 0, stderr: "",
+      stdout: "JF-22: already In Progress.\n" });
+    deepStrictEqual(await cli(["move", "JF-23", "41"], config), { code: 0, stderr: "", stdout: "JF-23: already Review.\n" });
+    deepStrictEqual(calls(seen), [`GET /rest/api/2/issue/JF-22${MOVE_READ}`, `GET /rest/api/2/issue/JF-23${MOVE_READ}`]);
+  });
+});
+
+test("move refuses Done by name in any case or by id, naming done, close and drop, and an unknown status, asking Jira nothing",
+  async () => {
+    await withJira(moveJira({ "JF-24": "Review" }), async ({ config, seen }) => {
+      for (const target of ["Done", "done", "DONE", "31", " Done "]) {
+        deepStrictEqual(await cli(["move", "JF-24", target], config), { code: 2, stdout: "",
+          stderr: "JF-24: not moved, since move never takes a ticket to Done. done <vX.Y.Z> <key> moves it there once a "
+            + "release ships it, close <key> <reason> when its work was done with no commit to name it, and "
+            + "drop <key> <reason> when it delivered nothing.\n" }, target);
+      }
+      for (const args of [["JF-24", "Blocked"], ["JF-24", "51"], ["JF-24", "In Review"], ["JF-24", "Review", "Done"],
+        ["JF-24", "InProgress"], ["JF-24", " "], ["JF-24"], [], ["jf-24", "Review"], ["JCLAW-24", "Review"], ["JF-24x", "Done"]]) {
+        deepStrictEqual(await cli(["move", ...args], config), { code: 2, stdout: "", stderr: USAGE }, args.join(" "));
+      }
+      deepStrictEqual(seen, []);
+    });
+  });
+
+test("move answers 2 for a key Jira does not know, a status it cannot read, and a transition it withholds or refuses",
+  async () => {
+    for (const [key, options, stderr, posts] of [
+      ["JF-404", {}, "Jira answered 404 for JF-404\n", 0],
+      ["JF-25", { offered: [500] }, "Jira offers JF-25 no transition to Review (answered 500)\n", 0],
+      ["JF-25", { offered: [200, { transitions: JF_TRANSITIONS.transitions.filter((t) => t.id !== "41") }] },
+        "Jira offers JF-25 no transition to Review (answered 200)\n", 0],
+      ["JF-25", { posted: [400, { errorMessages: [], errors: {} }] }, "Jira answered 400 to moving JF-25 to Review\n", 1],
+      ["JF-25", { posted: [403] }, "Jira answered 403 to moving JF-25 to Review\n", 1],
+    ]) {
+      await withJira(moveJira({ "JF-25": "In Progress" }, options), async ({ config, seen }) => {
+        deepStrictEqual(await cli(["move", key, "Review"], config), { code: 2, stdout: "", stderr }, stderr);
+        strictEqual(seen.filter((s) => s.method === "POST").length, posts, stderr);
+      });
+    }
+    await withJira(() => [503], async ({ config, seen }) => {
+      deepStrictEqual(await cli(["move", "JF-25", "Review"], config), { code: 2, stdout: "", stderr: "Jira answered 503 for JF-25\n" });
+      deepStrictEqual(calls(seen), [`GET /rest/api/2/issue/JF-25${MOVE_READ}`]);
+    });
+  });

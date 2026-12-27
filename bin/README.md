@@ -34,7 +34,7 @@ trees. Nothing here ships in a `play dist` tarball.
 | `test-profile.test.mjs` | Its tests, its refusals among them: `node --test bin/test-profile.test.mjs` |
 | `session-tokens.mjs` | Where a Claude Code session's tokens went, read from its transcript, for `/agent-setup-audit` and `/session-retro` — see below |
 | `session-tokens.test.mjs` | Its tests: `node --test bin/session-tokens.test.mjs` |
-| `jira-release.mjs` | Records a release in Jira for `/deploy`: the tickets it ships, the release as their Fix Version, Done; closes a ticket no commit names, audits which are out of step, and gives tickets their story points — see below |
+| `jira-release.mjs` | Records a release in Jira for `/deploy`: the tickets it ships, the release as their Fix Version, Done; closes a ticket no commit names, audits which are out of step, gives tickets their story points, and moves one to In Progress or Review — see below |
 | `jira-release.test.mjs` | Its tests: `node --test bin/jira-release.test.mjs` |
 | `playwright-chromium.mjs` | Whether the Chromium build the Java Playwright pins is installed, for `./jclaw.sh test`'s live-browser gate — see below |
 | `playwright-chromium.test.mjs` | Its tests, the gate's lines among them: `node --test bin/playwright-chromium.test.mjs` |
@@ -492,6 +492,7 @@ node bin/jira-release.mjs close JF-411 "Research complete."         # work done 
 node bin/jira-release.mjs drop JF-412 "Folded into JF-410."         # nothing delivered: close, then out of every count
 node bin/jira-release.mjs audit                                    # the tickets out of step since the last v* tag
 node bin/jira-release.mjs estimate JF-238=1 JF-245=5               # story points, on 1, 2, 3, 5, 8 or 13
+node bin/jira-release.mjs move JF-453 "In Progress"                # or Review, or To Do: one line, never Done
 ```
 
 `/deploy` runs it once a release is tagged (JF-462), so Jira says which release shipped each ticket and nothing that
@@ -526,13 +527,19 @@ cannot set it (JF-1415). It leaves an estimate already there, since re-estimatin
 whose stories carry its points. A Bug or Task takes points only once the field's context includes its type; until then
 Jira's 400 is reported with its own words.
 
+`move` takes a ticket to In Progress, Review or To Do, named in any case or by its JF transition id (21, 41 or 11),
+by the transition Jira offers to that status, and prints one line: `<KEY>: <from> to <to>.`, or `<KEY>: already
+<status>.` for a ticket already there (JF-1582). The Jira MCP's transition answers with the whole issue, about 2,000
+tokens a move. It reads only the ticket's status, and it never takes one to Done, by name or by id 31: it names
+`done`, `close` and `drop`, the ways there.
+
 It calls Jira's REST API with the `JIRA_URL` and `JIRA_PERSONAL_TOKEN` of the `jira-confluence` MCP server in
 `~/.claude.json` (`JCLAW_CLAUDE_JSON` names another file), so it holds no secret of its own, and it never prints the
 token. That server's own create-version call fails on this Jira. Exit 0 did everything asked, or found everything in
 step. Exit 1 is `close` or `drop` refusing, with Jira not asked, `audit` listing a ticket, or `estimate` leaving one
-as it was. Exit 2 means a malformed argument,
-a range or branches git cannot read, no `v*` tag for `audit` to start from, a config without the server, or a refusal
-from Jira, which stops the run after the lines for what it did.
+as it was. Exit 2 means a malformed argument, a `move` to Done, a range or branches git cannot read, no `v*` tag for
+`audit` to start from, a config without the server, or a refusal from Jira, which stops the run after the lines for
+what it did.
 
 ## policy-guard.mjs
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Records a release in Jira for /deploy: the tickets a range of commits ships, the release as their Fix Version, and
 // Done for those still in Review (JF-462). Closes a ticket no commit names, with its reason, drops one that delivered
-// nothing out of what Jira counts as delivered (JF-555), audits which tickets are out of step with main (JF-504), and
-// gives tickets their story points (JF-1415).
+// nothing out of what Jira counts as delivered (JF-555), audits which tickets are out of step with main (JF-504),
+// gives tickets their story points (JF-1415), and moves a ticket to To Do, In Progress or Review (JF-1582).
 // Contract and exit codes: bin/README.md.
 
 import { spawnSync } from "node:child_process";
@@ -21,8 +21,13 @@ const KEY = /^JF-\d+$/;
 const ESTIMATE = /^(JF-\d+)=(\d+)$/;
 /** The scale the project's estimates use, as /backlog-grooming sizes a story. */
 const SCALE = new Set([1, 2, 3, 5, 8, 13]);
+/** The statuses move takes a ticket to, by name in any case or by JF's transition id. */
+const MOVES = new Map([["to do", "To Do"], ["11", "To Do"], ["in progress", "In Progress"], ["21", "In Progress"],
+  ["review", "Review"], ["41", "Review"]]);
+const DONE = new Set(["done", "31"]);
 const USAGE = "give tickets <from> <to>, record <vX.Y.Z> <YYYY-MM-DD> <description> [<key>…], done <vX.Y.Z> <key>…, "
-  + "close <key> <reason>, drop <key> <reason>, audit [<from>], or estimate <key>=<points>… on 1, 2, 3, 5, 8 or 13";
+  + "close <key> <reason>, drop <key> <reason>, move <key> <To Do|In Progress|Review>, audit [<from>], "
+  + "or estimate <key>=<points>… on 1, 2, 3, 5, 8 or 13";
 const PAGE = 100;
 
 /**
@@ -103,7 +108,7 @@ async function done(call, [version, ...keys]) {
       lines.push(`${key}: left in Review, since it carries no Fix Version ${version}.`);
       continue;
     }
-    const failed = await moveToDone(call, key);
+    const failed = await moveTo(call, key, "Done");
     if (failed) {
       lines.push(failed);
       return { code: 2, lines };
@@ -113,13 +118,26 @@ async function done(call, [version, ...keys]) {
   return { code: 0, lines };
 }
 
-/** Moves the ticket to Done by the transition that leads there: null when it moved, else what Jira answered. */
-async function moveToDone(call, key) {
+/** Moves the ticket by the transition that leads to the status named: null when it moved, else what Jira answered. */
+async function moveTo(call, key, target) {
   const offered = await call("GET", `/rest/api/2/issue/${key}/transitions`);
-  const toDone = offered.status === 200 ? offered.json().transitions?.find((t) => t.to?.name === "Done") : undefined;
-  if (!toDone) return `Jira offers ${key} no transition to Done (answered ${offered.status})`;
-  const moved = await call("POST", `/rest/api/2/issue/${key}/transitions`, { transition: { id: toDone.id } });
-  return moved.status === 204 ? null : `Jira answered ${moved.status} to moving ${key} to Done`;
+  const leading = offered.status === 200 ? offered.json().transitions?.find((t) => t.to?.name === target) : undefined;
+  if (!leading) return `Jira offers ${key} no transition to ${target} (answered ${offered.status})`;
+  const moved = await call("POST", `/rest/api/2/issue/${key}/transitions`, { transition: { id: leading.id } });
+  return moved.status === 204 ? null : `Jira answered ${moved.status} to moving ${key} to ${target}`;
+}
+
+/**
+ * Moves a ticket to To Do, In Progress or Review in one line of output, where the Jira MCP's transition echoes the
+ * whole issue (JF-1582), and leaves one already there.
+ */
+async function move(call, key, target) {
+  const issue = await call("GET", `/rest/api/2/issue/${key}?fields=status`);
+  if (issue.status !== 200) return { code: 2, lines: [`Jira answered ${issue.status} for ${key}`] };
+  const status = issue.json().fields?.status?.name;
+  if (status === target) return { code: 0, lines: [`${key}: already ${target}.`] };
+  const failed = await moveTo(call, key, target);
+  return failed ? { code: 2, lines: [failed] } : { code: 0, lines: [`${key}: ${status} to ${target}.`] };
 }
 
 /**
@@ -153,7 +171,7 @@ async function close(call, [key, reason]) {
     const posted = await call("POST", `/rest/api/2/issue/${key}/comment`,
       { body: `Closed without a release, since no commit names ${key}: ${reason}` });
     if (posted.status !== 201) return { code: 2, lines: [`Jira answered ${posted.status} to posting the reason on ${key}`] };
-    const failed = await moveToDone(call, key);
+    const failed = await moveTo(call, key, "Done");
     if (failed) return { code: 2, lines: [failed] };
     head = `${key}: ${status} to Done, with the reason posted.`;
   }
@@ -209,7 +227,7 @@ async function drop(call, [key, reason]) {
     cleared.push(`out of sprint ${sprint}`);
   }
   if (status !== "Done") {
-    const failed = await moveToDone(call, key);
+    const failed = await moveTo(call, key, "Done");
     if (failed) return { code: 2, lines: sprint ? [`${key}: out of sprint ${sprint}, with the reason posted.`, failed] : [failed] };
   }
   const head = status === "Done" ? `${key}: already Done, with the reason posted.` : `${key}: ${status} to Done, with the reason posted.`;
@@ -336,7 +354,8 @@ function fromGit(command, rest, cwd) {
 
 /**
  * 0 when everything asked was done or audit found everything in step, 1 when close or drop refused, audit listed a
- * ticket or estimate left one as it was, 2 when an argument was malformed or git or Jira refused or could not be asked.
+ * ticket or estimate left one as it was, 2 when an argument was malformed, move was asked for Done, or git or Jira
+ * refused or could not be asked.
  */
 export async function run(args, { configPath, cwd }) {
   const [command, ...rest] = args;
@@ -354,7 +373,18 @@ export async function run(args, { configPath, cwd }) {
   const auditArgs = command === "audit" && rest.length <= 1;
   const pairs = rest.map((arg) => ESTIMATE.exec(arg)).map((m) => m && [m[1], Number(m[2])]);
   const estimateArgs = command === "estimate" && pairs.length > 0 && pairs.every((p) => p && SCALE.has(p[1]));
-  if (!recordArgs && !doneArgs && !closeArgs && !dropArgs && !auditArgs && !estimateArgs) return { code: 2, lines: [USAGE] };
+  // The words after the key are one status, so an unquoted In Progress reads as the quoted one.
+  const asked = command === "move" && rest.length >= 2 && KEY.test(rest[0])
+    ? rest.slice(1).join(" ").trim().replace(/\s+/g, " ").toLowerCase() : undefined;
+  if (DONE.has(asked)) {
+    return { code: 2, lines: [`${rest[0]}: not moved, since move never takes a ticket to Done. done <vX.Y.Z> <key> moves `
+      + "it there once a release ships it, close <key> <reason> when its work was done with no commit to name it, and "
+      + "drop <key> <reason> when it delivered nothing."] };
+  }
+  const target = MOVES.get(asked);
+  if (!recordArgs && !doneArgs && !closeArgs && !dropArgs && !auditArgs && !estimateArgs && !target) {
+    return { code: 2, lines: [USAGE] };
+  }
   const { result, range } = closeArgs || dropArgs || auditArgs ? fromGit(command, rest, cwd) : {};
   if (result) return result;
   let jira;
@@ -370,6 +400,7 @@ export async function run(args, { configPath, cwd }) {
     if (doneArgs) return await done(call, rest);
     if (closeArgs) return await close(call, rest);
     if (estimateArgs) return await estimate(call, pairs);
+    if (target) return await move(call, rest[0], target);
     return await (dropArgs ? drop(call, rest) : audit(call, range));
   } catch (error) {
     return { code: 2, lines: [`Jira could not be asked: ${error.message}`] };
