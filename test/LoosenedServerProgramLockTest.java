@@ -52,6 +52,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1600,7 +1601,7 @@ class LoosenedServerProgramLockTest extends UnitTest {
         var argv = new ArrayList<String>();
         argv.add(cfg.get("command").getAsString());
         cfg.getAsJsonArray("args").forEach(a -> argv.add(a.getAsString()));
-        var env = new java.util.HashMap<String, String>();
+        var env = new HashMap<String, String>();
         cfg.getAsJsonObject("env").entrySet().forEach(e -> env.put(e.getKey(), e.getValue().getAsString()));
         return McpServerFence.start(row, argv, env);
     }

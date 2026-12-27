@@ -1,4 +1,11 @@
+import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpServer;
+import llm.ProviderRegistry;
+import mcp.McpGrants;
+import mcp.McpServerTool;
 import models.Agent;
+import models.Conversation;
+import models.Message;
 import models.MessageRole;
 import models.Task;
 import models.TaskRun;
@@ -9,10 +16,15 @@ import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
+import services.EventLogger;
+import services.EventLogger.Captured;
 import services.TaskExecutor;
 import services.Tx;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -56,7 +68,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 class TaskExecutorTest extends TransactionalUnitTest {
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private int port;
     /** Last chat-completions request body, so a test can assert on the tool schema sent. */
     private final AtomicReference<String> lastLlmRequest = new AtomicReference<>();
@@ -65,7 +77,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     @AfterEach
@@ -160,7 +172,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
 
-        var events = new java.util.ArrayList<services.EventLogger.Captured>();
+        var events = new ArrayList<Captured>();
         var closed = fireOnVirtualThread(task, agent.name, events);
         JPA.em().clear();
 
@@ -339,7 +351,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
         configureProvider();
 
         var agent = createAgent("delivery-agent", "test-provider", "test-model");
-        var conv = new models.Conversation();
+        var conv = new Conversation();
         conv.agent = agent;
         conv.channelType = "web";
         conv.save();
@@ -352,7 +364,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
 
-        var events = new java.util.ArrayList<services.EventLogger.Captured>();
+        var events = new ArrayList<Captured>();
         var closed = fireOnVirtualThread(task, agent.name, events);
         JPA.em().clear();
 
@@ -368,9 +380,9 @@ class TaskExecutorTest extends TransactionalUnitTest {
         // with messageKind="subagent_send" (see DeliveryDispatcher.dispatchWeb).
         var delivered = Tx.run(() -> {
             @SuppressWarnings("unchecked")
-            var rows = (java.util.List<Object>) (java.util.List<?>) models.Message.find(
+            var rows = (List<Object>) (List<?>) Message.find(
                     "conversation.id = ?1 ORDER BY id DESC", conv.id).fetch();
-            return rows.isEmpty() ? null : (models.Message) rows.getFirst();
+            return rows.isEmpty() ? null : (Message) rows.getFirst();
         });
         assertNotNull(delivered, "auto-delivery must append a Message row to the target conversation");
         assertEquals("Reminder: brush your teeth.", delivered.content);
@@ -391,7 +403,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
 
         var agent = createAgent("jf289-fire-agent", "test-provider", "test-model");
         var other = createAgent("jf289-fire-other", "test-provider", "test-model");
-        var othersChat = new models.Conversation();
+        var othersChat = new Conversation();
         othersChat.agent = other;
         othersChat.channelType = "web";
         othersChat.save();
@@ -412,7 +424,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
         assertEquals(TaskRun.Status.COMPLETED, fresh.status);
         assertEquals(TaskRun.DeliveryStatus.NOT_DELIVERED, fresh.deliveryStatus);
         assertEquals("Web target conversation " + othersChat.id + " not found.", fresh.deliveryError);
-        assertEquals(0L, (long) Tx.run(() -> models.Message.count("conversation.id = ?1", othersChat.id)));
+        assertEquals(0L, (long) Tx.run(() -> Message.count("conversation.id = ?1", othersChat.id)));
     }
 
     @Test
@@ -422,7 +434,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
 
         var agent = createAgent("jf305-fire-agent", "test-provider", "test-model");
         var other = createAgent("jf305-fire-other", "test-provider", "test-model");
-        var othersChat = new models.Conversation();
+        var othersChat = new Conversation();
         othersChat.agent = other;
         othersChat.channelType = "web";
         othersChat.save();
@@ -443,9 +455,9 @@ class TaskExecutorTest extends TransactionalUnitTest {
         assertEquals("web:" + othersChat.id, fresh.deliveryTarget);
         assertNull(fresh.deliveryError);
         var delivered = Tx.run(() -> {
-            var contents = new java.util.ArrayList<String>();
-            for (var row : models.Message.find("conversation.id = ?1 ORDER BY id ASC", othersChat.id).fetch()) {
-                var message = (models.Message) row;
+            var contents = new ArrayList<String>();
+            for (var row : Message.find("conversation.id = ?1 ORDER BY id ASC", othersChat.id).fetch()) {
+                var message = (Message) row;
                 contents.add(message.messageKind + ": " + message.content);
             }
             return contents;
@@ -539,11 +551,11 @@ class TaskExecutorTest extends TransactionalUnitTest {
         startLlmServer(simpleResponse("done"));
         configureProvider();
         // JF-373: the handle is one tool definition for all its actions, so the action entry must offer it.
-        ToolRegistryFixture.publishForTest(List.of(new mcp.McpServerTool("jf373exec")));
+        ToolRegistryFixture.publishForTest(List.of(new McpServerTool("jf373exec")));
         try {
             var agent = createAgent("narrowed-agent", "test-provider", "test-model");
             // A custom agent reaches an MCP server only once granted it.
-            var grant = mcp.McpGrants.newRow(agent, "mcp_jf373exec");
+            var grant = McpGrants.newRow(agent, "mcp_jf373exec");
             grant.enabled = true;
             grant.save();
             var task = persistTask(agent, "narrowed", "Do it.", Task.Type.IMMEDIATE);
@@ -617,7 +629,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
     private List<String> toolNamesSentToModel() {
         var body = lastLlmRequest.get();
         assertNotNull(body, "no chat-completions request was captured");
-        var root = com.google.gson.JsonParser.parseString(body).getAsJsonObject();
+        var root = JsonParser.parseString(body).getAsJsonObject();
         if (!root.has("tools")) return List.of();
         return root.getAsJsonArray("tools").asList().stream()
                 .map(t -> t.getAsJsonObject().getAsJsonObject("function").get("name").getAsString())
@@ -639,11 +651,11 @@ class TaskExecutorTest extends TransactionalUnitTest {
     }
 
     private void startLlmServer(String staticResponse) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             lastLlmRequest.set(new String(exchange.getRequestBody().readAllBytes(),
-                    java.nio.charset.StandardCharsets.UTF_8));
+                    StandardCharsets.UTF_8));
             LlmReplyFixture.send(exchange, staticResponse);
         });
         llmServer.start();
@@ -655,7 +667,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static String simpleResponse(String content) {
@@ -687,10 +699,10 @@ class TaskExecutorTest extends TransactionalUnitTest {
 
     /** {@link #fireOnVirtualThread(Task)}, adding to {@code events} what the fire logs for {@code agentName}. */
     private TaskRun fireOnVirtualThread(Task task, String agentName,
-                                        java.util.List<services.EventLogger.Captured> events) throws Exception {
+                                        List<Captured> events) throws Exception {
         var run = new TaskRun[1];
         var failure = new Exception[1];
-        events.addAll(services.EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
+        events.addAll(EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
             try {
                 run[0] = fireOnVirtualThread(task);
             } catch (Exception e) {
@@ -723,11 +735,11 @@ class TaskExecutorTest extends TransactionalUnitTest {
         return t == null ? null : t.status;
     }
 
-    private java.util.List<TaskRunMessage> loadMessages(Long taskRunId) {
+    private List<TaskRunMessage> loadMessages(Long taskRunId) {
         return Tx.run(() -> {
             var raw = TaskRunMessage.find(
                     "taskRun.id = ?1 ORDER BY turnIndex ASC", taskRunId).fetch();
-            var typed = new java.util.ArrayList<TaskRunMessage>(raw.size());
+            var typed = new ArrayList<TaskRunMessage>(raw.size());
             for (var row : raw) typed.add((TaskRunMessage) row);
             return typed;
         });

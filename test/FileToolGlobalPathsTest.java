@@ -1,4 +1,6 @@
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +17,7 @@ import utils.ToolErrorTemplates;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -65,7 +68,7 @@ class FileToolGlobalPathsTest extends UnitTest {
         var edit = new JsonObject();
         edit.addProperty("action", "editFile");
         edit.addProperty("path", file.toString());
-        var edits = new com.google.gson.JsonArray();
+        var edits = new JsonArray();
         var one = new JsonObject();
         one.addProperty("oldText", "two");
         one.addProperty("newText", "three");
@@ -211,7 +214,7 @@ class FileToolGlobalPathsTest extends UnitTest {
 
     private String errorCode(Agent agent, String argsJson) {
         var structured = tool.executeRich(argsJson, agent).structuredJson();
-        return com.google.gson.JsonParser.parseString(structured).getAsJsonObject().getAsJsonObject("error").get("code").getAsString();
+        return JsonParser.parseString(structured).getAsJsonObject().getAsJsonObject("error").get("code").getAsString();
     }
 
     private static String action(String action, String path, String content) {
@@ -235,7 +238,7 @@ class FileToolGlobalPathsTest extends UnitTest {
     }
 
     private static void deleteTree(Path root) throws IOException {
-        if (!Files.exists(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return;
         try (var walk = Files.walk(root)) {
             for (var p : walk.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
         }

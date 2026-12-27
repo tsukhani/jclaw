@@ -1,6 +1,9 @@
+import agents.AgentRunner.ToolCallEvent;
 import agents.TurnBroadcast;
 import agents.TurnFrames;
+import com.google.gson.JsonParser;
 import models.Agent;
+import models.Conversation;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.ConversationTurnStream;
@@ -10,14 +13,17 @@ import services.Tx;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -235,7 +241,7 @@ class ConversationTurnStreamTest extends UnitTest {
         assertIncreasing(heard);
         var next = new int[3];
         for (var event : heard.subList(0, heard.size() - 1)) {
-            var frame = com.google.gson.JsonParser.parseString(event.data()).getAsJsonObject();
+            var frame = JsonParser.parseString(event.data()).getAsJsonObject();
             int publisher = frame.get("t").getAsInt();
             assertEquals(next[publisher]++, frame.get("i").getAsInt(), "publisher " + publisher + " out of order");
         }
@@ -710,8 +716,8 @@ class ConversationTurnStreamTest extends UnitTest {
 
     // --- JF-217: what a stop keeps of a turn's own output ---
 
-    private static final agents.AgentRunner.ToolCallEvent SAVED_CALL =
-            new agents.AgentRunner.ToolCallEvent("c1", "datetime", "clock", "{}", "noon", null, null, List.of());
+    private static final ToolCallEvent SAVED_CALL =
+            new ToolCallEvent("c1", "datetime", "clock", "{}", "noon", null, null, List.of());
 
     @Test
     void aStopReadsTheTurnsOwnTextSinceItsLastCommitAndOnlyItsTerminalFollows() {
@@ -812,7 +818,7 @@ class ConversationTurnStreamTest extends UnitTest {
         var heard = data(sink.awaitData(complete("done")));
         assertEquals(5, heard.size(), "init, the first token, the merged text, the live token, the end: " + heard.size());
         assertEquals("init", type(heard.get(0)));
-        assertEquals("It ", com.google.gson.JsonParser.parseString(heard.get(1)).getAsJsonObject().get("content").getAsString());
+        assertEquals("It ", JsonParser.parseString(heard.get(1)).getAsJsonObject().get("content").getAsString());
         assertEquals(delta(TurnFrames.Chunk.TOKEN, text.toString()), heard.get(2));
         assertEquals(delta(TurnFrames.Chunk.TOKEN, "live"), heard.get(3));
         unsubscribe.run();
@@ -859,7 +865,7 @@ class ConversationTurnStreamTest extends UnitTest {
         var heard = data(sink.awaitData(complete("done")));
         assertEquals(List.of("init", "token", "token", "reasoning", "status", "token", "complete"),
                 heard.stream().map(ConversationTurnStreamTest::type).toList());
-        assertEquals("a", com.google.gson.JsonParser.parseString(heard.get(1)).getAsJsonObject().get("content").getAsString());
+        assertEquals("a", JsonParser.parseString(heard.get(1)).getAsJsonObject().get("content").getAsString());
         assertEquals(List.of(delta(TurnFrames.Chunk.TOKEN, "bc"), delta(TurnFrames.Chunk.REASONING, "rs"),
                 status("Using tool: datetime"), delta(TurnFrames.Chunk.TOKEN, "de")), heard.subList(2, 6));
         unsubscribe.run();
@@ -1060,7 +1066,7 @@ class ConversationTurnStreamTest extends UnitTest {
         int perPublisher = 8;
         int framesEach = 48;
         var turns = new CopyOnWriteArrayList<ConversationTurnStream.Turn>();
-        var running = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var running = new AtomicBoolean(true);
         var most = new AtomicLong();
         var sampler = Thread.ofPlatform().start(() -> {
             while (running.get()) most.accumulateAndGet(ConversationTurnStream.replayBytes(), Math::max);
@@ -1315,7 +1321,7 @@ class ConversationTurnStreamTest extends UnitTest {
             public void write(byte[] event) {
                 int data = indexOf(event, (byte) '\n') + 1 + "data: ".length();
                 boolean whole = event.length - data - 2 == huge.length
-                        && java.util.Arrays.equals(event, data, event.length - 2, huge, 0, huge.length);
+                        && Arrays.equals(event, data, event.length - 2, huge, 0, huge.length);
                 liveData.add(whole ? "the huge frame" : parse(new String(event, StandardCharsets.UTF_8)).data());
                 liveHeardHuge.countDown();
                 liveHeard.countDown();
@@ -1546,7 +1552,7 @@ class ConversationTurnStreamTest extends UnitTest {
         var json = new byte[bytes];
         var start = head.getBytes(StandardCharsets.UTF_8);
         System.arraycopy(start, 0, json, 0, start.length);
-        java.util.Arrays.fill(json, start.length, bytes - 2, (byte) 'x');
+        Arrays.fill(json, start.length, bytes - 2, (byte) 'x');
         json[bytes - 2] = '"';
         json[bytes - 1] = '}';
         return json;
@@ -1596,11 +1602,11 @@ class ConversationTurnStreamTest extends UnitTest {
     }
 
     private static String content(String frame) {
-        return com.google.gson.JsonParser.parseString(frame).getAsJsonObject().get("content").getAsString();
+        return JsonParser.parseString(frame).getAsJsonObject().get("content").getAsString();
     }
 
-    private static models.Conversation row(long conversationId) {
-        var conversation = new models.Conversation();
+    private static Conversation row(long conversationId) {
+        var conversation = new Conversation();
         conversation.id = conversationId;
         return conversation;
     }
@@ -1618,7 +1624,7 @@ class ConversationTurnStreamTest extends UnitTest {
     }
 
     private static String type(String frame) {
-        return com.google.gson.JsonParser.parseString(frame).getAsJsonObject().get("type").getAsString();
+        return JsonParser.parseString(frame).getAsJsonObject().get("type").getAsString();
     }
 
     record Event(long id, String data) {}
@@ -1751,7 +1757,7 @@ class ConversationTurnStreamTest extends UnitTest {
         }
 
         /** Every event written so far, once {@code done} holds for them. */
-        synchronized List<Event> awaitUntil(java.util.function.Predicate<List<Event>> done, String what) {
+        synchronized List<Event> awaitUntil(Predicate<List<Event>> done, String what) {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
             var events = new ArrayList<Event>();
             try {

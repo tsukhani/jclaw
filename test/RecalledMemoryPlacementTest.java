@@ -8,8 +8,12 @@ import com.sun.net.httpserver.HttpServer;
 import llm.LlmTypes.ChatMessage;
 import llm.ProviderRegistry;
 import llm.TokenUsageEstimator;
+import memory.MemoryProvenance;
+import memory.MemoryStoreFactory;
 import models.Agent;
 import models.Conversation;
+import models.MemoryAuthorType;
+import models.SessionCompaction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -65,7 +69,7 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
         // Seeding a memory indexes it in Lucene; hold the index closed so recall takes the substring fallback.
         LuceneTestIndex.closedForTest();
         ConfigService.clearCache();
-        memory.MemoryStoreFactory.reset();
+        MemoryStoreFactory.reset();
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             var body = JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(),
@@ -94,7 +98,7 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
         agent.memoryAutocaptureEnabled = false;
         agent.save();
         agentId = agent.id;
-        var store = memory.MemoryStoreFactory.get();
+        var store = MemoryStoreFactory.get();
         store.store(String.valueOf(agentId), KAYAK, "fact", 0.6);
         store.store(String.valueOf(agentId), BICYCLE, "preference", 0.6);
         commit();
@@ -202,7 +206,7 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
         assertEquals(1, chatRequests.size(), "one chat call after the summarizer's");
         var messages = chatRequests.getFirst();
         var system = systemOf(messages);
-        var segment = Tx.run(() -> models.SessionCompaction.findLatest(ConversationService.findById(conversationId)));
+        var segment = Tx.run(() -> SessionCompaction.findLatest(ConversationService.findById(conversationId)));
         assertTrue(system.contains(SessionCompactor.PRIOR_SUMMARY_HEADER + "\n\n" + SessionCompactor.segmentLabel(segment)
                         + "\n\n" + SummaryFixture.asSummary(SUMMARY)),
                 "control: the call carries the rebuilt prompt: " + system.substring(Math.max(0, system.length() - 400)));
@@ -213,9 +217,9 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
     @Test
     void aGuestsRecalledMemoryStillMarksTheConversation() throws Exception {
         var conversationId = conversation("telegram", "-100555");
-        memory.MemoryStoreFactory.get().storeDeferred(String.valueOf(agentId), GUEST_POOL, "fact", 0.9, null,
-                new memory.MemoryProvenance(conversationId, null, memory.MemoryProvenance.guest("telegram"),
-                        models.MemoryAuthorType.GUEST_TURN, List.of()));
+        MemoryStoreFactory.get().storeDeferred(String.valueOf(agentId), GUEST_POOL, "fact", 0.9, null,
+                new MemoryProvenance(conversationId, null, MemoryProvenance.guest("telegram"),
+                        MemoryAuthorType.GUEST_TURN, List.of()));
         commit();
         assertFalse(ConversationService.hasReadOutsideContent(conversationId), "precondition: not yet marked");
 
@@ -257,7 +261,7 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
         int margin = intConst("OUTPUT_SAFETY_MARGIN_TOKENS");
         int target = window - intConst("RESERVED_OUTPUT_TOKENS");
         int recallTokens = 8_000;
-        memory.MemoryStoreFactory.get().store(String.valueOf(agentId), "MARKER_BIG kayak" + words(recallTokens),
+        MemoryStoreFactory.get().store(String.valueOf(agentId), "MARKER_BIG kayak" + words(recallTokens),
                 "fact", 0.6);
         commit();
 

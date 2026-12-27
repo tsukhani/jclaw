@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import play.mvc.Http.Cookie;
 import play.mvc.Http.Request;
 import play.mvc.Http.Response;
 import play.test.Fixtures;
@@ -15,6 +16,7 @@ import services.Tx;
 
 import java.io.ByteArrayInputStream;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -93,7 +95,7 @@ class ApiTasksControllerUpdateTest extends FunctionalTest {
         try {
             var f = FunctionalTest.class.getDeclaredField("savedCookies");
             f.setAccessible(true);
-            var sc = (java.util.Map<String, play.mvc.Http.Cookie>) f.get(null);
+            var sc = (Map<String, Cookie>) f.get(null);
             if (sc != null) request.cookies = sc;
         } catch (ReflectiveOperationException e) {
             throw new RuntimeException("Could not read FunctionalTest.savedCookies", e);

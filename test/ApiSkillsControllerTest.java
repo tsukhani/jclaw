@@ -1,30 +1,76 @@
 import agents.SkillLoader;
 import agents.SkillSpec;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import controllers.AgentAccess;
+import controllers.AgentAccess.Level;
+import controllers.ApiSkillsController;
+import controllers.RequestPrincipal;
+import llm.TokenUsageEstimator;
 import models.Agent;
 import models.AgentSkillAllowedTool;
 import models.AgentSkillConfig;
+import models.AgentToolConfig;
 import models.SkillRegistryTool;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import play.mvc.Http.Header;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.ConfigService;
+import services.EventLogger;
+import services.EventLogger.Captured;
 import services.KeptSkillFiles;
+import services.NotificationBus;
 import services.SkillPromotionService;
+import services.SkillSecrets;
+import services.SkillVaultConverter;
 import services.Tx;
+import services.WorkspaceFiles;
+import tools.ShellExecTool;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Functional HTTP tests for {@code ApiSkillsController} covering the
@@ -41,8 +87,8 @@ import java.util.zip.ZipInputStream;
 class ApiSkillsControllerTest extends FunctionalTest {
 
     private Path globalSkillsDir;
-    private final java.util.List<String> seededAgentNames = new java.util.ArrayList<>();
-    private final java.util.List<Long> seededAgentIds = new java.util.ArrayList<>();
+    private final List<String> seededAgentNames = new ArrayList<>();
+    private final List<Long> seededAgentIds = new ArrayList<>();
 
     @BeforeEach
     void setup() throws Exception {
@@ -98,14 +144,14 @@ class ApiSkillsControllerTest extends FunctionalTest {
         // The in-memory database numbers agents from 1 again in every run, and the kept root under tmp/ outlives it.
         try {
             KeptSkillFiles.deleteForAgent(Long.parseLong(id));
-        } catch (java.io.IOException e) {
-            throw new java.io.UncheckedIOException(e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
         return id;
     }
 
     private String extractId(String json) {
-        var matcher = java.util.regex.Pattern.compile("\"id\":(\\d+)").matcher(json);
+        var matcher = Pattern.compile("\"id\":(\\d+)").matcher(json);
         return matcher.find() ? matcher.group(1) : null;
     }
 
@@ -302,16 +348,16 @@ class ApiSkillsControllerTest extends FunctionalTest {
         Files.createDirectories(dir.resolve("tools"));
         Files.writeString(dir.resolve("tools/README.md"), "How to run the tool.");
 
-        var files = com.google.gson.JsonParser.parseString(getContent(GET("/api/skills/alpha-skill/files")))
+        var files = JsonParser.parseString(getContent(GET("/api/skills/alpha-skill/files")))
                 .getAsJsonObject().getAsJsonArray("files");
-        var byPath = new java.util.HashMap<String, com.google.gson.JsonObject>();
+        var byPath = new HashMap<String, JsonObject>();
         files.forEach(f -> byPath.put(f.getAsJsonObject().get("path").getAsString(), f.getAsJsonObject()));
 
         assertEquals(skillMd.length(), byPath.get("SKILL.md").get("chars").getAsInt());
-        assertEquals(llm.TokenUsageEstimator.estimateText(null, skillMd).tokens(),
+        assertEquals(TokenUsageEstimator.estimateText(null, skillMd).tokens(),
                 byPath.get("SKILL.md").get("estimatedTokens").getAsInt());
         assertEquals(reference.length(), byPath.get("references/api.md").get("chars").getAsInt());
-        assertEquals(llm.TokenUsageEstimator.estimateText(null, reference).tokens(),
+        assertEquals(TokenUsageEstimator.estimateText(null, reference).tokens(),
                 byPath.get("references/api.md").get("estimatedTokens").getAsInt());
         assertFalse(byPath.get("tools/README.md").has("chars"), "only what an agent reads into its conversation is sized");
         assertFalse(byPath.get("tools/README.md").has("estimatedTokens"));
@@ -326,13 +372,13 @@ class ApiSkillsControllerTest extends FunctionalTest {
         Files.writeString(dir.resolve("tools/staging"), "[web]\nweb1.example.com\n\n[web:vars]\nansible_user=deploy\n");
         Files.write(dir.resolve("tools/probe"), new byte[] {0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0});
 
-        var files = com.google.gson.JsonParser.parseString(getContent(GET("/api/skills/alpha-skill/files")))
+        var files = JsonParser.parseString(getContent(GET("/api/skills/alpha-skill/files")))
                 .getAsJsonObject().getAsJsonArray("files");
-        var isText = new java.util.TreeMap<String, Boolean>();
+        var isText = new TreeMap<String, Boolean>();
         files.forEach(f -> isText.put(f.getAsJsonObject().get("path").getAsString(),
                 f.getAsJsonObject().get("isText").getAsBoolean()));
 
-        assertEquals(java.util.Map.of("SKILL.md", true, "tools/staging", true, "tools/probe", false), isText);
+        assertEquals(Map.of("SKILL.md", true, "tools/staging", true, "tools/probe", false), isText);
     }
 
     /**
@@ -351,13 +397,13 @@ class ApiSkillsControllerTest extends FunctionalTest {
         Files.writeString(dir.resolve("tools/hosts.bak"), "[web]\nweb1.example.com\n");
         Files.write(dir.resolve("tools/payload.exe.bak"), new byte[] {'M', 'Z', (byte) 0x90, 0});
 
-        var files = com.google.gson.JsonParser.parseString(getContent(GET("/api/skills/alpha-skill/files")))
+        var files = JsonParser.parseString(getContent(GET("/api/skills/alpha-skill/files")))
                 .getAsJsonObject().getAsJsonArray("files");
-        var isText = new java.util.TreeMap<String, Boolean>();
+        var isText = new TreeMap<String, Boolean>();
         files.forEach(f -> isText.put(f.getAsJsonObject().get("path").getAsString(),
                 f.getAsJsonObject().get("isText").getAsBoolean()));
 
-        assertEquals(java.util.Map.of("SKILL.md", true, "tools/run.php", true, "tools/settings.plist", true,
+        assertEquals(Map.of("SKILL.md", true, "tools/run.php", true, "tools/settings.plist", true,
                 "tools/Info.plist", false, "tools/config.yml.bak", true, "tools/hosts.bak", true,
                 "tools/payload.exe.bak", false), isText);
     }
@@ -1102,9 +1148,9 @@ class ApiSkillsControllerTest extends FunctionalTest {
         seedAgentWorkspaceSkill("promote-no-cap", "alpha", "alpha");
 
         // Subscribe BEFORE firing the POST so we don't miss the event
-        var latch = new java.util.concurrent.CountDownLatch(1);
-        var ref = new java.util.concurrent.atomic.AtomicReference<String>();
-        var off = services.NotificationBus.subscribe(payload -> {
+        var latch = new CountDownLatch(1);
+        var ref = new AtomicReference<String>();
+        var off = NotificationBus.subscribe(payload -> {
             if (payload.contains("\"type\":\"skill.promote_failed\"")
                     && ref.compareAndSet(null, payload)) {
                 latch.countDown();
@@ -1115,7 +1161,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                     "{\"agentId\": " + idStr + ", \"skillName\": \"alpha\"}");
             assertIsOk(resp);
 
-            assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS),
+            assertTrue(latch.await(5, TimeUnit.SECONDS),
                     "background job must publish skill.promote_failed");
             assertTrue(ref.get().contains("skill-creator capability"),
                     "failure message names the missing capability: " + ref.get());
@@ -1422,8 +1468,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
             assertEquals("application/zip", response.contentType);
             assertEquals("attachment; filename=\"wa-notifier.zip\"", response.getHeader("Content-Disposition"));
             var entries = unzip(response.out.toByteArray());
-            assertEquals(java.util.List.of("wa-notifier/SKILL.md", "wa-notifier/credentials/api.json",
-                    "wa-notifier/tools/README.md", "wa-notifier/tools/wacli"), java.util.List.copyOf(entries.keySet()));
+            assertEquals(List.of("wa-notifier/SKILL.md", "wa-notifier/credentials/api.json",
+                    "wa-notifier/tools/README.md", "wa-notifier/tools/wacli"), List.copyOf(entries.keySet()));
             var skillMd = new String(entries.get("wa-notifier/SKILL.md"), StandardCharsets.UTF_8);
             assertEquals("""
                     ---
@@ -1442,7 +1488,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
 
                     Run `tools/wacli` with the `exec` tool.
                     """, skillMd);
-            assertEquals(java.util.List.of(), SkillSpec.problems(skillMd, "wa-notifier"));
+            assertEquals(List.of(), SkillSpec.problems(skillMd, "wa-notifier"));
             assertEquals("{\n  \"token\": \"[CREDENTIAL]\"\n}",
                     new String(entries.get("wa-notifier/credentials/api.json"), StandardCharsets.UTF_8),
                     "a credential value never leaves; its key does");
@@ -1460,7 +1506,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var response = GET("/api/skills/app-maker/export");
 
         assertStatus(422, response);
-        var body = com.google.gson.JsonParser.parseString(getContent(response)).getAsJsonObject();
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
         assertEquals("not_exportable", body.get("code").getAsString());
         assertEquals("Claude would not accept this skill: Description cannot contain angle brackets (< or >)",
                 body.get("message").getAsString());
@@ -1483,7 +1529,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         seedGlobalSkill("probe", "probe", "A probe");
         var request = newRequest();
         request.headers.put("authorization",
-                new play.mvc.Http.Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
+                new Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
         try {
             var response = GET(request, "/api/skills/probe/export");
 
@@ -1499,19 +1545,19 @@ class ApiSkillsControllerTest extends FunctionalTest {
     private static final String API_JSON = "{\"token\": \"sk-live-123\"}";
     private static final String MASKED_JSON = "{\n  \"token\": \"[CREDENTIAL]\"\n}";
 
-    private play.mvc.Http.Response asAgentGet(String url) {
+    private Response asAgentGet(String url) {
         return asAgentGet(url, null);
     }
 
     /** A bearer GET stamped as {@code agentId}, as jclaw_api sends it; null sends no agent. */
-    private play.mvc.Http.Response asAgentGet(String url, Long agentId) {
+    private Response asAgentGet(String url, Long agentId) {
         clearCookies();
         var request = newRequest();
         request.headers.put("authorization",
-                new play.mvc.Http.Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
+                new Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
         if (agentId != null) {
-            request.headers.put(controllers.RequestPrincipal.AGENT_ID_HEADER,
-                    new play.mvc.Http.Header(controllers.RequestPrincipal.AGENT_ID_HEADER, String.valueOf(agentId)));
+            request.headers.put(RequestPrincipal.AGENT_ID_HEADER,
+                    new Header(RequestPrincipal.AGENT_ID_HEADER, String.valueOf(agentId)));
         }
         try {
             return GET(request, url);
@@ -1520,8 +1566,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
         }
     }
 
-    private static String fileContent(play.mvc.Http.Response response) {
-        return com.google.gson.JsonParser.parseString(getContent(response)).getAsJsonObject().get("content").getAsString();
+    private static String fileContent(Response response) {
+        return JsonParser.parseString(getContent(response)).getAsJsonObject().get("content").getAsString();
     }
 
     private Path seedCredentialProbe() throws Exception {
@@ -1564,7 +1610,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var other = asAgentGet(url, Long.valueOf(otherId));
         assertStatus(403, other);
         assertEquals("agent_scope",
-                com.google.gson.JsonParser.parseString(getContent(other)).getAsJsonObject().get("code").getAsString());
+                JsonParser.parseString(getContent(other)).getAsJsonObject().get("code").getAsString());
     }
 
     @Test
@@ -1593,11 +1639,11 @@ class ApiSkillsControllerTest extends FunctionalTest {
 
     // ==================== POST /api/skills/import ====================
 
-    private static java.io.File zipFile(String... namesAndTexts) throws Exception {
+    private static File zipFile(String... namesAndTexts) throws Exception {
         var file = Files.createTempFile("skill-upload-", ".zip");
-        try (var out = new java.util.zip.ZipOutputStream(Files.newOutputStream(file))) {
+        try (var out = new ZipOutputStream(Files.newOutputStream(file))) {
             for (int i = 0; i < namesAndTexts.length; i += 2) {
-                out.putNextEntry(new java.util.zip.ZipEntry(namesAndTexts[i]));
+                out.putNextEntry(new ZipEntry(namesAndTexts[i]));
                 out.write(namesAndTexts[i + 1].getBytes(StandardCharsets.UTF_8));
                 out.closeEntry();
             }
@@ -1605,33 +1651,33 @@ class ApiSkillsControllerTest extends FunctionalTest {
         return file.toFile();
     }
 
-    private static java.util.List<String> warnings(com.google.gson.JsonObject body) {
-        var out = new java.util.ArrayList<String>();
+    private static List<String> warnings(JsonObject body) {
+        var out = new ArrayList<String>();
         body.getAsJsonArray("warnings").forEach(w -> out.add(w.getAsString()));
         return out;
     }
 
-    private static com.google.gson.JsonObject jsonBody(play.mvc.Http.Response response) {
-        return com.google.gson.JsonParser.parseString(getContent(response)).getAsJsonObject();
+    private static JsonObject jsonBody(Response response) {
+        return JsonParser.parseString(getContent(response)).getAsJsonObject();
     }
 
-    private static String conversion(com.google.gson.JsonObject body, String part) {
+    private static String conversion(JsonObject body, String part) {
         return body.getAsJsonObject("conversion").get(part).toString();
     }
 
-    private java.util.List<String> libraryFiles(String skill) throws Exception {
+    private List<String> libraryFiles(String skill) throws Exception {
         var dir = globalSkillsDir.resolve(skill);
         try (var walk = Files.walk(dir)) {
             return walk.filter(Files::isRegularFile).map(f -> dir.relativize(f).toString().replace('\\', '/')).sorted().toList();
         }
     }
 
-    private java.util.List<String> declaredLines(String skill) {
-        var out = new java.util.ArrayList<String>();
-        for (var d : services.SkillSecrets.declared(globalSkillsDir.resolve(skill))) {
+    private List<String> declaredLines(String skill) {
+        var out = new ArrayList<String>();
+        for (var d : SkillSecrets.declared(globalSkillsDir.resolve(skill))) {
             out.add(d.name() + " " + d.exampleHosts() + " # " + d.description());
         }
-        for (var d : services.SkillSecrets.declaredSettings(globalSkillsDir.resolve(skill))) {
+        for (var d : SkillSecrets.declaredSettings(globalSkillsDir.resolve(skill))) {
             out.add("setting " + d.name() + " # " + d.description());
         }
         return out;
@@ -1669,7 +1715,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         SkillPromotionService.deleteRecursive(dir);
         SkillLoader.clearCache();
 
-        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload.toFile()));
+        var response = POST("/api/skills/import", Map.of(), Map.of("file", upload.toFile()));
 
         assertIsOk(response);
         var body = jsonBody(response);
@@ -1677,7 +1723,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals("wa-notifier", body.get("skillName").getAsString());
         var unscanned = "No malware scanner is set up, so this skill's binary files were not scanned: "
                 + "tools/wacli. Set one up in Settings → Malware and Virus Scanners.";
-        assertEquals(java.util.List.of(unscanned), warnings(body),
+        assertEquals(List.of(unscanned), warnings(body),
                 "no scanner is set up in tests, so the binary is imported with a warning");
         assertEquals("[{\"name\":\"API_TOKEN\",\"kind\":\"secret\",\"origin\":\"credentials/api.json (token)\"}]",
                 conversion(body, "declared"));
@@ -1688,9 +1734,9 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertFalse(body.get("heldByAgents").getAsBoolean());
         assertEquals(before, SkillLoader.parseSkillFile(dir.resolve("SKILL.md")), "the round trip changes no field");
         assertTrue(Files.isExecutable(dir.resolve("tools/wacli")), "the command still runs after the round trip");
-        assertEquals(java.util.List.of("SKILL.md", "tools/wacli"), libraryFiles("wa-notifier"));
-        assertEquals(java.util.List.of("API_TOKEN [] # From credentials/api.json (token)"), declaredLines("wa-notifier"));
-        assertEquals(java.util.List.of("wacli"),
+        assertEquals(List.of("SKILL.md", "tools/wacli"), libraryFiles("wa-notifier"));
+        assertEquals(List.of("API_TOKEN [] # From credentials/api.json (token)"), declaredLines("wa-notifier"));
+        assertEquals(List.of("wacli"),
                 Tx.run(() -> SkillRegistryTool.findBySkill("wa-notifier").stream().map(r -> r.toolName).toList()));
     }
 
@@ -1713,7 +1759,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 "notes/credentials/api.json", API_JSON,
                 "notes/README.md", "Keep keys in credentials/.");
 
-        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
+        var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));
 
         assertIsOk(response);
         var body = jsonBody(response);
@@ -1727,12 +1773,12 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 conversion(body, "moved"));
         assertEquals("[]", conversion(body, "checks"));
         assertTrue(body.getAsJsonObject("conversion").get("declaresValues").getAsBoolean());
-        assertEquals(java.util.List.of("SKILL.md", "references/README.md"), libraryFiles("notes"));
+        assertEquals(List.of("SKILL.md", "references/README.md"), libraryFiles("notes"));
         assertEquals("\n# Notes\n\nSee [the readme](references/README.md).\n" + SECRETS_SECTION
                 + "API_TOKEN=   # From credentials/api.json (token)\nAPI_KEY=   # From config.json (apiKey)\n```\n",
                 libraryBody("notes"));
         assertFalse(body.toString().contains("sk-live"), "no value reaches the result");
-        assertEquals(java.util.List.of("API_TOKEN [] # From credentials/api.json (token)", "API_KEY [] # From config.json (apiKey)"),
+        assertEquals(List.of("API_TOKEN [] # From credentials/api.json (token)", "API_KEY [] # From config.json (apiKey)"),
                 declaredLines("notes"));
     }
 
@@ -1748,7 +1794,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
     }
 
     private String needsValuesOf(String agentId, String skill) {
-        for (var e : com.google.gson.JsonParser.parseString(getContent(GET("/api/agents/" + agentId + "/skills"))).getAsJsonArray()) {
+        for (var e : JsonParser.parseString(getContent(GET("/api/agents/" + agentId + "/skills"))).getAsJsonArray()) {
             var o = e.getAsJsonObject();
             if (o.get("name").getAsString().equals(skill)) return o.get("needsValues").toString();
         }
@@ -1778,12 +1824,12 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 "billing/LICENSE", license,
                 "billing/.github/workflows/ci.yml", "on: push\n");
 
-        var body = jsonBody(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload)));
+        var body = jsonBody(POST("/api/skills/import", Map.of(), Map.of("file", upload)));
 
         assertEquals("imported", body.get("status").getAsString(), body.toString());
         assertEquals("[{\"path\":\".github/\",\"why\":\"repository files, not part of the skill\"}]",
                 conversion(body, "leftOut"));
-        assertEquals(java.util.List.of("SKILL.md", "references/LICENSE.md", "references/notes.md"), libraryFiles("billing"));
+        assertEquals(List.of("SKILL.md", "references/LICENSE.md", "references/notes.md"), libraryFiles("billing"));
         assertEquals(license, Files.readString(globalSkillsDir.resolve("billing/references/LICENSE.md")));
         assertEquals("\n# Billing\n\nRead [the notes](references/notes.md).\n" + SECRETS_SECTION
                 + "STRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)\n"
@@ -1860,12 +1906,12 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 "stripe-invoices/.github/workflows/ci.yml", "on: push\n",
                 "stripe-invoices/.vscode/settings.json", "{}\n");
 
-        var asked = getContent(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload)));
-        var replaced = getContent(POST("/api/skills/import", java.util.Map.of("replace", "true"),
-                java.util.Map.of("file", upload)));
+        var asked = getContent(POST("/api/skills/import", Map.of(), Map.of("file", upload)));
+        var replaced = getContent(POST("/api/skills/import", Map.of("replace", "true"),
+                Map.of("file", upload)));
         var bookings = createAgent("bookings-m3");
         Tx.run(() -> {
-            var exec = new models.AgentToolConfig();
+            var exec = new AgentToolConfig();
             exec.agent = Agent.findById(Long.parseLong(bookings));
             exec.toolName = "exec";
             exec.enabled = true;
@@ -1960,11 +2006,11 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertFalse(replaced.contains("sk_live") || skillMd.contains("sk_live") || secrets.contains("whsec_0"), "no value");
     }
 
-    private static java.io.File zipBytes(java.util.Map<String, byte[]> entries) throws Exception {
+    private static File zipBytes(Map<String, byte[]> entries) throws Exception {
         var file = Files.createTempFile("skill-upload-", ".zip");
-        try (var out = new java.util.zip.ZipOutputStream(Files.newOutputStream(file))) {
+        try (var out = new ZipOutputStream(Files.newOutputStream(file))) {
             for (var entry : entries.entrySet()) {
-                out.putNextEntry(new java.util.zip.ZipEntry(entry.getKey()));
+                out.putNextEntry(new ZipEntry(entry.getKey()));
                 out.write(entry.getValue());
                 out.closeEntry();
             }
@@ -1978,13 +2024,13 @@ class ApiSkillsControllerTest extends FunctionalTest {
 
     /** A one-page PDF holding {@code text}. */
     private static byte[] pdf(String text) throws Exception {
-        try (var doc = new org.apache.pdfbox.pdmodel.PDDocument(); var out = new java.io.ByteArrayOutputStream()) {
-            var page = new org.apache.pdfbox.pdmodel.PDPage();
+        try (var doc = new PDDocument(); var out = new ByteArrayOutputStream()) {
+            var page = new PDPage();
             doc.addPage(page);
-            try (var cs = new org.apache.pdfbox.pdmodel.PDPageContentStream(doc, page)) {
+            try (var cs = new PDPageContentStream(doc, page)) {
                 cs.beginText();
-                cs.setFont(new org.apache.pdfbox.pdmodel.font.PDType1Font(
-                        org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA), 12);
+                cs.setFont(new PDType1Font(
+                        FontName.HELVETICA), 12);
                 cs.newLineAtOffset(72, 700);
                 cs.showText(text);
                 cs.endText();
@@ -2018,7 +2064,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 2. Check each against [the clause library](docs/clause-library.md) and [the risk matrix](docs/risk-matrix.md).
                 3. For a revised draft, run `python3 scripts/compare_versions.py <old.pdf> <new.pdf>`.
                 """;
-        var entries = new java.util.LinkedHashMap<String, byte[]>();
+        var entries = new LinkedHashMap<String, byte[]>();
         entries.put("contract-review/SKILL.md", utf8(md));
         entries.put("contract-review/LICENSE", utf8("Apache License\nVersion 2.0, January 2004\n"));
         entries.put("contract-review/README.md", utf8("# Contract review\n"));
@@ -2044,7 +2090,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         entries.put("contract-review/.vscode/settings.json", utf8("{}\n"));
         entries.put("contract-review/.DS_Store", new byte[]{0, 0, 0, 1, 'B', 'u', 'd', '1'});
 
-        var body = getContent(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", zipBytes(entries))));
+        var body = getContent(POST("/api/skills/import", Map.of(), Map.of("file", zipBytes(entries))));
 
         assertEquals("{\"status\":\"imported\",\"skillName\":\"contract-review\",\"message\":null,"
                 + "\"warnings\":[\"No malware scanner is set up,"
@@ -2138,7 +2184,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 "slack-digest/post_digest.py", "from pathlib import Path\n\nCONFIG = Path(__file__).parent / \"config.env\"\n",
                 "slack-digest/references/setup.md", setup);
 
-        var body = getContent(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload)));
+        var body = getContent(POST("/api/skills/import", Map.of(), Map.of("file", upload)));
 
         assertEquals("{\"status\":\"imported\",\"skillName\":\"slack-digest\",\"message\":null,\"warnings\":[],"
                 + "\"conversion\":{\"declared\":[{\"name\":\"SLACK_BOT_TOKEN\",\"kind\":\"secret\","
@@ -2163,7 +2209,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var upload = zipFile("words/SKILL.md", skillMd, "words/.env", "DB_PASSWORD=correcthorsebatterystaple\n",
                 "words/config.json", "{\"password\": \"Abc(123)xyz789Qw\"}");
 
-        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
+        var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));
 
         assertIsOk(response);
         var body = jsonBody(response);
@@ -2171,11 +2217,11 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals("[{\"path\":\".env\",\"outcome\":\"removed\",\"names\":[\"DB_PASSWORD\"],\"why\":null},"
                 + "{\"path\":\"config.json\",\"outcome\":\"removed\",\"names\":[\"PASSWORD\"],\"why\":null}]",
                 conversion(body, "valueFiles"));
-        assertEquals(java.util.List.of("SKILL.md"), libraryFiles("words"));
+        assertEquals(List.of("SKILL.md"), libraryFiles("words"));
         var stored = Files.readString(globalSkillsDir.resolve("words/SKILL.md"));
         assertFalse(stored.contains("correcthorsebatterystaple"), stored);
         assertFalse(stored.contains("Abc(123)"), stored);
-        assertEquals(java.util.List.of("DB_PASSWORD [] # From .env (DB_PASSWORD)", "PASSWORD [] # From config.json (password)"),
+        assertEquals(List.of("DB_PASSWORD [] # From .env (DB_PASSWORD)", "PASSWORD [] # From config.json (password)"),
                 declaredLines("words"));
     }
 
@@ -2187,7 +2233,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
     @Test
     void anUploadsValuesKeyAndDataFilesInToolsGetTheFullCheckAndOnlyAnExecutableIsACommand() throws Exception {
         login();
-        var entries = new java.util.LinkedHashMap<String, byte[]>();
+        var entries = new LinkedHashMap<String, byte[]>();
         entries.put("vaulted/SKILL.md", utf8("""
                 ---
                 name: vaulted
@@ -2203,7 +2249,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         entries.put("vaulted/tools/run.py", utf8("load_dotenv('.env.local')\n"));
         entries.put("vaulted/tools/wacli", new byte[]{0x7F, 'E', 'L', 'F', 2, 0, 9});
 
-        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", zipBytes(entries)));
+        var response = POST("/api/skills/import", Map.of(), Map.of("file", zipBytes(entries)));
 
         assertIsOk(response);
         var body = jsonBody(response);
@@ -2221,13 +2267,13 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 + "\"file\":\"tools/client.p12\",\"reason\":\"JClaw cannot read names from a binary file\",\"text\":null},"
                 + "{\"kind\":\"warning\",\"script\":null,\"reads\":null,\"names\":[],\"movedTo\":null,\"file\":null,"
                 + "\"reason\":null,\"text\":\"" + unscanned + "\"}]", conversion(body, "checks"));
-        assertEquals(java.util.List.of("SKILL.md", "tools/datasets/colors.csv", "tools/run.py", "tools/wacli"),
+        assertEquals(List.of("SKILL.md", "tools/datasets/colors.csv", "tools/run.py", "tools/wacli"),
                 libraryFiles("vaulted"));
-        assertEquals(java.util.List.of("wacli"),
+        assertEquals(List.of("wacli"),
                 Tx.run(() -> SkillRegistryTool.findBySkill("vaulted").stream().map(r -> r.toolName).toList()));
         assertFalse(Files.isExecutable(globalSkillsDir.resolve("vaulted/tools/datasets/colors.csv")), "data stays data");
         assertTrue(Files.isExecutable(globalSkillsDir.resolve("vaulted/tools/wacli")), "the command runs");
-        assertEquals(java.util.List.of("DB_PASSWORD [] # From tools/.env.local (DB_PASSWORD)"), declaredLines("vaulted"));
+        assertEquals(List.of("DB_PASSWORD [] # From tools/.env.local (DB_PASSWORD)"), declaredLines("vaulted"));
     }
 
     /**
@@ -2241,20 +2287,20 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 "ledger/SKILL.md", "---\nname: ledger\ndescription: Keeps the ledger.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Ledger\n",
                 "ledger/credentials/config.json", "{\"ledger_password\": \"correcthorsebatterystaple\","
                         + " \"ledger_email\": \"books@ledger-example.com\"}");
-        var values = java.util.List.of("correcthorsebatterystaple", "books@ledger-example.com");
+        var values = List.of("correcthorsebatterystaple", "books@ledger-example.com");
 
-        java.util.function.BiPredicate<services.EventLogger.Captured, String> holds =
+        BiPredicate<Captured, String> holds =
                 (e, text) -> e.message().contains(text) || String.valueOf(e.details()).contains(text);
 
-        var logged = services.EventLogger.captureMatchingForTest(
+        var logged = EventLogger.captureMatchingForTest(
                 e -> holds.test(e, "'ledger'") || values.stream().anyMatch(v -> holds.test(e, v)),
-                _ -> assertEquals("imported", jsonBody(POST("/api/skills/import", java.util.Map.of(),
-                        java.util.Map.of("file", upload))).get("status").getAsString()));
+                _ -> assertEquals("imported", jsonBody(POST("/api/skills/import", Map.of(),
+                        Map.of("file", upload))).get("status").getAsString()));
 
         assertTrue(logged.stream().anyMatch(e -> e.message().startsWith("Imported skill 'ledger' from an uploaded zip")),
                 "the upload's own events were read: " + logged);
-        assertEquals(java.util.List.of(), logged.stream().filter(e -> values.stream().anyMatch(v -> holds.test(e, v))).toList());
-        assertEquals(java.util.List.of("LEDGER_PASSWORD [] # From credentials/config.json (ledger_password)",
+        assertEquals(List.of(), logged.stream().filter(e -> values.stream().anyMatch(v -> holds.test(e, v))).toList());
+        assertEquals(List.of("LEDGER_PASSWORD [] # From credentials/config.json (ledger_password)",
                 "setting LEDGER_EMAIL # From credentials/config.json (ledger_email)"), declaredLines("ledger"));
     }
 
@@ -2269,27 +2315,27 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var upload = zipFile(
                 "ci/SKILL.md", "---\nname: ci\ndescription: Runs the build.\nmetadata:\n  jclaw-tools: \"\"\n---\n# CI\n",
                 "ci/credentials/tokens.json", "{\"" + token + "\": \"ci-bot\", \"region\": \"eu\"}");
-        java.util.function.Predicate<String> leaks = text -> text.toUpperCase(java.util.Locale.ROOT).contains("0123456789ABCDEFGHIJ");
+        Predicate<String> leaks = text -> text.toUpperCase(Locale.ROOT).contains("0123456789ABCDEFGHIJ");
         var answer = new String[1];
 
-        var logged = services.EventLogger.captureMatchingForTest(
+        var logged = EventLogger.captureMatchingForTest(
                 e -> e.message().contains("'ci'") || leaks.test(e.message() + e.details()),
-                _ -> answer[0] = getContent(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload))));
+                _ -> answer[0] = getContent(POST("/api/skills/import", Map.of(), Map.of("file", upload))));
 
-        var body = com.google.gson.JsonParser.parseString(answer[0]).getAsJsonObject();
+        var body = JsonParser.parseString(answer[0]).getAsJsonObject();
         assertEquals("imported", body.get("status").getAsString(), answer[0]);
         assertEquals("[{\"name\":\"TOKENS\",\"kind\":\"secret\",\"origin\":\"credentials/tokens.json (the whole file)\"}]",
                 conversion(body, "declared"));
         assertEquals("[{\"path\":\"credentials/tokens.json\",\"outcome\":\"removed\",\"names\":[\"TOKENS\"],\"why\":null}]",
                 conversion(body, "valueFiles"));
         assertFalse(leaks.test(answer[0]), answer[0]);
-        assertEquals(java.util.List.of("SKILL.md"), libraryFiles("ci"));
+        assertEquals(List.of("SKILL.md"), libraryFiles("ci"));
         var stored = Files.readString(globalSkillsDir.resolve("ci/SKILL.md"));
         assertFalse(leaks.test(stored), stored);
-        assertEquals(java.util.List.of("TOKENS [] # From credentials/tokens.json (the whole file)"), declaredLines("ci"));
+        assertEquals(List.of("TOKENS [] # From credentials/tokens.json (the whole file)"), declaredLines("ci"));
         assertTrue(logged.stream().anyMatch(e -> e.message().startsWith("Imported skill 'ci' from an uploaded zip")),
                 "the upload's own events were read: " + logged);
-        assertEquals(java.util.List.of(), logged.stream().filter(e -> leaks.test(e.message() + e.details())).toList());
+        assertEquals(List.of(), logged.stream().filter(e -> leaks.test(e.message() + e.details())).toList());
     }
 
     /**
@@ -2305,20 +2351,20 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 "tagged/credentials/settings.yaml", "password: !!int hunter2\n");
         var answer = new String[1];
 
-        var logged = services.EventLogger.captureMatchingForTest(
+        var logged = EventLogger.captureMatchingForTest(
                 e -> e.message().contains("'tagged'") || (e.message() + e.details()).contains("hunter2"),
-                _ -> answer[0] = getContent(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload))));
+                _ -> answer[0] = getContent(POST("/api/skills/import", Map.of(), Map.of("file", upload))));
 
-        var body = com.google.gson.JsonParser.parseString(answer[0]).getAsJsonObject();
+        var body = JsonParser.parseString(answer[0]).getAsJsonObject();
         assertEquals("imported", body.get("status").getAsString(), answer[0]);
         assertEquals("[{\"name\":\"PASSWORD\",\"kind\":\"secret\",\"origin\":\"credentials/settings.yaml (password)\"}]",
                 conversion(body, "declared"));
         assertFalse(answer[0].contains("hunter2"), answer[0]);
-        assertEquals(java.util.List.of("SKILL.md"), libraryFiles("tagged"));
-        assertEquals(java.util.List.of("PASSWORD [] # From credentials/settings.yaml (password)"), declaredLines("tagged"));
+        assertEquals(List.of("SKILL.md"), libraryFiles("tagged"));
+        assertEquals(List.of("PASSWORD [] # From credentials/settings.yaml (password)"), declaredLines("tagged"));
         assertTrue(logged.stream().anyMatch(e -> e.message().startsWith("Imported skill 'tagged' from an uploaded zip")),
                 "the upload's own events were read: " + logged);
-        assertEquals(java.util.List.of(), logged.stream().filter(e -> (e.message() + e.details()).contains("hunter2")).toList());
+        assertEquals(List.of(), logged.stream().filter(e -> (e.message() + e.details()).contains("hunter2")).toList());
     }
 
     /**
@@ -2335,7 +2381,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 "large/tools/config.json", "{\"a\": \"" + over + "\"}",
                 "large/tools/data.json", "{\"a\": \"" + over + "\"}");
 
-        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
+        var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));
 
         assertIsOk(response);
         var body = jsonBody(response);
@@ -2351,7 +2397,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 + "{\"kind\":\"warning\",\"script\":null,\"reads\":null,\"names\":[],\"movedTo\":null,\"file\":null,"
                 + "\"reason\":null,\"text\":\"JClaw did not read tools/data.json for keys, since it is larger than 2 MB:"
                 + " check that it holds none.\"}]", conversion(body, "checks"));
-        assertEquals(java.util.List.of("SKILL.md", "tools/data.json"), libraryFiles("large"));
+        assertEquals(List.of("SKILL.md", "tools/data.json"), libraryFiles("large"));
     }
 
     /** JF-353: a SKILL.md's secrets block names secrets by design, so naming one is not "holding a key". */
@@ -2366,7 +2412,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var upload = zipFile("weather/SKILL.md", skillMd, "weather/tools/today.py", script,
                 "weather/references/guide.md", guide, "weather/references/LICENSE.md", "MIT License\n");
 
-        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
+        var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));
 
         assertIsOk(response);
         var body = jsonBody(response);
@@ -2375,16 +2421,16 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals("[]", conversion(body, "valueFiles"));
         assertEquals("[]", conversion(body, "moved"));
         assertEquals("[]", conversion(body, "checks"));
-        assertEquals(java.util.List.of(), warnings(body));
-        assertEquals(java.util.List.of("WEATHER_API_KEY [api.example.com] # The service's API key"), declaredLines("weather"),
+        assertEquals(List.of(), warnings(body));
+        assertEquals(List.of("WEATHER_API_KEY [api.example.com] # The service's API key"), declaredLines("weather"),
                 "the imported skill still declares its secret");
         var stored = globalSkillsDir.resolve("weather");
-        assertEquals(java.util.List.of("SKILL.md", "references/LICENSE.md", "references/guide.md", "tools/today.py"),
+        assertEquals(List.of("SKILL.md", "references/LICENSE.md", "references/guide.md", "tools/today.py"),
                 libraryFiles("weather"));
         assertArrayEquals(script.getBytes(StandardCharsets.UTF_8), Files.readAllBytes(stored.resolve("tools/today.py")));
         assertArrayEquals(guide.getBytes(StandardCharsets.UTF_8), Files.readAllBytes(stored.resolve("references/guide.md")));
         assertArrayEquals("MIT License\n".getBytes(StandardCharsets.UTF_8), Files.readAllBytes(stored.resolve("references/LICENSE.md")));
-        assertEquals("\n" + java.util.Objects.requireNonNull(SkillLoader.splitFrontmatter(skillMd).body()).strip() + "\n",
+        assertEquals("\n" + Objects.requireNonNull(SkillLoader.splitFrontmatter(skillMd).body()).strip() + "\n",
                 SkillLoader.splitFrontmatter(Files.readString(stored.resolve("SKILL.md"))).body(),
                 "the body as the import's conformance pass lays it out, a blank line after the front matter");
     }
@@ -2397,7 +2443,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 + "```bash\ncurl -s -H \"X-API-Key: 0123456789abcdef0123456789abcdef\" \"https://api.example.com/v1/today\"\n```\n";
         var upload = zipFile("weather/SKILL.md", skillMd);
 
-        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
+        var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));
 
         assertIsOk(response);
         var body = jsonBody(response);
@@ -2410,7 +2456,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals("curl -s -H \"X-API-Key: $X_API_KEY\" \"https://api.example.com/v1/today\"",
                 stored.split("\n")[23 - 1], "the origin names the line the key stood on: " + stored);
         assertFalse(stored.contains("0123456789abcdef"));
-        assertEquals(java.util.List.of("WEATHER_API_KEY [api.example.com] # The service's API key",
+        assertEquals(List.of("WEATHER_API_KEY [api.example.com] # The service's API key",
                 "X_API_KEY [] # From SKILL.md (line 23)"), declaredLines("weather"));
     }
 
@@ -2423,7 +2469,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 + "```bash\ncurl -s -u \"$NAS_USER:$NAS_PASS\" \"https://nas.example.com:5001/webapi/entry.cgi\"\n```\n";
         var upload = zipFile("nas/SKILL.md", skillMd);
 
-        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
+        var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));
 
         assertIsOk(response);
         var body = jsonBody(response);
@@ -2441,7 +2487,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 + "```bash\ncurl -s -H \"X-API-Key: $OTHER_KEY\" \"https://api.example.com/v1/today\"\n```\n";
         var upload = zipFile("weather/SKILL.md", skillMd);
 
-        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
+        var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));
 
         assertIsOk(response);
         var body = jsonBody(response);
@@ -2457,7 +2503,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 + "```secrets\nLEAKY_API_KEY=0123456789abcdef0123456789abcdef   # pasted by mistake\n```\n";
         var upload = zipFile("leaky/SKILL.md", skillMd);
 
-        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
+        var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));
 
         assertIsOk(response);
         var body = jsonBody(response);
@@ -2470,7 +2516,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 + " LEAKY_API_KEY, which JClaw removed: add it in the skill's Secrets panel on the agent that uses it.\"}]",
                 conversion(body, "checks"));
         assertEquals("\n# Leaky\n\n```secrets\nLEAKY_API_KEY=   # pasted by mistake\n```\n", libraryBody("leaky"));
-        assertEquals(java.util.List.of("LEAKY_API_KEY [] # pasted by mistake"), declaredLines("leaky"));
+        assertEquals(List.of("LEAKY_API_KEY [] # pasted by mistake"), declaredLines("leaky"));
     }
 
     @Test
@@ -2478,14 +2524,14 @@ class ApiSkillsControllerTest extends FunctionalTest {
         login();
         var upload = zipFile("SKILL.md", "---\nname: x\n---\n", "../evil.txt", "x");
 
-        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
+        var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));
 
         assertIsOk(response);
         var body = jsonBody(response);
         assertEquals("failed", body.get("status").getAsString());
         assertEquals("the zip holds a path outside its folder: ../evil.txt", body.get("message").getAsString());
         try (var listing = Files.list(globalSkillsDir)) {
-            assertEquals(java.util.List.of(), listing.toList(), "nothing reached the registry");
+            assertEquals(List.of(), listing.toList(), "nothing reached the registry");
         }
     }
 
@@ -2499,7 +2545,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var original = Files.readString(dir.resolve("SKILL.md"));
         var upload = zipFile("notes/SKILL.md", NEW_NOTES);
 
-        var asked = jsonBody(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload)));
+        var asked = jsonBody(POST("/api/skills/import", Map.of(), Map.of("file", upload)));
 
         assertEquals("exists", asked.get("status").getAsString(), asked.toString());
         assertEquals("notes", asked.get("skillName").getAsString());
@@ -2509,8 +2555,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertFalse(asked.get("replacesOldFormat").getAsBoolean());
         assertEquals(original, Files.readString(dir.resolve("SKILL.md")), "nothing is replaced before the operator says so");
 
-        var replaced = jsonBody(POST("/api/skills/import", java.util.Map.of("replace", "true"),
-                java.util.Map.of("file", upload)));
+        var replaced = jsonBody(POST("/api/skills/import", Map.of("replace", "true"),
+                Map.of("file", upload)));
 
         assertEquals("imported", replaced.get("status").getAsString(), replaced.toString());
         assertEquals("Takes better notes.", SkillLoader.parseSkillFile(dir.resolve("SKILL.md")).description());
@@ -2525,7 +2571,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         Files.writeString(dir.resolve("credentials/api.json"), API_JSON);
         var upload = zipFile("notes/SKILL.md", NEW_NOTES);
 
-        var asked = jsonBody(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload)));
+        var asked = jsonBody(POST("/api/skills/import", Map.of(), Map.of("file", upload)));
 
         assertEquals("exists", asked.get("status").getAsString(), asked.toString());
         assertEquals("'notes' is already in the library at version 1.0.0, in the old format. Replace it with this upload?"
@@ -2542,10 +2588,10 @@ class ApiSkillsControllerTest extends FunctionalTest {
         Files.writeString(old.resolve("credentials/api.json"), API_JSON);
         seedGlobalSkill("new-notes", "new-notes", "Takes notes.");
 
-        var list = com.google.gson.JsonParser.parseString(getContent(GET("/api/skills"))).getAsJsonArray();
-        var marks = new java.util.TreeMap<String, Boolean>();
+        var list = JsonParser.parseString(getContent(GET("/api/skills"))).getAsJsonArray();
+        var marks = new TreeMap<String, Boolean>();
         list.forEach(e -> marks.put(e.getAsJsonObject().get("name").getAsString(), e.getAsJsonObject().get("oldFormat").getAsBoolean()));
-        assertEquals(java.util.Map.of("new-notes", false, "old-notes", true), marks);
+        assertEquals(Map.of("new-notes", false, "old-notes", true), marks);
         assertTrue(jsonBody(GET("/api/skills/old-notes")).get("oldFormat").getAsBoolean());
 
         var dryRun = jsonBody(GET("/api/skills/old-notes/conversion"));
@@ -2553,7 +2599,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 dryRun.get("declared").toString());
         assertFalse(dryRun.toString().contains("sk-live"), "names only, never a value");
         assertEquals(API_JSON, Files.readString(old.resolve("credentials/api.json")), "a dry run changes nothing");
-        assertEquals(java.util.List.of("SKILL.md", "credentials/api.json"), libraryFiles("old-notes"));
+        assertEquals(List.of("SKILL.md", "credentials/api.json"), libraryFiles("old-notes"));
     }
 
     /**
@@ -2566,12 +2612,12 @@ class ApiSkillsControllerTest extends FunctionalTest {
         login();
         seedGlobalSkill("dry-run-fails", "dry-run-fails", "Fails to convert.");
         var marker = "hunter2-dry-run";
-        services.SkillVaultConverter.setFileReadHookForTest(_ -> {
+        SkillVaultConverter.setFileReadHookForTest(_ -> {
             throw new IllegalStateException("For input string: \"" + marker + "\"");
         });
         try {
-            var response = new play.mvc.Http.Response[1];
-            var logged = services.EventLogger.captureMatchingForTest(
+            var response = new Response[1];
+            var logged = EventLogger.captureMatchingForTest(
                     e -> e.message().contains("dry-run-fails") || e.message().contains(marker)
                             || String.valueOf(e.details()).contains(marker),
                     _ -> response[0] = GET("/api/skills/dry-run-fails/conversion"));
@@ -2582,11 +2628,11 @@ class ApiSkillsControllerTest extends FunctionalTest {
             assertEquals("Could not convert the skill to the vault format: IllegalStateException",
                     body.get("message").getAsString());
             assertFalse(getContent(response[0]).contains(marker), getContent(response[0]));
-            assertEquals(List.of(new services.EventLogger.Captured("ERROR", "skills", null, null,
+            assertEquals(List.of(new Captured("ERROR", "skills", null, null,
                     "Could not convert the library skill 'dry-run-fails' to the vault format: IllegalStateException",
                     null)), logged);
         } finally {
-            services.SkillVaultConverter.setFileReadHookForTest(null);
+            SkillVaultConverter.setFileReadHookForTest(null);
         }
     }
 
@@ -2600,26 +2646,26 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var marker = "hunter2-upload";
         var upload = zipFile("unconvertible/SKILL.md",
                 "---\nname: unconvertible\ndescription: Fails to convert.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Body\n");
-        services.SkillVaultConverter.setFileReadHookForTest(_ -> {
+        SkillVaultConverter.setFileReadHookForTest(_ -> {
             throw new IllegalStateException("For input string: \"" + marker + "\"");
         });
         try {
             var answer = new String[1];
-            var logged = services.EventLogger.captureMatchingForTest(
+            var logged = EventLogger.captureMatchingForTest(
                     e -> e.message().contains("convert") || e.message().contains(marker)
                             || String.valueOf(e.details()).contains(marker),
-                    _ -> answer[0] = getContent(POST("/api/skills/import", java.util.Map.of(),
-                            java.util.Map.of("file", upload))));
+                    _ -> answer[0] = getContent(POST("/api/skills/import", Map.of(),
+                            Map.of("file", upload))));
 
             assertEquals("{\"status\":\"failed\",\"skillName\":null,"
                     + "\"message\":\"skill could not be converted to the vault format\",\"warnings\":[],"
                     + "\"conversion\":null,\"version\":null,\"replacedVersion\":null,\"heldByAgents\":false,"
                     + "\"replacesOldFormat\":false}", answer[0]);
-            assertEquals(List.of(new services.EventLogger.Captured("ERROR", "skills", null, null,
+            assertEquals(List.of(new Captured("ERROR", "skills", null, null,
                     "Failed to convert skill files: IllegalStateException", null)), logged);
             assertFalse(Files.exists(globalSkillsDir.resolve("unconvertible")));
         } finally {
-            services.SkillVaultConverter.setFileReadHookForTest(null);
+            SkillVaultConverter.setFileReadHookForTest(null);
         }
     }
 
@@ -2639,7 +2685,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         seedGlobalSkill("probe", "probe", "A probe");
         var request = newRequest();
         request.headers.put("authorization",
-                new play.mvc.Http.Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
+                new Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
         try {
             var response = GET(request, "/api/skills/probe/conversion");
 
@@ -2661,7 +2707,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         SkillLoader.clearCache();
         var upload = zipFile("notes/SKILL.md", NEW_NOTES.replace("metadata:\n", "metadata:\n  version: \"1.2.0\"\n"));
 
-        var body = jsonBody(POST("/api/skills/import", java.util.Map.of("replace", "true"), java.util.Map.of("file", upload)));
+        var body = jsonBody(POST("/api/skills/import", Map.of("replace", "true"), Map.of("file", upload)));
 
         assertEquals("failed", body.get("status").getAsString(), body.toString());
         assertEquals("'notes' is in the library at version 1.3.0, and this upload is the older 1.2.0.",
@@ -2672,13 +2718,13 @@ class ApiSkillsControllerTest extends FunctionalTest {
     @Test
     void anImportWithNoFileIsABadRequest() {
         login();
-        assertStatus(400, POST("/api/skills/import", java.util.Map.of(), java.util.Map.of()));
+        assertStatus(400, POST("/api/skills/import", Map.of(), Map.of()));
     }
 
     @Test
     void importRequiresAuth() throws Exception {
-        assertEquals(401, POST("/api/skills/import", java.util.Map.of(),
-                java.util.Map.of("file", zipFile("SKILL.md", "x"))).status.intValue());
+        assertEquals(401, POST("/api/skills/import", Map.of(),
+                Map.of("file", zipFile("SKILL.md", "x"))).status.intValue());
     }
 
     @Test
@@ -2686,10 +2732,10 @@ class ApiSkillsControllerTest extends FunctionalTest {
         clearCookies();
         var request = newRequest();
         request.headers.put("authorization",
-                new play.mvc.Http.Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
+                new Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
         try {
-            var response = POST(request, "/api/skills/import", java.util.Map.of(),
-                    java.util.Map.of("file", zipFile("SKILL.md", "x")));
+            var response = POST(request, "/api/skills/import", Map.of(),
+                    Map.of("file", zipFile("SKILL.md", "x")));
 
             assertStatus(403, response);
             assertTrue(getContent(response).contains("operator_only"), "got: " + getContent(response));
@@ -2698,8 +2744,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
         }
     }
 
-    private static java.util.Map<String, byte[]> unzip(byte[] archive) throws java.io.IOException {
-        var entries = new java.util.LinkedHashMap<String, byte[]>();
+    private static Map<String, byte[]> unzip(byte[] archive) throws IOException {
+        var entries = new LinkedHashMap<String, byte[]>();
         try (var zip = new ZipInputStream(new ByteArrayInputStream(archive))) {
             for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                 entries.put(entry.getName(), zip.readAllBytes());
@@ -2727,8 +2773,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
         return AgentService.workspacePath(agentName).resolve("skills").resolve(skill);
     }
 
-    private static com.google.gson.JsonArray keptOf(play.mvc.Http.Response response) {
-        return com.google.gson.JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("kept");
+    private static JsonArray keptOf(Response response) {
+        return JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("kept");
     }
 
     @Test
@@ -2747,7 +2793,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 "a preview changes nothing");
         assertEquals("{\"kept\":[]}", getContent(GET(base + "/kept")));
 
-        var before = java.time.Instant.now().minusSeconds(1);
+        var before = Instant.now().minusSeconds(1);
         assertIsOk(POST(base + "/copy", "application/json", "{}"));
 
         var listing = GET(base + "/kept");
@@ -2758,8 +2804,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals(List.of("id", "keptAt", "path", "size"), entry.keySet().stream().sorted().toList());
         assertEquals("credentials/gamma-api-key.txt", entry.get("path").getAsString());
         assertEquals(KEY.length() + 1, entry.get("size").getAsLong());
-        var keptAt = java.time.Instant.parse(entry.get("keptAt").getAsString());
-        assertFalse(keptAt.isBefore(before) || keptAt.isAfter(java.time.Instant.now().plusSeconds(1)), keptAt.toString());
+        var keptAt = Instant.parse(entry.get("keptAt").getAsString());
+        assertFalse(keptAt.isBefore(before) || keptAt.isAfter(Instant.now().plusSeconds(1)), keptAt.toString());
         assertFalse(getContent(listing).contains(KEY), getContent(listing));
         assertEquals(List.of("SKILL.md", "credentials/gamma-api-key.txt"), filesOf(copyOf("keep-preview", "gamma")),
                 "the new copy holds what the registry ships and the operator's credentials (JF-405)");
@@ -2786,8 +2832,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals(KEY + "\n", Files.readString(copy.resolve("credentials/delta-key.txt")));
     }
 
-    private static String statusAndMessage(play.mvc.Http.Response response) {
-        return response.status + " " + com.google.gson.JsonParser.parseString(getContent(response))
+    private static String statusAndMessage(Response response) {
+        return response.status + " " + JsonParser.parseString(getContent(response))
                 .getAsJsonObject().get("message").getAsString();
     }
 
@@ -2821,7 +2867,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         Files.createDirectories(old.resolve("credentials"));
         Files.writeString(old.resolve("credentials/nas.env"), "NAS_KEY=" + NAS_KEY + "\n");
         Files.setPosixFilePermissions(old.resolve("credentials/nas.env"),
-                java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+                PosixFilePermissions.fromString("rw-------"));
         var base = "/api/agents/" + id + "/skills/nas";
 
         assertIsOk(POST(base + "/copy", "application/json", "{}"));
@@ -2829,7 +2875,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var updated = copyOf("carry-creds", "nas");
         assertEquals(List.of("SKILL.md", "credentials/nas.env", "run.sh"), filesOf(updated));
         assertEquals("NAS_KEY=" + NAS_KEY + "\n", Files.readString(updated.resolve("credentials/nas.env")));
-        assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(
+        assertEquals("rw-------", PosixFilePermissions.toString(
                 Files.getPosixFilePermissions(updated.resolve("credentials/nas.env"))));
         var kept = keptOf(GET(base + "/kept"));
         assertEquals(1, kept.size(), "the kept copy and its import offer stay as JF-352 made them");
@@ -2838,17 +2884,17 @@ class ApiSkillsControllerTest extends FunctionalTest {
         // The subject is the file being there for the script, not confinement: a host with no working sandbox
         // would refuse a custom agent's confined run.
         ShellSandboxDefaults.resetUnconfined();
-        var previous = services.ConfigService.get("shell.allowlist");
+        var previous = ConfigService.get("shell.allowlist");
         try {
-            services.ConfigService.set("shell.allowlist", "sh");
-            var args = new com.google.gson.JsonObject();
+            ConfigService.set("shell.allowlist", "sh");
+            var args = new JsonObject();
             args.addProperty("command", "sh skills/nas/run.sh");
-            var text = new tools.ShellExecTool().execute(args.toString(), Tx.run(() -> Agent.findByName("carry-creds")));
-            var result = com.google.gson.JsonParser.parseString(text).getAsJsonObject();
+            var text = new ShellExecTool().execute(args.toString(), Tx.run(() -> Agent.findByName("carry-creds")));
+            var result = JsonParser.parseString(text).getAsJsonObject();
             assertEquals("0 read " + NAS_KEY, result.get("exitCode").getAsInt() + " " + result.get("output").getAsString().strip(), text);
         } finally {
-            if (previous == null) services.ConfigService.delete("shell.allowlist");
-            else services.ConfigService.set("shell.allowlist", previous);
+            if (previous == null) ConfigService.delete("shell.allowlist");
+            else ConfigService.set("shell.allowlist", previous);
             ShellSandboxDefaults.reset();
         }
     }
@@ -2869,7 +2915,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var body = getContent(response);
         assertEquals(500, (int) response.status, body);
         assertTrue(body.matches("Failed to copy skill: "
-                        + java.util.regex.Pattern.quote(services.WorkspaceFiles.skillStagingRoot().toString()) + "/nas-\\d+/new/credentials"),
+                        + Pattern.quote(WorkspaceFiles.skillStagingRoot().toString()) + "/nas-\\d+/new/credentials"),
                 body);
         assertEquals(List.of("SKILL.md", "credentials/nas.env"), filesOf(old));
         assertEquals(skillMd, Files.readString(old.resolve("SKILL.md")), "the old copy is still in place");
@@ -2905,8 +2951,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
     }
 
     /** An error answer's status, code and message, which together fix its whole body. */
-    private static String errorOf(play.mvc.Http.Response response) {
-        var body = com.google.gson.JsonParser.parseString(getContent(response)).getAsJsonObject();
+    private static String errorOf(Response response) {
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
         assertEquals(List.of("code", "message", "template", "type"), body.keySet().stream().sorted().toList());
         assertEquals("error", body.get("type").getAsString());
         return response.status + " " + body.get("code").getAsString() + " " + body.get("message").getAsString();
@@ -2936,7 +2982,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var victim = AgentService.workspacePath("keep-traversal").resolve("notes.txt");
         Files.createDirectories(victim.getParent());
         Files.writeString(victim, "keep\n");
-        var encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+        var encoder = Base64.getUrlEncoder().withoutPadding();
         for (var path : List.of("../../../../workspace-test/keep-traversal/notes.txt",
                 "20261113T000000.000Z/../../../../../notes.txt", "20261113T000000.000Z", "20261113T000000.000Z//x",
                 "/etc/passwd", "not-a-time/x")) {
@@ -2955,8 +3001,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
     }
 
     /** Delete the skill at {@code base} as the page does, confirming the plan its removal preview showed (JF-356). */
-    private play.mvc.Http.Response deleteConfirmed(String base) {
-        var plan = com.google.gson.JsonParser.parseString(getContent(GET(base + "/removal"))).getAsJsonObject()
+    private Response deleteConfirmed(String base) {
+        var plan = JsonParser.parseString(getContent(GET(base + "/removal"))).getAsJsonObject()
                 .get("plan").getAsString();
         return DELETE(base + "/delete?plan=" + plan);
     }
@@ -3054,11 +3100,11 @@ class ApiSkillsControllerTest extends FunctionalTest {
         // An unreadable folder makes the walk under the delete throw UncheckedIOException, not IOException.
         Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("---------"));
         try {
-            var events = services.EventLogger.captureMatchingForTest(e -> "keep-remove-fails".equals(e.agentId()),
+            var events = EventLogger.captureMatchingForTest(e -> "keep-remove-fails".equals(e.agentId()),
                     seen -> assertIsOk(deleteConfirmed(base)));
 
             assertFalse(Files.exists(copyOf("keep-remove-fails", "gamma")), "the skill's folder is still removed");
-            var warnings = events.stream().filter(e -> "WARN".equals(e.level())).map(services.EventLogger.Captured::message).toList();
+            var warnings = events.stream().filter(e -> "WARN".equals(e.level())).map(Captured::message).toList();
             assertEquals(List.of("Could not delete the kept files of skill gamma: java.nio.file.AccessDeniedException: " + folder),
                     warnings);
         } finally {
@@ -3069,10 +3115,10 @@ class ApiSkillsControllerTest extends FunctionalTest {
     @Test
     void anAgentCannotPreviewAnUpdateOrReadOrDeleteKeptFiles() throws Exception {
         for (var action : List.of("updatePreview", "listKept", "deleteKept")) {
-            var method = java.util.Arrays.stream(controllers.ApiSkillsController.class.getMethods())
+            var method = Arrays.stream(ApiSkillsController.class.getMethods())
                     .filter(m -> m.getName().equals(action)).findFirst().orElseThrow();
-            assertEquals(controllers.AgentAccess.Level.OPERATOR_ONLY,
-                    method.getAnnotation(controllers.AgentAccess.class).value(), action);
+            assertEquals(Level.OPERATOR_ONLY,
+                    method.getAnnotation(AgentAccess.class).value(), action);
         }
         login();
         var id = agentWithOldCopy("keep-agent", "gamma", "");
@@ -3082,11 +3128,11 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertIsOk(POST(base + "/copy", "application/json", "{}"));
         var keptId = keptOf(GET(base + "/kept")).get(0).getAsJsonObject().get("id").getAsString();
 
-        var codes = new java.util.ArrayList<String>();
+        var codes = new ArrayList<String>();
         for (var response : List.of(asAgent("GET", base + "/update-preview", Long.parseLong(id)),
                 asAgent("GET", base + "/kept", Long.parseLong(id)),
                 asAgent("DELETE", base + "/kept/" + keptId, Long.parseLong(id)))) {
-            codes.add(response.status + " " + com.google.gson.JsonParser.parseString(getContent(response))
+            codes.add(response.status + " " + JsonParser.parseString(getContent(response))
                     .getAsJsonObject().get("code").getAsString());
             assertFalse(getContent(response).contains(KEY));
         }
@@ -3096,13 +3142,13 @@ class ApiSkillsControllerTest extends FunctionalTest {
     }
 
     /** A bearer request stamped as {@code agentId}, as jclaw_api sends it. */
-    private play.mvc.Http.Response asAgent(String method, String url, Long agentId) {
+    private Response asAgent(String method, String url, Long agentId) {
         clearCookies();
         var request = newRequest();
         request.headers.put("authorization",
-                new play.mvc.Http.Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
-        request.headers.put(controllers.RequestPrincipal.AGENT_ID_HEADER,
-                new play.mvc.Http.Header(controllers.RequestPrincipal.AGENT_ID_HEADER, String.valueOf(agentId)));
+                new Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
+        request.headers.put(RequestPrincipal.AGENT_ID_HEADER,
+                new Header(RequestPrincipal.AGENT_ID_HEADER, String.valueOf(agentId)));
         try {
             return "DELETE".equals(method) ? DELETE(request, url) : GET(request, url);
         } finally {

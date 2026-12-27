@@ -1,3 +1,4 @@
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmResilience;
@@ -270,7 +271,7 @@ class RouterClassifierTest extends UnitTest {
         var body = new JsonObject();
         body.addProperty("id", "cls");
         body.addProperty("model", "tiny");
-        var choices = new com.google.gson.JsonArray();
+        var choices = new JsonArray();
         choices.add(choice);
         body.add("choices", choices);
         return body.toString();

@@ -1,3 +1,5 @@
+import com.google.gson.FieldNamingPolicy;
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmProvider;
@@ -199,8 +201,8 @@ class OpenAiProviderTest extends UnitTest {
         // The field only reaches ChunkDelta because the SSE parser uses
         // LOWER_CASE_WITH_UNDERSCORES. Pin that: a naming-policy change would
         // silently drop reasoning again with every unit test still green.
-        var gson = new com.google.gson.GsonBuilder()
-                .setFieldNamingPolicy(com.google.gson.FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES)
+        var gson = new GsonBuilder()
+                .setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES)
                 .create();
         var delta = gson.fromJson("""
                 {"role":"assistant","reasoning_content":"step one"}

@@ -4,7 +4,9 @@ import agents.QueueDrainOrchestrator;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import agents.TurnCancellation;
+import channels.Channel;
 import channels.ChannelStreamingSink;
+import channels.ChannelTransport;
 import channels.SlackStreamingSink;
 import channels.TelegramApprovalService;
 import channels.TelegramChannel;
@@ -23,7 +25,9 @@ import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.Message;
+import models.MessageRole;
 import models.SubagentRun;
+import models.TelegramBinding;
 import org.awaitility.core.ThrowingRunnable;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -2243,7 +2247,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var release = new CountDownLatch(1);
         first = heldAfterFirstToken(release);
         var tokens = new CountDownLatch(1);
-        var queuedAnswers = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var queuedAnswers = new CopyOnWriteArrayList<String>();
         AgentRunner.runStreaming(convo.agent, convo.id, "web", convo.peerId, ASK, new AtomicBoolean(),
                 callbacks(_ -> tokens.countDown(), _ -> { }), null, null);
         assertTrue(tokens.await(30, TimeUnit.SECONDS), "test precondition: the answer is streaming");
@@ -3159,7 +3163,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         turn.awaitEnd();
         AwaitFixture.awaitIdle(convo.id);
-        var events = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var events = new CopyOnWriteArrayList<String>();
         var ended = new CountDownLatch(1);
 
         onFreshThread(() -> AgentRunner.runStreaming(convo.agent, convo.id, "telegram", convo.peerId, NEXT, stale,
@@ -3234,8 +3238,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     private static final String CANCEL_CHECK_LOG = "Stream canceled by client disconnect";
 
     /** A WhatsApp transport that records every text sent through it. */
-    static final class RecordingWhatsApp implements channels.Channel {
-        private final List<String> sent = new java.util.concurrent.CopyOnWriteArrayList<>();
+    static final class RecordingWhatsApp implements Channel {
+        private final List<String> sent = new CopyOnWriteArrayList<>();
 
         @Override public String channelName() {
             return "whatsapp";
@@ -3298,11 +3302,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     private void bindTelegram(Conversation convo, String token) {
-        var binding = new models.TelegramBinding();
+        var binding = new TelegramBinding();
         binding.agent = convo.agent;
         binding.botToken = token;
         binding.telegramUserId = convo.peerId;
-        binding.transport = channels.ChannelTransport.POLLING;
+        binding.transport = ChannelTransport.POLLING;
         binding.enabled = true;
         binding.save();
         JPA.em().getTransaction().commit();
@@ -3312,7 +3316,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     private static List<String> sentTexts(MockTelegramServer telegram) {
         return telegram.requests().stream()
                 .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
-                .map(r -> com.google.gson.JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
+                .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
                 .toList();
     }
 
@@ -4310,7 +4314,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
     /** The {@link #ANNOUNCE} row a subagent's end saves in its parent conversation before resuming it. */
     private static void seedAnnounce(Conversation convo) {
-        ConversationService.appendMessage(convo, models.MessageRole.USER, ANNOUNCE, null, null, null);
+        ConversationService.appendMessage(convo, MessageRole.USER, ANNOUNCE, null, null, null);
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
     }

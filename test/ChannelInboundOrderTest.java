@@ -1,6 +1,7 @@
 import channels.ChannelTransport;
 import channels.InboundMessage;
 import channels.InboundOrder;
+import channels.SlackChannel;
 import channels.SlackInbound;
 import channels.TelegramChannel;
 import channels.TelegramInboundTurn;
@@ -39,6 +40,7 @@ import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -277,7 +279,7 @@ class ChannelInboundOrderTest extends UnitTest {
 
         assertTrue(reached.await(15, TimeUnit.SECONDS), "the first turn never reached the model");
         var turn = modelRequests.getFirst();
-        assertTrue(java.util.Arrays.stream(forwards).allMatch(turn::contains) && !turn.contains(QUESTION),
+        assertTrue(Arrays.stream(forwards).allMatch(turn::contains) && !turn.contains(QUESTION),
                 "the forwards must run as one turn, without the question: "
                         + turn.substring(0, Math.min(400, turn.length())));
         var conversationId = Tx.run(() -> ConversationService.find(agent(), "telegram", OWNER).id);
@@ -330,7 +332,7 @@ class ChannelInboundOrderTest extends UnitTest {
         try (var _ = SlackUserInfoFixture.namingNoOne()) {
             var first = slackEvent(channel, "1.0001");
             InboundOrder.shared().submit("slack", SlackInbound.chatKey(binding.id,
-                    channels.SlackChannel.parseEvent(first, binding.botUserId)), "test-held", () -> {
+                    SlackChannel.parseEvent(first, binding.botUserId)), "test-held", () -> {
                         await(held);
                         return CompletableFuture.completedFuture(null);
                     });
@@ -489,7 +491,7 @@ class ChannelInboundOrderTest extends UnitTest {
     /** Waits until every one of {@code replies} has reached the chat. */
     private void awaitSent(String what, String... replies) {
         AwaitFixture.await().atMost(WAIT).untilAsserted(() -> assertEquals(List.of(),
-                java.util.Arrays.stream(replies).filter(reply -> sentIndex(reply) < 0).toList(),
+                Arrays.stream(replies).filter(reply -> sentIndex(reply) < 0).toList(),
                 () -> what + telegram.requests()));
     }
 

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.time.Instant;
 
@@ -37,7 +38,7 @@ class ApiTasksControllerStatsTest extends FunctionalTest {
      * avgDurationMs.
      */
     private static void seedAll() {
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             var agent = new Agent();
             agent.name = "stats-agent";
             agent.modelProvider = "openrouter";
@@ -174,7 +175,7 @@ class ApiTasksControllerStatsTest extends FunctionalTest {
      * a FAILED task carrying a stale paused flag (only re-enable clears it).
      */
     private static void seedPaused() {
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             var agent = new Agent();
             agent.name = "paused-agent";
             agent.modelProvider = "openrouter";
@@ -202,7 +203,7 @@ class ApiTasksControllerStatsTest extends FunctionalTest {
      * COMPLETED run today). Lets the scoping test pin each filter independently.
      */
     private static void seedMixed() {
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             var agent = new Agent();
             agent.name = "mixed-agent";
             agent.modelProvider = "openrouter";

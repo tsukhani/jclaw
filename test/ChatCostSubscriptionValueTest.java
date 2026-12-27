@@ -3,6 +3,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.RequestPrincipal;
+import llm.ProviderRegistry;
 import llm.routing.SubscriptionUsage;
 import models.Agent;
 import models.MessageRole;
@@ -73,7 +74,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         ConfigService.set("provider.ollama-cloud.paymentModality", "SUBSCRIPTION");
         ConfigService.set("provider.ollama-cloud.subscriptionMonthlyUsd", "100");
         ConfigService.set("provider.ollama-cloud.subscriptionStartedAt", started.toString());
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         noHistoryRead();
         AppClock.runWith(Clock.fixed(Instant.parse("2026-12-22T03:00:00Z"), ZoneOffset.UTC),
                 () -> OllamaCloudRates.refresh(OllamaPricingFixture.fivePage()));
@@ -91,7 +92,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
             ConfigService.delete("provider." + OLLAMA + suffix);
             ConfigService.delete("provider." + PER_TOKEN + suffix);
         }
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         SubscriptionUsage.clearForTest(OLLAMA);
         SubscriptionValue.forgetForTest();
         clearCookies();
@@ -331,7 +332,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     @Test
     void withoutAStartDateAllTimeStartsAtTheProvidersFirstTurnAndThirtyDaysKeepsItsLength() {
         ConfigService.delete("provider.ollama-cloud.subscriptionStartedAt");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         seedTurns();
 
         var ollama = ollama(cost(""));
@@ -401,7 +402,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     void aPerTokenProviderGetsNoSubscriptionEntry() {
         ConfigService.set("provider." + PER_TOKEN + ".baseUrl", "https://example.invalid/v1");
         ConfigService.set("provider." + PER_TOKEN + ".apiKey", "sk-test");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
 
         var providers = new ArrayList<String>();
         cost("").getAsJsonArray("subscriptions").forEach(e -> providers.add(e.getAsJsonObject().get("provider")
@@ -480,7 +481,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     @Test
     void withoutAStartDateOrAnOllamaTurnAllTimeStartsAtTheEarliestTurnOfAnyProvider() {
         ConfigService.delete("provider.ollama-cloud.subscriptionStartedAt");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         var other = Tx.run(() -> {
             var agent = new Agent();
             agent.name = "jf1353-openrouter";
@@ -550,7 +551,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     @Test
     void aDeletedConversationLeavesAllTimeOnlyOnceTheHeldFiguresAreRebuilt() {
         ConfigService.delete("provider.ollama-cloud.subscriptionStartedAt");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         seedTurns();
         var old = reply(agent("jf1353-old"), Instant.now().minus(40, ChronoUnit.DAYS), "kimi-k3.1-pro", 500_000, 0, 0);
         var built = Instant.now();
@@ -571,7 +572,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         assertEquals(4, window(forFleet(now), "all").turns());
 
         ConfigService.set("provider.ollama-cloud.subscriptionStartedAt", started.minusDays(10).toString());
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
 
         assertEquals(5, window(forFleet(now.plusSeconds(1)), "all").turns());
     }
@@ -799,7 +800,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     @Test
     void measuredFromTheStartDateWithNoStartDateTheVerdictsAreTheResets() {
         ConfigService.delete("provider.ollama-cloud.subscriptionStartedAt");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         seedTurns();
         ConfigService.set(RESET_KEY, at(4).toString());
 

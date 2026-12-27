@@ -9,6 +9,8 @@ import services.printing.PrinterDefaults;
 import tools.PrinterTool;
 import utils.ToolErrorTemplates;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
@@ -180,7 +182,7 @@ class PrinterToolTest extends TransactionalUnitTest {
         // used to cost a 60s IPP timeout and then a RAW fallback that cannot confirm
         // anything printed, so the address is probed before any job is committed.
         int deadPort;
-        try (var probe = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+        try (var probe = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             deadPort = probe.getLocalPort();
         }
         PrinterDefaults.save(new PrinterDefaults.Defaults(

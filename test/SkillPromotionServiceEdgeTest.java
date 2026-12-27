@@ -18,11 +18,13 @@ import services.Tx;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -59,8 +61,8 @@ import java.util.function.Consumer;
 class SkillPromotionServiceEdgeTest extends TransactionalUnitTest {
 
     private Path globalSkillsDir;
-    private final java.util.List<String> seededAgentNames = new java.util.ArrayList<>();
-    private final java.util.List<Long> seededAgentIds = new java.util.ArrayList<>();
+    private final List<String> seededAgentNames = new ArrayList<>();
+    private final List<Long> seededAgentIds = new ArrayList<>();
 
     @BeforeEach
     void setup() throws Exception {
@@ -100,7 +102,7 @@ class SkillPromotionServiceEdgeTest extends TransactionalUnitTest {
         try {
             KeptSkillFiles.deleteForAgent(agent.id);
         } catch (IOException e) {
-            throw new java.io.UncheckedIOException(e);
+            throw new UncheckedIOException(e);
         }
         return agent;
     }
@@ -807,7 +809,7 @@ class SkillPromotionServiceEdgeTest extends TransactionalUnitTest {
         write(key, "sk-gamma-fake-jf352\n");
         Files.setPosixFilePermissions(key, PosixFilePermissions.fromString("---------"));
         try {
-            Assertions.assertThrows(java.nio.file.AccessDeniedException.class,
+            Assertions.assertThrows(AccessDeniedException.class,
                     () -> SkillPromotionService.copyToAgentWorkspace(agent, "gamma"));
         } finally {
             Files.setPosixFilePermissions(key, PosixFilePermissions.fromString("rw-r--r--"));

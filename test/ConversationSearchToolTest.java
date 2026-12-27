@@ -24,6 +24,7 @@ import tools.ConversationSearchTool;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -250,7 +251,7 @@ class ConversationSearchToolTest extends UnitTest {
 
     private static String matches(String query, Message... rows) {
         return "%d match(es) for \"%s\":%n%s".formatted(rows.length, query,
-                String.join("\n", java.util.Arrays.stream(rows).map(ConversationSearchToolTest::line).toList()));
+                String.join("\n", Arrays.stream(rows).map(ConversationSearchToolTest::line).toList()));
     }
 
     /** The caller, the conversation it searches from, and the answers the test accepts. */

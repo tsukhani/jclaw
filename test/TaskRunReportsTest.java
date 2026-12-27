@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
@@ -374,7 +375,7 @@ class TaskRunReportsTest extends UnitTest {
         open.setAccessible(true);
         var opened = Tx.run(() -> {
             try {
-                return (TaskRun) ((java.util.Optional<?>) open.invoke(null, (Task) Task.findById(task))).orElseThrow();
+                return (TaskRun) ((Optional<?>) open.invoke(null, (Task) Task.findById(task))).orElseThrow();
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(e);
             }

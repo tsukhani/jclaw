@@ -4,9 +4,12 @@ import play.test.UnitTest;
 
 import javax.sql.DataSource;
 
+import java.io.PrintWriter;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
+import java.util.logging.Logger;
 
 /**
  * Branch coverage for DbSchedulerBootstrapJob.isH2 — the private static
@@ -62,11 +65,11 @@ class DbSchedulerBootstrapJobIsH2Test extends UnitTest {
         @Override public Connection getConnection(String username, String password) throws SQLException {
             throw new SQLException("simulated failure");
         }
-        @Override public java.io.PrintWriter getLogWriter() { return null; }
-        @Override public void setLogWriter(java.io.PrintWriter out) { /* no-op: test-only DataSource stub, no logger/timeout state to track */ }
+        @Override public PrintWriter getLogWriter() { return null; }
+        @Override public void setLogWriter(PrintWriter out) { /* no-op: test-only DataSource stub, no logger/timeout state to track */ }
         @Override public void setLoginTimeout(int seconds) { /* no-op: test-only DataSource stub, no logger/timeout state to track */ }
         @Override public int getLoginTimeout() { return 0; }
-        @Override public java.util.logging.Logger getParentLogger() { return null; }
+        @Override public Logger getParentLogger() { return null; }
         @Override public <T> T unwrap(Class<T> iface) { return null; }
         @Override public boolean isWrapperFor(Class<?> iface) { return false; }
     }
@@ -78,12 +81,12 @@ class DbSchedulerBootstrapJobIsH2Test extends UnitTest {
 
         @Override
         public Connection getConnection() throws SQLException {
-            return (Connection) java.lang.reflect.Proxy.newProxyInstance(
+            return (Connection) Proxy.newProxyInstance(
                     getClass().getClassLoader(),
                     new Class<?>[]{Connection.class},
                     (proxy, method, args) -> {
                         if ("getMetaData".equals(method.getName())) {
-                            return (DatabaseMetaData) java.lang.reflect.Proxy.newProxyInstance(
+                            return (DatabaseMetaData) Proxy.newProxyInstance(
                                     getClass().getClassLoader(),
                                     new Class<?>[]{DatabaseMetaData.class},
                                     (p2, m2, a2) -> {
@@ -106,11 +109,11 @@ class DbSchedulerBootstrapJobIsH2Test extends UnitTest {
                     });
         }
         @Override public Connection getConnection(String u, String p) throws SQLException { return getConnection(); }
-        @Override public java.io.PrintWriter getLogWriter() { return null; }
-        @Override public void setLogWriter(java.io.PrintWriter out) { /* no-op: test-only DataSource stub, no logger/timeout state to track */ }
+        @Override public PrintWriter getLogWriter() { return null; }
+        @Override public void setLogWriter(PrintWriter out) { /* no-op: test-only DataSource stub, no logger/timeout state to track */ }
         @Override public void setLoginTimeout(int seconds) { /* no-op: test-only DataSource stub, no logger/timeout state to track */ }
         @Override public int getLoginTimeout() { return 0; }
-        @Override public java.util.logging.Logger getParentLogger() { return null; }
+        @Override public Logger getParentLogger() { return null; }
         @Override public <T> T unwrap(Class<T> iface) { return null; }
         @Override public boolean isWrapperFor(Class<?> iface) { return false; }
     }

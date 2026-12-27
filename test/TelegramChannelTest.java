@@ -1,16 +1,31 @@
 import channels.TelegramChannel;
 import channels.TelegramOutboundPlanner;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import models.MessageAttachment;
+import models.TelegramBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.api.objects.commands.BotCommand;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardRow;
+import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
+import services.AgentService;
+import services.ConfigService;
+import services.EventLogger;
+import services.EventLogger.Captured;
+import services.Tx;
 
+import java.io.File;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Unit tests for {@link TelegramChannel} outbound paths (photo upload
@@ -30,12 +45,12 @@ class TelegramChannelTest extends TransactionalUnitTest {
     void teardown() {
         // JCLAW-369: the reply-mode tests set this property; clear it so they
         // can't leak into other tests in the suite.
-        services.ConfigService.delete("telegram.replyTo.mode");
+        ConfigService.delete("telegram.replyTo.mode");
         // JCLAW-359: same for the link-preview flag the suppression tests set.
-        services.ConfigService.delete("telegram.linkPreview");
+        ConfigService.delete("telegram.linkPreview");
         // JCLAW-387 (B3): same for the wake-word patterns the wake-word tests set,
         // so a stale value can't leak into another test's parse path.
-        services.ConfigService.delete("telegram.mentionPatterns");
+        ConfigService.delete("telegram.mentionPatterns");
         if (mock != null) mock.close();
     }
 
@@ -59,8 +74,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
         try {
             // Minimal real file on disk — SDK's SendPhoto validates that the
             // InputFile resolves to something readable.
-            var tmp = java.nio.file.Files.createTempFile("jclaw-photo-", ".png");
-            java.nio.file.Files.write(tmp, new byte[]{ (byte) 0x89, 'P', 'N', 'G' });
+            var tmp = Files.createTempFile("jclaw-photo-", ".png");
+            Files.write(tmp, new byte[]{ (byte) 0x89, 'P', 'N', 'G' });
 
             long start = System.currentTimeMillis();
             boolean ok = TelegramChannel.forToken(botToken).trySendPhoto(
@@ -72,7 +87,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
                     "elapsed time confirms the call waited for the delayed response: " + elapsedMs + " ms");
             assertTrue(elapsedMs < 30_000,
                     "elapsed time must be bounded by the upload timeout, not hang: " + elapsedMs + " ms");
-            java.nio.file.Files.deleteIfExists(tmp);
+            Files.deleteIfExists(tmp);
         } finally {
             TelegramChannel.clearForTest(botToken);
         }
@@ -137,11 +152,11 @@ class TelegramChannelTest extends TransactionalUnitTest {
         String token = "setcmd-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
-            TelegramChannel.setMyCommands(null, java.util.List.of(
-                    org.telegram.telegrambots.meta.api.objects.commands.BotCommand
+            TelegramChannel.setMyCommands(null, List.of(
+                    BotCommand
                             .builder().command("/x").description("y").build()));
             TelegramChannel.setMyCommands(token, null);
-            TelegramChannel.setMyCommands(token, java.util.List.of());
+            TelegramChannel.setMyCommands(token, List.of());
             assertEquals(0, mock.requests().size(),
                     "null/empty inputs must short-circuit setMyCommands");
         } finally {
@@ -154,8 +169,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
         String token = "setcmd-ok-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
-            TelegramChannel.setMyCommands(token, java.util.List.of(
-                    org.telegram.telegrambots.meta.api.objects.commands.BotCommand
+            TelegramChannel.setMyCommands(token, List.of(
+                    BotCommand
                             .builder().command("/help").description("Show help").build()));
             assertEquals(1, mock.countRequests("setMyCommands"),
                     "setMyCommands should dispatch one Bot API call");
@@ -174,8 +189,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
             mock.respondWith("setMyCommands", 400,
                     "{\"ok\":false,\"error_code\":400,\"description\":\"bad commands\"}");
             Assertions.assertDoesNotThrow(() ->
-                    TelegramChannel.setMyCommands(token, java.util.List.of(
-                            org.telegram.telegrambots.meta.api.objects.commands.BotCommand
+                    TelegramChannel.setMyCommands(token, List.of(
+                            BotCommand
                                     .builder().command("/x").description("y").build())));
         } finally {
             TelegramChannel.clearForTest(token);
@@ -365,7 +380,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // is_disabled=true to the send body.
         String token = "jclaw359-lpoff-" + System.nanoTime();
         try {
-            services.ConfigService.set("telegram.linkPreview", "off");
+            ConfigService.set("telegram.linkPreview", "off");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.forToken(token).trySend("12345", "see https://x.test").ok());
             String body = mock.requests().stream()
@@ -387,7 +402,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // Telegram's default preview-on behavior is preserved.
         String token = "jclaw359-lpdefault-" + System.nanoTime();
         try {
-            services.ConfigService.delete("telegram.linkPreview");
+            ConfigService.delete("telegram.linkPreview");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.forToken(token).trySend("12345", "see https://x.test").ok());
             String body = mock.requests().stream()
@@ -411,13 +426,13 @@ class TelegramChannelTest extends TransactionalUnitTest {
         String token = "doc-ok-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
-            var tmp = java.nio.file.Files.createTempFile("jclaw-doc-", ".txt");
-            java.nio.file.Files.writeString(tmp, "hello");
+            var tmp = Files.createTempFile("jclaw-doc-", ".txt");
+            Files.writeString(tmp, "hello");
             boolean ok = TelegramChannel.forToken(token).trySendDocument(
                     "12345", tmp.toFile(), "report.txt");
             assertTrue(ok);
             assertEquals(1, mock.countRequests("sendDocument"));
-            java.nio.file.Files.deleteIfExists(tmp);
+            Files.deleteIfExists(tmp);
         } finally {
             TelegramChannel.clearForTest(token);
         }
@@ -431,12 +446,12 @@ class TelegramChannelTest extends TransactionalUnitTest {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             mock.respondWith("sendDocument", 400,
                     "{\"ok\":false,\"error_code\":400,\"description\":\"bad doc\"}");
-            var tmp = java.nio.file.Files.createTempFile("jclaw-doc-fail-", ".bin");
-            java.nio.file.Files.write(tmp, new byte[]{1, 2, 3});
+            var tmp = Files.createTempFile("jclaw-doc-fail-", ".bin");
+            Files.write(tmp, new byte[]{1, 2, 3});
             boolean ok = TelegramChannel.forToken(token).trySendDocument(
                     "12345", tmp.toFile(), null);
             assertFalse(ok, "400 server response must surface as false return");
-            java.nio.file.Files.deleteIfExists(tmp);
+            Files.deleteIfExists(tmp);
         } finally {
             TelegramChannel.clearForTest(token);
         }
@@ -466,12 +481,12 @@ class TelegramChannelTest extends TransactionalUnitTest {
         String token = "jclaw141-sendphoto-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
-            var tmp = java.nio.file.Files.createTempFile("jclaw141-photo-", ".png");
-            java.nio.file.Files.write(tmp, new byte[]{(byte) 0x89, 'P', 'N', 'G'});
+            var tmp = Files.createTempFile("jclaw141-photo-", ".png");
+            Files.write(tmp, new byte[]{(byte) 0x89, 'P', 'N', 'G'});
             var result = TelegramChannel.forToken(token).sendPhoto("12345", tmp.toFile(), "a caption");
             assertTrue(result.ok(), "interface sendPhoto must report OK on a clean upload");
             assertEquals(1, mock.countRequests("sendPhoto"));
-            java.nio.file.Files.deleteIfExists(tmp);
+            Files.deleteIfExists(tmp);
         } finally {
             TelegramChannel.clearForTest(token);
         }
@@ -484,12 +499,12 @@ class TelegramChannelTest extends TransactionalUnitTest {
         String token = "jclaw141-senddoc-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
-            var tmp = java.nio.file.Files.createTempFile("jclaw141-doc-", ".txt");
-            java.nio.file.Files.writeString(tmp, "body");
+            var tmp = Files.createTempFile("jclaw141-doc-", ".txt");
+            Files.writeString(tmp, "body");
             var result = TelegramChannel.forToken(token).sendDocument("12345", tmp.toFile(), null);
             assertTrue(result.ok(), "interface sendDocument must report OK on a clean upload");
             assertEquals(1, mock.countRequests("sendDocument"));
-            java.nio.file.Files.deleteIfExists(tmp);
+            Files.deleteIfExists(tmp);
         } finally {
             TelegramChannel.clearForTest(token);
         }
@@ -503,12 +518,12 @@ class TelegramChannelTest extends TransactionalUnitTest {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             mock.respondWith("sendPhoto", 400,
                     "{\"ok\":false,\"error_code\":400,\"description\":\"bad photo\"}");
-            var tmp = java.nio.file.Files.createTempFile("jclaw-photo-fail-", ".png");
-            java.nio.file.Files.write(tmp, new byte[]{(byte) 0x89, 'P', 'N', 'G'});
+            var tmp = Files.createTempFile("jclaw-photo-fail-", ".png");
+            Files.write(tmp, new byte[]{(byte) 0x89, 'P', 'N', 'G'});
             boolean ok = TelegramChannel.forToken(token).trySendPhoto(
                     "12345", tmp.toFile(), null);
             assertFalse(ok, "400 from Telegram must surface as false");
-            java.nio.file.Files.deleteIfExists(tmp);
+            Files.deleteIfExists(tmp);
         } finally {
             TelegramChannel.clearForTest(token);
         }
@@ -593,7 +608,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
             mock.respondWith("editMessageText", 400,
                     "{\"ok\":false,\"error_code\":400,\"description\":\"missing msg\"}");
             assertThrows(
-                    org.telegram.telegrambots.meta.exceptions.TelegramApiException.class,
+                    TelegramApiException.class,
                     () -> TelegramChannel.editMessageText(token, "12345", 7, "x"));
         } finally {
             TelegramChannel.clearForTest(token);
@@ -619,7 +634,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // is_disabled=true to the keyboard send body, mirroring the main path.
         String token = "jclaw380-kbd-lpoff-" + System.nanoTime();
         try {
-            services.ConfigService.set("telegram.linkPreview", "off");
+            ConfigService.set("telegram.linkPreview", "off");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             var keyboard = InlineKeyboardMarkup.builder()
                     .keyboardRow(new InlineKeyboardRow(InlineKeyboardButton.builder()
@@ -646,7 +661,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // link_preview_options — Telegram's default preview-on behavior holds.
         String token = "jclaw380-kbd-lpdefault-" + System.nanoTime();
         try {
-            services.ConfigService.delete("telegram.linkPreview");
+            ConfigService.delete("telegram.linkPreview");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             var keyboard = InlineKeyboardMarkup.builder()
                     .keyboardRow(new InlineKeyboardRow(InlineKeyboardButton.builder()
@@ -671,7 +686,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // is_disabled=true to the edit body, mirroring the main path.
         String token = "jclaw380-edit-lpoff-" + System.nanoTime();
         try {
-            services.ConfigService.set("telegram.linkPreview", "off");
+            ConfigService.set("telegram.linkPreview", "off");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.editMessageText(token, "12345", 7,
                     "<b>see https://x.test</b>", null));
@@ -694,7 +709,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // Telegram's default preview-on behavior is preserved.
         String token = "jclaw380-edit-lpdefault-" + System.nanoTime();
         try {
-            services.ConfigService.delete("telegram.linkPreview");
+            ConfigService.delete("telegram.linkPreview");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.editMessageText(token, "12345", 7,
                     "<b>see https://x.test</b>", null));
@@ -759,9 +774,9 @@ class TelegramChannelTest extends TransactionalUnitTest {
                   "chat":{"id":1,"type":"private"},"date":1,"text":"hi"}}
                 """).getAsJsonObject();
         assertNull(TelegramChannel.parseCallback(jsonNoCb));
-        assertNull(TelegramChannel.parseCallback((com.google.gson.JsonObject) null));
+        assertNull(TelegramChannel.parseCallback((JsonObject) null));
         assertNull(TelegramChannel.parseCallback(
-                (org.telegram.telegrambots.meta.api.objects.Update) null));
+                (Update) null));
     }
 
     @Test
@@ -857,7 +872,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         assertNotNull(msg);
         assertEquals(1, msg.attachments().size());
         assertEquals("VN", msg.attachments().get(0).telegramFileId());
-        assertEquals(models.MessageAttachment.KIND_FILE,
+        assertEquals(MessageAttachment.KIND_FILE,
                 msg.attachments().get(0).kind(),
                 "video_note maps to KIND_FILE");
     }
@@ -923,7 +938,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // no reply_parameters, no message_thread_id on the wire.
         String token = "jclaw369-backcompat-" + System.nanoTime();
         try {
-            services.ConfigService.set("telegram.replyTo.mode", "all");
+            ConfigService.set("telegram.replyTo.mode", "all");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.forToken(token).sendTurn("12345", "plain reply", null, null, null));
             String body = allSendMessageBodies();
@@ -942,7 +957,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // turn. Force a two-chunk turn by exceeding the 4000-char chunk size.
         String token = "jclaw369-first-" + System.nanoTime();
         try {
-            services.ConfigService.set("telegram.replyTo.mode", "first");
+            ConfigService.set("telegram.replyTo.mode", "first");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             String big = "A".repeat(4500);
             assertTrue(TelegramChannel.forToken(token).sendTurn("12345", big, null, 9001, null));
@@ -967,7 +982,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
     void sendMessage_replyModeAll_setsReplyOnEveryChunk() {
         String token = "jclaw369-all-" + System.nanoTime();
         try {
-            services.ConfigService.set("telegram.replyTo.mode", "all");
+            ConfigService.set("telegram.replyTo.mode", "all");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             String big = "B".repeat(4500);
             assertTrue(TelegramChannel.forToken(token).sendTurn("12345", big, null, 7777, null));
@@ -988,7 +1003,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
     void sendMessage_replyModeOff_neverSetsReply() {
         String token = "jclaw369-off-" + System.nanoTime();
         try {
-            services.ConfigService.set("telegram.replyTo.mode", "off");
+            ConfigService.set("telegram.replyTo.mode", "off");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.forToken(token).sendTurn("12345", "hi there", null, 4242, null));
             assertFalse(allSendMessageBodies().contains("reply_parameters"),
@@ -1001,14 +1016,14 @@ class TelegramChannelTest extends TransactionalUnitTest {
     @Test
     void replyToMode_defaultsToFirstWhenUnsetOrUnrecognized() {
         // No property set → default "first".
-        services.ConfigService.delete("telegram.replyTo.mode");
+        ConfigService.delete("telegram.replyTo.mode");
         assertEquals("first", TelegramChannel.replyToMode(),
                 "unset telegram.replyTo.mode defaults to first");
         // Unrecognized value normalizes to first; case-insensitive for known ones.
-        services.ConfigService.set("telegram.replyTo.mode", "garbage");
+        ConfigService.set("telegram.replyTo.mode", "garbage");
         assertEquals("first", TelegramChannel.replyToMode(),
                 "unrecognized value normalizes to first");
-        services.ConfigService.set("telegram.replyTo.mode", "ALL");
+        ConfigService.set("telegram.replyTo.mode", "ALL");
         assertEquals("all", TelegramChannel.replyToMode(),
                 "known value is lowercased");
     }
@@ -1018,7 +1033,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
     @Test
     void effectiveReplyToMode_bindingOverrideWins() {
         // The binding's stored override beats the global config default.
-        services.ConfigService.set("telegram.replyTo.mode", "first");
+        ConfigService.set("telegram.replyTo.mode", "first");
         String token = "jclaw378-override-" + System.nanoTime();
         try {
             seedBindingOverride(token, "all", null, null);
@@ -1032,7 +1047,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
     @Test
     void effectiveReplyToMode_nullOverrideFallsBackToConfig() {
         // No binding override → resolve to the global config default.
-        services.ConfigService.set("telegram.replyTo.mode", "all");
+        ConfigService.set("telegram.replyTo.mode", "all");
         String token = "jclaw378-fallback-" + System.nanoTime();
         try {
             seedBindingOverride(token, null, null, null);
@@ -1046,7 +1061,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
     @Test
     void effectiveReplyToMode_noBindingFallsBackToConfig() {
         // An unknown token (no binding row) resolves to the config default.
-        services.ConfigService.set("telegram.replyTo.mode", "off");
+        ConfigService.set("telegram.replyTo.mode", "off");
         assertEquals("off",
                 TelegramChannel.effectiveReplyToMode("jclaw378-no-binding-" + System.nanoTime()));
     }
@@ -1054,10 +1069,10 @@ class TelegramChannelTest extends TransactionalUnitTest {
     /** Seed a binding carrying the given setting overrides under a unique token. */
     private static void seedBindingOverride(String token, String replyMode,
                                             String errPolicy, Long cooldownMs) {
-        services.Tx.run(() -> {
-            var agent = services.AgentService.create(
+        Tx.run(() -> {
+            var agent = AgentService.create(
                     "jclaw378-agent-" + System.nanoTime(), "openrouter", "gpt-4.1");
-            var b = new models.TelegramBinding();
+            var b = new TelegramBinding();
             b.agent = agent;
             b.botToken = token;
             b.telegramUserId = "9";
@@ -1069,8 +1084,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
     }
 
     private static void deleteBinding(String token) {
-        services.Tx.run(() -> {
-            var b = models.TelegramBinding.findByBotToken(token);
+        Tx.run(() -> {
+            var b = TelegramBinding.findByBotToken(token);
             if (b != null) b.delete();
         });
     }
@@ -1080,7 +1095,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // AC3: a non-General topic thread id is set on the send.
         String token = "jclaw369-thread-" + System.nanoTime();
         try {
-            services.ConfigService.set("telegram.replyTo.mode", "off");
+            ConfigService.set("telegram.replyTo.mode", "off");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.forToken(token).sendTurn("12345", "in topic", null, null, 42));
             String body = allSendMessageBodies();
@@ -1099,7 +1114,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // explicitly is rejected by the Bot API; a bare send lands in General.
         String token = "jclaw369-general-" + System.nanoTime();
         try {
-            services.ConfigService.set("telegram.replyTo.mode", "off");
+            ConfigService.set("telegram.replyTo.mode", "off");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.forToken(token).sendTurn("12345", "general topic", null, null, 1));
             assertFalse(allSendMessageBodies().contains("message_thread_id"),
@@ -1194,7 +1209,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // target may be set (per replyTo.mode) but NO quote field.
         String token = "jclaw387-noquote-" + System.nanoTime();
         try {
-            services.ConfigService.set("telegram.replyTo.mode", "all");
+            ConfigService.set("telegram.replyTo.mode", "all");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.sendReplyWithQuote(
                     token, "12345", "plain", null, 55, "   "));
@@ -1261,7 +1276,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.sendPoll(token, "12345", "Best language?",
-                    java.util.List.of("Java", "Rust", "Go"), null, null, null));
+                    List.of("Java", "Rust", "Go"), null, null, null));
             assertEquals(1, mock.countRequests("sendPoll"),
                     "sendPoll must hit the sendPoll endpoint exactly once");
             String body = allSendPollBodies();
@@ -1282,7 +1297,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.sendPoll(token, "12345", "Pick any",
-                    java.util.List.of("A", "B"), false, true, 30));
+                    List.of("A", "B"), false, true, 30));
             String body = allSendPollBodies();
             assertTrue(body.contains("is_anonymous"),
                     "isAnonymous must serialize as is_anonymous: " + body);
@@ -1301,7 +1316,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.sendPoll(token, "12345", "Q",
-                    java.util.List.of("A", "B"), null, null, null));
+                    List.of("A", "B"), null, null, null));
             String body = allSendPollBodies();
             assertFalse(body.contains("open_period"),
                     "a null openPeriod must be omitted: " + body);
@@ -1316,7 +1331,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertFalse(TelegramChannel.sendPoll(token, "12345", "Q",
-                    java.util.List.of("only one"), null, null, null),
+                    List.of("only one"), null, null, null),
                     "a single-option poll must be refused");
             assertFalse(TelegramChannel.sendPoll(token, "12345", "Q", null, null, null, null),
                     "a null options list must be refused");
@@ -1336,7 +1351,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
             mock.respondWith("sendPoll", 400,
                     "{\"ok\":false,\"error_code\":400,\"description\":\"bad poll\"}");
             boolean ok = Assertions.assertDoesNotThrow(() -> TelegramChannel.sendPoll(
-                    token, "12345", "Q", java.util.List.of("A", "B"), null, null, null));
+                    token, "12345", "Q", List.of("A", "B"), null, null, null));
             assertFalse(ok, "a 400 from Telegram must make sendPoll return false");
         } finally {
             TelegramChannel.clearForTest(token);
@@ -1349,7 +1364,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // chunk, so first/all both apply the reply; thread is General-stripped.
         String token = "jclaw369-kbd-" + System.nanoTime();
         try {
-            services.ConfigService.set("telegram.replyTo.mode", "first");
+            ConfigService.set("telegram.replyTo.mode", "first");
             TelegramChannel.installForTest(token, mock.telegramUrl());
             mock.respondWith("sendMessage", 200,
                     "{\"ok\":true,\"result\":{\"message_id\":5,\"chat\":{\"id\":12345,"
@@ -1381,9 +1396,9 @@ class TelegramChannelTest extends TransactionalUnitTest {
                 .findFirst().orElse("");
     }
 
-    private java.io.File tempFile(String suffix) throws Exception {
-        var tmp = java.nio.file.Files.createTempFile("jclaw-media-", suffix);
-        java.nio.file.Files.write(tmp, new byte[]{ 1, 2, 3, 4 });
+    private File tempFile(String suffix) throws Exception {
+        var tmp = Files.createTempFile("jclaw-media-", suffix);
+        Files.write(tmp, new byte[]{ 1, 2, 3, 4 });
         tmp.toFile().deleteOnExit();
         return tmp.toFile();
     }
@@ -1593,13 +1608,13 @@ class TelegramChannelTest extends TransactionalUnitTest {
     // ─── JCLAW-365: outbound albums (sendMediaGroup) ────────────────────
 
     /** A foreground PHOTO FileSegment wrapping {@code file} with the given display name. */
-    private static TelegramOutboundPlanner.FileSegment photoSeg(java.io.File file, String name) {
+    private static TelegramOutboundPlanner.FileSegment photoSeg(File file, String name) {
         return new TelegramOutboundPlanner.FileSegment(
                 name, file, true, false, TelegramOutboundPlanner.MediaKind.PHOTO);
     }
 
     /** A foreground VIDEO FileSegment wrapping {@code file} with the given display name. */
-    private static TelegramOutboundPlanner.FileSegment videoSeg(java.io.File file, String name) {
+    private static TelegramOutboundPlanner.FileSegment videoSeg(File file, String name) {
         return new TelegramOutboundPlanner.FileSegment(
                 name, file, false, false, TelegramOutboundPlanner.MediaKind.VIDEO);
     }
@@ -1609,7 +1624,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         String token = "album-3-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
-            var items = java.util.List.of(
+            var items = List.of(
                     photoSeg(tempFile(".png"), "a.png"),
                     photoSeg(tempFile(".png"), "b.png"),
                     photoSeg(tempFile(".png"), "c.png"));
@@ -1634,7 +1649,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         String token = "album-cap-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
-            var items = java.util.List.of(
+            var items = List.of(
                     photoSeg(tempFile(".png"), "a.png"),
                     photoSeg(tempFile(".png"), "b.png"));
             boolean ok = TelegramChannel.forToken(token)
@@ -1658,7 +1673,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         String token = "album-av-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
-            var items = java.util.List.of(
+            var items = List.of(
                     videoSeg(tempFile(".mp4"), "clip.mp4"),
                     photoSeg(tempFile(".png"), "shot.png"));
             boolean ok = TelegramChannel.forToken(token)
@@ -1681,10 +1696,10 @@ class TelegramChannelTest extends TransactionalUnitTest {
             var ch = TelegramChannel.forToken(token);
             assertFalse(ch.sendMediaGroup("12345", null, null, null, null),
                     "null items must return false");
-            assertFalse(ch.sendMediaGroup("12345", java.util.List.of(), null, null, null),
+            assertFalse(ch.sendMediaGroup("12345", List.of(), null, null, null),
                     "empty items must return false");
             assertFalse(ch.sendMediaGroup("12345",
-                            java.util.List.of(photoSeg(tempFile(".png"), "solo.png")),
+                            List.of(photoSeg(tempFile(".png"), "solo.png")),
                             null, null, null),
                     "a single item must return false (use the single-send path instead)");
             assertEquals(0, mock.countRequests("sendMediaGroup"),
@@ -1701,7 +1716,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             mock.respondWith("sendMediaGroup", 400,
                     "{\"ok\":false,\"error_code\":400,\"description\":\"bad album\"}");
-            var items = java.util.List.of(
+            var items = List.of(
                     photoSeg(tempFile(".png"), "a.png"),
                     photoSeg(tempFile(".png"), "b.png"));
             boolean ok = TelegramChannel.forToken(token)
@@ -1717,10 +1732,10 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // Drive the realistic planner→dispatch path: an agent response with
         // three adjacent images must produce exactly one sendMediaGroup.
         String token = "album-e2e-" + System.nanoTime();
-        var agent = services.AgentService.create("album-e2e-agent", "openrouter", "gpt-4.1");
-        services.AgentService.writeWorkspaceFile(agent.name, "a.png", "a");
-        services.AgentService.writeWorkspaceFile(agent.name, "b.png", "b");
-        services.AgentService.writeWorkspaceFile(agent.name, "c.png", "c");
+        var agent = AgentService.create("album-e2e-agent", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "a.png", "a");
+        AgentService.writeWorkspaceFile(agent.name, "b.png", "b");
+        AgentService.writeWorkspaceFile(agent.name, "c.png", "c");
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             var md = "[a.png](<a.png>) [b.png](<b.png>) [c.png](<c.png>)";
@@ -1739,8 +1754,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // A lone image must keep the existing single-send path: one sendPhoto,
         // no sendMediaGroup.
         String token = "single-img-e2e-" + System.nanoTime();
-        var agent = services.AgentService.create("single-img-agent", "openrouter", "gpt-4.1");
-        services.AgentService.writeWorkspaceFile(agent.name, "solo.png", "x");
+        var agent = AgentService.create("single-img-agent", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "solo.png", "x");
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             assertTrue(TelegramChannel.forToken(token).sendText("12345", "[solo.png](<solo.png>)", agent).ok());
@@ -1774,8 +1789,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
     @Test
     void aPhotosDocumentCopyThatUploadsWithinTheWaitLandsBeforeTheTurnsSendReturns() {
         String token = "copy-in-time-" + System.nanoTime();
-        var agent = services.AgentService.create("copy-in-time-agent", "openrouter", "gpt-4.1");
-        services.AgentService.writeWorkspaceFile(agent.name, "chart.png", "x");
+        var agent = AgentService.create("copy-in-time-agent", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "chart.png", "x");
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             letTheClosingLineLandBeforeTheCopy();
@@ -1794,14 +1809,14 @@ class TelegramChannelTest extends TransactionalUnitTest {
     @Test
     void aPhotosDocumentCopyStillUploadingWhenTheWaitEndsIsLeftToLandAfterTheTurnsSendReturns() {
         String token = "copy-late-" + System.nanoTime();
-        var agent = services.AgentService.create("copy-late-agent", "openrouter", "gpt-4.1");
-        services.AgentService.writeWorkspaceFile(agent.name, "chart.png", "x");
+        var agent = AgentService.create("copy-late-agent", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "chart.png", "x");
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             mock.respondWithDelay("sendDocument", 200, SENT, 3_000);
-            var sent = new java.util.concurrent.atomic.AtomicBoolean();
-            var answeredOnReturn = new java.util.concurrent.atomic.AtomicReference<List<String>>();
-            var events = services.EventLogger.captureForTest(() -> {
+            var sent = new AtomicBoolean();
+            var answeredOnReturn = new AtomicReference<List<String>>();
+            var events = EventLogger.captureForTest(() -> {
                 sent.set(TelegramChannel.callWithBackgroundCopyWaitForTest(Duration.ofMillis(300), () ->
                         TelegramChannel.forToken(token).sendTurn("12345", "[chart.png](<chart.png>)\n\nThat is all.",
                                 agent, null, null)));
@@ -1811,7 +1826,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
             assertEquals(List.of("sendphoto", "sendmessage"), answeredOnReturn.get());
             assertEquals(1, mock.countRequests("sendDocument"), "the copy was under way when the send returned");
             assertEquals(List.of("Background file copy still uploading after 300 ms; the turn's send returns without it"),
-                    events.stream().filter(e -> e.level().equals("WARN")).map(services.EventLogger.Captured::message)
+                    events.stream().filter(e -> e.level().equals("WARN")).map(Captured::message)
                             .toList());
             AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(
                     List.of("sendphoto", "sendmessage", "senddocument"), answered(),
@@ -1824,8 +1839,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
     @Test
     void aPhotosDocumentCopyThatFailsLeavesTheTurnSent() {
         String token = "copy-failed-" + System.nanoTime();
-        var agent = services.AgentService.create("copy-failed-agent", "openrouter", "gpt-4.1");
-        services.AgentService.writeWorkspaceFile(agent.name, "chart.png", "x");
+        var agent = AgentService.create("copy-failed-agent", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "chart.png", "x");
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             letTheClosingLineLandBeforeTheCopy();
@@ -1872,9 +1887,9 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // When the album send fails, every item must still reach the user via
         // individual sends (one sendPhoto per grouped photo).
         String token = "album-fallback-" + System.nanoTime();
-        var agent = services.AgentService.create("album-fallback-agent", "openrouter", "gpt-4.1");
-        services.AgentService.writeWorkspaceFile(agent.name, "a.png", "a");
-        services.AgentService.writeWorkspaceFile(agent.name, "b.png", "b");
+        var agent = AgentService.create("album-fallback-agent", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "a.png", "a");
+        AgentService.writeWorkspaceFile(agent.name, "b.png", "b");
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             mock.respondWith("sendMediaGroup", 400,
@@ -1953,7 +1968,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
             assertTrue(TelegramChannel.wasSentByBot(token, "12345", 1),
                     "a photo send must record its message id");
 
-            var album = java.util.List.of(
+            var album = List.of(
                     photoSeg(tempFile(".png"), "a.png"),
                     photoSeg(tempFile(".png"), "b.png"));
             assertTrue(TelegramChannel.forToken(token)
@@ -2109,17 +2124,17 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void matchesWakeWord_offByDefaultWhenConfigEmpty() {
-        services.ConfigService.delete("telegram.mentionPatterns");
+        ConfigService.delete("telegram.mentionPatterns");
         assertFalse(TelegramChannel.matchesWakeWord("hey assistant, help me"),
                 "no configured patterns means the feature is off — never a match");
-        services.ConfigService.set("telegram.mentionPatterns", "");
+        ConfigService.set("telegram.mentionPatterns", "");
         assertFalse(TelegramChannel.matchesWakeWord("hey assistant"),
                 "an empty pattern config means the feature is off");
     }
 
     @Test
     void matchesWakeWord_matchesConfiguredPattern() {
-        services.ConfigService.set("telegram.mentionPatterns", "(?i)\\bjarvis\\b");
+        ConfigService.set("telegram.mentionPatterns", "(?i)\\bjarvis\\b");
         assertTrue(TelegramChannel.matchesWakeWord("ok Jarvis, what's the weather?"),
                 "a body matching the configured wake-word is a match");
         assertFalse(TelegramChannel.matchesWakeWord("talking about something else"),
@@ -2132,7 +2147,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void matchesWakeWord_multiplePatternsNewlineAndCommaSeparated() {
-        services.ConfigService.set("telegram.mentionPatterns",
+        ConfigService.set("telegram.mentionPatterns",
                 "(?i)hey bot\n(?i)\\bassistant\\b, ^/summon\\b");
         assertTrue(TelegramChannel.matchesWakeWord("Hey Bot can you help"),
                 "first (newline-separated) pattern matches");
@@ -2148,7 +2163,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
     void matchesWakeWord_invalidRegexIsSkippedNotThrown() {
         // A malformed regex must be dropped (logged) without throwing, and the
         // valid patterns alongside it must still work.
-        services.ConfigService.set("telegram.mentionPatterns",
+        ConfigService.set("telegram.mentionPatterns",
                 "[invalid(regex\n(?i)\\bvalid\\b");
         Assertions.assertDoesNotThrow(() ->
                 TelegramChannel.matchesWakeWord("anything"));
@@ -2163,7 +2178,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         // End-to-end wiring: a group message matching a configured wake-word
         // pattern must surface botMentioned=true (so TelegramAccessPolicy admits
         // it), even on the identity-independent single-arg parse path.
-        services.ConfigService.set("telegram.mentionPatterns", "(?i)\\bjarvis\\b");
+        ConfigService.set("telegram.mentionPatterns", "(?i)\\bjarvis\\b");
         var json = JsonParser.parseString("""
                 {
                   "update_id": 1,
@@ -2184,7 +2199,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void parseUpdate_groupMessageNotMatchingWakeWord_leavesBotMentionedFalse() {
-        services.ConfigService.set("telegram.mentionPatterns", "(?i)\\bjarvis\\b");
+        ConfigService.set("telegram.mentionPatterns", "(?i)\\bjarvis\\b");
         var json = JsonParser.parseString("""
                 {
                   "update_id": 2,
@@ -2207,7 +2222,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
     void parseUpdate_emptyWakeWordConfig_unchangedBehavior() {
         // Empty config = feature off: a plain group message with no mention and
         // no wake-word match must remain not-addressed (back-compat).
-        services.ConfigService.delete("telegram.mentionPatterns");
+        ConfigService.delete("telegram.mentionPatterns");
         var json = JsonParser.parseString("""
                 {
                   "update_id": 3,

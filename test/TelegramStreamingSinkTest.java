@@ -1,14 +1,23 @@
 import channels.TelegramChannel;
 import channels.TelegramStreamingSink;
 import channels.TelegramStreamingSinkTestHooks;
+import models.TelegramBinding;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.telegram.telegrambots.meta.api.objects.ApiResponse;
+import org.telegram.telegrambots.meta.api.objects.ResponseParameters;
+import org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException;
 import play.test.UnitTest;
+import services.AgentService;
+import services.ConfigService;
+import services.Tx;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -209,7 +218,7 @@ class TelegramStreamingSinkTest extends UnitTest {
 
         var flushInFlight = TelegramStreamingSink.class.getDeclaredField("flushInFlight");
         flushInFlight.setAccessible(true);
-        var future = new java.util.concurrent.CompletableFuture<Void>();
+        var future = new CompletableFuture<Void>();
         flushInFlight.set(sink, future);
 
         var awaitMethod = TelegramStreamingSink.class.getDeclaredMethod("awaitInFlightFlush");
@@ -284,7 +293,7 @@ class TelegramStreamingSinkTest extends UnitTest {
                 .getDeclaredField("LAST_NOTIFIER_FIRE_MS");
         mapField.setAccessible(true);
         @SuppressWarnings("unchecked")
-        var map = (java.util.concurrent.ConcurrentHashMap<Long, Long>)
+        var map = (ConcurrentHashMap<Long, Long>)
                 mapField.get(null);
         // Backdate to 61s ago so the window has elapsed.
         map.put(999L, System.currentTimeMillis() - 61_000);
@@ -309,7 +318,7 @@ class TelegramStreamingSinkTest extends UnitTest {
     @Test
     void effectiveNotifierSilent_bindingOverrideWins() {
         // Global default = reply (not silent); a binding override of silent wins.
-        services.ConfigService.delete("telegram.notifier.policy");
+        ConfigService.delete("telegram.notifier.policy");
         String token = "jclaw378-silent-" + System.nanoTime();
         try {
             seedBindingNotifierOverride(token, "silent", null);
@@ -323,7 +332,7 @@ class TelegramStreamingSinkTest extends UnitTest {
     @Test
     void effectiveNotifierSilent_overrideForcesReplyOverSilentConfig() {
         // Config says silent, but a binding override of reply forces the reply on.
-        services.ConfigService.set("telegram.notifier.policy", "silent");
+        ConfigService.set("telegram.notifier.policy", "silent");
         String token = "jclaw378-reply-" + System.nanoTime();
         try {
             seedBindingNotifierOverride(token, "reply", null);
@@ -331,13 +340,13 @@ class TelegramStreamingSinkTest extends UnitTest {
                     "binding errorReplyPolicy=reply must override a silent config default");
         } finally {
             deleteBinding(token);
-            services.ConfigService.delete("telegram.notifier.policy");
+            ConfigService.delete("telegram.notifier.policy");
         }
     }
 
     @Test
     void effectiveNotifierSilent_nullOverrideFallsBackToConfig() {
-        services.ConfigService.set("telegram.notifier.policy", "silent");
+        ConfigService.set("telegram.notifier.policy", "silent");
         String token = "jclaw378-silent-fallback-" + System.nanoTime();
         try {
             seedBindingNotifierOverride(token, null, null);
@@ -345,13 +354,13 @@ class TelegramStreamingSinkTest extends UnitTest {
                     "null override falls back to silent config default");
         } finally {
             deleteBinding(token);
-            services.ConfigService.delete("telegram.notifier.policy");
+            ConfigService.delete("telegram.notifier.policy");
         }
     }
 
     @Test
     void effectiveNotifierCooldownMs_bindingOverrideWins() {
-        services.ConfigService.set("telegram.notifier.cooldownMs", "60000");
+        ConfigService.set("telegram.notifier.cooldownMs", "60000");
         String token = "jclaw378-cooldown-" + System.nanoTime();
         try {
             seedBindingNotifierOverride(token, null, 12_345L);
@@ -359,13 +368,13 @@ class TelegramStreamingSinkTest extends UnitTest {
                     "binding cooldown override must win over config default");
         } finally {
             deleteBinding(token);
-            services.ConfigService.delete("telegram.notifier.cooldownMs");
+            ConfigService.delete("telegram.notifier.cooldownMs");
         }
     }
 
     @Test
     void effectiveNotifierCooldownMs_nullOverrideFallsBackToConfig() {
-        services.ConfigService.set("telegram.notifier.cooldownMs", "77777");
+        ConfigService.set("telegram.notifier.cooldownMs", "77777");
         String token = "jclaw378-cooldown-fallback-" + System.nanoTime();
         try {
             seedBindingNotifierOverride(token, null, null);
@@ -373,14 +382,14 @@ class TelegramStreamingSinkTest extends UnitTest {
                     "null cooldown override falls back to config default");
         } finally {
             deleteBinding(token);
-            services.ConfigService.delete("telegram.notifier.cooldownMs");
+            ConfigService.delete("telegram.notifier.cooldownMs");
         }
     }
 
     @Test
     void effectiveNotifierCooldownMs_noBindingFallsBackToConfigDefault() {
         // No config value and no binding → the hardcoded 60s default.
-        services.ConfigService.delete("telegram.notifier.cooldownMs");
+        ConfigService.delete("telegram.notifier.cooldownMs");
         assertEquals(60_000L, TelegramStreamingSink.effectiveNotifierCooldownMs(
                 "jclaw378-cooldown-none-" + System.nanoTime()));
     }
@@ -392,22 +401,22 @@ class TelegramStreamingSinkTest extends UnitTest {
         var key = "telegram.notifier.cooldownMs";
         try {
             for (var rejected : new String[] {"30s-jclaw1136", "-5"}) {
-                services.ConfigService.set(key, rejected);
+                ConfigService.set(key, rejected);
                 assertEquals(60_000L, TelegramStreamingSink.effectiveNotifierCooldownMs(
                         "jclaw1136-cooldown-none-" + System.nanoTime()));
-                assertNull(services.ConfigService.parseFailureReport(key, rejected,
+                assertNull(ConfigService.parseFailureReport(key, rejected,
                         "a positive whole number", "60000"), "must report " + rejected);
             }
         } finally {
-            services.ConfigService.delete(key);
+            ConfigService.delete(key);
         }
     }
 
     private static void seedBindingNotifierOverride(String token, String errPolicy, Long cooldownMs) {
-        services.Tx.run(() -> {
-            var agent = services.AgentService.create(
+        Tx.run(() -> {
+            var agent = AgentService.create(
                     "jclaw378-sink-agent-" + System.nanoTime(), "openrouter", "gpt-4.1");
-            var b = new models.TelegramBinding();
+            var b = new TelegramBinding();
             b.agent = agent;
             b.botToken = token;
             b.telegramUserId = "9";
@@ -418,8 +427,8 @@ class TelegramStreamingSinkTest extends UnitTest {
     }
 
     private static void deleteBinding(String token) {
-        services.Tx.run(() -> {
-            var b = models.TelegramBinding.findByBotToken(token);
+        Tx.run(() -> {
+            var b = TelegramBinding.findByBotToken(token);
             if (b != null) b.delete();
         });
     }
@@ -459,7 +468,7 @@ class TelegramStreamingSinkTest extends UnitTest {
         // zero/missing retry_after) is not a trustworthy rate-limit signal —
         // treat it as a generic failure and leave the cadence alone.
         var sink = new TelegramStreamingSink("tok", "chat", null);
-        var ex = new org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException(
+        var ex = new TelegramApiRequestException(
                 "rate-ish but no params");
         sink.recordFlushFailure(ex);
         assertEquals(250L, TelegramStreamingSinkTestHooks.currentThrottleMs(sink));
@@ -471,13 +480,13 @@ class TelegramStreamingSinkTest extends UnitTest {
      * shape the SDK produces when Telegram's Bot API returns a 429 with a
      * {@code retry_after} field in its JSON body.
      */
-    private static org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException
+    private static TelegramApiRequestException
             buildTelegram429(int retryAfterSec) {
-        var params = new org.telegram.telegrambots.meta.api.objects.ResponseParameters();
+        var params = new ResponseParameters();
         params.setRetryAfter(retryAfterSec);
-        var apiResponse = new org.telegram.telegrambots.meta.api.objects.ApiResponse<Object>(
+        var apiResponse = new ApiResponse<Object>(
                 false, 429, "Too Many Requests", params, null);
-        return new org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException(
+        return new TelegramApiRequestException(
                 "Too Many Requests", apiResponse);
     }
 
@@ -676,7 +685,7 @@ class TelegramStreamingSinkTest extends UnitTest {
         // Line 720: the benign "message is not modified" branch — return
         // without warning, leave throttle untouched.
         var sink = new TelegramStreamingSink("tok", "chat", null);
-        var ex = new org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException(
+        var ex = new TelegramApiRequestException(
                 "[400] Bad Request: message is not modified");
         sink.recordFlushFailure(ex);
         assertEquals(250L, TelegramStreamingSinkTestHooks.currentThrottleMs(sink),
@@ -739,7 +748,7 @@ class TelegramStreamingSinkTest extends UnitTest {
 
         var flushInFlight = TelegramStreamingSink.class.getDeclaredField("flushInFlight");
         flushInFlight.setAccessible(true);
-        flushInFlight.set(sink, new java.util.concurrent.CompletableFuture<Void>());
+        flushInFlight.set(sink, new CompletableFuture<Void>());
 
         var awaitMethod = TelegramStreamingSink.class.getDeclaredMethod("awaitInFlightFlush");
         awaitMethod.setAccessible(true);
@@ -764,14 +773,14 @@ class TelegramStreamingSinkTest extends UnitTest {
         var sinkA = new TelegramStreamingSink("tok", "chat-A", null);
         var sinkB = new TelegramStreamingSink("tok", "chat-B", null);
 
-        var ex = new org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException(
+        var ex = new TelegramApiRequestException(
                 "Too Many Requests");
         // Build a 429 with retry_after=1 for sinkA only.
-        var params = new org.telegram.telegrambots.meta.api.objects.ResponseParameters();
+        var params = new ResponseParameters();
         params.setRetryAfter(1);
-        var apiResponse = new org.telegram.telegrambots.meta.api.objects.ApiResponse<Object>(
+        var apiResponse = new ApiResponse<Object>(
                 false, 429, "Too Many Requests", params, null);
-        var tare = new org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException(
+        var tare = new TelegramApiRequestException(
                 "Too Many Requests", apiResponse);
 
         sinkA.recordFlushFailure(tare);
@@ -847,8 +856,8 @@ class TelegramStreamingSinkTest extends UnitTest {
 
     @Test
     void streamingLinkPreviewOptionsDisabledWhenSuppressionOn() {
-        var prior = services.ConfigService.get("telegram.linkPreview");
-        services.ConfigService.set("telegram.linkPreview", "off");
+        var prior = ConfigService.get("telegram.linkPreview");
+        ConfigService.set("telegram.linkPreview", "off");
         try {
             var opts = TelegramStreamingSink.streamingLinkPreviewOptions();
             assertNotNull(opts,
@@ -864,9 +873,9 @@ class TelegramStreamingSinkTest extends UnitTest {
 
     @Test
     void streamingLinkPreviewOptionsNullWhenSuppressionOff() {
-        var prior = services.ConfigService.get("telegram.linkPreview");
+        var prior = ConfigService.get("telegram.linkPreview");
         // "on" is the explicit preview-on value; also covers the default branch.
-        services.ConfigService.set("telegram.linkPreview", "on");
+        ConfigService.set("telegram.linkPreview", "on");
         try {
             assertNull(TelegramStreamingSink.streamingLinkPreviewOptions(),
                     "telegram.linkPreview=on must leave Telegram's default "
@@ -878,9 +887,9 @@ class TelegramStreamingSinkTest extends UnitTest {
 
     private static void restoreLinkPreview(String prior) {
         if (prior == null) {
-            services.ConfigService.delete("telegram.linkPreview");
+            ConfigService.delete("telegram.linkPreview");
         } else {
-            services.ConfigService.set("telegram.linkPreview", prior);
+            ConfigService.set("telegram.linkPreview", prior);
         }
     }
     /**

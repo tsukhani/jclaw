@@ -2,6 +2,12 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import utils.PasswordHasher;
 
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+
+import java.security.SecureRandom;
+import java.util.Base64;
+
 class PasswordHasherTest extends UnitTest {
 
     @Test
@@ -87,12 +93,12 @@ class PasswordHasherTest extends UnitTest {
         // 256-bit, unpadded base64), then prove the current code verifies it.
         var pw = "legacy-admin-secret";
         var salt = new byte[16];
-        new java.security.SecureRandom().nextBytes(salt);
+        new SecureRandom().nextBytes(salt);
         var legacyIterations = 150_000;
-        var spec = new javax.crypto.spec.PBEKeySpec(pw.toCharArray(), salt, legacyIterations, 256);
-        var skf = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+        var spec = new PBEKeySpec(pw.toCharArray(), salt, legacyIterations, 256);
+        var skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
         var hash = skf.generateSecret(spec).getEncoded();
-        var b64 = java.util.Base64.getEncoder().withoutPadding();
+        var b64 = Base64.getEncoder().withoutPadding();
         var stored = "pbkdf2-sha256:%d:%s:%s".formatted(
                 legacyIterations, b64.encodeToString(salt), b64.encodeToString(hash));
 

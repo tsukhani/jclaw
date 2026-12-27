@@ -3,8 +3,12 @@ import org.junit.jupiter.api.io.TempDir;
 import play.Play;
 import play.test.UnitTest;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -85,16 +89,16 @@ class AotCacheScriptTest extends UnitTest {
     void trainingNeverAnswersOnTheInstancesOwnPorts() throws Exception {
         var home = gradleHome();
         // An occupied candidate is skipped rather than shared.
-        try (var held = new java.net.ServerSocket()) {
+        try (var held = new ServerSocket()) {
             boolean holding;
             try {
-                held.bind(new java.net.InetSocketAddress("127.0.0.1", 10000));
+                held.bind(new InetSocketAddress("127.0.0.1", 10000));
                 holding = true;
-            } catch (java.io.IOException _) {
+            } catch (IOException _) {
                 holding = false;
             }
             prepare(home, Map.of(), "--http.port=9000 -Xmx2g -Dhttps.port=9443");
-            var m = java.util.regex.Pattern.compile("--http\\.port=(\\d+) -Xmx2g -Dhttps\\.port=(\\d+)").matcher(calls().getFirst());
+            var m = Pattern.compile("--http\\.port=(\\d+) -Xmx2g -Dhttps\\.port=(\\d+)").matcher(calls().getFirst());
             assertTrue(m.find(), calls().getFirst());
             int http = Integer.parseInt(m.group(1));
             int https = Integer.parseInt(m.group(2));
@@ -195,7 +199,7 @@ class AotCacheScriptTest extends UnitTest {
         assertTrue(calls().getFirst().matches("aot-gen --%prod --https\\.port=1\\d{4} --http\\.port=1\\d{4}"), calls().getFirst());
         var stamp = Files.readString(store.resolve("app.aot.fingerprint"));
         assertFalse(stamp.contains("s3cr3t") || stamp.contains("-Xmx2g"), () -> "the fingerprint kept the options in the clear: " + stamp);
-        assertTrue(Files.isRegularFile(store.resolve("app.aot"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertTrue(Files.isRegularFile(store.resolve("app.aot"), LinkOption.NOFOLLOW_LINKS));
         assertTrue(Files.isSymbolicLink(home.resolve("app.aot")));
 
         // The next container start names its heap dump by its own time; a re-created container has no link yet.
@@ -213,7 +217,7 @@ class AotCacheScriptTest extends UnitTest {
         var home = bundleHome();
         var first = prepare(home, Map.of(), "--http.port=9000 -Xmx2g");
         assertTrue(first.contains("AOT cache: trained"), first);
-        assertTrue(Files.isRegularFile(home.resolve("app.aot"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertTrue(Files.isRegularFile(home.resolve("app.aot"), LinkOption.NOFOLLOW_LINKS));
         assertTrue(Files.exists(home.resolve("app.aot.fingerprint")));
         assertTrue(prepare(home, Map.of(), "--http.port=9000 -Xmx2g").contains("AOT cache: up to date"));
 

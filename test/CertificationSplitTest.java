@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static utils.GsonHolder.GSON;
 
@@ -164,7 +165,7 @@ class CertificationSplitTest extends UnitTest {
         var b = freeze("cert-b", 2, 0.2);
         var all = GraphCases.parse(casesJson(), SCHEMA);
         var frozen = CertificationSplit.frozenIds(root, "cases");
-        var expected = new java.util.TreeSet<>(a.ids());
+        var expected = new TreeSet<>(a.ids());
         expected.addAll(b.ids());
         assertEquals(expected, frozen);
         var outside = CertificationSplit.outside(root, "cases", all);

@@ -1,5 +1,13 @@
+import agents.DangerousActionGate;
+import channels.TelegramSettings;
 import jakarta.persistence.EntityManager;
 import jobs.DefaultConfigJob;
+import jobs.EventLogCleanupJob;
+import llm.ProviderRegistry;
+import memory.JpaMemoryStore;
+import memory.MemoryAutoCapture;
+import memory.MemoryClusters;
+import memory.MemoryReranker;
 import models.Agent;
 import models.Config;
 import org.hibernate.Session;
@@ -13,12 +21,18 @@ import services.Tx;
 import services.decision.DecisionSettings;
 import services.decision.OllamaDecision;
 import services.telemetry.OtelConfig;
+import services.voice.VoiceSettings;
+import tools.DocumentsTool;
+import tools.SubagentSpawnTool;
 import tools.jev.JevSettings;
 import tools.scrape.WebScrapeSettings;
 import utils.CredentialCipher;
 import utils.HttpFactories;
 
 import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.atomic.AtomicReference;
 
 class ConfigServiceTest extends TransactionalUnitTest {
 
@@ -234,7 +248,7 @@ class ConfigServiceTest extends TransactionalUnitTest {
     void acpModelProviderMustNameAConfiguredProvider() {
         // POST /api/config reaches this key directly; a typo would otherwise surface only as a
         // refused acp spawn much later.
-        var key = tools.SubagentSpawnTool.ACP_MODEL_PROVIDER_KEY;
+        var key = SubagentSpawnTool.ACP_MODEL_PROVIDER_KEY;
         var rejected = ConfigService.setWithSideEffects(key, "no-such-provider");
         assertNotNull(rejected, "an unconfigured provider name must be refused at the write");
         assertTrue(rejected.contains("no-such-provider") && rejected.contains(key), rejected);
@@ -242,7 +256,7 @@ class ConfigServiceTest extends TransactionalUnitTest {
         // The registry lists a provider only once both its baseUrl and apiKey are set.
         ConfigService.set("provider.acp-cfg-prov.baseUrl", "http://127.0.0.1:1/v1");
         ConfigService.set("provider.acp-cfg-prov.apiKey", "k");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         assertNull(ConfigService.setWithSideEffects(key, "acp-cfg-prov"),
                 "a configured provider name is accepted");
         assertNull(ConfigService.setWithSideEffects(key, ""), "clearing the key is always accepted");
@@ -352,9 +366,9 @@ class ConfigServiceTest extends TransactionalUnitTest {
         // config_key unique constraint must arbitrate so exactly one insert wins;
         // the loser trips the constraint and returns false, never overwriting.
         var key = "race.setifabsent";
-        var barrier = new java.util.concurrent.CyclicBarrier(2);
-        var results = new java.util.concurrent.ConcurrentLinkedQueue<Boolean>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var barrier = new CyclicBarrier(2);
+        var results = new ConcurrentLinkedQueue<Boolean>();
+        var err = new AtomicReference<Throwable>();
 
         Runnable attempt = () -> {
             try {
@@ -484,11 +498,11 @@ class ConfigServiceTest extends TransactionalUnitTest {
         // sees memory text — the same exposure that restricts embeddings (JCLAW-939).
         // Enforced here and not only in the Settings picker, because the key is reachable
         // through POST /api/config directly.
-        var error = ConfigService.setWithSideEffects(memory.MemoryReranker.KEY_PROVIDER, "openrouter");
+        var error = ConfigService.setWithSideEffects(MemoryReranker.KEY_PROVIDER, "openrouter");
         assertNotNull(error, "a non-local rerank provider must be rejected");
         assertTrue(error.contains("reranking"),
                 "the error must name the feature it is protecting: " + error);
-        assertNull(ConfigService.get(memory.MemoryReranker.KEY_PROVIDER),
+        assertNull(ConfigService.get(MemoryReranker.KEY_PROVIDER),
                 "the rejected value must not be persisted");
     }
 
@@ -496,7 +510,7 @@ class ConfigServiceTest extends TransactionalUnitTest {
     void setWithSideEffectsAcceptsBlankRerankProviderAsTheOffSwitch() {
         // Clearing the provider is how an operator turns the reranker back off without
         // hunting for the enabled flag; a blank must not trip the locality guard.
-        assertNull(ConfigService.setWithSideEffects(memory.MemoryReranker.KEY_PROVIDER, ""));
+        assertNull(ConfigService.setWithSideEffects(MemoryReranker.KEY_PROVIDER, ""));
     }
 
     // --- setWithSideEffects: recall knobs that poison ranking (JCLAW-970) ---
@@ -505,16 +519,16 @@ class ConfigServiceTest extends TransactionalUnitTest {
     void setWithSideEffectsRejectsNegativeRrfK() {
         // k = -1 makes RRF's first term 1.0/0 = Infinity; top-normalization then hands the
         // best hit NaN and everything else 0.0, pinning one memory above every other.
-        var error = ConfigService.setWithSideEffects(memory.JpaMemoryStore.KEY_RRF_K, "-1");
+        var error = ConfigService.setWithSideEffects(JpaMemoryStore.KEY_RRF_K, "-1");
         assertNotNull(error, "a negative rrfK must be rejected");
-        assertNull(ConfigService.get(memory.JpaMemoryStore.KEY_RRF_K),
+        assertNull(ConfigService.get(JpaMemoryStore.KEY_RRF_K),
                 "the rejected value must not be persisted");
     }
 
     @Test
     void setWithSideEffectsAcceptsAValidRrfK() {
-        assertNull(ConfigService.setWithSideEffects(memory.JpaMemoryStore.KEY_RRF_K, "5"));
-        assertEquals("5", ConfigService.get(memory.JpaMemoryStore.KEY_RRF_K));
+        assertNull(ConfigService.setWithSideEffects(JpaMemoryStore.KEY_RRF_K, "5"));
+        assertEquals("5", ConfigService.get(JpaMemoryStore.KEY_RRF_K));
     }
 
     @Test
@@ -522,9 +536,9 @@ class ConfigServiceTest extends TransactionalUnitTest {
         // getDouble refuses non-finite values since JCLAW-1016, so this guard is not the last
         // line of defense — it is what turns a silent fallback into an error the operator sees.
         var error = ConfigService.setWithSideEffects(
-                memory.JpaMemoryStore.KEY_RECALL_MIN_COSINE, "NaN");
+                JpaMemoryStore.KEY_RECALL_MIN_COSINE, "NaN");
         assertNotNull(error, "a NaN minCosine must be rejected");
-        assertNull(ConfigService.get(memory.JpaMemoryStore.KEY_RECALL_MIN_COSINE),
+        assertNull(ConfigService.get(JpaMemoryStore.KEY_RECALL_MIN_COSINE),
                 "the rejected value must not be persisted");
     }
 
@@ -533,28 +547,28 @@ class ConfigServiceTest extends TransactionalUnitTest {
         // It is a cosine, so anything outside [-1, 1] can never be met by a real hit —
         // 1.5 would disable the vector leg just as silently as NaN.
         assertNotNull(ConfigService.setWithSideEffects(
-                memory.JpaMemoryStore.KEY_RECALL_MIN_COSINE, "1.5"));
+                JpaMemoryStore.KEY_RECALL_MIN_COSINE, "1.5"));
     }
 
     @Test
     void setWithSideEffectsAcceptsAValidMinCosine() {
         assertNull(ConfigService.setWithSideEffects(
-                memory.JpaMemoryStore.KEY_RECALL_MIN_COSINE, "0.6"));
-        assertEquals("0.6", ConfigService.get(memory.JpaMemoryStore.KEY_RECALL_MIN_COSINE));
+                JpaMemoryStore.KEY_RECALL_MIN_COSINE, "0.6"));
+        assertEquals("0.6", ConfigService.get(JpaMemoryStore.KEY_RECALL_MIN_COSINE));
     }
 
     @Test
     void aClusterSizeMustBeAWholeNumberOfAtLeastOne() {
         var refused = "memory.recall.clusterMax must be a whole number of memories, at least 1.";
-        assertNull(ConfigService.rejectionFor(memory.MemoryClusters.CLUSTER_MAX_KEY, "1"));
-        assertEquals(refused, ConfigService.rejectionFor(memory.MemoryClusters.CLUSTER_MAX_KEY, "0"));
-        assertEquals(refused, ConfigService.rejectionFor(memory.MemoryClusters.CLUSTER_MAX_KEY, "2.5"));
-        assertEquals(refused, ConfigService.rejectionFor(memory.MemoryClusters.CLUSTER_MAX_KEY, "ten"));
+        assertNull(ConfigService.rejectionFor(MemoryClusters.CLUSTER_MAX_KEY, "1"));
+        assertEquals(refused, ConfigService.rejectionFor(MemoryClusters.CLUSTER_MAX_KEY, "0"));
+        assertEquals(refused, ConfigService.rejectionFor(MemoryClusters.CLUSTER_MAX_KEY, "2.5"));
+        assertEquals(refused, ConfigService.rejectionFor(MemoryClusters.CLUSTER_MAX_KEY, "ten"));
     }
 
     @Test
     void aShortlistOverlapMustBeAboveZeroAndAtMostOne() {
-        var key = memory.MemoryAutoCapture.SHORTLIST_CONTAINMENT_KEY;
+        var key = MemoryAutoCapture.SHORTLIST_CONTAINMENT_KEY;
         var refused = "memory.consolidation.shortlist.minContainment must be a number above 0 and at most 1.";
         assertNull(ConfigService.rejectionFor(key, "1"));
         assertNull(ConfigService.rejectionFor(key, "0.01"));
@@ -568,25 +582,25 @@ class ConfigServiceTest extends TransactionalUnitTest {
 
     @Test
     void setWithSideEffectsRejectsOcrTuningTesseractCannotUse() {
-        assertNotNull(ConfigService.setWithSideEffects(tools.DocumentsTool.KEY_OCR_LANGUAGES, "eng fra"));
-        assertNotNull(ConfigService.setWithSideEffects(tools.DocumentsTool.KEY_OCR_TIMEOUT, "0"));
-        assertNotNull(ConfigService.setWithSideEffects(tools.DocumentsTool.KEY_OCR_PDF_STRATEGY, "sometimes"));
-        assertNull(ConfigService.get(tools.DocumentsTool.KEY_OCR_PDF_STRATEGY),
+        assertNotNull(ConfigService.setWithSideEffects(DocumentsTool.KEY_OCR_LANGUAGES, "eng fra"));
+        assertNotNull(ConfigService.setWithSideEffects(DocumentsTool.KEY_OCR_TIMEOUT, "0"));
+        assertNotNull(ConfigService.setWithSideEffects(DocumentsTool.KEY_OCR_PDF_STRATEGY, "sometimes"));
+        assertNull(ConfigService.get(DocumentsTool.KEY_OCR_PDF_STRATEGY),
                 "the rejected value must not be persisted");
     }
 
     @Test
     void setWithSideEffectsAcceptsOcrTuning() {
         // The defaults: the document-reading classes its JVM runs after this one read these keys.
-        assertNull(ConfigService.setWithSideEffects(tools.DocumentsTool.KEY_OCR_LANGUAGES, "eng"));
-        assertNull(ConfigService.setWithSideEffects(tools.DocumentsTool.KEY_OCR_TIMEOUT, "60"));
-        assertNull(ConfigService.setWithSideEffects(tools.DocumentsTool.KEY_OCR_PDF_STRATEGY, "auto"));
+        assertNull(ConfigService.setWithSideEffects(DocumentsTool.KEY_OCR_LANGUAGES, "eng"));
+        assertNull(ConfigService.setWithSideEffects(DocumentsTool.KEY_OCR_TIMEOUT, "60"));
+        assertNull(ConfigService.setWithSideEffects(DocumentsTool.KEY_OCR_PDF_STRATEGY, "auto"));
     }
 
     @Test
     void setWithSideEffectsRejectsARetentionThatWouldEmptyTheEventLog() {
-        assertNotNull(ConfigService.setWithSideEffects(jobs.EventLogCleanupJob.CONFIG_KEY, "0"));
-        assertNull(ConfigService.setWithSideEffects(jobs.EventLogCleanupJob.CONFIG_KEY, "30"));
+        assertNotNull(ConfigService.setWithSideEffects(EventLogCleanupJob.CONFIG_KEY, "0"));
+        assertNull(ConfigService.setWithSideEffects(EventLogCleanupJob.CONFIG_KEY, "30"));
     }
 
     @Test
@@ -597,16 +611,16 @@ class ConfigServiceTest extends TransactionalUnitTest {
 
     @Test
     void primaryProviderMustBeConfiguredAndReordersTheRegistryOnSave() {
-        var key = llm.ProviderRegistry.PRIMARY_PROVIDER_KEY;
+        var key = ProviderRegistry.PRIMARY_PROVIDER_KEY;
         assertNotNull(ConfigService.setWithSideEffects(key, "no-such-provider"));
 
         // "zz-" sorts last, so only the pin can put this provider first.
         ConfigService.set("provider.zz-primary-pin.baseUrl", "http://127.0.0.1:1/v1");
         ConfigService.set("provider.zz-primary-pin.apiKey", "k");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         try {
             assertNull(ConfigService.setWithSideEffects(key, "zz-primary-pin"));
-            var primary = llm.ProviderRegistry.getPrimary();
+            var primary = ProviderRegistry.getPrimary();
             assertNotNull(primary);
             assertEquals("zz-primary-pin", primary.config().name(),
                     "the save must reorder the registry without waiting for its refresh interval");
@@ -618,23 +632,23 @@ class ConfigServiceTest extends TransactionalUnitTest {
     @Test
     void setWithSideEffectsRoutesVoiceKeysThroughTheirRules() {
         // The rules themselves are pinned in VoiceSettingsTest.
-        assertNotNull(ConfigService.setWithSideEffects(services.voice.VoiceSettings.MAX_RUN_ON_CHARS, "0"));
-        assertNull(ConfigService.get(services.voice.VoiceSettings.MAX_RUN_ON_CHARS),
+        assertNotNull(ConfigService.setWithSideEffects(VoiceSettings.MAX_RUN_ON_CHARS, "0"));
+        assertNull(ConfigService.get(VoiceSettings.MAX_RUN_ON_CHARS),
                 "the rejected value must not be persisted");
     }
 
     @Test
     void setWithSideEffectsRejectsAnApprovalTimeoutBelowOneSecond() {
-        assertNotNull(ConfigService.setWithSideEffects(agents.DangerousActionGate.APPROVAL_TIMEOUT_KEY, "0"));
-        assertNull(ConfigService.get(agents.DangerousActionGate.APPROVAL_TIMEOUT_KEY),
+        assertNotNull(ConfigService.setWithSideEffects(DangerousActionGate.APPROVAL_TIMEOUT_KEY, "0"));
+        assertNull(ConfigService.get(DangerousActionGate.APPROVAL_TIMEOUT_KEY),
                 "the rejected value must not be persisted");
     }
 
     @Test
     void setWithSideEffectsRoutesTelegramKeysThroughTheirRules() {
         // The rules themselves are pinned in TelegramSettingsTest.
-        assertNotNull(ConfigService.setWithSideEffects(channels.TelegramSettings.KEYBOARD_SCOPE, "everywhere"));
-        assertNull(ConfigService.get(channels.TelegramSettings.KEYBOARD_SCOPE),
+        assertNotNull(ConfigService.setWithSideEffects(TelegramSettings.KEYBOARD_SCOPE, "everywhere"));
+        assertNull(ConfigService.get(TelegramSettings.KEYBOARD_SCOPE),
                 "the rejected value must not be persisted");
     }
 
@@ -852,7 +866,7 @@ class ConfigServiceTest extends TransactionalUnitTest {
     void setWithSideEffectsRejectsShellPrivilegeForNonMainAgent() {
         // The shell-exec privilege gate only allows the main agent to bypass
         // the allowlist. A non-main agent → rejection message returned.
-        services.AgentService.create("non-main-shell", "openrouter", "gpt-4.1");
+        AgentService.create("non-main-shell", "openrouter", "gpt-4.1");
         var error = ConfigService.setWithSideEffects(
                 "agent.non-main-shell.shell.bypassAllowlist", "true");
         assertNotNull(error);
@@ -924,7 +938,7 @@ class ConfigServiceTest extends TransactionalUnitTest {
         EntityManager ins = JPA.newEntityManager("default"); // durable insert (own connection commits)
         try {
             ins.getTransaction().begin();
-            var row = new models.Config();
+            var row = new Config();
             row.key = key;
             row.value = "phantom-value"; // @PrePersist stamps updatedAt
             ins.persist(row);
@@ -1014,7 +1028,7 @@ class ConfigServiceTest extends TransactionalUnitTest {
         EntityManager em = JPA.newEntityManager("default");
         try {
             em.getTransaction().begin();
-            var row = new models.Config();
+            var row = new Config();
             row.key = key;
             row.value = value;
             em.persist(row);
@@ -1037,7 +1051,7 @@ class ConfigServiceTest extends TransactionalUnitTest {
 
         ConfigService.delete(key);
 
-        var seen = new java.util.concurrent.atomic.AtomicReference<String>("<unset>");
+        var seen = new AtomicReference<String>("<unset>");
         var reader = new Thread(() -> seen.set(ConfigService.get(key)));
         reader.start();
         reader.join(10_000);

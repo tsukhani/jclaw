@@ -1,5 +1,7 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import jobs.ToolRegistrationJob;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.SubagentRun;
 import org.junit.jupiter.api.AfterEach;
@@ -58,8 +60,8 @@ class CodingRunHomeSecretsTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         EventLogger.clear();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
-        new jobs.ToolRegistrationJob().doJob();
+        ProviderRegistry.refresh();
+        new ToolRegistrationJob().doJob();
         ShellSandboxDefaults.reset();
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
         ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, "/bin/sh harness.sh");

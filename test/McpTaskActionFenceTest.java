@@ -3,6 +3,7 @@ import agents.McpServerCatalog;
 import agents.TaskRunSink;
 import agents.ToolContext;
 import agents.ToolRegistry;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import mcp.McpConnectionManager;
@@ -29,6 +30,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -378,7 +380,7 @@ class McpTaskActionFenceTest extends TransactionalUnitTest {
     }
 
     private static Set<String> slashEntries(Set<String> disabled) {
-        var out = new java.util.HashSet<String>();
+        var out = new HashSet<String>();
         for (var name : disabled) if (name.startsWith(HANDLE + "/")) out.add(name);
         return out;
     }
@@ -402,7 +404,7 @@ class McpTaskActionFenceTest extends TransactionalUnitTest {
         path.toFile().deleteOnExit();
         var cfg = new JsonObject();
         cfg.addProperty("command", "node");
-        var args = new com.google.gson.JsonArray();
+        var args = new JsonArray();
         args.add(path.toString());
         cfg.add("args", args);
         return Tx.run(() -> {

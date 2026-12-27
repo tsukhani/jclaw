@@ -1,6 +1,7 @@
 import memory.MemoryCategory;
 import memory.MemoryStoreFactory;
 import models.Agent;
+import models.Memory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -369,7 +370,7 @@ class MemoryEvalGeneratorTest extends TransactionalUnitTest {
         assertEquals("what does my kid go by?", c.query());
         // Gold is the TARGET — the row the question cannot reach — not the relation row,
         // which is already reachable by the words the question uses.
-        var goldText = models.Memory.<models.Memory>findById(c.goldGroups().getFirst().getFirst()).text;
+        var goldText = Memory.<Memory>findById(c.goldGroups().getFirst().getFirst()).text;
         assertTrue(goldText.contains("Zeph"), "gold must be the target fact, got: " + goldText);
     }
 

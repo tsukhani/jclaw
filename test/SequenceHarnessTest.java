@@ -1,4 +1,5 @@
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import memory.graph.GraphStore;
 import memory.ontology.OntologyRecord;
 import memory.ontology.OntologyRecord.Evidence;
@@ -320,7 +321,7 @@ class SequenceHarnessTest extends UnitTest {
         var a = new CopyOnWriteArrayList<JsonObject>();
         var b = new CopyOnWriteArrayList<JsonObject>();
         run(set, gold(set, a), 2, Configuration.defaultFor(SCHEMA));
-        var off = Configuration.parse(com.google.gson.JsonParser.parseString("{\"terms\": 0.3}").getAsJsonObject(),
+        var off = Configuration.parse(JsonParser.parseString("{\"terms\": 0.3}").getAsJsonObject(),
                 SCHEMA);
         run(set, gold(set, b), 2, off);
         assertEquals(a.stream().map(JsonObject::toString).sorted().toList(),
@@ -453,7 +454,7 @@ class SequenceHarnessTest extends UnitTest {
     void aConfigurationWithNoRelationsWritesNoRelation() {
         var set = fixture();
         var runs = askAll(set, gold(set, new CopyOnWriteArrayList<>()));
-        var off = Configuration.parse(com.google.gson.JsonParser.parseString("{\"terms\": 0.3}").getAsJsonObject(),
+        var off = Configuration.parse(JsonParser.parseString("{\"terms\": 0.3}").getAsJsonObject(),
                 SCHEMA);
         for (int c = 0; c < set.chains().size(); c++) {
             var chain = set.chains().get(c);
@@ -467,7 +468,7 @@ class SequenceHarnessTest extends UnitTest {
 
     @Test
     void aValidConfigurationParsesIntoItsStatementClasses() {
-        var configuration = Configuration.parse(com.google.gson.JsonParser.parseString("""
+        var configuration = Configuration.parse(JsonParser.parseString("""
                 {"terms": 0.7, "relations": {"uses": 0.6},
                  "classes": {"status": {"state": "provisional", "threshold": 0.8},
                              "negation": {"state": "disabled"}}}""").getAsJsonObject(), SCHEMA);
@@ -482,7 +483,7 @@ class SequenceHarnessTest extends UnitTest {
 
     @Test
     void theThresholdBoundsZeroAndOneAreAccepted() {
-        var configuration = Configuration.parse(com.google.gson.JsonParser.parseString("""
+        var configuration = Configuration.parse(JsonParser.parseString("""
                 {"terms": 0, "relations": {"uses": 1},
                  "classes": {"time": {"state": "certified", "threshold": 1}}}""").getAsJsonObject(), SCHEMA);
         assertEquals(0.0, configuration.terms());

@@ -7,6 +7,7 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import mcp.McpConnectionManager;
+import mcp.McpGrants;
 import mcp.McpServerTool;
 import mcp.McpToolAdapter;
 import mcp.McpToolDef;
@@ -18,6 +19,7 @@ import mockwebserver3.RecordedRequest;
 import models.Agent;
 import models.AgentToolConfig;
 import models.McpServer;
+import models.McpServer.Transport;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,12 +36,15 @@ import services.secrets.SecretGrant;
 import services.secrets.SecretGrants;
 import tools.JClawApiTool;
 import utils.CircuitBreakers;
+import utils.GsonHolder;
 
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -133,8 +138,8 @@ class ApiToolsControllerTest extends FunctionalTest {
         login();
         var resp = GET("/api/tools/meta");
         assertIsOk(resp);
-        var arr = com.google.gson.JsonParser.parseString(getContent(resp)).getAsJsonArray();
-        var offenders = new java.util.ArrayList<String>();
+        var arr = JsonParser.parseString(getContent(resp)).getAsJsonArray();
+        var offenders = new ArrayList<String>();
         for (var el : arr) {
             var obj = el.getAsJsonObject();
             var group = obj.get("group");
@@ -181,7 +186,7 @@ class ApiToolsControllerTest extends FunctionalTest {
         // explicitly enables them, but the endpoint used to re-derive "native
         // tools are on" and report them enabled. The agent editor then showed a
         // ticked box for a tool the agent could not call. Found in JCLAW-911 UAT.
-        for (var optIn : java.util.List.of("printer", "generate_image",
+        for (var optIn : List.of("printer", "generate_image",
                 "generate_video", "generate_audio", "memory", "skill_read")) {
             var idx = body.indexOf("\"name\":\"" + optIn + "\"");
             assertTrue(idx >= 0, optIn + " should appear in the listing: " + body);
@@ -210,7 +215,7 @@ class ApiToolsControllerTest extends FunctionalTest {
         // the tool — but main is the agent the operator actually talks to, and gating it
         // there leaves "forget that" unanswerable in the conversation where it is said.
         login();
-        var main = createAgent(models.Agent.MAIN_AGENT_NAME);
+        var main = createAgent(Agent.MAIN_AGENT_NAME);
         var other = createAgent("tools-memory-default-agent");
 
         assertTrue(enabledIn(getContent(GET("/api/agents/" + main + "/tools")), "memory"),
@@ -223,7 +228,7 @@ class ApiToolsControllerTest extends FunctionalTest {
     void skillReadIsOffForMainToo() {
         // JF-146: filesystem already reads every skill, so no agent gets skill_read unasked.
         login();
-        var main = createAgent(models.Agent.MAIN_AGENT_NAME);
+        var main = createAgent(Agent.MAIN_AGENT_NAME);
 
         assertFalse(enabledIn(getContent(GET("/api/agents/" + main + "/tools")), "skill_read"));
     }
@@ -232,7 +237,7 @@ class ApiToolsControllerTest extends FunctionalTest {
     void anExplicitDisableStillTurnsMemoryOffForMain() {
         // Default-on must stay an operator default, not a fixture.
         login();
-        var main = createAgent(models.Agent.MAIN_AGENT_NAME);
+        var main = createAgent(Agent.MAIN_AGENT_NAME);
 
         assertIsOk(PUT("/api/agents/" + main + "/tools/memory", "application/json",
                 "{\"enabled\":false}"));
@@ -247,8 +252,8 @@ class ApiToolsControllerTest extends FunctionalTest {
         // disable row written at creation. The tool is listed, so the operator has a switch for it (JF-293).
         login();
         var id = createAgent("tools-jclaw-api-norow-agent");
-        Tx.run(() -> models.AgentToolConfig.delete("agent.id = ?1", id));
-        agents.ToolRegistry.clearDisabledToolsCache();
+        Tx.run(() -> AgentToolConfig.delete("agent.id = ?1", id));
+        ToolRegistry.clearDisabledToolsCache();
 
         assertEquals(false, enabledInList(id, "jclaw_api"), "listed, and off until the operator switches it on");
         assertTrue(disabledFor(id).contains("jclaw_api"));
@@ -282,7 +287,7 @@ class ApiToolsControllerTest extends FunctionalTest {
             grant(child, "jclaw_api");
             return child.id;
         });
-        agents.ToolRegistry.clearDisabledToolsCache();
+        ToolRegistry.clearDisabledToolsCache();
 
         assertFalse(disabledFor(parentId).contains("jclaw_api"), "premise: the parent holds the operator's grant");
         assertTrue(disabledFor(childId).contains("jclaw_api"));
@@ -294,13 +299,13 @@ class ApiToolsControllerTest extends FunctionalTest {
         // Provisioned as a first capture provisions it: no test stores or deletes a fixed-name agent.
         var id = Tx.run(() -> EvalCapture.provision("openrouter", "gpt-4.1").id);
         try {
-            agents.ToolRegistry.clearDisabledToolsCache();
-            assertEquals(java.util.Set.of(), offeredTo(id), "premise: every tool is opt-in for the eval agent (JCLAW-883)");
+            ToolRegistry.clearDisabledToolsCache();
+            assertEquals(Set.of(), offeredTo(id), "premise: every tool is opt-in for the eval agent (JCLAW-883)");
 
             Tx.run(() -> grant(Agent.findById(id), "jclaw_api"));
             Tx.run(() -> grant(Agent.findById(id), "datetime"));
-            agents.ToolRegistry.clearDisabledToolsCache();
-            assertEquals(java.util.Set.of("datetime"), offeredTo(id), "a grant row of its own gives it datetime and not jclaw_api");
+            ToolRegistry.clearDisabledToolsCache();
+            assertEquals(Set.of("datetime"), offeredTo(id), "a grant row of its own gives it datetime and not jclaw_api");
             assertEquals(true, disabledFor(id).contains("jclaw_api"));
             assertEquals(false, enabledInList(id, "jclaw_api"));
 
@@ -313,19 +318,19 @@ class ApiToolsControllerTest extends FunctionalTest {
                 return null;
             });
             assertEquals(List.of("datetime=true", "jclaw_api=true"), toolRows(id), "premise: calibration stored both grants");
-            assertEquals(java.util.Set.of("datetime"), offeredTo(id));
+            assertEquals(Set.of("datetime"), offeredTo(id));
             assertEquals(false, enabledInList(id, "jclaw_api"));
         } finally {
             // The rows are this test's; the agent stays as the code provisioned it.
             Tx.run(() -> AgentToolConfig.delete("agent.id = ?1", id));
-            agents.ToolRegistry.clearDisabledToolsCache();
+            ToolRegistry.clearDisabledToolsCache();
         }
     }
 
     /** The tools a turn of the agent may be offered. */
-    private static java.util.Set<String> offeredTo(Long agentId) {
+    private static Set<String> offeredTo(Long agentId) {
         return Tx.run(() -> {
-            var names = new java.util.TreeSet<String>();
+            var names = new TreeSet<String>();
             for (var def : ToolRegistry.getToolDefsForAgent(Agent.findById(agentId))) names.add(def.function().name());
             return names;
         });
@@ -338,24 +343,24 @@ class ApiToolsControllerTest extends FunctionalTest {
     }
 
     private static AgentToolConfig grant(Agent agent, String tool) {
-        var row = mcp.McpGrants.newRow(agent, tool);
+        var row = McpGrants.newRow(agent, tool);
         row.enabled = true;
         return row.save();
     }
 
-    private static java.util.Set<String> disabledFor(Long agentId) {
-        return Tx.run(() -> agents.ToolRegistry.loadDisabledTools(Agent.findById(agentId)));
+    private static Set<String> disabledFor(Long agentId) {
+        return Tx.run(() -> ToolRegistry.loadDisabledTools(Agent.findById(agentId)));
     }
 
     @Test
     void mainKeepsJclawApiAgentSpawnAndTheShellAndAnUnsavedOtherAgentGetsNone() {
-        var main = new models.Agent();
-        main.name = models.Agent.MAIN_AGENT_NAME;
-        var other = new models.Agent();
+        var main = new Agent();
+        main.name = Agent.MAIN_AGENT_NAME;
+        var other = new Agent();
         other.name = "tools-jclaw-api-unsaved";
 
-        assertEquals(java.util.Set.of(), agents.ToolRegistry.loadDisabledTools(main));
-        assertEquals(java.util.Set.of("jclaw_api", "agent_spawn", "exec"), agents.ToolRegistry.loadDisabledTools(other));
+        assertEquals(Set.of(), ToolRegistry.loadDisabledTools(main));
+        assertEquals(Set.of("jclaw_api", "agent_spawn", "exec"), ToolRegistry.loadDisabledTools(other));
     }
 
     @Test
@@ -379,16 +384,16 @@ class ApiToolsControllerTest extends FunctionalTest {
         var parentId = createAgent("tools-agent-spawn-parent");
         var childId = Tx.run(() -> {
             var child = AgentService.create("tools-agent-spawn-child", "openrouter", "gpt-4.1");
-            child.parentAgent = models.Agent.findById(parentId);
+            child.parentAgent = Agent.findById(parentId);
             child.save();
-            var row = mcp.McpGrants.newRow(child, "agent_spawn");
+            var row = McpGrants.newRow(child, "agent_spawn");
             row.enabled = true;
             row.save();
             return child.id;
         });
-        agents.ToolRegistry.clearDisabledToolsCache();
+        ToolRegistry.clearDisabledToolsCache();
 
-        assertTrue(Tx.run(() -> agents.ToolRegistry.loadDisabledTools(models.Agent.findById(childId))).contains("agent_spawn"));
+        assertTrue(Tx.run(() -> ToolRegistry.loadDisabledTools(Agent.findById(childId))).contains("agent_spawn"));
     }
 
     /** Whether {@code tool} is listed as enabled in the agent's own tool list; null when it is not listed at all. */
@@ -496,11 +501,11 @@ class ApiToolsControllerTest extends FunctionalTest {
             Agent agent = Agent.findById(id);
             var server = new McpServer();
             server.name = "jira";
-            server.transport = models.McpServer.Transport.STDIO;
+            server.transport = Transport.STDIO;
             server.configJson = "{\"command\":\"true\",\"args\":[]}";
             server.enabled = false;
             server.save();
-            for (var action : java.util.List.of("", "create", "search")) {
+            for (var action : List.of("", "create", "search")) {
                 var c = new AgentToolConfig();
                 c.agent = agent;
                 c.mcpServer = server;
@@ -863,7 +868,7 @@ class ApiToolsControllerTest extends FunctionalTest {
             expected.addProperty("icon", filesystem.icon());
             expected.add("requiresConfig", JsonNull.INSTANCE);
             expected.addProperty("description", filesystem.description());
-            expected.add("actions", utils.GsonHolder.GSON.toJsonTree(filesystem.actions()));
+            expected.add("actions", GsonHolder.GSON.toJsonTree(filesystem.actions()));
             assertEquals(expected, json(getContent(resp)));
         });
     }
@@ -906,7 +911,7 @@ class ApiToolsControllerTest extends FunctionalTest {
         withExternalGroups(() -> publishGroup("jf142-gated-" + suffix, List.of(new CatalogTool(name, null, false,
                 "Utilities", "wrench", "Gated.", "Gated, in full.", key, List.of(new ToolAction("run", "Run."))))), () -> {
             try {
-                for (var value : java.util.Arrays.asList(null, "false", "true")) {
+                for (var value : Arrays.asList(null, "false", "true")) {
                     if (value != null) ConfigService.set(key, value);
                     var expected = "true".equals(value);
                     for (var url : List.of("/api/tools", "/api/tools/meta")) {

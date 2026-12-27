@@ -7,9 +7,11 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
 import services.TaskExecutionHandler;
+import services.Tx;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -75,8 +77,8 @@ class ApiTasksControllerRetryTest extends FunctionalTest {
     }
 
     /** Apply a Task mutation and commit it before the next HTTP call. */
-    private static void mutateAndCommit(Long taskId, java.util.function.Consumer<Task> mutator) {
-        services.Tx.run(() -> {
+    private static void mutateAndCommit(Long taskId, Consumer<Task> mutator) {
+        Tx.run(() -> {
             var task = (Task) Task.findById(taskId);
             mutator.accept(task);
             task.save();

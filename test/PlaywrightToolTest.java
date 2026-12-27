@@ -6,6 +6,7 @@ import llm.routing.RouterClassifier;
 import llm.routing.RouterPolicy;
 import llm.routing.TaskClass;
 import models.Agent;
+import models.AgentToolConfig;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
@@ -46,10 +47,12 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -113,13 +116,13 @@ class PlaywrightToolTest extends TransactionalUnitTest {
 
         // Check that action enum contains all expected values
         @SuppressWarnings("unchecked")
-        var props = (java.util.Map<String, Object>) params.get("properties");
+        var props = (Map<String, Object>) params.get("properties");
         assertNotNull(props.get("action"));
 
         @SuppressWarnings("unchecked")
-        var actionDef = (java.util.Map<String, Object>) props.get("action");
+        var actionDef = (Map<String, Object>) props.get("action");
         @SuppressWarnings("unchecked")
-        var enumValues = (java.util.List<String>) actionDef.get("enum");
+        var enumValues = (List<String>) actionDef.get("enum");
         assertTrue(enumValues.contains("navigate"));
         assertTrue(enumValues.contains("click"));
         assertTrue(enumValues.contains("fill"));
@@ -147,7 +150,7 @@ class PlaywrightToolTest extends TransactionalUnitTest {
     void browserToolDisabledForNonMainAgent() {
         var otherAgent = AgentService.create("non-main-agent", "openrouter", "gpt-4.1");
         // Check that AgentToolConfig was created with browser disabled
-        var configs = models.AgentToolConfig.findByAgent(otherAgent);
+        var configs = AgentToolConfig.findByAgent(otherAgent);
         var browserConfig = configs.stream()
                 .filter(c -> "browser".equals(c.toolName))
                 .findFirst();
@@ -624,7 +627,7 @@ class PlaywrightToolTest extends TransactionalUnitTest {
             var screened = browser.newContext();
             var lines = new CopyOnWriteArrayList<String>();
             PlaywrightBrowserTool.screen(screened, sinkLog(lines));
-            var failed = new java.util.concurrent.CopyOnWriteArrayList<String>();
+            var failed = new CopyOnWriteArrayList<String>();
             screened.onRequestFailed(request -> failed.add(request.url()));
             var page = screened.newPage();
             page.navigate(opener(target));
@@ -1825,11 +1828,11 @@ class PlaywrightToolTest extends TransactionalUnitTest {
 
     /** Reflective accessor for the private {@code sessions} ConcurrentHashMap. */
     @SuppressWarnings("unchecked")
-    private static java.util.concurrent.ConcurrentHashMap<String, Object> sessionsMap()
+    private static ConcurrentHashMap<String, Object> sessionsMap()
             throws Exception {
         var f = PlaywrightBrowserTool.class.getDeclaredField("sessions");
         f.setAccessible(true);
-        return (java.util.concurrent.ConcurrentHashMap<String, Object>) f.get(null);
+        return (ConcurrentHashMap<String, Object>) f.get(null);
     }
 
     /**
@@ -1881,10 +1884,10 @@ class PlaywrightToolTest extends TransactionalUnitTest {
         return session.get(holder);
     }
 
-    private static void deleteDir(java.nio.file.Path dir) {
+    private static void deleteDir(Path dir) {
         if (!Files.exists(dir)) return;
         try (var walk = Files.walk(dir)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
                 try { Files.delete(p); } catch (IOException _) {}
             });
         } catch (IOException _) {}

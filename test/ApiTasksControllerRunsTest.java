@@ -1,9 +1,12 @@
+import models.MessageRole;
 import models.Task;
 import models.TaskRun;
+import models.TaskRunMessage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.time.Instant;
 import java.util.regex.Pattern;
@@ -52,7 +55,7 @@ class ApiTasksControllerRunsTest extends FunctionalTest {
     }
 
     private static void seedRuns(Long taskId, int count) {
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             var task = (Task) Task.findById(taskId);
             for (int i = 0; i < count; i++) {
                 var r = new TaskRun();
@@ -153,7 +156,7 @@ class ApiTasksControllerRunsTest extends FunctionalTest {
         var agent = seedAgent();
         var taskId = seedTask(agent, "payload-task");
         // Seed one run with rich fields.
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             var task = (Task) Task.findById(taskId);
             var r = new TaskRun();
             r.task = task;
@@ -202,7 +205,7 @@ class ApiTasksControllerRunsTest extends FunctionalTest {
 
     /** Seed one RUNNING run carrying the given turns (turnIndex ascending). */
     private static void seedRunningRunWithTurns(Long taskId, String... turns) {
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             var task = (Task) Task.findById(taskId);
             var run = new TaskRun();
             run.task = task;
@@ -210,9 +213,9 @@ class ApiTasksControllerRunsTest extends FunctionalTest {
             run.status = TaskRun.Status.RUNNING;
             run.save();
             for (int i = 0; i < turns.length; i++) {
-                var m = new models.TaskRunMessage();
+                var m = new TaskRunMessage();
                 m.taskRun = run;
-                m.role = models.MessageRole.ASSISTANT;
+                m.role = MessageRole.ASSISTANT;
                 m.content = turns[i];
                 m.turnIndex = i;
                 m.save();

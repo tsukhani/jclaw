@@ -2,18 +2,31 @@ import agents.CurrentTimeInjector;
 import agents.PromptFenceScrubber;
 import agents.SkillLoader;
 import agents.SystemPromptAssembler;
+import memory.MemoryProvenance;
+import memory.MemoryStore.MemoryEntry;
+import memory.MemoryStoreFactory;
 import models.Agent;
+import models.Conversation;
+import models.MemoryAuthorType;
+import models.MemoryScope;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
+import services.ConversationService;
 import services.EventLogger;
+import services.LoadTestRunner;
+import slash.Commands;
+import slash.Commands.Command;
 import tools.CheckListTool;
 
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * JCLAW-40: core-memory auto-load into the cacheable prefix, plus the recall
@@ -28,7 +41,7 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
         LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        memory.MemoryStoreFactory.reset();
+        MemoryStoreFactory.reset();
     }
 
     @AfterEach
@@ -42,7 +55,7 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
 
     private void store(Agent agent, String text, String category, double importance) {
         // Partition on the immutable agent id, matching production (JCLAW-531).
-        memory.MemoryStoreFactory.get().store(String.valueOf(agent.id), text, category, importance);
+        MemoryStoreFactory.get().store(String.valueOf(agent.id), text, category, importance);
     }
 
     private static int countOccurrences(String haystack, String needle) {
@@ -237,14 +250,14 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
 
     private static final String KAYAK = "MARKER_KAYAK the guest keeps a kayak by the lake";
 
-    private static void guestMemory(Agent agent, models.Conversation from, String text, String category) {
-        memory.MemoryStoreFactory.get().storeDeferred(String.valueOf(agent.id), text, category, 0.9, null,
-                new memory.MemoryProvenance(from.id, null, memory.MemoryProvenance.guest(from.channelType),
-                        models.MemoryAuthorType.GUEST_TURN, java.util.List.of()));
+    private static void guestMemory(Agent agent, Conversation from, String text, String category) {
+        MemoryStoreFactory.get().storeDeferred(String.valueOf(agent.id), text, category, 0.9, null,
+                new MemoryProvenance(from.id, null, MemoryProvenance.guest(from.channelType),
+                        MemoryAuthorType.GUEST_TURN, List.of()));
     }
 
     /** What the assembler gives a turn to send: the system prompt and the recalled memories beside it. */
-    private static String promptFor(Agent agent, String userMessage, models.Conversation conversation) {
+    private static String promptFor(Agent agent, String userMessage, Conversation conversation) {
         var assembled = SystemPromptAssembler.assemble(agent, userMessage, null, conversation.channelType, null,
                 conversation);
         return assembled.systemPrompt() + assembled.recalledMemories();
@@ -253,10 +266,10 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
     @Test
     void aGuestsMemoryIsRecalledInTheirNextChatAfterNew() {
         var agent = newAgent("spa-guest-same");
-        var first = services.ConversationService.create(agent, "whatsapp", "60111");
+        var first = ConversationService.create(agent, "whatsapp", "60111");
         guestMemory(agent, first, KAYAK, "fact");
 
-        var later = slash.Commands.execute(slash.Commands.Command.NEW, agent, "whatsapp", "60111", first, null, false)
+        var later = Commands.execute(Command.NEW, agent, "whatsapp", "60111", first, null, false)
                 .conversation();
 
         assertNotEquals(first.id, later.id, "/new opens a new conversation");
@@ -266,9 +279,9 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
     @Test
     void aGuestsMemoryIsNotRecalledForAnotherCustomer() {
         var agent = newAgent("spa-guest-other");
-        guestMemory(agent, services.ConversationService.create(agent, "whatsapp", "60111"), KAYAK, "fact");
+        guestMemory(agent, ConversationService.create(agent, "whatsapp", "60111"), KAYAK, "fact");
 
-        var other = services.ConversationService.create(agent, "whatsapp", "60222");
+        var other = ConversationService.create(agent, "whatsapp", "60222");
 
         assertEquals(0, countOccurrences(promptFor(agent, "kayak", other), "MARKER_KAYAK"));
     }
@@ -278,30 +291,30 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
         // Recall over-fetches twice its limit, and the substring fallback reads rows in id order:
         // seven of another customer's rows ahead of three visible ones would fill that window alone.
         var agent = newAgent("spa-guest-fill");
-        var a = services.ConversationService.create(agent, "whatsapp", "60111");
-        var b = services.ConversationService.create(agent, "whatsapp", "60222");
+        var a = ConversationService.create(agent, "whatsapp", "60111");
+        var b = ConversationService.create(agent, "whatsapp", "60222");
         for (int i = 0; i < 7; i++) guestMemory(agent, a, "widget order %d from the first customer".formatted(i), "fact");
-        var visible = new java.util.HashSet<String>();
+        var visible = new HashSet<String>();
         for (int i = 0; i < 3; i++) {
             var text = "widget order %d the shop knows".formatted(i);
             store(agent, text, "fact", 0.6);
             visible.add(text);
         }
 
-        var selected = SystemPromptAssembler.recall(String.valueOf(agent.id), "widget order", java.util.Set.of(),
-                null, 3, models.MemoryScope.of(b)).selected();
+        var selected = SystemPromptAssembler.recall(String.valueOf(agent.id), "widget order", Set.of(),
+                null, 3, MemoryScope.of(b)).selected();
 
-        assertEquals(visible, selected.stream().map(memory.MemoryStore.MemoryEntry::text)
-                .collect(java.util.stream.Collectors.toSet()));
+        assertEquals(visible, selected.stream().map(MemoryEntry::text)
+                .collect(Collectors.toSet()));
         assertEquals(3, selected.size());
     }
 
     @Test
     void theOperatorsChatAndATaskFireRecallNoGuestsMemory() {
         var agent = newAgent("spa-guest-operator");
-        guestMemory(agent, services.ConversationService.create(agent, "whatsapp", "60111"), KAYAK, "fact");
+        guestMemory(agent, ConversationService.create(agent, "whatsapp", "60111"), KAYAK, "fact");
 
-        var web = services.ConversationService.create(agent, "web", "admin");
+        var web = ConversationService.create(agent, "web", "admin");
 
         assertEquals(0, countOccurrences(promptFor(agent, "kayak", web), "MARKER_KAYAK"));
         var fire = SystemPromptAssembler.assemble(agent, "kayak", null, null);
@@ -312,7 +325,7 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
     @Test
     void aGuestsCoreMemoryNeverLoadsAsCoreEvenInTheirOwnChat() {
         var agent = newAgent("spa-guest-core");
-        var chat = services.ConversationService.create(agent, "whatsapp", "60111");
+        var chat = ConversationService.create(agent, "whatsapp", "60111");
         guestMemory(agent, chat, KAYAK, "core");
 
         assertFalse(promptFor(agent, null, chat).contains("## Core Memories"));
@@ -326,7 +339,7 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
         var agent = newAgent("spa-recall-first");
         store(agent, "MARKER_FIRST_CORE the operator's workshop is in Ipoh", "core", 0.9);
         store(agent, "MARKER_FIRST_FACT kayak trips start at the jetty", "fact", 0.6);
-        var chat = services.ConversationService.create(agent, "whatsapp", "60111");
+        var chat = ConversationService.create(agent, "whatsapp", "60111");
         guestMemory(agent, chat, KAYAK, "fact");
 
         var inside = SystemPromptAssembler.assemble(agent, "kayak", null, chat.channelType, null, chat);
@@ -344,8 +357,8 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
     @Test
     void memoriesReadBeforeThePrologueKeepAGuestsMemoryInTheirOwnChat() {
         var agent = newAgent("spa-recall-first-scope");
-        guestMemory(agent, services.ConversationService.create(agent, "whatsapp", "60111"), KAYAK, "fact");
-        var other = services.ConversationService.create(agent, "whatsapp", "60222");
+        guestMemory(agent, ConversationService.create(agent, "whatsapp", "60111"), KAYAK, "fact");
+        var other = ConversationService.create(agent, "whatsapp", "60222");
 
         assertEquals(new SystemPromptAssembler.TurnMemories("", "", false),
                 SystemPromptAssembler.recallForTurn(agent, "kayak", null, other.id));
@@ -374,7 +387,7 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
     @Test
     void theLoadTestAgentReadsNoMemoriesBeforeItsPrologue() {
         var loadtest = new Agent();
-        loadtest.name = services.LoadTestRunner.LOADTEST_AGENT_NAME;
+        loadtest.name = LoadTestRunner.LOADTEST_AGENT_NAME;
 
         assertNull(SystemPromptAssembler.recallForTurn(loadtest, "kayak", null, null), "its prompt carries no memory");
     }

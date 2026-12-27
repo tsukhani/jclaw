@@ -1,3 +1,6 @@
+import models.Agent;
+import models.SubagentRun;
+import models.SubagentRun.Status;
 import models.Task;
 import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
@@ -6,10 +9,13 @@ import org.junit.jupiter.api.Test;
 import play.db.DB;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.AgentService;
+import services.ConversationService;
 import services.EventLogger;
 import services.TaskExecutionHandler;
 import services.Tx;
 
+import java.time.Instant;
 import java.util.regex.Pattern;
 
 /**
@@ -82,8 +88,8 @@ class ApiTasksControllerDeleteTest extends FunctionalTest {
             var run = new TaskRun();
             run.task = task;
             run.status = TaskRun.Status.COMPLETED;
-            run.startedAt = java.time.Instant.now().minusSeconds(60);
-            run.completedAt = java.time.Instant.now().minusSeconds(30);
+            run.startedAt = Instant.now().minusSeconds(60);
+            run.completedAt = Instant.now().minusSeconds(30);
             run.save();
         });
     }
@@ -94,16 +100,16 @@ class ApiTasksControllerDeleteTest extends FunctionalTest {
         var taskId = seedTask(agentId, "delete-with-subagent-run", "every 1h");
         persistTaskRun(taskId);
         long[] ids = Tx.run(() -> {
-            var parent = (models.Agent) models.Agent.findById(agentId);
-            var child = services.AgentService.create("delete-test-spawned-child", "openrouter", "gpt-4.1",
+            var parent = (Agent) Agent.findById(agentId);
+            var child = AgentService.create("delete-test-spawned-child", "openrouter", "gpt-4.1",
                     null, null, false, parent);
-            var run = new models.SubagentRun();
+            var run = new SubagentRun();
             run.parentAgent = parent;
             run.childAgent = child;
             run.parentTaskRun = TaskRun.find("task.id = ?1", taskId).first();
-            run.childConversation = services.ConversationService.create(child, "web", null);
-            run.status = models.SubagentRun.Status.COMPLETED;
-            run.endedAt = java.time.Instant.now();
+            run.childConversation = ConversationService.create(child, "web", null);
+            run.status = Status.COMPLETED;
+            run.endedAt = Instant.now();
             run.save();
             return new long[]{run.id, child.id};
         });
@@ -111,9 +117,9 @@ class ApiTasksControllerDeleteTest extends FunctionalTest {
         assertIsOk(DELETE("/api/tasks/" + taskId));
 
         assertNull(Tx.run(() -> Task.findById(taskId)), "the task is gone");
-        assertNull(Tx.run(() -> models.SubagentRun.findById(ids[0])), "with the subagent run its fire started");
-        assertNull(Tx.run(() -> models.Agent.findById(ids[1])), "and the agent that run's spawn created");
-        assertNotNull(Tx.run(() -> models.Agent.findById(agentId)), "the agent that owned the task stays");
+        assertNull(Tx.run(() -> SubagentRun.findById(ids[0])), "with the subagent run its fire started");
+        assertNull(Tx.run(() -> Agent.findById(ids[1])), "and the agent that run's spawn created");
+        assertNotNull(Tx.run(() -> Agent.findById(agentId)), "the agent that owned the task stays");
     }
 
     @Test

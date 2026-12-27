@@ -33,6 +33,7 @@ import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
+import tools.JClawApiTool;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -70,7 +71,7 @@ class ApprovalPromptTest extends UnitTest {
     private static final String SLACK_OWNER = "U0PROMPT";
     private static final String SLACK_CHANNEL_ID = "C0PROMPT";
     private static final String DANGEROUS_TOOL = "danger_tool";
-    private static final String JCLAW_API = tools.JClawApiTool.TOOL_NAME;
+    private static final String JCLAW_API = JClawApiTool.TOOL_NAME;
     /** The zero-width space the Slack prompt puts after a backtick, so a run of them is never a fence. */
     private static final String ZWSP = "\u200b";
 
@@ -133,7 +134,7 @@ class ApprovalPromptTest extends UnitTest {
         server.start();
         TelegramChannel.installForTest(BOT_TOKEN, server.telegramUrl());
         ToolRegistryFixture.canonicalForTest();
-        ToolRegistry.publish(List.of(stubTool(DANGEROUS_TOOL), new tools.JClawApiTool()));
+        ToolRegistry.publish(List.of(stubTool(DANGEROUS_TOOL), new JClawApiTool()));
         // A prompt nobody answers must not outlive its test. A refusal is read within two seconds, before this ends.
         Tx.run(() -> {
             ConfigService.set(DangerousActionGate.APPROVAL_TIMEOUT_KEY, "3");

@@ -1,3 +1,4 @@
+import models.MessageAttachment;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
@@ -43,9 +44,9 @@ class VideoUrlAdapterTest extends UnitTest {
         assertFalse(VideoUrlAdapter.isWithinInlineCap(null));
     }
 
-    private static models.MessageAttachment video(long sizeBytes) {
-        var a = new models.MessageAttachment();
-        a.kind = models.MessageAttachment.KIND_VIDEO;
+    private static MessageAttachment video(long sizeBytes) {
+        var a = new MessageAttachment();
+        a.kind = MessageAttachment.KIND_VIDEO;
         a.mimeType = "video/mp4";
         a.sizeBytes = sizeBytes;
         return a;

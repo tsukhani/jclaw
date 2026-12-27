@@ -1,6 +1,8 @@
 import agents.AgentRunner;
+import agents.CurrentTimeInjector;
 import agents.SkillLoader;
 import agents.SystemPromptAssembler;
+import agents.TaskRunSink;
 import agents.ToolRegistry;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonParser;
@@ -9,6 +11,9 @@ import llm.ProviderRegistry;
 import models.Agent;
 import models.AgentSkillConfig;
 import models.AgentToolConfig;
+import models.Task;
+import models.Task.Status;
+import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +24,7 @@ import services.ConversationService;
 import services.SkillSecrets;
 import services.SkillSettings;
 import services.Tx;
+import utils.AppClock;
 import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
@@ -460,18 +466,18 @@ class WithheldSkillsTest extends TransactionalUnitTest {
         skill("gamma-presenter", "", "GAMMA_API_KEY=public-api.gamma.app   # The Gamma API key\n");
         // A run of a task the operator made in web chat: a fire's trust comes from its task (JF-148).
         var runId = Tx.run(() -> {
-            var task = new models.Task();
+            var task = new Task();
             task.agent = Agent.findById(agent.id);
             task.name = "jf327-fire";
             task.description = "";
-            task.type = models.Task.Type.IMMEDIATE;
-            task.status = models.Task.Status.RUNNING;
-            task.nextRunAt = utils.AppClock.now();
+            task.type = Task.Type.IMMEDIATE;
+            task.status = Status.RUNNING;
+            task.nextRunAt = AppClock.now();
             task.originChannel = "web";
             task.save();
-            var run = new models.TaskRun();
+            var run = new TaskRun();
             run.task = task;
-            run.startedAt = utils.AppClock.now();
+            run.startedAt = AppClock.now();
             run.save();
             return run.id;
         });
@@ -479,7 +485,7 @@ class WithheldSkillsTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
 
         onVirtualThread(() -> AgentRunner.runForTask(Tx.run(() -> (Agent) Agent.findById(agent.id)), "make me a deck",
-                new agents.TaskRunSink(Tx.run(() -> (models.TaskRun) models.TaskRun.findById(runId))), null,
+                new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(runId))), null,
                 "jf327-fire", null, null));
 
         assertEquals(3, sent.get().size(), sent.get().toString());
@@ -513,7 +519,7 @@ class WithheldSkillsTest extends TransactionalUnitTest {
         var messages = sent.get();
         assertNotNull(messages, "the provider must have been called");
         var last = messages.get(messages.size() - 1).getAsJsonObject().get("content").getAsString();
-        assertTrue(last.startsWith("\n" + agents.CurrentTimeInjector.HEADING), "the trailing message is sent: " + last);
+        assertTrue(last.startsWith("\n" + CurrentTimeInjector.HEADING), "the trailing message is sent: " + last);
         assertFalse(last.contains(SkillLoader.WITHHELD_HEADING), last);
         assertFalse(messages.get(0).getAsJsonObject().get("content").getAsString().contains(SkillLoader.WITHHELD_HEADING));
     }
@@ -527,7 +533,7 @@ class WithheldSkillsTest extends TransactionalUnitTest {
         var at = last.indexOf(SkillLoader.WITHHELD_HEADING);
         assertTrue(at > 0, last);
         assertEquals(expected, last.substring(at - 1));
-        assertTrue(last.startsWith("\n" + agents.CurrentTimeInjector.HEADING), "the line rides the clock message: " + last);
+        assertTrue(last.startsWith("\n" + CurrentTimeInjector.HEADING), "the line rides the clock message: " + last);
         assertFalse(system.contains(SkillLoader.WITHHELD_HEADING), system);
     }
 

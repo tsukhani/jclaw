@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import play.mvc.Http;
 import play.test.FunctionalTest;
 
+import java.util.ArrayList;
+
 /**
  * The operator's session serves only the SPA's own requests: one from a sandboxed frame ({@code Origin: null},
  * as an MCP Apps view sends) or from another site is refused, whatever cookie the browser attached.
@@ -45,7 +47,7 @@ class AuthCheckSessionGuardTest extends FunctionalTest {
         assertRefused(GET(with("origin", "null"), "/api/config"));
         assertRefused(POST(with("origin", "null"), "/api/mcp-servers", "application/json",
                 "{\"name\":\"planted\",\"enabled\":false,\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\"}"));
-        var names = new java.util.ArrayList<String>();
+        var names = new ArrayList<String>();
         JsonParser.parseString(getContent(GET("/api/mcp-servers"))).getAsJsonArray()
                 .forEach(row -> names.add(row.getAsJsonObject().get("name").getAsString()));
         assertFalse(names.contains("planted"), "the refused write wrote nothing: " + names);
@@ -55,7 +57,7 @@ class AuthCheckSessionGuardTest extends FunctionalTest {
     void theCatchAllRouteIsGuardedToo() {
         assertRefused(POST(with("origin", "null"), "/ApiMcpServersController/create", "application/json",
                 "{\"name\":\"caught\",\"enabled\":false,\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\"}"));
-        var names = new java.util.ArrayList<String>();
+        var names = new ArrayList<String>();
         JsonParser.parseString(getContent(GET("/api/mcp-servers"))).getAsJsonArray()
                 .forEach(row -> names.add(row.getAsJsonObject().get("name").getAsString()));
         assertFalse(names.contains("caught"), "the refused write wrote nothing: " + names);

@@ -1,6 +1,8 @@
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import models.DatabaseFileSample;
+import models.DatabaseTableSample;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +21,7 @@ import services.database.DatabaseSize;
 import services.database.H2Maintenance;
 import utils.AppClock;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -26,6 +29,8 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -247,7 +252,7 @@ class ApiDatabaseControllerTest extends FunctionalTest {
     @Test
     void growthComparesTheNewestSampleWithTheDayBefore() {
         login();
-        var today = java.time.LocalDate.parse("2026-11-17");
+        var today = LocalDate.parse("2026-11-17");
         Tx.run(() -> {
             seedSample(today.minusDays(1), 550_000_000L, 420_000_000L, 250_000_000L, 74_000L);
             seedSample(today, 564_826_112L, 432_430_871L, 259_326_923L, 75_226L);
@@ -273,16 +278,16 @@ class ApiDatabaseControllerTest extends FunctionalTest {
         assertEquals("2026-11-16", json.getAsJsonArray("fileTrend").get(0).getAsJsonObject().get("day").getAsString());
     }
 
-    private static void seedSample(java.time.LocalDate day, long fileBytes, long liveBytes, long messageBytes,
+    private static void seedSample(LocalDate day, long fileBytes, long liveBytes, long messageBytes,
                                    long messageRows) {
-        var file = new models.DatabaseFileSample();
+        var file = new DatabaseFileSample();
         file.sampledOn = day;
-        file.takenAt = day.atTime(1, 0).toInstant(java.time.ZoneOffset.UTC);
+        file.takenAt = day.atTime(1, 0).toInstant(ZoneOffset.UTC);
         file.fileBytes = fileBytes;
         file.liveBytes = liveBytes;
         file.reclaimableBytes = fileBytes - liveBytes;
         file.save();
-        var table = new models.DatabaseTableSample();
+        var table = new DatabaseTableSample();
         table.sampledOn = day;
         table.tableName = "MESSAGE";
         table.bytes = messageBytes;
@@ -387,8 +392,8 @@ class ApiDatabaseControllerTest extends FunctionalTest {
         var download = GET("/api/system/database/backups/jclaw-20260909T120000Z.zip/download");
         assertIsOk(download);
         // renderBinary streams the file through response.direct; nothing lands in out.
-        assertTrue(download.direct instanceof java.io.File, "download must stream the file");
-        assertArrayEquals(bytes, Files.readAllBytes(((java.io.File) download.direct).toPath()));
+        assertTrue(download.direct instanceof File, "download must stream the file");
+        assertArrayEquals(bytes, Files.readAllBytes(((File) download.direct).toPath()));
 
         assertEquals(404, GET("/api/system/database/backups/..%2Fdata%2Fjclaw.mv.db/download").status.intValue());
         assertEquals(404, DELETE("/api/system/database/backups/nope.zip").status.intValue());

@@ -1,5 +1,6 @@
 import agents.SkillLoader;
 import agents.SkillSpec;
+import agents.SkillVersionManager;
 import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.Yaml;
 import play.test.UnitTest;
@@ -99,7 +100,7 @@ class SkillConformanceServiceTest extends UnitTest {
     void theStampedInitialMatchesTheWritePathsConstant() {
         // One source of truth: promotion and the filesystem write path must agree, or a
         // skill's first save would look like a version change.
-        assertEquals(agents.SkillVersionManager.INITIAL_VERSION,
+        assertEquals(SkillVersionManager.INITIAL_VERSION,
                 SkillConformanceService.resolveVersion(null));
     }
 

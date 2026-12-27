@@ -1,6 +1,8 @@
 import agents.ToolImage;
 import agents.ToolRegistry;
+import com.google.gson.JsonObject;
 import models.Agent;
+import models.SkillSecret;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -12,9 +14,12 @@ import services.SkillSecrets;
 import services.Tx;
 import tools.FileSystemTools;
 import tools.ShellExecTool;
+import utils.AppClock;
 import utils.ToolErrorTemplates;
 
 import java.nio.file.Files;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -135,19 +140,19 @@ class CredentialMaskTest extends UnitTest {
         var unannounced = "fake-unannounced-token-5e0b9c21";
         CredentialMask.mask("warm");
         Tx.run(() -> {
-            var row = new models.SkillSecret();
+            var row = new SkillSecret();
             row.agent = Agent.findById(agent.id);
             row.skillName = "demo";
             row.name = "UNANNOUNCED_TOKEN";
             row.value = unannounced;
             row.hosts = "api.example.com";
-            row.updatedAt = utils.AppClock.now();
+            row.updatedAt = AppClock.now();
             return row.save();
         });
         assertEquals(unannounced, CredentialMask.mask(unannounced), "within 30 s the values are not read again");
 
-        var later = java.time.Clock.offset(utils.AppClock.clock(), java.time.Duration.ofSeconds(31));
-        utils.AppClock.runWith(later, () -> {
+        var later = Clock.offset(AppClock.clock(), Duration.ofSeconds(31));
+        AppClock.runWith(later, () -> {
             assertEquals(unannounced, CredentialMask.mask(unannounced), "the first result after 30 s does not wait");
             AwaitFixture.await().untilAsserted(() -> assertEquals("[masked: UNANNOUNCED_TOKEN]",
                     CredentialMask.mask(unannounced), "the background read brought the new value"));
@@ -168,7 +173,7 @@ class CredentialMaskTest extends UnitTest {
             var read = ToolRegistry.execute("filesystem", "{\"action\":\"readFile\",\"path\":\"config.env\"}", agent);
             assertEquals(true, read.contains("API_KEY=[masked: DEMO_API_KEY]"), read);
 
-            var writeBack = new com.google.gson.JsonObject();
+            var writeBack = new JsonObject();
             writeBack.addProperty("action", "writeFile");
             writeBack.addProperty("path", "config.env");
             writeBack.addProperty("content", "API_KEY=[masked: DEMO_API_KEY]\nMODE=slow\n");
@@ -179,7 +184,7 @@ class CredentialMaskTest extends UnitTest {
                     + "\"newText\":\"MODE=fast\\nOTHER_KEY=[redacted]\"}]}";
             assertEquals(refused, ToolRegistry.execute("filesystem", addingAMask, agent));
             var patch = "--- a/config.env\n+++ b/config.env\n@@ -1,2 +1,2 @@\n-API_KEY=x\n+API_KEY=[masked: DEMO_API_KEY]\n MODE=fast\n";
-            var patchArgs = new com.google.gson.JsonObject();
+            var patchArgs = new JsonObject();
             patchArgs.addProperty("action", "applyPatch");
             patchArgs.addProperty("patch", patch);
             assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.fsMaskInWrite("the patched files")),
@@ -204,7 +209,7 @@ class CredentialMaskTest extends UnitTest {
         var text = "A key shows as [redacted] and a stored value as [masked: NAME].\n";
         Files.writeString(page, text);
         ToolRegistryFixture.withTools(List.of(new FileSystemTools()), () -> {
-            var rewrite = new com.google.gson.JsonObject();
+            var rewrite = new JsonObject();
             rewrite.addProperty("action", "writeFile");
             rewrite.addProperty("path", "masking.md");
             rewrite.addProperty("content", text + "Nothing else changed.\n");

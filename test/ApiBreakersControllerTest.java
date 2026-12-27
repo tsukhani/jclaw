@@ -5,6 +5,7 @@ import mcp.McpConnectionManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
@@ -142,7 +143,7 @@ class ApiBreakersControllerTest extends FunctionalTest {
     }
 
     /** {@code response} as {@code "<status> <code> <message>"}, or its status and body where it carries no refusal. */
-    private static String outcome(play.mvc.Http.Response response) {
+    private static String outcome(Response response) {
         var content = getContent(response);
         try {
             var body = JsonParser.parseString(content).getAsJsonObject();

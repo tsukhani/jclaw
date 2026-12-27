@@ -1,7 +1,10 @@
+import agents.ToolContext;
 import agents.ToolRegistry;
 import channels.TelegramChannel;
 import com.google.gson.JsonParser;
+import jobs.ToolRegistrationJob;
 import models.Agent;
+import models.Message;
 import models.SlackBinding;
 import models.TelegramBinding;
 import models.WhatsAppBinding;
@@ -64,7 +67,7 @@ class MessageToolTest extends TransactionalUnitTest {
         EventLogger.clear();
         ConfigService.clearCache();
         clearActionConfig();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
         agent = AgentService.create("msg-test", "openrouter", "gpt-4.1");
         server = new MockTelegramServer();
         server.start();
@@ -84,12 +87,12 @@ class MessageToolTest extends TransactionalUnitTest {
     }
 
     private static void clearActionConfig() {
-        services.ConfigService.delete(CFG_DELETE);
-        services.ConfigService.delete(CFG_PIN);
-        services.ConfigService.delete(CFG_REACT);
-        services.ConfigService.delete(CFG_REPLY);
-        services.ConfigService.delete(CFG_EDIT);
-        services.ConfigService.delete(CFG_POLL);
+        ConfigService.delete(CFG_DELETE);
+        ConfigService.delete(CFG_PIN);
+        ConfigService.delete(CFG_REACT);
+        ConfigService.delete(CFG_REPLY);
+        ConfigService.delete(CFG_EDIT);
+        ConfigService.delete(CFG_POLL);
     }
 
     /** Bind {@link #BOT_TOKEN} to {@link #agent} and seed a Telegram
@@ -164,7 +167,7 @@ class MessageToolTest extends TransactionalUnitTest {
                 "{\"action\":\"send\",\"message\":\"hi from agent\",\"channel\":\"web\"}");
         // Web dispatch doesn't need an explicit target — the dispatcher walks
         // to the agent's parent-chain root conversation.
-        var parsed = com.google.gson.JsonParser.parseString(result).getAsJsonObject();
+        var parsed = JsonParser.parseString(result).getAsJsonObject();
         assertEquals("sent", parsed.get("action").getAsString(), "web dispatch must succeed: " + result);
         assertEquals("web", parsed.get("channel").getAsString());
     }
@@ -176,7 +179,7 @@ class MessageToolTest extends TransactionalUnitTest {
         // that the v0.12.40 build returned for the same shape).
         Tx.run(() -> ConversationService.create(agent, "web", "admin"));
         var result = invokeTool(agent.id, "{\"action\":\"send\",\"message\":\"radarr 45%\"}");
-        var parsed = com.google.gson.JsonParser.parseString(result).getAsJsonObject();
+        var parsed = JsonParser.parseString(result).getAsJsonObject();
         assertEquals("sent", parsed.get("action").getAsString(), result);
         assertEquals("web", parsed.get("channel").getAsString(),
                 "channel must be inferred from the active web conversation");
@@ -341,7 +344,7 @@ class MessageToolTest extends TransactionalUnitTest {
     }
 
     private static long subagentSendCount(Long conversationId) {
-        return Tx.run(() -> models.Message.count("conversation.id = ?1 AND messageKind = ?2",
+        return Tx.run(() -> Message.count("conversation.id = ?1 AND messageKind = ?2",
                 conversationId, "subagent_send"));
     }
 
@@ -354,7 +357,7 @@ class MessageToolTest extends TransactionalUnitTest {
         var thread = Thread.ofVirtual().start(() -> {
             try {
                 var caller = Tx.run(() -> (Agent) Agent.findById(callerAgentId));
-                resultRef.set(agents.ToolContext.withScope(conversationId, taskRunId,
+                resultRef.set(ToolContext.withScope(conversationId, taskRunId,
                         () -> new MessageTool().execute(argsJson, caller)));
             } catch (Exception e) {
                 errorRef.set(e);
@@ -374,7 +377,7 @@ class MessageToolTest extends TransactionalUnitTest {
         var thread = Thread.ofVirtual().start(() -> {
             try {
                 var caller = Tx.run(() -> (Agent) Agent.findById(callerAgentId));
-                resultRef.set(agents.ToolContext.withConversation(conversationId,
+                resultRef.set(ToolContext.withConversation(conversationId,
                         () -> new MessageTool().execute(argsJson, caller)));
             } catch (Exception e) {
                 errorRef.set(e);
@@ -573,7 +576,7 @@ class MessageToolTest extends TransactionalUnitTest {
     @Test
     void pinActionCallsPinChatMessageWhenEnabled() throws Exception {
         // pin defaults OFF — operator must opt in.
-        services.ConfigService.set(CFG_PIN, "true");
+        ConfigService.set(CFG_PIN, "true");
         seedTelegramBindingAndConversation();
         var result = invokeTool(agent.id, "{\"action\":\"pin\",\"message_id\":9}");
         var parsed = JsonParser.parseString(result).getAsJsonObject();
@@ -585,7 +588,7 @@ class MessageToolTest extends TransactionalUnitTest {
     @Test
     void unpinActionCallsUnpinChatMessageWhenEnabled() throws Exception {
         // unpin shares the pin toggle (default OFF).
-        services.ConfigService.set(CFG_PIN, "true");
+        ConfigService.set(CFG_PIN, "true");
         seedTelegramBindingAndConversation();
         var result = invokeTool(agent.id, "{\"action\":\"unpin\",\"message_id\":9}");
         var parsed = JsonParser.parseString(result).getAsJsonObject();
@@ -627,7 +630,7 @@ class MessageToolTest extends TransactionalUnitTest {
 
     @Test
     void disabledDeleteIsRefusedWithoutApiCall() throws Exception {
-        services.ConfigService.set(CFG_DELETE, "false");
+        ConfigService.set(CFG_DELETE, "false");
         seedTelegramBindingAndConversation();
         var result = invokeTool(agent.id, "{\"action\":\"delete\",\"message_id\":7}");
         var parsed = JsonParser.parseString(result).getAsJsonObject();
@@ -692,7 +695,7 @@ class MessageToolTest extends TransactionalUnitTest {
         // Pin replyTo.mode=all so the reply target is attached unconditionally
         // (default FIRST also attaches it on a single-chunk send, but pinning
         // it here keeps the wire-body assertion deterministic).
-        services.ConfigService.set(CFG_REPLY_TO_MODE, "all");
+        ConfigService.set(CFG_REPLY_TO_MODE, "all");
         try {
             seedTelegramBindingAndConversation();
             var result = invokeTool(agent.id,
@@ -711,7 +714,7 @@ class MessageToolTest extends TransactionalUnitTest {
             assertTrue(body.contains("7"),
                     "the reply target message id must appear in the sendMessage body: " + body);
         } finally {
-            services.ConfigService.delete(CFG_REPLY_TO_MODE);
+            ConfigService.delete(CFG_REPLY_TO_MODE);
         }
     }
 
@@ -736,7 +739,7 @@ class MessageToolTest extends TransactionalUnitTest {
 
     @Test
     void disabledReplyIsRefusedWithoutApiCall() throws Exception {
-        services.ConfigService.set(CFG_REPLY, "false");
+        ConfigService.set(CFG_REPLY, "false");
         seedTelegramBindingAndConversation();
         var result = invokeTool(agent.id,
                 "{\"action\":\"reply\",\"message_id\":7,\"message\":\"hi\"}");
@@ -748,7 +751,7 @@ class MessageToolTest extends TransactionalUnitTest {
 
     @Test
     void disabledEditIsRefusedWithoutApiCall() throws Exception {
-        services.ConfigService.set(CFG_EDIT, "false");
+        ConfigService.set(CFG_EDIT, "false");
         seedTelegramBindingAndConversation();
         var result = invokeTool(agent.id,
                 "{\"action\":\"edit\",\"message_id\":8,\"message\":\"hi\"}");
@@ -792,7 +795,7 @@ class MessageToolTest extends TransactionalUnitTest {
         // body as reply_parameters.quote alongside the reply target. Pin
         // replyTo.mode=all so the assertions are deterministic regardless of
         // the chunk-policy default.
-        services.ConfigService.set(CFG_REPLY_TO_MODE, "all");
+        ConfigService.set(CFG_REPLY_TO_MODE, "all");
         try {
             seedTelegramBindingAndConversation();
             var result = invokeTool(agent.id,
@@ -814,7 +817,7 @@ class MessageToolTest extends TransactionalUnitTest {
             assertTrue(body.contains("7"),
                     "the reply target message id must appear in the body: " + body);
         } finally {
-            services.ConfigService.delete(CFG_REPLY_TO_MODE);
+            ConfigService.delete(CFG_REPLY_TO_MODE);
         }
     }
 
@@ -822,7 +825,7 @@ class MessageToolTest extends TransactionalUnitTest {
     void replyActionWithoutQuoteOmitsQuoteFromBody() throws Exception {
         // Absent `quote` must reproduce today's reply behavior exactly: a
         // sendMessage with the reply target but NO reply_parameters.quote.
-        services.ConfigService.set(CFG_REPLY_TO_MODE, "all");
+        ConfigService.set(CFG_REPLY_TO_MODE, "all");
         try {
             seedTelegramBindingAndConversation();
             var result = invokeTool(agent.id,
@@ -836,7 +839,7 @@ class MessageToolTest extends TransactionalUnitTest {
             assertFalse(body.contains("\"quote\""),
                     "absent quote must not put a quote field on the wire: " + body);
         } finally {
-            services.ConfigService.delete(CFG_REPLY_TO_MODE);
+            ConfigService.delete(CFG_REPLY_TO_MODE);
         }
     }
 
@@ -925,7 +928,7 @@ class MessageToolTest extends TransactionalUnitTest {
 
     @Test
     void disabledPollIsRefusedWithoutApiCall() throws Exception {
-        services.ConfigService.set(CFG_POLL, "false");
+        ConfigService.set(CFG_POLL, "false");
         try {
             seedTelegramBindingAndConversation();
             var result = invokeTool(agent.id,
@@ -935,7 +938,7 @@ class MessageToolTest extends TransactionalUnitTest {
             assertEquals(0, server.countRequests("sendPoll"),
                     "a disabled poll must NOT touch the Telegram API");
         } finally {
-            services.ConfigService.delete(CFG_POLL);
+            ConfigService.delete(CFG_POLL);
         }
     }
 

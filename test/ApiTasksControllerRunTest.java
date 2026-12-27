@@ -13,6 +13,7 @@ import services.EventLogger;
 import services.TaskRunReports;
 import services.Tx;
 
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -77,8 +78,8 @@ class ApiTasksControllerRunTest extends FunctionalTest {
     }
 
     /** Apply a Task mutation and commit it before the next HTTP call. */
-    private static void mutateAndCommit(Long taskId, java.util.function.Consumer<Task> mutator) {
-        services.Tx.run(() -> {
+    private static void mutateAndCommit(Long taskId, Consumer<Task> mutator) {
+        Tx.run(() -> {
             var task = (Task) Task.findById(taskId);
             mutator.accept(task);
             task.save();

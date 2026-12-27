@@ -6,8 +6,10 @@ import play.test.Fixtures;
 import services.AgentService;
 import tools.FileSystemTools;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 
 /**
  * Focused regression coverage for {@link tools.FsTextEditor#editFile}'s CRLF→LF
@@ -106,9 +108,9 @@ class FileSystemToolsTest extends TransactionalUnitTest {
     private static void deleteDir(Path dir) {
         if (!Files.exists(dir)) return;
         try (var walk = Files.walk(dir)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
-                try { Files.delete(p); } catch (java.io.IOException _) {}
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try { Files.delete(p); } catch (IOException _) {}
             });
-        } catch (java.io.IOException _) {}
+        } catch (IOException _) {}
     }
 }

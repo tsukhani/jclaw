@@ -1,19 +1,31 @@
 import agents.ToolContext;
+import agents.ToolRegistry;
+import agents.ToolRegistry.Tool;
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+import controllers.RequestPrincipal;
 import jakarta.transaction.Synchronization;
+import mcp.LoosenedServerPrograms;
 import mcp.McpAppPage;
 import mcp.McpConnectionManager;
+import mcp.McpGrants;
 import mcp.McpServerFence;
+import mcp.McpToolAdapter;
+import mcp.McpToolDef;
 import mcp.jsonrpc.JsonRpc;
 import mockwebserver3.Dispatcher;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
+import models.Agent;
 import models.AgentSkillAllowedTool;
+import models.EventLog;
 import models.McpServer;
+import models.McpServer.Protocol;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.event.service.spi.EventListenerGroup;
 import org.hibernate.event.spi.PostInsertEventListener;
@@ -21,38 +33,65 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import play.Play;
 import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.AgentService;
 import services.BackgroundProcesses;
 import services.ConfigService;
+import services.ConversationService;
 import services.EventLogger;
+import services.KeptSkillFiles;
 import services.McpServerService;
+import services.NotificationBus;
+import services.SkillPromotionService;
 import services.Tx;
+import tools.HarnessSandbox;
+import tools.HarnessSandbox.CustomAgentOverride;
 import tools.ShellExecTool;
 import utils.AppClock;
+import utils.CircuitBreaker.State;
 import utils.CircuitBreakers;
+import utils.SandboxHiddenRoots;
+import utils.ToolErrorTemplates;
 
+import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -402,19 +441,19 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     }
 
     private static List<String> toolNames(String server) {
-        return McpConnectionManager.tools(server).stream().map(mcp.McpToolDef::name).toList();
+        return McpConnectionManager.tools(server).stream().map(McpToolDef::name).toList();
     }
 
     /** The ToolRegistry entries a connected view server publishes: its handle and one per tool. */
     private static List<String> published(String server) {
-        return java.util.stream.Stream.concat(java.util.stream.Stream.of(McpServer.toolName(server, null)),
+        return Stream.concat(Stream.of(McpServer.toolName(server, null)),
                 VIEW_TOOL_NAMES.stream().map(tool -> McpServer.toolName(server, tool))).sorted().toList();
     }
 
     /** What the ToolRegistry holds under {@code server}'s name. */
     private static List<String> registered(String server) {
         var handle = McpServer.toolName(server, null);
-        return agents.ToolRegistry.listTools().stream().map(agents.ToolRegistry.Tool::name)
+        return ToolRegistry.listTools().stream().map(Tool::name)
                 .filter(name -> name.equals(handle) || name.startsWith(handle + "_")).sorted().toList();
     }
 
@@ -459,7 +498,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var id = createHttpServer("clean", "http://127.0.0.1:1/mcp", false);
         // A stray allowlist row the DELETE must clear.
         Tx.run(() -> {
-            var agent = new models.Agent();
+            var agent = new Agent();
             agent.name = "clean-agent";
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
@@ -659,7 +698,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                  "transport":"HTTP","url":"http://127.0.0.1:1/mcp"}
                 """);
         assertIsOk(resp);
-        var id = java.util.regex.Pattern.compile("\"id\":(\\d+)")
+        var id = Pattern.compile("\"id\":(\\d+)")
                 .matcher(getContent(resp)).results().findFirst().orElseThrow().group(1);
         var put = PUT("/api/mcp-servers/" + id, "application/json", "{\"enabled\":true}");
         assertIsOk(put);
@@ -669,7 +708,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
 
     // ==================== Offer view tools on every channel ====================
 
-    private static boolean viewToolsEverywhere(com.google.gson.JsonElement view) {
+    private static boolean viewToolsEverywhere(JsonElement view) {
         return view.getAsJsonObject().get("offerViewToolsEverywhere").getAsBoolean();
     }
 
@@ -688,7 +727,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         assertTrue(viewToolsEverywhere(JsonParser.parseString(getContent(GET("/api/mcp-servers/" + id)))));
         assertTrue(Tx.run(() -> McpServer.<McpServer>findById(id).offerViewToolsEverywhere), "the column holds it");
 
-        var listed = new java.util.HashMap<String, Boolean>();
+        var listed = new HashMap<String, Boolean>();
         JsonParser.parseString(getContent(GET("/api/mcp-servers"))).getAsJsonArray().forEach(row ->
                 listed.put(row.getAsJsonObject().get("name").getAsString(), viewToolsEverywhere(row)));
         assertEquals(Boolean.TRUE, listed.get("n8n"));
@@ -720,7 +759,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var id = createHttpServer("agentflag", "http://127.0.0.1:1/mcp", false);
         clearCookies();
         var bearer = AuthFixture.seedBearerToken();
-        java.util.function.Supplier<Http.Request> agent = () -> {
+        Supplier<Http.Request> agent = () -> {
             var request = newRequest();
             request.headers.put("authorization", new Http.Header("authorization", "Bearer " + bearer));
             return request;
@@ -795,7 +834,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     @Test
     void aServerThatExistedAtTheUpgradeReadsOnAndANewOneOff() {
         // The column's DDL default is what the ALTER backfills onto every row already in mcp_server.
-        var columnDefault = Tx.run(() -> String.valueOf(play.db.jpa.JPA.em().createNativeQuery(
+        var columnDefault = Tx.run(() -> String.valueOf(JPA.em().createNativeQuery(
                 "SELECT COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'MCP_SERVER'"
                         + " AND COLUMN_NAME = 'OFFER_VIEW_TOOLS_EVERYWHERE'").getSingleResult()));
         assertEquals("TRUE", columnDefault);
@@ -840,11 +879,11 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 {"name":"proto-note","enabled":false,"transport":"HTTP","url":"http://127.0.0.1:1/mcp"}
                 """).get("id").getAsLong();
         Tx.run(() -> {
-            models.McpServer row = models.McpServer.findById(id);
-            row.protocol = models.McpServer.Protocol.HANDSHAKE;
-            row.protocolSwitchedAt = java.time.Instant.parse("2026-10-11T08:00:00Z");
+            McpServer row = McpServer.findById(id);
+            row.protocol = Protocol.HANDSHAKE;
+            row.protocolSwitchedAt = Instant.parse("2026-10-11T08:00:00Z");
             row.protocolSwitchReason = "the first tools/list over 2026-07-28 failed";
-            row.probeTimedOutAt = java.time.Instant.parse("2026-10-11T07:00:00Z");
+            row.probeTimedOutAt = Instant.parse("2026-10-11T07:00:00Z");
             row.save();
             return null;
         });
@@ -858,7 +897,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         assertEquals("AUTOMATIC", changed.get("protocol").getAsString());
         assertTrue(changed.get("protocolSwitchedAt") == null || changed.get("protocolSwitchedAt").isJsonNull());
         assertTrue(changed.get("protocolSwitchReason") == null || changed.get("protocolSwitchReason").isJsonNull());
-        awaitCommitted(() -> models.McpServer.<models.McpServer>findById(id).probeTimedOutAt == null,
+        awaitCommitted(() -> McpServer.<McpServer>findById(id).probeTimedOutAt == null,
                 "a changed setting gives the probe another chance");
     }
 
@@ -1043,7 +1082,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         return view(server, uri, "iframe");
     }
 
-    private Http.Response view(String server, String uri, @org.jspecify.annotations.Nullable String dest) {
+    private Http.Response view(String server, String uri, @Nullable String dest) {
         var request = newRequest();
         if (dest != null) request.headers.put("sec-fetch-dest", new Http.Header("sec-fetch-dest", dest));
         return GET(request, "/api/mcp-servers/view?server=" + URLEncoder.encode(server, StandardCharsets.UTF_8)
@@ -1169,8 +1208,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     void aLocalServersPageKeepsTheLanButNeverJclawsHostAndOneWarningSaysSo() throws Exception {
         login();
         withViewServer(server -> {
-            var warnings = new java.util.ArrayList<String>();
-            services.EventLogger.captureMatchingForTest(e -> e.category().equals("MCP_APPS") && e.message().contains(server),
+            var warnings = new ArrayList<String>();
+            EventLogger.captureMatchingForTest(e -> e.category().equals("MCP_APPS") && e.message().contains(server),
                     seen -> {
                         var response = view(server, "ui://reach.html");
                         assertIsOk(response);
@@ -1193,17 +1232,17 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     }
 
     /** As {@link #webConversation(String)}, with {@code server} switched on for the agent, as a non-main agent needs. */
-    private static long webConversation(String agentName, @org.jspecify.annotations.Nullable String server) {
+    private static long webConversation(String agentName, @Nullable String server) {
         var id = Tx.run(() -> {
-            var agent = services.AgentService.create(agentName, "openrouter", "gpt-4.1");
+            var agent = AgentService.create(agentName, "openrouter", "gpt-4.1");
             if (server != null) {
-                var on = mcp.McpGrants.newRow(agent, McpServer.toolName(server, ""));
+                var on = McpGrants.newRow(agent, McpServer.toolName(server, ""));
                 on.enabled = true;
                 on.save();
             }
-            return services.ConversationService.create(agent, "web", null).id;
+            return ConversationService.create(agent, "web", null).id;
         });
-        agents.ToolRegistry.clearDisabledToolsCache();
+        ToolRegistry.clearDisabledToolsCache();
         return id;
     }
 
@@ -1223,7 +1262,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     /** Each MCP_TOOL_INVOKE row for {@code server}, oldest first, as {@code level message details}. */
     private static List<String> invokeAudit(String server) {
         return Tx.run(() -> {
-            List<models.EventLog> rows = models.EventLog.find("category = ?1 and message like ?2 order by id",
+            List<EventLog> rows = EventLog.find("category = ?1 and message like ?2 order by id",
                     "MCP_TOOL_INVOKE", server + "/%").fetch();
             return rows.stream().map(e -> e.level + " " + e.message + " " + e.details).toList();
         });
@@ -1300,8 +1339,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var calls = new CopyOnWriteArrayList<ToolCall>();
         withViewServer(false, false, calls, server -> {
             webConversation("viewer", server);
-            var telegram = Tx.run(() -> services.ConversationService.create(
-                    services.AgentService.findByName("viewer"), "telegram", "12345").id);
+            var telegram = Tx.run(() -> ConversationService.create(
+                    AgentService.findByName("viewer"), "telegram", "12345").id);
             var response = viewCall(telegram, server, "refresh", "{}");
             assertIsOk(response);
             assertEquals("{\"error\":\"Views act only in web chat.\"}", getContent(response));
@@ -1382,8 +1421,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var calls = new CopyOnWriteArrayList<ToolCall>();
         withViewServer(false, false, calls, server -> {
             var conversation = webConversation("viewer", server);
-            var warnings = new java.util.ArrayList<String>();
-            services.EventLogger.captureMatchingForTest(e -> e.category().equals("MCP_APPS") && e.message().contains(server),
+            var warnings = new ArrayList<String>();
+            EventLogger.captureMatchingForTest(e -> e.category().equals("MCP_APPS") && e.message().contains(server),
                     seen -> {
                         var response = viewCall(conversation, server, "broken", "{}");
                         assertIsOk(response);
@@ -1509,15 +1548,15 @@ class ApiMcpServersControllerTest extends FunctionalTest {
      * {@code agentName}'s call {@link #ASKING_CALL} of {@code server}'s {@code ask} on a turn of {@code conversationId}, at
      * 12:00Z, through the tool the model calls: the text the agent reads.
      */
-    private static java.util.concurrent.CompletableFuture<String> askOnTurn(long conversationId, String agentName, String server) {
-        var out = new java.util.concurrent.CompletableFuture<String>();
+    private static CompletableFuture<String> askOnTurn(long conversationId, String agentName, String server) {
+        var out = new CompletableFuture<String>();
         Thread.ofVirtual().start(() -> {
             try {
-                var agent = services.Tx.run(() -> services.AgentService.findByName(agentName));
-                var tool = new mcp.McpToolAdapter(server, McpConnectionManager.tools(server).getFirst(), McpConnectionManager::callTool);
-                out.complete(utils.AppClock.callWith(java.time.Clock.fixed(java.time.Instant.parse("2026-10-25T12:00:00Z"),
-                        java.time.ZoneOffset.UTC), () -> agents.ToolContext.withScope(conversationId, null, null,
-                        new java.util.concurrent.atomic.AtomicBoolean(), ASKING_CALL,
+                var agent = Tx.run(() -> AgentService.findByName(agentName));
+                var tool = new McpToolAdapter(server, McpConnectionManager.tools(server).getFirst(), McpConnectionManager::callTool);
+                out.complete(AppClock.callWith(Clock.fixed(Instant.parse("2026-10-25T12:00:00Z"),
+                        ZoneOffset.UTC), () -> ToolContext.withScope(conversationId, null, null,
+                        new AtomicBoolean(), ASKING_CALL,
                         () -> tool.executeRich("{}", agent).text())));
             } catch (Throwable t) {
                 out.completeExceptionally(t);
@@ -1576,7 +1615,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             assertEquals("{\"status\":\"ok\",\"action\":\"accept\"}", getContent(accepted));
             assertEquals("{\"email\":{\"action\":\"accept\",\"content\":{\"email\":\"ops@example.com\"}}}\n\n"
                     + "JClaw: the operator answered the request for input from MCP server '" + server + "' with values for \"email\".",
-                    result.get(10, java.util.concurrent.TimeUnit.SECONDS),
+                    result.get(10, TimeUnit.SECONDS),
                     "the tool's result reaches the agent, with the line saying the operator answered");
             assertEquals(2, calls.size());
             assertEquals(ELICITING, calls.get(0).getAsJsonObject("_meta").get("io.modelcontextprotocol/clientCapabilities").toString());
@@ -1602,7 +1641,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 assertEquals("{\"status\":\"ok\",\"action\":\"" + action + "\"}", getContent(answered));
                 assertEquals("{\"email\":{\"action\":\"" + action + "\"}}\n\nJClaw: the operator "
                         + (action.equals("decline") ? "declined" : "canceled") + " the request for input from MCP server '"
-                        + server + "'.", result.get(10, java.util.concurrent.TimeUnit.SECONDS),
+                        + server + "'.", result.get(10, TimeUnit.SECONDS),
                         "the server's result, then JClaw's line, so the agent does not ask again");
                 assertEquals(2, calls.size(), "the operator's answer went back as given");
                 assertEquals("{\"email\":{\"action\":\"" + action + "\"}}", calls.get(1).get("inputResponses").toString());
@@ -1617,20 +1656,20 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var calls = new CopyOnWriteArrayList<JsonObject>();
         withAskingServer(calls, server -> {
             webConversation("asker", server);
-            var telegram = Tx.run(() -> services.ConversationService.create(
-                    services.AgentService.findByName("asker"), "telegram", "12345").id);
+            var telegram = Tx.run(() -> ConversationService.create(
+                    AgentService.findByName("asker"), "telegram", "12345").id);
             var asked = new CopyOnWriteArrayList<String>();
-            var unsubscribe = services.NotificationBus.subscribe(e -> {
+            var unsubscribe = NotificationBus.subscribe(e -> {
                 if (e.contains("\"" + server + "\"")) asked.add(e);
             });
             String text;
             try {
-                text = askOnTurn(telegram, "asker", server).get(10, java.util.concurrent.TimeUnit.SECONDS);
-                services.NotificationBus.awaitDetachedForTest();
+                text = askOnTurn(telegram, "asker", server).get(10, TimeUnit.SECONDS);
+                NotificationBus.awaitDetachedForTest();
             } finally {
                 unsubscribe.run();
             }
-            assertEquals(utils.ToolErrorTemplates.render(utils.ToolErrorTemplates.mcpToolReportedError(server, "ask",
+            assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.mcpToolReportedError(server, "ask",
                     "MCP server '" + server + "' asked for input that JClaw did not put to the operator, because JClaw asks"
                             + " the operator only on a top-level web-chat turn that can be stopped, so the call ended with"
                             + " nothing sent back. The server asked:\n- \"Your email?\" Fields: \"email\" (string, email,"
@@ -1642,7 +1681,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             assertEquals(List.of(), asked, "no form was announced anywhere");
             assertEquals("[]", getContent(pendingIn(telegram)));
             assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(server));
-            assertEquals(utils.CircuitBreaker.State.CLOSED, McpConnectionManager.breaker(server).stats().state(),
+            assertEquals(State.CLOSED, McpConnectionManager.breaker(server).stats().state(),
                     "a server asking a question is not failing");
         });
     }
@@ -1661,7 +1700,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                     + " because the call came from a view, which cannot ask the operator, so the call ended with nothing sent"
                     + " back. The server asked:\n- \"Your email?\" Fields: \"email\" (string, email, required).\nYou can fill"
                     + " the values in as arguments and call again, ask in chat, or use another tool.");
-            var content = new com.google.gson.JsonArray();
+            var content = new JsonArray();
             content.add(part);
             var result = new JsonObject();
             result.add("content", content);
@@ -1703,7 +1742,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             assertFalse(result.isDone());
             answer(id, "{\"action\":\"cancel\"}");
             assertEquals("{\"email\":{\"action\":\"cancel\"}}\n\nJClaw: the operator canceled the request for input from"
-                    + " MCP server '" + server + "'.", result.get(10, java.util.concurrent.TimeUnit.SECONDS));
+                    + " MCP server '" + server + "'.", result.get(10, TimeUnit.SECONDS));
         });
     }
 
@@ -1724,11 +1763,11 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     // ==================== JF-396: the fence a STDIO server starts behind ====================
 
     /** A file the fence hides, under the kept-skill-files folder the test profile keeps apart from the live one. */
-    private static java.nio.file.Path hiddenFile() throws java.io.IOException {
-        var dir = services.KeptSkillFiles.root().resolve("jf396-" + UUID.randomUUID());
-        java.nio.file.Files.createDirectories(dir);
+    private static Path hiddenFile() throws IOException {
+        var dir = KeptSkillFiles.root().resolve("jf396-" + UUID.randomUUID());
+        Files.createDirectories(dir);
         var file = dir.resolve("service-account.json");
-        java.nio.file.Files.writeString(file, "{\"type\":\"fake-jf396\"}\n");
+        Files.writeString(file, "{\"type\":\"fake-jf396\"}\n");
         return file;
     }
 
@@ -1768,7 +1807,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                     "application/json", "{\"runUnfenced\":false,\"fenceReadable\":[]}"))).getAsJsonObject();
             assertEquals("false []", emptied.get("runUnfenced") + " " + emptied.get("fenceReadable"));
         } finally {
-            services.SkillPromotionService.deleteRecursive(file.getParent());
+            SkillPromotionService.deleteRecursive(file.getParent());
         }
     }
 
@@ -1804,8 +1843,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         login();
         var id = created("{\"name\":\"fenced\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\"}")
                 .get("id").getAsLong();
-        var keyFile = play.Play.applicationPath.toPath().resolve("certs/.env");
-        var cases = new java.util.LinkedHashMap<String, String>();
+        var keyFile = Play.applicationPath.toPath().resolve("certs/.env");
+        var cases = new LinkedHashMap<String, String>();
         cases.put("{\"fenceReadable\":[\"tmp/key.json\"]}", "'tmp/key.json' is not an absolute path: give the file's full path.");
         cases.put("{\"fenceReadable\":[\"" + keyFile + "\"]}",
                 "'" + keyFile + "' holds the key every stored credential is encrypted under, so no MCP server may read it.");
@@ -1894,11 +1933,11 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             this.bearer = bearer;
         }
 
-        Http.Response call(java.util.function.Function<Http.Request, Http.Response> send) {
+        Http.Response call(Function<Http.Request, Http.Response> send) {
             var request = newRequest();
             request.headers.put("authorization", new Http.Header("authorization", "Bearer " + bearer));
-            request.headers.put(controllers.RequestPrincipal.AGENT_ID_HEADER,
-                    new Http.Header(controllers.RequestPrincipal.AGENT_ID_HEADER, String.valueOf(agentId)));
+            request.headers.put(RequestPrincipal.AGENT_ID_HEADER,
+                    new Http.Header(RequestPrincipal.AGENT_ID_HEADER, String.valueOf(agentId)));
             try {
                 return send.apply(request);
             } finally {
@@ -1911,9 +1950,9 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     /** setUp wipes the database, provisioned main included, so main is made here as ApiSystemControllerTest does. */
     private static long mainAgentId() {
         return Tx.run(() -> {
-            var found = models.Agent.findByName(models.Agent.MAIN_AGENT_NAME);
+            var found = Agent.findByName(Agent.MAIN_AGENT_NAME);
             return found != null ? found.id
-                    : services.AgentService.create(models.Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1").id;
+                    : AgentService.create(Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1").id;
         });
     }
 
@@ -1926,8 +1965,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     @Test
     void whereTheFenceCannotStartAStdioServerIsNotStartedAndItsErrorSaysWhy() {
         login();
-        tools.HarnessSandbox.setCustomAgentOverrideForTest(
-                tools.HarnessSandbox.CustomAgentOverride.unavailable("bwrap cannot create namespaces here (test)"));
+        HarnessSandbox.setCustomAgentOverrideForTest(
+                CustomAgentOverride.unavailable("bwrap cannot create namespaces here (test)"));
         var id = created("{\"name\":\"nosandbox\",\"enabled\":true,\"transport\":\"STDIO\",\"command\":\"/bin/cat\"}")
                 .get("id").getAsLong();
         var expected = "transport build failed: The fence every STDIO server starts behind cannot start here: bwrap cannot"
@@ -1945,13 +1984,13 @@ class ApiMcpServersControllerTest extends FunctionalTest {
      * it, and the save then records what is there, dropping a file removed since.
      */
     @Test
-    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    @EnabledOnOs(OS.LINUX)
     void onLinuxTheOperatorsSaveTakesInOnlyTheProjectFilesItConfirms() throws Exception {
         login();
-        var project = utils.SandboxHiddenRoots.canonical(java.nio.file.Files.createTempDirectory("jf797-project-"));
+        var project = SandboxHiddenRoots.canonical(Files.createTempDirectory("jf797-project-"));
         try {
             var host = hostFiles(project);
-            var pyproject = java.nio.file.Files.writeString(project.resolve("pyproject.toml"), "");
+            var pyproject = Files.writeString(project.resolve("pyproject.toml"), "");
             var id = created("{\"name\":\"uv-server\",\"enabled\":false," + uvServer(project) + ",\"mayOpenApps\":true}")
                     .get("id").getAsLong();
             assertRecorded(List.of("no record"), id, project, "a server that does not start takes in nothing unconfirmed");
@@ -1967,24 +2006,24 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                     + " could have made them. Check them, then confirm to save.", body.get("message").getAsString());
             assertFalse(Tx.run(() -> McpServer.<McpServer>findById(id).enabled), "a refused save changes nothing");
 
-            var confirmed = new java.util.ArrayList<>(host);
+            var confirmed = new ArrayList<>(host);
             confirmed.addAll(paths(body));
             assertIsOk(PUT("/api/mcp-servers/" + id, "application/json",
                     "{\"enabled\":true,\"acceptProjectFiles\":" + GSON.toJson(confirmed) + "}"));
             assertRecorded(List.of(pyproject.toString()), id, project, "the confirmed save");
 
-            var uvLock = java.nio.file.Files.writeString(project.resolve("uv.lock"), "");
+            var uvLock = Files.writeString(project.resolve("uv.lock"), "");
             var stale = PUT("/api/mcp-servers/" + id, "application/json",
                     "{\"requiresApproval\":true,\"acceptProjectFiles\":[\"" + pyproject + "\"]}");
             assertEquals(409, stale.status.intValue());
             assertEquals(List.of(uvLock.toString()), paths(JsonParser.parseString(getContent(stale)).getAsJsonObject()));
 
-            java.nio.file.Files.delete(pyproject);
+            Files.delete(pyproject);
             assertIsOk(PUT("/api/mcp-servers/" + id, "application/json",
                     "{\"requiresApproval\":true,\"acceptProjectFiles\":[\"" + uvLock + "\"]}"));
             assertRecorded(List.of(uvLock.toString()), id, project, "a confirmed save drops a file removed since");
         } finally {
-            services.SkillPromotionService.deleteRecursive(project);
+            SkillPromotionService.deleteRecursive(project);
         }
     }
 
@@ -1993,15 +2032,15 @@ class ApiMcpServersControllerTest extends FunctionalTest {
      * Main Agent's save neither refreshes the record nor confirms a file, and a server it adds has none.
      */
     @Test
-    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    @EnabledOnOs(OS.LINUX)
     void onLinuxNeitherSwitchingOffNorTheMainAgentsSaveTakesInAProjectFile() throws Exception {
         login();
-        var project = utils.SandboxHiddenRoots.canonical(java.nio.file.Files.createTempDirectory("jf797-project-"));
+        var project = SandboxHiddenRoots.canonical(Files.createTempDirectory("jf797-project-"));
         try {
             var id = created("{\"name\":\"uv-server\",\"enabled\":true," + uvServer(project) + ",\"mayOpenApps\":true,"
                     + "\"acceptProjectFiles\":" + GSON.toJson(hostFiles(project)) + "}").get("id").getAsLong();
             assertRecorded(List.of(), id, project, "nothing there to confirm");
-            var pyproject = java.nio.file.Files.writeString(project.resolve("pyproject.toml"), "");
+            var pyproject = Files.writeString(project.resolve("pyproject.toml"), "");
 
             assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"enabled\":false}"));
             assertRecorded(List.of(), id, project, "switching off keeps the record");
@@ -2021,7 +2060,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             assertNull(Tx.run(() -> McpServer.<McpServer>findById(mainMade).savedProjectFiles),
                     "a server the Main Agent adds has no record");
         } finally {
-            services.SkillPromotionService.deleteRecursive(project);
+            SkillPromotionService.deleteRecursive(project);
         }
     }
 
@@ -2030,19 +2069,19 @@ class ApiMcpServersControllerTest extends FunctionalTest {
      * nothing and records an empty set, the record such a server's start never refuses against.
      */
     @Test
-    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    @EnabledOnOs(OS.LINUX)
     void onLinuxASaveOfALoosenedServerWhoseStartLooksForNoProjectFileAsksNothingAndRecordsAnEmptySet() throws Exception {
         login();
-        var tree = utils.SandboxHiddenRoots.canonical(java.nio.file.Files.createTempDirectory("jf797-plain-"));
+        var tree = SandboxHiddenRoots.canonical(Files.createTempDirectory("jf797-plain-"));
         try {
-            var script = java.nio.file.Files.writeString(tree.resolve("server.sh"), "#!/bin/sh\n");
-            java.nio.file.Files.setPosixFilePermissions(script,
-                    java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+            var script = Files.writeString(tree.resolve("server.sh"), "#!/bin/sh\n");
+            Files.setPosixFilePermissions(script,
+                    PosixFilePermissions.fromString("rwxr-xr-x"));
             var id = created("{\"name\":\"plain\",\"enabled\":true,\"transport\":\"STDIO\",\"command\":\"" + script
                     + "\",\"runUnfenced\":true}").get("id").getAsLong();
             assertEquals("{}", Tx.run(() -> McpServer.<McpServer>findById(id).savedProjectFiles));
         } finally {
-            services.SkillPromotionService.deleteRecursive(tree);
+            SkillPromotionService.deleteRecursive(tree);
         }
     }
 
@@ -2052,22 +2091,22 @@ class ApiMcpServersControllerTest extends FunctionalTest {
      * after that a save asks nothing. One only written to is still the one recorded, and asks nothing.
      */
     @Test
-    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    @EnabledOnOs(OS.LINUX)
     void onLinuxAProjectFileMadeAgainSinceTheSaveIsConfirmedLikeANewOne() throws Exception {
         login();
-        var project = utils.SandboxHiddenRoots.canonical(java.nio.file.Files.createTempDirectory("jf797-project-"));
+        var project = SandboxHiddenRoots.canonical(Files.createTempDirectory("jf797-project-"));
         try {
-            var confirmed = new java.util.ArrayList<>(hostFiles(project));
-            var pyproject = java.nio.file.Files.writeString(project.resolve("pyproject.toml"), "");
+            var confirmed = new ArrayList<>(hostFiles(project));
+            var pyproject = Files.writeString(project.resolve("pyproject.toml"), "");
             confirmed.add(pyproject.toString());
             var id = created("{\"name\":\"uv-server\",\"enabled\":true," + uvServer(project) + ",\"mayOpenApps\":true,"
                     + "\"acceptProjectFiles\":" + GSON.toJson(confirmed) + "}").get("id").getAsLong();
             assertRecorded(List.of(pyproject.toString()), id, project, "the confirmed create");
-            java.nio.file.Files.writeString(pyproject, "[project]\n", java.nio.file.StandardOpenOption.APPEND);
+            Files.writeString(pyproject, "[project]\n", StandardOpenOption.APPEND);
             assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"requiresApproval\":true}"));
 
-            java.nio.file.Files.delete(pyproject);
-            java.nio.file.Files.writeString(pyproject, "");
+            Files.delete(pyproject);
+            Files.writeString(pyproject, "");
             var refused = PUT("/api/mcp-servers/" + id, "application/json", "{\"requiresApproval\":false}");
             assertEquals(409, refused.status.intValue());
             var body = JsonParser.parseString(getContent(refused)).getAsJsonObject();
@@ -2081,7 +2120,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                     "{\"requiresApproval\":false,\"acceptProjectFiles\":[\"" + pyproject + "\"]}"));
             assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"requiresApproval\":true}"));
         } finally {
-            services.SkillPromotionService.deleteRecursive(project);
+            SkillPromotionService.deleteRecursive(project);
         }
     }
 
@@ -2194,7 +2233,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     @Test
     void aSaveThatWouldLoosenAServerWhoseScriptsEnvLineCannotBeReadIsRefused() throws Exception {
         login();
-        var tree = utils.SandboxHiddenRoots.canonical(Files.createTempDirectory("jf859-"));
+        var tree = SandboxHiddenRoots.canonical(Files.createTempDirectory("jf859-"));
         try {
             var plain = script(tree.resolve("plain"), "#!/usr/bin/env -S sh -u");
             var variable = script(tree.resolve("variable"), "#!/usr/bin/env -S PATH=/opt/jf859:${PATH} sh");
@@ -2224,7 +2263,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 return McpServerService.explodeConfigJson(row.transport, row.configJson).command();
             }), "a refused save changes nothing");
         } finally {
-            services.SkillPromotionService.deleteRecursive(tree);
+            SkillPromotionService.deleteRecursive(tree);
         }
     }
 
@@ -2254,9 +2293,9 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     @Test
     void aSaveThatWouldLoosenAServerWhoseScriptsLineRunsWhatJclawCannotTellIsRefused() throws Exception {
         login();
-        var tree = utils.SandboxHiddenRoots.canonical(Files.createTempDirectory("jf859-"));
+        var tree = SandboxHiddenRoots.canonical(Files.createTempDirectory("jf859-"));
         try {
-            var refusals = new java.util.LinkedHashMap<Path, String>();
+            var refusals = new LinkedHashMap<Path, String>();
             for (var line : List.of("/bin/sh -c", "/usr/bin/env -S bash -c \"node /srv/x.js\"",
                     "/usr/bin/gnuenv -S bash -c x")) {
                 var file = script(tree.resolve("shell" + refusals.size()), "#!" + line);
@@ -2289,7 +2328,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 assertTrue(Tx.run(() -> McpServer.findByName(name).mayOpenApps), line);
             }
         } finally {
-            services.SkillPromotionService.deleteRecursive(tree);
+            SkillPromotionService.deleteRecursive(tree);
         }
     }
 
@@ -2298,7 +2337,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 + "\",\"mayOpenApps\":" + mayOpenApps + "}";
     }
 
-    private static Path script(Path file, String shebang) throws java.io.IOException {
+    private static Path script(Path file, String shebang) throws IOException {
         Files.writeString(file, shebang + "\n");
         Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"));
         return file;
@@ -2346,7 +2385,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             assertIsOk(PUT("/api/mcp-servers/" + plain, "application/json", "{\"args\":[\"--changed\"]}"));
         } finally {
             stopTheMainAgents(sleeper);
-            services.SkillPromotionService.deleteRecursive(file.getParent());
+            SkillPromotionService.deleteRecursive(file.getParent());
             restoreAllowlist(allowlist);
         }
         assertIsOk(PUT("/api/mcp-servers/" + plain, "application/json", "{\"mayOpenApps\":true}"));
@@ -2364,8 +2403,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         mainAgentId();
         var helper = "jf791-helper";
         var auditor = "jf791-auditor";
-        Tx.run(() -> services.AgentService.create(helper, "openrouter", "gpt-4.1"));
-        Tx.run(() -> services.AgentService.create(auditor, "openrouter", "gpt-4.1"));
+        Tx.run(() -> AgentService.create(helper, "openrouter", "gpt-4.1"));
+        Tx.run(() -> AgentService.create(auditor, "openrouter", "gpt-4.1"));
         var allowlist = Tx.run(() -> ConfigService.get("shell.allowlist"));
         Tx.run(() -> ConfigService.set("shell.allowlist", "sleep,echo"));
         var added = "{\"name\":\"added\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\","
@@ -2400,8 +2439,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             if (mains != null) stopTheMainAgents(mains);
             if (auditors != null) stopTheMainAgents(auditors);
             restoreAllowlist(allowlist);
-            services.SkillPromotionService.deleteRecursive(services.AgentService.workspacePath(helper));
-            services.SkillPromotionService.deleteRecursive(services.AgentService.workspacePath(auditor));
+            SkillPromotionService.deleteRecursive(AgentService.workspacePath(helper));
+            SkillPromotionService.deleteRecursive(AgentService.workspacePath(auditor));
         }
         created(added);
     }
@@ -2503,7 +2542,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
 
     /** The {@code sleep} given {@code seconds} alone, once {@code command}, run as the Main Agent's, started it. */
     private static ProcessHandle startedByTheMainAgent(String command, String seconds) {
-        return startedBy(models.Agent.MAIN_AGENT_NAME, command, seconds);
+        return startedBy(Agent.MAIN_AGENT_NAME, command, seconds);
     }
 
     /** The {@code sleep} given {@code seconds} alone, once {@code command}, run as agent {@code agent}'s, started it. */
@@ -2511,7 +2550,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var args = new JsonObject();
         args.addProperty("command", command);
         ShellExecTool.callWithSentinelGraceForTest(FIXTURE_GRACE, () -> Tx.run(() -> ToolContext.withScope(null, null,
-                () -> new ShellExecTool().execute(args.toString(), models.Agent.findByName(agent)))));
+                () -> new ShellExecTool().execute(args.toString(), Agent.findByName(agent)))));
         return await(command + " starting sleep " + seconds).atMost(Duration.ofSeconds(10))
                 .until(() -> ProcessHandle.allProcesses()
                         .filter(h -> h.info().command().map(c -> c.endsWith("/sleep")).orElse(false)
@@ -2535,45 +2574,45 @@ class ApiMcpServersControllerTest extends FunctionalTest {
 
     /** JF-797: on macOS, where Seatbelt holds every project file, no save records one or asks to confirm one. */
     @Test
-    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.MAC)
+    @EnabledOnOs(OS.MAC)
     void onMacNoSaveRecordsAProjectFileOrAsksToConfirmOne() throws Exception {
         login();
-        var project = utils.SandboxHiddenRoots.canonical(java.nio.file.Files.createTempDirectory("jf797-project-"));
+        var project = SandboxHiddenRoots.canonical(Files.createTempDirectory("jf797-project-"));
         try {
-            java.nio.file.Files.writeString(project.resolve("pyproject.toml"), "");
+            Files.writeString(project.resolve("pyproject.toml"), "");
             var id = created("{\"name\":\"uv-server\",\"enabled\":false," + uvServer(project) + ",\"mayOpenApps\":true}")
                     .get("id").getAsLong();
             assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"enabled\":true}"));
             assertNull(Tx.run(() -> McpServer.<McpServer>findById(id).savedProjectFiles));
         } finally {
-            services.SkillPromotionService.deleteRecursive(project);
+            SkillPromotionService.deleteRecursive(project);
         }
     }
 
-    private static final com.google.gson.Gson GSON = new com.google.gson.Gson();
+    private static final Gson GSON = new Gson();
 
     /**
      * The project files the host itself holds where {@link #uvServer} starts in {@code project}, in the folders above
      * JClaw's own, read before the test makes any there: each test's first save confirms them with its own.
      */
-    private static List<String> hostFiles(java.nio.file.Path project) {
+    private static List<String> hostFiles(Path project) {
         var row = new McpServer();
         row.name = "host-files";
         row.transport = McpServer.Transport.STDIO;
         row.configJson = "{\"command\":\"uvx\",\"args\":[\"--python\",\"/usr/bin/python3\",\"--directory\",\""
                 + project + "\",\"a-mcp\"]}";
         row.mayOpenApps = true;
-        var record = mcp.LoosenedServerPrograms.recordFor(row);
+        var record = LoosenedServerPrograms.recordFor(row);
         return record == null ? List.of() : List.copyOf(JsonParser.parseString(record).getAsJsonObject().keySet());
     }
 
-    private static String uvServer(java.nio.file.Path project) {
+    private static String uvServer(Path project) {
         return "\"transport\":\"STDIO\",\"command\":\"uvx\",\"args\":[\"--python\",\"/usr/bin/python3\","
                 + "\"--directory\",\"" + project + "\",\"a-mcp\"]";
     }
 
     private static List<String> paths(JsonObject body) {
-        var paths = new java.util.ArrayList<String>();
+        var paths = new ArrayList<String>();
         body.getAsJsonArray("paths").forEach(p -> paths.add(p.getAsString()));
         return paths;
     }
@@ -2584,16 +2623,16 @@ class ApiMcpServersControllerTest extends FunctionalTest {
      * appeared since the operator's save, which the Main Agent switching the server on does not record.
      */
     @Test
-    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    @EnabledOnOs(OS.LINUX)
     void onLinuxALoosenedServersRefusedStartIsItsConnectionError() throws Exception {
         login();
-        var tree = utils.SandboxHiddenRoots.canonical(java.nio.file.Files.createTempDirectory("jf797-api-"));
+        var tree = SandboxHiddenRoots.canonical(Files.createTempDirectory("jf797-api-"));
         try {
-            var real = java.nio.file.Files.createDirectories(tree.resolve("real")).resolve("server");
-            java.nio.file.Files.writeString(real, "#!/bin/sh\n");
-            java.nio.file.Files.setPosixFilePermissions(real, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
-            var link = java.nio.file.Files.createSymbolicLink(
-                    java.nio.file.Files.createDirectories(tree.resolve("bin")).resolve("server"), real);
+            var real = Files.createDirectories(tree.resolve("real")).resolve("server");
+            Files.writeString(real, "#!/bin/sh\n");
+            Files.setPosixFilePermissions(real, PosixFilePermissions.fromString("rwxr-xr-x"));
+            var link = Files.createSymbolicLink(
+                    Files.createDirectories(tree.resolve("bin")).resolve("server"), real);
             created("{\"name\":\"linked\",\"enabled\":true,\"transport\":\"STDIO\",\"command\":\"" + link
                     + "\",\"runUnfenced\":true}");
             var linkRefused = "transport build failed: MCP server 'linked' is not started: what it starts goes through a"
@@ -2604,12 +2643,12 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             awaitCommitted(() -> linkRefused.equals(McpConnectionManager.lastError("linked")),
                     () -> "lastError: " + McpConnectionManager.lastError("linked"));
 
-            var project = java.nio.file.Files.createDirectories(tree.resolve("project"));
+            var project = Files.createDirectories(tree.resolve("project"));
             var id = created("{\"name\":\"uv-server\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"uvx\","
                     + "\"args\":[\"--python\",\"/usr/bin/python3\",\"--directory\",\"" + project + "\",\"a-mcp\"],"
                     + "\"runUnfenced\":true,"
                     + "\"acceptProjectFiles\":" + GSON.toJson(hostFiles(project)) + "}").get("id").getAsLong();
-            var pyproject = java.nio.file.Files.writeString(project.resolve("pyproject.toml"), "");
+            var pyproject = Files.writeString(project.resolve("pyproject.toml"), "");
             clearCookies();
             var main = new MainCaller(mainAgentId(), AuthFixture.seedBearerToken());
             assertIsOk(main.call(r -> PUT(r, "/api/mcp-servers/" + id, "application/json", "{\"enabled\":true}")));
@@ -2621,21 +2660,21 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             awaitCommitted(() -> Tx.run(() -> appeared.equals(McpServer.<McpServer>findById(id).lastError)),
                     "the server's row never held the error the Settings page shows");
         } finally {
-            services.SkillPromotionService.deleteRecursive(tree);
+            SkillPromotionService.deleteRecursive(tree);
         }
     }
 
     /** The paths under {@code folder} the server's record holds, once a fresh Tx sees them as {@code expected}. */
-    private static void assertRecorded(List<String> expected, long id, java.nio.file.Path folder, String message) {
+    private static void assertRecorded(List<String> expected, long id, Path folder, String message) {
         awaitCommitted(() -> expected.equals(recordedUnder(id, folder)),
                 () -> message + ": " + recordedUnder(id, folder));
         assertEquals(expected, recordedUnder(id, folder), message);
     }
 
-    private static List<String> recordedUnder(long id, java.nio.file.Path folder) {
+    private static List<String> recordedUnder(long id, Path folder) {
         var record = Tx.run(() -> McpServer.<McpServer>findById(id).savedProjectFiles);
         if (record == null) return List.of("no record");
-        var paths = new java.util.ArrayList<String>();
+        var paths = new ArrayList<String>();
         JsonParser.parseString(record).getAsJsonObject().keySet().forEach(p -> {
             if (p.startsWith(folder + "/")) paths.add(p);
         });
@@ -2660,9 +2699,9 @@ class ApiMcpServersControllerTest extends FunctionalTest {
 
     /** The row's stored config once a fresh Tx sees the update that renamed it to {@code name}. */
     private static String storedConfig(long id, String name) {
-        awaitCommitted(() -> name.equals(Tx.run(() -> models.McpServer.<models.McpServer>findById(id).name)),
+        awaitCommitted(() -> name.equals(Tx.run(() -> McpServer.<McpServer>findById(id).name)),
                 "the update never became visible to a fresh Tx");
-        return Tx.run(() -> models.McpServer.<models.McpServer>findById(id).configJson);
+        return Tx.run(() -> McpServer.<McpServer>findById(id).configJson);
     }
 
     private String createHttpServer(String name, String url, boolean enabled) {
@@ -2670,7 +2709,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 {"name":"%s","enabled":%s,"transport":"HTTP","url":"%s"}
                 """.formatted(name, enabled, url));
         assertIsOk(resp);
-        var matcher = java.util.regex.Pattern.compile("\"id\":(\\d+)").matcher(getContent(resp));
+        var matcher = Pattern.compile("\"id\":(\\d+)").matcher(getContent(resp));
         return matcher.find() ? matcher.group(1) : null;
     }
 
@@ -2678,12 +2717,12 @@ class ApiMcpServersControllerTest extends FunctionalTest {
      *  10s — then returns; fails with {@code msg} if it never does. Defends against
      *  the rare cross-connection commit-visibility lag (a commit not yet visible
      *  to another connection). Normally returns on the first read with no pause. */
-    private static void awaitCommitted(java.util.concurrent.Callable<Boolean> cond, String msg) {
+    private static void awaitCommitted(Callable<Boolean> cond, String msg) {
         awaitCommitted(cond, () -> msg);
     }
 
-    private static void awaitCommitted(java.util.concurrent.Callable<Boolean> cond,
-                                       java.util.function.Supplier<String> msg) {
+    private static void awaitCommitted(Callable<Boolean> cond,
+                                       Supplier<String> msg) {
         // 10s, not 2s (JCLAW-615 follow-up): the barrier polls every 10ms and
         // returns on the first success, so a generous deadline costs nothing
         // when timing is healthy — but 2s expired on a heavily loaded box.
@@ -2694,11 +2733,11 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     /** What stop()'s cleanup left behind. It logs and swallows a failed delete, and skips the sweep while
      *  EventLogger's shutdown latch is set (JCLAW-1454), so a timeout names which it was. */
     private static String cleanupDiagnostics() {
-        services.EventLogger.flush();
-        boolean latchSet = services.EventLogger.isShuttingDown();
+        EventLogger.flush();
+        boolean latchSet = EventLogger.isShuttingDown();
         return Tx.run(() -> {
             // clearAllowlistAndAudit saves its audit row directly, bypassing EventLogger, so only the table holds it.
-            java.util.List<models.EventLog> events = models.EventLog.find("category = ?1 and message like ?2",
+            List<EventLog> events = EventLog.find("category = ?1 and message like ?2",
                     "MCP_TOOL_UNREGISTER", "%'clean'%").fetch();
             return "rows left %d, unregister events %s, shutdown latch set %s".formatted(
                     AgentSkillAllowedTool.count("skillName = ?1", "mcp:clean"),

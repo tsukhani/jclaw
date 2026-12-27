@@ -27,6 +27,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -87,12 +88,12 @@ class StealthBrowserTest extends UnitTest {
     void theSidecarsProxyCheckIsNoMorePermissiveThanTheProviderGuard() throws Exception {
         // JCLAW-1271: the operator's proxy is judged on the provider rule, not the public one,
         // so loopback and the LAN pass and only link-local, multicast and unspecified do not.
-        var table = new java.util.ArrayList<>(ADDRESSES);
+        var table = new ArrayList<>(ADDRESSES);
         // IPv4 written as IPv6: Java unwraps these to v4, so the Python side must block them too.
         table.addAll(List.of("::ffff:169.254.169.254", "::ffff:224.0.0.1", "::ffff:0.0.0.0", "::ffff:10.0.0.1"));
         for (var relative : List.of("sidecar/stealth/ssrf.py", "sidecar/fetch/ssrf.py")) {
             var script = new File(Play.applicationPath, relative);
-            var cmd = new java.util.ArrayList<>(List.of("python3", "-c", """
+            var cmd = new ArrayList<>(List.of("python3", "-c", """
                     import sys, json
                     sys.path.insert(0, sys.argv[1])
                     from ssrf import is_allowed_proxy_ip
@@ -125,7 +126,7 @@ class StealthBrowserTest extends UnitTest {
     private static void assertGuardIsNoMorePermissiveThanJava(File script) throws Exception {
         assertTrue(script.isFile(), script + " missing — a sidecar's guard has moved or gone");
 
-        var cmd = new java.util.ArrayList<>(List.of("python3", "-c", """
+        var cmd = new ArrayList<>(List.of("python3", "-c", """
                 import sys, json
                 sys.path.insert(0, sys.argv[1])
                 from ssrf import is_public_ip

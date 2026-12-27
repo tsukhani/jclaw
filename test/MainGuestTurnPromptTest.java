@@ -36,6 +36,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 /**
  * JF-1060: main's memories and USER.md are the operator's, so a guest's turn of main is sent neither: no core
@@ -294,7 +296,7 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
 
         var names = breakdown.sections().stream().map(SystemPromptAssembler.PromptBreakdown.Entry::name).toList();
         assertEquals(ALL_PERSONA, names.stream().filter(PERSONA::containsKey).toList());
-        assertEquals(1, java.util.Collections.frequency(names, "Core Memories"), names.toString());
+        assertEquals(1, Collections.frequency(names, "Core Memories"), names.toString());
     }
 
     // ── a task fire of main is a guest's when it is not offered the owner-only tools (JF-148) ──
@@ -529,7 +531,7 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
     /** This test's skills that {@code system} lists, in order. */
     private static List<String> testSkillsListed(String system) {
         var listed = new ArrayList<String>();
-        var matcher = java.util.regex.Pattern.compile("<name>(jf1065-[a-z]+)</name>").matcher(system);
+        var matcher = Pattern.compile("<name>(jf1065-[a-z]+)</name>").matcher(system);
         while (matcher.find()) listed.add(matcher.group(1));
         return listed;
     }

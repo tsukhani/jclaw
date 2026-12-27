@@ -16,6 +16,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import static com.google.gson.JsonParser.parseString;
 
@@ -31,7 +32,7 @@ class ChromeBridgeSocketTest extends FunctionalTest {
     /** Collects every frame the server sends, and a marker when it closes the socket. */
     private static final class Frames implements WebSocket.Listener {
         final BlockingQueue<String> queue = new LinkedBlockingQueue<>();
-        volatile java.util.function.Function<JsonObject, String> responder = _ -> null;
+        volatile Function<JsonObject, String> responder = _ -> null;
 
         @Override
         public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {

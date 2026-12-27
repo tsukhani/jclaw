@@ -1,14 +1,20 @@
 import agents.AgentRunner;
+import agents.CancellationManager;
+import agents.ContextWindowManager;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderConfig;
 import llm.OpenAiProvider;
+import models.Agent;
+import models.Conversation;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Context-window trimming, the DEFAULT_MAX_TOOL_ROUNDS range and cancelledReturn's fallback.
@@ -21,15 +27,15 @@ class StreamingToolRoundTest extends UnitTest {
         // honor conversation-scoped model overrides. Pass null here — tests
         // that care about override behavior use the AgentRunnerUsageTest
         // suite instead.
-        var method = agents.ContextWindowManager.class.getDeclaredMethod("trimToContextWindow",
-                List.class, models.Agent.class, models.Conversation.class, LlmProvider.class);
+        var method = ContextWindowManager.class.getDeclaredMethod("trimToContextWindow",
+                List.class, Agent.class, Conversation.class, LlmProvider.class);
         method.setAccessible(true);
 
         // Create a provider with a very small context window
         var provider = new OpenAiProvider(new ProviderConfig("test", "http://test", "key",
                 List.of(new ModelInfo("model-1", "Model 1", 10, 100, false)))); // 10 tokens max
 
-        var agent = new models.Agent();
+        var agent = new Agent();
         agent.name = "trim-test";
         agent.modelId = "model-1";
 
@@ -50,15 +56,15 @@ class StreamingToolRoundTest extends UnitTest {
 
     @Test
     void trimToContextWindowNoOpWhenFits() throws Exception {
-        var method = agents.ContextWindowManager.class.getDeclaredMethod("trimToContextWindow",
-                List.class, models.Agent.class, models.Conversation.class, LlmProvider.class);
+        var method = ContextWindowManager.class.getDeclaredMethod("trimToContextWindow",
+                List.class, Agent.class, Conversation.class, LlmProvider.class);
         method.setAccessible(true);
 
         // Large context window — nothing should be trimmed
         var provider = new OpenAiProvider(new ProviderConfig("test", "http://test", "key",
                 List.of(new ModelInfo("model-1", "Model 1", 100000, 100, false))));
 
-        var agent = new models.Agent();
+        var agent = new Agent();
         agent.name = "no-trim-test";
         agent.modelId = "model-1";
 
@@ -88,17 +94,17 @@ class StreamingToolRoundTest extends UnitTest {
 
     // === cancelledReturn: cancellation early-exit fallback resolution ===
 
-    private static java.lang.reflect.Method cancelledReturnMethod() throws Exception {
+    private static Method cancelledReturnMethod() throws Exception {
         // JCLAW-299 Phase 2: cancelledReturn lives on agents.CancellationManager
         // now. Reflection target moved here; signature and semantics preserved.
-        var m = agents.CancellationManager.class.getDeclaredMethod("cancelledReturn",
+        var m = CancellationManager.class.getDeclaredMethod("cancelledReturn",
                 String.class, List.class, String.class,
-                AgentRunner.StreamingCallbacks.class, models.Agent.class, int.class);
+                AgentRunner.StreamingCallbacks.class, Agent.class, int.class);
         m.setAccessible(true);
         return m;
     }
 
-    private static AgentRunner.StreamingCallbacks recordingCallbacks(java.util.concurrent.atomic.AtomicReference<String> emitted) {
+    private static AgentRunner.StreamingCallbacks recordingCallbacks(AtomicReference<String> emitted) {
         return new AgentRunner.StreamingCallbacks(
                 _ -> {}, emitted::set, _ -> {}, _ -> {}, _ -> {}, _ -> {}, _ -> {}, () -> {});
     }
@@ -108,9 +114,9 @@ class StreamingToolRoundTest extends UnitTest {
         // When the round-1 model emitted a preamble before the tool calls
         // ("Looking that up for you…"), the user already saw it streamed.
         // A cancellation must not replace it with a "(canceled)" marker.
-        var emitted = new java.util.concurrent.atomic.AtomicReference<String>();
+        var emitted = new AtomicReference<String>();
         var cb = recordingCallbacks(emitted);
-        var agent = new models.Agent();
+        var agent = new Agent();
         agent.name = "test-agent";
 
         var result = (String) cancelledReturnMethod().invoke(null,
@@ -126,9 +132,9 @@ class StreamingToolRoundTest extends UnitTest {
         // returning "" was the silent-data-loss path. Emit a labeled fallback
         // instead so the persisted assistant row is non-empty and the user
         // sees what happened.
-        var emitted = new java.util.concurrent.atomic.AtomicReference<String>();
+        var emitted = new AtomicReference<String>();
         var cb = recordingCallbacks(emitted);
-        var agent = new models.Agent();
+        var agent = new Agent();
         agent.name = "test-agent";
 
         var result = (String) cancelledReturnMethod().invoke(null,
@@ -142,9 +148,9 @@ class StreamingToolRoundTest extends UnitTest {
 
     @Test
     void cancelledReturnTreatsNullAndBlankAsEmpty() throws Exception {
-        var emitted1 = new java.util.concurrent.atomic.AtomicReference<String>();
-        var emitted2 = new java.util.concurrent.atomic.AtomicReference<String>();
-        var agent = new models.Agent();
+        var emitted1 = new AtomicReference<String>();
+        var emitted2 = new AtomicReference<String>();
+        var agent = new Agent();
         agent.name = "test-agent";
 
         var nullResult = (String) cancelledReturnMethod().invoke(null,
@@ -164,9 +170,9 @@ class StreamingToolRoundTest extends UnitTest {
         // cancellation must not have those images dropped — they're already
         // committed to the conversation history and the user expects to see
         // them in the assistant bubble.
-        var emitted = new java.util.concurrent.atomic.AtomicReference<String>();
+        var emitted = new AtomicReference<String>();
         var cb = recordingCallbacks(emitted);
-        var agent = new models.Agent();
+        var agent = new Agent();
         agent.name = "test-agent";
 
         var images = List.of("![screenshot](attachments/abc123.png)");

@@ -1,13 +1,20 @@
 import memory.MemoryStoreFactory;
+import models.Agent;
+import models.Memory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Cookie;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.AgentService;
 import services.Tx;
 
+import java.io.ByteArrayInputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
 /**
  * JCLAW-707 branch-coverage companion for {@code ApiMemoryController}. The
@@ -52,9 +59,9 @@ class ApiMemoryControllerCoverageTest extends FunctionalTest {
 
     private String seedMemory(String agentName, String text, String category, double importance) {
         return Tx.run(() -> {
-            models.Agent agent = models.Agent.find("name = ?1", agentName).first();
+            Agent agent = Agent.find("name = ?1", agentName).first();
             if (agent == null) {
-                agent = services.AgentService.create(agentName, "openrouter", "gpt-4.1");
+                agent = AgentService.create(agentName, "openrouter", "gpt-4.1");
             }
             return MemoryStoreFactory.get().store(String.valueOf(agent.id), text, category, importance);
         });
@@ -150,7 +157,7 @@ class ApiMemoryControllerCoverageTest extends FunctionalTest {
                 "category must normalize to lowercase: " + getContent(resp));
 
         var stored = Tx.run(() -> {
-            models.Memory m = models.Memory.findById(Long.parseLong(memId));
+            Memory m = Memory.findById(Long.parseLong(memId));
             return m.category + "|" + m.importance;
         });
         assertEquals("core|0.6", stored, "both category and importance must persist");
@@ -188,20 +195,20 @@ class ApiMemoryControllerCoverageTest extends FunctionalTest {
 
     /** DELETE-with-body helper — Play's DELETE helper drops the body, so mirror
      *  the makeRequest workaround the primary memory suite uses. */
-    private static play.mvc.Http.Response deleteWithJsonBody(String url, String json) {
+    private static Response deleteWithJsonBody(String url, String json) {
         var req = newRequest();
         req.method = "DELETE";
         req.contentType = "application/json";
         req.url = url;
         req.path = url;
         req.querystring = "";
-        req.body = new java.io.ByteArrayInputStream(
-                json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(
+                json.getBytes(StandardCharsets.UTF_8));
         try {
-            var f = play.test.FunctionalTest.class.getDeclaredField("savedCookies");
+            var f = FunctionalTest.class.getDeclaredField("savedCookies");
             f.setAccessible(true);
             @SuppressWarnings("unchecked")
-            var cookies = (java.util.Map<String, play.mvc.Http.Cookie>) f.get(null);
+            var cookies = (Map<String, Cookie>) f.get(null);
             if (cookies != null) req.cookies = cookies;
         } catch (Exception _) {
             // fall through — an unauthenticated DELETE surfaces as 401

@@ -18,6 +18,7 @@ import services.browser.ScriptNode.Host;
 import services.browser.ScriptNode.Ready;
 import services.browser.ScriptNode.Refused;
 import services.browser.ScriptNode.Source;
+import utils.GsonHolder;
 import utils.HttpFactories;
 
 import java.io.ByteArrayOutputStream;
@@ -405,7 +406,7 @@ class ScriptNodeTest extends UnitTest {
     }
 
     private static String js(Path p) {
-        return utils.GsonHolder.GSON.toJson(p.toString());
+        return GsonHolder.GSON.toJson(p.toString());
     }
 
     private Host host(Map<String, String> env, String driverKey) {

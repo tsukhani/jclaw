@@ -1,6 +1,9 @@
 import agents.SkillLoader;
 import agents.ToolRegistry;
+import agents.TruncationDiagnostics;
+import llm.LlmTypes.ToolDef;
 import models.Agent;
+import models.AgentToolConfig;
 import models.Task;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -10,15 +13,24 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import play.test.Fixtures;
 import services.AgentService;
+import services.LoadTestRunner;
 import tools.CheckListTool;
+import tools.DocumentsTool;
 import tools.FileSystemTools;
 import tools.TaskTool;
 import tools.WebFetchTool;
+import utils.ToolErrorTemplates;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -35,7 +47,7 @@ class ToolSystemTest extends TransactionalUnitTest {
         // stub here with no restore anywhere, so from its first test onward every
         // other class in the JVM saw a registry missing exec, message, ccr_retrieve
         // and the rest. That is what failed the suite on the v0.17.18 push.
-        ToolRegistryFixture.publishForTest(java.util.List.of(
+        ToolRegistryFixture.publishForTest(List.of(
                 new TaskTool(), new CheckListTool(), new FileSystemTools(),
                 new WebFetchTool()
         ));
@@ -49,11 +61,11 @@ class ToolSystemTest extends TransactionalUnitTest {
 
     /** Publish the base tools plus additional ones for tests that need them. */
     private static void publishWithExtras(ToolRegistry.Tool... extras) {
-        var tools = new java.util.ArrayList<ToolRegistry.Tool>(java.util.List.of(
+        var tools = new ArrayList<ToolRegistry.Tool>(List.of(
                 new TaskTool(), new CheckListTool(), new FileSystemTools(),
                 new WebFetchTool()
         ));
-        java.util.Collections.addAll(tools, extras);
+        Collections.addAll(tools, extras);
         // @AfterEach restores the canonical set, so this only swaps the contents.
         ToolRegistry.publish(tools);
     }
@@ -78,10 +90,10 @@ class ToolSystemTest extends TransactionalUnitTest {
 
     @Test
     void executeToolCatchesExceptions() {
-        ToolRegistry.publish(java.util.List.of(new ToolRegistry.Tool() {
+        ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
             public String name() { return "throwing_tool"; }
             public String description() { return "Throws"; }
-            public java.util.Map<String, Object> parameters() { return java.util.Map.of(); }
+            public Map<String, Object> parameters() { return Map.of(); }
             public String execute(String args, Agent a) { throw new RuntimeException("boom"); }
         }));
         var result = ToolRegistry.execute("throwing_tool", "{}", agent);
@@ -100,10 +112,10 @@ class ToolSystemTest extends TransactionalUnitTest {
     @Test
     void executeToolRejectsTruncatedArgsJson() {
         var sentinel = new boolean[]{false};
-        ToolRegistry.publish(java.util.List.of(new ToolRegistry.Tool() {
+        ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
             public String name() { return "never_called_tool"; }
             public String description() { return "stub"; }
-            public java.util.Map<String, Object> parameters() { return java.util.Map.of(); }
+            public Map<String, Object> parameters() { return Map.of(); }
             public String execute(String args, Agent a) { sentinel[0] = true; return "ok"; }
         }));
         // Args missing the content field and closing brace — same shape the
@@ -118,10 +130,10 @@ class ToolSystemTest extends TransactionalUnitTest {
 
     @Test
     void executeToolRejectsEmptyArgsJson() {
-        ToolRegistry.publish(java.util.List.of(new ToolRegistry.Tool() {
+        ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
             public String name() { return "empty_args_tool"; }
             public String description() { return "stub"; }
-            public java.util.Map<String, Object> parameters() { return java.util.Map.of(); }
+            public Map<String, Object> parameters() { return Map.of(); }
             public String execute(String args, Agent a) { return "ok"; }
         }));
         var result = ToolRegistry.execute("empty_args_tool", "", agent);
@@ -135,11 +147,11 @@ class ToolSystemTest extends TransactionalUnitTest {
         // Anthropic-native "max_tokens" must trip the truncation path — the
         // second was added to fix OpenRouter's Bedrock route, which passes
         // the Anthropic spelling through verbatim.
-        assertTrue(agents.TruncationDiagnostics.isTruncationFinish("length"));
-        assertTrue(agents.TruncationDiagnostics.isTruncationFinish("max_tokens"));
-        assertFalse(agents.TruncationDiagnostics.isTruncationFinish("stop"));
-        assertFalse(agents.TruncationDiagnostics.isTruncationFinish("tool_calls"));
-        assertFalse(agents.TruncationDiagnostics.isTruncationFinish(null));
+        assertTrue(TruncationDiagnostics.isTruncationFinish("length"));
+        assertTrue(TruncationDiagnostics.isTruncationFinish("max_tokens"));
+        assertFalse(TruncationDiagnostics.isTruncationFinish("stop"));
+        assertFalse(TruncationDiagnostics.isTruncationFinish("tool_calls"));
+        assertFalse(TruncationDiagnostics.isTruncationFinish(null));
     }
 
     // --- TaskTool ---
@@ -357,13 +369,13 @@ class ToolSystemTest extends TransactionalUnitTest {
         // readFile caps at 1 MB; larger files must be rejected with a pointer
         // to the documents tool instead of silently truncating (which would
         // feed the agent half a file and make diffs nonsensical).
-        var workspace = services.AgentService.workspacePath(agent.name);
+        var workspace = AgentService.workspacePath(agent.name);
         var bigFile = workspace.resolve("huge.txt");
-        java.nio.file.Files.createDirectories(workspace);
+        Files.createDirectories(workspace);
         // 1_048_577 bytes = 1 MB + 1
         var content = new byte[1_048_577];
-        java.util.Arrays.fill(content, (byte) 'A');
-        java.nio.file.Files.write(bigFile, content);
+        Arrays.fill(content, (byte) 'A');
+        Files.write(bigFile, content);
         try {
             var result = ToolRegistry.execute("filesystem",
                     """
@@ -376,7 +388,7 @@ class ToolSystemTest extends TransactionalUnitTest {
             assertTrue(result.contains("documents"),
                     "error must point the agent at the documents tool");
         } finally {
-            java.nio.file.Files.deleteIfExists(bigFile);
+            Files.deleteIfExists(bigFile);
         }
     }
 
@@ -425,7 +437,7 @@ class ToolSystemTest extends TransactionalUnitTest {
         // workspace via writeFile + appendFile, then render once through the
         // documents tool. Proves the source path is read, the target is
         // written, and the non-conflict auto-rename still applies.
-        publishWithExtras(new tools.DocumentsTool());
+        publishWithExtras(new DocumentsTool());
         ToolRegistry.execute("filesystem",
                 """
                 {"action": "writeFile", "path": "draft.md", "content": "# Title\\n\\nPart one.\\n"}
@@ -451,7 +463,7 @@ class ToolSystemTest extends TransactionalUnitTest {
 
     @Test
     void documentsAppendBuildsDraft() {
-        publishWithExtras(new tools.DocumentsTool());
+        publishWithExtras(new DocumentsTool());
         var r1 = ToolRegistry.execute("documents",
                 """
                 {"action": "appendDocument", "path": "play.md", "content": "# Act 1\\n"}
@@ -472,7 +484,7 @@ class ToolSystemTest extends TransactionalUnitTest {
 
     @Test
     void documentsAppendRejectsBinaryExtension() {
-        publishWithExtras(new tools.DocumentsTool());
+        publishWithExtras(new DocumentsTool());
         var result = ToolRegistry.execute("documents",
                 """
                 {"action": "appendDocument", "path": "Shiva Play.docx", "content": "text"}
@@ -486,7 +498,7 @@ class ToolSystemTest extends TransactionalUnitTest {
     void documentsAppendFileAliasWorks() {
         // The LLM sent "appendFile" to the documents tool in the real failure.
         // Verify the alias routes to the same appendDocument handler.
-        publishWithExtras(new tools.DocumentsTool());
+        publishWithExtras(new DocumentsTool());
         var result = ToolRegistry.execute("documents",
                 """
                 {"action": "appendFile", "path": "notes.md", "content": "hello"}
@@ -496,7 +508,7 @@ class ToolSystemTest extends TransactionalUnitTest {
 
     @Test
     void documentsRenderMissingSourcePath() {
-        publishWithExtras(new tools.DocumentsTool());
+        publishWithExtras(new DocumentsTool());
         var result = ToolRegistry.execute("documents",
                 """
                 {"action": "renderDocument", "path": "out.docx"}
@@ -507,7 +519,7 @@ class ToolSystemTest extends TransactionalUnitTest {
 
     @Test
     void documentsRenderSourcePathNotFound() {
-        publishWithExtras(new tools.DocumentsTool());
+        publishWithExtras(new DocumentsTool());
         var result = ToolRegistry.execute("documents",
                 """
                 {"action": "renderDocument", "sourcePath": "does-not-exist.md", "path": "out.html"}
@@ -552,7 +564,7 @@ class ToolSystemTest extends TransactionalUnitTest {
             assertTrue(result.contains("escapes"), "error must mention escape");
         } finally {
             Files.deleteIfExists(link);
-            Files.walk(outside).sorted(java.util.Comparator.reverseOrder())
+            Files.walk(outside).sorted(Comparator.reverseOrder())
                     .forEach(p -> { try { Files.delete(p); } catch (Exception _) {} });
         }
     }
@@ -682,7 +694,7 @@ class ToolSystemTest extends TransactionalUnitTest {
                  "edits": [{"oldText": "foo", "newText": "bar"}]}
                 """, agent);
 
-        assertEquals(utils.ToolErrorTemplates.render(utils.ToolErrorTemplates.fsEditRejected(
+        assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.fsEditRejected(
                 "edit #1 oldText is not unique (found 3 occurrences at lines [1, 2, 3]). "
                         + "Include more surrounding context to disambiguate.")), result);
         assertEquals("foo\nfoo\nfoo", Files.readString(AgentService.workspacePath(agent.name).resolve("dup.txt")));
@@ -1432,7 +1444,7 @@ class ToolSystemTest extends TransactionalUnitTest {
     private static void deleteDir(Path dir) {
         if (!Files.exists(dir)) return;
         try (var walk = Files.walk(dir)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
                 try { Files.delete(p); } catch (IOException _) {}
             });
         } catch (IOException _) {}
@@ -1449,7 +1461,7 @@ class ToolSystemTest extends TransactionalUnitTest {
         // 2-3 KB tools array prefill, no risk of the model invoking a tool
         // instead of answering the benchmark prompt.
         var loadtestAgent = AgentService.create(
-                services.LoadTestRunner.LOADTEST_AGENT_NAME, "openrouter", "gpt-4.1");
+                LoadTestRunner.LOADTEST_AGENT_NAME, "openrouter", "gpt-4.1");
         try {
             assertTrue(ToolRegistry.getToolDefsForAgent(loadtestAgent).isEmpty(),
                     "loadtest agent must see zero tools so the benchmark stays apples-to-apples");
@@ -1468,7 +1480,7 @@ class ToolSystemTest extends TransactionalUnitTest {
         // The guard takes the offered set as a parameter rather than re-reading
         // per-agent config: tool calls dispatch on their own virtual threads with no
         // JPA transaction open, so a lookup here throws "No active EntityManager".
-        var offered = java.util.Set.<String>of();
+        var offered = Set.<String>of();
         var name = ToolRegistry.listTools().getFirst().name();
 
         var refused = ToolRegistry.executeRich(name, "{}", agent, offered);
@@ -1476,7 +1488,7 @@ class ToolSystemTest extends TransactionalUnitTest {
         assertFalse(refused.dispatched());
         assertTrue(refused.text().contains("is not enabled for this agent"), refused.text());
 
-        var allowed = ToolRegistry.executeRich(name, "{}", agent, java.util.Set.of(name));
+        var allowed = ToolRegistry.executeRich(name, "{}", agent, Set.of(name));
         assertEquals(ToolRegistry.ToolResult.Outcome.DISPATCHED, allowed.outcome(),
                 "an offered tool runs normally");
     }
@@ -1485,7 +1497,7 @@ class ToolSystemTest extends TransactionalUnitTest {
     void anInventedToolNameIsRefusedAsUnknownNotAsNotEnabled() {
         // The two refusals are different findings: one says the model hallucinated,
         // the other says the operator did not grant it.
-        var result = ToolRegistry.executeRich("httpFetch", "{}", agent, java.util.Set.of("web_fetch"));
+        var result = ToolRegistry.executeRich("httpFetch", "{}", agent, Set.of("web_fetch"));
 
         assertEquals(ToolRegistry.ToolResult.Outcome.UNKNOWN_TOOL, result.outcome());
         assertTrue(result.text().contains("Unknown tool"), result.text());
@@ -1549,14 +1561,14 @@ class ToolSystemTest extends TransactionalUnitTest {
 
             // Calibration is additive: the operator grants exactly what a suite needs.
             var granted = ToolRegistry.listTools().getFirst().name();
-            var config = new models.AgentToolConfig();
+            var config = new AgentToolConfig();
             config.agent = evalAgent;
             config.toolName = granted;
             config.enabled = true;
             config.save();
             ToolRegistry.invalidateDisabledToolsCache(evalAgent);
 
-            assertEquals(java.util.List.of(granted),
+            assertEquals(List.of(granted),
                     ToolRegistry.getToolDefsForAgent(evalAgent).stream()
                             .map(def -> def.function().name()).toList(),
                     "only the explicitly granted tool becomes reachable");
@@ -1569,14 +1581,14 @@ class ToolSystemTest extends TransactionalUnitTest {
     void toolsLoadtestAgentSeesOnlyLoadtestSleepAndNothingWhileItIsUnregistered() {
         // An unsaved agent carrying the name: the gate reads only the name, and the fixed-name agent is never seeded.
         var toolsAgent = new Agent();
-        toolsAgent.name = services.LoadTestRunner.LOADTEST_TOOLS_AGENT_NAME;
+        toolsAgent.name = LoadTestRunner.LOADTEST_TOOLS_AGENT_NAME;
         assertEquals(List.of(), toolNames(ToolRegistry.getToolDefsForAgent(toolsAgent)));
 
         publishWithExtras(new ToolRegistry.Tool() {
             @Override public String name() { return "loadtest_sleep"; }
             @Override public String description() { return "Sleeps"; }
-            @Override public java.util.Map<String, Object> parameters() {
-                return java.util.Map.of("type", "object", "properties", java.util.Map.of());
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
             }
             @Override public String execute(String argsJson, Agent agent) { return "slept"; }
         });
@@ -1584,7 +1596,7 @@ class ToolSystemTest extends TransactionalUnitTest {
         assertEquals(List.of("loadtest_sleep"), toolNames(ToolRegistry.getToolDefsForAgent(toolsAgent)));
     }
 
-    private static List<String> toolNames(List<llm.LlmTypes.ToolDef> defs) {
+    private static List<String> toolNames(List<ToolDef> defs) {
         return defs.stream().map(d -> d.function().name()).toList();
     }
 

@@ -3,6 +3,7 @@ package services;
 import com.google.errorprone.annotations.MustBeClosed;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import controllers.ApiAuthController;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import models.Agent;
@@ -1281,7 +1282,7 @@ public final class LoadTestRunner {
         // JCLAW-1034 rejects a cookie whose credential generation does not match, and
         // JCLAW-1159 rejects one with no session id at all — both are refused before any
         // handler runs, so a hand-built cookie without them 401s with nothing logged.
-        controllers.ApiAuthController.stampSessionClaims(data);
+        ApiAuthController.stampSessionClaims(data);
         var sessionData = CookieDataCodec.encode(data);
         var sign = Crypto.sign(sessionData, Play.secretKey.getBytes());
         return "PLAY_SESSION=" + sign + "-" + sessionData;

@@ -1,3 +1,4 @@
+import llm.LlmProvider.LlmException.ClientError;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import llm.ReportedWindows;
@@ -227,8 +228,8 @@ class ModelRouterTest extends UnitTest {
 
     @Test
     void aProviderBenchedForCreditIsSkipped() {
-        SubscriptionUsage.noteFailure(new llm.LlmProvider.LlmException.ClientError("HTTP 402",
-                new utils.LlmErrorTemplates.Failure(utils.LlmErrorTemplates.Remedy.QUOTA_EXHAUSTED, sub, "light", null, null)));
+        SubscriptionUsage.noteFailure(new ClientError("HTTP 402",
+                new Failure(Remedy.QUOTA_EXHAUSTED, sub, "light", null, null)));
         var p = policy(Map.of(TaskClass.CHAT, List.of(new Candidate(sub, "light"), new Candidate(sub2, "light"))));
         var d = route(request(CHAT), p);
         assertEquals(new Target(sub2, "light"), d.primary());

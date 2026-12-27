@@ -2,6 +2,9 @@ import com.github.kagkarlsson.scheduler.task.CompletionHandler;
 import com.github.kagkarlsson.scheduler.task.Execution;
 import com.github.kagkarlsson.scheduler.task.ExecutionContext;
 import com.github.kagkarlsson.scheduler.task.TaskInstance;
+import com.github.kagkarlsson.scheduler.task.helper.CustomTask;
+import com.sun.net.httpserver.HttpServer;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.MessageRole;
 import models.Task;
@@ -15,8 +18,10 @@ import play.test.Fixtures;
 import services.ConfigService;
 import services.EventLogger;
 import services.TaskExecutionHandler;
+import services.TaskSchedulingService;
 import services.Tx;
 
+import java.net.InetSocketAddress;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -60,14 +65,14 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 class TaskFireFunctionalTest extends TransactionalUnitTest {
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private int port;
 
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     @AfterEach
@@ -275,7 +280,7 @@ class TaskFireFunctionalTest extends TransactionalUnitTest {
         // The pause call's Tx.run nests in this thread's outer tx; commit
         // + begin so the lambda's VT thread sees paused=true on its next
         // Task.findById read.
-        services.TaskSchedulingService.pause(task.id);
+        TaskSchedulingService.pause(task.id);
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
         JPA.em().clear();
@@ -295,7 +300,7 @@ class TaskFireFunctionalTest extends TransactionalUnitTest {
                 "fire 2 (paused) must not emit a new TASK_COMPLETED");
 
         // === Resume via the service ===
-        services.TaskSchedulingService.resume(task.id);
+        TaskSchedulingService.resume(task.id);
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
         JPA.em().clear();
@@ -318,7 +323,7 @@ class TaskFireFunctionalTest extends TransactionalUnitTest {
      * extracted as a helper because the pause/resume test fires three
      * times across one method.
      */
-    private static CompletionHandler<Void> driveFire(com.github.kagkarlsson.scheduler.task.helper.CustomTask<Void> dbTask,
+    private static CompletionHandler<Void> driveFire(CustomTask<Void> dbTask,
                                    TaskInstance<Void> instance) throws Exception {
         var ctx = new ExecutionContext(null,
                 new Execution(Instant.now(), instance), null, null);
@@ -479,8 +484,8 @@ class TaskFireFunctionalTest extends TransactionalUnitTest {
     }
 
     private void startLlmServer(String staticResponse) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             LlmReplyFixture.send(exchange, staticResponse);
         });
@@ -493,7 +498,7 @@ class TaskFireFunctionalTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static String simpleResponse(String content) {

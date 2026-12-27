@@ -74,6 +74,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
@@ -2532,12 +2533,12 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     private String runContinuation(LlmProvider primary, LlmProvider.Fallback fallback,
-                                   java.util.function.Consumer<String> statuses) throws Exception {
+                                   Consumer<String> statuses) throws Exception {
         return runContinuation(primary, fallback, statuses, history());
     }
 
     private String runContinuation(LlmProvider primary, LlmProvider.Fallback fallback,
-                                   java.util.function.Consumer<String> statuses, List<ChatMessage> history)
+                                   Consumer<String> statuses, List<ChatMessage> history)
             throws Exception {
         var agent = persistAgent(primary.config().name(), null);
         var convo = conversation(agent, "web");

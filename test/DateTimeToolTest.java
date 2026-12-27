@@ -6,6 +6,11 @@ import play.test.Fixtures;
 import services.AgentService;
 import tools.DateTimeTool;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+
 class DateTimeToolTest extends TransactionalUnitTest {
 
     private DateTimeTool tool;
@@ -220,12 +225,12 @@ class DateTimeToolTest extends TransactionalUnitTest {
 
     // ==================== Helpers ====================
 
-    private static void deleteDir(java.nio.file.Path dir) {
-        if (!java.nio.file.Files.exists(dir)) return;
-        try (var walk = java.nio.file.Files.walk(dir)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
-                try { java.nio.file.Files.delete(p); } catch (java.io.IOException _) {}
+    private static void deleteDir(Path dir) {
+        if (!Files.exists(dir)) return;
+        try (var walk = Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try { Files.delete(p); } catch (IOException _) {}
             });
-        } catch (java.io.IOException _) {}
+        } catch (IOException _) {}
     }
 }

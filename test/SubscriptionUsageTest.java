@@ -35,6 +35,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -306,7 +307,7 @@ class SubscriptionUsageTest extends UnitTest {
         var snapshot = HttpFactories.callWith(routed(body, HISTORY_BODY, new CopyOnWriteArrayList<>()),
                 () -> SubscriptionUsage.refreshNow(ollamaCloud()));
         assertNotNull(snapshot);
-        assertEquals(java.util.Set.of("weekly"), snapshot.windows().keySet());
+        assertEquals(Set.of("weekly"), snapshot.windows().keySet());
         assertEquals(0.753, snapshot.windows().get("weekly"), 1e-9);
         assertEquals(Map.of(), snapshot.resetsAt());
         assertNull(snapshot.credit(), "an empty purchased object is no credit");

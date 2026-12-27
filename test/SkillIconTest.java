@@ -6,6 +6,8 @@ import services.AgentService;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Comparator;
+import java.util.List;
 
 /**
  * Covers JCLAW-71's skill-icon behavior: frontmatter parsing, backward
@@ -46,7 +48,7 @@ class SkillIconTest extends TransactionalUnitTest {
     @Test
     void defaultIconAppearsWhenSkillHasNone() {
         var info = new SkillLoader.SkillInfo("plain", "no icon", Paths.get("plain/SKILL.md"));
-        var xml = SkillLoader.formatSkillsXml(java.util.List.of(info), true);
+        var xml = SkillLoader.formatSkillsXml(List.of(info), true);
         assertTrue(xml.contains("<icon>" + SkillLoader.DEFAULT_SKILL_ICON + "</icon>"),
                 "default 🎯 icon substituted into skill XML when frontmatter omits it");
     }
@@ -55,9 +57,9 @@ class SkillIconTest extends TransactionalUnitTest {
     void explicitIconOverridesDefault() {
         var info = new SkillLoader.SkillInfo(
                 "sky-blue", "Explain why the sky is blue", Paths.get("sky-blue/SKILL.md"),
-                java.util.List.of(), false, "0.0.0",
-                java.util.List.of(), "", "🧠", java.util.List.of());
-        var xml = SkillLoader.formatSkillsXml(java.util.List.of(info), true);
+                List.of(), false, "0.0.0",
+                List.of(), "", "🧠", List.of());
+        var xml = SkillLoader.formatSkillsXml(List.of(info), true);
         assertTrue(xml.contains("<icon>🧠</icon>"));
         assertFalse(xml.contains(SkillLoader.DEFAULT_SKILL_ICON));
     }
@@ -67,7 +69,7 @@ class SkillIconTest extends TransactionalUnitTest {
         // Backward compat: call sites that haven't been updated should compile
         // and produce a SkillInfo with icon() == "".
         var info = new SkillLoader.SkillInfo("old", "legacy caller", Paths.get("old/SKILL.md"),
-                java.util.List.of(), false, "0.0.0");
+                List.of(), false, "0.0.0");
         assertEquals("", info.icon());
     }
 
@@ -113,7 +115,7 @@ class SkillIconTest extends TransactionalUnitTest {
     private static void deleteDir(Path dir) {
         if (!Files.exists(dir)) return;
         try (var stream = Files.walk(dir)) {
-            stream.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+            stream.sorted(Comparator.reverseOrder()).forEach(p -> {
                 try { Files.deleteIfExists(p); } catch (Exception _) {}
             });
         } catch (Exception _) {}

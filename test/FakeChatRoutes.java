@@ -4,6 +4,7 @@ import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
+import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import okio.Buffer;
@@ -308,7 +309,7 @@ final class FakeChatRoutes implements Interceptor {
         sink.flush();
     }
 
-    private static JsonObject bodyOf(okhttp3.Request request) throws IOException {
+    private static JsonObject bodyOf(Request request) throws IOException {
         var buffer = new Buffer();
         if (request.body() != null) request.body().writeTo(buffer);
         return JsonParser.parseString(buffer.readUtf8()).getAsJsonObject();

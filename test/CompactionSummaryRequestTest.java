@@ -6,8 +6,10 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmTypes.ModelInfo;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -37,9 +39,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.IntFunction;
 
 /**
@@ -73,7 +77,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         try {
             if (llmServer != null) llmServer.stop(0);
             for (var key : List.of("baseUrl", "apiKey", "models")) ConfigService.delete("provider." + PROVIDER + "." + key);
-            llm.ProviderRegistry.refresh();
+            ProviderRegistry.refresh();
             CircuitBreakers.remove(PROVIDER);
         } finally {
             CompactionDefaults.reset();
@@ -411,7 +415,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
     private static SessionCompactor.CompactionResult compactAsTheGateDoes(Agent agent, Conversation convo) {
         var fresh = Tx.run(() -> (Agent) Agent.findById(agent.id));
         var conv = Tx.run(() -> (Conversation) Conversation.findById(convo.id));
-        var own = new SummaryModels.Choice(llm.ProviderRegistry.get(PROVIDER), MODEL);
+        var own = new SummaryModels.Choice(ProviderRegistry.get(PROVIDER), MODEL);
         var summary = SummaryModels.resolve(fresh, conv, () -> own, "web");
         var turn = CompactionGate.nextTurnRequest(fresh, convo.id);
         assertNotNull(turn);
@@ -482,7 +486,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
     }
 
     /** A provider answering each request by what it asks, for a turn and a summary that run at the same time. */
-    private void startProviderBy(java.util.function.Function<JsonObject, String> replyFor) throws Exception {
+    private void startProviderBy(Function<JsonObject, String> replyFor) throws Exception {
         serve(exchange -> {
             var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             var request = JsonParser.parseString(body).getAsJsonObject();
@@ -492,7 +496,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
     }
 
     /** {@code handler} as the provider's chat endpoint, the provider configured to call it. */
-    private void serve(com.sun.net.httpserver.HttpHandler handler) throws Exception {
+    private void serve(HttpHandler handler) throws Exception {
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", handler);
         llmServer.start();
@@ -500,7 +504,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         ConfigService.set("provider." + PROVIDER + ".apiKey", "sk-test");
         ConfigService.set("provider." + PROVIDER + ".models",
                 "[{\"id\":\"" + MODEL + "\",\"name\":\"JF-154\",\"contextWindow\":1000000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static String text(String content) {
@@ -602,7 +606,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         var running = CompactionGate.runningForTest(conversationId);
         if (running == null) return;
         try {
-            running.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            running.get(30, TimeUnit.SECONDS);
         } catch (Exception e) {
             throw new AssertionError("the compaction did not end", e);
         }

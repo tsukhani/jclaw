@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import services.ConfigService;
 import services.InternalApiTokenService;
+import utils.AppClock;
 import utils.TokenHasher;
 
 /**
@@ -116,7 +117,7 @@ class InternalApiTokenServiceTest extends TransactionalUnitTest {
         var token = InternalApiTokenService.token();
         var row = ApiToken.findActiveByPlaintext(token);
         assertNotNull(row);
-        row.revokedAt = utils.AppClock.now();
+        row.revokedAt = AppClock.now();
         row.save();
 
         // The plaintext no longer survives a restart, so without a row-level check the mint

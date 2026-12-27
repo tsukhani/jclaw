@@ -1,5 +1,7 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import jobs.ToolRegistrationJob;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Message;
 import models.SubagentRun;
@@ -39,8 +41,8 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         EventLogger.clear();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
-        new jobs.ToolRegistrationJob().doJob();
+        ProviderRegistry.refresh();
+        new ToolRegistrationJob().doJob();
         // The stand-ins are what these tests watch; the sandbox around them has tests of its own.
         ShellSandboxDefaults.resetUnconfined();
         dir = Files.createTempDirectory("jf1249-run-");

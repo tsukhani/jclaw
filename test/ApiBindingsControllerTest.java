@@ -5,9 +5,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * Functional HTTP tests for {@code ApiBindingsController} — the generic
@@ -35,7 +37,7 @@ class ApiBindingsControllerTest extends FunctionalTest {
     }
 
     private Long seedAgent(String name) {
-        return services.Tx.run(() -> {
+        return Tx.run(() -> {
             var a = new Agent();
             a.name = name;
             a.modelProvider = "openrouter";
@@ -47,7 +49,7 @@ class ApiBindingsControllerTest extends FunctionalTest {
     }
 
     private Long seedBinding(Long agentId, String channelType, String peerId, int priority) {
-        return services.Tx.run(() -> {
+        return Tx.run(() -> {
             var b = new AgentBinding();
             b.agent = (Agent) Agent.findById(agentId);
             b.channelType = channelType;
@@ -357,8 +359,8 @@ class ApiBindingsControllerTest extends FunctionalTest {
     // controller persists has to decide which binding wins.
     // ==========================================================
 
-    private static String resolvedAgentName(java.util.function.Supplier<AgentBinding> finder) {
-        return services.Tx.run(() -> {
+    private static String resolvedAgentName(Supplier<AgentBinding> finder) {
+        return Tx.run(() -> {
             var b = finder.get();
             return b == null ? null : b.agent.name;
         });

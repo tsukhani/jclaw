@@ -3,6 +3,7 @@ import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
 import models.ScrapeJob;
+import okhttp3.Credentials;
 import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -145,7 +146,7 @@ class ScrapeEgressTest extends UnitTest {
     }
 
     private static String basic(String username, String password) {
-        return okhttp3.Credentials.basic(username, password);
+        return Credentials.basic(username, password);
     }
 
     @Test

@@ -1,5 +1,6 @@
 import channels.TelegramChannel;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import models.MessageAttachment;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -282,7 +283,7 @@ class TelegramEntityParseTest extends UnitTest {
         assertEquals(1, msg.attachments().size(),
                 "a static sticker should stage one WEBP image attachment");
         assertEquals("STK1", msg.attachments().get(0).telegramFileId());
-        assertEquals(models.MessageAttachment.KIND_IMAGE,
+        assertEquals(MessageAttachment.KIND_IMAGE,
                 msg.attachments().get(0).kind(),
                 "static sticker stages as KIND_IMAGE");
     }

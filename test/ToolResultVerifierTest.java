@@ -7,6 +7,8 @@ import tools.ShellExecTool;
 import utils.LatencyStats;
 import utils.LatencyTrace;
 
+import java.util.Set;
+
 /**
  * JCLAW-836 stages 1 and 1.5: the deterministic tool-result checks, and the
  * per-tool post-conditions layered on top of them.
@@ -92,9 +94,9 @@ class ToolResultVerifierTest extends UnitTest {
 
     @Test
     void skipListParsesLenientlyAndCaseInsensitively() {
-        assertEquals(java.util.Set.of(), ToolResultVerifier.parseSkipTools(null));
-        assertEquals(java.util.Set.of(), ToolResultVerifier.parseSkipTools("  "));
-        assertEquals(java.util.Set.of("web_fetch", "shell_exec"),
+        assertEquals(Set.of(), ToolResultVerifier.parseSkipTools(null));
+        assertEquals(Set.of(), ToolResultVerifier.parseSkipTools("  "));
+        assertEquals(Set.of("web_fetch", "shell_exec"),
                 ToolResultVerifier.parseSkipTools(" Web_Fetch , ,shell_exec "));
     }
 

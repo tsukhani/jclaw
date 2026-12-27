@@ -10,6 +10,9 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import utils.CircuitBreaker;
 
+import java.util.Arrays;
+import java.util.stream.Collectors;
+
 /**
  * JCLAW-1056: a memory must come from the operator, not from the assistant answering them.
  *
@@ -60,9 +63,9 @@ class MemoryAssistantSourceCaptureTest extends TransactionalUnitTest {
     }
 
     private static MemoryAutoCapture.Extractor extractorReturning(String... texts) {
-        var memories = java.util.Arrays.stream(texts)
+        var memories = Arrays.stream(texts)
                 .map("{\"text\":\"%s\",\"category\":\"entity\",\"importance\":0.6}"::formatted)
-                .collect(java.util.stream.Collectors.joining(","));
+                .collect(Collectors.joining(","));
         return _ -> "{\"memories\":[%s]}".formatted(memories);
     }
 

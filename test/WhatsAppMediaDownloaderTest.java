@@ -4,6 +4,7 @@ import channels.WhatsAppInboundMessage;
 import channels.WhatsAppMediaDownloader;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
+import models.MessageAttachment;
 import models.WhatsAppBinding;
 import models.WhatsAppTransport;
 import okhttp3.Interceptor;
@@ -18,6 +19,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
+import services.EventLogger;
+import services.EventLogger.Captured;
 import utils.HttpFactories;
 import utils.SsrfGuard;
 
@@ -177,7 +180,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
 
         assertNotNull(input);
         assertEquals("invoice.pdf", input.originalFilename());
-        assertEquals(models.MessageAttachment.KIND_FILE, input.kind());
+        assertEquals(MessageAttachment.KIND_FILE, input.kind());
         var staging = AgentService.acquireWorkspacePath(agent.name, "attachments/staging");
         // The .pdf extension is salvaged from the document filename.
         assertTrue(Files.exists(staging.resolve(input.attachmentId() + ".pdf")),
@@ -270,8 +273,8 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
     void downloadAllCloudApiWithoutATokenStagesNothing() {
         var binding = cloudBinding(null);
         var msg = msgWithMedia(List.of(media("1015", "image/jpeg", null)));
-        services.EventLogger.clear();
-        var logged = services.EventLogger.captureForTest(() -> {
+        EventLogger.clear();
+        var logged = EventLogger.captureForTest(() -> {
             assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 1, 0),
                     WhatsAppMediaDownloader.downloadAll(binding, msg, "wa-dl-notoken"),
                     "a binding with no access token must skip every part (no way to authenticate) and count it");
@@ -523,7 +526,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
 
         assertNotNull(input);
         assertEquals("image/jpeg", input.mimeType(), "MIME parameters must be stripped");
-        assertEquals(models.MessageAttachment.KIND_IMAGE, input.kind(),
+        assertEquals(MessageAttachment.KIND_IMAGE, input.kind(),
                 "the kind derives from the stripped MIME");
     }
 
@@ -543,7 +546,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
         assertNotNull(input);
         assertEquals("application/octet-stream", input.mimeType(),
                 "no declared MIME → generic binary type (finalize re-sniffs from disk)");
-        assertEquals(models.MessageAttachment.KIND_FILE, input.kind());
+        assertEquals(MessageAttachment.KIND_FILE, input.kind());
     }
 
     @Test
@@ -584,7 +587,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
 
         for (var id : List.of("../me/accounts?fields=access_token", "1037543291543636?fields=access_token",
                 "%2e%2e/me/accounts", "1037543291543636/../../me", "1037543291543636%2F..%2F..%2Fme")) {
-            var logged = services.EventLogger.captureForTest(() -> {
+            var logged = EventLogger.captureForTest(() -> {
                 var input = withGraph(CDN_LOOKUP, () -> WhatsAppMediaDownloader.downloadOne(
                         "tok", media(id, "image/jpeg", null), agent.name, GRAPH_BASE));
                 assertNull(input, "media id " + id + " must be refused; Graph saw " + graphUrls());
@@ -592,7 +595,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
 
             assertEquals(List.of(), graphUrls(), "no Graph request for media id " + id);
             assertEquals(List.of("Cloud-API media: refusing a media id that is not all digits"),
-                    logged.stream().map(services.EventLogger.Captured::message).toList());
+                    logged.stream().map(Captured::message).toList());
         }
         assertTrue(seen.isEmpty(), "the CDN client must never fire for a refused id");
     }

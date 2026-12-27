@@ -1,5 +1,7 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import jobs.ToolRegistrationJob;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Message;
 import models.SubagentRun;
@@ -54,8 +56,8 @@ class AcpWorkdirTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         EventLogger.clear();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
-        new jobs.ToolRegistrationJob().doJob();
+        ProviderRegistry.refresh();
+        new ToolRegistrationJob().doJob();
 
         harness = Files.createTempFile("jclaw-acp-pwd-", ".sh");
         Files.writeString(harness, "#!/bin/sh\ncat >/dev/null 2>&1\npwd\n");

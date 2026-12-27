@@ -10,7 +10,14 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
 import services.EventLogger;
+import services.Tx;
+import utils.PasswordHasher;
 
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.List;
 
 class ApiAuthControllerTest extends FunctionalTest {
@@ -34,7 +41,7 @@ class ApiAuthControllerTest extends FunctionalTest {
     }
 
     private void seedPassword(String plain) {
-        services.Tx.run(() -> ConfigService.set(ApiAuthController.PASSWORD_HASH_KEY, utils.PasswordHasher.hash(plain)));
+        Tx.run(() -> ConfigService.set(ApiAuthController.PASSWORD_HASH_KEY, PasswordHasher.hash(plain)));
     }
 
     @Test
@@ -191,21 +198,21 @@ class ApiAuthControllerTest extends FunctionalTest {
     @Test
     void aLoginReHashesAStoredHashBelowTheCurrentWorkFactor() throws Exception {
         var weak = hashAt("rightpass1", 999);
-        services.Tx.run(() -> ConfigService.set(ApiAuthController.PASSWORD_HASH_KEY, weak));
+        Tx.run(() -> ConfigService.set(ApiAuthController.PASSWORD_HASH_KEY, weak));
 
         assertIsOk(POST("/api/auth/login", "application/json",
                 "{\"username\":\"admin\",\"password\":\"rightpass1\"}"));
 
         var stored = storedHash();
         assertEquals("1000", stored.split(":")[1], stored);
-        assertTrue(utils.PasswordHasher.verify("rightpass1", stored));
+        assertTrue(PasswordHasher.verify("rightpass1", stored));
     }
 
     @Test
     void aLoginWhoseHashUpgradeFailsInsideTheDatabaseStillSignsIn() throws Exception {
         var weak = hashAt("rightpass1", 999);
-        services.Tx.run(() -> ConfigService.set(ApiAuthController.PASSWORD_HASH_KEY, weak));
-        var databaseFailure = assertThrows(RuntimeException.class, () -> services.Tx.run(() -> JPA.em()
+        Tx.run(() -> ConfigService.set(ApiAuthController.PASSWORD_HASH_KEY, weak));
+        var databaseFailure = assertThrows(RuntimeException.class, () -> Tx.run(() -> JPA.em()
                 .createNativeQuery("SELECT * FROM config_unwritable_in_test").getResultList())).getMessage();
 
         var response = new Http.Response[1];
@@ -240,16 +247,16 @@ class ApiAuthControllerTest extends FunctionalTest {
 
     private static String storedHash() {
         ConfigService.clearCache();
-        return services.Tx.run(() -> ConfigService.get(ApiAuthController.PASSWORD_HASH_KEY));
+        return Tx.run(() -> ConfigService.get(ApiAuthController.PASSWORD_HASH_KEY));
     }
 
     private static String hashAt(String plain, int iterations) throws Exception {
         var salt = new byte[16];
-        new java.security.SecureRandom().nextBytes(salt);
-        var key = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-                .generateSecret(new javax.crypto.spec.PBEKeySpec(plain.toCharArray(), salt, iterations, 256))
+        new SecureRandom().nextBytes(salt);
+        var key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(new PBEKeySpec(plain.toCharArray(), salt, iterations, 256))
                 .getEncoded();
-        var b64 = java.util.Base64.getEncoder().withoutPadding();
+        var b64 = Base64.getEncoder().withoutPadding();
         return "pbkdf2-sha256:%d:%s:%s".formatted(iterations, b64.encodeToString(salt), b64.encodeToString(key));
     }
 

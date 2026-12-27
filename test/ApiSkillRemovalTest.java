@@ -1,3 +1,4 @@
+import agents.SkillLoader;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
@@ -7,6 +8,7 @@ import models.SkillSetting;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.AgentService;
@@ -17,6 +19,7 @@ import utils.CredentialCipher;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -50,7 +53,7 @@ class ApiSkillRemovalTest extends FunctionalTest {
             return null;
         });
         KeptSkillFiles.deleteForAgent(agentId);
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
     }
 
     /** A skill whose SKILL.md declares {@code lines}, one declaration each, in the secrets block. */
@@ -59,7 +62,7 @@ class ApiSkillRemovalTest extends FunctionalTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("SKILL.md"), "---\nname: " + name + "\ndescription: test skill\n---\n# " + name
                 + "\n\n## Secrets\n\n```secrets\n" + lines + "```\n");
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
         return dir;
     }
 
@@ -72,7 +75,7 @@ class ApiSkillRemovalTest extends FunctionalTest {
             config.save();
             return null;
         });
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
     }
 
     private String base(String skill) {
@@ -121,7 +124,7 @@ class ApiSkillRemovalTest extends FunctionalTest {
     /** Each of the agent's secrets and settings as {@code kind skill NAME}, in order. */
     private List<String> held() {
         return Tx.run(() -> {
-            var out = new java.util.ArrayList<String>();
+            var out = new ArrayList<String>();
             for (Object o : SkillSecret.find("agent.id = ?1 ORDER BY skillName, name", agentId).fetch()) {
                 var row = (SkillSecret) o;
                 out.add("secret " + row.skillName + " " + row.name);
@@ -181,7 +184,7 @@ class ApiSkillRemovalTest extends FunctionalTest {
     }
 
     private String rawValue(String name) {
-        return Tx.run(() -> (String) play.db.jpa.JPA.em().createNativeQuery(
+        return Tx.run(() -> (String) JPA.em().createNativeQuery(
                         "SELECT s.secret_value FROM skill_secret s WHERE s.agent_id = ?1 AND s.name = ?2")
                 .setParameter(1, agentId).setParameter(2, name).getResultList().stream().findFirst().orElse(null));
     }

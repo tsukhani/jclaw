@@ -5,6 +5,9 @@ import org.junit.jupiter.api.io.TempDir;
 import play.test.UnitTest;
 import services.factory.FactoryProcess;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -93,7 +96,7 @@ class FactoryProcessTest extends UnitTest {
         assertTrue(res.timedOut(), res::toString);
         assertFalse(res.output().isBlank(), "sh printed no child pid within 8 s, so there is no child to check");
         var child = ProcessHandle.of(Long.parseLong(res.output().trim()));
-        if (child.isPresent()) child.get().onExit().get(5, java.util.concurrent.TimeUnit.SECONDS);
+        if (child.isPresent()) child.get().onExit().get(5, TimeUnit.SECONDS);
         assertFalse(child.map(ProcessHandle::isAlive).orElse(false), res::toString);
     }
 
@@ -149,7 +152,7 @@ class FactoryProcessTest extends UnitTest {
     @Test
     void runStreamingDeliversOutputBeforeTheProcessExits(@TempDir Path dir) throws Exception {
         var go = dir.resolve("go");
-        var seen = new java.io.ByteArrayOutputStream();
+        var seen = new ByteArrayOutputStream();
         var firstChunk = new CompletableFuture<String>();
         var script = "echo first; while [ ! -f '" + go + "' ]; do sleep 0.05; done; echo second";
         var run = new CompletableFuture<FactoryProcess.ExecResult>();
@@ -157,7 +160,7 @@ class FactoryProcessTest extends UnitTest {
                 List.of("sh", "-c", script), Duration.ofSeconds(30), (b, off, n) -> {
                     synchronized (seen) {
                         seen.write(b, off, n);
-                        firstChunk.complete(seen.toString(java.nio.charset.StandardCharsets.UTF_8));
+                        firstChunk.complete(seen.toString(StandardCharsets.UTF_8));
                     }
                 })));
         try {
@@ -171,18 +174,18 @@ class FactoryProcessTest extends UnitTest {
         assertTrue(res.ok(), res::toString);
         assertEquals("first\nsecond\n", res.output());
         synchronized (seen) {
-            assertEquals("first\nsecond\n", seen.toString(java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals("first\nsecond\n", seen.toString(StandardCharsets.UTF_8));
         }
     }
 
     @Test
     void aThreeArgumentRunnerStillFeedsTheSink() {
-        FactoryProcess.setRunnerForTest((List<String> c, java.io.File d, Duration t) ->
+        FactoryProcess.setRunnerForTest((List<String> c, File d, Duration t) ->
                 new FactoryProcess.ExecResult(0, "canned\n", false));
         try {
             var seen = new StringBuilder();
             var res = FactoryProcess.runStreaming(List.of("anything"), Duration.ofSeconds(5),
-                    (b, off, n) -> seen.append(new String(b, off, n, java.nio.charset.StandardCharsets.UTF_8)));
+                    (b, off, n) -> seen.append(new String(b, off, n, StandardCharsets.UTF_8)));
             assertEquals("canned\n", res.output());
             assertEquals("canned\n", seen.toString());
         } finally {

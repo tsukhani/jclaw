@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -489,7 +490,7 @@ class McpElicitationsTest extends UnitTest {
 
     @Test
     void eachReasonNothingCanBeAskedIsGivenTruthfully() {
-        var why = new java.util.LinkedHashMap<McpElicitations.Unasked, String>();
+        var why = new LinkedHashMap<McpElicitations.Unasked, String>();
         why.put(McpElicitations.Unasked.READ_OR_LISTING, "JClaw does not ask the operator during a resource read or a listing");
         why.put(McpElicitations.Unasked.VIEW, "the call came from a view, which cannot ask the operator");
         why.put(McpElicitations.Unasked.HANDSHAKE, "the server speaks MCP v1, where JClaw does not ask the operator");

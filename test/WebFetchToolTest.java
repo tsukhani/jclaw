@@ -8,6 +8,13 @@ import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import okio.Buffer;
+import okio.BufferedSource;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +29,10 @@ import tools.WebFetchTool;
 import utils.ToolErrorTemplates;
 import utils.WebExtraction;
 
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLHandshakeException;
+
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
@@ -31,6 +42,8 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 
@@ -110,12 +123,12 @@ class WebFetchToolTest extends UnitTest {
      *  bounded-read backstop — not the {@code Content-Length} pre-check — is what
      *  must cap it. Mirrors a chunked / length-omitting server. */
     private static ResponseBody unknownLengthBody(String body, String contentType) {
-        var buf = new okio.Buffer().write(
-                body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var buf = new Buffer().write(
+                body.getBytes(StandardCharsets.UTF_8));
         return new ResponseBody() {
             @Override public MediaType contentType() { return MediaType.parse(contentType); }
             @Override public long contentLength() { return -1L; }
-            @Override public okio.BufferedSource source() { return buf; }
+            @Override public BufferedSource source() { return buf; }
         };
     }
 
@@ -238,7 +251,7 @@ class WebFetchToolTest extends UnitTest {
 
     @Test
     void sslExceptionReturnsCertificateError() {
-        queue.enqueueThrow(new javax.net.ssl.SSLHandshakeException(
+        queue.enqueueThrow(new SSLHandshakeException(
                 "test-injected certificate failure"));
         var tool = new WebFetchTool();
         var result = tool.execute("{\"url\":\"https://example.test/\"}", null);
@@ -253,7 +266,7 @@ class WebFetchToolTest extends UnitTest {
         // The second branch handles SSLException wrapped
         // inside a generic Exception — OkHttp sometimes surfaces it that way.
         queue.enqueueThrow(new IOException("wrapper",
-                new javax.net.ssl.SSLException("wrapped ssl error")));
+                new SSLException("wrapped ssl error")));
         var tool = new WebFetchTool();
         var result = tool.execute("{\"url\":\"https://example.test/\"}", null);
         assertTrue(result.contains("SSL/TLS"),
@@ -339,7 +352,7 @@ class WebFetchToolTest extends UnitTest {
      *  is public — so these cases call it directly instead of reflecting into a
      *  private method. */
     private String extractText(String html, String url) {
-        return utils.WebExtraction.extractText(html, url);
+        return WebExtraction.extractText(html, url);
     }
 
     @Test
@@ -551,7 +564,7 @@ class WebFetchToolTest extends UnitTest {
     @Test
     void textModeJsonPassesThroughUnchanged() {
         var json = "{\"key\":\"value\",\"n\":42}";
-        queue.enqueue(okBytes(json.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+        queue.enqueue(okBytes(json.getBytes(StandardCharsets.UTF_8),
                 "application/json"));
         var tool = new WebFetchTool();
         var result = tool.execute("{\"url\":\"http://example.test/data.json\"}", null);
@@ -681,7 +694,7 @@ class WebFetchToolTest extends UnitTest {
     /** A key no other test has used: the budget is process-wide, and one an earlier test
      *  spent from would make the counts below somebody else's. */
     private static String agentKey() {
-        return "web-fetch-budget-" + java.util.UUID.randomUUID();
+        return "web-fetch-budget-" + UUID.randomUUID();
     }
 
     @Test
@@ -727,19 +740,19 @@ class WebFetchToolTest extends UnitTest {
 
     /** Build a one-page PDF containing {@code text}, using the PDFBox 3.x that
      *  ships transitively with tika-parsers-standard. */
-    private static byte[] makePdf(String text) throws java.io.IOException {
-        try (var doc = new org.apache.pdfbox.pdmodel.PDDocument()) {
-            var page = new org.apache.pdfbox.pdmodel.PDPage();
+    private static byte[] makePdf(String text) throws IOException {
+        try (var doc = new PDDocument()) {
+            var page = new PDPage();
             doc.addPage(page);
-            try (var cs = new org.apache.pdfbox.pdmodel.PDPageContentStream(doc, page)) {
+            try (var cs = new PDPageContentStream(doc, page)) {
                 cs.beginText();
-                cs.setFont(new org.apache.pdfbox.pdmodel.font.PDType1Font(
-                        org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA), 12);
+                cs.setFont(new PDType1Font(
+                        FontName.HELVETICA), 12);
                 cs.newLineAtOffset(50, 700);
                 cs.showText(text);
                 cs.endText();
             }
-            var baos = new java.io.ByteArrayOutputStream();
+            var baos = new ByteArrayOutputStream();
             doc.save(baos);
             return baos.toByteArray();
         }
@@ -760,7 +773,7 @@ class WebFetchToolTest extends UnitTest {
     }
 
     private static String errorCode(ToolRegistry.ToolResult result) {
-        return JsonParser.parseString(java.util.Objects.requireNonNull(result.structuredJson()))
+        return JsonParser.parseString(Objects.requireNonNull(result.structuredJson()))
                 .getAsJsonObject().getAsJsonObject("error").get("code").getAsString();
     }
 

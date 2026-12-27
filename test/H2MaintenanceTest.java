@@ -21,7 +21,9 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
@@ -363,7 +365,7 @@ class H2MaintenanceTest extends UnitTest {
     // ---- the memory graph beside the database ----
 
     private static List<String> zipNames(Path zip) throws Exception {
-        try (var z = new java.util.zip.ZipFile(zip.toFile())) {
+        try (var z = new ZipFile(zip.toFile())) {
             return z.stream().map(ZipEntry::getName).toList();
         }
     }
@@ -465,7 +467,7 @@ class H2MaintenanceTest extends UnitTest {
         var good = tmp.resolve("good.zip");
         H2Maintenance.backupOffline(dir, good);
         var evil = tmp.resolve("evil.zip");
-        try (var in = new java.util.zip.ZipFile(good.toFile());
+        try (var in = new ZipFile(good.toFile());
              var out = new ZipOutputStream(Files.newOutputStream(evil))) {
             var db = in.getEntry(H2Maintenance.DATA_FILE);
             out.putNextEntry(new ZipEntry(H2Maintenance.DATA_FILE));
@@ -491,7 +493,7 @@ class H2MaintenanceTest extends UnitTest {
     /** The database from {@code good} plus one graph entry named {@code name}. */
     private Path withGraphEntry(Path good, String name) throws Exception {
         var zip = tmp.resolve("extra-" + System.nanoTime() + ".zip");
-        try (var in = new java.util.zip.ZipFile(good.toFile());
+        try (var in = new ZipFile(good.toFile());
              var out = new ZipOutputStream(Files.newOutputStream(zip))) {
             out.putNextEntry(new ZipEntry(H2Maintenance.DATA_FILE));
             try (var s = in.getInputStream(in.getEntry(H2Maintenance.DATA_FILE))) {
@@ -582,7 +584,7 @@ class H2MaintenanceTest extends UnitTest {
         buildDatabase(dir, 40);
         // The reference is what the damaged file reported before the repair; here it claims one row
         // more than Recover can stage, which is exactly what a rolled-back page looks like from outside.
-        var reference = new H2Maintenance.Reference(java.util.Map.of("PUBLIC.NOTE", 41L, "PUBLIC.PROMPT", 3L), null);
+        var reference = new H2Maintenance.Reference(Map.of("PUBLIC.NOTE", 41L, "PUBLIC.PROMPT", 3L), null);
 
         var m = H2Maintenance.repair(dir, "20260909T121500Z", reference);
 

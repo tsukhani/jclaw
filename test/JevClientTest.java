@@ -1,3 +1,4 @@
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.TokenUsageEstimator;
@@ -122,7 +123,7 @@ class JevClientTest extends UnitTest {
     }
 
     private JevClient.Decision decide() {
-        return JevClient.decide("ts-test-key", page(), "Find a book", new com.google.gson.JsonArray());
+        return JevClient.decide("ts-test-key", page(), "Find a book", new JsonArray());
     }
 
     // --- validation ------------------------------------------------------------------------

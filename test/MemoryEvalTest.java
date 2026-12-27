@@ -5,7 +5,9 @@ import services.evals.MemoryEvalPaths;
 import services.evals.MemoryEvalScorer;
 import services.evals.MemoryEvalSuite;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * JCLAW-529: scoring, and the containment guard that keeps generated suites out of the
@@ -23,7 +25,7 @@ class MemoryEvalTest extends UnitTest {
 
     /** A single-fact case: one gold group holding every memory that states that fact. */
     private static MemoryEvalCase c(String id, long... gold) {
-        var g = new java.util.ArrayList<Long>();
+        var g = new ArrayList<Long>();
         for (var x : gold) g.add(x);
         return new MemoryEvalCase(id, "question for " + id, List.of(g));
     }
@@ -210,7 +212,7 @@ class MemoryEvalTest extends UnitTest {
                 List.of(1L), List.of(2L), List.of(99L, 3L), List.of(98L)));
 
         var byShape = report.byShape().stream()
-                .collect(java.util.stream.Collectors.toMap(
+                .collect(Collectors.toMap(
                         MemoryEvalScorer.ShapeReport::shape, r -> r));
         assertEquals(3, byShape.size());
         assertEquals(1.0, byShape.get(MemoryEvalCase.SHAPE_SINGLE).recallAt1(), 1e-9);

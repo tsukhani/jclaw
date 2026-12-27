@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import play.mvc.Http.Cookie;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
@@ -18,6 +20,7 @@ import services.EventLogger;
 import services.Tx;
 import utils.AppClock;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -34,6 +37,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -745,19 +749,19 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
     }
 
     /** Play's {@code DELETE} helper drops the body; {@code ApiConversationsControllerTest} has the full rationale. */
-    private static play.mvc.Http.Response deleteWithJsonBody(String url, String json) {
+    private static Response deleteWithJsonBody(String url, String json) {
         var req = newRequest();
         req.method = "DELETE";
         req.contentType = "application/json";
         req.url = url;
         req.path = url;
         req.querystring = "";
-        req.body = new java.io.ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8));
         try {
             var f = FunctionalTest.class.getDeclaredField("savedCookies");
             f.setAccessible(true);
             @SuppressWarnings("unchecked")
-            var cookies = (java.util.Map<String, play.mvc.Http.Cookie>) f.get(null);
+            var cookies = (Map<String, Cookie>) f.get(null);
             if (cookies != null) req.cookies = cookies;
         } catch (ReflectiveOperationException _) {
             // Surfaces as a 401 on the assertion above.

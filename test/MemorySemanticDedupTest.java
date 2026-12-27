@@ -1,14 +1,28 @@
+import agents.ToolContext;
 import memory.JpaMemoryStore;
 import memory.MemoryAutoCapture;
+import memory.MemoryProvenance;
 import memory.MemoryStoreFactory;
+import models.Agent;
+import models.Conversation;
 import models.Memory;
+import models.MemoryAuthorType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.ConversationService;
+import services.search.LuceneIndexer;
+import services.search.LuceneIndexer.Scope;
+import tools.MemoryTool;
 import utils.CircuitBreaker;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 
 /**
@@ -58,7 +72,7 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
     }
 
     private String agentId() {
-        var a = new models.Agent();
+        var a = new Agent();
         a.name = "semantic-dedup-agent";
         a.modelProvider = "openrouter";
         a.modelId = "gpt-4.1";
@@ -82,7 +96,7 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
         assertEquals(0, captureOne(agent, PARAPHRASE),
                 "cosine 0.9999 — the semantic tier must NOOP what the lexical rule cannot reach");
         assertEquals(1, Memory.findByAgent(agent).size(), "no second row may be written");
-        int count = play.db.jpa.JPA.em()
+        int count = JPA.em()
                 .createQuery("SELECT m.corroborationCount FROM Memory m WHERE m.id = :id", Integer.class)
                 .setParameter("id", Memory.findByAgent(agent).getFirst().id).getSingleResult();
         assertEquals(1, count, "the cosine match corroborates its top neighbor (JCLAW-1318)");
@@ -98,11 +112,11 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
         var captured = MemoryAutoCapture.capture(agent, "semantic-dedup-agent",
                 "Here is something durable worth remembering about my setup.",
                 "Understood, noted.", extractor, null, new CircuitBreaker(20, 0.5, 5, 30_000L),
-                memory.MemoryProvenance.extractor("m1", models.MemoryAuthorType.GUEST_TURN)).captured();
+                MemoryProvenance.extractor("m1", MemoryAuthorType.GUEST_TURN)).captured();
 
         assertEquals(0, captured, "still a semantic duplicate, so no second row");
         assertEquals(1, Memory.findByAgent(agent).size());
-        int count = play.db.jpa.JPA.em()
+        int count = JPA.em()
                 .createQuery("SELECT m.corroborationCount FROM Memory m WHERE m.id = :id", Integer.class)
                 .setParameter("id", Memory.findByAgent(agent).getFirst().id).getSingleResult();
         assertEquals(0, count, "a guest restatement does not corroborate (JCLAW-1353)");
@@ -119,11 +133,11 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
         var store = MemoryStoreFactory.get();
         var id = store.store(agent, STORED, "core", 0.9);
 
-        var superseded = (models.Memory) models.Memory.findById(Long.valueOf(id));
+        var superseded = (Memory) Memory.findById(Long.valueOf(id));
         superseded.supersede(999_999L);
         // Put the vector back, simulating an index that has not caught up with the
         // supersession — supersede() removes the document via @PostUpdate.
-        services.search.LuceneIndexer.upsert(services.search.LuceneIndexer.Scope.MEMORY,
+        LuceneIndexer.upsert(Scope.MEMORY,
                 superseded.id, STORED, String.valueOf(superseded.agent.id), EMBEDDINGS.get(STORED));
 
         assertEquals(1, captureOne(agent, PARAPHRASE),
@@ -132,17 +146,17 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
 
     // ─── JF-147: one customer's memory is not another customer's neighbor ───
 
-    private static memory.MemoryProvenance guestIn(models.Conversation chat) {
-        return new memory.MemoryProvenance(chat.id, null, memory.MemoryProvenance.guest(chat.channelType),
-                models.MemoryAuthorType.GUEST_TURN, java.util.List.of());
+    private static MemoryProvenance guestIn(Conversation chat) {
+        return new MemoryProvenance(chat.id, null, MemoryProvenance.guest(chat.channelType),
+                MemoryAuthorType.GUEST_TURN, List.of());
     }
 
-    private static models.Conversation whatsAppChat(String agentKey, String peer) {
-        return services.ConversationService.create(models.Agent.findById(Long.valueOf(agentKey)), "whatsapp", peer);
+    private static Conversation whatsAppChat(String agentKey, String peer) {
+        return ConversationService.create(Agent.findById(Long.valueOf(agentKey)), "whatsapp", peer);
     }
 
     /** STORED as the first customer said it, embedded; returns the second customer's chat. */
-    private static models.Conversation storedByAnotherCustomer(String agent) {
+    private static Conversation storedByAnotherCustomer(String agent) {
         var store = MemoryStoreFactory.get();
         store.embedStored(store.storeDeferred(agent, STORED, "fact", 0.9, null, guestIn(whatsAppChat(agent, "60111"))));
         return whatsAppChat(agent, "60222");
@@ -169,8 +183,8 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
         var agent = agentId();
         var second = storedByAnotherCustomer(agent);
 
-        var out = agents.ToolContext.withConversation(second.id, () -> new tools.MemoryTool().execute(
-                "{\"action\":\"forget\",\"query\":\"" + PARAPHRASE + "\"}", models.Agent.findById(Long.valueOf(agent))));
+        var out = ToolContext.withConversation(second.id, () -> new MemoryTool().execute(
+                "{\"action\":\"forget\",\"query\":\"" + PARAPHRASE + "\"}", Agent.findById(Long.valueOf(agent))));
 
         assertEquals("Nothing stored matches \"" + PARAPHRASE + "\" — nothing to forget.", out);
         assertEquals(1, Memory.findByAgent(agent).size());
@@ -180,17 +194,17 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
 
     @Test
     void anOwnersMemoryWrittenWhileAGuestsCaptureOnMainEmbedsTakesNoneOfItsDedupSlots() {
-        var main = new models.Agent();
-        main.name = models.Agent.MAIN_AGENT_NAME;
+        var main = new Agent();
+        main.name = Agent.MAIN_AGENT_NAME;
         main.modelProvider = "openrouter";
         main.modelId = "gpt-4.1";
         main.save();
         var mainId = String.valueOf(main.id);
-        var group = services.ConversationService.create(main, "telegram", "-100200");
+        var group = ConversationService.create(main, "telegram", "-100200");
         var guestsRow = "The group member rents a kayak on Sundays";
         var restated = "Every week this person hires a canoe at the jetty";
         var store = MemoryStoreFactory.get();
-        var late = new java.util.ArrayList<String>();
+        var late = new ArrayList<String>();
         // Every text but the guest's row embeds at the restatement itself, so the owner's rows are nearer to it than
         // the guest's row. They are written as the restatement is embedded: after capture has read what its searches
         // may return, before it searches.
@@ -211,10 +225,10 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
                 .captured();
 
         assertEquals(0, captured, "a duplicate of the chat's own row, at cosine 0.95");
-        var expected = new java.util.TreeSet<>(late);
+        var expected = new TreeSet<>(late);
         expected.add(guestsRow);
         assertEquals(expected, Memory.findByAgent(mainId).stream().map(m -> m.text)
-                .collect(java.util.stream.Collectors.toCollection(java.util.TreeSet::new)));
+                .collect(Collectors.toCollection(TreeSet::new)));
     }
 
     @Test

@@ -21,6 +21,7 @@ import utils.AppClock;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -541,7 +542,7 @@ class AgentScopedAccessTest extends FunctionalTest {
     }
 
     private static List<Long> listedRunIds(Http.Response response) {
-        var ids = new java.util.ArrayList<Long>();
+        var ids = new ArrayList<Long>();
         JsonParser.parseString(getContent(response)).getAsJsonArray()
                 .forEach(run -> ids.add(run.getAsJsonObject().get("id").getAsLong()));
         return ids;

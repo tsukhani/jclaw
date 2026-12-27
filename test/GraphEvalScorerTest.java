@@ -17,6 +17,7 @@ import services.grapheval.GraphEvalScorer.WrongRecord;
 import services.grapheval.Statements;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -244,7 +245,7 @@ class GraphEvalScorerTest extends UnitTest {
     }
 
     private static Decision[] worksAt(Decision... more) {
-        var out = new java.util.ArrayList<>(List.of(operator(), term("Harborlight Analytics", "Organization"),
+        var out = new ArrayList<>(List.of(operator(), term("Harborlight Analytics", "Organization"),
                 relation("The user", "works_at", "Harborlight Analytics")));
         out.addAll(List.of(more));
         return out.toArray(Decision[]::new);

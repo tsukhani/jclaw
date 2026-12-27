@@ -3,6 +3,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import tools.WebScrapeTool;
 import tools.scrape.ScrapeOutput;
+import utils.WebExtraction;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
@@ -87,7 +88,7 @@ class WebScrapeCrawlBudgetTest extends UnitTest {
     void theContentBudgetStopsTheCrawlToo() throws Exception {
         var full = state();
         set(full, "deadline", System.nanoTime() + Duration.ofHours(1).toNanos());
-        set(full, "totalChars", utils.WebExtraction.MAX_TEXT_LENGTH);
+        set(full, "totalChars", WebExtraction.MAX_TEXT_LENGTH);
         assertTrue(exhausted(full));
         assertTrue(((String) get(full, "stoppedBecause")).startsWith("content budget"),
                 (String) get(full, "stoppedBecause"));

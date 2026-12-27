@@ -1,3 +1,4 @@
+import agents.ToolContext;
 import models.Agent;
 import models.Conversation;
 import org.junit.jupiter.api.BeforeEach;
@@ -97,7 +98,7 @@ class DeliveryResolverTest extends UnitTest {
         AppClock.runWith(at(T0.plusSeconds(1)), () -> persistConversation("telegram", "999"));
 
         assertEquals("web:" + calling.id,
-                agents.ToolContext.withConversation(calling.id, () -> DeliveryResolver.inferSpec(agent).orElse(null)),
+                ToolContext.withConversation(calling.id, () -> DeliveryResolver.inferSpec(agent).orElse(null)),
                 "a chat turn's own conversation must win over one updated more recently (JCLAW-1211)");
         assertEquals("telegram:999", DeliveryResolver.inferSpec(agent).orElse(null),
                 "outside a tool dispatch the most recently updated conversation still wins");
@@ -117,7 +118,7 @@ class DeliveryResolverTest extends UnitTest {
         persistConversation("telegram", "999");
 
         assertEquals("telegram:999",
-                agents.ToolContext.withConversation(foreign.id, () -> DeliveryResolver.inferSpec(agent).orElse(null)),
+                ToolContext.withConversation(foreign.id, () -> DeliveryResolver.inferSpec(agent).orElse(null)),
                 "a bound conversation belonging to another agent must not be used");
     }
 
@@ -125,10 +126,10 @@ class DeliveryResolverTest extends UnitTest {
     void aTurnWithNoConversationResolvesNoOperatingConversation() {
         persistConversation("telegram", "999");
 
-        assertTrue(agents.ToolContext.withScope(null, null,
+        assertTrue(ToolContext.withScope(null, null,
                         () -> DeliveryResolver.operatingConversation(agent)).isEmpty(),
                 "an eval capture's turn has no parent chat, so the latest one is not stood in (JF-158)");
-        assertTrue(agents.ToolContext.withScope(null, 4242L,
+        assertTrue(ToolContext.withScope(null, 4242L,
                         () -> DeliveryResolver.operatingConversation(agent)).isEmpty(),
                 "nor in a task fire's turn");
         assertEquals("telegram:999", DeliveryResolver.inferSpec(agent).orElse(null),
@@ -139,14 +140,14 @@ class DeliveryResolverTest extends UnitTest {
     void aTurnWithNoConversationInfersNoDeliverySpec() {
         persistConversation("telegram", "999");
 
-        assertNull(agents.ToolContext.withScope(null, null, () -> DeliveryResolver.inferSpec(agent).orElse(null)));
+        assertNull(ToolContext.withScope(null, null, () -> DeliveryResolver.inferSpec(agent).orElse(null)));
     }
 
     @Test
     void aChatTurnStillResolvesItsOwnConversation() {
         var calling = persistConversation("web", "admin");
 
-        assertEquals(calling.id, agents.ToolContext.withConversation(calling.id,
+        assertEquals(calling.id, ToolContext.withConversation(calling.id,
                 () -> DeliveryResolver.operatingConversation(agent).orElseThrow().id));
     }
 

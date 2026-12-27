@@ -1,3 +1,5 @@
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import models.ChromeBridgeToken;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -7,6 +9,7 @@ import services.ChromeBridgePairing;
 import services.ChromeBridgeSession;
 
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -18,7 +21,7 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
 
     /** Records every frame the server writes, so a test reads exactly what the extension would. */
     private static final class Recording implements ChromeBridge.Transport {
-        final List<String> frames = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final List<String> frames = new CopyOnWriteArrayList<>();
         volatile boolean closed;
 
         @Override
@@ -140,11 +143,11 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
         var answer = new AtomicReference<String>();
         var done = new CountDownLatch(1);
         Thread.ofPlatform().start(() -> {
-            answer.set(ChromeBridge.call("tabs_list", new com.google.gson.JsonObject(), 10_000).toString());
+            answer.set(ChromeBridge.call("tabs_list", new JsonObject(), 10_000).toString());
             done.countDown();
         });
         AwaitFixture.await().untilAsserted(() -> assertEquals(2, wire.frames.size(), "the call reached the wire"));
-        var id = com.google.gson.JsonParser.parseString(wire.frames.get(1)).getAsJsonObject().get("id").getAsLong();
+        var id = JsonParser.parseString(wire.frames.get(1)).getAsJsonObject().get("id").getAsLong();
 
         session.onText("{\"id\":" + id + ",\"ok\":true,\"result\":[{\"id\":9}]}");
 

@@ -1,5 +1,6 @@
 import agents.SkillLoader;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -13,6 +14,7 @@ import services.EventLogger;
 import services.KeptSkillFiles;
 import services.WorkspaceFiles;
 import services.database.DatabaseService;
+import services.secrets.SecretProxy;
 import tools.ClaudeAdapter;
 import tools.GenericAdapter;
 import tools.HarnessSandbox;
@@ -22,13 +24,31 @@ import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 
 /**
@@ -55,7 +75,7 @@ class HarnessSandboxTest extends UnitTest {
         ShellSandboxDefaults.reset();
         if (session != null) {
             try (var walk = Files.walk(session)) {
-                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
             }
         }
     }
@@ -141,10 +161,10 @@ class HarnessSandboxTest extends UnitTest {
     private static boolean launches(List<String> command) throws Exception {
         try {
             var proc = new ProcessBuilder(command).redirectErrorStream(true).start();
-            proc.getInputStream().transferTo(java.io.OutputStream.nullOutputStream());
-            assertTrue(proc.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "the probe finished");
+            proc.getInputStream().transferTo(OutputStream.nullOutputStream());
+            assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "the probe finished");
             return proc.exitValue() == 0;
-        } catch (java.io.IOException _) {
+        } catch (IOException _) {
             return false;
         }
     }
@@ -153,13 +173,13 @@ class HarnessSandboxTest extends UnitTest {
     @Test
     void anUnavailableBwrapReportsItsOwnFirstLine() throws Exception {
         var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        org.junit.jupiter.api.Assumptions.assumeTrue(os.contains("linux") && !bwrapLaunches(),
+        Assumptions.assumeTrue(os.contains("linux") && !bwrapLaunches(),
                 "bwrap launches here, or this is not Linux");
         var proc = new ProcessBuilder("bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
                 "--tmpfs", "/tmp", "true").redirectErrorStream(true).start();
         var first = new String(proc.getInputStream().readAllBytes()).strip().lines().findFirst().orElse("").strip();
         proc.waitFor();
-        org.junit.jupiter.api.Assumptions.assumeFalse(first.isEmpty(), "bwrap printed nothing");
+        Assumptions.assumeFalse(first.isEmpty(), "bwrap printed nothing");
         var expected = first.length() > 200 ? first.substring(0, 200) : first;
         var suffix = "1".equals(System.getenv("JCLAW_CONTAINER"))
                 ? "; in Docker, start the container with the seccomp profile and apparmor=unconfined that docker-compose.yml"
@@ -182,7 +202,7 @@ class HarnessSandboxTest extends UnitTest {
     @Test
     void linuxCustomAgentWrapIsTheShellArgvInItsOwnNamespacesAndSessionUnderTheNetworkRule() throws Exception {
         var a = HarnessSandbox.availability();
-        org.junit.jupiter.api.Assumptions.assumeTrue(a.available() && a.mechanism().equals("bwrap"),
+        Assumptions.assumeTrue(a.available() && a.mechanism().equals("bwrap"),
                 "no working bwrap here: " + a);
         ShellSandboxDefaults.reset();
         try {
@@ -224,7 +244,7 @@ class HarnessSandboxTest extends UnitTest {
                     if (at >= 0) asMains.subList(at, at + 2).clear();
                 }
                 // Once any class in this JVM starts the secrets proxy its trust folder stays, and both wraps bind it.
-                var trust = services.secrets.SecretProxy.trustFolder();
+                var trust = SecretProxy.trustFolder();
                 var trustBind = trust == null ? List.<String>of() : List.of(SandboxHiddenRoots.canonical(trust).toString());
                 assertEquals(HarnessSandbox.linuxArgv(inside.argv(), root, trustBind, HarnessSandbox.SHELL_SANDBOX_KEY,
                         ownRuntime, pids), asMains, "network=" + network);
@@ -451,7 +471,7 @@ class HarnessSandboxTest extends UnitTest {
     @Test
     @EnabledOnOs(OS.MAC)
     void macACustomAgentsWrapHidesEveryWorkspaceAndTheSharedSkillsFolder() throws Exception {
-        var writeRoot = WorkspaceFiles.workspaceRoot().resolve("jf391-" + java.util.UUID.randomUUID()).toFile();
+        var writeRoot = WorkspaceFiles.workspaceRoot().resolve("jf391-" + UUID.randomUUID()).toFile();
         var temp = HarnessSandbox.customAgentTempDir(writeRoot);
         ShellSandboxDefaults.reset();
         try {
@@ -519,7 +539,7 @@ class HarnessSandboxTest extends UnitTest {
     @Test
     @EnabledOnOs(OS.MAC)
     void macACustomAgentsWrapKeepsItsBuiltInSkillsReadOnly() throws Exception {
-        var writeRoot = WorkspaceFiles.workspaceRoot().resolve("jf392-" + java.util.UUID.randomUUID()).toFile();
+        var writeRoot = WorkspaceFiles.workspaceRoot().resolve("jf392-" + UUID.randomUUID()).toFile();
         var temp = HarnessSandbox.customAgentTempDir(writeRoot);
         ShellSandboxDefaults.reset();
         try {
@@ -574,7 +594,7 @@ class HarnessSandboxTest extends UnitTest {
             var proc = new ProcessBuilder("sandbox-exec", "-p", profile, "/bin/sh", "-c", script)
                     .directory(own.toFile()).redirectErrorStream(true).start();
             var out = new String(proc.getInputStream().readAllBytes());
-            assertTrue(proc.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "the run finished");
+            assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "the run finished");
             assertEquals("""
                     shipped
                     NO-APPEND
@@ -633,7 +653,7 @@ class HarnessSandboxTest extends UnitTest {
             var proc = new ProcessBuilder("sandbox-exec", "-p", profile, "/bin/sh", "-c", script)
                     .directory(own.toFile()).redirectErrorStream(true).start();
             var out = new String(proc.getInputStream().readAllBytes());
-            assertTrue(proc.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "the run finished");
+            assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "the run finished");
             assertEquals("""
                     NO-READ-OTHER
                     NO-LIST-WORKSPACES
@@ -754,8 +774,8 @@ class HarnessSandboxTest extends UnitTest {
         var made = new ArrayList<String>();
         ShellSandboxDefaults.reset();
         HarnessSandbox.recordAttachFoldersForTest(made);
-        try (var server = java.nio.channels.ServerSocketChannel.open(java.net.StandardProtocolFamily.UNIX)) {
-            server.bind(java.net.UnixDomainSocketAddress.of(socket));
+        try (var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            server.bind(UnixDomainSocketAddress.of(socket));
             ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
             var mainArgv = HarnessSandbox.wrap(List.of("true"), session.toFile(), List.of(socket.toString()),
@@ -773,7 +793,7 @@ class HarnessSandboxTest extends UnitTest {
             var harnessAttach = runFolderOf(harnessArgv, folders);
             // Read after the wraps: once any class in this JVM starts the secrets proxy its trust folder stays, and every
             // profile then ends with that folder's write deny.
-            var trust = services.secrets.SecretProxy.trustFolder();
+            var trust = SecretProxy.trustFolder();
             var trustRule = trust == null ? ""
                     : "(deny file-write* (subpath \"%s\"))\n".formatted(SandboxHiddenRoots.canonical(trust));
             var pid = ProcessHandle.current().pid();
@@ -868,9 +888,9 @@ class HarnessSandboxTest extends UnitTest {
 
     private static void assertRunFolders(HarnessSandbox.MacUserFolders folders, String name) throws Exception {
         var temp = folders.temp().resolve(name);
-        assertTrue(Files.isDirectory(temp, java.nio.file.LinkOption.NOFOLLOW_LINKS), "the wrap makes the folder: " + temp);
-        assertEquals("rwx------", java.nio.file.attribute.PosixFilePermissions.toString(
-                Files.getPosixFilePermissions(temp, java.nio.file.LinkOption.NOFOLLOW_LINKS)));
+        assertTrue(Files.isDirectory(temp, LinkOption.NOFOLLOW_LINKS), "the wrap makes the folder: " + temp);
+        assertEquals("rwx------", PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(temp, LinkOption.NOFOLLOW_LINKS)));
         try (var entries = Files.list(temp)) {
             assertEquals(List.of(), entries.toList(), temp.toString());
         }
@@ -884,7 +904,7 @@ class HarnessSandboxTest extends UnitTest {
         var shared = List.of(folders.temp(), folders.cache(), folders.user());
         var out = new StringBuilder("(deny file-write-unlink (require-any");
         for (var folder : shared) out.append(" (regex #\"^").append(regexOf(folder)).append("/jclaw-[0-9a-f]+$\")");
-        var literals = new java.util.LinkedHashSet<String>();
+        var literals = new LinkedHashSet<String>();
         for (var folder : shared) {
             for (var p = folder; p.getParent() != null; p = p.getParent()) literals.add(p.toString());
         }
@@ -916,8 +936,8 @@ class HarnessSandboxTest extends UnitTest {
         var named = new ArrayList<Path>();
         for (var variable : List.of("DARWIN_USER_DIR", "DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR")) {
             var getconf = new ProcessBuilder("/usr/bin/getconf", variable).redirectErrorStream(true).start();
-            var printed = new String(getconf.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).strip();
-            assertTrue(getconf.waitFor(10, java.util.concurrent.TimeUnit.SECONDS) && getconf.exitValue() == 0, printed);
+            var printed = new String(getconf.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+            assertTrue(getconf.waitFor(10, TimeUnit.SECONDS) && getconf.exitValue() == 0, printed);
             named.add(Path.of(printed).toRealPath());
         }
         var folders = HarnessSandbox.macUserFolders();
@@ -978,8 +998,8 @@ class HarnessSandboxTest extends UnitTest {
         assertRunFolders(folders, first);
         assertRunFolders(folders, second);
         try (var temp = Files.list(folders.temp()); var cache = Files.list(folders.cache())) {
-            assertEquals(java.util.Set.of(first, second), temp.map(p -> p.getFileName().toString()).collect(java.util.stream.Collectors.toSet()));
-            assertEquals(java.util.Set.of(first, second), cache.map(p -> p.getFileName().toString()).collect(java.util.stream.Collectors.toSet()));
+            assertEquals(Set.of(first, second), temp.map(p -> p.getFileName().toString()).collect(Collectors.toSet()));
+            assertEquals(Set.of(first, second), cache.map(p -> p.getFileName().toString()).collect(Collectors.toSet()));
         }
     }
 
@@ -995,7 +1015,7 @@ class HarnessSandboxTest extends UnitTest {
 
         var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.newAttachFolder(noCache));
 
-        assertTrue(refused.getMessage().matches(java.util.regex.Pattern.quote(
+        assertTrue(refused.getMessage().matches(Pattern.quote(
                 "sandbox: the run's folders could not be made in %s: %s/".formatted(folders.temp(), noCache.cache()))
                 + "jclaw-[0-9a-f]{16}"), refused.getMessage());
         try (var temp = Files.list(folders.temp()); var user = Files.list(folders.user())) {
@@ -1006,7 +1026,7 @@ class HarnessSandboxTest extends UnitTest {
         var noTemp = new HarnessSandbox.MacUserFolders(folders.user(), folders.temp().resolve("gone"), folders.cache());
         var refusedFirst = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
                 () -> HarnessSandbox.newAttachFolder(noTemp));
-        assertTrue(refusedFirst.getMessage().matches(java.util.regex.Pattern.quote(
+        assertTrue(refusedFirst.getMessage().matches(Pattern.quote(
                 "sandbox: the run's folders could not be made in %s: %s/".formatted(noTemp.temp(), noTemp.temp()))
                 + "jclaw-[0-9a-f]{16}"), refusedFirst.getMessage());
         try (var cache = Files.list(folders.cache())) {
@@ -1049,8 +1069,8 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals("kept", Files.readString(outside.resolve("precious")), "the link was removed, not followed");
         for (var shared : List.of(folders.temp(), folders.cache(), folders.user())) {
             try (var entries = Files.list(shared)) {
-                assertEquals(java.util.Set.of(liveJvm, leftFile),
-                        entries.map(p -> p.getFileName().toString()).collect(java.util.stream.Collectors.toSet()), shared.toString());
+                assertEquals(Set.of(liveJvm, leftFile),
+                        entries.map(p -> p.getFileName().toString()).collect(Collectors.toSet()), shared.toString());
             }
         }
         assertEquals("perf", Files.readString(folders.temp().resolve(liveJvm).resolve("hsperfdata_operator/4242")));
@@ -1069,9 +1089,9 @@ class HarnessSandboxTest extends UnitTest {
     @EnabledOnOs({OS.MAC, OS.LINUX})
     void theSweepRemovesOnlyRunsUnchangedSinceTheCutoff() throws Exception {
         var folders = scratchUserFolders();
-        var cutoff = java.time.Instant.parse("2026-12-01T00:00:00Z");
-        var before = java.nio.file.attribute.FileTime.from(cutoff.minusMillis(1));
-        var at = java.nio.file.attribute.FileTime.from(cutoff);
+        var cutoff = Instant.parse("2026-12-01T00:00:00Z");
+        var before = FileTime.from(cutoff.minusMillis(1));
+        var at = FileTime.from(cutoff);
         var old = newRun(folders, "0000000000000001");
         var atCutoff = newRun(folders, "0000000000000002");
         var perfDataNewer = newRun(folders, "0000000000000003");
@@ -1096,10 +1116,10 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals(List.of(old, oldLinksOnly), HarnessSandbox.sweepAttachFolders(folders, cutoff));
 
         try (var temp = Files.list(folders.temp()); var cache = Files.list(folders.cache())) {
-            assertEquals(java.util.Set.of(atCutoff, perfDataNewer, oldWithFile, "jclaw-0123abcd"),
-                    temp.map(p -> p.getFileName().toString()).collect(java.util.stream.Collectors.toSet()));
-            assertEquals(java.util.Set.of(atCutoff, perfDataNewer, oldWithFile, newLinksOnly),
-                    cache.map(p -> p.getFileName().toString()).collect(java.util.stream.Collectors.toSet()));
+            assertEquals(Set.of(atCutoff, perfDataNewer, oldWithFile, "jclaw-0123abcd"),
+                    temp.map(p -> p.getFileName().toString()).collect(Collectors.toSet()));
+            assertEquals(Set.of(atCutoff, perfDataNewer, oldWithFile, newLinksOnly),
+                    cache.map(p -> p.getFileName().toString()).collect(Collectors.toSet()));
         }
     }
 
@@ -1112,9 +1132,9 @@ class HarnessSandboxTest extends UnitTest {
     }
 
     /** Sets {@code path}'s modified time, a link's own rather than its target's. */
-    private static void setTime(Path path, java.nio.file.attribute.FileTime time) throws Exception {
-        Files.getFileAttributeView(path, java.nio.file.attribute.BasicFileAttributeView.class,
-                java.nio.file.LinkOption.NOFOLLOW_LINKS).setTimes(time, null, null);
+    private static void setTime(Path path, FileTime time) throws Exception {
+        Files.getFileAttributeView(path, BasicFileAttributeView.class,
+                LinkOption.NOFOLLOW_LINKS).setTimes(time, null, null);
     }
 
     /**
@@ -1136,8 +1156,8 @@ class HarnessSandboxTest extends UnitTest {
         runFolderOf(wrapped, HarnessSandbox.macUserFolders());
         assertEquals(List.of("/usr/bin/env", wrapped.get(4), "/bin/echo", "a=b"), wrapped.subList(3, wrapped.size()));
         var out = new ProcessBuilder(wrapped).redirectErrorStream(true).start();
-        assertEquals("a=b\n", new String(out.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
-        assertTrue(out.waitFor(30, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals("a=b\n", new String(out.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+        assertTrue(out.waitFor(30, TimeUnit.SECONDS));
 
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
         ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "deny");
@@ -1237,7 +1257,7 @@ class HarnessSandboxTest extends UnitTest {
                 "jclaw-0123456789abcdef", 1L)
                 .contains("(regex #\"^/private/var/folders/A_b-9/c\\.d/T/jclaw-0123456789abcdef/\\.java_pid[0-9]+$\")"));
 
-        for (var wrong : java.util.Arrays.asList(new Object[]{false, null}, new Object[]{true, "jclaw-0123456789abcdef"},
+        for (var wrong : Arrays.asList(new Object[]{false, null}, new Object[]{true, "jclaw-0123456789abcdef"},
                 new Object[]{false, "jclaw-00ff"}, new Object[]{false, "jclaw-0123456789ABCDEF"},
                 new Object[]{false, "jclaw-0123456789abcdef/.."})) {
             var name = (String) wrong[1];
@@ -1262,8 +1282,8 @@ class HarnessSandboxTest extends UnitTest {
         Files.createDirectory(home.resolve(".claude"));
         Files.writeString(home.resolve(".claude.json"), "{}");
         Files.createSymbolicLink(home.resolve("link.sock"), socket);
-        try (var server = java.nio.channels.ServerSocketChannel.open(java.net.StandardProtocolFamily.UNIX)) {
-            server.bind(java.net.UnixDomainSocketAddress.of(socket));
+        try (var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            server.bind(UnixDomainSocketAddress.of(socket));
 
             assertEquals(List.of(socket.toRealPath()), HarnessSandbox.declaredSockets(
                     List.of(".claude", ".claude.json", "missing.sock", "agent.sock", socket.toString(), "link.sock"),
@@ -1319,7 +1339,7 @@ class HarnessSandboxTest extends UnitTest {
     @EnabledOnOs(OS.LINUX)
     void linuxKeyConfinedShellSetsTheCommandsLoaderVariablesInsideTheSandbox() {
         var a = HarnessSandbox.availability();
-        org.junit.jupiter.api.Assumptions.assumeTrue(a.available() && a.mechanism().equals("bwrap"),
+        Assumptions.assumeTrue(a.available() && a.mechanism().equals("bwrap"),
                 "no working bwrap here: " + a);
         ShellSandboxDefaults.reset();
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
@@ -1420,7 +1440,7 @@ class HarnessSandboxTest extends UnitTest {
     @EnabledOnOs(OS.MAC)
     void macCustomAgentProfileRunsAScriptFromAHomePathEntry() throws Exception {
         var home = System.getProperty("user.home");
-        var scratch = Files.createDirectories(Path.of(home, "jclaw-jf165-" + java.util.UUID.randomUUID()));
+        var scratch = Files.createDirectories(Path.of(home, "jclaw-jf165-" + UUID.randomUUID()));
         try {
             var bin = Files.createDirectories(scratch.resolve("bin"));
             var script = Files.writeString(bin.resolve("probe.sh"), "#!/bin/sh\necho ran\n");
@@ -1432,7 +1452,7 @@ class HarnessSandboxTest extends UnitTest {
                     "'%s' && { cat '%s' 2>/dev/null || echo HIDDEN; }".formatted(script, hiddenFile))
                     .directory(session.toFile()).redirectErrorStream(true).start();
             var out = new String(proc.getInputStream().readAllBytes());
-            assertTrue(proc.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "the run finished");
+            assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "the run finished");
             assertEquals(0, proc.exitValue(), out);
             assertEquals("ran\nHIDDEN\n", out);
         } finally {
@@ -1537,7 +1557,7 @@ class HarnessSandboxTest extends UnitTest {
             assertEquals(open, keyConfinedLinuxArgv(command, root, List.of(), HarnessSandbox.SHELL_SANDBOX_KEY));
 
             ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "deny");
-            var cut = new java.util.ArrayList<>(open);
+            var cut = new ArrayList<>(open);
             cut.add(cut.indexOf("--unshare-pid"), "--unshare-net");
             assertEquals(cut, keyConfinedLinuxArgv(command, root, List.of(), HarnessSandbox.SHELL_SANDBOX_KEY));
             assertEquals(harness, keyConfinedLinuxArgv(command, root, harnessAllowances, HarnessSandbox.ACP_SANDBOX_KEY),
@@ -1792,7 +1812,7 @@ class HarnessSandboxTest extends UnitTest {
         }
         assertEquals(List.of(SandboxHiddenRoots.canonical(writeRoot.toPath()).toString()), readWrite, "argv=" + argv);
         for (var read : reads) {
-            var canonical = SandboxHiddenRoots.canonical(java.nio.file.Path.of(read)).toString();
+            var canonical = SandboxHiddenRoots.canonical(Path.of(read)).toString();
             assertTrue(indexOfPair(argv, "--ro-bind-try", canonical) > 0, read + " must be a read-only bind, argv=" + argv);
         }
     }
@@ -1816,8 +1836,8 @@ class HarnessSandboxTest extends UnitTest {
     /** The production argv creates each before hiding it, as the test below shows for one. */
     @Test
     void jclawsOwnSecretFoldersAreTheBackupsKeptSkillFilesSkillCopiesAndLoosenedServersRunnerFiles() {
-        assertEquals(List.of(DatabaseService.backupsDir(), KeptSkillFiles.root(), services.WorkspaceFiles.skillStagingRoot(),
-                services.WorkspaceFiles.mcpRunnerFilesRoot()), HarnessSandbox.ownSecretFolders());
+        assertEquals(List.of(DatabaseService.backupsDir(), KeptSkillFiles.root(), WorkspaceFiles.skillStagingRoot(),
+                WorkspaceFiles.mcpRunnerFilesRoot()), HarnessSandbox.ownSecretFolders());
     }
 
     /**
@@ -1988,10 +2008,10 @@ class HarnessSandboxTest extends UnitTest {
     /** Sentinel files of this test's own under the app root's data/, certs/ and logs/; the caller deletes them. */
     private static List<Path> writeStateSentinels(String content) throws Exception {
         var appRoot = Play.applicationPath.toPath();
-        var out = new java.util.ArrayList<Path>();
+        var out = new ArrayList<Path>();
         for (var dir : List.of("data", "certs", "logs")) {
             var sentinel = Files.createDirectories(appRoot.resolve(dir))
-                    .resolve("jclaw-1452-sentinel-" + java.util.UUID.randomUUID() + ".txt");
+                    .resolve("jclaw-1452-sentinel-" + UUID.randomUUID() + ".txt");
             Files.writeString(sentinel, content);
             out.add(sentinel);
         }
@@ -2000,7 +2020,7 @@ class HarnessSandboxTest extends UnitTest {
 
     private static String run(List<String> argv, Path cwd) throws Exception {
         var proc = new ProcessBuilder(argv).directory(cwd.toFile()).redirectErrorStream(true).start();
-        assertTrue(proc.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "the run finished");
+        assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "the run finished");
         return new String(proc.getInputStream().readAllBytes());
     }
 
@@ -2014,7 +2034,7 @@ class HarnessSandboxTest extends UnitTest {
     void macAcpRunCannotReadJClawState() throws Exception {
         var agent = "harness-sbx-1452";
         var coding = AgentService.workspacePath(agent).resolve("coding").toAbsolutePath();
-        var secret = "jclaw-1452-secret-" + java.util.UUID.randomUUID();
+        var secret = "jclaw-1452-secret-" + UUID.randomUUID();
         var sentinels = writeStateSentinels(secret);
         try {
             var folder = CodingRunFolders.open(coding, "read jclaw state", null).dir();
@@ -2053,7 +2073,7 @@ class HarnessSandboxTest extends UnitTest {
     @EnabledOnOs(OS.MAC)
     void macReopensAWriteRootAndAllowanceBeneathData() throws Exception {
         var data = Files.createDirectories(Play.applicationPath.toPath().resolve("data"));
-        var mine = Files.createDirectory(data.resolve("jclaw-1452-sbx-" + java.util.UUID.randomUUID()));
+        var mine = Files.createDirectory(data.resolve("jclaw-1452-sbx-" + UUID.randomUUID()));
         try {
             var writeRoot = Files.createDirectory(mine.resolve("run"));
             var allowance = Files.createDirectory(mine.resolve("allow"));
@@ -2141,7 +2161,7 @@ class HarnessSandboxTest extends UnitTest {
     @EnabledOnOs(OS.MAC)
     void macAWrappedRunBeneathDataCanMakeFoldersUnderEitherKey() throws Exception {
         var data = Files.createDirectories(Play.applicationPath.toPath().resolve("data"));
-        var mine = Files.createDirectory(data.resolve("jf598-sbx-" + java.util.UUID.randomUUID()));
+        var mine = Files.createDirectory(data.resolve("jf598-sbx-" + UUID.randomUUID()));
         ShellSandboxDefaults.reset();
         try {
             for (var key : List.of(HarnessSandbox.ACP_SANDBOX_KEY, HarnessSandbox.SHELL_SANDBOX_KEY)) {
@@ -2162,7 +2182,7 @@ class HarnessSandboxTest extends UnitTest {
     private static void deleteTree(Path dir) throws Exception {
         if (!Files.exists(dir)) return;
         try (var walk = Files.walk(dir)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
         }
     }
 
@@ -2205,11 +2225,11 @@ class HarnessSandboxTest extends UnitTest {
         var outside = Path.of(System.getProperty("user.home"), "jclaw-sbx-escape-probe.txt");
         Files.deleteIfExists(outside);
         var script = "echo in > " + inside + "; echo out > " + outside + " 2>/dev/null; true";
-        var full = new java.util.ArrayList<>(wrapped);
+        var full = new ArrayList<>(wrapped);
         full.add("-c");
         full.add(script);
         var proc = new ProcessBuilder(full).redirectErrorStream(true).start();
-        assertTrue(proc.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "sandboxed run finished");
+        assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "sandboxed run finished");
 
         assertTrue(Files.exists(inside), "write inside the session dir is allowed");
         assertFalse(Files.exists(outside),
@@ -2227,7 +2247,7 @@ class HarnessSandboxTest extends UnitTest {
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
         // The '"' would close the intended subpath early; the ')(injected...'
         // that follows would open a fresh grant if it escaped the literal.
-        var hostile = new java.io.File("/tmp/jclaw-evil\")(injected-grant");
+        var hostile = new File("/tmp/jclaw-evil\")(injected-grant");
         var wrapped = HarnessSandbox.wrap(List.of("/bin/sh"), hostile, new GenericAdapter());
         var profile = wrapped.get(2);
 
@@ -2378,7 +2398,7 @@ class HarnessSandboxTest extends UnitTest {
             var proc = new ProcessBuilder("sandbox-exec", "-p", profile, "/bin/sh", "-c", script)
                     .directory(scratch.toFile()).redirectErrorStream(true).start();
             var out = new String(proc.getInputStream().readAllBytes());
-            assertTrue(proc.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "the run finished");
+            assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "the run finished");
             assertEquals("""
                     MKDIR-P-SCRATCH
                     Directory

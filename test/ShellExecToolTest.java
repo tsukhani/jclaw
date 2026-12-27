@@ -1,3 +1,5 @@
+import agents.ToolContext;
+import agents.TurnCancellation;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
@@ -11,7 +13,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import play.test.Fixtures;
 import services.AgentService;
+import services.BackgroundProcesses;
 import services.ConfigService;
+import services.SubagentRegistry;
+import services.TaskRunRegistry;
 import services.Tx;
 import tools.LockedMountCheck;
 import tools.ShellExecTool;
@@ -24,9 +29,20 @@ import java.awt.Color;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 class ShellExecToolTest extends TransactionalUnitTest {
 
@@ -149,7 +165,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
     @Test
     void defaultWorkspaceDir() {
         var workspace = AgentService.workspacePath(agent.name).toAbsolutePath().normalize();
-        var args = com.google.gson.JsonParser.parseString("{}").getAsJsonObject();
+        var args = JsonParser.parseString("{}").getAsJsonObject();
         var resolved = tool.resolveWorkdir(args, workspace, false, agent.name);
         assertEquals(workspace, resolved);
     }
@@ -157,7 +173,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
     @Test
     void relativeSubdirectory() {
         var workspace = AgentService.workspacePath(agent.name).toAbsolutePath().normalize();
-        var args = com.google.gson.JsonParser.parseString("""
+        var args = JsonParser.parseString("""
                 {"workdir": "skills"}
                 """).getAsJsonObject();
         var resolved = tool.resolveWorkdir(args, workspace, false, agent.name);
@@ -167,7 +183,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
     @Test
     void pathTraversalBlocked() {
         var workspace = AgentService.workspacePath(agent.name).toAbsolutePath().normalize();
-        var args = com.google.gson.JsonParser.parseString("""
+        var args = JsonParser.parseString("""
                 {"workdir": "../../etc"}
                 """).getAsJsonObject();
         assertThrows(IllegalArgumentException.class, () -> tool.resolveWorkdir(args, workspace, false, agent.name));
@@ -176,7 +192,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
     @Test
     void absolutePathBlockedByDefault() {
         var workspace = AgentService.workspacePath(agent.name).toAbsolutePath().normalize();
-        var args = com.google.gson.JsonParser.parseString("""
+        var args = JsonParser.parseString("""
                 {"workdir": "/tmp"}
                 """).getAsJsonObject();
         assertThrows(IllegalArgumentException.class, () -> tool.resolveWorkdir(args, workspace, false, agent.name));
@@ -194,14 +210,14 @@ class ShellExecToolTest extends TransactionalUnitTest {
         var link = workspace.resolve("escape");
         try {
             Files.createSymbolicLink(link, outside);
-            var args = com.google.gson.JsonParser.parseString("""
+            var args = JsonParser.parseString("""
                     {"workdir": "escape"}
                     """).getAsJsonObject();
             assertThrows(IllegalArgumentException.class,
                     () -> tool.resolveWorkdir(args, workspace, false, agent.name));
         } finally {
             Files.deleteIfExists(link);
-            Files.walk(outside).sorted(java.util.Comparator.reverseOrder())
+            Files.walk(outside).sorted(Comparator.reverseOrder())
                     .forEach(p -> { try { Files.delete(p); } catch (Exception _) {} });
         }
     }
@@ -229,7 +245,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
 
     @Test
     void customSensitiveVarsBlocked() {
-        var args = com.google.gson.JsonParser.parseString("""
+        var args = JsonParser.parseString("""
                 {"env": {"OPENAI_API_KEY": "injected", "MY_VAR": "hello"}}
                 """).getAsJsonObject();
         var env = tool.buildEnvironment(args);
@@ -243,7 +259,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
         // deployments carries provider secrets (AWS_*, ANTHROPIC_*, ...).
         // Those must be stripped before the map is handed to ProcessBuilder —
         // otherwise a shell command could dump them with `env`.
-        var args = com.google.gson.JsonParser.parseString("{}").getAsJsonObject();
+        var args = JsonParser.parseString("{}").getAsJsonObject();
         var env = tool.buildEnvironment(args);
         for (var key : env.keySet()) {
             assertFalse(ShellExecTool.isSensitiveEnvVar(key),
@@ -285,12 +301,12 @@ class ShellExecToolTest extends TransactionalUnitTest {
     void schemaMarksWhyRequired() {
         var params = tool.parameters();
         @SuppressWarnings("unchecked")
-        var required = (java.util.List<String>) params.get("required");
+        var required = (List<String>) params.get("required");
         assertFalse(required.contains("command"), "a call that stops a background process sends no command");
         assertTrue(required.contains("why"),
                 "why must be required so the model always states intent (operator audit trail)");
         @SuppressWarnings("unchecked")
-        var props = (java.util.Map<String, Object>) params.get("properties");
+        var props = (Map<String, Object>) params.get("properties");
         assertTrue(props.containsKey("why"), "why must be declared in the schema properties");
     }
 
@@ -345,7 +361,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
                 {"command": "sh -c 'exit 3'", "why": "provoke a non-zero exit"}
                 """, agent);
 
-        var envelope = com.google.gson.JsonParser.parseString(result).getAsJsonObject();
+        var envelope = JsonParser.parseString(result).getAsJsonObject();
         assertEquals(3, envelope.get("exitCode").getAsInt(), "the envelope contract is unchanged");
         assertTrue(envelope.has("output"), "the command's own output is still there");
         var error = envelope.getAsJsonObject("error");
@@ -364,7 +380,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
                 {"command": "echo hi", "why": "smoke"}
                 """, agent);
 
-        assertFalse(com.google.gson.JsonParser.parseString(result).getAsJsonObject().has("error"),
+        assertFalse(JsonParser.parseString(result).getAsJsonObject().has("error"),
                 "a success must look exactly as it did before this story: " + result);
     }
 
@@ -393,9 +409,9 @@ class ShellExecToolTest extends TransactionalUnitTest {
 
     @Test
     void stoppingTheTurnKillsTheProcessTreeAndReportsStopped() throws Exception {
-        var turn = new java.util.concurrent.atomic.AtomicBoolean(false);
-        var result = new java.util.concurrent.CompletableFuture<String>();
-        Thread.ofVirtual().start(() -> result.complete(agents.ToolContext.withScope(null, null, null, turn,
+        var turn = new AtomicBoolean(false);
+        var result = new CompletableFuture<String>();
+        Thread.ofVirtual().start(() -> result.complete(ToolContext.withScope(null, null, null, turn,
                 () -> tool.execute("""
                         {"command": "sleep 4711 & sleep 4712; wait", "timeout": 120}
                         """, agent))));
@@ -403,8 +419,8 @@ class ShellExecToolTest extends TransactionalUnitTest {
         overProcesses(Duration.ofSeconds(10)).untilAsserted(() ->
                 assertEquals(2, sleepers("sleep 4711", "sleep 4712").size(), "both forked sleeps started"));
 
-        agents.TurnCancellation.cancel(turn);
-        var text = result.get(2, java.util.concurrent.TimeUnit.SECONDS);
+        TurnCancellation.cancel(turn);
+        var text = result.get(2, TimeUnit.SECONDS);
         assertTrue(text.contains("\"stopped\":true"), text);
         assertTrue(text.contains("\"exitCode\":-1"), text);
         assertTrue(text.contains("[Process killed: turn stopped]"), text);
@@ -428,13 +444,13 @@ class ShellExecToolTest extends TransactionalUnitTest {
     @Test
     void aSilentProcessLeftInTheBackgroundEndsTheCallButKeepsRunning() throws Exception {
         // The background sleep inherits the command's output and never writes, so a pipe's EOF never came.
-        var result = new java.util.concurrent.CompletableFuture<String>();
+        var result = new CompletableFuture<String>();
         Thread.ofVirtual().start(() -> result.complete(tool.execute("""
                 {"command": "sleep 4715 & echo started", "timeout": 120}
                 """, agent)));
         String text = null;
         try {
-            text = result.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            text = result.get(10, TimeUnit.SECONDS);
             assertTrue(text.contains("\"exitCode\":0"), text);
             assertTrue(text.contains("started"), text);
             assertTrue(Files.exists(backgroundOutput(text)), text);
@@ -493,7 +509,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
                 {"command": "echo starting; sleep 4719", "background": true}
                 """, agent);
         try {
-            assertTrue(System.nanoTime() - t0 < java.util.concurrent.TimeUnit.SECONDS.toNanos(5),
+            assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(5),
                     "the call returned without waiting for the command");
             assertTrue(text.contains("\"background\":true"), text);
             assertTrue(text.contains("starting"), "its first second of output is in the result: " + text);
@@ -565,7 +581,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
 
     @Test
     void aLongQuotedArgumentStillReturnsItsResult() {
-        var json = new com.google.gson.JsonObject();
+        var json = new JsonObject();
         json.addProperty("command", "echo \"" + "x".repeat(100_000) + "\" | wc -c");
         var text = tool.execute(json.toString(), agent);
         assertTrue(text.contains("\"exitCode\":0") && text.contains("100001"), text);
@@ -573,22 +589,22 @@ class ShellExecToolTest extends TransactionalUnitTest {
 
     @Test
     void aRunningCommandCountsAsActivityForTheRunAndTheTaskFireAroundIt() throws Exception {
-        long runId = -java.util.concurrent.ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
-        long taskRunId = 991_575_000L + java.util.concurrent.ThreadLocalRandom.current().nextInt(1000);
-        services.SubagentRegistry.register(runId, new java.util.concurrent.CompletableFuture<Void>());
-        services.TaskRunRegistry.register(taskRunId);
+        long runId = -ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
+        long taskRunId = 991_575_000L + ThreadLocalRandom.current().nextInt(1000);
+        SubagentRegistry.register(runId, new CompletableFuture<Void>());
+        TaskRunRegistry.register(taskRunId);
         try {
             // Both clocks are otherwise touched only at checkpoints, so each would read the whole 3 s.
-            services.SubagentRegistry.callAsRun(runId, () -> agents.ToolContext.withScope(null, taskRunId,
+            SubagentRegistry.callAsRun(runId, () -> ToolContext.withScope(null, taskRunId,
                     () -> tool.execute("{\"command\": \"sleep 3\"}", agent)));
-            long twoSeconds = java.util.concurrent.TimeUnit.SECONDS.toNanos(2);
-            assertTrue(services.SubagentRegistry.nanosSinceActivity(runId) < twoSeconds,
+            long twoSeconds = TimeUnit.SECONDS.toNanos(2);
+            assertTrue(SubagentRegistry.nanosSinceActivity(runId) < twoSeconds,
                     "the subagent run saw the running command as activity");
-            assertTrue(services.TaskRunRegistry.nanosSinceActivity(taskRunId) < twoSeconds,
+            assertTrue(TaskRunRegistry.nanosSinceActivity(taskRunId) < twoSeconds,
                     "so did the task fire");
         } finally {
-            services.SubagentRegistry.unregister(runId);
-            services.TaskRunRegistry.unregister(taskRunId);
+            SubagentRegistry.unregister(runId);
+            TaskRunRegistry.unregister(taskRunId);
         }
     }
 
@@ -613,8 +629,8 @@ class ShellExecToolTest extends TransactionalUnitTest {
     void anOutputFolderReplacedByALinkIsRefusedAndNothingBehindItIsTouched() throws Exception {
         var outside = Files.createTempDirectory("exec-outside");
         var old = Files.writeString(outside.resolve("old.log"), "keep me");
-        Files.setLastModifiedTime(old, java.nio.file.attribute.FileTime.from(
-                java.time.Instant.now().minus(java.time.Duration.ofDays(3))));
+        Files.setLastModifiedTime(old, FileTime.from(
+                Instant.now().minus(Duration.ofDays(3))));
         var dir = AgentService.workspacePath("shell-test-agent").resolve(".exec");
         deleteDir(dir);
         Files.createDirectories(dir.getParent());
@@ -625,7 +641,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
                     """, agent);
             assertFalse(result.contains("\"exitCode\":0"), "the call is refused; got: " + result);
             assertTrue(result.contains(".exec"), "the refusal names the folder; got: " + result);
-            services.BackgroundProcesses.sweep(java.util.List.of(agent));
+            BackgroundProcesses.sweep(List.of(agent));
             assertEquals("keep me", Files.readString(old), "a file behind the link is never deleted");
             try (var files = Files.list(outside)) {
                 assertEquals(1, files.count(), "nothing is created behind the link");
@@ -636,16 +652,16 @@ class ShellExecToolTest extends TransactionalUnitTest {
         }
     }
 
-    private static java.util.Set<Path> outputFiles() throws IOException {
+    private static Set<Path> outputFiles() throws IOException {
         var dir = AgentService.workspacePath("shell-test-agent").resolve(".exec");
-        if (!Files.isDirectory(dir)) return java.util.Set.of();
+        if (!Files.isDirectory(dir)) return Set.of();
         try (var files = Files.list(dir)) {
-            return files.collect(java.util.stream.Collectors.toSet());
+            return files.collect(Collectors.toSet());
         }
     }
 
     private static Path backgroundOutput(String result) {
-        var m = java.util.regex.Pattern.compile("keeps writing its output to (\\S+?\\.log)").matcher(result);
+        var m = Pattern.compile("keeps writing its output to (\\S+?\\.log)").matcher(result);
         assertTrue(m.find(), "the result names where background output goes: " + result);
         return Path.of(m.group(1));
     }
@@ -655,11 +671,11 @@ class ShellExecToolTest extends TransactionalUnitTest {
         return AwaitFixture.await().atMost(atMost).pollInterval(Duration.ofMillis(50));
     }
 
-    private static java.util.List<ProcessHandle> sleepers(String... commands) {
+    private static List<ProcessHandle> sleepers(String... commands) {
         return ProcessHandle.allProcesses()
                 .filter(ProcessHandle::isAlive)
                 .filter(h -> h.info().commandLine()
-                        .map(c -> java.util.Arrays.stream(commands).anyMatch(c::endsWith)).orElse(false))
+                        .map(c -> Arrays.stream(commands).anyMatch(c::endsWith)).orElse(false))
                 .toList();
     }
 
@@ -1028,7 +1044,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
     private static void deleteDir(Path dir) {
         if (!Files.exists(dir)) return;
         try (var walk = Files.walk(dir)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
                 try { Files.delete(p); } catch (IOException _) {}
             });
         } catch (IOException _) {}

@@ -1,6 +1,7 @@
 import agents.SystemPromptAssembler;
 import memory.MemoryDecay;
 import memory.MemoryStore.MemoryEntry;
+import models.Agent;
 import models.Memory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -110,7 +111,7 @@ class MemoryDecayTest extends TransactionalUnitTest {
 
     @Test
     void touchAccessedMovesTheAnchorWithoutBumpingUpdatedAt() {
-        var a = new models.Agent();
+        var a = new Agent();
         a.name = "decay-touch";
         a.modelProvider = "openrouter";
         a.modelId = "gpt-4.1";

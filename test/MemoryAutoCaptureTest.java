@@ -1,12 +1,23 @@
+import llm.LlmTypes.ChatMessage;
 import memory.MemoryAutoCapture;
 import memory.MemoryCategory;
+import memory.MemoryKeyBackfillService;
+import memory.MemoryProvenance;
 import memory.MemoryStore;
+import memory.MemoryStore.MemoryEntry;
 import memory.MemoryStoreFactory;
+import models.Agent;
+import models.Memory;
+import models.MemoryAuthorType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
+import services.WorkspaceFiles;
 import utils.CircuitBreaker;
+
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 class MemoryAutoCaptureTest extends TransactionalUnitTest {
 
@@ -31,9 +42,9 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
 
     /** Find-or-create a real agent; memories reference a real agent FK now (JCLAW-537). */
     private String agentId(String name) {
-        var a = models.Agent.find("name = ?1", name).<models.Agent>first();
+        var a = Agent.find("name = ?1", name).<Agent>first();
         if (a == null) {
-            a = new models.Agent();
+            a = new Agent();
             a.name = name;
             a.modelProvider = "openrouter";
             a.modelId = "gpt-4.1";
@@ -146,7 +157,7 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
 
         assertEquals(5, result.captured(), "the cap stores five of the six candidates");
         var texts = MemoryStoreFactory.get().list(agentId("agent-rank")).stream()
-                .map(memory.MemoryStore.MemoryEntry::text).toList();
+                .map(MemoryEntry::text).toList();
         assertTrue(texts.stream().anyMatch(t -> t.contains("staging cluster")),
                 "the highest-importance candidate was emitted last and must survive the cut");
         assertTrue(texts.stream().noneMatch(t -> t.contains("coffee")),
@@ -174,9 +185,9 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
         // fact and recalled as ground truth. Roles are now structural, as Mem0
         // does it, rather than markers inside one flattened user message — text
         // markers a user could simply type for themselves.
-        var seen = new java.util.concurrent.atomic.AtomicReference<java.util.List<llm.LlmTypes.ChatMessage>>();
+        var seen = new AtomicReference<List<ChatMessage>>();
         MemoryAutoCapture.Extractor extractor = msgs -> {
-            seen.set(java.util.List.copyOf(msgs));
+            seen.set(List.copyOf(msgs));
             return "{\"memories\":[]}";
         };
         var assistantClaim = "JClaw cannot restart itself; external orchestration is required.";
@@ -185,8 +196,8 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
 
         var msgs = seen.get();
         assertNotNull(msgs, "extractor must have run");
-        var roles = msgs.stream().map(llm.LlmTypes.ChatMessage::role).toList();
-        assertEquals(java.util.List.of("system", "user", "assistant", "user"), roles,
+        var roles = msgs.stream().map(ChatMessage::role).toList();
+        assertEquals(List.of("system", "user", "assistant", "user"), roles,
                 "the turn must carry real roles and close on a user message, so a trailing "
                         + "assistant turn is never read as a prefill to continue");
 
@@ -200,15 +211,15 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
     @Test
     void theExtractorIsToldTheOwnersNameOnceUserMdNamesThem() {
         var name = "agent-named-owner";
-        services.WorkspaceFiles.resetWorkspace(name);
-        services.WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName: Ada Lovelace\n");
-        var seen = new java.util.concurrent.atomic.AtomicReference<java.util.List<llm.LlmTypes.ChatMessage>>();
+        WorkspaceFiles.resetWorkspace(name);
+        WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName: Ada Lovelace\n");
+        var seen = new AtomicReference<List<ChatMessage>>();
         MemoryAutoCapture.Extractor extractor = msgs -> {
-            seen.set(java.util.List.copyOf(msgs));
+            seen.set(List.copyOf(msgs));
             return "{\"memories\":[]}";
         };
         MemoryAutoCapture.capture(agentId(name), name, "I work at Acme Corp on widgets", "Noted.", extractor, null,
-                freshBreaker(), memory.MemoryProvenance.extractor("m", models.MemoryAuthorType.HUMAN_TURN));
+                freshBreaker(), MemoryProvenance.extractor("m", MemoryAuthorType.HUMAN_TURN));
 
         var system = String.valueOf(seen.get().getFirst().content());
         assertTrue(system.startsWith("You extract durable, reusable memories"), "the instructions come first, the directive follows them");
@@ -219,15 +230,15 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
     @Test
     void aGuestsTurnIsNeverWrittenUnderTheOwnersName() {
         var name = "agent-guest-turn";
-        services.WorkspaceFiles.resetWorkspace(name);
-        services.WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName: Ada Lovelace\n");
-        var seen = new java.util.concurrent.atomic.AtomicReference<java.util.List<llm.LlmTypes.ChatMessage>>();
+        WorkspaceFiles.resetWorkspace(name);
+        WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName: Ada Lovelace\n");
+        var seen = new AtomicReference<List<ChatMessage>>();
         MemoryAutoCapture.Extractor extractor = msgs -> {
-            seen.set(java.util.List.copyOf(msgs));
+            seen.set(List.copyOf(msgs));
             return "{\"memories\":[]}";
         };
         MemoryAutoCapture.capture(agentId(name), name, "[Priya (id 3)]: I work at Acme Corp on widgets", "Noted.",
-                extractor, null, freshBreaker(), memory.MemoryProvenance.extractor("m", models.MemoryAuthorType.GUEST_TURN));
+                extractor, null, freshBreaker(), MemoryProvenance.extractor("m", MemoryAuthorType.GUEST_TURN));
 
         var system = String.valueOf(seen.get().getFirst().content());
         assertTrue(system.contains("a guest, not the owner"), system);
@@ -238,41 +249,41 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
     @Test
     void aNameTheOwnerStatesGoesToUserMdNotToMemory() {
         var name = "agent-states-name";
-        services.WorkspaceFiles.resetWorkspace(name);
-        services.WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName: Priya\n");
+        WorkspaceFiles.resetWorkspace(name);
+        WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName: Priya\n");
         MemoryAutoCapture.Extractor extractor = msgs -> """
                 {"memories":[{"text":"Priya prefers to be called Pia","category":"preference","importance":0.6},
                              {"text":"Priya works at Acme Corp on widgets","category":"fact","importance":0.6}],
                  "ownerName":"Pia"}""";
         MemoryAutoCapture.capture(agentId(name), name, "Call me Pia from now on. I work at Acme Corp on widgets", "Will do, Pia.",
-                extractor, null, freshBreaker(), memory.MemoryProvenance.extractor("m", models.MemoryAuthorType.HUMAN_TURN));
+                extractor, null, freshBreaker(), MemoryProvenance.extractor("m", MemoryAuthorType.HUMAN_TURN));
 
-        assertEquals("Pia", services.WorkspaceFiles.ownerName(name));
-        assertTrue(services.WorkspaceFiles.readWorkspaceFile(name, "USER.md").contains("Also known as: Priya"),
+        assertEquals("Pia", WorkspaceFiles.ownerName(name));
+        assertTrue(WorkspaceFiles.readWorkspaceFile(name, "USER.md").contains("Also known as: Priya"),
                 "the earlier name stays an alias");
         var texts = MemoryStoreFactory.get().list(agentId(name)).stream().map(MemoryStore.MemoryEntry::text).toList();
-        assertEquals(java.util.List.of("Priya works at Acme Corp on widgets"), texts, "the name is not stored as a memory");
+        assertEquals(List.of("Priya works at Acme Corp on widgets"), texts, "the name is not stored as a memory");
     }
 
     @Test
     void aGuestCannotRenameTheOwner() {
         var name = "agent-guest-rename";
-        services.WorkspaceFiles.resetWorkspace(name);
-        services.WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName: Priya\n");
+        WorkspaceFiles.resetWorkspace(name);
+        WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName: Priya\n");
         MemoryAutoCapture.Extractor extractor = msgs -> "{\"memories\":[],\"ownerName\":\"Priya\"}";
         MemoryAutoCapture.capture(agentId(name), name, "[Priya (id 3)]: My name is Priya and I work at Acme on widgets", "Hi Priya.",
-                extractor, null, freshBreaker(), memory.MemoryProvenance.extractor("m", models.MemoryAuthorType.GUEST_TURN));
-        assertEquals("Priya", services.WorkspaceFiles.ownerName(name));
+                extractor, null, freshBreaker(), MemoryProvenance.extractor("m", MemoryAuthorType.GUEST_TURN));
+        assertEquals("Priya", WorkspaceFiles.ownerName(name));
     }
 
     // ─── JF-147: a guest's turn never writes the core tier ───────────────────
 
-    private String categoryCaptured(String agentName, String text, models.MemoryAuthorType author) {
+    private String categoryCaptured(String agentName, String text, MemoryAuthorType author) {
         MemoryAutoCapture.Extractor extractor = msgs ->
                 "{\"memories\":[{\"text\":\"" + text + "\",\"category\":\"fact\",\"importance\":0.7}]}";
         var result = MemoryAutoCapture.capture(agentId(agentName), agentName,
                 "Here is something durable worth remembering: " + text, "Noted.", extractor, null, freshBreaker(),
-                memory.MemoryProvenance.extractor("m", author));
+                MemoryProvenance.extractor("m", author));
         assertEquals(1, result.captured(), "precondition: the candidate is stored");
         return MemoryStoreFactory.get().list(agentId(agentName)).getFirst().category();
     }
@@ -280,18 +291,18 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
     @Test
     void aGuestsIdentityFactIsStoredAsAFactNotCore() {
         assertEquals(MemoryCategory.FACT.label,
-                categoryCaptured("agent-guest-identity", "The user's name is Priya.", models.MemoryAuthorType.GUEST_TURN));
+                categoryCaptured("agent-guest-identity", "The user's name is Priya.", MemoryAuthorType.GUEST_TURN));
     }
 
     @Test
     void theOwnersIdentityFactIsStillPromotedToCore() {
         assertEquals(MemoryCategory.CORE.label,
-                categoryCaptured("agent-owner-identity", "The user lives in Porto.", models.MemoryAuthorType.HUMAN_TURN));
+                categoryCaptured("agent-owner-identity", "The user lives in Porto.", MemoryAuthorType.HUMAN_TURN));
     }
 
     @Test
     void theKeyBackfillPromotesTheOwnersIdentityFactButNotAGuests() throws Exception {
-        var agent = new models.Agent();
+        var agent = new Agent();
         agent.name = "agent-backfill-identity";
         // No such provider, so the keying pass has no writer and makes no model call.
         agent.modelProvider = "jf147-unregistered";
@@ -300,15 +311,15 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
         var key = String.valueOf(agent.id);
         var owners = Long.valueOf(MemoryStoreFactory.get().store(key, "The user lives in Porto.", "fact", 0.6));
         var guests = Long.valueOf(MemoryStoreFactory.get().storeDeferred(key, "The user's name is Priya.", "fact", 0.6,
-                null, memory.MemoryProvenance.extractor("m", models.MemoryAuthorType.GUEST_TURN)));
+                null, MemoryProvenance.extractor("m", MemoryAuthorType.GUEST_TURN)));
 
         // The run itself, on this thread: start() forks it onto a thread that sees only committed rows.
-        var run = memory.MemoryKeyBackfillService.class.getDeclaredMethod("run", models.Agent.class);
+        var run = MemoryKeyBackfillService.class.getDeclaredMethod("run", Agent.class);
         run.setAccessible(true);
         run.invoke(null, agent);
 
-        assertEquals(MemoryCategory.CORE.label, ((models.Memory) models.Memory.findById(owners)).category);
-        assertEquals(MemoryCategory.FACT.label, ((models.Memory) models.Memory.findById(guests)).category);
+        assertEquals(MemoryCategory.CORE.label, ((Memory) Memory.findById(owners)).category);
+        assertEquals(MemoryCategory.FACT.label, ((Memory) Memory.findById(guests)).category);
     }
 
     @Test
@@ -448,9 +459,9 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
 
     // --- corpus ingestion (JCLAW-942) ---
 
-    private models.Agent realAgent(String name) {
+    private Agent realAgent(String name) {
         agentId(name);
-        return models.Agent.find("name = ?1", name).<models.Agent>first();
+        return Agent.find("name = ?1", name).<Agent>first();
     }
 
     @Test

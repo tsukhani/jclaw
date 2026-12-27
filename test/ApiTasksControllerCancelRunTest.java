@@ -8,6 +8,7 @@ import play.test.FunctionalTest;
 import services.EventLogger;
 import services.NotificationBus;
 import services.TaskLifecycleEvents;
+import services.Tx;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -70,7 +71,7 @@ class ApiTasksControllerCancelRunTest extends FunctionalTest {
 
     /** Seed one TaskRun with the given status and return its id. */
     private static Long seedRun(Long taskId, TaskRun.Status status) {
-        return services.Tx.run(() -> {
+        return Tx.run(() -> {
             var task = (Task) Task.findById(taskId);
             var r = new TaskRun();
             r.task = task;
@@ -122,7 +123,7 @@ class ApiTasksControllerCancelRunTest extends FunctionalTest {
     private static TaskRun.Status statusInAFreshTx(Long runId) {
         // A listener runs on the publisher's thread: an event sent before the commit would let Tx.run there join it.
         var status = new AtomicReference<TaskRun.Status>();
-        var t = Thread.ofPlatform().start(() -> status.set(services.Tx.run(() -> ((TaskRun) TaskRun.findById(runId)).status)));
+        var t = Thread.ofPlatform().start(() -> status.set(Tx.run(() -> ((TaskRun) TaskRun.findById(runId)).status)));
         try {
             t.join();
         } catch (InterruptedException e) {

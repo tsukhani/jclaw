@@ -4,6 +4,9 @@ import jobs.SubagentOrphanRecoveryJob;
 import models.Agent;
 import models.Conversation;
 import models.SubagentRun;
+import models.Task;
+import models.Task.Status;
+import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -219,14 +222,14 @@ class SubagentRunEventsTest extends TransactionalUnitTest {
 
     private static long seedTaskRun(Long agentId) {
         return Tx.run(() -> {
-            var task = new models.Task();
+            var task = new Task();
             task.agent = Agent.findById(agentId);
             task.name = "ev-task-" + System.nanoTime();
-            task.type = models.Task.Type.IMMEDIATE;
-            task.status = models.Task.Status.RUNNING;
+            task.type = Task.Type.IMMEDIATE;
+            task.status = Status.RUNNING;
             task.nextRunAt = Instant.now();
             task.save();
-            var run = new models.TaskRun();
+            var run = new TaskRun();
             run.task = task;
             run.startedAt = Instant.now();
             run.save();

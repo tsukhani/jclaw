@@ -1,10 +1,13 @@
 import okhttp3.OkHttpClient;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.tts.TtsException;
 import services.tts.TtsSidecarClient;
 import tools.LoadTestSleepTool;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Two small, previously untested pieces: the loadtest harness's no-op sleep tool and the
@@ -25,9 +28,9 @@ class LoadTestSleepToolAndTtsClientTest extends UnitTest {
         // The harness calls it with no arguments to measure baseline dispatch cost, so a
         // required parameter would break the very thing it exists for.
         var params = tool.parameters();
-        var props = (java.util.Map<?, ?>) params.get(SCHEMA_KEY_PROPERTIES);
+        var props = (Map<?, ?>) params.get(SCHEMA_KEY_PROPERTIES);
         assertTrue(props.containsKey("ms"), props.toString());
-        assertTrue(((java.util.List<?>) params.get(SCHEMA_KEY_REQUIRED)).isEmpty(),
+        assertTrue(((List<?>) params.get(SCHEMA_KEY_REQUIRED)).isEmpty(),
                 "ms must be optional");
     }
 
@@ -99,7 +102,7 @@ class LoadTestSleepToolAndTtsClientTest extends UnitTest {
         // the read-aloud path needs to know the sidecar is down.
         var client = clientAgainstNothing();
 
-        var thrown = assertThrows(services.tts.TtsException.class,
+        var thrown = assertThrows(TtsException.class,
                 () -> client.synthesize("hello there", "kokoro", null, "wav"));
         assertNotNull(thrown.getMessage());
     }
@@ -108,9 +111,9 @@ class LoadTestSleepToolAndTtsClientTest extends UnitTest {
     void theFourArgOverloadDelegatesToTheFiveArgOneAndFailsIdentically() {
         var client = clientAgainstNothing();
 
-        var four = assertThrows(services.tts.TtsException.class,
+        var four = assertThrows(TtsException.class,
                 () -> client.synthesize("hello", "kokoro", null, "wav"));
-        var five = assertThrows(services.tts.TtsException.class,
+        var five = assertThrows(TtsException.class,
                 () -> client.synthesize("hello", "kokoro", null, "wav", null));
 
         assertEquals(four.getClass(), five.getClass(),
@@ -121,7 +124,7 @@ class LoadTestSleepToolAndTtsClientTest extends UnitTest {
     void anOptionalReferenceClipDoesNotChangeTheFailureContract() {
         var client = clientAgainstNothing();
 
-        assertThrows(services.tts.TtsException.class,
+        assertThrows(TtsException.class,
                 () -> client.synthesize("hello", "chatterbox", "narrator", "wav", "/tmp/ref.wav"));
     }
 }

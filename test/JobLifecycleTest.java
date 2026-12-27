@@ -1,15 +1,30 @@
 import agents.ToolRegistry;
+import channels.ChannelTransport;
+import channels.TelegramChannel;
+import jobs.BrowserCleanupJob;
+import jobs.EventLogCleanupJob;
+import jobs.TelegramCommandsRegistrationJob;
+import jobs.TelegramStreamingRecoveryJob;
+import jobs.ToolRegistrationJob;
+import models.Agent;
+import models.Conversation;
 import models.EventLog;
+import models.TelegramBinding;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
+import services.AgentService;
 import services.ConfigService;
+import services.ConversationService;
 import services.EventLogger;
+import services.Tx;
+import slash.Commands.Command;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Phase 5 of the backend test audit: cover Play Job {@code doJob()} invocations
@@ -31,7 +46,7 @@ class JobLifecycleTest extends TransactionalUnitTest {
     void eventLogCleanupDeletesRowsOlderThanCutoff() {
         // Seed two rows: one well past retention, one recent. Run the job
         // and assert only the old one is deleted.
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             var oldLog = new EventLog();
             oldLog.level = "INFO";
             oldLog.category = "cleanup-test";
@@ -47,10 +62,10 @@ class JobLifecycleTest extends TransactionalUnitTest {
             recent.save();
         });
 
-        new jobs.EventLogCleanupJob().doJob();
+        new EventLogCleanupJob().doJob();
 
         // After cleanup (default retention 30 days), only the recent row remains.
-        List<EventLog> remaining = services.Tx.run(() -> EventLog.find(
+        List<EventLog> remaining = Tx.run(() -> EventLog.find(
                 "category = ?1", "cleanup-test").fetch());
         assertEquals(1, remaining.size(),
                 "exactly one cleanup-test row must remain (the recent one)");
@@ -60,7 +75,7 @@ class JobLifecycleTest extends TransactionalUnitTest {
 
     @Test
     void eventLogCleanupIsNoOpWhenAllRowsWithinRetention() {
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             var log = new EventLog();
             log.level = "INFO";
             log.category = "fresh-only";
@@ -69,9 +84,9 @@ class JobLifecycleTest extends TransactionalUnitTest {
             log.save();
         });
 
-        new jobs.EventLogCleanupJob().doJob();
+        new EventLogCleanupJob().doJob();
 
-        List<EventLog> remaining = services.Tx.run(() -> EventLog.find(
+        List<EventLog> remaining = Tx.run(() -> EventLog.find(
                 "category = ?1", "fresh-only").fetch());
         assertEquals(1, remaining.size(),
                 "a fresh row must survive a cleanup pass");
@@ -84,7 +99,7 @@ class JobLifecycleTest extends TransactionalUnitTest {
         // The always-on tools must land in the registry after registerAll.
         // This is the smoke test for the job's primary contract.
         ToolRegistryFixture.withCanonicalTools(() -> {
-            new jobs.ToolRegistrationJob().doJob();
+            new ToolRegistrationJob().doJob();
 
             var names = ToolRegistry.listTools().stream()
                     .map(ToolRegistry.Tool::name)
@@ -108,7 +123,7 @@ class JobLifecycleTest extends TransactionalUnitTest {
         ToolRegistryFixture.withCanonicalTools(() -> {
             ConfigService.set("shell.enabled", "false");
             ConfigService.set("playwright.enabled", "false");
-            jobs.ToolRegistrationJob.registerAll();
+            ToolRegistrationJob.registerAll();
 
             var names = ToolRegistry.listTools().stream()
                     .map(ToolRegistry.Tool::name)
@@ -129,7 +144,7 @@ class JobLifecycleTest extends TransactionalUnitTest {
         // the logs. The substantive cleanup logic is covered by
         // PlaywrightToolTest.idleSessionCleanupDoesNotThrow; this test
         // locks in that the job wiring itself is sound.
-        Assertions.assertDoesNotThrow(() -> new jobs.BrowserCleanupJob().doJob());
+        Assertions.assertDoesNotThrow(() -> new BrowserCleanupJob().doJob());
     }
 
     // ShutdownJob is deliberately not run (JCLAW-1454): doJob() sets EventLogger's process-global
@@ -142,7 +157,7 @@ class JobLifecycleTest extends TransactionalUnitTest {
     void streamingRecoveryIsNoOpWithNoOrphans() {
         // Empty DB — nothing to recover. Must not throw; must not log any
         // "recovery: N orphaned..." line.
-        Assertions.assertDoesNotThrow(() -> new jobs.TelegramStreamingRecoveryJob().doJob());
+        Assertions.assertDoesNotThrow(() -> new TelegramStreamingRecoveryJob().doJob());
     }
 
     @Test
@@ -151,10 +166,10 @@ class JobLifecycleTest extends TransactionalUnitTest {
         // exists for the agent (e.g. binding was deleted between crash and
         // recovery), the job must still clear the checkpoint columns.
         // Otherwise the next boot re-tries an un-editable placeholder forever.
-        var agent = services.AgentService.create(
+        var agent = AgentService.create(
                 "recovery-agent", "openrouter", "gpt-4.1");
-        var convId = services.Tx.run(() -> {
-            var conv = services.ConversationService.create(
+        var convId = Tx.run(() -> {
+            var conv = ConversationService.create(
                     agent, "telegram", "999999");
             conv.activeStreamMessageId = 42;
             conv.activeStreamChatId = "999999";
@@ -162,10 +177,10 @@ class JobLifecycleTest extends TransactionalUnitTest {
             return conv.id;
         });
 
-        jobs.TelegramStreamingRecoveryJob.recoverAll();
+        TelegramStreamingRecoveryJob.recoverAll();
 
-        var after = services.Tx.run(() ->
-                (models.Conversation) models.Conversation.findById(convId));
+        var after = Tx.run(() ->
+                (Conversation) Conversation.findById(convId));
         assertNull(after.activeStreamMessageId,
                 "checkpoint columns must be cleared even when no binding exists");
         assertNull(after.activeStreamChatId);
@@ -182,27 +197,27 @@ class JobLifecycleTest extends TransactionalUnitTest {
         final String botToken = "recovery-bot-token";
         try (MockTelegramServer mockServer = new MockTelegramServer()) {
             mockServer.start();
-            channels.TelegramChannel.installForTest(botToken, mockServer.telegramUrl());
+            TelegramChannel.installForTest(botToken, mockServer.telegramUrl());
 
-            var agent = services.AgentService.create(
+            var agent = AgentService.create(
                     "recovery-binding-agent", "openrouter", "gpt-4.1");
-            var convId = services.Tx.run(() -> {
-                var conv = services.ConversationService.create(
+            var convId = Tx.run(() -> {
+                var conv = ConversationService.create(
                         agent, "telegram", "777");
                 conv.activeStreamMessageId = 999;
                 conv.activeStreamChatId = "777";
                 conv.save();
-                var binding = new models.TelegramBinding();
+                var binding = new TelegramBinding();
                 binding.agent = agent;
                 binding.botToken = botToken;
                 binding.telegramUserId = "777";
-                binding.transport = channels.ChannelTransport.POLLING;
+                binding.transport = ChannelTransport.POLLING;
                 binding.enabled = true;
                 binding.save();
                 return conv.id;
             });
 
-            jobs.TelegramStreamingRecoveryJob.recoverAll();
+            TelegramStreamingRecoveryJob.recoverAll();
 
             assertEquals(1, mockServer.countRequests("editMessageText"),
                     "exactly one editMessageText should have landed for the orphan");
@@ -216,29 +231,29 @@ class JobLifecycleTest extends TransactionalUnitTest {
             assertTrue(body.contains("\"message_id\":999"),
                     "body should target the seeded messageId; got: " + body);
 
-            var after = services.Tx.run(() ->
-                    (models.Conversation) models.Conversation.findById(convId));
+            var after = Tx.run(() ->
+                    (Conversation) Conversation.findById(convId));
             assertNull(after.activeStreamMessageId,
                     "checkpoint columns must be cleared after successful recovery");
             assertNull(after.activeStreamChatId);
         } finally {
-            channels.TelegramChannel.clearForTest(botToken);
+            TelegramChannel.clearForTest(botToken);
         }
     }
 
     @Test
     void streamingRecoveryLeavesOutABindingWhoseBotTokenDidNotDecrypt() {
         // JCLAW-1455: such a token reads as null, which toMap refuses, and this job throwing aborts the boot.
-        var unreadable = new models.TelegramBinding();
-        unreadable.agent = new models.Agent();
+        var unreadable = new TelegramBinding();
+        unreadable.agent = new Agent();
         unreadable.agent.id = 1L;
-        var readable = new models.TelegramBinding();
-        readable.agent = new models.Agent();
+        var readable = new TelegramBinding();
+        readable.agent = new Agent();
         readable.agent.id = 2L;
         readable.botToken = "fake-recovery-token";
 
-        assertEquals(java.util.Map.of(2L, "fake-recovery-token"),
-                jobs.TelegramStreamingRecoveryJob.tokensByAgentId(List.of(unreadable, readable)));
+        assertEquals(Map.of(2L, "fake-recovery-token"),
+                TelegramStreamingRecoveryJob.tokensByAgentId(List.of(unreadable, readable)));
     }
 
     @Test
@@ -246,18 +261,18 @@ class JobLifecycleTest extends TransactionalUnitTest {
         // Conversations without a checkpoint (the normal case) must not be
         // touched by the recovery pass — it's selected explicitly by the
         // activeStreamMessageId IS NOT NULL query.
-        var agent = services.AgentService.create(
+        var agent = AgentService.create(
                 "no-checkpoint-agent", "openrouter", "gpt-4.1");
-        var convId = services.Tx.run(() -> {
-            var conv = services.ConversationService.create(
+        var convId = Tx.run(() -> {
+            var conv = ConversationService.create(
                     agent, "web", "admin");
             return conv.id;
         });
 
-        jobs.TelegramStreamingRecoveryJob.recoverAll();
+        TelegramStreamingRecoveryJob.recoverAll();
 
-        var after = services.Tx.run(() ->
-                (models.Conversation) models.Conversation.findById(convId));
+        var after = Tx.run(() ->
+                (Conversation) Conversation.findById(convId));
         assertNull(after.activeStreamMessageId);
         assertNull(after.activeStreamChatId);
     }
@@ -269,7 +284,7 @@ class JobLifecycleTest extends TransactionalUnitTest {
         // No bindings in DB → job must run cleanly without throwing or
         // attempting any network calls. Mirrors TelegramStreamingRecoveryJob's
         // empty-DB defensive posture.
-        Assertions.assertDoesNotThrow(() -> new jobs.TelegramCommandsRegistrationJob().doJob());
+        Assertions.assertDoesNotThrow(() -> new TelegramCommandsRegistrationJob().doJob());
     }
 
     @Test
@@ -280,11 +295,11 @@ class JobLifecycleTest extends TransactionalUnitTest {
         // guarantee callers need — adding a new command via the enum
         // automatically makes it show up in Telegram autocomplete on
         // the next restart, no separate registration to update.
-        var botCommands = jobs.TelegramCommandsRegistrationJob.toBotCommands();
-        assertEquals(slash.Commands.Command.values().length, botCommands.size(),
+        var botCommands = TelegramCommandsRegistrationJob.toBotCommands();
+        assertEquals(Command.values().length, botCommands.size(),
                 "one BotCommand per enum value");
 
-        for (var cmd : slash.Commands.Command.values()) {
+        for (var cmd : Command.values()) {
             var match = botCommands.stream()
                     .filter(bc -> bc.getCommand().equals(cmd.bareName()))
                     .findFirst();

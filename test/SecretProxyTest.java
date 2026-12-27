@@ -19,6 +19,7 @@ import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLEngineResult.HandshakeStatus;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManagerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
@@ -28,9 +29,11 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -160,7 +163,7 @@ class SecretProxyTest extends UnitTest {
     @Test
     void aConnectWithoutTheLoginOrWithAWrongTokenGets407() throws Exception {
         assertEquals("HTTP/1.1 407 Proxy Authentication Required", connectStatus(null));
-        var proxyUrl = java.net.URI.create(grant.environment().get("HTTPS_PROXY"));
+        var proxyUrl = URI.create(grant.environment().get("HTTPS_PROXY"));
         var id = proxyUrl.getUserInfo().split(":", 2)[0];
         assertEquals("HTTP/1.1 407 Proxy Authentication Required", connectStatus(id + ":" + "b".repeat(32)));
         assertEquals("HTTP/1.1 200 Connection established", connectStatus(proxyUrl.getUserInfo()));
@@ -178,7 +181,7 @@ class SecretProxyTest extends UnitTest {
 
     @Test
     void aRequestWhoseHostNamesAnotherSiteThanItsTunnelIsRefused() throws Exception {
-        var proxyUrl = java.net.URI.create(grant.environment().get("HTTPS_PROXY"));
+        var proxyUrl = URI.create(grant.environment().get("HTTPS_PROXY"));
         try (var socket = new Socket(InetAddress.getLoopbackAddress(), SecretProxy.portForTest())) {
             var authority = SecretProxyFixture.OTHER + ":" + stub.port();
             socket.getOutputStream().write(("CONNECT " + authority + " HTTP/1.1\r\nProxy-Authorization: Basic "
@@ -210,7 +213,7 @@ class SecretProxyTest extends UnitTest {
 
     /** A socket whose CONNECT to {@code host}:{@code port}, sent with the grant's login, the proxy has accepted. */
     private Socket openTunnel(String host, int port) throws IOException {
-        var proxyUrl = java.net.URI.create(grant.environment().get("HTTPS_PROXY"));
+        var proxyUrl = URI.create(grant.environment().get("HTTPS_PROXY"));
         var socket = new Socket(InetAddress.getLoopbackAddress(), SecretProxy.portForTest());
         socket.setSoTimeout(30_000);
         socket.getOutputStream().write(("CONNECT " + host + ":" + port + " HTTP/1.1\r\nProxy-Authorization: Basic "
@@ -364,7 +367,7 @@ class SecretProxyTest extends UnitTest {
     void aRequestTargetThatIsNotAPathIsRefusedBeforeAnySecretIsWritten() throws Exception {
         var bound = SecretProxyFixture.BOUND + ":" + stub.port();
         var other = SecretProxyFixture.OTHER + ":" + stub.port();
-        var wrong = new java.util.ArrayList<String>();
+        var wrong = new ArrayList<String>();
         for (var target : List.of("@" + other + "/echo?k=" + placeholder, ".evil.test/echo?k=" + placeholder,
                 "https://" + other + "/echo?k=" + placeholder, "*")) {
             var reply = throughTunnel(SecretProxyFixture.BOUND, "GET " + target + " HTTP/1.1\r\nHost: " + bound + "\r\n\r\n");
@@ -382,17 +385,17 @@ class SecretProxyTest extends UnitTest {
     }
 
     private static SSLContext trustingJclawContext() throws Exception {
-        var store = java.security.KeyStore.getInstance("PKCS12");
+        var store = KeyStore.getInstance("PKCS12");
         store.load(null, null);
         store.setCertificateEntry("jclaw", SecretProxy.caForTest());
-        var tmf = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+        var tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         tmf.init(store);
         var context = SSLContext.getInstance("TLS");
         context.init(null, tmf.getTrustManagers(), null);
         return context;
     }
 
-    private static String readLine(java.io.InputStream in) throws IOException {
+    private static String readLine(InputStream in) throws IOException {
         var out = new ByteArrayOutputStream();
         int c;
         while ((c = in.read()) >= 0 && c != '\n') out.write(c);

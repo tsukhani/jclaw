@@ -1,9 +1,14 @@
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
 import models.SubagentRun;
+import models.Task;
+import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Cookie;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
@@ -12,8 +17,14 @@ import services.EventLogger;
 import services.SubagentRegistry;
 import services.Tx;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.regex.Pattern;
 
 /**
  * JCLAW-271 functional coverage for {@code GET /api/subagent-runs} +
@@ -178,7 +189,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
             var fromChat = persistRun(p, chatChild, chat, chatChildConv, SubagentRun.Status.COMPLETED);
             return new long[]{finished, live.id, fromChat, spawned.id, spawnedConv.id, p.id, chat.id};
         });
-        assertEquals(java.util.Set.of(ids[6]), listedConversationIds(),
+        assertEquals(Set.of(ids[6]), listedConversationIds(),
                 "a task-started subagent's conversation is not one the operator started");
 
         assertIsOk(POST("/api/task-runs/reset"));
@@ -340,7 +351,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         assertIsOk(resp);
         var body = getContent(resp);
         // Find every "id": value in the response — exactly one match expected.
-        var matcher = java.util.regex.Pattern.compile("\"id\":(\\d+)").matcher(body);
+        var matcher = Pattern.compile("\"id\":(\\d+)").matcher(body);
         int count = 0;
         while (matcher.find()) count++;
         assertEquals(1, count, "exactly one row matches all three filters: " + body);
@@ -962,7 +973,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
      * ApiConversationsControllerTest — the two bulk-delete endpoints share the
      * ids-or-filter body shape.
      */
-    private static play.mvc.Http.Response deleteWithJsonBody(String url, String json) {
+    private static Response deleteWithJsonBody(String url, String json) {
         var req = newRequest();
         req.method = "DELETE";
         req.contentType = "application/json";
@@ -970,13 +981,13 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         req.url = url;
         req.path = qIdx >= 0 ? url.substring(0, qIdx) : url;
         req.querystring = qIdx >= 0 ? url.substring(qIdx + 1) : "";
-        req.body = new java.io.ByteArrayInputStream(
-                json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(
+                json.getBytes(StandardCharsets.UTF_8));
         try {
             var f = FunctionalTest.class.getDeclaredField("savedCookies");
             f.setAccessible(true);
             @SuppressWarnings("unchecked")
-            var cookies = (java.util.Map<String, play.mvc.Http.Cookie>) f.get(null);
+            var cookies = (Map<String, Cookie>) f.get(null);
             if (cookies != null) req.cookies = cookies;
         } catch (Exception _) {
             // savedCookies field may shift across play versions; an
@@ -1006,15 +1017,15 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         return AgentService.create(name, "openrouter", "gpt-4.1", null, null, false, parent);
     }
 
-    private static models.TaskRun persistTaskRun(Agent agent, String taskName) {
-        var task = new models.Task();
+    private static TaskRun persistTaskRun(Agent agent, String taskName) {
+        var task = new Task();
         task.agent = agent;
         task.name = taskName;
-        task.type = models.Task.Type.IMMEDIATE;
+        task.type = Task.Type.IMMEDIATE;
         task.status = models.Task.Status.COMPLETED;
         task.nextRunAt = Instant.now();
         task.save();
-        var run = new models.TaskRun();
+        var run = new TaskRun();
         run.task = task;
         run.startedAt = Instant.now();
         run.completedAt = Instant.now();
@@ -1023,7 +1034,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         return run;
     }
 
-    private static long persistTaskStartedRun(Agent p, Agent c, models.TaskRun taskRun, Conversation cc) {
+    private static long persistTaskStartedRun(Agent p, Agent c, TaskRun taskRun, Conversation cc) {
         var run = new SubagentRun();
         run.parentAgent = p;
         run.childAgent = c;
@@ -1037,9 +1048,9 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         return run.id;
     }
 
-    private java.util.Set<Long> listedConversationIds() {
-        var ids = new java.util.HashSet<Long>();
-        for (var c : com.google.gson.JsonParser.parseString(getContent(GET("/api/conversations"))).getAsJsonArray()) {
+    private Set<Long> listedConversationIds() {
+        var ids = new HashSet<Long>();
+        for (var c : JsonParser.parseString(getContent(GET("/api/conversations"))).getAsJsonArray()) {
             ids.add(c.getAsJsonObject().get("id").getAsLong());
         }
         return ids;

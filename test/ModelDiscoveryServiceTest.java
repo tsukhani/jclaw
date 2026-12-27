@@ -1,3 +1,4 @@
+import com.google.gson.JsonNull;
 import com.google.gson.JsonParser;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
@@ -5,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import play.test.UnitTest;
+import services.ConfigService;
 import services.EventLogger;
 import services.ModelDiscoveryService;
 import services.discovery.DiscoveryResult;
@@ -147,7 +149,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
 
     @Test
     void detectAlwaysThinksMatchesO1Family() {
-        for (var id : java.util.List.of(
+        for (var id : List.of(
                 "o1", "o1-mini", "o1-pro", "o1-preview",
                 "openai/o1", "openai/o1-mini", "openai/o1-preview"
         )) {
@@ -160,7 +162,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
 
     @Test
     void detectAlwaysThinksMatchesO3Family() {
-        for (var id : java.util.List.of("o3", "o3-mini", "o3-pro", "openai/o3-mini")) {
+        for (var id : List.of("o3", "o3-mini", "o3-pro", "openai/o3-mini")) {
             var obj = JsonParser.parseString("{\"id\": \"" + id + "\"}").getAsJsonObject();
             assertTrue(ModelCatalogParser.detectAlwaysThinks(obj).confirmed(),
                     id + " should match");
@@ -175,7 +177,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
 
     @Test
     void detectAlwaysThinksMatchesDeepseekR1Variants() {
-        for (var id : java.util.List.of(
+        for (var id : List.of(
                 "deepseek-r1", "deepseek-ai/deepseek-r1",
                 "deepseek-r1:latest", "deepseek-r1-distill-llama-70b"
         )) {
@@ -187,7 +189,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
 
     @Test
     void detectAlwaysThinksMatchesQwq() {
-        for (var id : java.util.List.of("qwq", "qwen/qwq-32b", "qwq:latest")) {
+        for (var id : List.of("qwq", "qwen/qwq-32b", "qwq:latest")) {
             var obj = JsonParser.parseString("{\"id\": \"" + id + "\"}").getAsJsonObject();
             assertTrue(ModelCatalogParser.detectAlwaysThinks(obj).confirmed(),
                     id + " should match");
@@ -199,7 +201,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
         // Critical regression guard: "claude-opus-4-1" contains "o" and a
         // digit, but must NOT match the o-series pattern. The tight regex
         // requires the o-token to start the id-component.
-        for (var id : java.util.List.of(
+        for (var id : List.of(
                 "claude-opus-4-1", "anthropic/claude-opus-4-1",
                 "claude-opus-4", "claude-haiku-4-1"
         )) {
@@ -213,7 +215,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
     void detectAlwaysThinksRejectsGpt4o() {
         // gpt-4o contains "o" but is hybrid (and uses GPT-4o-style audio,
         // not o-series reasoning architecture).
-        for (var id : java.util.List.of("gpt-4o", "gpt-4o-mini", "openai/gpt-4o")) {
+        for (var id : List.of("gpt-4o", "gpt-4o-mini", "openai/gpt-4o")) {
             var obj = JsonParser.parseString("{\"id\": \"" + id + "\"}").getAsJsonObject();
             assertFalse(ModelCatalogParser.detectAlwaysThinks(obj).confirmed(),
                     id + " must not match");
@@ -224,7 +226,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
     void detectAlwaysThinksRejectsHybridReasoners() {
         // Hybrid models that DO support thinking but can be turned off —
         // the toggle is real for these, so they must NOT be locked.
-        for (var id : java.util.List.of(
+        for (var id : List.of(
                 "openai/gpt-5", "openai/gpt-5-mini",
                 "anthropic/claude-sonnet-4-7",
                 "google/gemini-2.5-pro", "google/gemini-3-flash-preview",
@@ -553,7 +555,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
         // Defensive: parseModels never throws on null/JsonNull, just returns
         // empty so callers see "0 models" rather than crashing through a NPE.
         assertTrue(ModelCatalogParser.parseModels(null).isEmpty());
-        assertTrue(ModelCatalogParser.parseModels(com.google.gson.JsonNull.INSTANCE).isEmpty());
+        assertTrue(ModelCatalogParser.parseModels(JsonNull.INSTANCE).isEmpty());
     }
 
     @Test
@@ -1167,7 +1169,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
             // Provider-keyed config plug. discoverOpenAiCompat reads
             // "provider.<name>.leaderboardUrl" before sorting.
             var providerName = "openai-ranked";
-            services.ConfigService.set(
+            ConfigService.set(
                     "provider." + providerName + ".leaderboardUrl",
                     boardServer.url("/").toString());
             try {
@@ -1183,7 +1185,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 assertEquals("unknown/model", ok.models().get(2).get("id"));
                 assertNull(ok.models().get(2).get("leaderboardRank"));
             } finally {
-                services.ConfigService.set(
+                ConfigService.set(
                         "provider." + providerName + ".leaderboardUrl", "");
             }
         }
@@ -1216,7 +1218,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                     .build());
 
             var providerName = "openrouter-html";
-            services.ConfigService.set(
+            ConfigService.set(
                     "provider." + providerName + ".leaderboardUrl",
                     boardServer.url("/").toString());
             try {
@@ -1227,7 +1229,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 assertEquals("openai/gpt-5", ok.models().get(0).get("id"));
                 assertEquals(1, ok.models().get(0).get("leaderboardRank"));
             } finally {
-                services.ConfigService.set(
+                ConfigService.set(
                         "provider." + providerName + ".leaderboardUrl", "");
             }
         }
@@ -1248,7 +1250,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
             boardServer.enqueue(jsonResponse(503, "unavailable"));
 
             var providerName = "openai-board-down";
-            services.ConfigService.set(
+            ConfigService.set(
                     "provider." + providerName + ".leaderboardUrl",
                     boardServer.url("/").toString());
             try {
@@ -1260,7 +1262,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 assertEquals("anthropic/claude-opus-4-6", ok.models().get(0).get("id"));
                 assertNull(ok.models().get(0).get("leaderboardRank"));
             } finally {
-                services.ConfigService.set(
+                ConfigService.set(
                         "provider." + providerName + ".leaderboardUrl", "");
             }
         }

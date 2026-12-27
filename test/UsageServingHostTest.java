@@ -5,6 +5,8 @@ import llm.LlmProvider;
 import llm.LlmTypes.ProviderMetrics;
 import llm.LlmTypes.Usage;
 import mockwebserver3.MockWebServer;
+import models.Agent;
+import models.Conversation;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -14,6 +16,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** JF-1269: a turn's usage names the OpenRouter host its upstream costs came from, and records that host's prices. */
 class UsageServingHostTest extends UnitTest {
@@ -395,7 +398,7 @@ class UsageServingHostTest extends UnitTest {
                 assertEquals(JsonParser.parseString("[\"Together (together)\",\"PrimaLabs (primalabs/mxfp4)\"]"),
                         usage.get("servedBy"));
                 var prices = usage.getAsJsonObject("hostPrices");
-                assertEquals(java.util.Set.of("promptPrice", "completionPrice", "cachedReadPrice", "cacheWritePrice"),
+                assertEquals(Set.of("promptPrice", "completionPrice", "cachedReadPrice", "cacheWritePrice"),
                         prices.keySet());
                 assertEquals(0.24, prices.get("promptPrice").getAsDouble(), 1e-12);
                 assertEquals(0.96, prices.get("completionPrice").getAsDouble(), 1e-12);
@@ -421,12 +424,12 @@ class UsageServingHostTest extends UnitTest {
                         .usage(new Usage(100, 5, 105, 0, 0, 0)).build());
                 turn.addRound(LlmProvider.StreamAccumulator.builder().servedBy(provider, "vendor/model")
                         .usage(round(24_000, 1, 0.00576, 0.00000096, "together")).build());
-                var agent = new models.Agent();
+                var agent = new Agent();
                 agent.modelProvider = "llama-cpp";
                 agent.modelId = "qwen4";
 
                 var usage = JsonParser.parseString(UsageMetricsBuilder.buildUsageJson(turn, null, Duration.ofSeconds(2),
-                        agent, new models.Conversation())).getAsJsonObject();
+                        agent, new Conversation())).getAsJsonObject();
 
                 var failover = usage.getAsJsonObject("failover");
                 assertEquals(JsonParser.parseString("[\"Together (together)\"]"), failover.get("servedBy"),
@@ -535,7 +538,7 @@ class UsageServingHostTest extends UnitTest {
 
     private static void assertPrices(JsonObject prices, double prompt, double completion, double cachedRead,
                                      double cacheWrite) {
-        assertEquals(java.util.Set.of("promptPrice", "completionPrice", "cachedReadPrice", "cacheWritePrice"),
+        assertEquals(Set.of("promptPrice", "completionPrice", "cachedReadPrice", "cacheWritePrice"),
                 prices.keySet());
         assertEquals(prompt, prices.get("promptPrice").getAsDouble(), 1e-12);
         assertEquals(completion, prices.get("completionPrice").getAsDouble(), 1e-12);

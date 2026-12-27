@@ -14,6 +14,8 @@ import services.AgentService;
 import services.ConfigService;
 import services.OwnAttachListener;
 import services.WorkspaceFiles;
+import services.database.DatabaseService;
+import services.secrets.SecretProxy;
 import tools.HarnessSandbox;
 import tools.MainFenceSignalFilter;
 import tools.ShellExecTool;
@@ -38,6 +40,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -716,7 +719,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     private static void deleteDir(Path dir) {
         if (!Files.exists(dir)) return;
         try (var walk = Files.walk(dir)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
                 try { Files.delete(p); } catch (IOException _) { /* best-effort */ }
             });
         } catch (IOException _) { /* best-effort */ }
@@ -1487,7 +1490,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         var written = AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve(marker);
         var arch = System.getProperty("os.arch");
         var notAFolder = Files.createTempFile("jf686-", ".txt");
-        var root = new com.sun.security.auth.module.UnixSystem().getUid() == 0;
+        var root = new UnixSystem().getUid() == 0;
         try {
             var noTable = "the fence cannot load its signal filter: no syscall table for the architecture riscv64";
             assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.shellSandboxUnavailable(command, noTable)),
@@ -1576,7 +1579,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             assertEquals(reason, mcp.getMessage());
             assertFalse(Files.exists(written), "nothing ran");
 
-            var root = new com.sun.security.auth.module.UnixSystem().getUid() == 0;
+            var root = new UnixSystem().getUid() == 0;
             var ran = HarnessSandbox.callWithMainFenceProbeForTest(HarnessSandbox.mainFencePermsProbe(root),
                     HarnessSandbox.mainFenceProbe(root), () -> run(main(), command));
             assertEquals(0, ran.get("exitCode").getAsInt(), ran.toString());
@@ -1594,7 +1597,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     @EnabledOnOs(OS.LINUX)
     void onLinuxTheFenceStartsNothingWhenJclawsOwnSocketCannotBeProbed() throws IOException {
         assumeWorkingSandbox();
-        assumeFalse(new com.sun.security.auth.module.UnixSystem().getUid() == 0, "root connects whatever the mode");
+        assumeFalse(new UnixSystem().getUid() == 0, "root connects whatever the mode");
         var socket = OwnAttachListener.own();
         assertEquals(OwnAttachListener.socket(ProcessHandle.current().pid()), socket);
         var inode = Files.getAttribute(socket, "unix:ino");
@@ -1629,12 +1632,12 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         ConfigService.set("shell.allowlist", "echo,head,touch,ls,cat,rm");
         var app = Play.applicationPath.toPath().toRealPath();
         var data = app.resolve("data");
-        var backups = services.database.DatabaseService.backupsDir().toAbsolutePath();
+        var backups = DatabaseService.backupsDir().toAbsolutePath();
         Files.createDirectories(backups);
         var tag = UUID.randomUUID().toString().substring(0, 8);
         var secretProbe = data.resolve("fence-" + tag + ".txt");
         var backupProbe = backups.resolve("fence-" + tag + ".zip");
-        var workspaceRoot = services.WorkspaceFiles.workspaceRoot().toAbsolutePath();
+        var workspaceRoot = WorkspaceFiles.workspaceRoot().toAbsolutePath();
         Files.createDirectories(workspaceRoot);
         var outside = Path.of(System.getProperty("java.io.tmpdir")).toRealPath().resolve("fence-" + tag + ".txt");
         Files.writeString(secretProbe, "secret");
@@ -1674,10 +1677,10 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     void noAgentsShellCanWriteWhereSkillCopiesAreBuilt() throws IOException {
         assumeWorkingSandbox();
         ConfigService.set("shell.allowlist", "mkdir");
-        var staging = services.WorkspaceFiles.skillStagingRoot();
+        var staging = WorkspaceFiles.skillStagingRoot();
         Files.createDirectories(staging);
         var tag = UUID.randomUUID().toString().substring(0, 8);
-        var beside = services.WorkspaceFiles.workspaceRoot().toAbsolutePath().resolve("jf406-" + tag);
+        var beside = WorkspaceFiles.workspaceRoot().toAbsolutePath().resolve("jf406-" + tag);
         var probes = new ArrayList<Path>();
         try {
             for (var who : List.of(main(), agent)) {
@@ -1712,8 +1715,8 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     @Test
     void theMainAgentsFencedShellCannotRemoveTheSecretsTrustFiles() {
         assumeTrue(HarnessSandbox.availability().available(), "no sandbox on this host");
-        services.secrets.SecretProxy.caForTest();
-        var bundle = services.secrets.SecretProxy.trustFolder().resolve("bundle.pem");
+        SecretProxy.caForTest();
+        var bundle = SecretProxy.trustFolder().resolve("bundle.pem");
         ConfigService.set("shell.allowlist", "rm,head");
         run(main(), "rm -f " + bundle);
         assertTrue(Files.exists(bundle), "the fenced shell removed " + bundle);

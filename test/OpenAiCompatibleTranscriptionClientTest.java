@@ -1,5 +1,6 @@
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
+import models.MessageAttachment;
 import okhttp3.OkHttpClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,7 +33,7 @@ class OpenAiCompatibleTranscriptionClientTest extends UnitTest {
 
     private MockWebServer server;
     private OkHttpClient testClient;
-    private models.MessageAttachment attachment;
+    private MessageAttachment attachment;
     private Path tempAudio;
 
     @BeforeEach
@@ -50,13 +51,13 @@ class OpenAiCompatibleTranscriptionClientTest extends UnitTest {
         tempAudio = root.resolve("test-agent/attachments/1/clip.wav");
         Files.write(tempAudio, "FAKE-WAV-BYTES-FOR-TEST".getBytes());
 
-        attachment = new models.MessageAttachment();
+        attachment = new MessageAttachment();
         attachment.uuid = "test-uuid";
         attachment.originalFilename = "clip.wav";
         attachment.storagePath = "test-agent/attachments/1/clip.wav";
         attachment.mimeType = "audio/wav";
         attachment.sizeBytes = Files.size(tempAudio);
-        attachment.kind = models.MessageAttachment.KIND_AUDIO;
+        attachment.kind = MessageAttachment.KIND_AUDIO;
         attachment.createdAt = Instant.now();
     }
 

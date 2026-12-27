@@ -1,4 +1,7 @@
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import jobs.ToolRegistrationJob;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -29,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-662 streaming test: drives the {@code runtime:"acp"} coding-harness path
@@ -63,8 +67,8 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         EventLogger.clear();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
-        new jobs.ToolRegistrationJob().doJob();
+        ProviderRegistry.refresh();
+        new ToolRegistrationJob().doJob();
     }
 
     @AfterEach
@@ -149,7 +153,7 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
                 Thread.currentThread().interrupt();
             }
         });
-        com.google.gson.JsonObject json;
+        JsonObject json;
         long afterFirstStepMs;
         try {
             json = spawnAcp(parent.id);
@@ -163,7 +167,7 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         assertEquals("COMPLETED", json.get("status").getAsString(), json.toString());
         assertTrue(afterFirstStepMs < NotificationBus.LISTENER_TIMEOUT_MS / 2,
                 "the run waited " + afterFirstStepMs + " ms on a blocked client after its first step");
-        assertEquals(java.util.stream.IntStream.range(0, STEP_COUNT)
+        assertEquals(IntStream.range(0, STEP_COUNT)
                         .mapToObj(i -> NotificationBus.BUS_CODINGRUN_STEP + " " + nonce + "-" + i).toList(),
                 received.stream().map(line -> {
                     var event = JsonParser.parseString(line.substring("data: ".length())).getAsJsonObject();
@@ -213,7 +217,7 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         assertEquals(SubagentRun.Status.COMPLETED, run.status,
                 "the persisted acp streaming run must be COMPLETED");
 
-        java.util.List<Message> steps = Message.find(
+        List<Message> steps = Message.find(
                 "conversation = ?1 AND messageKind = ?2 ORDER BY id ASC",
                 run.childConversation, SubagentSpawnTool.MESSAGE_KIND_CODINGRUN_STEP).fetch();
         assertEquals(STEP_COUNT, steps.size(),
@@ -336,7 +340,7 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
     }
 
     /** Spawn synchronously on a VT with runtime=acp and parse the tool's JSON reply. */
-    private com.google.gson.JsonObject spawnAcp(Long parentAgentId) throws Exception {
+    private JsonObject spawnAcp(Long parentAgentId) throws Exception {
         var reply = invokeOnVirtualThread(parentAgentId,
                 "{\"task\":\"stream-check\",\"runtime\":\"acp\"}");
         return JsonParser.parseString(reply).getAsJsonObject();

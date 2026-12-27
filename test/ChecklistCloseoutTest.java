@@ -379,7 +379,7 @@ class ChecklistCloseoutTest extends UnitTest {
     private List<String> cuesOf(Conversation convo) {
         var cues = new CopyOnWriteArrayList<String>();
         cleanups.add(ConversationTurnStream.observeCuesForTest((id, json) -> {
-            if (id.equals(convo.id)) cues.add(new String(json, java.nio.charset.StandardCharsets.UTF_8));
+            if (id.equals(convo.id)) cues.add(new String(json, StandardCharsets.UTF_8));
         }));
         return cues;
     }

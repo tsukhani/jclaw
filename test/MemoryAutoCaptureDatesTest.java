@@ -2,6 +2,7 @@ import memory.MemoryAutoCapture;
 import memory.MemoryForgetLog;
 import memory.MemoryProvenance;
 import memory.MemoryStoreFactory;
+import models.Agent;
 import models.Memory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,10 +45,10 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
         return new CircuitBreaker(20, 0.5, 5, 30_000L);
     }
 
-    private models.Agent agent(String name) {
-        var a = models.Agent.find("name = ?1", name).<models.Agent>first();
+    private Agent agent(String name) {
+        var a = Agent.find("name = ?1", name).<Agent>first();
         if (a == null) {
-            a = new models.Agent();
+            a = new Agent();
             a.name = name;
             a.modelProvider = "openrouter";
             a.modelId = "gpt-4.1";

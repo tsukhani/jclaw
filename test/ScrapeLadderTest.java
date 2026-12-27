@@ -4,6 +4,7 @@ import play.test.UnitTest;
 import services.FetchSidecarManager;
 import services.StealthSidecarManager;
 import services.scrape.BlockClassifier;
+import services.scrape.ScrapeObservation;
 import services.scrape.ScrapeReason;
 import services.scrape.ScrapeRung;
 import tools.scrape.RenderedFetcher;
@@ -11,6 +12,8 @@ import tools.scrape.ScrapeLadder;
 import utils.WebExtraction;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -124,7 +127,7 @@ class ScrapeLadderTest extends UnitTest {
     void aChallengeReadOffARefusalStillClimbsThroughRungTwo() {
         // JCLAW-1304 names the challenge behind a 403; skipping rung 2 for one is a separate,
         // measured decision, so until then it routes exactly as the bare status did.
-        for (var challenge : java.util.List.of(ScrapeReason.JS_CHALLENGE, ScrapeReason.TURNSTILE)) {
+        for (var challenge : List.of(ScrapeReason.JS_CHALLENGE, ScrapeReason.TURNSTILE)) {
             for (var status : new int[] {403, 429, 503}) {
                 for (var attempted : ScrapeRung.values()) {
                     assertEquals(BlockClassifier.nextRung(ScrapeReason.TRUST_BLOCK, attempted),
@@ -203,7 +206,7 @@ class ScrapeLadderTest extends UnitTest {
         // Load-bearing, and not a metric decision: an origin that says it blocks agents
         // is refusing on identity. Rung 3 demonstrably reads several of these — the
         // ladder declines to. Four corpus entries sit behind this and stay there.
-        for (var attempted : java.util.List.of(ScrapeRung.PLAIN, ScrapeRung.IMPERSONATE)) {
+        for (var attempted : List.of(ScrapeRung.PLAIN, ScrapeRung.IMPERSONATE)) {
             assertEquals(ScrapeRung.NONE,
                     BlockClassifier.nextRung(ScrapeReason.POLICY_BLOCK, attempted),
                     "policy refusals must not be escalated to a stealth rung");
@@ -216,9 +219,9 @@ class ScrapeLadderTest extends UnitTest {
         // links constantly, so a handful of them spent the whole escalation budget on
         // renders that return the same 404 — and suppressed the pages that needed it.
         assertEquals(ScrapeReason.NOT_FOUND, BlockClassifier.classify(
-                services.scrape.ScrapeObservation.failed(
+                ScrapeObservation.failed(
                         "https://example.test/gone", "HTTP 404 fetching https://example.test/gone")));
-        for (var attempted : java.util.List.of(ScrapeRung.PLAIN, ScrapeRung.IMPERSONATE)) {
+        for (var attempted : List.of(ScrapeRung.PLAIN, ScrapeRung.IMPERSONATE)) {
             assertEquals(ScrapeRung.NONE,
                     BlockClassifier.nextRung(ScrapeReason.NOT_FOUND, attempted),
                     "a page the origin says is absent is not a transport problem");
@@ -306,9 +309,9 @@ class ScrapeLadderTest extends UnitTest {
         // headers when that test was written, so a "ja" crawl escalated to the browser
         // silently returned English. These pin the plumbing rather than the value.
         assertNotNull(assertDoesNotThrow(() -> ScrapeLadder.class
-                .getDeclaredMethod("attempt", ScrapeRung.class, String.class, String.class, java.util.Optional.class)),
+                .getDeclaredMethod("attempt", ScrapeRung.class, String.class, String.class, Optional.class)),
                 "the ladder must carry a language into each rung it attempts");
-        assertNotNull(assertDoesNotThrow(() -> tools.scrape.RenderedFetcher.class
+        assertNotNull(assertDoesNotThrow(() -> RenderedFetcher.class
                 .getMethod("fetch", String.class, String.class)),
                 "rung 3 must accept a language, not just rung 2");
         assertNotNull(assertDoesNotThrow(() -> ScrapeLadder.class

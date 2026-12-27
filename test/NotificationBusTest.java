@@ -1,3 +1,5 @@
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -6,9 +8,15 @@ import services.NotificationBus;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * Tests for the in-memory pub/sub NotificationBus.
@@ -16,7 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 class NotificationBusTest extends UnitTest {
 
-    private final java.util.List<Runnable> unsubscribers = new ArrayList<>();
+    private final List<Runnable> unsubscribers = new ArrayList<>();
     /** What a slow listener blocks on: the deadline interrupts it, and this frees it if that interrupt never comes. */
     private final CountDownLatch slowRelease = new CountDownLatch(1);
 
@@ -30,14 +38,14 @@ class NotificationBusTest extends UnitTest {
         unsubscribers.clear();
     }
 
-    private Runnable subscribe(java.util.function.Consumer<String> listener) {
+    private Runnable subscribe(Consumer<String> listener) {
         var unsub = NotificationBus.subscribe(listener);
         unsubscribers.add(unsub);
         return unsub;
     }
 
     /** {@code listener} on {@code type}'s events alone: every turn in the JVM publishes too, an earlier class's still finishing included. */
-    private Runnable subscribe(String type, java.util.function.Consumer<String> listener) {
+    private Runnable subscribe(String type, Consumer<String> listener) {
         return subscribe(msg -> {
             if (msg.contains("\"type\":\"" + type + "\"")) listener.accept(msg);
         });
@@ -48,8 +56,8 @@ class NotificationBusTest extends UnitTest {
     @Test
     void anEventListenerHearsEachEventBeforeThePublishReturnsAndOneThatThrowsStaysSubscribedAndReachesNoCaller() {
         var type = "test.typed-" + System.nanoTime();
-        var thrown = new java.util.concurrent.atomic.AtomicInteger();
-        var seen = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var thrown = new AtomicInteger();
+        var seen = new CopyOnWriteArrayList<String>();
         unsubscribers.add(NotificationBus.subscribeEvents((t, d) -> {
             if (!t.equals(type)) return;
             thrown.incrementAndGet();
@@ -62,14 +70,14 @@ class NotificationBusTest extends UnitTest {
         NotificationBus.publishDetached(type, Map.of("runId", 7));
         NotificationBus.publishDetached(type, Map.of("runId", 8));
 
-        Assertions.assertEquals(java.util.List.of("7", "8"), seen);
+        Assertions.assertEquals(List.of("7", "8"), seen);
         Assertions.assertEquals(2, thrown.get(), "a listener that throws is kept");
     }
 
     @Test
     void anUnsubscribedEventListenerHearsNothingMore() {
         var type = "test.typed-" + System.nanoTime();
-        var heard = new java.util.concurrent.atomic.AtomicInteger();
+        var heard = new AtomicInteger();
         var unsubscribe = NotificationBus.subscribeEvents((t, d) -> {
             if (t.equals(type)) heard.incrementAndGet();
         });
@@ -84,8 +92,8 @@ class NotificationBusTest extends UnitTest {
     @Test
     void anEventForTheListenersAloneReachesEachListenerBeforeItReturnsAndNoClient() {
         var type = "test.listeners-only-" + System.nanoTime();
-        var heard = new java.util.concurrent.CopyOnWriteArrayList<String>();
-        var thrown = new java.util.concurrent.atomic.AtomicInteger();
+        var heard = new CopyOnWriteArrayList<String>();
+        var thrown = new AtomicInteger();
         unsubscribers.add(NotificationBus.subscribeEvents((t, d) -> {
             if (!t.equals(type)) return;
             thrown.incrementAndGet();
@@ -94,15 +102,15 @@ class NotificationBusTest extends UnitTest {
         unsubscribers.add(NotificationBus.subscribeEvents((t, d) -> {
             if (t.equals(type)) heard.add(d.get("conversationId").toString());
         }));
-        var sent = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var sent = new CopyOnWriteArrayList<String>();
         subscribe(type, sent::add);
 
         NotificationBus.publishToListeners(type, Map.of("conversationId", 41));
         NotificationBus.awaitDetachedForTest();
 
-        Assertions.assertEquals(java.util.List.of("41"), heard);
+        Assertions.assertEquals(List.of("41"), heard);
         Assertions.assertEquals(1, thrown.get(), "a listener that throws reaches no caller");
-        Assertions.assertEquals(java.util.List.of(), sent);
+        Assertions.assertEquals(List.of(), sent);
     }
 
     // --- the caller never waits on an SSE client ---
@@ -110,9 +118,9 @@ class NotificationBusTest extends UnitTest {
     @Test
     void aDetachedPublishReturnsWhileAClientIsBlockedAndTheClientStaysSubscribedOnceItFrees() throws Exception {
         var type = "test.detached-" + System.nanoTime();
-        var entered = new java.util.concurrent.CountDownLatch(1);
-        var release = new java.util.concurrent.CountDownLatch(1);
-        var received = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var received = new CopyOnWriteArrayList<String>();
         subscribe(type, msg -> {
             entered.countDown();
             try {
@@ -127,25 +135,25 @@ class NotificationBusTest extends UnitTest {
             NotificationBus.publishDetached(type, Map.of("n", 1));
             // Released only once the call is back: a call that waited would reach its deadline and drop the client.
             // The budget is well above the bus's own: an earlier test's blocked client can hold the dispatcher first.
-            assertTrue(entered.await(30, java.util.concurrent.TimeUnit.SECONDS),
+            assertTrue(entered.await(30, TimeUnit.SECONDS),
                     "the client is written to after the call returns");
-            assertEquals(java.util.List.of(), received, "the call returned while the client's write was still blocked");
+            assertEquals(List.of(), received, "the call returned while the client's write was still blocked");
         } finally {
             release.countDown();
         }
         NotificationBus.publishDetached(type, Map.of("n", 2));
         NotificationBus.awaitDetachedForTest();
 
-        assertEquals(java.util.List.of(event(type, 1), event(type, 2)), payloads(received));
+        assertEquals(List.of(event(type, 1), event(type, 2)), payloads(received));
     }
 
     @Test
     void aStalledClientIsDroppedWithoutHoldingTheCallerAndLaterEventsStillReachTheOthers() {
         var type = "test.detached-stalled-" + System.nanoTime();
-        var healthy = new java.util.concurrent.CopyOnWriteArrayList<String>();
-        var stalled = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var healthy = new CopyOnWriteArrayList<String>();
+        var stalled = new CopyOnWriteArrayList<String>();
         // The deadline interrupts the stalled one; the latch frees it if that interrupt ever stops arriving.
-        var unstall = new java.util.concurrent.CountDownLatch(1);
+        var unstall = new CountDownLatch(1);
         subscribe(type, healthy::add);
         subscribe(type, msg -> {
             stalled.add(msg);
@@ -161,7 +169,7 @@ class NotificationBusTest extends UnitTest {
             long start = System.nanoTime();
             NotificationBus.publishDetached(type, Map.of("n", 1));
             NotificationBus.publishDetached(type, Map.of("n", 2));
-            callerMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            callerMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
             NotificationBus.awaitDetachedForTest();
         } finally {
             unstall.countDown();
@@ -169,16 +177,16 @@ class NotificationBusTest extends UnitTest {
 
         assertTrue(callerMs < NotificationBus.LISTENER_TIMEOUT_MS / 2,
                 "the caller waited " + callerMs + " ms on a stalled client");
-        assertEquals(java.util.List.of(event(type, 1), event(type, 2)), payloads(healthy));
+        assertEquals(List.of(event(type, 1), event(type, 2)), payloads(healthy));
         // Still subscribed, it would have been handed the second event while it sat on the first.
-        assertEquals(java.util.List.of(event(type, 1)), payloads(stalled),
+        assertEquals(List.of(event(type, 1)), payloads(stalled),
                 "the stalled client is dropped as a synchronous publish drops it");
     }
 
     @Test
     void detachedPublishesReachAClientInTheOrderTheyWereMade() {
         var type = "test.detached-order-" + System.nanoTime();
-        var received = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var received = new CopyOnWriteArrayList<String>();
         var overtaken = new AtomicReference<RuntimeException>();
         subscribe(type, msg -> {
             // The first write is slow, so a later event dispatched beside it would overtake it.
@@ -200,7 +208,7 @@ class NotificationBusTest extends UnitTest {
         NotificationBus.awaitDetachedForTest();
 
         assertNull(overtaken.get());
-        assertEquals(java.util.List.of("1", "2", "3", "4", "5"), received);
+        assertEquals(List.of("1", "2", "3", "4", "5"), received);
     }
 
     // --- subscribe / unsubscribe lifecycle ---
@@ -228,7 +236,7 @@ class NotificationBusTest extends UnitTest {
 
     @Test
     void publishDeliversToSubscriber() {
-        var received = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var received = new CopyOnWriteArrayList<String>();
         subscribe("test.event", received::add);
 
         NotificationBus.publishDetached("test.event", Map.of("key", "value"));
@@ -241,8 +249,8 @@ class NotificationBusTest extends UnitTest {
 
     @Test
     void publishDeliversToMultipleSubscribers() {
-        var received1 = new java.util.concurrent.CopyOnWriteArrayList<String>();
-        var received2 = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var received1 = new CopyOnWriteArrayList<String>();
+        var received2 = new CopyOnWriteArrayList<String>();
         subscribe("multi.event", received1::add);
         subscribe("multi.event", received2::add);
 
@@ -255,7 +263,7 @@ class NotificationBusTest extends UnitTest {
 
     @Test
     void publishFormatsAsSsePayload() {
-        var received = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var received = new CopyOnWriteArrayList<String>();
         subscribe("sse.test", received::add);
 
         NotificationBus.publishDetached("sse.test", Map.of("data", "payload"));
@@ -314,7 +322,7 @@ class NotificationBusTest extends UnitTest {
     void slowListenerIsRemovedAndFastListenerStillReceives() throws Exception {
         int before = NotificationBus.listenerCount();
 
-        var received = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var received = new CopyOnWriteArrayList<String>();
         // Fast listener: records ONLY this test's own event. NotificationBus is a
         // process-global static and other threads in the JVM can publish other
         // events into this still-subscribed listener during the ~LISTENER_TIMEOUT_MS
@@ -326,7 +334,7 @@ class NotificationBusTest extends UnitTest {
 
         // Slow listener: blocks past the per-listener timeout. Tracked too — even though
         // the fan-out will remove it, the unsubscribe handle is a safe no-op if already gone.
-        var slowEntered = new java.util.concurrent.CountDownLatch(1);
+        var slowEntered = new CountDownLatch(1);
         subscribe("timeout.test", msg -> {
             slowEntered.countDown();
             try {
@@ -350,7 +358,7 @@ class NotificationBusTest extends UnitTest {
         assertTrue(received.getFirst().contains("timeout.test"));
 
         // Slow listener was entered (i.e., dispatch happened) and removed after timeout.
-        assertTrue(slowEntered.await(1, java.util.concurrent.TimeUnit.SECONDS),
+        assertTrue(slowEntered.await(1, TimeUnit.SECONDS),
                 "Slow listener should have been invoked");
 
         // Slow listener should now be gone; fast listener remains.
@@ -365,10 +373,10 @@ class NotificationBusTest extends UnitTest {
     @Test
     void aListenerStillRunningAtTheDeadlineIsInterruptedOnceTheFanOutGivesUpOnIt() throws Exception {
         var type = "test.abort-" + System.nanoTime();
-        var entered = new java.util.concurrent.CountDownLatch(1);
-        var release = new java.util.concurrent.CountDownLatch(1);
-        var ended = new java.util.concurrent.CountDownLatch(1);
-        var interrupted = new java.util.concurrent.atomic.AtomicBoolean();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var ended = new CountDownLatch(1);
+        var interrupted = new AtomicBoolean();
         subscribe(type, msg -> {
             entered.countDown();
             try {
@@ -384,8 +392,8 @@ class NotificationBusTest extends UnitTest {
         try {
             NotificationBus.publishDetached(type, Map.of("n", 1));
             NotificationBus.awaitDetachedForTest();
-            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "the listener never started");
-            assertTrue(ended.await(5, java.util.concurrent.TimeUnit.SECONDS),
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "the listener never started");
+            assertTrue(ended.await(5, TimeUnit.SECONDS),
                     "the listener was still running 5 s after the fan-out gave up on it");
         } finally {
             release.countDown();
@@ -406,7 +414,7 @@ class NotificationBusTest extends UnitTest {
         // the ~LISTENER_TIMEOUT_MS window the slow listeners hold the fan-out open (same
         // flake as slowListenerIsRemovedAndFastListenerStillReceives — "expected 1 but
         // was 2" on the busier CI box).
-        var received = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var received = new CopyOnWriteArrayList<String>();
         subscribe(msg -> { if (msg.contains("concurrent.test")) received.add(msg); });
 
         // Time one slow listener, then six, and compare the two. The contract is "bounded
@@ -422,7 +430,7 @@ class NotificationBusTest extends UnitTest {
         long oneSlow = publishPastTheTimeout(1, "concurrent.baseline", null);
 
         int slowCount = 6;
-        var allEntered = new java.util.concurrent.CountDownLatch(slowCount);
+        var allEntered = new CountDownLatch(slowCount);
         long manySlow = publishPastTheTimeout(slowCount, "concurrent.test", allEntered);
 
         // Healthy listener was delivered to despite the crowd of slow ones.
@@ -433,7 +441,7 @@ class NotificationBusTest extends UnitTest {
         // small worker count): all entered their bodies. This alone does not prove the
         // deadline is shared — a per-listener budget would let all six enter and still
         // block for the sum — which is why the comparison below stays.
-        assertTrue(allEntered.await(NotificationBus.LISTENER_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS),
+        assertTrue(allEntered.await(NotificationBus.LISTENER_TIMEOUT_MS, TimeUnit.MILLISECONDS),
                 "All slow listeners should have been dispatched concurrently");
 
         assertTrue(manySlow < oneSlow * 3 / 2,
@@ -453,7 +461,7 @@ class NotificationBusTest extends UnitTest {
      * @param entered counted down by each listener on entry, or {@code null} to skip
      */
     private long publishPastTheTimeout(int count, String event,
-                                       java.util.concurrent.CountDownLatch entered) {
+                                       CountDownLatch entered) {
         for (int i = 0; i < count; i++) {
             subscribe(event, msg -> {
                 if (entered != null) entered.countDown();
@@ -471,15 +479,15 @@ class NotificationBusTest extends UnitTest {
         return System.currentTimeMillis() - start;
     }
 
-    private static com.google.gson.JsonElement event(String type, int n) {
-        return com.google.gson.JsonParser.parseString("{\"type\":\"" + type + "\",\"data\":{\"n\":" + n + "}}");
+    private static JsonElement event(String type, int n) {
+        return JsonParser.parseString("{\"type\":\"" + type + "\",\"data\":{\"n\":" + n + "}}");
     }
 
     /** Each SSE line's event, parsed: the order of its keys is not fixed. */
-    private static java.util.List<com.google.gson.JsonElement> payloads(java.util.List<String> lines) {
+    private static List<JsonElement> payloads(List<String> lines) {
         return lines.stream().map(line -> {
             assertTrue(line.startsWith("data: ") && line.endsWith("\n\n"), line);
-            return com.google.gson.JsonParser.parseString(line.substring("data: ".length()).strip());
+            return JsonParser.parseString(line.substring("data: ".length()).strip());
         }).toList();
     }
 }

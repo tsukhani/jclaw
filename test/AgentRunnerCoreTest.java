@@ -1,4 +1,13 @@
+import agents.AgentRunner;
+import agents.AgentRunner.RunResult;
+import agents.ToolRegistry;
+import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+import jobs.ToolRegistrationJob;
+import llm.ProviderRegistry;
 import models.Agent;
+import models.AgentToolConfig;
 import models.Conversation;
 import models.Message;
 import models.MessageRole;
@@ -10,10 +19,18 @@ import play.test.Fixtures;
 import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
+import services.compression.ContentHash;
 import tools.CheckListTool;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -23,14 +40,14 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 class AgentRunnerCoreTest extends TransactionalUnitTest {
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private int port;
 
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     @AfterEach
@@ -48,7 +65,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         var agent = createAgent("no-provider-agent", "nonexistent", "model");
         var convo = ConversationService.create(agent, "web", "user1");
 
-        var result = agents.AgentRunner.run(agent, convo, "Hello");
+        var result = AgentRunner.run(agent, convo, "Hello");
 
         assertNotNull(result);
         assertTrue(result.response().contains("No LLM provider configured"),
@@ -63,7 +80,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
     void anAgentWhoseProviderIsMissingRunsOnItsFallbackModel() throws Exception {
         var model = new AtomicReference<String>();
         startLlmServer(exchange -> {
-            var json = com.google.gson.JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes()))
+            var json = JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes()))
                     .getAsJsonObject();
             model.set(json.get("model").getAsString());
             var resp = simpleResponse("from the fallback");
@@ -86,7 +103,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
 
     @Test
     void anAgentWhoseProviderIsMissingNeverReachesAnotherConfiguredProvider() throws Exception {
-        var called = new java.util.concurrent.atomic.AtomicBoolean();
+        var called = new AtomicBoolean();
         startLlmServer(exchange -> {
             called.set(true);
             var resp = simpleResponse("from a provider the agent never named");
@@ -135,7 +152,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
     void aStoredChecklistReachesTheModelWhenTheCallThatSetItIsGone() throws Exception {
         var lastMessage = new AtomicReference<String>();
         startLlmServer(exchange -> {
-            var messages = com.google.gson.JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes()))
+            var messages = JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes()))
                     .getAsJsonObject().getAsJsonArray("messages");
             lastMessage.set(messages.get(messages.size() - 1).toString());
             var resp = simpleResponse("Carrying on.");
@@ -145,7 +162,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         var agent = createAgent("checklist-reminder-agent", "core-provider", "test-model");
         var convo = ConversationService.create(agent, "web", "user1");
         convo.checklist = "[{\"content\":\"Fix the parser\",\"status\":\"in_progress\",\"activeForm\":\"Fixing the parser\"}]";
-        convo.checklistUpdatedAt = java.time.Instant.now();
+        convo.checklistUpdatedAt = Instant.now();
         convo.save();
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
@@ -184,7 +201,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
     @Test
     void runExecutesToolCallAndContinues() throws Exception {
         // First LLM call returns a tool call, second returns final text
-        var callCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        var callCount = new AtomicInteger(0);
         startLlmServer(exchange -> {
             String body;
             if (callCount.getAndIncrement() == 0) {
@@ -200,7 +217,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         });
         configureProvider();
         // Register the datetime tool so execute() finds it
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
 
         var agent = createAgent("tool-agent", "core-provider", "test-model");
         var convo = ConversationService.create(agent, "web", "user1");
@@ -277,7 +294,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         // Persisted Message row should also carry the flag so the chat UI can
         // surface the marker on /messages reload without re-introspecting
         // provider responses.
-        java.util.List<Message> rows = Message.find(
+        List<Message> rows = Message.find(
                 "conversation = ?1 AND role = ?2 ORDER BY id ASC",
                 convo, MessageRole.ASSISTANT.value).fetch();
         assertFalse(rows.isEmpty(), "Should have persisted at least one assistant message");
@@ -303,7 +320,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
             LlmReplyFixture.send(exchange, body);
         });
         configureProvider();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
 
         var agent = createAgent("loop-agent", "core-provider", "test-model");
         var convo = ConversationService.create(agent, "web", "user1");
@@ -341,11 +358,11 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         var convoId = convo.id;
 
         // Start first run (will block at LLM call)
-        var firstResult = new AtomicReference<agents.AgentRunner.RunResult>();
+        var firstResult = new AtomicReference<RunResult>();
         var t1 = Thread.ofVirtual().start(() -> {
             var a = Tx.run(() -> (Agent) Agent.findById(agentId));
             var c = Tx.run(() -> (Conversation) Conversation.findById(convoId));
-            firstResult.set(agents.AgentRunner.run(a, c, "First message"));
+            firstResult.set(AgentRunner.run(a, c, "First message"));
         });
 
         // The first run acquires the queue before it calls the model.
@@ -354,7 +371,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         // Second run on a new virtual thread should be queued
         var a2 = Tx.run(() -> (Agent) Agent.findById(agentId));
         var c2 = Tx.run(() -> (Conversation) Conversation.findById(convoId));
-        var secondResult = agents.AgentRunner.run(a2, c2, "Second message");
+        var secondResult = AgentRunner.run(a2, c2, "Second message");
 
         assertTrue(secondResult.response().contains("queued"),
                 "Second concurrent run should be queued, got: " + secondResult.response());
@@ -410,7 +427,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
             LlmReplyFixture.send(exchange, body);
         });
         configureProvider();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
 
         var agent = createAgent("bad-json-agent", "core-provider", "test-model");
         var convo = ConversationService.create(agent, "web", "user1");
@@ -480,7 +497,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         ConfigService.set("provider.core-provider.apiKey", "sk-test");
         ConfigService.set("provider.core-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":2000,\"maxTokens\":2000}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
 
         var agent = createAgent("clamp-agent", "core-provider", "test-model");
         var convo = ConversationService.create(agent, "web", "user1");
@@ -501,11 +518,11 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
     @Test
     void omitsMaxTokensWhenModelHasNoConfiguredCap() throws Exception {
         var captured = new AtomicReference<Integer>();
-        var seen = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var seen = new AtomicBoolean(false);
         startLlmServer(exchange -> {
             var bodyBytes = exchange.getRequestBody().readAllBytes();
             var body = new String(bodyBytes);
-            var json = com.google.gson.JsonParser.parseString(body).getAsJsonObject();
+            var json = JsonParser.parseString(body).getAsJsonObject();
             seen.set(true);
             if (json.has("max_tokens")) {
                 captured.set(json.get("max_tokens").getAsInt());
@@ -517,7 +534,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         ConfigService.set("provider.core-provider.apiKey", "sk-test");
         ConfigService.set("provider.core-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":0}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
 
         var agent = createAgent("nocap-agent", "core-provider", "test-model");
         var convo = ConversationService.create(agent, "web", "user1");
@@ -534,11 +551,11 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
 
     // --- Helpers ---
 
-    private com.sun.net.httpserver.HttpHandler capturingHandler(
+    private HttpHandler capturingHandler(
             AtomicReference<Integer> captured, String responseBody) {
         return exchange -> {
             var body = new String(exchange.getRequestBody().readAllBytes());
-            var json = com.google.gson.JsonParser.parseString(body).getAsJsonObject();
+            var json = JsonParser.parseString(body).getAsJsonObject();
             if (json.has("max_tokens")) {
                 captured.set(json.get("max_tokens").getAsInt());
             }
@@ -563,7 +580,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         var sent = firstRequestAfterALargeResult("retrieve-agent", true);
 
         assertEquals("[tool result elided: web_fetch returned 5000 chars earlier in this conversation; "
-                + "call ccr_retrieve(\"" + services.compression.ContentHash.handle(EARLIER_RESULT)
+                + "call ccr_retrieve(\"" + ContentHash.handle(EARLIER_RESULT)
                 + "\") if you need the full text again]", toolResultSent(sent, "c1"));
     }
 
@@ -571,9 +588,9 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
     void aResultThatLeavesTheNewestMessagesDuringATurnIsStubbedWithNoHandleForAnAgentWithTheRetrieveToolOff()
             throws Exception {
         ToolRegistryFixture.canonicalForTest();
-        var bodies = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var bodies = new CopyOnWriteArrayList<String>();
         startLlmServer(exchange -> {
-            bodies.add(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             int call = bodies.size();
             LlmReplyFixture.send(exchange, call <= 5 ? """
                     {"choices":[{"index":0,"message":{"role":"assistant","content":"",
@@ -583,7 +600,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         });
         configureProvider();
         var agent = createAgent("no-retrieve-rounds-agent", "core-provider", "test-model");
-        var off = new models.AgentToolConfig();
+        var off = new AgentToolConfig();
         off.agent = agent;
         off.toolName = "ccr_retrieve";
         off.enabled = false;
@@ -596,7 +613,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         ConversationService.appendAssistantMessage(convo, "fetched", null);
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
-        agents.ToolRegistry.invalidateDisabledToolsCache(agent);
+        ToolRegistry.invalidateDisabledToolsCache(agent);
 
         assertEquals("done", runOnVirtualThread(agent, convo, "what time is it, five times over?").response());
 
@@ -613,15 +630,15 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
      */
     private String firstRequestAfterALargeResult(String name, boolean retrieveOn) throws Exception {
         ToolRegistryFixture.canonicalForTest();
-        var bodies = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var bodies = new CopyOnWriteArrayList<String>();
         startLlmServer(exchange -> {
-            bodies.add(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             LlmReplyFixture.send(exchange, simpleResponse("done"));
         });
         configureProvider();
         var agent = createAgent(name, "core-provider", "test-model");
         if (!retrieveOn) {
-            var off = new models.AgentToolConfig();
+            var off = new AgentToolConfig();
             off.agent = agent;
             off.toolName = "ccr_retrieve";
             off.enabled = false;
@@ -639,7 +656,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         }
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
-        agents.ToolRegistry.invalidateDisabledToolsCache(agent);
+        ToolRegistry.invalidateDisabledToolsCache(agent);
 
         assertEquals("done", runOnVirtualThread(agent, convo, "what did the page say?").response());
         return bodies.getFirst();
@@ -647,7 +664,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
 
     /** The content a request body sent for the tool result answering {@code callId}. */
     private static String toolResultSent(String body, String callId) {
-        for (var element : com.google.gson.JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages")) {
+        for (var element : JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages")) {
             var message = element.getAsJsonObject();
             if ("tool".equals(message.get("role").getAsString()) && message.has("tool_call_id")
                     && callId.equals(message.get("tool_call_id").getAsString())) {
@@ -667,9 +684,9 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         return agent;
     }
 
-    private void startLlmServer(com.sun.net.httpserver.HttpHandler handler) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    private void startLlmServer(HttpHandler handler) throws Exception {
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", handler);
         llmServer.start();
         port = llmServer.getAddress().getPort();
@@ -686,7 +703,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         ConfigService.set("provider.core-provider.apiKey", "sk-test");
         ConfigService.set("provider.core-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private void configureOllamaLocal() {
@@ -697,7 +714,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         ConfigService.set("provider.ollama-local.apiKey", "ollama-local");
         ConfigService.set("provider.ollama-local.models",
                 "[{\"id\":\"qwen2.5\",\"name\":\"Qwen 2.5\",\"contextWindow\":131072,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static String simpleResponse(String content) {
@@ -707,17 +724,17 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
                 content.replace("\"", "\\\""));
     }
 
-    private agents.AgentRunner.RunResult runOnVirtualThread(Agent agent, Conversation convo, String message) throws Exception {
+    private RunResult runOnVirtualThread(Agent agent, Conversation convo, String message) throws Exception {
         var agentId = agent.id;
         var convoId = convo.id;
-        var resultRef = new AtomicReference<agents.AgentRunner.RunResult>();
+        var resultRef = new AtomicReference<RunResult>();
         var errorRef = new AtomicReference<Exception>();
 
         var thread = Thread.ofVirtual().start(() -> {
             try {
                 var a = Tx.run(() -> (Agent) Agent.findById(agentId));
                 var c = Tx.run(() -> (Conversation) Conversation.findById(convoId));
-                resultRef.set(agents.AgentRunner.run(a, c, message));
+                resultRef.set(AgentRunner.run(a, c, message));
             } catch (Exception e) {
                 errorRef.set(e);
             }

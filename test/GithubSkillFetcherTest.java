@@ -1,5 +1,6 @@
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
+import okio.Buffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,7 @@ import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.List;
 
 /**
  * Behavior coverage for {@link GithubSkillFetcher}: default-branch resolution,
@@ -281,8 +283,8 @@ class GithubSkillFetcherTest extends UnitTest {
         }
     }
 
-    private static okio.Buffer bytes(long n) {
-        var buffer = new okio.Buffer();
+    private static Buffer bytes(long n) {
+        var buffer = new Buffer();
         var chunk = new byte[64 * 1024];
         for (long left = n; left > 0; left -= chunk.length) buffer.write(chunk, 0, (int) Math.min(chunk.length, left));
         return buffer;
@@ -367,7 +369,7 @@ class GithubSkillFetcherTest extends UnitTest {
         assertEquals("fetched 1 files", result.message());
         assertTrue(Files.exists(stagedDir.resolve("SKILL.md")));
         assertFalse(Files.exists(stagedDir.resolve("broken.md")), "failed download must leave no file behind");
-        assertEquals(java.util.List.of("broken.md could not be downloaded from GitHub (HTTP 404), so the skill was"
+        assertEquals(List.of("broken.md could not be downloaded from GitHub (HTTP 404), so the skill was"
                 + " imported without it: import the skill again to try once more."), result.notFetched());
     }
 

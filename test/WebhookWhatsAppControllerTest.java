@@ -1,10 +1,15 @@
 import controllers.WebhookIngressGate;
 import models.Agent;
+import models.Conversation;
+import models.WhatsAppAcceptedMessage;
 import models.WhatsAppBinding;
 import models.WhatsAppConversationWindow;
 import models.WhatsAppTransport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.Play;
+import play.mvc.Http.Header;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
@@ -13,8 +18,14 @@ import services.Tx;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Coverage for the per-binding-routed Cloud-API webhook
@@ -91,17 +102,17 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         }
     }
 
-    private static play.mvc.Http.Response postWithSig(String body, String signature) {
+    private static Response postWithSig(String body, String signature) {
         var req = newRequest();
         req.method = "POST";
         req.contentType = "application/json";
         req.url = "/api/webhooks/whatsapp";
         req.path = "/api/webhooks/whatsapp";
         req.querystring = "";
-        req.body = new java.io.ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
         if (signature != null) {
             req.headers.put("x-hub-signature-256",
-                    new play.mvc.Http.Header("x-hub-signature-256", signature));
+                    new Header("x-hub-signature-256", signature));
         }
         return makeRequest(req);
     }
@@ -199,7 +210,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         assertIsOk(response);
         // JCLAW-447: a parsed inbound opens the 24h window for (binding, sender).
         boolean within = Tx.run(() ->
-                WhatsAppConversationWindow.isWithinWindow(bindingId, "15551234567", java.time.Instant.now()));
+                WhatsAppConversationWindow.isWithinWindow(bindingId, "15551234567", Instant.now()));
         assertTrue(within, "a parsed inbound must open the 24h customer-service window");
     }
 
@@ -220,7 +231,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var rejections = EventLogger.captureMatchingForTest(
                 e -> EventLogger.WEBHOOK_SIGNATURE_FAILURE.equals(e.category()) && "whatsapp".equals(e.channel()),
                 _ -> assertEquals(401, postWithSig(textPayload(), "sha256=bad").status.intValue()));
-        assertEquals(java.util.List.of("Invalid webhook signature for binding " + bindingId),
+        assertEquals(List.of("Invalid webhook signature for binding " + bindingId),
                 rejections.stream().map(EventLogger.Captured::message).toList());
     }
 
@@ -253,7 +264,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     }
 
     /** Every event logged for {@code agentId} while {@code post} ran. */
-    private static java.util.List<EventLogger.Captured> loggedFor(String agentId, Runnable post) {
+    private static List<EventLogger.Captured> loggedFor(String agentId, Runnable post) {
         return EventLogger.captureMatchingForTest(e -> agentId.equals(e.agentId()), _ -> post.run());
     }
 
@@ -277,12 +288,12 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         assertTrue(e.message().contains("the message failed to be delivered."), e.message());
 
         var b = reload(bindingId);
-        assertEquals(java.time.Instant.ofEpochSecond(1751142888L), b.lastDeliveryFailureAt);
+        assertEquals(Instant.ofEpochSecond(1751142888L), b.lastDeliveryFailureAt);
         assertEquals(131049, b.lastDeliveryFailureCode);
         assertEquals("This message was not delivered to maintain healthy ecosystem engagement.",
                 b.lastDeliveryFailureTitle);
         // H2 keeps microseconds; the cached seed copy carried nanoseconds.
-        assertTrue(java.time.Duration.between(updatedBefore, b.updatedAt).abs().toMillis() < 1,
+        assertTrue(Duration.between(updatedBefore, b.updatedAt).abs().toMillis() < 1,
                 () -> "a delivery failure is not an edit to the binding: " + updatedBefore + " -> " + b.updatedAt);
     }
 
@@ -338,7 +349,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
 
         var older = failedStatusBody(uniqueWamid(), "1751000000");
         assertIsOk(postWithSig(older, sign(older)));
-        assertEquals(java.time.Instant.ofEpochSecond(1751142888L), reload(bindingId).lastDeliveryFailureAt);
+        assertEquals(Instant.ofEpochSecond(1751142888L), reload(bindingId).lastDeliveryFailureAt);
         assertEquals(131049, reload(bindingId).lastDeliveryFailureCode);
 
         var sameSecond = statusesBody("""
@@ -349,7 +360,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
 
         var later = failedStatusBody(uniqueWamid(), "1751200000");
         assertIsOk(postWithSig(later, sign(later)));
-        assertEquals(java.time.Instant.ofEpochSecond(1751200000L), reload(bindingId).lastDeliveryFailureAt);
+        assertEquals(Instant.ofEpochSecond(1751200000L), reload(bindingId).lastDeliveryFailureAt);
     }
 
     @Test
@@ -365,7 +376,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         assertTrue(events.get(0).message().contains("16505551234"), events.get(0).message());
         assertTrue(events.get(0).message().contains("no error detail"), events.get(0).message());
         var b = reload(bindingId);
-        assertEquals(java.time.Instant.ofEpochSecond(1751142888L), b.lastDeliveryFailureAt);
+        assertEquals(Instant.ofEpochSecond(1751142888L), b.lastDeliveryFailureAt);
         assertNull(b.lastDeliveryFailureCode);
         assertNull(b.lastDeliveryFailureTitle);
     }
@@ -373,7 +384,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     @Test
     void aFailedStatusWithNoUsableTimestampIsRecordedAtNow() {
         var bindingId = seedBinding(APP_SECRET);
-        var before = java.time.Instant.now();
+        var before = Instant.now();
         var absent = statusesBody("[{\"id\":\"" + uniqueWamid() + "\",\"status\":\"failed\"}]");
         assertIsOk(postWithSig(absent, sign(absent)));
         var first = reload(bindingId).lastDeliveryFailureAt;
@@ -400,7 +411,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         assertEquals(2, events.size(), () -> "events: " + events);
         assertTrue(events.stream().anyMatch(e -> e.message().contains("111")));
         assertTrue(events.stream().anyMatch(e -> e.message().contains("222")));
-        assertEquals(java.time.Instant.ofEpochSecond(1751142002L), reload(bindingId).lastDeliveryFailureAt);
+        assertEquals(Instant.ofEpochSecond(1751142002L), reload(bindingId).lastDeliveryFailureAt);
     }
 
     private static String statusesBody(String statusesJson) {
@@ -422,7 +433,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     private static String textPayload() {
         // JCLAW-784: carry a fresh per-message timestamp so the replay-window guard
         // (VULN-012) admits it — a real Cloud-API message always includes one.
-        return textPayload(String.valueOf(java.time.Instant.now().getEpochSecond()));
+        return textPayload(String.valueOf(Instant.now().getEpochSecond()));
     }
 
     private static String textPayload(String timestamp) {
@@ -438,7 +449,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
 
     /** Like {@link #postWithSig} but also sets an explicit Content-Length header so
      *  the pre-auth Content-Length guard can be exercised. */
-    private static play.mvc.Http.Response postWithContentLength(String body, String signature,
+    private static Response postWithContentLength(String body, String signature,
                                                                 String contentLength) {
         var req = newRequest();
         req.method = "POST";
@@ -446,12 +457,12 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         req.url = "/api/webhooks/whatsapp";
         req.path = "/api/webhooks/whatsapp";
         req.querystring = "";
-        req.body = new java.io.ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
         if (signature != null) {
             req.headers.put("x-hub-signature-256",
-                    new play.mvc.Http.Header("x-hub-signature-256", signature));
+                    new Header("x-hub-signature-256", signature));
         }
-        req.headers.put("content-length", new play.mvc.Http.Header("content-length", contentLength));
+        req.headers.put("content-length", new Header("content-length", contentLength));
         return makeRequest(req);
     }
 
@@ -461,8 +472,8 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         // count is exceeded. The requests are UNSIGNED — a 429 (not the 401 the
         // first three get at the signature check) proves the rate-limit runs BEFORE
         // readRawBody / JsonParser.parseString / findByPhoneNumberId.
-        play.Play.configuration.setProperty("whatsapp.webhook.rate-limit.max", "3");
-        play.Play.configuration.setProperty("whatsapp.webhook.rate-limit.window-seconds", "60");
+        Play.configuration.setProperty("whatsapp.webhook.rate-limit.max", "3");
+        Play.configuration.setProperty("whatsapp.webhook.rate-limit.window-seconds", "60");
         try {
             seedBinding(APP_SECRET);
             var body = textPayload();
@@ -475,8 +486,8 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
             assertEquals(429, flooded.status.intValue(),
                     "exceeding the rate-limit window returns 429 before parse / DB");
         } finally {
-            play.Play.configuration.remove("whatsapp.webhook.rate-limit.max");
-            play.Play.configuration.remove("whatsapp.webhook.rate-limit.window-seconds");
+            Play.configuration.remove("whatsapp.webhook.rate-limit.max");
+            Play.configuration.remove("whatsapp.webhook.rate-limit.window-seconds");
         }
     }
 
@@ -484,13 +495,13 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     void oversizedContentLengthReturns413BeforeParse() {
         // JCLAW-783: a Content-Length above the cap is rejected with 413 before the
         // body is read or parsed (unsigned + oversized — the 413 pre-empts both).
-        play.Play.configuration.setProperty("whatsapp.webhook.max-body-bytes", "8");
+        Play.configuration.setProperty("whatsapp.webhook.max-body-bytes", "8");
         try {
             seedBinding(APP_SECRET);
             var response = postWithContentLength(textPayload(), null, "100000");
             assertEquals(413, response.status.intValue());
         } finally {
-            play.Play.configuration.remove("whatsapp.webhook.max-body-bytes");
+            Play.configuration.remove("whatsapp.webhook.max-body-bytes");
         }
     }
 
@@ -499,13 +510,13 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         // JCLAW-783: with no Content-Length header the read-length backstop still
         // rejects a body larger than the cap with 413 (before parse). textPayload is
         // well over the 8-byte cap set here.
-        play.Play.configuration.setProperty("whatsapp.webhook.max-body-bytes", "8");
+        Play.configuration.setProperty("whatsapp.webhook.max-body-bytes", "8");
         try {
             seedBinding(APP_SECRET);
             var response = postWithSig(textPayload(), null);
             assertEquals(413, response.status.intValue());
         } finally {
-            play.Play.configuration.remove("whatsapp.webhook.max-body-bytes");
+            Play.configuration.remove("whatsapp.webhook.max-body-bytes");
         }
     }
 
@@ -514,10 +525,10 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     // The request runs on the functional-test executor, which an AppClock binding does not reach,
     // so every offset below is minutes or days from the real clock, never seconds.
     private static long secondsAgo(long seconds) {
-        return java.time.Instant.now().getEpochSecond() - seconds;
+        return Instant.now().getEpochSecond() - seconds;
     }
 
-    private static final long EIGHT_DAYS = java.time.Duration.ofDays(8).toSeconds();
+    private static final long EIGHT_DAYS = Duration.ofDays(8).toSeconds();
 
     private static String uniqueSender() {
         return "1555" + (System.nanoTime() % 10_000_000_000L);
@@ -537,14 +548,14 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         return "{\"entry\":[{\"changes\":[" + change(PHONE_NUMBER_ID, messages) + "]}]}";
     }
 
-    private static final java.util.List<String> INBOUND_LINES = java.util.List.of("Message received from ",
+    private static final List<String> INBOUND_LINES = List.of("Message received from ",
             "Duplicate WhatsApp event ", "Delayed WhatsApp message ", "WhatsApp message ");
 
     /** The inbound lines naming any of {@code tokens}, a sender or a wamid, logged while {@code body} was posted, signed. */
-    private static java.util.List<String> loggedWhilePosting(String body, int expectedStatus, String... tokens) {
+    private static List<String> loggedWhilePosting(String body, int expectedStatus, String... tokens) {
         return EventLogger.captureMatchingForTest(
                         e -> INBOUND_LINES.stream().anyMatch(e.message()::startsWith)
-                                && java.util.Arrays.stream(tokens).anyMatch(t -> e.message().contains(t + " ")),
+                                && Arrays.stream(tokens).anyMatch(t -> e.message().contains(t + " ")),
                         _ -> assertEquals(expectedStatus, postWithSig(body, sign(body)).status.intValue()))
                 .stream().map(EventLogger.Captured::message).toList();
     }
@@ -558,11 +569,11 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     }
 
     private static void recordAccepted(String wamid) {
-        Tx.run(() -> models.WhatsAppAcceptedMessage.claim(wamid, java.time.Instant.now()));
+        Tx.run(() -> WhatsAppAcceptedMessage.claim(wamid, Instant.now()));
     }
 
     private static boolean isRecorded(String wamid) {
-        return Tx.run(() -> models.WhatsAppAcceptedMessage.isRecorded(wamid));
+        return Tx.run(() -> WhatsAppAcceptedMessage.isRecorded(wamid));
     }
 
     @Test
@@ -600,7 +611,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var body = messagesBody("{\"from\":\"" + from + "\",\"id\":\"" + uniqueWamid()
                 + "\",\"type\":\"text\",\"text\":{\"body\":\"hi\"}}");
 
-        assertEquals(java.util.List.of(), loggedWhilePosting(body, 401, from));
+        assertEquals(List.of(), loggedWhilePosting(body, 401, from));
     }
 
     @Test
@@ -613,7 +624,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var logged = loggedWhilePosting(body, 200, wamid, from);
 
         assertEquals(2, logged.size(), logged::toString);
-        assertTrue(logged.get(0).matches("Delayed WhatsApp message " + java.util.regex.Pattern.quote(wamid)
+        assertTrue(logged.get(0).matches("Delayed WhatsApp message " + Pattern.quote(wamid)
                 + " accepted 60[0-9] s after it was sent"), logged.get(0));
         assertEquals(served(from), logged.get(1));
         assertTrue(isRecorded(wamid));
@@ -624,11 +635,11 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         seedBinding(APP_SECRET);
         var wamid = uniqueWamid();
         var from = uniqueSender();
-        var body = messagesBody(textMessage(wamid, from, secondsAgo(java.time.Duration.ofDays(6).toSeconds())));
+        var body = messagesBody(textMessage(wamid, from, secondsAgo(Duration.ofDays(6).toSeconds())));
 
         var logged = loggedWhilePosting(body, 200, from);
 
-        assertEquals(java.util.List.of(served(from)), logged);
+        assertEquals(List.of(served(from)), logged);
     }
 
     @Test
@@ -638,7 +649,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var from = uniqueSender();
         var body = messagesBody(textMessage(wamid, from, secondsAgo(240)));
 
-        assertEquals(java.util.List.of(served(from)), loggedWhilePosting(body, 200, wamid, from));
+        assertEquals(List.of(served(from)), loggedWhilePosting(body, 200, wamid, from));
     }
 
     @Test
@@ -650,7 +661,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         recordAccepted(wamid);
         var body = messagesBody(textMessage(wamid, from, secondsAgo(0)));
 
-        assertEquals(java.util.List.of(duplicate(wamid)), loggedWhilePosting(body, 200, wamid, from));
+        assertEquals(List.of(duplicate(wamid)), loggedWhilePosting(body, 200, wamid, from));
     }
 
     @Test
@@ -661,7 +672,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         recordAccepted(wamid);
         var body = messagesBody(textMessage(wamid, from, secondsAgo(EIGHT_DAYS)));
 
-        assertEquals(java.util.List.of(duplicate(wamid)), loggedWhilePosting(body, 200, wamid, from));
+        assertEquals(List.of(duplicate(wamid)), loggedWhilePosting(body, 200, wamid, from));
     }
 
     @Test
@@ -671,8 +682,8 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var from = uniqueSender();
         var body = messagesBody(textMessage(wamid, from, secondsAgo(0)));
 
-        assertEquals(java.util.List.of(served(from)), loggedWhilePosting(body, 200, wamid, from));
-        assertEquals(java.util.List.of(duplicate(wamid)), loggedWhilePosting(body, 200, wamid, from));
+        assertEquals(List.of(served(from)), loggedWhilePosting(body, 200, wamid, from));
+        assertEquals(List.of(duplicate(wamid)), loggedWhilePosting(body, 200, wamid, from));
     }
 
     @Test
@@ -686,10 +697,10 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var c = uniqueSender();
         var first = messagesBody(textMessage(idA, a, secondsAgo(0)), textMessage(idB, b, secondsAgo(0)));
 
-        assertEquals(java.util.List.of(served(a), served(b)), loggedWhilePosting(first, 200, idA, idB, a, b));
+        assertEquals(List.of(served(a), served(b)), loggedWhilePosting(first, 200, idA, idB, a, b));
 
         var second = messagesBody(textMessage(idA, a, secondsAgo(0)), textMessage(idC, c, secondsAgo(0)));
-        assertEquals(java.util.List.of(duplicate(idA), served(c)), loggedWhilePosting(second, 200, idA, idC, a, c));
+        assertEquals(List.of(duplicate(idA), served(c)), loggedWhilePosting(second, 200, idA, idC, a, c));
     }
 
     @Test
@@ -700,16 +711,16 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var b = uniqueSender();
         var body = messagesBody(textMessage(fresh, a, secondsAgo(0)), textMessage(uniqueWamid(), b, secondsAgo(EIGHT_DAYS)));
 
-        assertEquals(java.util.List.of(), loggedWhilePosting(body, 401, a, b));
+        assertEquals(List.of(), loggedWhilePosting(body, 401, a, b));
         assertFalse(isRecorded(fresh), "a refused body is redelivered whole, so none of it is claimed");
     }
 
-    private static java.time.Instant windowStart(Long bindingId, String from) {
+    private static Instant windowStart(Long bindingId, String from) {
         return Tx.run(() -> WhatsAppConversationWindow.findRow(bindingId, from).lastUserMessageAt);
     }
 
     private static boolean windowOpen(Long bindingId, String from) {
-        return Tx.run(() -> WhatsAppConversationWindow.isWithinWindow(bindingId, from, java.time.Instant.now()));
+        return Tx.run(() -> WhatsAppConversationWindow.isWithinWindow(bindingId, from, Instant.now()));
     }
 
     @Test
@@ -717,12 +728,12 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         // Meta's 24h window runs from when the customer sent the message, not from when the redelivery arrived.
         var bindingId = seedBinding(APP_SECRET);
         var from = uniqueSender();
-        var sent = secondsAgo(java.time.Duration.ofHours(30).toSeconds());
+        var sent = secondsAgo(Duration.ofHours(30).toSeconds());
         var body = messagesBody(textMessage(uniqueWamid(), from, sent));
 
-        assertEquals(java.util.List.of(served(from)), loggedWhilePosting(body, 200, from));
+        assertEquals(List.of(served(from)), loggedWhilePosting(body, 200, from));
 
-        assertEquals(java.time.Instant.ofEpochSecond(sent), windowStart(bindingId, from));
+        assertEquals(Instant.ofEpochSecond(sent), windowStart(bindingId, from));
         assertFalse(windowOpen(bindingId, from));
     }
 
@@ -734,10 +745,10 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var fresh = messagesBody(textMessage(uniqueWamid(), from, freshSent));
         assertIsOk(postWithSig(fresh, sign(fresh)));
 
-        var late = messagesBody(textMessage(uniqueWamid(), from, secondsAgo(java.time.Duration.ofHours(30).toSeconds())));
+        var late = messagesBody(textMessage(uniqueWamid(), from, secondsAgo(Duration.ofHours(30).toSeconds())));
         assertIsOk(postWithSig(late, sign(late)));
 
-        assertEquals(java.time.Instant.ofEpochSecond(freshSent), windowStart(bindingId, from));
+        assertEquals(Instant.ofEpochSecond(freshSent), windowStart(bindingId, from));
         assertTrue(windowOpen(bindingId, from));
     }
 
@@ -747,9 +758,9 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var from = uniqueSender();
         var body = messagesBody(textMessage(uniqueWamid(), from, secondsAgo(-240)));
 
-        var before = java.time.Instant.now();
+        var before = Instant.now();
         assertIsOk(postWithSig(body, sign(body)));
-        var after = java.time.Instant.now();
+        var after = Instant.now();
 
         var start = windowStart(bindingId, from);
         assertFalse(start.isBefore(before.minusMillis(1)), () -> before + " > " + start);
@@ -767,7 +778,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
 
         var logged = loggedWhilePosting(body, 200, ours, otherId);
 
-        assertEquals(java.util.List.of(
+        assertEquals(List.of(
                 skipped(otherId, UNBOUND_PHONE_NUMBER_ID, bindingId),
                 served(ours)), logged);
         assertFalse(isRecorded(otherId));
@@ -791,12 +802,12 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     }
 
     /** The bindings whose agent holds a WhatsApp conversation with {@code peer}, once the dispatch thread opens one. */
-    private static java.util.List<Long> bindingsConversingWith(String peer) {
-        return AwaitFixture.await().atMost(java.time.Duration.ofSeconds(10))
+    private static List<Long> bindingsConversingWith(String peer) {
+        return AwaitFixture.await().atMost(Duration.ofSeconds(10))
                 .alias("no WhatsApp conversation with " + peer + " opened")
                 .until(() -> Tx.run(() -> {
-                    java.util.List<models.Conversation> rows =
-                            models.Conversation.find("channelType = ?1 and peerId = ?2", "whatsapp", peer).fetch();
+                    List<Conversation> rows =
+                            Conversation.find("channelType = ?1 and peerId = ?2", "whatsapp", peer).fetch();
                     return rows.stream().map(c -> WhatsAppBinding.findByAgent(c.agent).id).toList();
                 }), ids -> !ids.isEmpty());
     }
@@ -814,12 +825,12 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var body = changesBody(change(PHONE_NUMBER_ID, textMessage(idA, a, sentA)),
                 change(OTHER_PHONE_NUMBER_ID, textMessage(idB, b, sentB)));
 
-        assertEquals(java.util.List.of(served(a), served(b)), loggedWhilePosting(body, 200, idA, idB, a, b));
+        assertEquals(List.of(served(a), served(b)), loggedWhilePosting(body, 200, idA, idB, a, b));
 
-        assertEquals(java.util.List.of(bindingA), bindingsConversingWith(a));
-        assertEquals(java.util.List.of(bindingB), bindingsConversingWith(b));
-        assertEquals(java.time.Instant.ofEpochSecond(sentA), windowStart(bindingA, a));
-        assertEquals(java.time.Instant.ofEpochSecond(sentB), windowStart(bindingB, b));
+        assertEquals(List.of(bindingA), bindingsConversingWith(a));
+        assertEquals(List.of(bindingB), bindingsConversingWith(b));
+        assertEquals(Instant.ofEpochSecond(sentA), windowStart(bindingA, a));
+        assertEquals(Instant.ofEpochSecond(sentB), windowStart(bindingB, b));
         assertFalse(hasWindowRow(bindingA, b));
         assertFalse(hasWindowRow(bindingB, a));
         assertTrue(isRecorded(idA));
@@ -838,10 +849,10 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var body = changesBody(change(PHONE_NUMBER_ID, textMessage(idA, a, secondsAgo(0))),
                 change(OTHER_PHONE_NUMBER_ID, textMessage(idB, b, secondsAgo(0))));
 
-        assertEquals(java.util.List.of(skipped(idB, OTHER_PHONE_NUMBER_ID, bindingA), served(a)),
+        assertEquals(List.of(skipped(idB, OTHER_PHONE_NUMBER_ID, bindingA), served(a)),
                 loggedWhilePosting(body, 200, idA, idB, a, b));
 
-        assertEquals(java.util.List.of(bindingA), bindingsConversingWith(a));
+        assertEquals(List.of(bindingA), bindingsConversingWith(a));
         assertTrue(isRecorded(idA));
         assertFalse(isRecorded(idB));
         assertFalse(hasWindowRow(bindingB, b));
@@ -874,7 +885,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
                 change(secretlessNumber, textMessage(idSecretless, other, secondsAgo(0))),
                 change(OTHER_PHONE_NUMBER_ID, textMessage(idB, b, secondsAgo(0))));
 
-        assertEquals(java.util.List.of(
+        assertEquals(List.of(
                 skipped(idUnbound, UNBOUND_PHONE_NUMBER_ID, bindingA),
                 skipped(idDisabled, disabledNumber, bindingA),
                 skipped(idWeb, webNumber, bindingA),
@@ -882,12 +893,12 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
                 served(a),
                 served(b)), loggedWhilePosting(body, 200, idA, idB, idUnbound, idDisabled, idWeb, idSecretless, a, b, other));
 
-        assertEquals(java.util.List.of(bindingA), bindingsConversingWith(a));
-        assertEquals(java.util.List.of(bindingB), bindingsConversingWith(b));
-        assertEquals(java.util.List.of(true, true, false, false, false, false), java.util.List.of(
+        assertEquals(List.of(bindingA), bindingsConversingWith(a));
+        assertEquals(List.of(bindingB), bindingsConversingWith(b));
+        assertEquals(List.of(true, true, false, false, false, false), List.of(
                 isRecorded(idA), isRecorded(idB),
                 isRecorded(idUnbound), isRecorded(idDisabled), isRecorded(idWeb), isRecorded(idSecretless)));
-        assertEquals(java.util.List.of(false, false, false), java.util.List.of(
+        assertEquals(List.of(false, false, false), List.of(
                 hasWindowRow(disabled, other), hasWindowRow(web, other), hasWindowRow(secretless, other)));
     }
 
@@ -902,10 +913,10 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var body = changesBody(change(PHONE_NUMBER_ID, textMessage(idA, a, secondsAgo(0))),
                 change(OTHER_PHONE_NUMBER_ID, textMessage(idB, b, secondsAgo(0))));
 
-        assertEquals(java.util.List.of(served(a), served(b)), loggedWhilePosting(body, 200, idA, idB, a, b));
-        assertEquals(java.util.List.of(duplicate(idA), duplicate(idB)), loggedWhilePosting(body, 200, idA, idB, a, b));
+        assertEquals(List.of(served(a), served(b)), loggedWhilePosting(body, 200, idA, idB, a, b));
+        assertEquals(List.of(duplicate(idA), duplicate(idB)), loggedWhilePosting(body, 200, idA, idB, a, b));
 
-        assertEquals(java.util.List.of(bindingB), bindingsConversingWith(b));
+        assertEquals(List.of(bindingB), bindingsConversingWith(b));
     }
 
     @Test
@@ -920,7 +931,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var body = changesBody(change(PHONE_NUMBER_ID, textMessage(idA, a, secondsAgo(0))),
                 change(OTHER_PHONE_NUMBER_ID, textMessage(idB, b, secondsAgo(EIGHT_DAYS))));
 
-        assertEquals(java.util.List.of(duplicate(idB), served(a)), loggedWhilePosting(body, 200, idA, idB, a, b));
+        assertEquals(List.of(duplicate(idB), served(a)), loggedWhilePosting(body, 200, idA, idB, a, b));
 
         assertFalse(hasWindowRow(bindingB, b));
     }
@@ -936,7 +947,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var body = changesBody(change(PHONE_NUMBER_ID, textMessage(idA, a, secondsAgo(0))),
                 change(OTHER_PHONE_NUMBER_ID, textMessage(idB, b, secondsAgo(EIGHT_DAYS))));
 
-        assertEquals(java.util.List.of(), loggedWhilePosting(body, 401, idA, idB, a, b));
+        assertEquals(List.of(), loggedWhilePosting(body, 401, idA, idB, a, b));
 
         assertFalse(isRecorded(idA));
         assertFalse(isRecorded(idB));

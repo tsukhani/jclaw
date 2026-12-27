@@ -2,6 +2,7 @@ import com.google.gson.JsonObject;
 import llm.LlmTypes.ChunkDelta;
 import llm.LlmTypes.ProviderConfig;
 import llm.LlmTypes.ReasoningDetail;
+import llm.OllamaProvider;
 import llm.OpenRouterProvider;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -83,9 +84,9 @@ class OpenRouterProviderTest extends UnitTest {
         // Guards the reason this is an override rather than a base-class change: Ollama
         // rejects "minimal" outright and accepts "none", so a shared off-signal would break the
         // provider the default agent runs on.
-        var ollama = new llm.OllamaProvider(new ProviderConfig(
+        var ollama = new OllamaProvider(new ProviderConfig(
                 "ollama-cloud", "https://ollama.com/v1", "k", List.of()));
-        var m = llm.OllamaProvider.class.getDeclaredMethod("disableReasoning", JsonObject.class, String.class);
+        var m = OllamaProvider.class.getDeclaredMethod("disableReasoning", JsonObject.class, String.class);
         m.setAccessible(true);
         var request = new JsonObject();
         m.invoke(ollama, request, "kimi-k2.5");

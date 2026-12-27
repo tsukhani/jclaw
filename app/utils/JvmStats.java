@@ -1,5 +1,6 @@
 package utils;
 
+import com.sun.management.OperatingSystemMXBean;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.management.ManagementFactory;
@@ -152,7 +153,7 @@ public record JvmStats(long heapUsed, long heapCommitted, long heapMax,
         Double cpu = null;
         Long machineMemory = null;
         if (ManagementFactory.getOperatingSystemMXBean()
-                instanceof com.sun.management.OperatingSystemMXBean sun) {
+                instanceof OperatingSystemMXBean sun) {
             cpu = cpuShare(sun.getProcessCpuLoad());
             // Only a bounded value can be drawn as a proportion, and "352 MB" has no
             // bound until you know the machine it is resident on.

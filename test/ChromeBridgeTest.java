@@ -4,6 +4,7 @@ import play.test.UnitTest;
 import services.ChromeBridge;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.google.gson.JsonParser.parseString;
@@ -84,7 +85,7 @@ class ChromeBridgeTest extends UnitTest {
 
             ChromeBridge.detach(fake);
 
-            assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(done.await(5, TimeUnit.SECONDS));
             assertEquals("The Chrome extension disconnected.", outcome.get());
             assertFalse(ChromeBridge.isConnected());
         });
@@ -121,7 +122,7 @@ class ChromeBridgeTest extends UnitTest {
 
             ChromeBridge.onResult(stranger, args("{\"id\":" + live.sent.getFirst().get("id") + ",\"ok\":true,\"result\":{}}"));
 
-            assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(done.await(5, TimeUnit.SECONDS));
             assertEquals("The Chrome extension did not answer in time.", outcome.get());
         });
     }

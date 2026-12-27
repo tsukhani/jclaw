@@ -1,6 +1,7 @@
 import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
+import jobs.ToolRegistrationJob;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -43,7 +44,7 @@ class ConversationHistoryToolTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         EventLogger.clear();
         ConfigService.clearCache();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
         parentAgent = AgentService.create("p-hist", "openrouter", "gpt-4.1");
         childAgent = AgentService.create("c-hist", "openrouter", "gpt-4.1");
         childAgent.parentAgent = parentAgent;

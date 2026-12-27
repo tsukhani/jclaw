@@ -1,13 +1,17 @@
 import agents.McpServerCatalog;
 import agents.SystemPromptAssembler;
+import agents.ToolContext;
 import agents.ToolRegistry;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import jakarta.persistence.PersistenceException;
 import mcp.McpAllowlist;
 import mcp.McpClient;
 import mcp.McpConnectionManager;
+import mcp.McpGrants;
 import mcp.McpServerTool;
+import mcp.McpToolAdapter;
 import mcp.jsonrpc.JsonRpc;
 import mockwebserver3.Dispatcher;
 import mockwebserver3.MockResponse;
@@ -15,6 +19,7 @@ import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
 import models.Agent;
 import models.AgentSkillAllowedTool;
+import models.Conversation;
 import models.EventLog;
 import models.McpServer;
 import org.awaitility.core.ThrowingRunnable;
@@ -34,9 +39,11 @@ import play.test.UnitTest;
 import services.AgentService;
 import services.BreakerAlarms;
 import services.ConfigService;
+import services.ConversationService;
 import services.EventLogger;
 import services.McpServerService;
 import services.OperatorAlerts;
+import services.SubagentRegistry;
 import services.Tx;
 import utils.AppClock;
 import utils.CircuitBreaker;
@@ -60,6 +67,7 @@ import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -68,6 +76,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -1156,7 +1166,7 @@ class McpConnectionManagerTest extends UnitTest {
                 "with zero agents at connect time, no rows are written"));
 
         // 2. Now create a new agent the canonical way (AgentService.create).
-        var agentId = Tx.run(() -> services.AgentService.create(
+        var agentId = Tx.run(() -> AgentService.create(
                 "fresh", "openrouter", "gpt-4.1").id);
 
         // 3. Backfill should have written one row for this agent.
@@ -1353,7 +1363,7 @@ class McpConnectionManagerTest extends UnitTest {
         var path = writeFixture("slow-handshake", SLOW_HANDSHAKE_FIXTURE);
         var cfg = new JsonObject();
         cfg.addProperty("command", "node");
-        var args = new com.google.gson.JsonArray();
+        var args = new JsonArray();
         args.add(path.toString());
         cfg.add("args", args);
         var env = new JsonObject();
@@ -1388,7 +1398,7 @@ class McpConnectionManagerTest extends UnitTest {
         McpConnectionManager.setBackoff(60_000, 60_000);
         var cfg = new JsonObject();
         cfg.addProperty("command", "/bin/sh");
-        var args = new com.google.gson.JsonArray();
+        var args = new JsonArray();
         args.add("-c");
         args.add("echo 'getaddrinfo ENOTFOUND mcp.example.invalid' >&2; exit 1");
         cfg.add("args", args);
@@ -1421,7 +1431,7 @@ class McpConnectionManagerTest extends UnitTest {
         var path = writeFixture("slow-cancel", SLOW_HANDSHAKE_FIXTURE);
         var cfg = new JsonObject();
         cfg.addProperty("command", "node");
-        var args = new com.google.gson.JsonArray();
+        var args = new JsonArray();
         args.add(path.toString());
         cfg.add("args", args);
         var env = new JsonObject();
@@ -1544,7 +1554,7 @@ class McpConnectionManagerTest extends UnitTest {
         return name;
     }
 
-    private static void awaitTrue(String what, long maxMillis, java.util.function.BooleanSupplier condition) {
+    private static void awaitTrue(String what, long maxMillis, BooleanSupplier condition) {
         AwaitFixture.await().atMost(Duration.ofMillis(maxMillis)).alias(what).until(condition::getAsBoolean);
     }
 
@@ -2138,9 +2148,9 @@ class McpConnectionManagerTest extends UnitTest {
 
     private static Long conversation(Agent agent, String channel, @Nullable Long parentId) {
         return Tx.run(() -> {
-            var c = services.ConversationService.create(Agent.findById(agent.id), channel, null);
+            var c = ConversationService.create(Agent.findById(agent.id), channel, null);
             if (parentId != null) {
-                c.parentConversation = models.Conversation.findById(parentId);
+                c.parentConversation = Conversation.findById(parentId);
                 c.save();
             }
             return c.id;
@@ -2148,18 +2158,18 @@ class McpConnectionManagerTest extends UnitTest {
     }
 
     /** {@code body} as the tool dispatch of a turn on conversation {@code conversationId}. */
-    private static <T> T onConversation(Long conversationId, java.util.function.Supplier<T> body) {
-        return agents.ToolContext.withConversation(conversationId, body);
+    private static <T> T onConversation(Long conversationId, Supplier<T> body) {
+        return ToolContext.withConversation(conversationId, body);
     }
 
     /** {@code body} as a subagent run's own thread, as SubagentSyncRunner and SubagentAsyncRunner run one. */
-    private static <T> T asSubagentRun(java.util.function.Supplier<T> body) {
+    private static <T> T asSubagentRun(Supplier<T> body) {
         var runId = -System.nanoTime();
-        services.SubagentRegistry.register(runId, new java.util.concurrent.CompletableFuture<Void>());
+        SubagentRegistry.register(runId, new CompletableFuture<Void>());
         try {
-            return services.SubagentRegistry.callAsRun(runId, body::get);
+            return SubagentRegistry.callAsRun(runId, body::get);
         } finally {
-            services.SubagentRegistry.unregister(runId);
+            SubagentRegistry.unregister(runId);
         }
     }
 
@@ -2180,7 +2190,7 @@ class McpConnectionManagerTest extends UnitTest {
     /** The {@code ## MCP Servers} table row the prompt of a turn on {@code conversationId} gives the server. */
     private static String promptRowOn(Agent agent, Long conversationId, String name) {
         var prompt = Tx.run(() -> {
-            models.Conversation c = models.Conversation.findById(conversationId);
+            Conversation c = Conversation.findById(conversationId);
             return SystemPromptAssembler.assemble(Agent.findById(agent.id), null, Set.of(), c.channelType, null, c).systemPrompt();
         });
         return mcpSection(prompt).stream().filter(line -> line.contains("`mcp_" + name + "`")).findFirst().orElseThrow();
@@ -2227,12 +2237,12 @@ class McpConnectionManagerTest extends UnitTest {
             final var server = name;
             var refused = "MCP server '" + server + "' has no action named 'search_table'. Available actions: search."
                     + " Call mcp_" + server + " with {\"describe\": [\"<action>\"]} for an action's input schema if needed.";
-            Map<String, java.util.function.Function<java.util.function.Supplier<String>, String>> turns = Map.of(
+            Map<String, Function<Supplier<String>, String>> turns = Map.of(
                     "telegram", body -> onConversation(telegram, body),
-                    "task run", body -> agents.ToolContext.withScope(null, 7L, body),
+                    "task run", body -> ToolContext.withScope(null, 7L, body),
                     "session subagent", body -> onConversation(child, body),
                     "inline subagent", body -> asSubagentRun(() -> onConversation(web, body)),
-                    "no turn at all", java.util.function.Supplier::get);
+                    "no turn at all", Supplier::get);
             for (var turn : turns.entrySet()) {
                 var on = turn.getValue();
                 assertEquals(catalogOf(server, SEARCH_ACTION), on.apply(() -> tool.execute("{}", reader)), turn.getKey());
@@ -2264,9 +2274,9 @@ class McpConnectionManagerTest extends UnitTest {
             assertTrue(McpConnectionManager.offersViewToolsEverywhere(name));
             var tool = new McpServerTool(name);
             final var server = name;
-            Map<String, java.util.function.Function<java.util.function.Supplier<String>, String>> turns = Map.of(
+            Map<String, Function<Supplier<String>, String>> turns = Map.of(
                     "telegram", body -> onConversation(telegram, body),
-                    "task run", body -> agents.ToolContext.withScope(null, 7L, body),
+                    "task run", body -> ToolContext.withScope(null, 7L, body),
                     "subagent", body -> asSubagentRun(() -> onConversation(telegram, body)));
             for (var turn : turns.entrySet()) {
                 var on = turn.getValue();
@@ -2404,7 +2414,7 @@ class McpConnectionManagerTest extends UnitTest {
             name = connectViews("turnfails", http, false);
             awaitState(name, McpServer.Status.CONNECTED, 10);
             var def = McpConnectionManager.tools(name).stream().filter(d -> d.name().equals("search_table")).findFirst().orElseThrow();
-            var adapter = new mcp.McpToolAdapter(name, def, McpConnectionManager::callTool, () -> {
+            var adapter = new McpToolAdapter(name, def, McpConnectionManager::callTool, () -> {
                 throw new IllegalStateException("database closed");
             });
             var result = adapter.executeRich("{}", reader);
@@ -2426,18 +2436,18 @@ class McpConnectionManagerTest extends UnitTest {
             final var server = name;
             // The breakdown reads the agent's own tool switches, and a non-main agent starts with MCP off.
             Tx.run(() -> {
-                var granted = mcp.McpGrants.newRow(Agent.findById(reader.id), McpServer.toolName(server, ""));
+                var granted = McpGrants.newRow(Agent.findById(reader.id), McpServer.toolName(server, ""));
                 granted.enabled = true;
                 granted.save();
                 return null;
             });
             ToolRegistry.clearDisabledToolsCache();
-            var row = (java.util.function.Function<String, String>) channel -> mcpSection(Tx.run(() ->
+            var row = (Function<String, String>) channel -> mcpSection(Tx.run(() ->
                     SystemPromptAssembler.assemble(Agent.findById(reader.id), null, Set.of(), channel).systemPrompt()))
                     .stream().filter(line -> line.contains("`mcp_" + server + "`")).findFirst().orElseThrow();
             assertEquals(promptRow(server, 2), row.apply("web"));
             assertEquals(promptRow(server, 1), row.apply("telegram"));
-            var section = (java.util.function.Function<String, Integer>) channel -> Tx.run(() ->
+            var section = (Function<String, Integer>) channel -> Tx.run(() ->
                     SystemPromptAssembler.breakdown(Agent.findById(reader.id), null, channel)).sections().stream()
                     .filter(e -> e.name().equals("MCP Servers")).findFirst().orElseThrow().chars();
             assertEquals(section.apply("telegram") + 1, (int) section.apply("web"), "\"2 actions\" is one character longer");
@@ -2809,7 +2819,7 @@ class McpConnectionManagerTest extends UnitTest {
         path.toFile().deleteOnExit();
         var cfg = new JsonObject();
         cfg.addProperty("command", "node");
-        var args = new com.google.gson.JsonArray();
+        var args = new JsonArray();
         args.add(path.toString());
         cfg.add("args", args);
         return seedServer(name, McpServer.Transport.STDIO, cfg.toString(), requiresApproval);

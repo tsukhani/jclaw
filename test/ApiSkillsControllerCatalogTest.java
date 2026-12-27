@@ -1,11 +1,15 @@
 import agents.SkillLoader;
+import com.google.gson.JsonParser;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.Play;
+import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.AgentService;
+import services.KeptSkillFiles;
 import services.SkillPromotionService;
 import services.SkillSecrets;
 import services.catalog.CatalogRegistry;
@@ -50,7 +54,7 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
 
     @BeforeEach
     void setup() throws Exception {
-        play.test.Fixtures.deleteDatabase();
+        Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         LuceneTestIndex.openForTest();
         MessageSearch.init();
@@ -382,7 +386,7 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
                     ---
                     # Partial
                     """));
-            server.enqueue(new mockwebserver3.MockResponse.Builder().code(404).body("gone").build());
+            server.enqueue(new MockResponse.Builder().code(404).body("gone").build());
             server.enqueue(text("Guide.\n"));
 
             var resp = POST("/api/skills/catalog/import", "application/json",
@@ -412,21 +416,21 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
         var resp = POST("/api/agents", "application/json",
                 "{\"name\": \"%s\", \"modelProvider\": \"openrouter\", \"modelId\": \"gpt-4.1\"}".formatted(name));
         assertIsOk(resp);
-        var id = com.google.gson.JsonParser.parseString(getContent(resp)).getAsJsonObject().get("id").getAsLong();
+        var id = JsonParser.parseString(getContent(resp)).getAsJsonObject().get("id").getAsLong();
         seededAgentId = id;
         // The in-memory database numbers agents from 1 again in every run, and the kept root under tmp/ outlives it.
-        services.KeptSkillFiles.deleteForAgent(id);
+        KeptSkillFiles.deleteForAgent(id);
         return Long.toString(id);
     }
 
     private void deleteAgentFiles(String name) throws Exception {
-        var workspace = services.AgentService.workspacePath(name);
+        var workspace = AgentService.workspacePath(name);
         if (Files.exists(workspace)) SkillPromotionService.deleteRecursive(workspace);
-        if (seededAgentId != null) services.KeptSkillFiles.deleteForAgent(seededAgentId);
+        if (seededAgentId != null) KeptSkillFiles.deleteForAgent(seededAgentId);
     }
 
     private String needsValuesOf(String agentId, String skill) {
-        for (var e : com.google.gson.JsonParser.parseString(getContent(GET("/api/agents/" + agentId + "/skills"))).getAsJsonArray()) {
+        for (var e : JsonParser.parseString(getContent(GET("/api/agents/" + agentId + "/skills"))).getAsJsonArray()) {
             var o = e.getAsJsonObject();
             if (o.get("name").getAsString().equals(skill)) return o.get("needsValues").toString();
         }

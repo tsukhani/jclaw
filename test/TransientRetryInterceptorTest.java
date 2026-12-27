@@ -2,13 +2,18 @@ import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Request;
+import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import utils.TransientRetryInterceptor;
 
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLHandshakeException;
+
 import java.io.IOException;
+import java.net.UnknownHostException;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -78,16 +83,16 @@ class TransientRetryInterceptorTest extends UnitTest {
         // an IOException and so was indistinguishable from a transient connect failure:
         // the guard's own refusal was re-issued three times with 1.5s of sleep behind
         // it, and every NXDOMAIN link on a crawl frontier paid the same.
-        canned.add(new java.net.UnknownHostException("blocked by SsrfGuard"));
-        assertThrows(java.net.UnknownHostException.class, this::get);
+        canned.add(new UnknownHostException("blocked by SsrfGuard"));
+        assertThrows(UnknownHostException.class, this::get);
         assertEquals(1, attempts.get(), "a blocked address must not be retried");
     }
 
     @Test
     void aTlsFailureIsSurfacedWithoutRetrying() {
         // A handshake the peer refused is a decision about that peer, not a blip.
-        canned.add(new javax.net.ssl.SSLHandshakeException("cert rejected"));
-        assertThrows(javax.net.ssl.SSLException.class, this::get);
+        canned.add(new SSLHandshakeException("cert rejected"));
+        assertThrows(SSLException.class, this::get);
         assertEquals(1, attempts.get(), "a TLS failure must not be retried");
     }
 
@@ -145,7 +150,7 @@ class TransientRetryInterceptorTest extends UnitTest {
         canned.add(503);
         canned.add(200);
         try (var r = client().newCall(new Request.Builder().url("https://example.test/")
-                .post(okhttp3.RequestBody.create("x", MediaType.get("text/plain")))
+                .post(RequestBody.create("x", MediaType.get("text/plain")))
                 .build()).execute()) {
             assertEquals(503, r.code(), "a POST must be handed back, not replayed");
         }

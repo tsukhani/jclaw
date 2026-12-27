@@ -12,6 +12,7 @@ import services.AtomicDirSwap;
 import services.AttachmentService;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.List;
 
@@ -118,7 +119,7 @@ class GeneratedImageStorageTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
 
         // The bytes are gone — the reader the download/vision paths use now fails.
-        assertThrows(java.io.UncheckedIOException.class, () -> AttachmentService.readBytes(att),
+        assertThrows(UncheckedIOException.class, () -> AttachmentService.readBytes(att),
                 "bytes must be gone from disk once the delete commits");
         assertFalse(AttachmentService.markDeleted(att), "a second delete does nothing");
         var reloaded = MessageAttachment.findByUuid(att.uuid);

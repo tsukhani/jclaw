@@ -23,6 +23,7 @@ import utils.JpqlFilter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 
@@ -95,7 +96,7 @@ public class ApiScrapeJobsController extends Controller {
                                  @Nullable String language, @Nullable String format, @Nullable JsonObject extract,
                                  @Nullable Boolean metadata) {}
 
-    private static @Nullable String iso(java.time.@Nullable Instant instant) {
+    private static @Nullable String iso(@Nullable Instant instant) {
         return instant == null ? null : instant.toString();
     }
 

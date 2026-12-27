@@ -14,6 +14,7 @@ import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import services.secrets.SecretGrant;
 import services.secrets.SecretProxy;
+import utils.AppClock;
 import utils.HttpFactories;
 
 import javax.net.ssl.KeyManagerFactory;
@@ -100,7 +101,7 @@ public final class SecretProxyFixture implements AutoCloseable {
         var keys = KeyPairGenerator.getInstance("EC");
         keys.initialize(256);
         var pair = keys.generateKeyPair();
-        var now = utils.AppClock.now();
+        var now = AppClock.now();
         var builder = new JcaX509v3CertificateBuilder(new X500Name("CN=" + BOUND), BigInteger.valueOf(now.toEpochMilli()),
                 Date.from(now.minus(Duration.ofHours(1))), Date.from(now.plus(Duration.ofDays(1))),
                 new X500Name("CN=" + BOUND), pair.getPublic());

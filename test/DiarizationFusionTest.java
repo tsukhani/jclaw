@@ -5,6 +5,7 @@ import services.transcription.DiarizeSidecarClient.Emotion;
 import services.transcription.DiarizeSidecarClient.Turn;
 import services.transcription.WhisperTranscriber.Segment;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -81,7 +82,7 @@ class DiarizationFusionTest extends UnitTest {
                 new Turn(1000, 2000, "SPEAKER_00"),
                 new Turn(2000, 3000, "SPEAKER_00"))));
         // lopsided: one speaker >=85% of turns (the num_speakers=2 case)
-        var lopsided = new java.util.ArrayList<Turn>();
+        var lopsided = new ArrayList<Turn>();
         for (int i = 0; i < 10; i++) {
             lopsided.add(new Turn(i * 1000L, i * 1000L + 500, "SPEAKER_00"));
         }

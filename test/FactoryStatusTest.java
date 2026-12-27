@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -71,7 +72,7 @@ class FactoryStatusTest extends UnitTest {
     }
 
     private void boardListing(String... logs) throws Exception {
-        var quoted = String.join(", ", java.util.Arrays.stream(logs).map(l -> "\"" + l.replace("\\", "\\\\") + "\"").toList());
+        var quoted = String.join(", ", Arrays.stream(logs).map(l -> "\"" + l.replace("\\", "\\\\") + "\"").toList());
         board("""
                 {"key": "JCLAW-7", "summary": "s", "source": "jira", "autoMerge": false, "state": "review",
                  "since": "2026-10-05T08:31:40.007Z", "logs": [%s]},

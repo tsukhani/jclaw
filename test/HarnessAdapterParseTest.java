@@ -1,10 +1,13 @@
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.ConfigService;
 import tools.ClaudeAdapter;
 import tools.GenericAdapter;
 import tools.HarnessEvent;
 import tools.PiAdapter;
 import tools.SubagentSpawnTool;
+
+import java.util.List;
 
 /**
  * JCLAW-657: pure-parser unit tests for the coding-harness {@code
@@ -213,38 +216,38 @@ class HarnessAdapterParseTest extends UnitTest {
     // ─── JCLAW-670: permission-flag composition ──────────────────────────────
 
     /** JF-1249: Claude Code runs in bypassPermissions, where an allow list would restrict nothing, so none is added. */
-    @org.junit.jupiter.api.Test
+    @Test
     void claudeAddsNoPermissionArgsOfItsOwnWhenUnconfigured() {
-        services.ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY, "");
-        assertEquals(java.util.List.of("claude", "-p"),
-                SubagentSpawnTool.withPermissionArgs(new ClaudeAdapter(), java.util.List.of("claude", "-p")));
+        ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY, "");
+        assertEquals(List.of("claude", "-p"),
+                SubagentSpawnTool.withPermissionArgs(new ClaudeAdapter(), List.of("claude", "-p")));
     }
 
-    @org.junit.jupiter.api.Test
+    @Test
     void configuredPermissionArgsOverrideAdapterDefaults() {
-        services.ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY,
+        ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY,
                 "--allowedTools Read,Bash");
         var argv = SubagentSpawnTool.withPermissionArgs(new ClaudeAdapter(),
-                java.util.List.of("claude", "-p"));
+                List.of("claude", "-p"));
         assertTrue(String.join(" ", argv).endsWith("--allowedTools Read,Bash"),
                 "operator override wins verbatim: " + argv);
-        services.ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY, "");
+        ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY, "");
     }
 
-    @org.junit.jupiter.api.Test
+    @Test
     void noneDisablesPermissionArgsEntirely() {
-        services.ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY, "none");
+        ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY, "none");
         var argv = SubagentSpawnTool.withPermissionArgs(new ClaudeAdapter(),
-                java.util.List.of("claude", "-p"));
-        assertEquals(java.util.List.of("claude", "-p"), argv);
-        services.ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY, "");
+                List.of("claude", "-p"));
+        assertEquals(List.of("claude", "-p"), argv);
+        ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY, "");
     }
 
-    @org.junit.jupiter.api.Test
+    @Test
     void adaptersWithoutRestrictionSurfaceAddNothing() {
-        services.ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY, "");
-        assertEquals(java.util.List.of("pi", "-p", "--mode", "json"),
+        ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY, "");
+        assertEquals(List.of("pi", "-p", "--mode", "json"),
                 SubagentSpawnTool.withPermissionArgs(new PiAdapter(),
-                        new PiAdapter().launchArgs(java.util.List.of("pi", "-p"), "t")));
+                        new PiAdapter().launchArgs(List.of("pi", "-p"), "t")));
     }
 }

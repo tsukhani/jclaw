@@ -4,6 +4,7 @@ import services.JClawCronUtils;
 import utils.AppClock;
 
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -102,7 +103,7 @@ class JClawCronUtilsTest extends UnitTest {
         var next = JClawCronUtils.nextExecution("0 0 17 * * 5L", zone);
         assertNotNull(next, "last-Friday cron must resolve a next fire");
         var local = LocalDateTime.ofInstant(next, zone);
-        assertEquals(java.time.DayOfWeek.FRIDAY, local.getDayOfWeek(), "5L must fire on a Friday");
+        assertEquals(DayOfWeek.FRIDAY, local.getDayOfWeek(), "5L must fire on a Friday");
         assertEquals(17, local.getHour());
         // The LAST Friday of its month: a week later is necessarily next month.
         assertNotEquals(local.getMonth(), local.plusDays(7).getMonth(),
@@ -117,7 +118,7 @@ class JClawCronUtilsTest extends UnitTest {
         var next = JClawCronUtils.nextExecution("0 0 9 * * 1#2", zone);
         assertNotNull(next);
         var local = LocalDateTime.ofInstant(next, zone);
-        assertEquals(java.time.DayOfWeek.MONDAY, local.getDayOfWeek());
+        assertEquals(DayOfWeek.MONDAY, local.getDayOfWeek());
         assertTrue(local.getDayOfMonth() >= 8 && local.getDayOfMonth() <= 14,
                 "2nd Monday must fall on day 8-14; got " + local.getDayOfMonth());
     }

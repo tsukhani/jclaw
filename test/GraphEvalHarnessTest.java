@@ -51,12 +51,15 @@ import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -824,7 +827,7 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
 
     private static void delete(Path root) throws IOException {
         try (var walk = Files.walk(root)) {
-            for (var p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+            for (var p : walk.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
         }
     }
 
@@ -991,7 +994,7 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
             assertTrue(extraction.getMessage().contains("extraction"), extraction.getMessage());
             Files.writeString(stored, json);
 
-            var items = new java.util.LinkedHashMap<>(source.items());
+            var items = new LinkedHashMap<>(source.items());
             var edited = items.get("c002").deepCopy();
             edited.addProperty("text", "Edited.");
             items.put("c002", edited);
@@ -1065,11 +1068,11 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
         var runs = cases.stream().map(c -> ExtractionPipeline.run(SCHEMA, c.id(), c.text(),
                 CandidateGenerator.generate(c.text(), owner() == null ? List.of() : List.of(owner())), "tev1", golden,
                 CaseMeasurement.inputs(c, owner(), false, null))).toList();
-        var classes = new java.util.TreeMap<String, Configuration.ClassSetting>();
+        var classes = new TreeMap<String, Configuration.ClassSetting>();
         for (var name : Sequencer.V2_CLASSES) classes.put(name, new Configuration.ClassSetting(Certifier.PROVISIONAL, 0.5));
-        var all = new java.util.TreeMap<String, Double>();
+        var all = new TreeMap<String, Double>();
         SCHEMA.relations().keySet().forEach(r -> all.put(r, 0.5));
-        var without = new java.util.TreeMap<>(all);
+        var without = new TreeMap<>(all);
         without.remove("works_at");
         var on = GraphEvalScorer.score(cases, runs, SCHEMA.symmetricSet(), new Configuration(0.5, all, classes));
         var off = GraphEvalScorer.score(cases, runs, SCHEMA.symmetricSet(), new Configuration(0.5, without, classes));

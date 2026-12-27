@@ -1,11 +1,13 @@
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.test.UnitTest;
 import services.scrape.ScrapePrevalence;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 /**
  * Prevalence weighting for the epic gate (JCLAW-1091).
@@ -83,7 +85,7 @@ class ScrapePrevalenceTest extends UnitTest {
         // Every caller treats an unusable prevalence file as an absent one and catches
         // IOException for it. Gson signals a reshaped file with unchecked exceptions, so
         // a run used to be discarded over a typo in a data file.
-        for (var bad : java.util.List.of(
+        for (var bad : List.of(
                 "not json at all",
                 "[1, 2, 3]",
                 "{\"by_outcome\": 7}",
@@ -98,7 +100,7 @@ class ScrapePrevalenceTest extends UnitTest {
 
     @Test
     void theShippedPrevalenceFileWeightsTheReachableWebOnly() throws IOException {
-        var path = Path.of(play.Play.applicationPath.getAbsolutePath(),
+        var path = Path.of(Play.applicationPath.getAbsolutePath(),
                 ScrapePrevalence.DEFAULT_PATH);
         var w = ScrapePrevalence.load(path);
 

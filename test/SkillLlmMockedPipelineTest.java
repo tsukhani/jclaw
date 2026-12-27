@@ -3,6 +3,7 @@ import agents.SkillLoader;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.sun.net.httpserver.HttpServer;
+import llm.ProviderRegistry;
 import models.SkillRegistryTool;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -22,8 +23,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -117,8 +120,8 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         // refresh() is CAS-guarded and silently skips when another thread is
         // mid-refresh — retry until the mock provider is actually visible.
         AwaitFixture.await().untilAsserted(() -> {
-            llm.ProviderRegistry.refresh();
-            assertNotNull(llm.ProviderRegistry.get(PROVIDER_NAME),
+            ProviderRegistry.refresh();
+            assertNotNull(ProviderRegistry.get(PROVIDER_NAME),
                     "mock LLM provider must be registered before the pipeline tests run");
         });
         stagedDir = Files.createTempDirectory("skill-llm-mock-");
@@ -130,7 +133,7 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
             ConfigService.delete(key);
         }
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         if (stagedDir != null && Files.exists(stagedDir)) {
             SkillPromotionService.deleteRecursive(stagedDir);
         }
@@ -178,8 +181,8 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         assertEquals("Does cool things", info.description());
         assertEquals("owner/repo", info.author(), "provenance recorded as author");
         assertEquals("🧪", info.icon());
-        assertEquals(java.util.List.of("exec"), info.tools(), "LLM-mapped tools declared");
-        assertEquals(java.util.List.of("helper.bin"), info.commands(),
+        assertEquals(List.of("exec"), info.tools(), "LLM-mapped tools declared");
+        assertEquals(List.of("helper.bin"), info.commands(),
                 "commands derived from staged binaries, never from the model");
         assertTrue(rewritten.contains("Run things with Bash."),
                 "original body preserved verbatim: " + rewritten);
@@ -202,7 +205,7 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         assertTrue(result.ok(), "fenced/prose-wrapped output must still conform: " + result.message());
         assertEquals("fenced-skill", result.skillName());
         var info = SkillLoader.parseSkillContent(Files.readString(stagedDir.resolve("SKILL.md")), null);
-        assertEquals(java.util.List.of("exec"), info.tools(), "null array elements skipped");
+        assertEquals(List.of("exec"), info.tools(), "null array elements skipped");
     }
 
     @Test
@@ -367,7 +370,7 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         assertTrue(result.ok(), result.message());
         assertEquals(List.of("helper", "wacli"),
                 SkillLoader.parseSkillContent(Files.readString(stagedDir.resolve("SKILL.md")), null).commands());
-        var executable = new java.util.ArrayList<String>();
+        var executable = new ArrayList<String>();
         try (var walk = Files.walk(stagedDir)) {
             for (var file : walk.filter(Files::isRegularFile).sorted().toList()) {
                 if (Files.isExecutable(file)) executable.add(stagedDir.relativize(file).toString());
@@ -400,7 +403,7 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
             assertTrue(result.ok(), result.message());
             assertEquals("claude-built-probe", result.skillName(), "the skill's own name, not the model's");
             assertEquals(List.of(), result.warnings(), "no binary went unscanned");
-            assertEquals(List.of(), java.util.Objects.requireNonNull(result.conversion()).declared(), "no file holds a key");
+            assertEquals(List.of(), Objects.requireNonNull(result.conversion()).declared(), "no file holds a key");
             assertEquals("Apache License, Version 2.0\n", Files.readString(global.resolve("references/LICENSE.md")));
             assertEquals("pypdf==5.1.0\n", Files.readString(global.resolve("tools/requirements.txt")));
             var skillMd = Files.readString(global.resolve("SKILL.md"));
@@ -459,7 +462,7 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         assertTrue(SkillPromotionService.publishToGlobal(stagedDir, "weather"));
 
         var promoted = Files.readString(promotedGlobal.resolve("weather/SKILL.md"));
-        return java.util.Objects.requireNonNull(SkillLoader.splitFrontmatter(promoted).body()).strip();
+        return Objects.requireNonNull(SkillLoader.splitFrontmatter(promoted).body()).strip();
     }
 
     /**

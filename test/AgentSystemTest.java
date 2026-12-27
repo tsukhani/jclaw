@@ -1,8 +1,26 @@
 import agents.SkillLoader;
 import agents.SystemPromptAssembler;
 import jobs.DefaultConfigJob;
+import llm.ProviderRegistry;
 import models.Agent;
+import models.AgentBinding;
+import models.AgentSkillConfig;
+import models.AgentToolConfig;
 import models.Config;
+import models.Conversation;
+import models.Memory;
+import models.Message;
+import models.MessageAttachment;
+import models.MessageRole;
+import models.SessionCompaction;
+import models.SlackBinding;
+import models.SubagentRun;
+import models.Task;
+import models.TaskRun;
+import models.TaskRunMessage;
+import models.ToolApprovalGrant;
+import models.WhatsAppBinding;
+import models.WhatsAppTransport;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,7 +34,13 @@ import services.Tx;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 class AgentSystemTest extends TransactionalUnitTest {
 
@@ -50,7 +74,7 @@ class AgentSystemTest extends TransactionalUnitTest {
         ConfigService.set("provider.ollama-cloud.models",
                 "[{\"id\":\"kimi-k2.5\",\"name\":\"Kimi K2.5\",\"supportsThinking\":true,"
                 + "\"thinkingLevels\":[\"low\",\"medium\",\"high\"]}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
 
         var agent = AgentService.create("thinker", "ollama-cloud", "kimi-k2.5", "medium");
         assertEquals("medium", agent.thinkingMode);
@@ -65,7 +89,7 @@ class AgentSystemTest extends TransactionalUnitTest {
         ConfigService.set("provider.ollama-cloud.models",
                 "[{\"id\":\"kimi-k2.5\",\"name\":\"Kimi K2.5\",\"supportsThinking\":true,"
                 + "\"thinkingLevels\":[\"low\",\"medium\",\"high\"]}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
 
         var agent = AgentService.create("thinker", "ollama-cloud", "kimi-k2.5", "xhigh");
         assertNull(agent.thinkingMode,
@@ -199,14 +223,14 @@ class AgentSystemTest extends TransactionalUnitTest {
         Files.createDirectories(local.getParent());
         try {
             Files.writeString(global, skillCreatorAt("2.0.0"));
-            var offered = new java.util.LinkedHashMap<String, List<String>>();
+            var offered = new LinkedHashMap<String, List<String>>();
             for (var version : List.of("1.0.0", "2.0.0", "3.0.0")) {
                 Files.writeString(local, skillCreatorAt(version));
                 SkillLoader.clearCache();
                 offered.put(version, SkillLoader.loadSkills("creator-agent").stream().map(SkillLoader.SkillInfo::name).toList());
             }
 
-            assertEquals(java.util.Map.of("1.0.0", List.of(), "2.0.0", List.of("skill-creator"),
+            assertEquals(Map.of("1.0.0", List.of(), "2.0.0", List.of("skill-creator"),
                     "3.0.0", List.of("skill-creator")), offered);
         } finally {
             if (globalBefore == null) {
@@ -280,7 +304,7 @@ class AgentSystemTest extends TransactionalUnitTest {
     @Test
     void extractYamlListInlineEmpty() {
         // tools: [] should resolve to an empty list, not the missing-key default.
-        assertEquals(java.util.List.of(), SkillLoader.extractYamlList("tools: []", "tools"));
+        assertEquals(List.of(), SkillLoader.extractYamlList("tools: []", "tools"));
     }
 
     @Test
@@ -303,7 +327,7 @@ class AgentSystemTest extends TransactionalUnitTest {
 
     @Test
     void extractYamlListReturnsEmptyWhenKeyMissing() {
-        assertEquals(java.util.List.of(),
+        assertEquals(List.of(),
                 SkillLoader.extractYamlList("other: value", "tools"));
     }
 
@@ -319,27 +343,27 @@ class AgentSystemTest extends TransactionalUnitTest {
     void extractYamlListCommandsInlineAndBlock() {
         // JCLAW-408: the pre-compiled COMMANDS_* patterns must parse identically
         // to the dynamic default they replaced, in both inline and block form.
-        assertEquals(java.util.List.of("deploy", "rollback"),
+        assertEquals(List.of("deploy", "rollback"),
                 SkillLoader.extractYamlList("commands: [deploy, rollback]", "commands"));
         var block = "commands:\n  - deploy\n  - rollback\n";
-        assertEquals(java.util.List.of("deploy", "rollback"),
+        assertEquals(List.of("deploy", "rollback"),
                 SkillLoader.extractYamlList(block, "commands"));
     }
 
     @Test
     void extractYamlListMcpServersInlineAndBlock() {
         // JCLAW-408: same parity check for the pre-compiled MCP_SERVERS_* patterns.
-        assertEquals(java.util.List.of("filesystem", "context7"),
+        assertEquals(List.of("filesystem", "context7"),
                 SkillLoader.extractYamlList("mcp_servers: [filesystem, context7]", "mcp_servers"));
         var block = "mcp_servers:\n  - filesystem\n  - context7\n";
-        assertEquals(java.util.List.of("filesystem", "context7"),
+        assertEquals(List.of("filesystem", "context7"),
                 SkillLoader.extractYamlList(block, "mcp_servers"));
     }
 
     @Test
     void formatSkillsXmlReturnsEmptyStringForEmptyList() {
         // Early-return branch of SkillLoader.formatSkillsXml.
-        assertEquals("", SkillLoader.formatSkillsXml(java.util.List.of(), true));
+        assertEquals("", SkillLoader.formatSkillsXml(List.of(), true));
     }
 
     @Test
@@ -398,7 +422,7 @@ class AgentSystemTest extends TransactionalUnitTest {
         // directory-name path).
         var info = SkillLoader.parseSkillContent(
                 "---\ndescription: no name here\n---\nbody",
-                java.nio.file.Path.of("/tmp/no-name.md"));
+                Path.of("/tmp/no-name.md"));
         assertNull(info, "missing name must yield null");
     }
 
@@ -412,7 +436,7 @@ class AgentSystemTest extends TransactionalUnitTest {
                 ---
                 # body
                 """;
-        var info = SkillLoader.parseSkillContent(content, java.nio.file.Path.of("/tmp/tools.md"));
+        var info = SkillLoader.parseSkillContent(content, Path.of("/tmp/tools.md"));
         assertNotNull(info);
         assertEquals("with-tools", info.name());
         assertTrue(info.toolsDeclared(), "tools key present means declared=true");
@@ -422,7 +446,7 @@ class AgentSystemTest extends TransactionalUnitTest {
     @Test
     void parseSkillContentTreatsMissingToolsKeyAsNotDeclared() {
         var content = "---\nname: no-tools\ndescription: skill without tools key\n---\n# body\n";
-        var info = SkillLoader.parseSkillContent(content, java.nio.file.Path.of("/tmp/no-tools.md"));
+        var info = SkillLoader.parseSkillContent(content, Path.of("/tmp/no-tools.md"));
         assertNotNull(info);
         assertFalse(info.toolsDeclared(),
                 "absence of tools: line means toolsDeclared=false");
@@ -433,10 +457,10 @@ class AgentSystemTest extends TransactionalUnitTest {
         // Two full entries fit in MAX_SKILLS_CHARS (30,000) and the third overflows it, so the
         // list restarts with every skill compact.
         var bigDesc = "x".repeat(12_000);
-        var skills = new java.util.ArrayList<SkillLoader.SkillInfo>();
+        var skills = new ArrayList<SkillLoader.SkillInfo>();
         var expected = new StringBuilder("<available_skills>\n");
         for (int i = 0; i < 4; i++) {
-            skills.add(new SkillLoader.SkillInfo("skill-" + i, bigDesc, java.nio.file.Path.of("/tmp/skill-" + i)));
+            skills.add(new SkillLoader.SkillInfo("skill-" + i, bigDesc, Path.of("/tmp/skill-" + i)));
             expected.append("  <skill>\n    <name>skill-").append(i).append("</name>\n    <icon>")
                     .append(SkillLoader.DEFAULT_SKILL_ICON).append("</icon>\n    <location>/tmp/skill-").append(i)
                     .append("</location>\n  </skill>\n");
@@ -452,11 +476,11 @@ class AgentSystemTest extends TransactionalUnitTest {
         // branches (icon, author, commands list). A single skill with all
         // fields populated → the rich block surfaces in the response.
         var skill = new SkillLoader.SkillInfo(
-                "rich-skill", "Has rich metadata", java.nio.file.Path.of("/tmp/rich"),
-                java.util.List.of("filesystem"), true, "1.0.0",
-                java.util.List.of("ls", "cat"), "alice", "🎉",
-                java.util.List.of());
-        var xml = SkillLoader.formatSkillsXml(java.util.List.of(skill), true);
+                "rich-skill", "Has rich metadata", Path.of("/tmp/rich"),
+                List.of("filesystem"), true, "1.0.0",
+                List.of("ls", "cat"), "alice", "🎉",
+                List.of());
+        var xml = SkillLoader.formatSkillsXml(List.of(skill), true);
         assertTrue(xml.contains("rich-skill"));
         assertTrue(xml.contains("🎉"), "icon must surface: " + xml);
         assertTrue(xml.contains("filesystem"), "tools must surface: " + xml);
@@ -579,76 +603,76 @@ class AgentSystemTest extends TransactionalUnitTest {
         // seeded "browser=disabled" for non-main agents), so that table is pre-populated.
         var agent = AgentService.create("delete-agent", "openrouter", "gpt-4.1");
 
-        var skillConfig = new models.AgentSkillConfig();
+        var skillConfig = new AgentSkillConfig();
         skillConfig.agent = agent;
         skillConfig.skillName = "test-skill";
         skillConfig.enabled = true;
         skillConfig.save();
 
-        var binding = new models.AgentBinding();
+        var binding = new AgentBinding();
         binding.agent = agent;
         binding.channelType = "web";
         binding.peerId = "test-peer";
         binding.save();
 
-        var convo = new models.Conversation();
+        var convo = new Conversation();
         convo.agent = agent;
         convo.channelType = "web";
         convo.peerId = "test-peer";
         convo.save();
 
-        var msg = new models.Message();
+        var msg = new Message();
         msg.conversation = convo;
         msg.role = "user";
         msg.content = "hello";
         msg.save();
 
-        var task = new models.Task();
+        var task = new Task();
         task.agent = agent;
         task.name = "test-task";
-        task.type = models.Task.Type.IMMEDIATE;
+        task.type = Task.Type.IMMEDIATE;
         task.save();
 
-        var mem = new models.Memory();
+        var mem = new Memory();
         // Memory references the agent via a real FK (JCLAW-537, formerly JCLAW-531).
         mem.agent = agent;
         mem.text = "remember this";
         mem.save();
 
         // JCLAW-541: the four dependents that used to be missing from the sweep.
-        var slack = new models.SlackBinding();
+        var slack = new SlackBinding();
         slack.agent = agent;
         slack.botToken = "xoxb-delete-agent";
         slack.signingSecret = "sec";
         slack.save();
 
-        var wa = new models.WhatsAppBinding();
+        var wa = new WhatsAppBinding();
         wa.agent = agent;
-        wa.transport = models.WhatsAppTransport.CLOUD_API;
+        wa.transport = WhatsAppTransport.CLOUD_API;
         wa.phoneNumberId = "pn-delete-agent";
         wa.accessToken = "tok";
         wa.enabled = true;
         wa.save();
 
-        var compaction = new models.SessionCompaction();
+        var compaction = new SessionCompaction();
         compaction.conversation = convo;
         compaction.turnCount = 2;
         compaction.summaryTokens = 10;
         compaction.model = "openrouter/gpt-4.1";
         compaction.summary = "test compaction";
-        compaction.compactedAt = java.time.Instant.now();
+        compaction.compactedAt = Instant.now();
         compaction.save();
 
-        var run = new models.TaskRun();
+        var run = new TaskRun();
         run.task = task;
-        run.startedAt = java.time.Instant.now();
+        run.startedAt = Instant.now();
         run.status = models.TaskRun.Status.COMPLETED;
         run.save();
 
-        var runMsg = new models.TaskRunMessage();
+        var runMsg = new TaskRunMessage();
         runMsg.taskRun = run;
         runMsg.turnIndex = 0;
-        runMsg.role = models.MessageRole.ASSISTANT;
+        runMsg.role = MessageRole.ASSISTANT;
         runMsg.content = "run output";
         runMsg.save();
 
@@ -671,19 +695,19 @@ class AgentSystemTest extends TransactionalUnitTest {
 
         // Assert: agent itself and every child row are gone
         assertNull(Agent.findByName("delete-agent"));
-        assertEquals(0L, models.AgentToolConfig.count("agent.id = ?1", agentId));
-        assertEquals(0L, models.AgentSkillConfig.count("agent.id = ?1", agentId));
-        assertEquals(0L, models.AgentBinding.count("agent.id = ?1", agentId));
-        assertEquals(0L, models.Conversation.count("agent.id = ?1", agentId));
-        assertEquals(0L, models.Message.count("conversation.id = ?1", convoId));
-        assertEquals(0L, models.Task.count("agent.id = ?1", agentId));
-        assertEquals(0L, models.Memory.count("agent.id = ?1", agentId));
+        assertEquals(0L, AgentToolConfig.count("agent.id = ?1", agentId));
+        assertEquals(0L, AgentSkillConfig.count("agent.id = ?1", agentId));
+        assertEquals(0L, AgentBinding.count("agent.id = ?1", agentId));
+        assertEquals(0L, Conversation.count("agent.id = ?1", agentId));
+        assertEquals(0L, Message.count("conversation.id = ?1", convoId));
+        assertEquals(0L, Task.count("agent.id = ?1", agentId));
+        assertEquals(0L, Memory.count("agent.id = ?1", agentId));
         // JCLAW-541: the previously-unswept dependents.
-        assertEquals(0L, models.SlackBinding.count("agent.id = ?1", agentId));
-        assertEquals(0L, models.WhatsAppBinding.count("agent.id = ?1", agentId));
-        assertEquals(0L, models.SessionCompaction.count("conversation.id = ?1", convoId));
-        assertEquals(0L, models.TaskRun.count("task.id = ?1", taskId));
-        assertEquals(0L, models.TaskRunMessage.count("taskRun.id = ?1", runId));
+        assertEquals(0L, SlackBinding.count("agent.id = ?1", agentId));
+        assertEquals(0L, WhatsAppBinding.count("agent.id = ?1", agentId));
+        assertEquals(0L, SessionCompaction.count("conversation.id = ?1", convoId));
+        assertEquals(0L, TaskRun.count("task.id = ?1", taskId));
+        assertEquals(0L, TaskRunMessage.count("taskRun.id = ?1", runId));
         assertNull(ConfigService.get("agent.delete-agent.shell.bypassAllowlist"));
         assertNull(ConfigService.get("agent.delete-agent.queue.mode"));
         JPA.em().getTransaction().commit();
@@ -706,23 +730,23 @@ class AgentSystemTest extends TransactionalUnitTest {
         grandchild.save();
 
         // A subagent-run linking parent->child needs a conversation on each side.
-        var pconv = new models.Conversation();
+        var pconv = new Conversation();
         pconv.agent = parent;
         pconv.channelType = "web";
         pconv.peerId = "p";
         pconv.save();
-        var cconv = new models.Conversation();
+        var cconv = new Conversation();
         cconv.agent = child;
         cconv.channelType = "web";
         cconv.peerId = "c";
         cconv.save();
 
-        var run = new models.SubagentRun();
+        var run = new SubagentRun();
         run.parentAgent = parent;
         run.childAgent = child;
         run.parentConversation = pconv;
         run.childConversation = cconv;
-        run.startedAt = java.time.Instant.now();
+        run.startedAt = Instant.now();
         run.status = models.SubagentRun.Status.RUNNING;
         run.save();
 
@@ -741,9 +765,9 @@ class AgentSystemTest extends TransactionalUnitTest {
         assertNull(Agent.findByName("subtree-child"), "child sub-agent must cascade");
         assertNull(Agent.findByName("subtree-grandchild"), "grandchild must cascade");
         // FK-linked children of the descendants cascade too.
-        assertEquals(0L, models.SubagentRun.count("id = ?1", runId));
-        assertEquals(0L, models.Conversation.count("agent.id = ?1", childId));
-        assertEquals(0L, models.Conversation.count("agent.id = ?1", parentId));
+        assertEquals(0L, SubagentRun.count("id = ?1", runId));
+        assertEquals(0L, Conversation.count("agent.id = ?1", childId));
+        assertEquals(0L, Conversation.count("agent.id = ?1", parentId));
         // Out-of-band cleanup reached the descendant.
         assertNull(ConfigService.get("agent.subtree-child.shell.bypassAllowlist"),
                 "descendant config keys must be purged");
@@ -764,105 +788,105 @@ class AgentSystemTest extends TransactionalUnitTest {
         child.parentAgent = parent;
         child.save();
 
-        var skillConfig = new models.AgentSkillConfig();
+        var skillConfig = new AgentSkillConfig();
         skillConfig.agent = parent;
         skillConfig.skillName = "test-skill";
         skillConfig.enabled = true;
         skillConfig.save();
 
-        var binding = new models.AgentBinding();
+        var binding = new AgentBinding();
         binding.agent = parent;
         binding.channelType = "web";
         binding.peerId = "raw-peer";
         binding.save();
 
-        var slack = new models.SlackBinding();
+        var slack = new SlackBinding();
         slack.agent = parent;
         slack.botToken = "xoxb-cascade-raw";
         slack.signingSecret = "sec";
         slack.save();
 
-        var wa = new models.WhatsAppBinding();
+        var wa = new WhatsAppBinding();
         wa.agent = parent;
-        wa.transport = models.WhatsAppTransport.CLOUD_API;
+        wa.transport = WhatsAppTransport.CLOUD_API;
         wa.phoneNumberId = "pn-cascade-raw";
         wa.accessToken = "tok";
         wa.enabled = true;
         wa.save();
 
-        var grant = new models.ToolApprovalGrant();
+        var grant = new ToolApprovalGrant();
         grant.agent = parent;
         grant.toolName = "shell";
         grant.save();
 
-        var convo = new models.Conversation();
+        var convo = new Conversation();
         convo.agent = parent;
         convo.channelType = "web";
         convo.peerId = "raw-peer";
         convo.save();
 
-        var childConvo = new models.Conversation();
+        var childConvo = new Conversation();
         childConvo.agent = child;
         childConvo.channelType = "subagent";
         childConvo.peerId = "raw-child-peer";
         childConvo.parentConversation = convo;
         childConvo.save();
 
-        var msg = new models.Message();
+        var msg = new Message();
         msg.conversation = convo;
         msg.role = "user";
         msg.content = "hello";
         msg.save();
 
         // The headline addition: a chat_message_attachment row hanging off the message.
-        var attachment = new models.MessageAttachment();
+        var attachment = new MessageAttachment();
         attachment.message = msg;
-        attachment.uuid = java.util.UUID.randomUUID().toString();
+        attachment.uuid = UUID.randomUUID().toString();
         attachment.originalFilename = "note.txt";
         attachment.storagePath = "workspace/x/attachments/1/note.txt";
         attachment.mimeType = "text/plain";
         attachment.sizeBytes = 12L;
-        attachment.kind = models.MessageAttachment.KIND_FILE;
+        attachment.kind = MessageAttachment.KIND_FILE;
         attachment.save();
 
-        var compaction = new models.SessionCompaction();
+        var compaction = new SessionCompaction();
         compaction.conversation = convo;
         compaction.turnCount = 2;
         compaction.summaryTokens = 10;
         compaction.model = "openrouter/gpt-4.1";
         compaction.summary = "test compaction";
-        compaction.compactedAt = java.time.Instant.now();
+        compaction.compactedAt = Instant.now();
         compaction.save();
 
-        var task = new models.Task();
+        var task = new Task();
         task.agent = parent;
         task.name = "raw-task";
-        task.type = models.Task.Type.IMMEDIATE;
+        task.type = Task.Type.IMMEDIATE;
         task.save();
 
-        var run = new models.TaskRun();
+        var run = new TaskRun();
         run.task = task;
-        run.startedAt = java.time.Instant.now();
+        run.startedAt = Instant.now();
         run.status = models.TaskRun.Status.COMPLETED;
         run.save();
 
-        var runMsg = new models.TaskRunMessage();
+        var runMsg = new TaskRunMessage();
         runMsg.taskRun = run;
         runMsg.turnIndex = 0;
-        runMsg.role = models.MessageRole.ASSISTANT;
+        runMsg.role = MessageRole.ASSISTANT;
         runMsg.content = "run output";
         runMsg.save();
 
-        var subrun = new models.SubagentRun();
+        var subrun = new SubagentRun();
         subrun.parentAgent = parent;
         subrun.childAgent = child;
         subrun.parentConversation = convo;
         subrun.childConversation = childConvo;
-        subrun.startedAt = java.time.Instant.now();
+        subrun.startedAt = Instant.now();
         subrun.status = models.SubagentRun.Status.RUNNING;
         subrun.save();
 
-        var mem = new models.Memory();
+        var mem = new Memory();
         mem.agent = parent;
         mem.text = "remember this";
         mem.save();
@@ -880,7 +904,7 @@ class AgentSystemTest extends TransactionalUnitTest {
         // agent — no JPQL, no entity remove, so no @PostRemove / JPA cascade
         // fires; only the database's ON DELETE CASCADE does the work. Clear the
         // stale first-level cache so the count assertions re-read from the DB.
-        var em = play.db.jpa.JPA.em();
+        var em = JPA.em();
         em.flush();
         em.createNativeQuery("DELETE FROM agent WHERE id = ?1")
                 .setParameter(1, parentId).executeUpdate();
@@ -890,24 +914,24 @@ class AgentSystemTest extends TransactionalUnitTest {
         assertNull(Agent.findByName("cascade-raw-parent"));
         assertNull(Agent.findByName("cascade-raw-child"), "self-FK subtree child must cascade");
         // Every FK-linked table is empty for the deleted subtree.
-        assertEquals(0L, models.AgentToolConfig.count("agent.id = ?1", parentId));
-        assertEquals(0L, models.AgentSkillConfig.count("agent.id = ?1", parentId));
-        assertEquals(0L, models.AgentBinding.count("agent.id = ?1", parentId));
-        assertEquals(0L, models.SlackBinding.count("agent.id = ?1", parentId));
-        assertEquals(0L, models.WhatsAppBinding.count("agent.id = ?1", parentId));
-        assertEquals(0L, models.ToolApprovalGrant.count("agent.id = ?1", parentId));
-        assertEquals(0L, models.Conversation.count("agent.id = ?1", parentId));
-        assertEquals(0L, models.Conversation.count("agent.id = ?1", childId));
-        assertEquals(0L, models.Message.count("conversation.id = ?1", convoId));
-        assertEquals(0L, models.MessageAttachment.count("message.id = ?1", msgId),
+        assertEquals(0L, AgentToolConfig.count("agent.id = ?1", parentId));
+        assertEquals(0L, AgentSkillConfig.count("agent.id = ?1", parentId));
+        assertEquals(0L, AgentBinding.count("agent.id = ?1", parentId));
+        assertEquals(0L, SlackBinding.count("agent.id = ?1", parentId));
+        assertEquals(0L, WhatsAppBinding.count("agent.id = ?1", parentId));
+        assertEquals(0L, ToolApprovalGrant.count("agent.id = ?1", parentId));
+        assertEquals(0L, Conversation.count("agent.id = ?1", parentId));
+        assertEquals(0L, Conversation.count("agent.id = ?1", childId));
+        assertEquals(0L, Message.count("conversation.id = ?1", convoId));
+        assertEquals(0L, MessageAttachment.count("message.id = ?1", msgId),
                 "chat_message_attachment must cascade off the message delete");
-        assertEquals(0L, models.SessionCompaction.count("conversation.id = ?1", convoId));
-        assertEquals(0L, models.SessionCompaction.count("conversation.id = ?1", childConvoId));
-        assertEquals(0L, models.Task.count("agent.id = ?1", parentId));
-        assertEquals(0L, models.TaskRun.count("task.id = ?1", taskId));
-        assertEquals(0L, models.TaskRunMessage.count("taskRun.id = ?1", runId));
-        assertEquals(0L, models.SubagentRun.count("id = ?1", subrunId));
-        assertEquals(0L, models.Memory.count("agent.id = ?1", parentId));
+        assertEquals(0L, SessionCompaction.count("conversation.id = ?1", convoId));
+        assertEquals(0L, SessionCompaction.count("conversation.id = ?1", childConvoId));
+        assertEquals(0L, Task.count("agent.id = ?1", parentId));
+        assertEquals(0L, TaskRun.count("task.id = ?1", taskId));
+        assertEquals(0L, TaskRunMessage.count("taskRun.id = ?1", runId));
+        assertEquals(0L, SubagentRun.count("id = ?1", subrunId));
+        assertEquals(0L, Memory.count("agent.id = ?1", parentId));
     }
 
     // --- SystemPromptAssembler tests ---
@@ -956,7 +980,7 @@ class AgentSystemTest extends TransactionalUnitTest {
         var agent = AgentService.create("minimal-agent", "openrouter", "gpt-4.1");
         var dir = AgentService.workspacePath("minimal-agent");
         var files = List.of("SOUL.md", "IDENTITY.md", "USER.md", "BOOTSTRAP.md");
-        var approved = new java.util.LinkedHashMap<String, String>();
+        var approved = new LinkedHashMap<String, String>();
         for (var file : files) {
             approved.put(file, Files.readString(dir.resolve(file)));
             Files.delete(dir.resolve(file));
@@ -1159,7 +1183,7 @@ class AgentSystemTest extends TransactionalUnitTest {
     private static void deleteDir(Path dir) {
         if (!Files.exists(dir)) return;
         try (var walk = Files.walk(dir)) {
-            walk.sorted(java.util.Comparator.reverseOrder())
+            walk.sorted(Comparator.reverseOrder())
                     .forEach(p -> {
                         try { Files.delete(p); } catch (IOException _) {}
                     });

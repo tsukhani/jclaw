@@ -1,4 +1,5 @@
 import org.junit.jupiter.api.Test;
+import play.test.UnitTest;
 import services.video.FrameSampler;
 import services.video.MultiImageVideoAdapter;
 import services.video.VideoAdapterException;
@@ -15,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * synthetic frame bytes — no ffmpeg. (The dispatcher functional happy-path against a
  * mocked vision model lives with JCLAW-224's routing tests.)
  */
-class MultiImageVideoAdapterTest extends play.test.UnitTest {
+class MultiImageVideoAdapterTest extends UnitTest {
 
     private static List<FrameSampler.Frame> fakeFrames() {
         return List.of(

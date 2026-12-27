@@ -20,6 +20,7 @@ import services.EventLogger;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
 
+import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
@@ -234,7 +235,7 @@ class McpStreamableHttpTransportTest extends UnitTest {
                 HttpFactories.runWith(shortRead, () -> {
                     try {
                         transport.send(new JsonRpc.Request(9L, method, null));
-                    } catch (java.io.IOException e) {
+                    } catch (IOException e) {
                         throw new RuntimeException(e);
                     }
                 });
@@ -628,7 +629,7 @@ class McpStreamableHttpTransportTest extends UnitTest {
         try (var t = new McpStreamableHttpTransport("meta",
                 URI.create("http://169.254.169.254/mcp"), Map.of())) {
             t.start(received::add, error::set);
-            var ex = assertThrows(java.io.IOException.class,
+            var ex = assertThrows(IOException.class,
                     () -> t.send(new JsonRpc.Request(1L, "ping", null)));
             assertTrue(ex.getMessage().contains("SSRF guard"),
                     "rejection must come from the guard: " + ex.getMessage());
@@ -642,7 +643,7 @@ class McpStreamableHttpTransportTest extends UnitTest {
             transport.start(received::add, error::set);
             transport.close();
             // Sending after close should fail synchronously.
-            var ex = assertThrows(java.io.IOException.class,
+            var ex = assertThrows(IOException.class,
                     () -> transport.send(new JsonRpc.Request(1L, "ping", null)));
             assertTrue(ex.getMessage().contains("closed"));
         }

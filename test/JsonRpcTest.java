@@ -1,3 +1,4 @@
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
@@ -182,7 +183,7 @@ class JsonRpcTest extends UnitTest {
         assertEquals(original.id(), decoded.id());
         assertEquals(original.method(), decoded.method());
         // params come back as JsonElement, not the original Map — check structurally.
-        var params = (com.google.gson.JsonElement) decoded.params();
+        var params = (JsonElement) decoded.params();
         assertEquals("x", params.getAsJsonObject().get("name").getAsString());
     }
 

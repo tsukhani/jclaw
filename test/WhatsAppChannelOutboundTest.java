@@ -221,7 +221,7 @@ class WhatsAppChannelOutboundTest extends UnitTest {
     @Test
     void aTransportExceptionRecordsNothing() {
         var b = sendThroughPersistedBinding(chain -> {
-            throw new java.io.IOException("connection reset");
+            throw new IOException("connection reset");
         });
         assertNull(b.lastDeliveryFailureAt);
         assertNull(b.lastDeliveryFailureCode);

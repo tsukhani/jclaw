@@ -5,6 +5,8 @@ import services.SkillSecrets;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 
 /** JF-353: a skill declares its secrets in a fenced block of its SKILL.md, and skill-creator tells agents to write it. */
@@ -23,7 +25,7 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 """);
         assertEquals(1, declared.size());
         assertEquals("API_KEY", declared.getFirst().name());
-        assertEquals(java.util.List.of("api.example.com", "b.example.com:8443"), declared.getFirst().exampleHosts());
+        assertEquals(List.of("api.example.com", "b.example.com:8443"), declared.getFirst().exampleHosts());
     }
 
     /** JF-375: a skill may suggest the path its secret is bound to, as an example the operator still has to enter. */
@@ -34,7 +36,7 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 BACKOFFICE_PASSWORD=api.example.com/v1//sessions/current, api.example.com:8443/v1/sessions/   # sign-in
                 ```
                 """);
-        assertEquals(java.util.List.of("api.example.com/v1/sessions/current", "api.example.com:8443/v1/sessions/"),
+        assertEquals(List.of("api.example.com/v1/sessions/current", "api.example.com:8443/v1/sessions/"),
                 declared.getFirst().exampleHosts());
         assertEquals(false, found("BACKOFFICE_PASSWORD=api.example.com/v1/sessions/current\n"));
     }
@@ -136,11 +138,11 @@ class SkillSecretsDeclarationTest extends UnitTest {
     /** What promotion writes back is exactly what the parser reads: names, hosts and descriptions, nothing else. */
     @Test
     void aRenderedBlockReadsBackAsTheSameDeclarations() {
-        var declared = java.util.List.of(
-                new SkillSecrets.Declared("API_KEY", "The key", java.util.List.of("api.example.com"), false),
-                new SkillSecrets.Declared("NAS_PASS", "", java.util.List.of("nas.example.com:5001", "backup.example.com"), false),
-                new SkillSecrets.Declared("PROXY_PASS", SkillSecrets.keepOptional("", true), java.util.List.of(), true));
-        var block = SkillSecrets.declarationBlock(declared, java.util.List.of());
+        var declared = List.of(
+                new SkillSecrets.Declared("API_KEY", "The key", List.of("api.example.com"), false),
+                new SkillSecrets.Declared("NAS_PASS", "", List.of("nas.example.com:5001", "backup.example.com"), false),
+                new SkillSecrets.Declared("PROXY_PASS", SkillSecrets.keepOptional("", true), List.of(), true));
+        var block = SkillSecrets.declarationBlock(declared, List.of());
         assertEquals("""
                 ```secrets
                 API_KEY=api.example.com   # The key
@@ -159,11 +161,11 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 API_KEY=api.example.com
                 ```
                 """);
-        assertEquals(java.util.List.of(
+        assertEquals(List.of(
                 new SkillSecrets.Declared("OREILLY_COOKIES", "Sign-in cookies exported from the browser",
-                        java.util.List.of("learning.oreilly.com"), false, false, null, null, true),
-                new SkillSecrets.Declared("API_KEY", "", java.util.List.of("api.example.com"), false)), declared);
-        var block = SkillSecrets.declarationBlock(declared, java.util.List.of());
+                        List.of("learning.oreilly.com"), false, false, null, null, true),
+                new SkillSecrets.Declared("API_KEY", "", List.of("api.example.com"), false)), declared);
+        var block = SkillSecrets.declarationBlock(declared, List.of());
         assertEquals("""
                 ```secrets
                 jar OREILLY_COOKIES=learning.oreilly.com   # Sign-in cookies exported from the browser
@@ -199,9 +201,9 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 setting SONARR_USER=admin                       # Optional. The sign-in user
                 ```
                 """;
-        assertEquals(java.util.List.of(new SkillSecrets.Declared("SONARR_API_KEY", "Sonarr's API key",
-                java.util.List.of("sonarr.example.com"), false)), SkillSecrets.declaredIn(skillMd));
-        assertEquals(java.util.List.of(
+        assertEquals(List.of(new SkillSecrets.Declared("SONARR_API_KEY", "Sonarr's API key",
+                List.of("sonarr.example.com"), false)), SkillSecrets.declaredIn(skillMd));
+        assertEquals(List.of(
                 new SkillSecrets.DeclaredSetting("SONARR_URL", "Sonarr's address, with https://",
                         "https://sonarr.example.com:8989/sonarr", false),
                 new SkillSecrets.DeclaredSetting("SONARR_USER", "Optional. The sign-in user", "admin", true)),
@@ -222,10 +224,10 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 setting NAS_USER=admin
                 ```
                 """;
-        assertEquals(java.util.List.of("NAS_PASS", "SONARR_API_KEY", "JIRA_PERSONAL_TOKEN", "SITE_SESSION_ID"),
+        assertEquals(List.of("NAS_PASS", "SONARR_API_KEY", "JIRA_PERSONAL_TOKEN", "SITE_SESSION_ID"),
                 SkillSecrets.declaredIn(skillMd).stream().map(SkillSecrets.Declared::name).toList());
-        assertEquals(java.util.List.of("nas.example.com:5001"), SkillSecrets.declaredIn(skillMd).getFirst().exampleHosts());
-        assertEquals(java.util.List.of("TRAKT_CLIENT_ID", "NAS_USER"),
+        assertEquals(List.of("nas.example.com:5001"), SkillSecrets.declaredIn(skillMd).getFirst().exampleHosts());
+        assertEquals(List.of("TRAKT_CLIENT_ID", "NAS_USER"),
                 SkillSecrets.settingsIn(skillMd).stream().map(SkillSecrets.DeclaredSetting::name).toList());
     }
 
@@ -238,8 +240,8 @@ class SkillSecretsDeclarationTest extends UnitTest {
 
     @Test
     void aRenderedBlockWithSettingsReadsBackAsTheSameDeclarations() {
-        var secrets = java.util.List.of(new SkillSecrets.Declared("API_KEY", "The key", java.util.List.of("api.example.com"), false));
-        var settings = java.util.List.of(
+        var secrets = List.of(new SkillSecrets.Declared("API_KEY", "The key", List.of("api.example.com"), false));
+        var settings = List.of(
                 new SkillSecrets.DeclaredSetting("SITE_URL", "The address", "https://example.com/app", false),
                 new SkillSecrets.DeclaredSetting("SITE_USER", "Optional", "", true));
         var block = SkillSecrets.declarationBlock(secrets, settings);
@@ -271,33 +273,33 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 renewed COOKIE_RULE=api.example.com from POST /v1/x header Set-Cookie using COOKIE_RULE in basic   # A cookie
                 ```
                 """;
-        assertEquals(java.util.List.of(
+        assertEquals(List.of(
                 new SkillSecrets.Declared("BACKOFFICE_PASSWORD", "The sign-in password",
-                        java.util.List.of("backoffice.example.com"), false),
+                        List.of("backoffice.example.com"), false),
                 new SkillSecrets.Declared("BACKOFFICE_SESSION_KEY", "The session key",
-                        java.util.List.of("backoffice.example.com"), false, true, new SkillSecrets.Capture("POST",
+                        List.of("backoffice.example.com"), false, true, new SkillSecrets.Capture("POST",
                         "/v1/sessions/current", SkillSecrets.Capture.From.JSON, "session", "BACKOFFICE_PASSWORD",
                         place(SkillSecrets.Capture.Place.Kind.FORM, "password"))),
-                new SkillSecrets.Declared("HEADER_KEY", "", java.util.List.of(), false, true,
+                new SkillSecrets.Declared("HEADER_KEY", "", List.of(), false, true,
                         new SkillSecrets.Capture("GET", "/v1/token", SkillSecrets.Capture.From.HEADER, "X-Session",
                                 "HEADER_KEY", place(SkillSecrets.Capture.Place.Kind.HEADER, "api-key"))),
-                new SkillSecrets.Declared("BASIC_KEY", "", java.util.List.of(), false, true,
+                new SkillSecrets.Declared("BASIC_KEY", "", List.of(), false, true,
                         new SkillSecrets.Capture("POST", "/v1/token", SkillSecrets.Capture.From.JSON, "token",
                                 "BACKOFFICE_PASSWORD", place(SkillSecrets.Capture.Place.Kind.BASIC, null))),
-                new SkillSecrets.Declared("BARE_KEY", "No rule suggested", java.util.List.of("api.example.com"), false,
+                new SkillSecrets.Declared("BARE_KEY", "No rule suggested", List.of("api.example.com"), false,
                         true, null),
-                new SkillSecrets.Declared("BAD_RULE", "A rule the store would refuse", java.util.List.of("api.example.com"),
+                new SkillSecrets.Declared("BAD_RULE", "A rule the store would refuse", List.of("api.example.com"),
                         false, true, null, "POST /v1/x xml session using BAD_RULE in basic"),
-                new SkillSecrets.Declared("SHORT_RULE", "Too few words", java.util.List.of("api.example.com"), false,
+                new SkillSecrets.Declared("SHORT_RULE", "Too few words", List.of("api.example.com"), false,
                         true, null, "POST /v1/x"),
-                new SkillSecrets.Declared("NO_CREDENTIAL", "No credential", java.util.List.of("api.example.com"), false,
+                new SkillSecrets.Declared("NO_CREDENTIAL", "No credential", List.of("api.example.com"), false,
                         true, null, "POST /v1/x json session"),
-                new SkillSecrets.Declared("BAD_PLACE", "No such place", java.util.List.of("api.example.com"), false,
+                new SkillSecrets.Declared("BAD_PLACE", "No such place", List.of("api.example.com"), false,
                         true, null, "POST /v1/x json session using BAD_PLACE in body password"),
-                new SkillSecrets.Declared("FROM_FIELD", "A field named from", java.util.List.of("api.example.com"), false,
+                new SkillSecrets.Declared("FROM_FIELD", "A field named from", List.of("api.example.com"), false,
                         true, new SkillSecrets.Capture("POST", "/v1/x", SkillSecrets.Capture.From.JSON, "from",
                                 "FROM_FIELD", place(SkillSecrets.Capture.Place.Kind.JSON, "from"))),
-                new SkillSecrets.Declared("COOKIE_RULE", "A cookie", java.util.List.of("api.example.com"), false, true,
+                new SkillSecrets.Declared("COOKIE_RULE", "A cookie", List.of("api.example.com"), false, true,
                         null, "POST /v1/x header Set-Cookie using COOKIE_RULE in basic")),
                 SkillSecrets.declaredIn(skillMd));
         assertEquals(false, found(SkillSecrets.splitDeclaration(skillMd).block()));
@@ -317,7 +319,7 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 ```
                 """;
         var declared = SkillSecrets.declaredIn(skillMd);
-        assertEquals(java.util.List.of("api.from.example.com", "fromage.example.com"), declared.get(0).exampleHosts());
+        assertEquals(List.of("api.from.example.com", "fromage.example.com"), declared.get(0).exampleHosts());
         assertEquals(null, declared.get(0).suggested());
         assertEquals(false, declared.get(1).renewed());
         assertEquals(null, declared.get(1).suggested());
@@ -334,12 +336,12 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 renewed D_KEY=api.example.com from POST /v1/sessions json session using API_PASSWORD at json password
                 ```
                 """;
-        var described = new java.util.ArrayList<String>();
+        var described = new ArrayList<String>();
         for (var d : SkillSecrets.declaredIn(skillMd)) {
             described.add(d.name() + " " + (d.suggested() == null ? "unreadable: " + d.unreadableSuggestion()
                     : d.suggested().describe()));
         }
-        assertEquals(java.util.List.of(
+        assertEquals(List.of(
                 "A_KEY POST /v1/sessions json session using API_PASSWORD in json password",
                 "B_KEY POST /v1/sessions json session using API_PASSWORD in json password",
                 "C_KEY POST /v1/sessions json session using API_PASSWORD in basic",
@@ -353,24 +355,24 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 "form user[password]").credentialIn().wire());
         assertEquals("form user.password", SkillSecrets.Capture.of("POST", "/v1/s", "json", "session", "API_PASSWORD",
                 "form user.password").credentialIn().wire());
-        var refused = new java.util.ArrayList<String>();
-        for (var place : java.util.List.of("json user[password]", "json user.password", "header X[1]")) {
+        var refused = new ArrayList<String>();
+        for (var place : List.of("json user[password]", "json user.password", "header X[1]")) {
             try {
                 SkillSecrets.Capture.of("POST", "/v1/s", "json", "session", "API_PASSWORD", place);
             } catch (SkillSecrets.Refused _) {
                 refused.add(place);
             }
         }
-        assertEquals(java.util.List.of("json user[password]", "json user.password", "header X[1]"), refused);
-        var refusedField = new java.util.ArrayList<String>();
-        for (var field : java.util.List.of("user[session]", "user.session")) {
+        assertEquals(List.of("json user[password]", "json user.password", "header X[1]"), refused);
+        var refusedField = new ArrayList<String>();
+        for (var field : List.of("user[session]", "user.session")) {
             try {
                 SkillSecrets.Capture.of("POST", "/v1/s", "json", field, "API_PASSWORD", "form password");
             } catch (SkillSecrets.Refused _) {
                 refusedField.add(field);
             }
         }
-        assertEquals(java.util.List.of("user[session]", "user.session"), refusedField, "the answer's field is top-level");
+        assertEquals(List.of("user[session]", "user.session"), refusedField, "the answer's field is top-level");
     }
 
     @Test
@@ -393,12 +395,12 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 "API_PASSWORD", place(SkillSecrets.Capture.Place.Kind.JSON, "password"));
         var basic = new SkillSecrets.Capture("POST", "/v1/token", SkillSecrets.Capture.From.HEADER, "X-Session",
                 "API_PASSWORD", place(SkillSecrets.Capture.Place.Kind.BASIC, null));
-        var declared = java.util.List.of(
-                new SkillSecrets.Declared("SESSION_KEY", "The session key", java.util.List.of("api.example.com"), false,
+        var declared = List.of(
+                new SkillSecrets.Declared("SESSION_KEY", "The session key", List.of("api.example.com"), false,
                         true, rule),
-                new SkillSecrets.Declared("NO_HOST_KEY", "", java.util.List.of(), false, true, basic),
-                new SkillSecrets.Declared("NO_RULE_KEY", "", java.util.List.of("api.example.com"), false, true, null));
-        var block = SkillSecrets.declarationBlock(declared, java.util.List.of());
+                new SkillSecrets.Declared("NO_HOST_KEY", "", List.of(), false, true, basic),
+                new SkillSecrets.Declared("NO_RULE_KEY", "", List.of("api.example.com"), false, true, null));
+        var block = SkillSecrets.declarationBlock(declared, List.of());
         assertEquals("""
                 ```secrets
                 renewed SESSION_KEY=api.example.com from POST /v1/sessions/current json session using API_PASSWORD in json password   # The session key
@@ -419,20 +421,20 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 "SKILL.md names the block's language");
         assertTrue(Files.readString(skill.resolve("references/secrets.md")).contains("```" + SkillSecrets.DECLARATION_BLOCK + "\n"),
                 "the reference shows the block");
-        assertEquals(java.util.List.of(), SkillSecrets.declared(skill));
-        assertEquals(java.util.List.of(), SkillSecrets.declaredSettings(skill));
+        assertEquals(List.of(), SkillSecrets.declared(skill));
+        assertEquals(List.of(), SkillSecrets.declaredSettings(skill));
         var reference = Files.readString(skill.resolve("references/secrets.md"));
         assertTrue(reference.contains("setting WEATHER_BASE_URL="), "the reference shows a setting line");
-        var example = new java.util.ArrayList<String>();
+        var example = new ArrayList<String>();
         for (var d : SkillSecrets.declaredIn(reference.substring(reference.indexOf("## 4.")))) {
             var rule = d.suggested();
             example.add(d.name() + (rule == null ? "" : " from " + rule.describe()));
         }
-        assertEquals(java.util.List.of("SHOP_PASSWORD",
+        assertEquals(List.of("SHOP_PASSWORD",
                 "SHOP_SESSION_KEY from POST /v1/sessions json session using SHOP_PASSWORD in json password"), example,
                 "the renewed example suggests a rule the store takes, and its user name is a setting, not a secret");
         var jar = SkillSecrets.declaredIn(reference.substring(reference.indexOf("## 5.")));
-        assertEquals(java.util.List.of("SITE_COOKIES jar"),
+        assertEquals(List.of("SITE_COOKIES jar"),
                 jar.stream().map(d -> d.name() + (d.jar() ? " jar" : "")).toList(),
                 "the reference shows a cookie jar's line, which the store reads as one");
     }

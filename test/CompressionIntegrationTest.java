@@ -14,6 +14,7 @@ import services.compression.ContentHash;
 import tools.CcrRetrieveTool;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * JCLAW-468: cross-component integration + regression for the compression
@@ -88,8 +89,8 @@ class CompressionIntegrationTest extends TransactionalUnitTest {
 
     @Test
     void aRequestOffersTheRetrieveToolOnlyWhenItsToolListNamesIt() {
-        var retrieve = ToolDef.of("ccr_retrieve", "Fetch a shortened text", java.util.Map.of());
-        var search = ToolDef.of("web_search", "Search the web", java.util.Map.of());
+        var retrieve = ToolDef.of("ccr_retrieve", "Fetch a shortened text", Map.of());
+        var search = ToolDef.of("web_search", "Search the web", Map.of());
 
         assertFalse(CompressionPipeline.retrievable(null), "a call offered no tools");
         assertFalse(CompressionPipeline.retrievable(List.of()));

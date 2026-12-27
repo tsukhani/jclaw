@@ -1,5 +1,8 @@
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import mcp.McpAppPage;
+import mcp.McpResources;
 import models.McpServer;
 import org.junit.jupiter.api.Test;
 import play.Play;
@@ -7,6 +10,7 @@ import play.test.UnitTest;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -22,11 +26,11 @@ class McpAppPageTest extends UnitTest {
     private static final McpAppPage.Reach REMOTE = new McpAppPage.Reach(JCLAW, false);
 
     private static McpAppPage.Policy connecting(McpAppPage.Reach reach, String... origins) {
-        var list = new com.google.gson.JsonArray();
+        var list = new JsonArray();
         for (var o : origins) list.add(o);
-        var csp = new com.google.gson.JsonObject();
+        var csp = new JsonObject();
         csp.add("connectDomains", list);
-        var ui = new com.google.gson.JsonObject();
+        var ui = new JsonObject();
         ui.add("csp", csp);
         return McpAppPage.policy(ui, reach);
     }
@@ -224,11 +228,11 @@ class McpAppPageTest extends UnitTest {
     void anAppPageIsTextHtmlWithProfileMcpAppHoweverItsParametersAreWritten() {
         for (var page : List.of("text/html;profile=mcp-app", "text/html; profile=mcp-app",
                 "text/html; charset=utf-8; profile=mcp-app", "TEXT/HTML; Profile=\"MCP-App\"", " text/html ;profile = mcp-app ")) {
-            assertTrue(mcp.McpResources.isAppPage(page), page);
+            assertTrue(McpResources.isAppPage(page), page);
         }
-        for (var other : java.util.Arrays.asList("text/html", "text/plain;profile=mcp-app", "text/html;profile=mcp-apps",
+        for (var other : Arrays.asList("text/html", "text/plain;profile=mcp-app", "text/html;profile=mcp-apps",
                 "text/html;profile", "text/html;charset=mcp-app", "text/html;profile=\"mcp-app", "", null)) {
-            assertFalse(mcp.McpResources.isAppPage(other), String.valueOf(other));
+            assertFalse(McpResources.isAppPage(other), String.valueOf(other));
         }
     }
 

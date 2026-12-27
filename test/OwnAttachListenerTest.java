@@ -1,4 +1,6 @@
+import com.sun.security.auth.module.UnixSystem;
 import jobs.OwnAttachSocketFreshnessJob;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,6 +13,7 @@ import services.OwnAttachListener.Probe;
 import utils.AppClock;
 import utils.UnixFileType;
 
+import java.io.File;
 import java.io.IOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
@@ -126,7 +129,7 @@ class OwnAttachListenerTest extends UnitTest {
     }
 
     private static boolean runsAsRoot() {
-        return new com.sun.security.auth.module.UnixSystem().getUid() == 0;
+        return new UnixSystem().getUid() == 0;
     }
 
     @Test
@@ -360,12 +363,12 @@ class OwnAttachListenerTest extends UnitTest {
             Files.createDirectories(file.getParent());
             Files.write(file, compiled.javaByteCode != null ? compiled.javaByteCode : compiled.enhancedByteCode);
         }
-        var jspecify = Path.of(org.jspecify.annotations.Nullable.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        var jspecify = Path.of(Nullable.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         var source = Files.writeString(scratch.resolve("Jf345Own.java"), OWN);
         var out = scratch.resolve("own.out");
         var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-Xmx64m", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", flag,
-                "-cp", classes + java.io.File.pathSeparator + jspecify, source.toString())
+                "-cp", classes + File.pathSeparator + jspecify, source.toString())
                 .directory(scratch.toFile()).redirectOutput(out.toFile())
                 .redirectError(scratch.resolve("own.err").toFile()).start();
         started.add(process);

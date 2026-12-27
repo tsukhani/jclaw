@@ -2,6 +2,8 @@ import memory.JpaMemoryStore;
 import memory.MemoryCategory;
 import memory.MemoryStore;
 import memory.MemoryStoreFactory;
+import models.Agent;
+import models.Memory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,9 +31,9 @@ class MemoryStoreTest extends TransactionalUnitTest {
      * key must be an existing agent's id, not an arbitrary string.
      */
     private String agentId(String name) {
-        var a = models.Agent.find("name = ?1", name).<models.Agent>first();
+        var a = Agent.find("name = ?1", name).<Agent>first();
         if (a == null) {
-            a = new models.Agent();
+            a = new Agent();
             a.name = name;
             a.modelProvider = "openrouter";
             a.modelId = "gpt-4.1";
@@ -157,7 +159,7 @@ class MemoryStoreTest extends TransactionalUnitTest {
         store.store(agentId("agent-1"), "Below threshold core", "core", 0.50);
         store.store(agentId("agent-1"), "A mere fact", "fact", 0.99);
 
-        var core = models.Memory.findCore(agentId("agent-1"), 0.8, 10);
+        var core = Memory.findCore(agentId("agent-1"), 0.8, 10);
         assertEquals(2, core.size());
         // Ranked by importance DESC — high before low; the fact is excluded by category.
         assertEquals("High core note", core.get(0).text);

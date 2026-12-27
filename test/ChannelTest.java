@@ -6,7 +6,12 @@ import channels.TelegramChannel;
 import channels.WebChannel;
 import channels.WhatsAppChannel;
 import com.google.gson.JsonParser;
+import models.Agent;
+import models.ChannelConfig;
+import models.Conversation;
+import models.MessageAttachment;
 import models.SlackBinding;
+import models.TelegramBinding;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import services.AgentService;
@@ -17,6 +22,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.concurrent.atomic.AtomicReference;
 
 class ChannelTest extends TransactionalUnitTest {
 
@@ -96,7 +102,7 @@ class ChannelTest extends TransactionalUnitTest {
         var att = msg.attachments().get(0);
         assertEquals("LARGE", att.telegramFileId(),
                 "highest-resolution PhotoSize (last in array) must win");
-        assertEquals(models.MessageAttachment.KIND_IMAGE, att.kind());
+        assertEquals(MessageAttachment.KIND_IMAGE, att.kind());
     }
 
     @Test
@@ -138,7 +144,7 @@ class ChannelTest extends TransactionalUnitTest {
         var msg = TelegramChannel.parseUpdate(json);
         assertNotNull(msg);
         assertEquals(1, msg.attachments().size());
-        assertEquals(models.MessageAttachment.KIND_AUDIO, msg.attachments().get(0).kind());
+        assertEquals(MessageAttachment.KIND_AUDIO, msg.attachments().get(0).kind());
     }
 
     @Test
@@ -162,7 +168,7 @@ class ChannelTest extends TransactionalUnitTest {
         assertEquals("Transcribe verbatim", msg.text());
         assertEquals(1, msg.attachments().size());
         var att = msg.attachments().get(0);
-        assertEquals(models.MessageAttachment.KIND_AUDIO, att.kind());
+        assertEquals(MessageAttachment.KIND_AUDIO, att.kind());
         assertEquals("harvard.wav", att.suggestedFilename());
     }
 
@@ -185,7 +191,7 @@ class ChannelTest extends TransactionalUnitTest {
         var msg = TelegramChannel.parseUpdate(json);
         assertNotNull(msg);
         assertEquals("Summarize this", msg.text());
-        assertEquals(models.MessageAttachment.KIND_FILE,
+        assertEquals(MessageAttachment.KIND_FILE,
                 msg.attachments().get(0).kind());
     }
 
@@ -209,7 +215,7 @@ class ChannelTest extends TransactionalUnitTest {
 
         var msg = TelegramChannel.parseUpdate(json);
         assertNotNull(msg);
-        assertEquals(models.MessageAttachment.KIND_IMAGE,
+        assertEquals(MessageAttachment.KIND_IMAGE,
                 msg.attachments().get(0).kind(),
                 "document with image/* MIME must classify as IMAGE");
     }
@@ -232,7 +238,7 @@ class ChannelTest extends TransactionalUnitTest {
 
         var msg = TelegramChannel.parseUpdate(json);
         assertNotNull(msg);
-        assertEquals(models.MessageAttachment.KIND_FILE,
+        assertEquals(MessageAttachment.KIND_FILE,
                 msg.attachments().get(0).kind());
     }
 
@@ -281,7 +287,7 @@ class ChannelTest extends TransactionalUnitTest {
     @Test
     void telegramBindingPersistsAndQueriesByToken() {
         var agent = findOrCreateAgent("test-bindings-agent");
-        var binding = new models.TelegramBinding();
+        var binding = new TelegramBinding();
         binding.botToken = "tok-" + System.nanoTime();
         binding.agent = agent;
         binding.telegramUserId = "111111";
@@ -289,14 +295,14 @@ class ChannelTest extends TransactionalUnitTest {
         binding.enabled = true;
         binding.save();
 
-        var fetched = models.TelegramBinding.findByBotToken(binding.botToken);
+        var fetched = TelegramBinding.findByBotToken(binding.botToken);
         assertNotNull(fetched);
         assertEquals(binding.id, fetched.id);
         assertEquals("111111", fetched.telegramUserId);
         assertEquals(agent.id, fetched.agent.id);
 
         binding.delete();
-        assertNull(models.TelegramBinding.findByBotToken(binding.botToken));
+        assertNull(TelegramBinding.findByBotToken(binding.botToken));
     }
 
     @Test
@@ -307,7 +313,7 @@ class ChannelTest extends TransactionalUnitTest {
         var agentOn = findOrCreateAgent("test-bindings-enabled-on");
         var agentOff = findOrCreateAgent("test-bindings-enabled-off");
 
-        var on = new models.TelegramBinding();
+        var on = new TelegramBinding();
         on.botToken = "on-" + System.nanoTime();
         on.agent = agentOn;
         on.telegramUserId = "444444";
@@ -315,7 +321,7 @@ class ChannelTest extends TransactionalUnitTest {
         on.enabled = true;
         on.save();
 
-        var off = new models.TelegramBinding();
+        var off = new TelegramBinding();
         off.botToken = "off-" + System.nanoTime();
         off.agent = agentOff;
         off.telegramUserId = "555555";
@@ -323,7 +329,7 @@ class ChannelTest extends TransactionalUnitTest {
         off.enabled = false;
         off.save();
 
-        var enabledIds = models.TelegramBinding.findAllEnabled().stream()
+        var enabledIds = TelegramBinding.findAllEnabled().stream()
                 .map(b -> b.id)
                 .toList();
         assertTrue(enabledIds.contains(on.id));
@@ -338,10 +344,10 @@ class ChannelTest extends TransactionalUnitTest {
      * it if absent. Test agents are plain rows; the LoadTest reserved-name guard
      * doesn't apply here.
      */
-    private static models.Agent findOrCreateAgent(String name) {
-        var existing = models.Agent.findByName(name);
+    private static Agent findOrCreateAgent(String name) {
+        var existing = Agent.findByName(name);
         if (existing != null) return existing;
-        var a = new models.Agent();
+        var a = new Agent();
         a.name = name;
         a.modelProvider = "test-provider";
         a.modelId = "test-model";
@@ -358,14 +364,14 @@ class ChannelTest extends TransactionalUnitTest {
         // flows after the 60s cache TTL expired: findByType must work from a
         // thread without a request-level transaction (SDK executor threads,
         // virtual threads spawned from webhook controllers).
-        models.ChannelConfig.evictAllCache();
+        ChannelConfig.evictAllCache();
 
-        var thrown = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var thrown = new AtomicReference<Throwable>();
         var thread = new Thread(() -> {
             try {
                 // Not inside a transaction — the wrapper in findByType must
                 // establish one on our behalf. Null result is fine; no throw.
-                models.ChannelConfig.findByType("nonexistent-channel-for-test");
+                ChannelConfig.findByType("nonexistent-channel-for-test");
             } catch (Throwable t) {
                 thrown.set(t);
             }
@@ -467,8 +473,8 @@ class ChannelTest extends TransactionalUnitTest {
         // carrier per JDK-8373224. The fix routes the delay through a
         // platform-thread scheduler (RetryScheduler), so the second trySend
         // must run on the scheduler thread, not the caller.
-        var firstAttemptThread = new java.util.concurrent.atomic.AtomicReference<String>();
-        var secondAttemptThread = new java.util.concurrent.atomic.AtomicReference<String>();
+        var firstAttemptThread = new AtomicReference<String>();
+        var secondAttemptThread = new AtomicReference<String>();
         var channel = new Channel() {
             int attempts = 0;
             @Override public String channelName() { return "test"; }
@@ -893,7 +899,7 @@ class ChannelTest extends TransactionalUnitTest {
         // forConversation pulls (channelType, agent, peerId) off the row and
         // delegates to the same resolution as forChannel; a web conversation
         // yields a WebChannel without needing an agent/binding.
-        var convo = new models.Conversation();
+        var convo = new Conversation();
         convo.channelType = "web";
         convo.peerId = "admin";
         var ch = ChannelRegistry.forConversation(convo);

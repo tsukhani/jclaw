@@ -1,4 +1,7 @@
 import memory.MemoryAutoCapture;
+import models.Agent;
+import models.ChannelType;
+import models.Conversation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
@@ -19,8 +22,8 @@ class MemoryCaptureSkipLoggingTest extends TransactionalUnitTest {
         EventLogger.clear();
     }
 
-    private models.Agent agent() {
-        var a = new models.Agent();
+    private Agent agent() {
+        var a = new Agent();
         a.name = "skip-log-agent";
         a.modelProvider = "openrouter";
         a.modelId = "gpt-4.1";
@@ -53,9 +56,9 @@ class MemoryCaptureSkipLoggingTest extends TransactionalUnitTest {
     @Test
     void voiceChannelSkipStaysSilent() {
         var a = agent();
-        var conv = new models.Conversation();
+        var conv = new Conversation();
         conv.agent = a;
-        conv.channelType = models.ChannelType.VOICE.value;
+        conv.channelType = ChannelType.VOICE.value;
         conv.save();
 
         var ctx = new Object[1];

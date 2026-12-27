@@ -1,6 +1,7 @@
 import memory.JpaMemoryStore;
 import memory.MemoryAutoCapture;
 import memory.MemoryStoreFactory;
+import models.Agent;
 import models.Memory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,7 +12,9 @@ import utils.CircuitBreaker;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JCLAW-964, JCLAW-1015 and JCLAW-965: what bounds one turn's capture.
@@ -32,8 +35,8 @@ class MemoryCaptureBoundsTest extends TransactionalUnitTest {
 
     /** Set by the concurrency test: parks the first embedder call so its capture holds the
      *  per-agent lock while a second turn tries to start. */
-    private final java.util.concurrent.atomic.AtomicBoolean parkFirstEmbed =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final AtomicBoolean parkFirstEmbed =
+            new AtomicBoolean(false);
     private final CountDownLatch lockHeld = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
 
@@ -81,7 +84,7 @@ class MemoryCaptureBoundsTest extends TransactionalUnitTest {
     }
 
     private String agentId(String name) {
-        var a = new models.Agent();
+        var a = new Agent();
         a.name = name;
         a.modelProvider = "openrouter";
         a.modelId = "gpt-4.1";
@@ -162,7 +165,7 @@ class MemoryCaptureBoundsTest extends TransactionalUnitTest {
         var agent = agentId("bounds-concurrent");
         parkFirstEmbed.set(true);
 
-        var secondResult = new java.util.concurrent.atomic.AtomicReference<MemoryAutoCapture.CaptureResult>();
+        var secondResult = new AtomicReference<MemoryAutoCapture.CaptureResult>();
         MemoryAutoCapture.Extractor extractor = _ ->
                 "{\"memories\":[{\"text\":\"The NAS lives in the basement utility room\","
                         + "\"category\":\"fact\",\"importance\":0.6}]}";

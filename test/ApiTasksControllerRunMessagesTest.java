@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.time.Instant;
 import java.util.regex.Pattern;
@@ -59,7 +60,7 @@ class ApiTasksControllerRunMessagesTest extends FunctionalTest {
      * Returns the TaskRun id.
      */
     private static long seedRun(Long taskId, boolean withMessages) {
-        return services.Tx.run(() -> {
+        return Tx.run(() -> {
             var task = (Task) Task.findById(taskId);
             var run = new TaskRun();
             run.task = task;

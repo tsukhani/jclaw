@@ -6,8 +6,10 @@ import com.google.gson.JsonParser;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
+import mcp.CallToolResult;
 import mcp.McpResources;
 import mcp.McpServerTool;
+import mcp.McpToolAdapter;
 import mcp.McpToolDef;
 import models.Agent;
 import org.junit.jupiter.api.AfterEach;
@@ -19,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * JCLAW-312: server-level handle coverage for {@link McpServerTool}.
@@ -496,11 +499,11 @@ class McpServerToolTest extends UnitTest {
 
     @Test
     void aViewToolIsRefusedOffWebChatFromItsAdaptersOwnDefWhileTheServerStillConnects() {
-        var called = new java.util.concurrent.atomic.AtomicInteger();
+        var called = new AtomicInteger();
         var server = "connecting-" + System.nanoTime();
-        var adapter = new mcp.McpToolAdapter(server, viewTool("search_table", List.of("model", "app")), (s, t, a) -> {
+        var adapter = new McpToolAdapter(server, viewTool("search_table", List.of("model", "app")), (s, t, a) -> {
             called.incrementAndGet();
-            return new mcp.CallToolResult("ran", false);
+            return new CallToolResult("ran", false);
         });
         ToolRegistry.publish(List.of(adapter));
         var result = new McpServerTool(server).executeRich("{\"tool\":\"search_table\",\"args\":{}}", null);

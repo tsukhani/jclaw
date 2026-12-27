@@ -1,5 +1,11 @@
+import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.test.FunctionalTest;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.regex.Pattern;
 
 class ApiControllerTest extends FunctionalTest {
 
@@ -19,7 +25,7 @@ class ApiControllerTest extends FunctionalTest {
     void statusNamesTheFreeBuildAndTheProductTheSpaRenders() {
         var resp = GET("/api/status");
         assertIsOk(resp);
-        var body = com.google.gson.JsonParser.parseString(getContent(resp)).getAsJsonObject();
+        var body = JsonParser.parseString(getContent(resp)).getAsJsonObject();
         assertEquals("free", body.get("build").getAsString());
         assertEquals("JClaw", body.get("productName").getAsString());
     }
@@ -31,21 +37,21 @@ class ApiControllerTest extends FunctionalTest {
      * nulls — so an unbuilt SPA reports null rather than omitting the key.
      */
     @Test
-    void statusReportsSpaBuildId() throws java.io.IOException {
+    void statusReportsSpaBuildId() throws IOException {
         var resp = GET("/api/status");
         assertIsOk(resp);
         var body = getContent(resp);
         assertTrue(body.contains("\"spaBuildId\""),
                 "must expose the deployed SPA build id: " + body);
 
-        var manifest = play.Play.getFile("public/spa/_nuxt/builds/latest.json");
+        var manifest = Play.getFile("public/spa/_nuxt/builds/latest.json");
         if (!manifest.isFile()) {
             assertTrue(body.contains("\"spaBuildId\":null"),
                     "unbuilt SPA must report a null build id, not a stale one: " + body);
             return;
         }
-        var raw = java.nio.file.Files.readString(manifest.toPath());
-        var id = java.util.regex.Pattern.compile("\"id\"\\s*:\\s*\"([^\"]+)\"").matcher(raw);
+        var raw = Files.readString(manifest.toPath());
+        var id = Pattern.compile("\"id\"\\s*:\\s*\"([^\"]+)\"").matcher(raw);
         assertTrue(id.find(), "Nuxt build manifest must carry an id: " + raw);
         assertTrue(body.contains("\"spaBuildId\":\"" + id.group(1) + "\""),
                 "reported build id must match the deployed manifest (" + id.group(1) + "): " + body);

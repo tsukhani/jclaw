@@ -9,6 +9,7 @@ import models.Message;
 import models.MessageAttachment;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.AttachmentService;
 import services.WaitingQuestions;
 
 import java.lang.reflect.Method;
@@ -113,7 +114,7 @@ class ApiConversationsControllerSchemaDriftTest extends UnitTest {
 
         // JCLAW-1231: the attachment view moved to AttachmentService, where the live SSE
         // frame reads it too — the @Schema record documents both surfaces now.
-        List<Map<String, Object>> emitted = services.AttachmentService.toViews(List.of(att));
+        List<Map<String, Object>> emitted = AttachmentService.toViews(List.of(att));
 
         var allowed = componentNames(MessageAttachmentView.class);
         for (var el : emitted) {

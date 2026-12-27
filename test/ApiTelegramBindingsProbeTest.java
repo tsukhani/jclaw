@@ -3,6 +3,7 @@ import channels.TelegramChannel;
 import channels.TelegramPollingRunnerTestHooks;
 import models.Agent;
 import models.TelegramBinding;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -137,7 +138,7 @@ class ApiTelegramBindingsProbeTest extends FunctionalTest {
                 "probe should call getMe exactly once");
     }
 
-    private static @org.jspecify.annotations.Nullable String storedUsername(Long bindingId) {
+    private static @Nullable String storedUsername(Long bindingId) {
         return Tx.run(() -> TelegramBinding.<TelegramBinding>findById(bindingId).botUsername);
     }
 

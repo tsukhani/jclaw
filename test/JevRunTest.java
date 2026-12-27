@@ -46,6 +46,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -247,7 +248,7 @@ class JevRunTest extends TransactionalUnitTest {
         return answer;
     }
 
-    private Interceptor fakeJev(java.util.function.Function<JsonObject, String[]> policy) {
+    private Interceptor fakeJev(Function<JsonObject, String[]> policy) {
         var standIn = standIn(policy, jevBodies);
         return chain -> {
             jevCalls.incrementAndGet();
@@ -256,7 +257,7 @@ class JevRunTest extends TransactionalUnitTest {
     }
 
     /** Jev, answering {@code policy}'s {operation, target} for each request's state and recording every body. */
-    static Interceptor standIn(java.util.function.Function<JsonObject, String[]> policy, List<String> bodies) {
+    static Interceptor standIn(Function<JsonObject, String[]> policy, List<String> bodies) {
         return chain -> {
             var buffer = new Buffer();
             chain.request().body().writeTo(buffer);
@@ -282,11 +283,11 @@ class JevRunTest extends TransactionalUnitTest {
         };
     }
 
-    private JevRun.Outcome run(java.util.function.Function<JsonObject, String[]> policy) {
+    private JevRun.Outcome run(Function<JsonObject, String[]> policy) {
         return run(policy, jev);
     }
 
-    private JevRun.Outcome run(java.util.function.Function<JsonObject, String[]> policy, JevPage on) {
+    private JevRun.Outcome run(Function<JsonObject, String[]> policy, JevPage on) {
         JevRun.TextHelper agentModel = context -> {
             typedFor.add(context);
             return "Lisbon";

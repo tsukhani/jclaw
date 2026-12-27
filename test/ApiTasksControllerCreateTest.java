@@ -169,7 +169,7 @@ class ApiTasksControllerCreateTest extends FunctionalTest {
                 """.formatted(agentId, key, value));
         assertStatus(400, resp);
         assertContentMatch("'" + key + "' is not available yet", resp);
-        assertEquals(0L, (long) services.Tx.run(() -> Task.count("name = ?1", "unbuilt")));
+        assertEquals(0L, (long) Tx.run(() -> Task.count("name = ?1", "unbuilt")));
     }
 
     @Test
@@ -291,7 +291,7 @@ class ApiTasksControllerCreateTest extends FunctionalTest {
         // serializes through Gson, which HTML-escapes '=' to =, so a raw
         // body.contains("id=") never matches even though the id is present.
         // Every real consumer (frontend $fetch / JSON.parse) un-escapes it.
-        var message = com.google.gson.JsonParser.parseString(body)
+        var message = JsonParser.parseString(body)
                 .getAsJsonObject().get("message").getAsString();
         assertTrue(message.contains("id="),
                 "409 message should surface a conflicting task id; got: " + body);

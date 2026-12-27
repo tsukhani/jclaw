@@ -3,6 +3,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
 import java.lang.reflect.Method;
+import java.net.SocketTimeoutException;
 
 /**
  * JCLAW-302: pin the timeout branch of
@@ -40,7 +41,7 @@ class AudioRetryStrategyTest extends UnitTest {
     @Test
     void timedOutPhraseProducesTimeoutTag() throws Exception {
         var tag = (String) shortErrorTag().invoke(
-                null, new java.net.SocketTimeoutException("Read timed out"));
+                null, new SocketTimeoutException("Read timed out"));
         assertEquals("SocketTimeoutException:timeout", tag);
     }
 
@@ -71,7 +72,7 @@ class AudioRetryStrategyTest extends UnitTest {
         // hit that branch — it falls through to the generic error path
         // instead. Confirms the "http 4" prefix-gate inside
         // isAudioFormatRejection works as advertised.
-        var timeout = new java.net.SocketTimeoutException("connect timed out");
+        var timeout = new SocketTimeoutException("connect timed out");
         assertFalse(AudioRetryStrategy.isAudioFormatRejection(timeout),
                 "socket timeout must not be classified as an audio-format rejection");
     }

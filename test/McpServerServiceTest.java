@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /**
  * Contract test for {@link McpServerService#syncRuntime}: enabling a server
@@ -175,7 +176,7 @@ class McpServerServiceTest extends TransactionalUnitTest {
 
     /** Until {@code cond} holds, failing with {@code msg} otherwise. Mirrors how the admin UI
      *  observes the fire-and-forget connect outcome (pollUntilStable). */
-    private static void awaitUntil(java.util.function.BooleanSupplier cond, String msg) {
+    private static void awaitUntil(BooleanSupplier cond, String msg) {
         AwaitFixture.await().untilAsserted(() -> assertTrue(cond.getAsBoolean(), msg));
     }
 

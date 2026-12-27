@@ -1,19 +1,25 @@
 import agents.SideQuestion;
 import agents.ToolRegistry;
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import models.Agent;
+import models.Conversation;
 import models.Message;
 import models.SideAnswerUsage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.AgentService;
 import services.ConfigService;
 import services.ConversationQueue;
+import services.ConversationService;
 import services.NotificationBus;
 import services.SideThreads;
 import services.Tx;
@@ -164,11 +170,11 @@ class ApiSideThreadTest extends FunctionalTest {
     @Test
     void aBtwThatGoesUnansweredForAReasonOfItsOwnAnswersThatReasonWithNoFailureParts() {
         var seeded = Tx.run(() -> {
-            var agent = services.AgentService.create("btw-route-agent-" + UUID.randomUUID().toString().substring(0, 8),
+            var agent = AgentService.create("btw-route-agent-" + UUID.randomUUID().toString().substring(0, 8),
                     "no-such-provider-" + UUID.randomUUID().toString().substring(0, 8), HeldModel.MODEL);
             agent.enabled = true;
             agent.save();
-            return new Seeded(agent.id, services.ConversationService.create(agent, "web", "admin").id);
+            return new Seeded(agent.id, ConversationService.create(agent, "web", "admin").id);
         });
         conversations.add(seeded.conversationId());
 
@@ -329,7 +335,7 @@ class ApiSideThreadTest extends FunctionalTest {
         try (var model = HeldModel.answering()) {
             var chat = seed(model);
             var second = Tx.run(() -> new Seeded(chat.agentId(),
-                    services.ConversationService.create(Agent.findById(chat.agentId()), "web", "admin").id));
+                    ConversationService.create(Agent.findById(chat.agentId()), "web", "admin").id));
             conversations.add(second.conversationId());
             POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK));
             POST("/api/chat/turn", "application/json", turnBody(second, "/btw When does it run?"));
@@ -432,11 +438,11 @@ class ApiSideThreadTest extends FunctionalTest {
 
     private Seeded seed(HeldModel model) {
         var seeded = Tx.run(() -> {
-            var agent = services.AgentService.create("btw-route-agent-" + UUID.randomUUID().toString().substring(0, 8),
+            var agent = AgentService.create("btw-route-agent-" + UUID.randomUUID().toString().substring(0, 8),
                     model.provider, HeldModel.MODEL);
             agent.enabled = true;
             agent.save();
-            var conversation = services.ConversationService.create(agent, "web", "admin");
+            var conversation = ConversationService.create(agent, "web", "admin");
             return new Seeded(agent.id, conversation.id);
         });
         conversations.add(seeded.conversationId());
@@ -455,7 +461,7 @@ class ApiSideThreadTest extends FunctionalTest {
 
     private static String turnBody(Seeded chat, String message) {
         return "{\"agentId\": %d, \"conversationId\": %d, \"message\": %s}"
-                .formatted(chat.agentId(), chat.conversationId(), new com.google.gson.Gson().toJson(message));
+                .formatted(chat.agentId(), chat.conversationId(), new Gson().toJson(message));
     }
 
     private static JsonObject exchangeJson(long id, String question, String answer, String askedAt) {
@@ -464,11 +470,11 @@ class ApiSideThreadTest extends FunctionalTest {
         exchange.addProperty("question", question);
         exchange.addProperty("answer", answer);
         exchange.addProperty("askedAt", askedAt);
-        exchange.add("sideId", com.google.gson.JsonNull.INSTANCE);
+        exchange.add("sideId", JsonNull.INSTANCE);
         return exchange;
     }
 
-    private JsonArray jsonArray(play.mvc.Http.Response response) {
+    private JsonArray jsonArray(Response response) {
         assertIsOk(response);
         return JsonParser.parseString(getContent(response)).getAsJsonArray();
     }
@@ -487,7 +493,7 @@ class ApiSideThreadTest extends FunctionalTest {
     private static Void saveSideAnswerUsage(long conversationId, String usageJson) {
         return Tx.run(() -> {
             var usage = new SideAnswerUsage();
-            usage.conversation = models.Conversation.findById(conversationId);
+            usage.conversation = Conversation.findById(conversationId);
             usage.usageJson = usageJson;
             usage.save();
             return null;
@@ -517,7 +523,7 @@ class ApiSideThreadTest extends FunctionalTest {
         return row;
     }
 
-    private JsonObject json(play.mvc.Http.Response response) {
+    private JsonObject json(Response response) {
         assertIsOk(response);
         return JsonParser.parseString(getContent(response)).getAsJsonObject();
     }

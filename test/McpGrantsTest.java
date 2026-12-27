@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.McpServerService;
 import utils.AppClock;
 
 import java.sql.Connection;
@@ -19,6 +20,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * JCLAW-983: a per-agent MCP grant is keyed by its server's id, not by the server's name.
@@ -354,7 +356,7 @@ class McpGrantsTest extends TransactionalUnitTest {
         second.enabled = false;
         AppClock.runWith(Clock.fixed(registered.plusSeconds(1), ZoneOffset.UTC), second::save);
 
-        var views = services.McpServerService.listAll();
+        var views = McpServerService.listAll();
         var older = views.stream().filter(v -> v.name().equals("workspace")).findFirst().orElseThrow();
         var newer = views.stream().filter(v -> v.name().equals("workspace-temp")).findFirst().orElseThrow();
 
@@ -380,7 +382,7 @@ class McpGrantsTest extends TransactionalUnitTest {
         b.enabled = false;
         b.save();
 
-        assertTrue(services.McpServerService.listAll().stream().allMatch(v -> v.duplicateOf() == null),
+        assertTrue(McpServerService.listAll().stream().allMatch(v -> v.duplicateOf() == null),
                 "different commands are different servers, however alike their transport");
     }
 
@@ -414,7 +416,7 @@ class McpGrantsTest extends TransactionalUnitTest {
             var managed = (Agent) Agent.findById(agent.id);
             var offered = ToolRegistry.getToolDefsForAgent(managed).stream()
                     .map(d -> d.function().name())
-                    .collect(java.util.stream.Collectors.toSet());
+                    .collect(Collectors.toSet());
 
             assertFalse(offered.contains("mcp_alpha"),
                     "a disabled server must not be put in front of the model");

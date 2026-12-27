@@ -8,6 +8,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import play.mvc.Http;
 import play.test.Fixtures;
@@ -20,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Functional HTTP tests for {@code ApiSlackBindingsController} (JCLAW-441).
@@ -194,21 +196,21 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
                 "application/json", body.formatted(agentId)).status.intValue());
     }
 
-    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> invalidCreateBodies() {
-        return java.util.stream.Stream.of(
-                org.junit.jupiter.params.provider.Arguments.of("missingBotToken",
+    static Stream<Arguments> invalidCreateBodies() {
+        return Stream.of(
+                Arguments.of("missingBotToken",
                         """
                         {"signingSecret": "s", "agentId": %d}
                         """),
-                org.junit.jupiter.params.provider.Arguments.of("missingSigningSecret",
+                Arguments.of("missingSigningSecret",
                         """
                         {"botToken": "xoxb-t", "agentId": %d}
                         """),
-                org.junit.jupiter.params.provider.Arguments.of("missingAgentId",
+                Arguments.of("missingAgentId",
                         """
                         {"botToken": "xoxb-t", "signingSecret": "s"}
                         """),
-                org.junit.jupiter.params.provider.Arguments.of("unknownAgent",
+                Arguments.of("unknownAgent",
                         """
                         {"botToken": "xoxb-t", "signingSecret": "s", "agentId": 9999999}
                         """));

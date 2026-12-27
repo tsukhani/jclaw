@@ -1,5 +1,11 @@
+import agents.AgentRunner;
+import agents.AgentRunner.RunResult;
 import agents.ToolResultPruner;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -15,6 +21,8 @@ import services.ConversationService;
 import services.SessionCompactor;
 import services.Tx;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,7 +50,7 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
 
     private static final String CAPTION = "ORANGE-CAT-ON-A-FENCE";
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private int port;
 
     @BeforeEach
@@ -52,7 +60,7 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
         ToolRegistryFixture.publishForTest(List.of());
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     @AfterEach
@@ -323,15 +331,15 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
     }
 
-    private void startLlmServer(com.sun.net.httpserver.HttpHandler handler) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    private void startLlmServer(HttpHandler handler) throws Exception {
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", handler);
         llmServer.start();
         port = llmServer.getAddress().getPort();
     }
 
-    private static void respond(com.sun.net.httpserver.HttpExchange exchange, String body) throws java.io.IOException {
+    private static void respond(HttpExchange exchange, String body) throws IOException {
         LlmReplyFixture.send(exchange, body);
     }
 
@@ -342,7 +350,7 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":%d,\"maxTokens\":256}]"
                         .formatted(contextWindow));
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static String simpleResponse(String content) {
@@ -351,17 +359,17 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
              "usage":{"prompt_tokens":10,"completion_tokens":5}}""".formatted(content.replace("\"", "\\\""));
     }
 
-    private agents.AgentRunner.RunResult runOnVirtualThread(Agent agent, Conversation convo, String message)
+    private RunResult runOnVirtualThread(Agent agent, Conversation convo, String message)
             throws Exception {
         var agentId = agent.id;
         var convoId = convo.id;
-        var resultRef = new AtomicReference<agents.AgentRunner.RunResult>();
+        var resultRef = new AtomicReference<RunResult>();
         var errorRef = new AtomicReference<Exception>();
         var thread = Thread.ofVirtual().start(() -> {
             try {
                 var a = Tx.run(() -> (Agent) Agent.findById(agentId));
                 var c = Tx.run(() -> (Conversation) Conversation.findById(convoId));
-                resultRef.set(agents.AgentRunner.run(a, c, message));
+                resultRef.set(AgentRunner.run(a, c, message));
             } catch (Exception e) {
                 errorRef.set(e);
             }

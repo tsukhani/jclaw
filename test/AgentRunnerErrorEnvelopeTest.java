@@ -1,5 +1,8 @@
 import agents.AgentRunner;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -13,6 +16,7 @@ import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
 
+import java.net.InetSocketAddress;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -43,14 +47,14 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 class AgentRunnerErrorEnvelopeTest extends TransactionalUnitTest {
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private int port;
 
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     @AfterEach
@@ -276,9 +280,9 @@ class AgentRunnerErrorEnvelopeTest extends TransactionalUnitTest {
         return agent;
     }
 
-    private void startLlmServer(com.sun.net.httpserver.HttpHandler handler) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    private void startLlmServer(HttpHandler handler) throws Exception {
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", handler);
         llmServer.start();
         port = llmServer.getAddress().getPort();
@@ -289,7 +293,7 @@ class AgentRunnerErrorEnvelopeTest extends TransactionalUnitTest {
         ConfigService.set("provider.envelope-provider.apiKey", "sk-test");
         ConfigService.set("provider.envelope-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private AgentRunner.RunResult runOnVirtualThread(Agent agent, Conversation convo, String message) throws Exception {

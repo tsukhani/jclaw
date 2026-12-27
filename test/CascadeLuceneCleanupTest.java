@@ -16,6 +16,7 @@ import services.TaskWriteService;
 import services.Tx;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
+import tools.TaskTool;
 
 import java.time.Instant;
 import java.util.List;
@@ -348,7 +349,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
         assertEquals(1, repo.searchIds(LuceneIndexer.Scope.TASK_RUN_MESSAGE, token, 10).size(),
                 "the transcript must be indexed before the delete");
 
-        var reply = new tools.TaskTool().execute("""
+        var reply = new TaskTool().execute("""
                 {"action":"deleteTask","name":"delete-task-tool-task"}""", agent);
 
         assertEquals("Task 'delete-task-tool-task' deleted.", reply);

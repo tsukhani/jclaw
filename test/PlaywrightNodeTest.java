@@ -16,12 +16,14 @@ import utils.HttpFactories;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -118,7 +120,7 @@ class PlaywrightNodeTest extends UnitTest {
         var bundleDir = Files.createTempDirectory(root, "bundle");
         Files.createDirectories(bundleDir.resolve("driver/linux"));
         Files.writeString(bundleDir.resolve("driver/linux/node"), "bundled");
-        try (var bundled = new URLClassLoader(new java.net.URL[] {bundleDir.toUri().toURL()}, null)) {
+        try (var bundled = new URLClassLoader(new URL[] {bundleDir.toUri().toURL()}, null)) {
             var status = PlaywrightNode.resolve(root, Map.of(), bundled, "linux");
             assertEquals(Source.BUNDLED, status.source());
             assertNull(status.node(), "a bundled driver needs no node handed to Playwright");
@@ -205,7 +207,7 @@ class PlaywrightNodeTest extends UnitTest {
     }
 
     private static URLClassLoader emptyLoader() {
-        return new URLClassLoader(new java.net.URL[0], null);
+        return new URLClassLoader(new URL[0], null);
     }
 
     private static OkHttpClient serving(int code, byte[] body) {
@@ -247,7 +249,7 @@ class PlaywrightNodeTest extends UnitTest {
     static String sha256(byte[] data) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
-        } catch (java.security.NoSuchAlgorithmException e) {
+        } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
     }

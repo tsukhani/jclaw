@@ -4,14 +4,21 @@ import channels.TelegramChannel;
 import channels.TelegramModelCallback;
 import channels.TelegramModelKeyboard;
 import channels.TelegramModelSelector;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
+import models.TelegramBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
+import services.ConfigService;
 import services.ConversationService;
+import services.Tx;
+
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-109: wire-level integration coverage for the Telegram
@@ -36,7 +43,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         // ConfigService has an in-memory cache (TTL-based) that outlives
         // deleteDatabase. Clear it between tests so provider.*.enabled
         // values written by one test don't leak into the next.
-        services.ConfigService.clearCache();
+        ConfigService.clearCache();
         server = new MockTelegramServer();
         server.start();
         TelegramChannel.installForTest(BOT_TOKEN, server.telegramUrl());
@@ -47,15 +54,15 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         agent = AgentService.create("selector-agent", "openrouter", "gpt-4.1");
         // A Telegram binding is needed so TelegramModelSelector can resolve
         // the bot token for the /model summary send path.
-        services.Tx.run(() -> {
-            var binding = new models.TelegramBinding();
+        Tx.run(() -> {
+            var binding = new TelegramBinding();
             binding.agent = agent;
             binding.botToken = BOT_TOKEN;
             binding.telegramUserId = "tg-user-1";
             binding.enabled = true;
             binding.save();
         });
-        conversation = services.Tx.run(() ->
+        conversation = Tx.run(() ->
                 ConversationService.findOrCreate(agent, "telegram", CHAT_ID));
     }
 
@@ -90,19 +97,19 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
 
     /** Stamp the conversation's chat type so keyboardScopeAllows can evaluate it. */
     private void setConversationChatType(String chatType) {
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             var conv = (Conversation) Conversation.findById(conversation.id);
             conv.chatType = chatType;
             conv.save();
         });
-        conversation = services.Tx.run(() -> (Conversation) Conversation.findById(conversation.id));
+        conversation = Tx.run(() -> (Conversation) Conversation.findById(conversation.id));
     }
 
     @Test
     void sendSummaryRendersKeyboardWhenScopeAllowsChatType() {
         // scope=group + a supergroup conversation → keyboard permitted.
         setConversationChatType("supergroup");
-        services.ConfigService.set("telegram.keyboardScope", "group");
+        ConfigService.set("telegram.keyboardScope", "group");
         try {
             boolean ok = TelegramModelSelector.sendSummary(agent, conversation);
             assertTrue(ok, "send should succeed when the keyboard is allowed");
@@ -112,7 +119,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
             assertFalse(body.contains("Inline keyboards are disabled"),
                     "no suppression notice when the keyboard is allowed: " + body);
         } finally {
-            services.ConfigService.delete("telegram.keyboardScope");
+            ConfigService.delete("telegram.keyboardScope");
         }
     }
 
@@ -121,7 +128,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         // scope=dm but the conversation is a group → keyboard suppressed; a plain
         // text notice goes out instead (no reply_markup).
         setConversationChatType("group");
-        services.ConfigService.set("telegram.keyboardScope", "dm");
+        ConfigService.set("telegram.keyboardScope", "dm");
         try {
             boolean ok = TelegramModelSelector.sendSummary(agent, conversation);
             assertTrue(ok, "send should still succeed via the plain-text path");
@@ -133,7 +140,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
             assertTrue(body.contains("Inline keyboards are disabled"),
                     "a plain notice must explain the suppression: " + body);
         } finally {
-            services.ConfigService.delete("telegram.keyboardScope");
+            ConfigService.delete("telegram.keyboardScope");
         }
     }
 
@@ -141,7 +148,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
     void sendSummaryScopeOffSuppressesEvenForDm() {
         // scope=off → no chat type gets a keyboard, including a DM.
         setConversationChatType("private");
-        services.ConfigService.set("telegram.keyboardScope", "off");
+        ConfigService.set("telegram.keyboardScope", "off");
         try {
             TelegramModelSelector.sendSummary(agent, conversation);
             var body = firstRequestBody("sendMessage");
@@ -149,7 +156,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
                     "scope=off must suppress the keyboard even in a DM: " + body);
             assertTrue(body.contains("Inline keyboards are disabled"), body);
         } finally {
-            services.ConfigService.delete("telegram.keyboardScope");
+            ConfigService.delete("telegram.keyboardScope");
         }
     }
 
@@ -158,7 +165,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         // Default (no telegram.keyboardScope set → "all"): the keyboard renders
         // for any chat type, including a group — confirming default behavior is
         // unchanged by the suppression guard.
-        services.ConfigService.delete("telegram.keyboardScope");
+        ConfigService.delete("telegram.keyboardScope");
         setConversationChatType("group");
         boolean ok = TelegramModelSelector.sendSummary(agent, conversation);
         assertTrue(ok);
@@ -219,7 +226,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, cb);
 
         // Override persisted.
-        var reloaded = services.Tx.run(() -> (Conversation) Conversation.findById(conversation.id));
+        var reloaded = Tx.run(() -> (Conversation) Conversation.findById(conversation.id));
         assertEquals("ollama-cloud", reloaded.modelProviderOverride);
         assertEquals("kimi-k2", reloaded.modelIdOverride);
 
@@ -249,7 +256,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         // No edit fired — message stays as-is so the user can re-run /model.
         assertEquals(0, server.countRequests("editMessageText"));
 
-        var reloaded = services.Tx.run(() -> (Conversation) Conversation.findById(conversation.id));
+        var reloaded = Tx.run(() -> (Conversation) Conversation.findById(conversation.id));
         assertNull(reloaded.modelProviderOverride, "no write on stale index");
     }
 
@@ -322,7 +329,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         // provider is hidden regardless of whether its config is present.
         seedProvider("loadtest-mock", "mock-model",
                 "{\"id\":\"mock-model\",\"contextWindow\":1000}");
-        services.ConfigService.set("provider.loadtest-mock.enabled", "false");
+        ConfigService.set("provider.loadtest-mock.enabled", "false");
 
         var keyboard = TelegramModelKeyboard.providersKeyboard(conversation.id);
         var rows = keyboard.getKeyboard();
@@ -343,8 +350,8 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         // to user-configured providers. When an operator toggles a normal
         // provider off from Settings, it disappears from /model just like
         // loadtest-mock does when idle.
-        services.ConfigService.set("provider.openrouter.enabled", "false");
-        llm.ProviderRegistry.refresh();
+        ConfigService.set("provider.openrouter.enabled", "false");
+        ProviderRegistry.refresh();
 
         var keyboard = TelegramModelKeyboard.providersKeyboard(conversation.id);
         for (var row : keyboard.getKeyboard()) {
@@ -363,7 +370,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         // surface internal providers when appropriate.
         seedProvider("loadtest-mock", "mock-model",
                 "{\"id\":\"mock-model\",\"contextWindow\":1000}");
-        services.ConfigService.set("provider.loadtest-mock.enabled", "true");
+        ConfigService.set("provider.loadtest-mock.enabled", "true");
 
         var keyboard = TelegramModelKeyboard.providersKeyboard(conversation.id);
         boolean loadtestSeen = false;
@@ -383,18 +390,18 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         // 15 models with the new MODELS_PER_PAGE=8, 2-col grid:
         // page 0 = 8 models in 4 grid rows + 1 pagination row + 1 back/cancel
         // row = 6 rows total.
-        var bigProvider = java.util.stream.IntStream.rangeClosed(1, 15)
+        var bigProvider = IntStream.rangeClosed(1, 15)
                 .mapToObj(i -> "{\"id\":\"m" + i + "\",\"contextWindow\":1000}")
-                .collect(java.util.stream.Collectors.joining(","));
-        services.ConfigService.set("provider.bigco.baseUrl", "http://127.0.0.1:9999/v1");
-        services.ConfigService.set("provider.bigco.apiKey", "sk-test");
-        services.ConfigService.set("provider.bigco.models", "[" + bigProvider + "]");
-        llm.ProviderRegistry.refresh();
+                .collect(Collectors.joining(","));
+        ConfigService.set("provider.bigco.baseUrl", "http://127.0.0.1:9999/v1");
+        ConfigService.set("provider.bigco.apiKey", "sk-test");
+        ConfigService.set("provider.bigco.models", "[" + bigProvider + "]");
+        ProviderRegistry.refresh();
 
         // The keyboard uses userVisibleProviders — look up bigco's index
         // from the same filtered source so our test's expected index
         // matches what the keyboard renders.
-        var providers = channels.TelegramModelSelector.userVisibleProviders();
+        var providers = TelegramModelSelector.userVisibleProviders();
         int bigcoIdx = -1;
         for (int i = 0; i < providers.size(); i++) {
             if ("bigco".equals(providers.get(i).name())) { bigcoIdx = i; break; }
@@ -443,15 +450,15 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         // Guard: when the conversation's current model id isn't among the
         // listed page's models, no button is marked. Use a multi-model
         // provider and a current id that lives on a later page.
-        var manyModels = java.util.stream.IntStream.rangeClosed(1, 12)
+        var manyModels = IntStream.rangeClosed(1, 12)
                 .mapToObj(i -> "{\"id\":\"m" + i + "\",\"contextWindow\":1000}")
-                .collect(java.util.stream.Collectors.joining(","));
-        services.ConfigService.set("provider.bigco.baseUrl", "http://127.0.0.1:9999/v1");
-        services.ConfigService.set("provider.bigco.apiKey", "sk-test");
-        services.ConfigService.set("provider.bigco.models", "[" + manyModels + "]");
-        llm.ProviderRegistry.refresh();
+                .collect(Collectors.joining(","));
+        ConfigService.set("provider.bigco.baseUrl", "http://127.0.0.1:9999/v1");
+        ConfigService.set("provider.bigco.apiKey", "sk-test");
+        ConfigService.set("provider.bigco.models", "[" + manyModels + "]");
+        ProviderRegistry.refresh();
 
-        var providers = channels.TelegramModelSelector.userVisibleProviders();
+        var providers = TelegramModelSelector.userVisibleProviders();
         int bigcoIdx = -1;
         for (int i = 0; i < providers.size(); i++) {
             if ("bigco".equals(providers.get(i).name())) { bigcoIdx = i; break; }
@@ -496,7 +503,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
      *  ordering isn't seed-order — ConfigService.listAll determines it — so every
      *  test that needs an index should resolve it live. */
     private static int providerIndex(String name) {
-        var providers = llm.ProviderRegistry.listAll();
+        var providers = ProviderRegistry.listAll();
         for (int i = 0; i < providers.size(); i++) {
             if (name.equals(providers.get(i).config().name())) return i;
         }
@@ -505,11 +512,11 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
 
     @SuppressWarnings("java:S1172") // modelId is a documentation parameter at call sites
     private static void seedProvider(String provider, String modelId, String modelJson) {
-        services.ConfigService.set("provider." + provider + ".baseUrl",
+        ConfigService.set("provider." + provider + ".baseUrl",
                 "http://127.0.0.1:9999/v1");
-        services.ConfigService.set("provider." + provider + ".apiKey", "sk-test");
-        services.ConfigService.set("provider." + provider + ".models",
+        ConfigService.set("provider." + provider + ".apiKey", "sk-test");
+        ConfigService.set("provider." + provider + ".models",
                 "[" + modelJson + "]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 }

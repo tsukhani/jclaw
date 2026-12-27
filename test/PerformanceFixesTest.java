@@ -1,8 +1,13 @@
+import agents.AgentRunner;
+import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariDataSource;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.Task;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.DB;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
@@ -11,6 +16,7 @@ import services.TaskListQueryService;
 import services.Tx;
 import utils.AppClock;
 
+import java.net.InetSocketAddress;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -18,6 +24,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Tests for the performance-critical-fixes proposal:
@@ -30,7 +37,7 @@ class PerformanceFixesTest extends TransactionalUnitTest {
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh(); // clear stale provider cache from prior tests
+        ProviderRegistry.refresh(); // clear stale provider cache from prior tests
     }
 
     @Test
@@ -89,11 +96,11 @@ class PerformanceFixesTest extends TransactionalUnitTest {
         var llmGate = new CountDownLatch(1);
         var activeConnectionsDuringLlm = new AtomicInteger(-1);
 
-        var server = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var server = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/chat/completions", exchange -> {
-            var ds = play.db.DB.getDataSource("default");
-            if (ds instanceof com.zaxxer.hikari.HikariDataSource hds) {
+            var ds = DB.getDataSource("default");
+            if (ds instanceof HikariDataSource hds) {
                 activeConnectionsDuringLlm.set(hds.getHikariPoolMXBean().getActiveConnections());
             }
             llmHit.countDown();
@@ -112,7 +119,7 @@ class PerformanceFixesTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
 
         // Create agent + conversation in the test thread's Play-managed transaction.
         var agent = new Agent();
@@ -143,12 +150,12 @@ class PerformanceFixesTest extends TransactionalUnitTest {
         // HTTP request and released its connection, so baseline was 1. With
         // VT-aware await(), it blocks and the connection stays held for the
         // duration of the test method, raising baseline to 2.
-        var ds = play.db.DB.getDataSource("default");
-        int baseline = (ds instanceof com.zaxxer.hikari.HikariDataSource baselineHds)
+        var ds = DB.getDataSource("default");
+        int baseline = (ds instanceof HikariDataSource baselineHds)
                 ? baselineHds.getHikariPoolMXBean().getActiveConnections() : -1;
 
         try {
-            var testError = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            var testError = new AtomicReference<Throwable>();
             var testThread = Thread.ofVirtual().start(() -> {
                 try {
                     // Re-fetch in an independent transaction (simulates the
@@ -156,7 +163,7 @@ class PerformanceFixesTest extends TransactionalUnitTest {
                     var a = Tx.run(() -> (Agent) Agent.findById(agentId));
                     var c = Tx.run(() -> (Conversation) Conversation.findById(convoId));
 
-                    var result = agents.AgentRunner.run(a, c, "Hello");
+                    var result = AgentRunner.run(a, c, "Hello");
                     assertNotNull(result, "run() should return a result");
                     assertEquals("pong", result.response());
                 } catch (Throwable t) {

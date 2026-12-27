@@ -1,6 +1,11 @@
+import agents.SkillLoader;
+import agents.SkillSpec;
 import agents.SkillVersionManager;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+
+import java.nio.file.Path;
+import java.util.List;
 
 /**
  * Tests for SkillVersionManager: semver parsing, comparison, patch bumping,
@@ -185,7 +190,7 @@ class SkillVersionManagerTest extends UnitTest {
         var result = callEnsureVersion(input, "1.2.3");
         assertEquals("---\nname: x\ndescription: >-\n  line one line two\nmetadata:\n  jclaw-icon: z\n"
                 + "  version: \"1.2.3\"\n---\n# body", result);
-        assertEquals("line one line two", agents.SkillLoader.parseSkillContent(result, null).description(),
+        assertEquals("line one line two", SkillLoader.parseSkillContent(result, null).description(),
                 "the stamped frontmatter must still parse its description");
     }
 
@@ -202,14 +207,14 @@ class SkillVersionManagerTest extends UnitTest {
 
     @Test
     void aSkillAnAgentWritesInTheEarlierLayoutIsStoredInOneAnthropicAccepts() {
-        var target = java.nio.file.Path.of("/tmp/never-existed-skill-" + System.nanoTime() + ".md");
+        var target = Path.of("/tmp/never-existed-skill-" + System.nanoTime() + ".md");
         var written = "---\nname: notes\ndescription: Takes notes\nauthor: main\ntools: [filesystem]\ncommands: []\nicon: 📝\n---\n# Notes\n";
 
         var stored = SkillVersionManager.finalizeSkillMdWrite(target, written);
 
         assertEquals("---\nname: notes\ndescription: >-\n  Takes notes\nmetadata:\n  author: main\n  jclaw-icon: \"📝\"\n"
                 + "  jclaw-tools: filesystem\n  jclaw-commands: \"\"\n  version: \"1.0.0\"\n---\n# Notes\n", stored);
-        assertEquals(java.util.List.of(), agents.SkillSpec.problems(stored, "notes"));
+        assertEquals(List.of(), SkillSpec.problems(stored, "notes"));
     }
 
     @Test
@@ -295,7 +300,7 @@ class SkillVersionManagerTest extends UnitTest {
         // !Files.exists(targetPath) branch: pass a path that doesn't exist.
         // The result should have version frontmatter injected (defaulting to
         // "1.0.0" when content doesn't carry one).
-        var target = java.nio.file.Path.of("/tmp/never-existed-skill-" + System.nanoTime() + ".md");
+        var target = Path.of("/tmp/never-existed-skill-" + System.nanoTime() + ".md");
         var result = SkillVersionManager.finalizeSkillMdWrite(target, "# Body only");
         assertEquals("---\nmetadata:\n  version: \"1.0.0\"\n---\n\n# Body only", result,
                 "missing-target path injects 1.0.0 default");
@@ -304,7 +309,7 @@ class SkillVersionManagerTest extends UnitTest {
     @Test
     void finalizeSkillMdWriteHonorsLlmVersionForMissingTarget() {
         // Same branch but LLM put an explicit version in the new content.
-        var target = java.nio.file.Path.of("/tmp/never-existed-skill-" + System.nanoTime() + ".md");
+        var target = Path.of("/tmp/never-existed-skill-" + System.nanoTime() + ".md");
         var content = "---\nname: x\nversion: 2.5.0\n---\n# body";
         var result = SkillVersionManager.finalizeSkillMdWrite(target, content);
         assertEquals("---\nname: x\nmetadata:\n  version: \"2.5.0\"\n---\n# body", result, "LLM version honored");
@@ -313,7 +318,7 @@ class SkillVersionManagerTest extends UnitTest {
     @Test
     void finalizeSkillMdWriteCoercesNullContentToEmpty() {
         // Null content → coerced to "" then wrapped with default version.
-        var target = java.nio.file.Path.of("/tmp/null-content-skill-" + System.nanoTime() + ".md");
+        var target = Path.of("/tmp/null-content-skill-" + System.nanoTime() + ".md");
         var result = SkillVersionManager.finalizeSkillMdWrite(target, null);
         assertEquals("---\nmetadata:\n  version: \"1.0.0\"\n---\n\n", result);
     }

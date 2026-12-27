@@ -15,6 +15,8 @@ import play.db.DB;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
+import services.search.MessageSearch;
 import tools.JClawApiTool;
 
 import java.net.URLEncoder;
@@ -43,7 +45,7 @@ class ApiTasksControllerSearchTest extends FunctionalTest {
         login();
         // FullTextSearchInitJob skips init in test mode; this test
         // wants the Lucene index, so init explicitly.
-        services.search.MessageSearch.init();
+        MessageSearch.init();
     }
 
     @AfterEach
@@ -90,7 +92,7 @@ class ApiTasksControllerSearchTest extends FunctionalTest {
 
     /** Seed a TaskRun + N TaskRunMessage rows, committed and indexed before the request reads them. */
     private static void seedTranscript(Long taskId, String... contents) {
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             var task = (Task) Task.findById(taskId);
             var run = new TaskRun();
             run.task = task;

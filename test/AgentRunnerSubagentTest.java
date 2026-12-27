@@ -1,5 +1,10 @@
 import agents.AgentRunner;
 import agents.RunCancelledException;
+import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+import llm.LlmResilience;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -11,12 +16,21 @@ import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
+import services.ConversationQueue;
+import services.ConversationQueue.QueuedMessage;
 import services.ConversationService;
 import services.SubagentRegistry;
 import services.Tx;
 import tools.SubagentSpawnTool;
+import utils.CircuitBreakers;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -48,14 +62,14 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 class AgentRunnerSubagentTest extends TransactionalUnitTest {
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private int port;
 
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         SubagentRegistry.clear();
     }
 
@@ -203,7 +217,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
             r.parentConversation = parentConv;
             r.childConversation = childConv;
             r.status = SubagentRun.Status.COMPLETED;
-            r.endedAt = java.time.Instant.now();
+            r.endedAt = Instant.now();
             r.outcome = "previously done";
             r.save();
             return r;
@@ -242,7 +256,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
         // cancellation. The flag is flipped directly (without going
         // through kill()) so the SubagentRun row remains RUNNING and the
         // checkpoint's status filter matches.
-        var llmCallCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        var llmCallCount = new AtomicInteger(0);
         startLlmServer(exchange -> {
             llmCallCount.incrementAndGet();
             var body = simpleResponse("should never be sent");
@@ -383,7 +397,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
 
         // Verify the LAST row is the assistant reply and the announce is
         // unchanged (no duplicate).
-        java.util.List<Message> all = Tx.run(() -> Message.find(
+        List<Message> all = Tx.run(() -> Message.find(
                 "conversation = ?1 ORDER BY id ASC",
                 (Conversation) Conversation.findById(parentConv.id)).fetch());
         Message last = all.getLast();
@@ -402,12 +416,12 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
     @Test
     void aResumedTurnReachesAViewOfItsConversationAsATurnOnTheStreamAndCuesOnlyItsQueue() throws Exception {
         ToolRegistryFixture.canonicalForTest();
-        var provider = "resume-announce-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        var provider = "resume-announce-" + UUID.randomUUID().toString().substring(0, 8);
         try {
             // The reply is chosen by how many tool results the request carries: one datetime round, then the answer.
             startLlmServer(exchange -> {
-                var request = com.google.gson.JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(),
-                        java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+                var request = JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(),
+                        StandardCharsets.UTF_8)).getAsJsonObject();
                 boolean answered = false;
                 for (var m : request.getAsJsonArray("messages")) {
                     answered |= "tool".equals(m.getAsJsonObject().get("role").getAsString());
@@ -450,7 +464,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
 
             assertEquals("Done after one round.", resultRef.get().response());
             // The two statuses before tool_call are the call's start and end, which the turn reports as it runs.
-            assertEquals(java.util.List.of("cue queue", "frame init", "frame token", "frame status", "frame status",
+            assertEquals(List.of("cue queue", "frame init", "frame token", "frame status", "frame status",
                     "frame status", "frame status", "frame tool_call", "frame status", "frame token", "frame status",
                     "frame status", "frame complete", "cue queue"), heard,
                     "the round and the reply reach a view as the turn's frames, no rows cue among them");
@@ -458,8 +472,8 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
             ConfigService.delete("provider." + provider + ".baseUrl");
             ConfigService.delete("provider." + provider + ".apiKey");
             ConfigService.delete("provider." + provider + ".models");
-            llm.ProviderRegistry.refresh();
-            utils.CircuitBreakers.remove(llm.LlmResilience.breakerName(provider));
+            ProviderRegistry.refresh();
+            CircuitBreakers.remove(LlmResilience.breakerName(provider));
             ToolRegistryFixture.release();
         }
     }
@@ -480,9 +494,9 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
 
         // Manually acquire the queue under a different message to simulate
         // another turn in flight.
-        var blocker = new services.ConversationQueue.QueuedMessage(
+        var blocker = new QueuedMessage(
                 "blocker message", "web", "u-resume-busy", parentAgent);
-        boolean acquired = services.ConversationQueue.tryAcquire(parentConv.id, blocker);
+        boolean acquired = ConversationQueue.tryAcquire(parentConv.id, blocker);
         assertTrue(acquired, "test precondition: queue must be available to acquire");
 
         try {
@@ -496,7 +510,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
             // suite aren't blocked. The runYieldResume call above did not
             // acquire (tryAcquire returned false) so the only owner is the
             // blocker we just created.
-            services.ConversationQueue.releaseOwnership(parentConv.id);
+            ConversationQueue.releaseOwnership(parentConv.id);
         }
     }
 
@@ -530,9 +544,9 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
 
         // Another turn is mid-flight, so the resume can only be queued.
-        var blocker = new services.ConversationQueue.QueuedMessage(
+        var blocker = new QueuedMessage(
                 "blocker message", "web", "u-resume-drain", parentAgent);
-        assertTrue(services.ConversationQueue.tryAcquire(parentConv.id, blocker),
+        assertTrue(ConversationQueue.tryAcquire(parentConv.id, blocker),
                 "test precondition: queue must be available to acquire");
 
         var queuedRef = new AtomicReference<AgentRunner.RunResult>();
@@ -563,7 +577,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
         AwaitFixture.awaitIdle(parentConv.id);
 
         JPA.em().clear();
-        java.util.List<Message> all = Tx.run(() -> Message.find(
+        List<Message> all = Tx.run(() -> Message.find(
                 "conversation = ?1 ORDER BY id ASC",
                 (Conversation) Conversation.findById(parentConv.id)).fetch());
 
@@ -598,8 +612,8 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
 
-        var gen = services.ConversationQueue.tryAcquireOwnership(conv.id,
-                new services.ConversationQueue.QueuedMessage("parent turn", "web", "u-inline-owner", parent), null);
+        var gen = ConversationQueue.tryAcquireOwnership(conv.id,
+                new QueuedMessage("parent turn", "web", "u-inline-owner", parent), null);
         try {
             var errorRef = new AtomicReference<Throwable>();
             var thread = Thread.ofVirtual().start(() -> {
@@ -615,16 +629,16 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
             assertFalse(thread.isAlive(), "the inline child finished");
             if (errorRef.get() != null) throw new AssertionError("inline child threw", errorRef.get());
 
-            assertTrue(services.ConversationQueue.isBusy(conv.id), "the parent still owns its conversation");
-            assertEquals(gen, services.ConversationQueue.currentGeneration(conv.id));
-            assertFalse(services.ConversationQueue.tryAcquire(conv.id,
-                    new services.ConversationQueue.QueuedMessage("meanwhile", "web", "u-inline-owner", parent)),
+            assertTrue(ConversationQueue.isBusy(conv.id), "the parent still owns its conversation");
+            assertEquals(gen, ConversationQueue.currentGeneration(conv.id));
+            assertFalse(ConversationQueue.tryAcquire(conv.id,
+                    new QueuedMessage("meanwhile", "web", "u-inline-owner", parent)),
                     "a message sent while the parent runs is queued, not started");
-            var wrote = new java.util.concurrent.atomic.AtomicBoolean(false);
-            assertTrue(services.ConversationQueue.commitIfOwner(conv.id, gen, null, () -> wrote.set(true)));
+            var wrote = new AtomicBoolean(false);
+            assertTrue(ConversationQueue.commitIfOwner(conv.id, gen, null, () -> wrote.set(true)));
             assertTrue(wrote.get(), "the parent's later rows still land");
         } finally {
-            services.ConversationQueue.releaseOwnership(conv.id);
+            ConversationQueue.releaseOwnership(conv.id);
         }
     }
 
@@ -640,9 +654,9 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
         return agent;
     }
 
-    private void startLlmServer(com.sun.net.httpserver.HttpHandler handler) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    private void startLlmServer(HttpHandler handler) throws Exception {
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", handler);
         llmServer.start();
         port = llmServer.getAddress().getPort();
@@ -657,7 +671,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
         ConfigService.set("provider." + provider + ".apiKey", "sk-test");
         ConfigService.set("provider." + provider + ".models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static String simpleResponse(String content) {

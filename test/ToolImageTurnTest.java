@@ -1874,7 +1874,7 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals(question, betweenPromptAndClock(bodies.get(1)).get(0), "the second turn's request carried the same");
         assertEquals(List.of(WATERFALL, "openrouter/" + VIDEO_MODEL), Tx.run(() -> {
             MessageAttachment att = MessageAttachment.findById(clip);
-            return java.util.Arrays.asList(att.videoInterpretation, att.videoInterpretationModel);
+            return Arrays.asList(att.videoInterpretation, att.videoInterpretationModel);
         }));
     }
 

@@ -7,6 +7,8 @@ import agents.ToolRegistry;
 import agents.TurnCancellation;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import jobs.JclawEditRecordSweepJob;
+import jobs.ToolRegistrationJob;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
@@ -16,6 +18,7 @@ import models.Conversation;
 import models.Message;
 import models.SubagentRun;
 import models.Task;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -102,7 +105,7 @@ class JclawEditSpawnTest extends UnitTest {
     @BeforeEach
     void setUp() throws Exception {
         ConfigService.clearCache();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
         DangerousActionGate.clearGrantsForTest();
         // Only the tests of the real sandbox need it; with this stand-in the rest ask on any host, Linux included.
         ShellSandboxDefaults.resetUnconfined();
@@ -173,7 +176,7 @@ class JclawEditSpawnTest extends UnitTest {
     }
 
     /** As {@link #spawn}, with JClaw taken to run in {@code mode}, or in the test runner's own where it is null. */
-    private static CompletableFuture<String> spawnIn(Play.@org.jspecify.annotations.Nullable Mode mode, Chat chat,
+    private static CompletableFuture<String> spawnIn(Play.@Nullable Mode mode, Chat chat,
                                                      String argsJson, Scope scope) {
         var out = new CompletableFuture<String>();
         Thread.ofVirtual().start(() -> {
@@ -208,7 +211,7 @@ class JclawEditSpawnTest extends UnitTest {
     }
 
     /** The operator's answer, given at {@link #T1}. */
-    private static JclawEditApprovals.Outcome answer(String id, @org.jspecify.annotations.Nullable String action) {
+    private static JclawEditApprovals.Outcome answer(String id, @Nullable String action) {
         return AppClock.callWith(Clock.fixed(T1, ZoneOffset.UTC), () -> JclawEditApprovals.resolve(id, action));
     }
 
@@ -1492,7 +1495,7 @@ class JclawEditSpawnTest extends UnitTest {
         assertEquals(Map.of("state", "lapsed", "reason", "restart", "task", TASK, "requestId", "gone"),
                 JclawEditRecords.read(orphan));
         assertEquals(pendingRecord(chat, request), JclawEditRecords.read(request.recordId()), "still waiting");
-        new jobs.JclawEditRecordSweepJob().doJob();
+        new JclawEditRecordSweepJob().doJob();
         assertEquals(pendingRecord(chat, request), JclawEditRecords.read(request.recordId()), "still waiting");
         answer(request.id(), "decline");
         reply.get(10, TimeUnit.SECONDS);
@@ -1549,7 +1552,7 @@ class JclawEditSpawnTest extends UnitTest {
         assertEquals(1, records(chat.conversationId()).size());
         var messages = Tx.run(() -> MessageHydrator.buildMessages("the system prompt",
                 Conversation.findById(chat.conversationId())).messages());
-        assertEquals(List.of(llm.LlmTypes.ChatMessage.system("the system prompt")), messages);
+        assertEquals(List.of(ChatMessage.system("the system prompt")), messages);
     }
 
     @Test
@@ -1672,14 +1675,14 @@ class JclawEditSpawnTest extends UnitTest {
 
     // ==================== the operator's turns elsewhere: refused before asking, with a record ====================
 
-    private void assertNotAsked(Chat chat, Scope scope, String text, String reason, @org.jspecify.annotations.Nullable String origin)
+    private void assertNotAsked(Chat chat, Scope scope, String text, String reason, @Nullable String origin)
             throws Exception {
         assertNotAsked(chat, Play.Mode.PROD, scope, text, reason, origin);
     }
 
     /** As above, with JClaw taken to run in {@code mode}, or in the test runner's own where it is null. */
-    private void assertNotAsked(Chat chat, Play.@org.jspecify.annotations.Nullable Mode mode, Scope scope, String text,
-                                String reason, @org.jspecify.annotations.Nullable String origin) throws Exception {
+    private void assertNotAsked(Chat chat, Play.@Nullable Mode mode, Scope scope, String text,
+                                String reason, @Nullable String origin) throws Exception {
         var runsBefore = runsStartedBy(chat);
         assertEquals(text, spawnIn(mode, chat, EDIT, scope).get(30, TimeUnit.SECONDS));
         assertNothingStarted(chat, runsBefore);

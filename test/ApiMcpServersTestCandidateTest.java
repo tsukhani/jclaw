@@ -1,5 +1,6 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import controllers.RequestPrincipal;
 import mcp.McpConnectionManager;
 import mcp.McpToolDef;
 import mcp.jsonrpc.JsonRpc;
@@ -7,6 +8,7 @@ import mockwebserver3.Dispatcher;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
+import models.Agent;
 import models.McpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,14 +16,17 @@ import org.junit.jupiter.api.Test;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.AgentService;
 import services.ConfigService;
 import services.Tx;
 import utils.CircuitBreakers;
 
 import java.time.Duration;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
 
 import static utils.GsonHolder.GSON;
 
@@ -121,11 +126,11 @@ class ApiMcpServersTestCandidateTest extends FunctionalTest {
         var before = stored(id);
 
         testWith(id, "{\"headers\":{\"Authorization\":\"" + ConfigService.SECRET_MASK + "\"}}");
-        assertEquals(List.of("Bearer saved-value"), List.copyOf(new java.util.LinkedHashSet<>(authorizations)));
+        assertEquals(List.of("Bearer saved-value"), List.copyOf(new LinkedHashSet<>(authorizations)));
 
         authorizations.clear();
         testWith(id, "{\"headers\":{\"Authorization\":\"Bearer typed-value\"}}");
-        assertEquals(List.of("Bearer typed-value"), List.copyOf(new java.util.LinkedHashSet<>(authorizations)));
+        assertEquals(List.of("Bearer typed-value"), List.copyOf(new LinkedHashSet<>(authorizations)));
         assertEquals(before, stored(id));
     }
 
@@ -140,7 +145,7 @@ class ApiMcpServersTestCandidateTest extends FunctionalTest {
 
         var result = testWith(id, "{\"url\":\"" + url(moved) + "\"}");
         assertEquals("true [\"moved_tool\"]", result.get("success") + " " + result.get("toolNames"));
-        assertEquals(List.of("none"), List.copyOf(new java.util.LinkedHashSet<>(authorizations)));
+        assertEquals(List.of("none"), List.copyOf(new LinkedHashSet<>(authorizations)));
 
         assertRefused("400 invalid_request Authorization was saved for the server's previous address and is not sent to"
                 + " a new one: enter the value again.", POST("/api/mcp-servers/" + id + "/test", "application/json",
@@ -341,16 +346,16 @@ class ApiMcpServersTestCandidateTest extends FunctionalTest {
     }
 
     /** A jclaw_api call from the Main Agent, as ApiMcpServersControllerTest sends one. */
-    private Http.Response asMain(java.util.function.Function<Http.Request, Http.Response> send) {
+    private Http.Response asMain(Function<Http.Request, Http.Response> send) {
         long agentId = Tx.run(() -> {
-            var found = models.Agent.findByName(models.Agent.MAIN_AGENT_NAME);
+            var found = Agent.findByName(Agent.MAIN_AGENT_NAME);
             return found != null ? found.id
-                    : services.AgentService.create(models.Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1").id;
+                    : AgentService.create(Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1").id;
         });
         var request = newRequest();
         request.headers.put("authorization", new Http.Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
-        request.headers.put(controllers.RequestPrincipal.AGENT_ID_HEADER,
-                new Http.Header(controllers.RequestPrincipal.AGENT_ID_HEADER, String.valueOf(agentId)));
+        request.headers.put(RequestPrincipal.AGENT_ID_HEADER,
+                new Http.Header(RequestPrincipal.AGENT_ID_HEADER, String.valueOf(agentId)));
         try {
             return send.apply(request);
         } finally {

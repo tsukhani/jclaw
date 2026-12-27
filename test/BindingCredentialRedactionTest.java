@@ -5,6 +5,7 @@ import models.TelegramBinding;
 import models.WhatsAppBinding;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import utils.GsonHolder;
 
 import java.lang.reflect.Method;
 
@@ -143,7 +144,7 @@ class BindingCredentialRedactionTest extends UnitTest {
         var t = new TelegramBinding();
         t.botToken = "SECRET-bot-token-value";
         t.webhookSecret = "SECRET-webhook-value";
-        var json = utils.GsonHolder.GSON.toJson(t);
+        var json = GsonHolder.GSON.toJson(t);
         assertFalse(json.contains("SECRET-bot-token-value"),
                 "Gson must not serialize botToken in the clear");
         assertFalse(json.contains("SECRET-webhook-value"),

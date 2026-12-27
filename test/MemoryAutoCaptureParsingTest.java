@@ -4,6 +4,7 @@ import models.Agent;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -52,7 +53,7 @@ class MemoryAutoCaptureParsingTest extends UnitTest {
         var map = MemoryAutoCapture.parseSupersessions(
                 "{\"supersessions\":[{\"new\":0,\"old\":[1,2]}]}", 1, 3);
         assertEquals(1, map.size());
-        assertEquals(java.util.List.of(1, 2), map.get(0));
+        assertEquals(List.of(1, 2), map.get(0));
     }
 
     @Test
@@ -67,7 +68,7 @@ class MemoryAutoCaptureParsingTest extends UnitTest {
         var map = MemoryAutoCapture.parseSupersessions(
                 "{\"supersessions\":[{\"new\":0,\"old\":[1,1,9,-1]}]}", 1, 3);
         // 9 and -1 out of range dropped; the duplicate 1 collapses.
-        assertEquals(java.util.List.of(1), map.get(0));
+        assertEquals(List.of(1), map.get(0));
     }
 
     @Test
@@ -80,14 +81,14 @@ class MemoryAutoCaptureParsingTest extends UnitTest {
                         + "{\"new\":1,\"old\":[2]}"            // valid
                         + "]}", 2, 3);
         assertEquals(1, map.size(), "only the valid entry survives");
-        assertEquals(java.util.List.of(2), map.get(1));
+        assertEquals(List.of(2), map.get(1));
     }
 
     @Test
     void parseSupersessionsStripsCodeFencesAndFailsOpenOnGarbage() {
         var fenced = MemoryAutoCapture.parseSupersessions(
                 "```json\n{\"supersessions\":[{\"new\":0,\"old\":[0]}]}\n```", 1, 1);
-        assertEquals(java.util.List.of(0), fenced.get(0), "fences stripped before parse");
+        assertEquals(List.of(0), fenced.get(0), "fences stripped before parse");
         assertTrue(MemoryAutoCapture.parseSupersessions("{not valid json", 1, 1).isEmpty(),
                 "malformed JSON → fail open (empty)");
     }
@@ -108,7 +109,7 @@ class MemoryAutoCaptureParsingTest extends UnitTest {
                 "[{\"text\":\"The user is a staff engineer\",\"category\":\"core\",\"importance\":0.95}]");
 
         assertEquals(1, cands.size(), "the memory is still captured — only its category changes");
-        assertEquals(memory.MemoryCategory.FACT.label, cands.getFirst().category(),
+        assertEquals(MemoryCategory.FACT.label, cands.getFirst().category(),
                 "a capture labeled core must be demoted, never stored as core");
     }
 
@@ -119,7 +120,7 @@ class MemoryAutoCaptureParsingTest extends UnitTest {
         var cands = MemoryAutoCapture.parseCandidates(
                 "[{\"text\":\"The user's son Arun goes by Bo\",\"category\":\"entity\",\"importance\":0.7}]");
 
-        assertEquals(memory.MemoryCategory.CORE.label, cands.getFirst().category());
+        assertEquals(MemoryCategory.CORE.label, cands.getFirst().category());
     }
 
     @Test
@@ -139,7 +140,7 @@ class MemoryAutoCaptureParsingTest extends UnitTest {
         var cands = MemoryAutoCapture.parseCandidates(
                 "[{\"text\":\"The deploy pipeline requires manual approval\",\"category\":\"fact\",\"importance\":0.5}]");
 
-        assertEquals(memory.MemoryCategory.FACT.label, cands.getFirst().category());
+        assertEquals(MemoryCategory.FACT.label, cands.getFirst().category());
         assertEquals(0.5, cands.getFirst().importance(), 1e-9, "no lift for a non-identity fact");
     }
 

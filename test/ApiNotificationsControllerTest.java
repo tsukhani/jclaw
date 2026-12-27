@@ -1,3 +1,4 @@
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.Notification;
 import org.junit.jupiter.api.BeforeEach;
@@ -104,7 +105,7 @@ class ApiNotificationsControllerTest extends FunctionalTest {
             return n.id;
         });
 
-        var rows = com.google.gson.JsonParser.parseString(getContent(GET("/api/notifications?status=all")))
+        var rows = JsonParser.parseString(getContent(GET("/api/notifications?status=all")))
                 .getAsJsonArray();
         assertEquals(2, rows.size());
         // Both rows can share a createdAt, so they are told apart by their heading, not their order.

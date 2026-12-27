@@ -1,18 +1,29 @@
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import controllers.ApiProvidersController;
+import llm.ProviderRegistry;
+import mockwebserver3.MockResponse;
+import mockwebserver3.MockWebServer;
 import models.Agent;
 import models.Conversation;
 import models.Task;
+import okio.Buffer;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
+import services.decision.BasetenDecision;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -171,7 +182,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
         // model (a Qwen-VL route, which on OpenRouter really is image-only), and a text model — only
         // the video one survives.
         login();
-        try (var server = new mockwebserver3.MockWebServer()) {
+        try (var server = new MockWebServer()) {
             server.start();
             ConfigService.set("provider.test-provider.baseUrl", server.url("/").toString());
             ConfigService.set("provider.test-provider.apiKey", "sk-test");
@@ -179,9 +190,9 @@ class ApiProvidersControllerTest extends FunctionalTest {
                     + "{\"id\":\"google/gemini-2.5-flash\",\"architecture\":{\"input_modalities\":[\"text\",\"image\",\"video\"]}},"
                     + "{\"id\":\"qwen/qwen3-vl-30b\",\"architecture\":{\"input_modalities\":[\"text\",\"image\"]}},"
                     + "{\"id\":\"qwen/qwen3-32b\",\"architecture\":{\"input_modalities\":[\"text\"]}}]}";
-            var buf = new okio.Buffer();
+            var buf = new Buffer();
             buf.writeUtf8(catalog);
-            server.enqueue(new mockwebserver3.MockResponse.Builder()
+            server.enqueue(new MockResponse.Builder()
                     .code(200).addHeader("Content-Type", "application/json").body(buf).build());
 
             var resp = GET("/api/providers/test-provider/video-models");
@@ -200,16 +211,16 @@ class ApiProvidersControllerTest extends FunctionalTest {
         // vision-capable model, not just video-capable ones. Mock a mixed catalog: a vision-only model,
         // a video model (also vision), and a text model — the first two survive, the text one is excluded.
         login();
-        try (var server = new mockwebserver3.MockWebServer()) {
+        try (var server = new MockWebServer()) {
             server.start();
             ConfigService.set("provider.vllm.baseUrl", server.url("/").toString());
             var catalog = "{\"data\":["
                     + "{\"id\":\"vendor/vision-only\",\"architecture\":{\"input_modalities\":[\"text\",\"image\"]}},"
                     + "{\"id\":\"google/gemini-2.5-flash\",\"architecture\":{\"input_modalities\":[\"text\",\"image\",\"video\"]}},"
                     + "{\"id\":\"vendor/text-only\",\"architecture\":{\"input_modalities\":[\"text\"]}}]}";
-            var buf = new okio.Buffer();
+            var buf = new Buffer();
             buf.writeUtf8(catalog);
-            server.enqueue(new mockwebserver3.MockResponse.Builder()
+            server.enqueue(new MockResponse.Builder()
                     .code(200).addHeader("Content-Type", "application/json").body(buf).build());
 
             var resp = GET("/api/providers/vllm/video-models");
@@ -249,7 +260,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
         ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
         ConfigService.set("provider.openrouter.apiKey", "sk-test");
         ConfigService.set("provider.openrouter.models", "[]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         var resp = GET("/api/providers");
         assertIsOk(resp);
         var body = getContent(resp);
@@ -400,22 +411,22 @@ class ApiProvidersControllerTest extends FunctionalTest {
     @Test
     void addModelReportsAWriteTheConfigRulesRefuseAndStoresNothing() {
         // A base URL saved before the name was reserved: set() runs no write rule, as that row's own save did not.
-        var provider = services.decision.BasetenDecision.PROVIDER;
+        var provider = BasetenDecision.PROVIDER;
         login();
         ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:1/v1");
         try {
             var resp = POST("/api/providers/" + provider + "/models", "application/json", "{\"id\":\"jf294-model\"}");
 
             var body = JsonParser.parseString(getContent(resp)).getAsJsonObject();
-            assertEquals(java.util.List.of("400", "invalid_request",
+            assertEquals(List.of("400", "invalid_request",
                             "The provider name 'baseten-decision' is reserved for the model router's Baseten classifier."),
-                    java.util.List.of(String.valueOf(resp.status), String.valueOf(body.get("code")).replace("\"", ""),
+                    List.of(String.valueOf(resp.status), String.valueOf(body.get("code")).replace("\"", ""),
                             String.valueOf(body.get("message")).replace("\"", "")));
             assertNull(ConfigService.get("provider." + provider + ".models"));
         } finally {
             ConfigService.delete("provider." + provider + ".baseUrl");
             ConfigService.delete("provider." + provider + ".models");
-            llm.ProviderRegistry.refresh();
+            ProviderRegistry.refresh();
         }
     }
 
@@ -460,10 +471,10 @@ class ApiProvidersControllerTest extends FunctionalTest {
 
     // --- discoverModels: the switch over DiscoveryResult (past both 400 guards) ---
 
-    private static void enqueueJson(mockwebserver3.MockWebServer server, int code, String json) {
-        var buf = new okio.Buffer();
+    private static void enqueueJson(MockWebServer server, int code, String json) {
+        var buf = new Buffer();
         buf.writeUtf8(json);
-        server.enqueue(new mockwebserver3.MockResponse.Builder()
+        server.enqueue(new MockResponse.Builder()
                 .code(code).addHeader("Content-Type", "application/json").body(buf).build());
     }
 
@@ -474,7 +485,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
         // Every existing discoverModels test stops at a 400 guard, so this is
         // the only path that exercises the Ok arm.
         login();
-        try (var server = new mockwebserver3.MockWebServer()) {
+        try (var server = new MockWebServer()) {
             server.start();
             ConfigService.set("provider.test-provider.baseUrl", server.url("/").toString());
             ConfigService.set("provider.test-provider.apiKey", "sk-test");
@@ -497,7 +508,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
         // The DiscoveryResult.Error arm maps the service's status code straight
         // to the HTTP response (502 for a non-200 upstream) with code=upstream_error.
         login();
-        try (var server = new mockwebserver3.MockWebServer()) {
+        try (var server = new MockWebServer()) {
             server.start();
             ConfigService.set("provider.test-provider.baseUrl", server.url("/").toString());
             ConfigService.set("provider.test-provider.apiKey", "sk-test");
@@ -519,7 +530,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
     @Test
     void discoverModelsNamesTheProviderOnAnAuthFailure() throws Exception {
         login();
-        try (var server = new mockwebserver3.MockWebServer()) {
+        try (var server = new MockWebServer()) {
             server.start();
             ConfigService.set("provider.test-provider.baseUrl", server.url("/").toString());
             ConfigService.set("provider.test-provider.apiKey", "sk-wrong");
@@ -544,7 +555,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
     @Test
     void discoverModelsDoesNotBlameTheKeyOnAServerError() throws Exception {
         login();
-        try (var server = new mockwebserver3.MockWebServer()) {
+        try (var server = new MockWebServer()) {
             server.start();
             ConfigService.set("provider.test-provider.baseUrl", server.url("/").toString());
             ConfigService.set("provider.test-provider.apiKey", "sk-test");
@@ -584,7 +595,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
         // probe runs. A 200 /models with a data array yields reachable=true and a
         // model count equal to the array size.
         login();
-        try (var server = new mockwebserver3.MockWebServer()) {
+        try (var server = new MockWebServer()) {
             server.start();
             ConfigService.set("provider.vllm.baseUrl", server.url("/").toString());
             enqueueJson(server, 200, "{\"data\":[{\"id\":\"m1\"},{\"id\":\"m2\"}]}");
@@ -603,7 +614,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
         // reachable=false and a reason naming the upstream status, so the UI can
         // render a hint. Distinct from the "not configured" reason.
         login();
-        try (var server = new mockwebserver3.MockWebServer()) {
+        try (var server = new MockWebServer()) {
             server.start();
             ConfigService.set("provider.vllm.baseUrl", server.url("/").toString());
             enqueueJson(server, 503, "unavailable");
@@ -1035,7 +1046,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
     @Test
     void updateAndDeleteReportAWriteTheConfigRulesRefuseAndStoreNothing() {
         // A list saved before the name was reserved: set() runs no write rule, as that row's own save did not.
-        var provider = services.decision.BasetenDecision.PROVIDER;
+        var provider = BasetenDecision.PROVIDER;
         var key = "provider." + provider + ".models";
         login();
         ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:1/v1");
@@ -1052,7 +1063,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
         } finally {
             ConfigService.delete("provider." + provider + ".baseUrl");
             ConfigService.delete(key);
-            llm.ProviderRegistry.refresh();
+            ProviderRegistry.refresh();
         }
     }
 
@@ -1120,7 +1131,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
         configureProvider();
         seedModels("[{\"id\":\"m\"}]");
         var agentId = seedAgent("jf720-tasks", null);
-        var live = new java.util.ArrayList<String>();
+        var live = new ArrayList<String>();
         for (var status : Task.Status.values()) {
             var id = seedTask(agentId, "jf720-" + status, status);
             if (status != Task.Status.COMPLETED && status != Task.Status.CANCELLED && status != Task.Status.FAILED) {
@@ -1207,23 +1218,23 @@ class ApiProvidersControllerTest extends FunctionalTest {
         ConfigService.set(MODELS_KEY, json);
     }
 
-    private static com.google.gson.JsonElement storedModels() {
+    private static JsonElement storedModels() {
         return json(ConfigService.get(MODELS_KEY));
     }
 
-    private static com.google.gson.JsonElement json(String raw) {
+    private static JsonElement json(String raw) {
         return JsonParser.parseString(raw);
     }
 
-    private static List<String> statusCodeAndMessage(play.mvc.Http.Response resp) {
+    private static List<String> statusCodeAndMessage(Response resp) {
         var body = JsonParser.parseString(getContent(resp)).getAsJsonObject();
         return List.of(String.valueOf(resp.status), body.get("code").getAsString(), body.get("message").getAsString());
     }
 
     /** The refusal's fields, and the help the Settings page shows under its message; the envelope's {@code type} is ApiResponses'. */
-    private static void assertRefusedNaming(play.mvc.Http.Response resp, String references) {
+    private static void assertRefusedNaming(Response resp, String references) {
         var body = JsonParser.parseString(getContent(resp)).getAsJsonObject();
-        var owned = new com.google.gson.JsonObject();
+        var owned = new JsonObject();
         for (var key : List.of("code", "message", "template", "references")) owned.add(key, body.get(key));
         assertEquals(json("{\"code\":\"model_in_use\",\"message\":\"Model 'm' of provider 'test-provider' is still in use: "
                         + "point each reference at another model, then delete it\",\"template\":{"
@@ -1236,7 +1247,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
     }
 
     /** An agent on another provider, with {@code field}'s slot, when given, on test-provider's {@code m}. */
-    private static Long seedAgent(String name, @org.jspecify.annotations.Nullable String field) {
+    private static Long seedAgent(String name, @Nullable String field) {
         return Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
@@ -1286,7 +1297,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
     /** Each chat's saved choice as provider/model, or null where it has none. */
     private static List<String> chatChoices(Long... ids) {
         return Tx.run(() -> {
-            var out = new java.util.ArrayList<String>();
+            var out = new ArrayList<String>();
             for (var id : ids) {
                 Conversation chat = Conversation.findById(id);
                 out.add(chat.modelIdOverride == null ? null : chat.modelProviderOverride + "/" + chat.modelIdOverride);
@@ -1412,7 +1423,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
     }
 
     private static boolean substituted(String requested, String served) throws Exception {
-        var m = controllers.ApiProvidersController.class.getDeclaredMethod("substituted", String.class, String.class);
+        var m = ApiProvidersController.class.getDeclaredMethod("substituted", String.class, String.class);
         m.setAccessible(true);
         return (boolean) m.invoke(null, requested, served);
     }

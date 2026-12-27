@@ -4,6 +4,7 @@ import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
 import services.JClawFailureHandler;
@@ -289,7 +290,7 @@ class JClawFailureHandlerPauseTest extends TransactionalUnitTest {
     private static Task reload(Long taskId) {
         return Tx.run(() -> {
             var t = (Task) Task.findById(taskId);
-            play.db.jpa.JPA.em().refresh(t);
+            JPA.em().refresh(t);
             return t;
         });
     }

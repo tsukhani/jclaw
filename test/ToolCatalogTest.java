@@ -1,10 +1,13 @@
 import agents.ToolCatalog;
 import agents.ToolRegistry;
+import jobs.ToolRegistrationJob;
+import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -112,7 +115,7 @@ class ToolCatalogTest extends UnitTest {
             @Override public String name() { return "anon"; }
             @Override public String description() { return "no override"; }
             @Override public Map<String, Object> parameters() { return Map.of(); }
-            @Override public String execute(String argsJson, models.Agent agent) { return ""; }
+            @Override public String execute(String argsJson, Agent agent) { return ""; }
         };
         assertEquals("Utilities", anonymous.category());
     }
@@ -143,7 +146,7 @@ class ToolCatalogTest extends UnitTest {
             @Override public String summary() { return summary; }
             @Override public String category() { return category; }
             @Override public Map<String, Object> parameters() { return Map.of(); }
-            @Override public String execute(String argsJson, models.Agent agent) { return ""; }
+            @Override public String execute(String argsJson, Agent agent) { return ""; }
         };
     }
 
@@ -155,13 +158,13 @@ class ToolCatalogTest extends UnitTest {
             @Override public String category() { return "MCP"; }
             @Override public String group() { return server; }
             @Override public Map<String, Object> parameters() { return Map.of(); }
-            @Override public String execute(String argsJson, models.Agent agent) { return ""; }
+            @Override public String execute(String argsJson, Agent agent) { return ""; }
         };
     }
 
     @Test
     void validateSkillToolsEmptyRequiredListYieldsEmptyResult() {
-        var result = agents.ToolCatalog.validateSkillTools(java.util.Set.of(), java.util.List.of());
+        var result = ToolCatalog.validateSkillTools(Set.of(), List.of());
         assertTrue(result.unknown().isEmpty());
         assertTrue(result.disabled().isEmpty());
         assertTrue(result.isOk());
@@ -169,15 +172,15 @@ class ToolCatalogTest extends UnitTest {
 
     @Test
     void validateSkillToolsNullRequiredListYieldsEmptyResult() {
-        var result = agents.ToolCatalog.validateSkillTools(java.util.Set.of(), null);
+        var result = ToolCatalog.validateSkillTools(Set.of(), null);
         assertTrue(result.unknown().isEmpty());
         assertTrue(result.disabled().isEmpty());
     }
 
     @Test
     void validateSkillToolsSkipsBlankAndNullEntries() {
-        var result = agents.ToolCatalog.validateSkillTools(java.util.Set.of(),
-                java.util.Arrays.asList(null, "", "   ", "filesystem"));
+        var result = ToolCatalog.validateSkillTools(Set.of(),
+                Arrays.asList(null, "", "   ", "filesystem"));
         // Blank/null entries are silently dropped; only filesystem (known) is processed.
         assertTrue(result.unknown().isEmpty());
         assertTrue(result.disabled().isEmpty(),
@@ -186,9 +189,9 @@ class ToolCatalogTest extends UnitTest {
 
     @Test
     void validateSkillToolsReportsUnknownToolsExplicitly() {
-        var result = agents.ToolCatalog.validateSkillTools(java.util.Set.of(),
-                java.util.List.of("definitely-not-a-real-tool"));
-        assertEquals(java.util.List.of("definitely-not-a-real-tool"), result.unknown());
+        var result = ToolCatalog.validateSkillTools(Set.of(),
+                List.of("definitely-not-a-real-tool"));
+        assertEquals(List.of("definitely-not-a-real-tool"), result.unknown());
         assertTrue(result.disabled().isEmpty());
     }
 
@@ -199,7 +202,7 @@ class ToolCatalogTest extends UnitTest {
         // so a skill's required built-ins all read as "unknown" and the skill is
         // excluded (and the firing task runs tool-less). The bootstrap fix calls
         // ToolRegistrationJob.registerAll() before starting the scheduler.
-        var required = java.util.List.of("datetime", "web_search", "web_fetch");
+        var required = List.of("datetime", "web_search", "web_fetch");
 
         // Simulate the not-yet-registered boot window.
         ToolRegistry.publish(List.of());
@@ -209,7 +212,7 @@ class ToolCatalogTest extends UnitTest {
                 "all three required built-ins are unknown when the registry is empty");
 
         // What the bootstrap now does before built.start().
-        jobs.ToolRegistrationJob.registerAll();
+        ToolRegistrationJob.registerAll();
         var afterReg = ToolCatalog.validateSkillTools(Set.of(), required);
         assertTrue(afterReg.isOk(),
                 "after registerAll the daily-briefing skill's required tools are all known");
@@ -219,19 +222,19 @@ class ToolCatalogTest extends UnitTest {
     @Test
     void validateSkillToolsReportsDisabledKnownTools() {
         // filesystem is registered; pretending the agent has it disabled.
-        var result = agents.ToolCatalog.validateSkillTools(
-                java.util.Set.of("filesystem"),
-                java.util.List.of("filesystem"));
+        var result = ToolCatalog.validateSkillTools(
+                Set.of("filesystem"),
+                List.of("filesystem"));
         assertTrue(result.unknown().isEmpty());
-        assertEquals(java.util.List.of("filesystem"), result.disabled());
+        assertEquals(List.of("filesystem"), result.disabled());
         assertFalse(result.isOk());
     }
 
     @Test
     void validateSkillToolsAllKnownRequiredDisabledStillReportsThem() {
-        var result = agents.ToolCatalog.validateSkillTools(
-                java.util.Set.of("filesystem"),
-                java.util.List.of("filesystem", "exec"));
-        assertEquals(java.util.List.of("filesystem"), result.disabled());
+        var result = ToolCatalog.validateSkillTools(
+                Set.of("filesystem"),
+                List.of("filesystem", "exec"));
+        assertEquals(List.of("filesystem"), result.disabled());
     }
 }

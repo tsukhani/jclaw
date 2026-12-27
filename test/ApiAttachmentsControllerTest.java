@@ -2,6 +2,7 @@ import agents.ToolContext;
 import agents.ToolImages;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonParser;
+import controllers.ApiAttachmentsController;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -9,6 +10,7 @@ import models.MessageAttachment;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
@@ -26,6 +28,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Pattern;
 
@@ -126,7 +129,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
 
     @Test
     void downloadRequiresAuth() {
-        var response = GET("/api/attachments/" + java.util.UUID.randomUUID());
+        var response = GET("/api/attachments/" + UUID.randomUUID());
         assertEquals(401, response.status.intValue());
     }
 
@@ -135,14 +138,14 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     @Test
     void downloadReturns404ForUnknownUuid() {
         login();
-        var response = GET("/api/attachments/" + java.util.UUID.randomUUID());
+        var response = GET("/api/attachments/" + UUID.randomUUID());
         assertEquals(404, response.status.intValue());
     }
 
     @Test
     void downloadReturns404WhenFileMissingOnDisk() throws Exception {
         login();
-        var uuid = seedAttachment("att-agent-missing", java.util.UUID.randomUUID().toString(),
+        var uuid = seedAttachment("att-agent-missing", UUID.randomUUID().toString(),
                 "ghost.png", "image/png", MessageAttachment.KIND_IMAGE,
                 new byte[]{1, 2, 3}, /* writeFile */ false);
         var response = GET("/api/attachments/" + uuid);
@@ -154,7 +157,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     @Test
     void downloadReturnsInlineForImage() throws Exception {
         login();
-        var uuid = seedAttachment("att-agent-img", java.util.UUID.randomUUID().toString(),
+        var uuid = seedAttachment("att-agent-img", UUID.randomUUID().toString(),
                 "photo.png", "image/png", MessageAttachment.KIND_IMAGE,
                 new byte[]{(byte) 0x89, 'P', 'N', 'G'}, true);
         var response = GET("/api/attachments/" + uuid);
@@ -168,7 +171,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     @Test
     void downloadReturnsInlineForAudio() throws Exception {
         login();
-        var uuid = seedAttachment("att-agent-audio", java.util.UUID.randomUUID().toString(),
+        var uuid = seedAttachment("att-agent-audio", UUID.randomUUID().toString(),
                 "voice.mp3", "audio/mp3", MessageAttachment.KIND_AUDIO,
                 new byte[]{'I', 'D', '3'}, true);
         var response = GET("/api/attachments/" + uuid);
@@ -182,7 +185,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     @Test
     void downloadReturnsAttachmentForFile() throws Exception {
         login();
-        var uuid = seedAttachment("att-agent-pdf", java.util.UUID.randomUUID().toString(),
+        var uuid = seedAttachment("att-agent-pdf", UUID.randomUUID().toString(),
                 "doc.pdf", "application/pdf", MessageAttachment.KIND_FILE,
                 "%PDF-1.4".getBytes(), true);
         var response = GET("/api/attachments/" + uuid);
@@ -195,10 +198,10 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
 
     // ===== Agent-written bytes never execute on the app's origin (JF-185) =====
 
-    private play.mvc.Http.Response downloadSeeded(String agentName, String filename, String mimeType, String kind,
+    private Response downloadSeeded(String agentName, String filename, String mimeType, String kind,
                                                   String body) throws Exception {
         login();
-        var uuid = seedAttachment(agentName, java.util.UUID.randomUUID().toString(), filename, mimeType, kind,
+        var uuid = seedAttachment(agentName, UUID.randomUUID().toString(), filename, mimeType, kind,
                 body.getBytes(), true);
         var response = GET("/api/attachments/" + uuid);
         assertIsOk(response);
@@ -243,7 +246,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         assertEquals("sandbox", response.getHeader("Content-Security-Policy"));
     }
 
-    private static String dispositionType(play.mvc.Http.Response response) {
+    private static String dispositionType(Response response) {
         return response.getHeader("Content-Disposition").split(";")[0];
     }
 
@@ -254,7 +257,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         login();
         // Non-ASCII original filename so the percent-encoded form differs
         // from the ASCII-safe fallback.
-        var uuid = seedAttachment("att-agent-unicode", java.util.UUID.randomUUID().toString(),
+        var uuid = seedAttachment("att-agent-unicode", UUID.randomUUID().toString(),
                 "café résumé.pdf", "application/pdf", MessageAttachment.KIND_FILE,
                 new byte[]{1}, true);
         var response = GET("/api/attachments/" + uuid);
@@ -276,7 +279,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         login();
         // Wholly non-ASCII filename — the ASCII fallback collapses to all '_'.
         // The percent-encoded form must still carry the UTF-8 bytes.
-        var uuid = seedAttachment("att-agent-nonascii", java.util.UUID.randomUUID().toString(),
+        var uuid = seedAttachment("att-agent-nonascii", UUID.randomUUID().toString(),
                 "日本語.pdf", "application/pdf", MessageAttachment.KIND_FILE,
                 new byte[]{1}, true);
         var response = GET("/api/attachments/" + uuid);
@@ -293,7 +296,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         login();
         // storagePath that doesn't start with "<agent.name>/" trips the
         // prefix check before the workspace resolver runs.
-        var uuid = java.util.UUID.randomUUID().toString();
+        var uuid = UUID.randomUUID().toString();
         Tx.run(() -> {
             var agent = new Agent();
             agent.name = "prefix-agent";
@@ -339,7 +342,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         // storagePath that starts with the agent prefix but contains ".."
         // segments that escape the workspace. The prefix check passes; the
         // workspace resolver then raises SecurityException → 403.
-        var uuid = java.util.UUID.randomUUID().toString();
+        var uuid = UUID.randomUUID().toString();
         Tx.run(() -> {
             var agent = new Agent();
             agent.name = "traversal-agent";
@@ -384,7 +387,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     @Test
     void downloadSetsContentTypeFromAttachmentRow() throws Exception {
         login();
-        var uuid = seedAttachment("att-agent-ct", java.util.UUID.randomUUID().toString(),
+        var uuid = seedAttachment("att-agent-ct", UUID.randomUUID().toString(),
                 "doc.pdf", "application/pdf", MessageAttachment.KIND_FILE,
                 new byte[]{1, 2, 3}, true);
         var response = GET("/api/attachments/" + uuid);
@@ -399,21 +402,21 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
 
     @Test
     void deleteRequiresAuth() {
-        var response = DELETE("/api/attachments/" + java.util.UUID.randomUUID());
+        var response = DELETE("/api/attachments/" + UUID.randomUUID());
         assertEquals(401, response.status.intValue());
     }
 
     @Test
     void deleteReturns404ForUnknownUuid() {
         login();
-        var response = DELETE("/api/attachments/" + java.util.UUID.randomUUID());
+        var response = DELETE("/api/attachments/" + UUID.randomUUID());
         assertEquals(404, response.status.intValue());
     }
 
     @Test
     void deleteFlagsRowRetainsItAndBlocksDownload() throws Exception {
         login();
-        var uuid = seedAttachment("att-agent-del", java.util.UUID.randomUUID().toString(),
+        var uuid = seedAttachment("att-agent-del", UUID.randomUUID().toString(),
                 "gen.png", "image/png", MessageAttachment.KIND_IMAGE,
                 new byte[]{(byte) 0x89, 'P', 'N', 'G'}, true);
 
@@ -437,7 +440,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     @Test
     void deletingAVideoDeletesItsTranscodeAndSampledFramesWithIt() throws Exception {
         login();
-        var uuid = java.util.UUID.randomUUID().toString();
+        var uuid = UUID.randomUUID().toString();
         seedAttachment("att-agent-del-video", uuid, "clip.mp4", "video/mp4", MessageAttachment.KIND_VIDEO,
                 new byte[]{0, 0, 0, 24}, true);
         var file = Tx.run(() -> AgentService.workspaceRoot().resolve(MessageAttachment.findByUuid(uuid).storagePath));
@@ -457,7 +460,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     @Test
     void deleteIsIdempotent() throws Exception {
         login();
-        var uuid = seedAttachment("att-agent-del2", java.util.UUID.randomUUID().toString(),
+        var uuid = seedAttachment("att-agent-del2", UUID.randomUUID().toString(),
                 "gen.png", "image/png", MessageAttachment.KIND_IMAGE,
                 new byte[]{1, 2, 3}, true);
         assertIsOk(DELETE("/api/attachments/" + uuid));
@@ -553,7 +556,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
                     "tool-images/generate_image-1700000000000-1-c" + conversation.id + ".png"));
             var att = new MessageAttachment();
             att.message = call;
-            att.uuid = java.util.UUID.randomUUID().toString();
+            att.uuid = UUID.randomUUID().toString();
             att.originalFilename = "image.png";
             att.storagePath = agentName + "/attachments/" + conversation.id + "/" + att.uuid + ".png";
             att.mimeType = "image/png";
@@ -602,7 +605,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     @Test
     void deletingAnUploadLeavesTheImageGeneratedAfterIt() throws Exception {
         login();
-        var upload = seedAttachment("att-agent-del-upload", java.util.UUID.randomUUID().toString(), "photo.png",
+        var upload = seedAttachment("att-agent-del-upload", UUID.randomUUID().toString(), "photo.png",
                 "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1, 2, 3}, true);
         var image = generatedImage(conversationOf(upload), conversationOf(upload));
 
@@ -701,7 +704,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     @Test
     void deletingAnAttachmentTellsEveryViewItsConversationAndUuid() throws Exception {
         login();
-        var uuid = seedAttachment("att-agent-del-event", java.util.UUID.randomUUID().toString(),
+        var uuid = seedAttachment("att-agent-del-event", UUID.randomUUID().toString(),
                 "gen.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1, 2, 3}, true);
 
         var heard = deletedEventsDuring(() -> assertIsOk(DELETE("/api/attachments/" + uuid)));
@@ -712,7 +715,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     @Test
     void deletingAnAlreadyDeletedAttachmentTellsNoView() throws Exception {
         login();
-        var uuid = seedAttachment("att-agent-del-again", java.util.UUID.randomUUID().toString(),
+        var uuid = seedAttachment("att-agent-del-again", UUID.randomUUID().toString(),
                 "gen.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1, 2, 3}, true);
         assertIsOk(DELETE("/api/attachments/" + uuid));
 
@@ -726,7 +729,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         login();
 
         var heard = deletedEventsDuring(() ->
-                assertEquals(404, DELETE("/api/attachments/" + java.util.UUID.randomUUID()).status.intValue()));
+                assertEquals(404, DELETE("/api/attachments/" + UUID.randomUUID()).status.intValue()));
 
         assertEquals(List.of(), heard);
     }
@@ -734,7 +737,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     @Test
     void aDeleteThatRollsBackTellsNoViewAndKeepsTheAttachmentAndItsFile() throws Exception {
         var bytes = new byte[]{1, 2, 3};
-        var uuid = seedAttachment("att-agent-del-rollback", java.util.UUID.randomUUID().toString(),
+        var uuid = seedAttachment("att-agent-del-rollback", UUID.randomUUID().toString(),
                 "gen.png", "image/png", MessageAttachment.KIND_IMAGE, bytes, true);
 
         var heard = deletedEventsDuring(() -> assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
@@ -750,12 +753,12 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     @Test
     void deletedAttachmentsListsExactlyTheConversationsDeletedOnesInOrder() throws Exception {
         login();
-        var first = seedAttachment("att-agent-list", java.util.UUID.randomUUID().toString(),
+        var first = seedAttachment("att-agent-list", UUID.randomUUID().toString(),
                 "one.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1}, true);
         var conversationId = conversationOf(first);
         var kept = addAttachment(conversationId, "kept.png");
         var second = addAttachment(conversationId, "two.png");
-        var elsewhere = seedAttachment("att-agent-list-other", java.util.UUID.randomUUID().toString(),
+        var elsewhere = seedAttachment("att-agent-list-other", UUID.randomUUID().toString(),
                 "other.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1}, true);
         assertEquals("[]", GET("/api/conversations/" + conversationId + "/deleted-attachments").out.toString());
 
@@ -787,7 +790,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
             Message carrier = Message.find("conversation.id = ?1 ORDER BY id ASC", conversationId).first();
             var att = new MessageAttachment();
             att.message = carrier;
-            att.uuid = java.util.UUID.randomUUID().toString();
+            att.uuid = UUID.randomUUID().toString();
             att.originalFilename = filename;
             att.storagePath = carrier.conversation.agent.name + "/attachments/" + conversationId + "/" + att.uuid + ".png";
             att.mimeType = "image/png";
@@ -801,7 +804,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     // --- asciiSafeFilename helper (reflection) ---
 
     private String asciiSafeFilename(String name) throws Exception {
-        var m = controllers.ApiAttachmentsController.class.getDeclaredMethod(
+        var m = ApiAttachmentsController.class.getDeclaredMethod(
                 "asciiSafeFilename", String.class);
         m.setAccessible(true);
         return (String) m.invoke(null, name);

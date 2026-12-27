@@ -10,6 +10,7 @@ import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
+import llm.ProviderRegistry;
 import llm.TokenUsageEstimator;
 import models.Agent;
 import models.Conversation;
@@ -136,7 +137,7 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
         ConfigService.set("provider." + provider + ".models",
                 "[{\"id\":\"" + MODEL + "\",\"name\":\"JF-367\",\"contextWindow\":1000000,\"maxTokens\":4096}]");
         ConfigService.set(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + provider, "1.0");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     @AfterEach
@@ -148,7 +149,7 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
             if (serverThreads != null) serverThreads.shutdownNow();
             for (var key : List.of("baseUrl", "apiKey", "models")) ConfigService.delete("provider." + provider + "." + key);
             ConfigService.delete(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + provider);
-            llm.ProviderRegistry.refresh();
+            ProviderRegistry.refresh();
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         } finally {
             try {

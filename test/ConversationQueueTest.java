@@ -1,3 +1,7 @@
+import agents.AgentRunner.ToolCallEvent;
+import agents.ConversationSink;
+import agents.TurnBroadcast;
+import agents.TurnCancellation;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
@@ -5,22 +9,33 @@ import models.Message;
 import models.PendingInbound;
 import org.awaitility.core.ConditionFactory;
 import org.awaitility.core.ConditionTimeoutException;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.AttachmentService.Input;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
 import services.ConversationQueue.Restored;
+import services.ConversationService;
+import services.ConversationTurnStream;
+import services.ConversationTurnStream.Turn;
+import services.ConversationTurnStream.Unsaved;
 import services.EventLogger;
+import services.EventLogger.Captured;
 import services.InterruptedRequests;
+import services.NotificationBus;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -78,14 +93,14 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
     @Test
     void formatCollectedMessagesSingleMessage() {
-        var messages = java.util.List.of(new QueuedMessage("Hello", "web", "admin", agent));
+        var messages = List.of(new QueuedMessage("Hello", "web", "admin", agent));
         var formatted = ConversationQueue.formatCollectedMessages(messages);
         assertEquals("Hello", formatted);
     }
 
     @Test
     void formatCollectedMessagesMultipleMessages() {
-        var messages = java.util.List.of(
+        var messages = List.of(
                 new QueuedMessage("First", "web", "admin", agent),
                 new QueuedMessage("Second", "web", "admin", agent)
         );
@@ -444,7 +459,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
     @Test
     void aQueuedMessageKeepsItsAttachmentsThroughTheDrain() {
-        var photo = new services.AttachmentService.Input("att-15140", "photo.jpg", "image/jpeg", 10, "IMAGE");
+        var photo = new Input("att-15140", "photo.jpg", "image/jpeg", 10, "IMAGE");
         long convId = committedConversation("telegram");
         assertTrue(ConversationQueue.tryAcquire(convId, new QueuedMessage("owner", "telegram", "p", agent)));
         assertFalse(ConversationQueue.tryAcquire(convId,
@@ -459,7 +474,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         assertEquals(List.of(), new QueuedMessage("plain", "telegram", "p", agent).attachments());
         assertEquals(List.of(), new QueuedMessage("resume", "telegram", "p", agent, true).attachments());
         assertEquals(List.of(), new QueuedMessage("text only", "telegram", "p", agent,
-                (List<services.AttachmentService.Input>) null).attachments());
+                (List<Input>) null).attachments());
     }
 
     // ── JCLAW-117: atomic ownership transfer on drain ──
@@ -1101,7 +1116,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
                 new QueuedMessage("A", "web", "admin", agent), flag);
         var inside = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var committed = new java.util.concurrent.CompletableFuture<Boolean>();
+        var committed = new CompletableFuture<Boolean>();
         Thread.ofVirtual().start(() -> committed.complete(ConversationQueue.commitIfOwner(convId, gen, flag, () -> {
             inside.countDown();
             try {
@@ -1112,7 +1127,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         })));
         assertTrue(inside.await(10, TimeUnit.SECONDS));
 
-        var stopped = new java.util.concurrent.CompletableFuture<Boolean>();
+        var stopped = new CompletableFuture<Boolean>();
         Thread.ofVirtual().start(() -> stopped.complete(ConversationQueue.stop(convId)));
         AwaitFixture.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(5))
                 .failFast("stop returned while a commit held the fence", stopped::isDone)
@@ -1153,7 +1168,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         var flag = new AtomicBoolean(false);
         ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), flag);
         var ran = new CountDownLatch(1);
-        try (var _ = agents.TurnCancellation.register(flag, ran::countDown)) {
+        try (var _ = TurnCancellation.register(flag, ran::countDown)) {
             assertTrue(ConversationQueue.stop(convId));
             assertTrue(ran.await(5, TimeUnit.SECONDS), "stop ran the turn's cancel action");
         }
@@ -1169,7 +1184,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             var shared = ConversationQueue.cancellationFlag(convId);
             ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "telegram", "peer", agent), shared);
             var ran = new CountDownLatch(1);
-            try (var _ = agents.TurnCancellation.register(shared, ran::countDown)) {
+            try (var _ = TurnCancellation.register(shared, ran::countDown)) {
                 assertEquals(ConversationQueue.OperatorStop.STOPPED,
                         ConversationQueue.stopOperatorTurn(convId, "telegram", false));
                 assertTrue(ran.await(5, TimeUnit.SECONDS), "/stop ran the turn's cancel action");
@@ -1181,10 +1196,10 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
     @Test
     void aFencedSinkKeepsDiscardingAfterOneRefusedCommit() {
-        var conv = services.ConversationService.create(agent, "web", "sticky");
+        var conv = ConversationService.create(agent, "web", "sticky");
         var flag = new AtomicBoolean(true);
         var gen = ConversationQueue.tryAcquireOwnership(conv.id, new QueuedMessage("A", "web", "admin", agent), flag);
-        var sink = new agents.ConversationSink(conv, gen, flag);
+        var sink = new ConversationSink(conv, gen, flag);
 
         assertFalse(sink.commit(() -> sink.appendUserMessage("refused", null)));
         flag.set(false);
@@ -1193,7 +1208,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
                 "discard mode is sticky");
 
         assertEquals(2, sink.droppedRows());
-        assertEquals(0L, models.Message.count("conversation.id = ?1", conv.id));
+        assertEquals(0L, Message.count("conversation.id = ?1", conv.id));
         ConversationQueue.releaseOwnership(conv.id, gen);
     }
 
@@ -1251,22 +1266,22 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
     // ── JCLAW-1388: a stopped turn leaves a stop marker under its unanswered request ──
 
-    private models.Conversation conversationWithRequest(String peer) {
-        var conv = services.ConversationService.create(agent, "web", peer);
-        services.ConversationService.appendUserMessage(conv, "run the long command");
+    private Conversation conversationWithRequest(String peer) {
+        var conv = ConversationService.create(agent, "web", peer);
+        ConversationService.appendUserMessage(conv, "run the long command");
         return conv;
     }
 
-    private static final services.ConversationTurnStream.Unsaved NOTHING_SHOWN =
-            services.ConversationTurnStream.Unsaved.NONE;
+    private static final Unsaved NOTHING_SHOWN =
+            Unsaved.NONE;
 
     private static long markers(Long convId) {
-        return models.Message.count("conversation.id = ?1 AND messageKind = ?2",
-                convId, services.ConversationService.MESSAGE_KIND_STOP_MARKER);
+        return Message.count("conversation.id = ?1 AND messageKind = ?2",
+                convId, ConversationService.MESSAGE_KIND_STOP_MARKER);
     }
 
-    private static java.util.List<models.Message> rows(Long convId) {
-        return models.Message.find("conversation.id = ?1 ORDER BY createdAt, id", convId).fetch();
+    private static List<Message> rows(Long convId) {
+        return Message.find("conversation.id = ?1 ORDER BY createdAt, id", convId).fetch();
     }
 
     @Test
@@ -1299,7 +1314,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void noMarkerAfterASavedReply() {
         var conv = conversationWithRequest("marker-answered");
-        services.ConversationService.appendAssistantMessage(conv, "the reply", null);
+        ConversationService.appendAssistantMessage(conv, "the reply", null);
         ConversationQueue.tryAcquireOwnership(conv.id, new QueuedMessage("A", "web", "admin", agent),
                 new AtomicBoolean());
 
@@ -1310,11 +1325,11 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void aMarkerFollowsToolRoundsWithNoReply() {
         var conv = conversationWithRequest("marker-tools");
-        services.ConversationService.appendAssistantMessage(conv, "Let me run that.",
+        ConversationService.appendAssistantMessage(conv, "Let me run that.",
                 "[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"exec\",\"arguments\":\"{}\"}}]");
-        services.ConversationService.appendToolResult(conv, "c1", "partial output");
+        ConversationService.appendToolResult(conv, "c1", "partial output");
 
-        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
+        assertTrue(ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
                 "a tool-call row is not a reply");
         assertEquals(1, markers(conv.id));
         assertEquals("stop_marker", rows(conv.id).getLast().messageKind);
@@ -1323,9 +1338,9 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void noMarkerWhenTheNewestRequestIsAlreadyAnswered() {
         var conv = conversationWithRequest("marker-earlier");
-        services.ConversationService.appendAssistantMessage(conv, "earlier reply", null);
+        ConversationService.appendAssistantMessage(conv, "earlier reply", null);
 
-        assertFalse(services.ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
+        assertFalse(ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
                 "a stop before the new request was saved finds only the answered one");
         assertEquals(0, markers(conv.id));
     }
@@ -1334,8 +1349,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
     void aRepeatedMarkerWriteLeavesOneRow() {
         var conv = conversationWithRequest("marker-repeat");
 
-        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN));
-        assertFalse(services.ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN));
+        assertTrue(ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN));
+        assertFalse(ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN));
         assertEquals(1, markers(conv.id));
     }
 
@@ -1365,16 +1380,16 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void aMarkerWriteThatThrowsStillReleasesAndStopStillReportsTrue() {
         var conv = conversationWithRequest("marker-throws");
-        var em = play.db.jpa.JPA.em();
+        var em = JPA.em();
         em.getTransaction().commit();
         var gen = ConversationQueue.tryAcquireOwnership(conv.id, new QueuedMessage("A", "web", "admin", agent),
                 new AtomicBoolean());
         var stopped = new boolean[1];
-        List<services.EventLogger.Captured> logged;
+        List<Captured> logged;
         try {
             // The thread's JPA context stays bound with no transaction open, so Tx.run joins it,
             // the read succeeds and the marker's flush fails with TransactionRequiredException.
-            logged = services.EventLogger.captureForTest(() -> stopped[0] = ConversationQueue.stop(conv.id));
+            logged = EventLogger.captureForTest(() -> stopped[0] = ConversationQueue.stop(conv.id));
         } finally {
             em.getTransaction().begin();
         }
@@ -1393,12 +1408,12 @@ class ConversationQueueTest extends TransactionalUnitTest {
     void aRequestMoreThanFiftyRowsBackStillGetsAMarker() {
         var conv = conversationWithRequest("marker-long-loop");
         for (int i = 0; i < 40; i++) {
-            services.ConversationService.appendAssistantMessage(conv, "round " + i,
+            ConversationService.appendAssistantMessage(conv, "round " + i,
                     "[{\"id\":\"c" + i + "\",\"type\":\"function\",\"function\":{\"name\":\"exec\",\"arguments\":\"{}\"}}]");
-            services.ConversationService.appendToolResult(conv, "c" + i, "output " + i);
+            ConversationService.appendToolResult(conv, "c" + i, "output " + i);
         }
 
-        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
+        assertTrue(ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
                 "80 tool rows after the request, n=" + rows(conv.id).size());
         assertEquals("stop_marker", rows(conv.id).getLast().messageKind);
     }
@@ -1406,29 +1421,29 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void anInlineSubagentsRowsAreNotTheParentsReply() {
         var conv = conversationWithRequest("marker-inline");
-        services.ConversationService.withSubagentRunIdMarker(424242L, () -> {
-            services.ConversationService.appendAssistantMessage(conv, "Spawning subagent: research — dig", null);
-            services.ConversationService.appendUserMessage(conv, "dig");
-            services.ConversationService.appendAssistantMessage(conv, "the child's reply", null);
+        ConversationService.withSubagentRunIdMarker(424242L, () -> {
+            ConversationService.appendAssistantMessage(conv, "Spawning subagent: research — dig", null);
+            ConversationService.appendUserMessage(conv, "dig");
+            ConversationService.appendAssistantMessage(conv, "the child's reply", null);
             return null;
         });
 
-        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
+        assertTrue(ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
                 "inline child rows neither answer nor replace the parent's request");
         assertEquals(1, markers(conv.id));
     }
 
     // ── what a stop keeps of the text a turn streamed (JF-217) ──
 
-    private static final String NOTE = services.ConversationService.STOPPED_REPLY_NOTE;
+    private static final String NOTE = ConversationService.STOPPED_REPLY_NOTE;
 
     private static final String ROUND_CALLS =
             "[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"datetime\",\"arguments\":\"{}\"}}]";
 
     /** A streamed turn owning a conversation: its broadcast, and the fenced sink its rows commit through. */
-    private record StreamedTurn(agents.TurnBroadcast broadcast, agents.ConversationSink sink) {
+    private record StreamedTurn(TurnBroadcast broadcast, ConversationSink sink) {
         /** Commit one tool round, its text on its call's row, as {@code ParallelToolExecutor} does. */
-        boolean commitRound(@org.jspecify.annotations.Nullable String roundText) {
+        boolean commitRound(@Nullable String roundText) {
             return sink.commit(() -> {
                 sink.appendAssistantMessage(null, ROUND_CALLS, List.of(), roundText);
                 sink.appendToolResult("c1", "noon");
@@ -1437,15 +1452,15 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     /** The turn that acquires {@code conv} now, as a streamed turn on {@code channel} does. */
-    private StreamedTurn streamedTurn(models.Conversation conv, String channel) {
+    private StreamedTurn streamedTurn(Conversation conv, String channel) {
         var flag = new AtomicBoolean();
         var gen = ConversationQueue.tryAcquireOwnership(conv.id, new QueuedMessage("A", channel, "admin", agent), flag);
-        return new StreamedTurn(agents.TurnBroadcast.owning(conv.id, gen, flag),
-                new agents.ConversationSink(conv, gen, flag));
+        return new StreamedTurn(TurnBroadcast.owning(conv.id, gen, flag),
+                new ConversationSink(conv, gen, flag));
     }
 
-    private static agents.AgentRunner.ToolCallEvent savedRound() {
-        return new agents.AgentRunner.ToolCallEvent("c1", "datetime", "clock", "{}", "noon", null, null, List.of());
+    private static ToolCallEvent savedRound() {
+        return new ToolCallEvent("c1", "datetime", "clock", "{}", "noon", null, null, List.of());
     }
 
     /** Each row as {@code role [round text]: content}. */
@@ -1510,7 +1525,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         assertTrue(ConversationQueue.stop(conv.id));
 
         var marker = rows(conv.id).getLast();
-        assertEquals(services.ConversationService.STOP_MARKER_CONTENT, marker.content);
+        assertEquals(ConversationService.STOP_MARKER_CONTENT, marker.content);
         assertNull(marker.reasoning);
     }
 
@@ -1524,7 +1539,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
         assertTrue(ConversationQueue.stop(conv.id));
 
-        assertEquals("assistant: " + services.ConversationService.STOP_MARKER_CONTENT, transcript(conv.id).getLast());
+        assertEquals("assistant: " + ConversationService.STOP_MARKER_CONTENT, transcript(conv.id).getLast());
     }
 
     @Test
@@ -1538,7 +1553,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         turn.broadcast().toolCall(savedRound());
 
         assertEquals(List.of("user: run the long command", "assistant [Let me check the clock.]: null", "tool: noon",
-                "assistant: " + services.ConversationService.STOP_MARKER_CONTENT), transcript(conv.id),
+                "assistant: " + ConversationService.STOP_MARKER_CONTENT), transcript(conv.id),
                 "the round's text is on its call's row once, not again on the marker");
     }
 
@@ -1547,9 +1562,9 @@ class ConversationQueueTest extends TransactionalUnitTest {
         var conv = conversationWithRequest("kept-inline-child");
         var turn = streamedTurn(conv, "web");
         turn.broadcast().token("Let me ask a subagent.");
-        var child = agents.ConversationSink.insideParentTurn(conv, true, ConversationQueue.currentGeneration(conv.id),
+        var child = ConversationSink.insideParentTurn(conv, true, ConversationQueue.currentGeneration(conv.id),
                 null);
-        assertTrue(child.commit(() -> services.ConversationService.withSubagentRunIdMarker(424243L, () -> {
+        assertTrue(child.commit(() -> ConversationService.withSubagentRunIdMarker(424243L, () -> {
             child.appendAssistantMessage("the child's reply", null);
             return null;
         })));
@@ -1576,8 +1591,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
     /** The marker a stop writes on a web conversation whose turn showed {@code reply} and saved none of it. */
     private String markerFor(String peer, String reply) {
         var conv = conversationWithRequest(peer);
-        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id,
-                new services.ConversationTurnStream.Unsaved(reply, "")));
+        assertTrue(ConversationService.appendStopMarkerIfUnanswered(conv.id,
+                new Unsaved(reply, "")));
         return rows(conv.id).getLast().content;
     }
 
@@ -1601,8 +1616,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
     @Test
     void aChannelConversationsMarkerKeepsNoStreamedTextOrReasoning() {
-        var conv = services.ConversationService.create(agent, "telegram", "kept-channel");
-        services.ConversationService.appendUserMessage(conv, "run the long command");
+        var conv = ConversationService.create(agent, "telegram", "kept-channel");
+        ConversationService.appendUserMessage(conv, "run the long command");
         var turn = streamedTurn(conv, "telegram").broadcast();
         turn.reasoning("Thinking.");
         turn.token("Half an answer");
@@ -1610,7 +1625,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         assertTrue(ConversationQueue.stop(conv.id));
 
         var marker = rows(conv.id).getLast();
-        assertEquals(services.ConversationService.STOP_MARKER_CONTENT, marker.content);
+        assertEquals(ConversationService.STOP_MARKER_CONTENT, marker.content);
         assertNull(marker.reasoning);
     }
 
@@ -1619,7 +1634,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         var conv = conversationWithRequest("kept-joining");
         var turn = streamedTurn(conv, "web").broadcast();
         turn.token("Mine");
-        var relay = agents.TurnBroadcast.joining(conv.id);
+        var relay = TurnBroadcast.joining(conv.id);
         relay.token(" and a coding run's");
         relay.toolCall(savedRound());
 
@@ -1633,7 +1648,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         var conv = conversationWithRequest("kept-turn-side");
         var flag = new AtomicBoolean();
         var gen = ConversationQueue.tryAcquireOwnership(conv.id, new QueuedMessage("A", "web", "admin", agent), flag);
-        var turn = agents.TurnBroadcast.owning(conv.id, gen, flag);
+        var turn = TurnBroadcast.owning(conv.id, gen, flag);
         turn.token("Half an answer");
         flag.set(true);
         turn.token(" never shown");
@@ -1850,16 +1865,16 @@ class ConversationQueueTest extends TransactionalUnitTest {
         // The chat page ends the turn on the stop's answer, so the stopped frame must already be published by then.
         long convId = 17008L;
         var sink = new ConversationTurnStreamTest.RecordingSink();
-        var unsubscribe = services.ConversationTurnStream.subscribe(convId, null, sink);
-        services.ConversationTurnStream.Turn turn = null;
+        var unsubscribe = ConversationTurnStream.subscribe(convId, null, sink);
+        Turn turn = null;
         try {
             var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent),
                     new AtomicBoolean());
-            turn = services.ConversationTurnStream.begin(convId, gen);
+            turn = ConversationTurnStream.begin(convId, gen);
 
             assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convId, "web"));
 
-            assertNull(services.ConversationTurnStream.current(convId), "the turn ended on the stream before the return");
+            assertNull(ConversationTurnStream.current(convId), "the turn ended on the stream before the return");
             assertEquals(List.of("{\"type\":\"stopped\"}"),
                     ConversationTurnStreamTest.data(sink.awaitData("{\"type\":\"stopped\"}")));
         } finally {
@@ -1874,19 +1889,19 @@ class ConversationQueueTest extends TransactionalUnitTest {
     void aTurnAnOperatorStopEndedPublishesNoSecondStoppedFrameWhenItsRunnerStopsItToo() {
         long convId = 17019L;
         var sink = new ConversationTurnStreamTest.RecordingSink();
-        var unsubscribe = services.ConversationTurnStream.subscribe(convId, null, sink);
-        services.ConversationTurnStream.Turn turn = null;
+        var unsubscribe = ConversationTurnStream.subscribe(convId, null, sink);
+        Turn turn = null;
         try {
             var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent),
                     new AtomicBoolean());
-            turn = services.ConversationTurnStream.begin(convId, gen);
+            turn = ConversationTurnStream.begin(convId, gen);
             assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convId, "web"));
 
             turn.stop();
 
             // A subscriber hears frames in order, written off this thread: once a later turn's frame lands, a second
             // stopped frame would have landed before it.
-            services.ConversationTurnStream.begin(convId, gen + 1).end("{\"type\":\"complete\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            ConversationTurnStream.begin(convId, gen + 1).end("{\"type\":\"complete\"}".getBytes(StandardCharsets.UTF_8));
             assertEquals(List.of("{\"type\":\"stopped\"}", "{\"type\":\"complete\"}"),
                     ConversationTurnStreamTest.data(sink.awaitData("{\"type\":\"complete\"}")));
         } finally {
@@ -1916,9 +1931,9 @@ class ConversationQueueTest extends TransactionalUnitTest {
             var r = ConversationQueue.ownerTurn(restoredId, restoredGen);
             assertEquals(List.of(), ConversationQueue.drain(convId, gen));
 
-            var ids = java.util.Arrays.asList(a, b, c, r);
+            var ids = Arrays.asList(a, b, c, r);
             assertFalse(ids.contains(null), "every owner has an id: " + ids);
-            assertEquals(4, new java.util.HashSet<>(ids).size(), "no two owners share one: " + ids);
+            assertEquals(4, new HashSet<>(ids).size(), "no two owners share one: " + ids);
             assertNull(ConversationQueue.ownerTurn(convId, gen), "a released conversation has no owner");
             assertNull(ConversationQueue.ownerTurn(restoredId, restoredGen - 1), "nor a generation that is not its own");
             assertNull(ConversationQueue.ownerTurn(17099L, 1), "nor a conversation with no queue");
@@ -1957,7 +1972,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     void aStopNamingADrainedTurnThatHandedTheConversationOnChangesNothingAndTheNextRunsOn() {
         // No conversation holds this id, so A's, B's and C's stored copies fail too: a real one would run C's turn.
         long convId = -17015L;
-        services.ConversationTurnStream.Turn running = null;
+        Turn running = null;
         try {
             // Each from its own member, so each drain hands on one turn rather than one sender's batch.
             var gen = ConversationQueue.tryAcquireOwnership(convId, from("X", "telegram", "mX", false), null);
@@ -1969,7 +1984,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             assertEquals("B", ConversationQueue.drain(convId, gen).getFirst().text());
             var b = ConversationQueue.ownerTurn(convId, gen);
             var bFlag = ConversationQueue.ownerCancel(convId, gen);
-            running = services.ConversationTurnStream.begin(convId, gen);
+            running = ConversationTurnStream.begin(convId, gen);
 
             var heard = BusyAnnouncements.heardWhile(convId, () -> assertEquals(ConversationQueue.OperatorStop.IDLE,
                     ConversationQueue.stopOperatorTurn(convId, "telegram", true, a)));
@@ -2053,8 +2068,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void aSnapshotTakesBusySizeStoppableAndTheShownMessagesTogether() {
         long convId = 17006L;
-        var report = new services.AttachmentService.Input("att-1", "report.pdf", "application/pdf", 10, "file");
-        var photo = new services.AttachmentService.Input("att-2", null, "image/png", 20, "image");
+        var report = new Input("att-1", "report.pdf", "application/pdf", 10, "file");
+        var photo = new Input("att-2", null, "image/png", 20, "image");
         try {
             ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent),
                     new AtomicBoolean());
@@ -2082,7 +2097,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void onlyAVoiceStopDropsTheQueue() {
         assertTrue(ConversationQueue.stopDropsQueue("voice"));
-        for (var channel : java.util.Arrays.asList("web", "telegram", "slack", "whatsapp", "app", null)) {
+        for (var channel : Arrays.asList("web", "telegram", "slack", "whatsapp", "app", null)) {
             assertFalse(ConversationQueue.stopDropsQueue(channel), "a stop on " + channel + " keeps the queue");
         }
     }
@@ -2278,12 +2293,12 @@ class ConversationQueueTest extends TransactionalUnitTest {
             ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "telegram", "peer", agent), null);
             ConversationQueue.tryAcquire(convId, new QueuedMessage("B", "telegram", "peer", agent));
             ConversationQueue.tryAcquire(convId, new QueuedMessage("C", "telegram", "peer", agent));
-            assertEquals(2L, models.PendingInbound.count("conversation.id = ?1", convId),
+            assertEquals(2L, PendingInbound.count("conversation.id = ?1", convId),
                     "test precondition: the queued channel messages are stored");
 
             assertEquals(2, ConversationQueue.clearWaiting(convId, null, null));
 
-            assertEquals(0L, models.PendingInbound.count("conversation.id = ?1", convId),
+            assertEquals(0L, PendingInbound.count("conversation.id = ?1", convId),
                     "a restart finds none of them to run");
         } finally {
             ConversationQueue.forgetForTest(convId);
@@ -2501,7 +2516,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         // The Conversations page reads which conversations are running again on it (JF-1189).
         long convId = 16010L;
         var lines = new CopyOnWriteArrayList<String>();
-        var unsubscribe = services.NotificationBus.subscribe(line -> {
+        var unsubscribe = NotificationBus.subscribe(line -> {
             if (line.contains("\"conversationId\":" + convId + ",") || line.contains("\"conversationId\":" + convId + "}")) {
                 lines.add(line);
             }
@@ -2513,7 +2528,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
                         new QueuedMessage("A", "web", "admin", agent), null);
                 ConversationQueue.releaseOwnership(convId, gen);
             });
-            services.NotificationBus.awaitDetachedForTest();
+            NotificationBus.awaitDetachedForTest();
         } finally {
             unsubscribe.run();
         }
@@ -2582,9 +2597,9 @@ class ConversationQueueTest extends TransactionalUnitTest {
      * transaction, which sees only what this test has committed, the agent included.
      */
     private long committedConversation(String channel) {
-        var conv = services.ConversationService.create(agent, channel, "peer");
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        var conv = ConversationService.create(agent, channel, "peer");
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
         return conv.id;
     }
 

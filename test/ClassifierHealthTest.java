@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import services.EventLogger;
 import services.NotificationBus;
 import utils.AppClock;
+import utils.SecretRedactor;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -155,6 +156,6 @@ class ClassifierHealthTest extends TransactionalUnitTest {
         ClassifierHealth.failed(classifier, "upstream\n  said:\tno");
         assertEquals("upstream said: no", ClassifierHealth.alertFor(classifier).lastError());
         ClassifierHealth.failed(classifier, "refused api_key=sk-live-0123456789abcdef");
-        assertEquals("refused api_key=" + utils.SecretRedactor.MASK, ClassifierHealth.alertFor(classifier).lastError());
+        assertEquals("refused api_key=" + SecretRedactor.MASK, ClassifierHealth.alertFor(classifier).lastError());
     }
 }

@@ -2,6 +2,7 @@ import agents.SystemPromptAssembler;
 import memory.JpaMemoryStore;
 import memory.MemoryStore;
 import memory.MemoryStoreFactory;
+import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,7 +53,7 @@ class MemoryRecallEmbeddingTxTest extends TransactionalUnitTest {
     }
 
     private String seedAgentWithMemory() {
-        var a = new models.Agent();
+        var a = new Agent();
         a.name = "recall-tx-" + System.nanoTime();
         a.modelProvider = "openrouter";
         a.modelId = "gpt-4.1";

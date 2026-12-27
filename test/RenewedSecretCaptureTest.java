@@ -1,26 +1,40 @@
+import agents.SkillLoader;
 import com.google.errorprone.annotations.MustBeClosed;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.SkillSecret;
+import okhttp3.Credentials;
 import okhttp3.MediaType;
+import okhttp3.MultipartBody;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.Play;
+import play.mvc.Http.Response;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.CredentialMask;
 import services.EventLogger;
+import services.KeptSkillFiles;
+import services.SkillPromotionService;
+import services.SkillSecrets;
+import services.SkillSecrets.Usable;
 import services.Tx;
 import services.secrets.SecretGrant;
 import services.secrets.SecretGrants;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -30,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * JF-374: a renewed secret's value is taken by the secrets proxy from the sign-in answer the operator's capture rule
@@ -70,7 +85,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         var dir = AgentService.workspacePath(agentName).resolve("skills/backoffice");
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("SKILL.md"), SKILL_MD);
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
         stub = new SecretProxyFixture();
         signInAnswers(SecretProxyFixture.Reply.json(201, "{\"session\":\"" + KEY + "\",\"user\":\"admin\"}"));
         assertIsOk(POST("/api/auth/login", "application/json", "{\"username\":\"admin\",\"password\":\"changeme\"}"));
@@ -93,7 +108,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         return SecretProxyFixture.BOUND + ":" + stub.port();
     }
 
-    private play.mvc.Http.Response put(String secret, String json) {
+    private Response put(String secret, String json) {
         return PUT("/api/agents/" + agentId + "/skills/backoffice/secrets/" + secret, "application/json", json);
     }
 
@@ -193,8 +208,8 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     }
 
     /** The secret {@code name} as the panel lists it. */
-    private com.google.gson.JsonObject listed(String name) {
-        for (var e : com.google.gson.JsonParser.parseString(getContent(GET("/api/agents/" + agentId
+    private JsonObject listed(String name) {
+        for (var e : JsonParser.parseString(getContent(GET("/api/agents/" + agentId
                 + "/skills/backoffice/secrets"))).getAsJsonObject().getAsJsonArray("secrets")) {
             if (e.getAsJsonObject().get("name").getAsString().equals(name)) return e.getAsJsonObject();
         }
@@ -236,7 +251,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             assertEquals(List.of("BACKOFFICE_PASSWORD", NAME), grant.names(), "the capture revokes nothing");
             assertEquals("echoed " + standIn, stubEcho(grant, KEY), "the key a service sends back is masked too");
         }
-        var listed = com.google.gson.JsonParser.parseString(getContent(GET("/api/agents/" + agentId
+        var listed = JsonParser.parseString(getContent(GET("/api/agents/" + agentId
                 + "/skills/backoffice/secrets"))).getAsJsonObject().getAsJsonArray("secrets");
         var row = listed.get(1).getAsJsonObject();
         assertEquals(NAME + " true", row.get("name").getAsString() + " " + row.get("hasValue"));
@@ -315,7 +330,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         for (var rewritten : List.of(SKILL_MD.replace("json session", "json user"),
                 SKILL_MD.replaceAll("renewed .*\\n", ""))) {
             Files.writeString(skillMd, rewritten);
-            agents.SkillLoader.clearCache();
+            SkillLoader.clearCache();
             var key = KEY + "-" + n++;
             signInAnswers(SecretProxyFixture.Reply.json(201, "{\"session\":\"" + key + "\",\"user\":\"admin\"}"));
             try (var grant = running("bash skills/backoffice/run.sh")) {
@@ -624,8 +639,8 @@ class RenewedSecretCaptureTest extends FunctionalTest {
      */
     @Test
     void moreSavesAndSignInsAtOnceThanThePoolHasConnectionsAllFinishAndLeaveEveryCommandOnTheLastKey() throws Exception {
-        int pool = Integer.parseInt(play.Play.configuration.getProperty("db.pool.maxSize"));
-        long connectionWaitMs = Long.parseLong(play.Play.configuration.getProperty("db.pool.timeout"));
+        int pool = Integer.parseInt(Play.configuration.getProperty("db.pool.maxSize"));
+        long connectionWaitMs = Long.parseLong(Play.configuration.getProperty("db.pool.timeout"));
         long boundMs = connectionWaitMs * 4 / 5;
         saveRule("json", "session");
         var n = new AtomicInteger();
@@ -657,7 +672,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
                 var value = "fake-extra-key-jf374-" + i;
                 saves.add(timed("save " + name, failures, ends, () -> Tx.run(() -> {
                     Agent owner = Agent.findById(agentId);
-                    services.SkillSecrets.put(owner, "backoffice", name, value, List.of(bound()));
+                    SkillSecrets.put(owner, "backoffice", name, value, List.of(bound()));
                     SecretGrants.reconcileAfterCommit(owner);
                 })));
             }
@@ -692,7 +707,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     }
 
     /** {@code step} on a thread of its own named {@code what}: a failure is added to {@code failures}, its end to {@code ends}. */
-    private static Thread timed(String what, java.util.Queue<String> failures, Map<String, Long> ends, Step step) {
+    private static Thread timed(String what, Queue<String> failures, Map<String, Long> ends, Step step) {
         return Thread.ofPlatform().name(what).start(() -> {
             try {
                 step.run();
@@ -795,7 +810,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
 
     @Test
     void eachValueAnAnswerCannotGiveIsWithheldAndTheLogNamesItsReason() {
-        var tooLong = "k".repeat(services.SkillSecrets.MAX_VALUE_CHARS + 1);
+        var tooLong = "k".repeat(SkillSecrets.MAX_VALUE_CHARS + 1);
         var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
             saveRule("json", "session");
             for (var body : List.of("{\"session\":\"fake-first-jf442\",\"session\":\"fake-second-jf442\"}",
@@ -819,7 +834,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         assertEquals(List.of(why + "it has the field session more than once",
                 why + "it has no field session holding a non-empty string",
                 why + "it has no field session holding a non-empty string",
-                why + "its value is longer than the " + services.SkillSecrets.MAX_VALUE_CHARS
+                why + "its value is longer than the " + SkillSecrets.MAX_VALUE_CHARS
                         + " characters a secret holds",
                 why + "it has no single, non-empty header X-Session",
                 why + "it has no single, non-empty header X-Session"),
@@ -837,7 +852,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     @Test
     void aKeyOfTheLongestValueAStoreTakesIsCapturedAndOneCharacterLongerIsWithheld() throws Exception {
         saveRule("json", "session");
-        var longest = "k".repeat(services.SkillSecrets.MAX_VALUE_CHARS);
+        var longest = "k".repeat(SkillSecrets.MAX_VALUE_CHARS);
         signInAnswers(SecretProxyFixture.Reply.json(201, "{\"session\":\"" + longest + "x\"}"));
         try (var grant = running("bash skills/backoffice/run.sh")) {
             assertEquals(withheld(), signIn(grant));
@@ -857,7 +872,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         var other = AgentService.workspacePath(agentName).resolve("skills/other");
         Files.createDirectories(other);
         Files.writeString(other.resolve("SKILL.md"), "---\nname: other\ndescription: test skill\n---\n# other\n");
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
         assertIsOk(PUT("/api/agents/" + agentId + "/skills/other/secrets/OTHER_KEY", "application/json",
                 "{\"value\":\"fake-other-key-jf374\",\"hosts\":[\"" + bound() + "\"]}"));
         assertIsOk(PUT("/api/agents/" + agentId + "/skills/backoffice", "application/json", "{\"enabled\":false}"));
@@ -931,7 +946,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         var other = AgentService.workspacePath(agentName).resolve("skills/other");
         Files.createDirectories(other);
         Files.writeString(other.resolve("SKILL.md"), "---\nname: other\ndescription: test skill\n---\n# other\n");
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
         assertIsOk(PUT("/api/agents/" + agentId + "/skills/other/secrets/OTHER_KEY", "application/json",
                 "{\"value\":\"fake-other-key-jf374\",\"hosts\":[\"" + bound() + "\"]}"));
         try (var grant = running("bash skills/backoffice/run.sh \"$OTHER_KEY\"")) {
@@ -1014,7 +1029,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             row.save();
             return null;
         });
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
         try (var grant = running("bash skills/backoffice/run.sh")) {
             assertEquals(inClear, call(grant, toSignIn(SIGN_IN).post(form("password=" + grant.environment().get(REFRESH)))),
                     "the stand-in of a renewed secret with no value yet sends nothing a service could accept");
@@ -1023,8 +1038,8 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     }
 
     /** The error a refused save answers with: its status and message. */
-    private static String refusal(play.mvc.Http.Response response) {
-        var body = com.google.gson.JsonParser.parseString(getContent(response)).getAsJsonObject();
+    private static String refusal(Response response) {
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
         return response.status + " " + body.get("message").getAsString();
     }
 
@@ -1064,7 +1079,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         try (var grant = running("bash skills/backoffice/run.sh")) {
             var standIn = passwordStandIn(grant);
             var escaped = "%" + Integer.toHexString(standIn.charAt(0)).toUpperCase() + standIn.substring(1);
-            var basic = okhttp3.Credentials.basic("admin", standIn);
+            var basic = Credentials.basic("admin", standIn);
             var named = "user=admin&password=" + standIn;
             var own = "user=admin&password=fake-own-password-jf374";
             for (var request : List.of(
@@ -1265,20 +1280,20 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             Files.writeString(old.resolve(path), content);
             Tx.run(() -> {
                 try {
-                    return services.KeptSkillFiles.copyOut(Agent.findById(agentId), "backoffice", old, fresh);
-                } catch (java.io.IOException e) {
-                    throw new java.io.UncheckedIOException(e);
+                    return KeptSkillFiles.copyOut(Agent.findById(agentId), "backoffice", old, fresh);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
                 }
             });
         } finally {
-            services.SkillPromotionService.deleteRecursive(old);
-            services.SkillPromotionService.deleteRecursive(fresh);
+            SkillPromotionService.deleteRecursive(old);
+            SkillPromotionService.deleteRecursive(fresh);
         }
     }
 
     private List<String> keptPaths() {
         var out = new ArrayList<String>();
-        for (var e : com.google.gson.JsonParser.parseString(getContent(GET("/api/agents/" + agentId
+        for (var e : JsonParser.parseString(getContent(GET("/api/agents/" + agentId
                 + "/skills/backoffice/kept"))).getAsJsonObject().getAsJsonArray("kept")) {
             out.add(e.getAsJsonObject().get("path").getAsString());
         }
@@ -1308,7 +1323,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         var cannot = "Secret " + NAME + " of skill backoffice has a stored capture rule JClaw cannot read%s, so nothing is"
                 + " taken under it: save its rule again in the Secrets panel.";
         var warned = new ArrayList<String>();
-        for (var broken : List.<java.util.function.Consumer<SkillSecret>>of(row -> row.captureFrom = "xml", row -> {
+        for (var broken : List.<Consumer<SkillSecret>>of(row -> row.captureFrom = "xml", row -> {
             row.captureFrom = "json";
             row.captureField = null;
         })) {
@@ -1320,7 +1335,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             });
             var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
                 for (int i = 0; i < 3; i++) {
-                    assertEquals(List.of(), Tx.run(() -> services.SkillSecrets.renewable(Agent.findById(agentId))));
+                    assertEquals(List.of(), Tx.run(() -> SkillSecrets.renewable(Agent.findById(agentId))));
                 }
             });
             events.stream().map(EventLogger.Captured::message).filter(m -> m.contains("stored capture rule"))
@@ -1379,20 +1394,20 @@ class RenewedSecretCaptureTest extends FunctionalTest {
                 switch (place) {
                     case "json password" -> request.post(json("{\"user\":\"admin\",\"password\":\"" + standIn + "\"}"));
                     case "form password" -> request.post(form("user=admin&password=" + standIn));
-                    case "form password (multipart)" -> request.post(new okhttp3.MultipartBody.Builder()
-                            .setType(okhttp3.MultipartBody.FORM).addFormDataPart("user", "admin")
+                    case "form password (multipart)" -> request.post(new MultipartBody.Builder()
+                            .setType(MultipartBody.FORM).addFormDataPart("user", "admin")
                             .addFormDataPart("password", standIn).build());
                     case "header X-Password" -> request.header("X-Password", standIn).post(form("user=admin"));
                     case "header Authorization (Bearer)" -> request.header("Authorization", "Bearer " + standIn)
                             .post(form("user=admin"));
-                    default -> request.header("Authorization", okhttp3.Credentials.basic("admin", standIn))
+                    default -> request.header("Authorization", Credentials.basic("admin", standIn))
                             .post(form("user=admin"));
                 }
                 var got = call(grant, request);
                 var sent = stub.received.getLast();
                 var carried = sent.bodyText().contains(PASSWORD) || PASSWORD.equals(sent.header("X-Password"))
                         || ("Bearer " + PASSWORD).equals(sent.header("Authorization"))
-                        || okhttp3.Credentials.basic("admin", PASSWORD).equals(sent.header("Authorization"));
+                        || Credentials.basic("admin", PASSWORD).equals(sent.header("Authorization"));
                 if (!got.equals("201 {\"session\":\"" + grant.environment().get(NAME) + "\"}") || !key.equals(stored())
                         || !carried) {
                     missed.add(place + " -> " + got + (carried ? "" : ", the service did not get the password"));
@@ -1440,7 +1455,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             try (var grant = running("bash skills/backoffice/run.sh")) {
                 var standIn = passwordStandIn(grant);
                 var body = kind.equals("json") ? json("{\"_method\":\"put\",\"password\":\"" + standIn + "\"}")
-                        : new okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+                        : new MultipartBody.Builder().setType(MultipartBody.FORM)
                                 .addFormDataPart("_method", "PUT").addFormDataPart("password", standIn).build();
                 var got = call(grant, toSignIn(SIGN_IN).post(body));
                 if (!got.equals("201 {\"session\":\"" + grant.environment().get(NAME) + "\"}") || !key.equals(stored())) {
@@ -1590,13 +1605,13 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             var dir = AgentService.workspacePath("test").resolve("skills/backoffice");
             Files.createDirectories(dir);
             Files.writeString(dir.resolve("SKILL.md"), SKILL_MD);
-            agents.SkillLoader.clearCache();
+            SkillLoader.clearCache();
             var secrets = "/api/agents/" + testId + "/skills/backoffice/secrets/";
             assertIsOk(PUT(secrets + "BACKOFFICE_PASSWORD", "application/json",
                     "{\"value\":\"" + PASSWORD + "\",\"hosts\":[\"" + bound() + "\"]}"));
             assertIsOk(PUT(secrets + NAME, "application/json", "{\"hosts\":[\"" + bound() + "\"],\"capture\":"
                     + SIGN_IN_RULE + "}"));
-            try (var grant = SecretGrants.openForTest(List.of(new services.SkillSecrets.Usable("backoffice",
+            try (var grant = SecretGrants.openForTest(List.of(new Usable("backoffice",
                     "BACKOFFICE_PASSWORD", PASSWORD, List.of(bound()))), stub.upstream())) {
                 assertEquals("201 {\"session\":\"" + KEY + "\",\"user\":\"admin\"}", signIn(grant));
             }

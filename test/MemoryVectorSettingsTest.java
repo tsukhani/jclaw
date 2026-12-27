@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.ConfigService;
+import services.search.LuceneIndexer;
 
 
 /**
@@ -97,7 +98,7 @@ class MemoryVectorSettingsTest extends UnitTest {
 
     @Test
     void luceneRejectsDimensionsAboveItsCodecLimit() {
-        int max = services.search.LuceneIndexer.maxVectorDimensions();
+        int max = LuceneIndexer.maxVectorDimensions();
 
         assertTrue(MemoryVectorSettings.dimensionsSupported(max, false),
                 "a model exactly at the limit must remain usable");

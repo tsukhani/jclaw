@@ -20,6 +20,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -325,7 +326,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
         var output = done.get("output").getAsString();
         var bytes = output.getBytes(StandardCharsets.UTF_8);
         assertTrue(bytes.length <= 512 * 1024, () -> "length " + bytes.length);
-        assertArrayEquals(java.util.Arrays.copyOfRange(written, written.length - bytes.length, written.length), bytes);
+        assertArrayEquals(Arrays.copyOfRange(written, written.length - bytes.length, written.length), bytes);
         assertNotEquals('\uFFFD', output.charAt(0));
         assertTrue(output.endsWith("THE-END"));
     }

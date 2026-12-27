@@ -8,11 +8,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
+import services.UvProbe;
+import services.UvProbe.ProbeResult;
 import services.transcription.FfmpegProbe;
 import services.transcription.TranscriptionException;
 import services.transcription.WhisperLocalTranscriptionService;
 import services.transcription.WhisperTranscriber;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.UUID;
 
 /**
@@ -73,7 +77,7 @@ class WhisperLocalTranscriptionServiceTest extends TransactionalUnitTest {
         // reads the audio file directly; ffmpeg matters only for the
         // diarization pipeline's PCM decode). The plain path's single
         // prerequisite is uv — force it off and pin the actionable error.
-        services.UvProbe.setForTest(new services.UvProbe.ProbeResult(false, "forced-for-test"));
+        UvProbe.setForTest(new ProbeResult(false, "forced-for-test"));
         try {
             var att = persistAudio();
             var svc = new WhisperLocalTranscriptionService();
@@ -83,7 +87,7 @@ class WhisperLocalTranscriptionServiceTest extends TransactionalUnitTest {
             assertTrue(ex.getMessage().contains("setup"),
                     "the error must point at the fix: " + ex.getMessage());
         } finally {
-            services.UvProbe.setForTest(null);
+            UvProbe.setForTest(null);
         }
     }
 
@@ -98,9 +102,9 @@ class WhisperLocalTranscriptionServiceTest extends TransactionalUnitTest {
         var relPath = "attachments/" + conversation.id + "/" + uuid + ".ogg";
         var full = AgentService.acquireWorkspacePath(agent.name, relPath);
         try {
-            java.nio.file.Files.createDirectories(full.getParent());
-            java.nio.file.Files.write(full, new byte[]{1, 2, 3});
-        } catch (java.io.IOException e) {
+            Files.createDirectories(full.getParent());
+            Files.write(full, new byte[]{1, 2, 3});
+        } catch (IOException e) {
             throw new RuntimeException(e);
         }
 

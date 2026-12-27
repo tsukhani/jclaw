@@ -7,6 +7,8 @@ import models.TaskRunMessage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Cookie;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
@@ -21,6 +23,7 @@ import services.search.MessageSearchRepository;
 import services.search.MessageSearchTestHooks;
 import services.search.SearchIndexRebuild;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -57,7 +60,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         login();
-        services.search.MessageSearch.init();
+        MessageSearch.init();
     }
 
     @AfterEach
@@ -218,7 +221,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
             // The repository reference is process-global: a throwing backend left
             // installed would break every later search test in the JVM.
             MessageSearchTestHooks.setRepository(null);
-            services.search.MessageSearch.init();
+            MessageSearch.init();
         }
 
         assertTrue(Tx.run(() -> Conversation.findById(id) != null),
@@ -374,20 +377,20 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
      * copy in {@code ApiConversationsControllerTest}, which carries the full
      * rationale for the reflection on {@code savedCookies}.
      */
-    private static play.mvc.Http.Response deleteWithJsonBody(String url, String json) {
+    private static Response deleteWithJsonBody(String url, String json) {
         var req = newRequest();
         req.method = "DELETE";
         req.contentType = "application/json";
         req.url = url;
         req.path = url;
         req.querystring = "";
-        req.body = new java.io.ByteArrayInputStream(
-                json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(
+                json.getBytes(StandardCharsets.UTF_8));
         try {
-            var f = play.test.FunctionalTest.class.getDeclaredField("savedCookies");
+            var f = FunctionalTest.class.getDeclaredField("savedCookies");
             f.setAccessible(true);
             @SuppressWarnings("unchecked")
-            var cookies = (java.util.Map<String, play.mvc.Http.Cookie>) f.get(null);
+            var cookies = (Map<String, Cookie>) f.get(null);
             if (cookies != null) req.cookies = cookies;
         } catch (Exception _) {
             // Surfaces as a 401 on the assertions above if it ever shifts.

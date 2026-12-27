@@ -229,7 +229,7 @@ class CertifierTest extends UnitTest {
     }
 
     private static List<ClassStep> classSteps(int... nk) {
-        var out = new java.util.ArrayList<ClassStep>();
+        var out = new ArrayList<ClassStep>();
         for (int i = 0; i < nk.length / 2; i++) {
             out.add(new ClassStep(GraphEvalScorer.THRESHOLDS.get(i), nk[2 * i], nk[2 * i + 1]));
         }

@@ -2,8 +2,10 @@ import channels.InboundCallback;
 import channels.TelegramCallbackDispatcher;
 import channels.TelegramChannel;
 import channels.TelegramModelCallback;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
+import models.TelegramBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,7 +13,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import play.test.Fixtures;
 import services.AgentService;
+import services.ConfigService;
 import services.ConversationService;
+import services.Tx;
 
 /**
  * JCLAW-387 C2: operator scope gate for interactive inline keyboards.
@@ -45,9 +49,9 @@ class TelegramKeyboardScopeTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() throws Exception {
         Fixtures.deleteDatabase();
-        services.ConfigService.clearCache();
+        ConfigService.clearCache();
         // Start from the default — each test sets the scope it wants explicitly.
-        services.ConfigService.delete(SCOPE_KEY);
+        ConfigService.delete(SCOPE_KEY);
         server = new MockTelegramServer();
         server.start();
         TelegramChannel.installForTest(BOT_TOKEN, server.telegramUrl());
@@ -56,21 +60,21 @@ class TelegramKeyboardScopeTest extends TransactionalUnitTest {
         seedProvider("ollama-cloud",
                 "{\"id\":\"kimi-k2\",\"contextWindow\":200000,\"supportsVision\":true}");
         agent = AgentService.create("scope-agent", "openrouter", "gpt-4.1");
-        services.Tx.run(() -> {
-            var binding = new models.TelegramBinding();
+        Tx.run(() -> {
+            var binding = new TelegramBinding();
             binding.agent = agent;
             binding.botToken = BOT_TOKEN;
             binding.telegramUserId = "tg-user-1";
             binding.enabled = true;
             binding.save();
         });
-        conversation = services.Tx.run(() ->
+        conversation = Tx.run(() ->
                 ConversationService.findOrCreate(agent, "telegram", CHAT_ID));
     }
 
     @AfterEach
     void teardown() {
-        services.ConfigService.delete(SCOPE_KEY);
+        ConfigService.delete(SCOPE_KEY);
         if (server != null) server.close();
         TelegramChannel.clearForTest(BOT_TOKEN);
     }
@@ -92,9 +96,9 @@ class TelegramKeyboardScopeTest extends TransactionalUnitTest {
     })
     void scopeAllAndOffDispatch(String scope, String chatType, boolean expectRan) {
         if (scope == null || scope.isBlank()) {
-            services.ConfigService.delete(SCOPE_KEY);
+            ConfigService.delete(SCOPE_KEY);
         } else {
-            services.ConfigService.set(SCOPE_KEY, scope);
+            ConfigService.set(SCOPE_KEY, scope);
         }
         dispatchBrowse(chatType);
         if (expectRan) {
@@ -119,7 +123,7 @@ class TelegramKeyboardScopeTest extends TransactionalUnitTest {
         "group, private,    false",
     })
     void scopeDmAndGroupDispatch(String scope, String chatType, boolean expectRan) {
-        services.ConfigService.set(SCOPE_KEY, scope);
+        ConfigService.set(SCOPE_KEY, scope);
         dispatchBrowse(chatType);
         if (expectRan) {
             assertHandlerRan();
@@ -132,7 +136,7 @@ class TelegramKeyboardScopeTest extends TransactionalUnitTest {
 
     @Test
     void predicateAllPermitsEveryChatType() {
-        services.ConfigService.set(SCOPE_KEY, "all");
+        ConfigService.set(SCOPE_KEY, "all");
         assertTrue(TelegramCallbackDispatcher.keyboardScopeAllows("private"));
         assertTrue(TelegramCallbackDispatcher.keyboardScopeAllows("group"));
         assertTrue(TelegramCallbackDispatcher.keyboardScopeAllows("supergroup"));
@@ -143,7 +147,7 @@ class TelegramKeyboardScopeTest extends TransactionalUnitTest {
 
     @Test
     void predicateOffPermitsNothing() {
-        services.ConfigService.set(SCOPE_KEY, "off");
+        ConfigService.set(SCOPE_KEY, "off");
         assertFalse(TelegramCallbackDispatcher.keyboardScopeAllows("private"));
         assertFalse(TelegramCallbackDispatcher.keyboardScopeAllows("group"));
         assertFalse(TelegramCallbackDispatcher.keyboardScopeAllows("supergroup"));
@@ -151,7 +155,7 @@ class TelegramKeyboardScopeTest extends TransactionalUnitTest {
 
     @Test
     void predicateDmPermitsOnlyPrivate() {
-        services.ConfigService.set(SCOPE_KEY, "dm");
+        ConfigService.set(SCOPE_KEY, "dm");
         assertTrue(TelegramCallbackDispatcher.keyboardScopeAllows("private"));
         assertFalse(TelegramCallbackDispatcher.keyboardScopeAllows("group"));
         assertFalse(TelegramCallbackDispatcher.keyboardScopeAllows("supergroup"));
@@ -160,7 +164,7 @@ class TelegramKeyboardScopeTest extends TransactionalUnitTest {
 
     @Test
     void predicateGroupPermitsOnlyGroupAndSupergroup() {
-        services.ConfigService.set(SCOPE_KEY, "group");
+        ConfigService.set(SCOPE_KEY, "group");
         assertTrue(TelegramCallbackDispatcher.keyboardScopeAllows("group"));
         assertTrue(TelegramCallbackDispatcher.keyboardScopeAllows("supergroup"));
         assertFalse(TelegramCallbackDispatcher.keyboardScopeAllows("private"));
@@ -170,14 +174,14 @@ class TelegramKeyboardScopeTest extends TransactionalUnitTest {
     @Test
     void predicateUnknownScopeFailsOpenToAll() {
         // A typo in the operator config must not silently disable all keyboards.
-        services.ConfigService.set(SCOPE_KEY, "wat");
+        ConfigService.set(SCOPE_KEY, "wat");
         assertTrue(TelegramCallbackDispatcher.keyboardScopeAllows("private"));
         assertTrue(TelegramCallbackDispatcher.keyboardScopeAllows("group"));
     }
 
     @Test
     void predicateIsCaseAndWhitespaceInsensitive() {
-        services.ConfigService.set(SCOPE_KEY, "  DM  ");
+        ConfigService.set(SCOPE_KEY, "  DM  ");
         assertTrue(TelegramCallbackDispatcher.keyboardScopeAllows("private"));
         assertFalse(TelegramCallbackDispatcher.keyboardScopeAllows("group"));
     }
@@ -222,11 +226,11 @@ class TelegramKeyboardScopeTest extends TransactionalUnitTest {
     }
 
     private static void seedProvider(String provider, String modelJson) {
-        services.ConfigService.set("provider." + provider + ".baseUrl",
+        ConfigService.set("provider." + provider + ".baseUrl",
                 "http://127.0.0.1:9999/v1");
-        services.ConfigService.set("provider." + provider + ".apiKey", "sk-test");
-        services.ConfigService.set("provider." + provider + ".models",
+        ConfigService.set("provider." + provider + ".apiKey", "sk-test");
+        ConfigService.set("provider." + provider + ".models",
                 "[" + modelJson + "]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 }

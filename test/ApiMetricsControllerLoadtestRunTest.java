@@ -23,6 +23,7 @@ import services.Tx;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
 
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
@@ -425,7 +426,7 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
     @Test
     void harnessFallsBackToAnEphemeralPortWhenTheConfiguredOneIsTaken() throws Exception {
         LoadTestHarness.stop();
-        try (var squatter = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+        try (var squatter = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             int taken = squatter.getLocalPort();
             int bound = LoadTestHarness.start(taken);
             try {

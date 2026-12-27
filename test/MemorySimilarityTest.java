@@ -1,7 +1,11 @@
 import memory.MemorySimilarity;
 import memory.MemorySimilarity.Tokens;
+import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.search.LuceneIndexer;
+
+import java.util.HashSet;
 
 /**
  * JCLAW-922: the capture-time duplicate rule. Fixtures are real pairs taken from a
@@ -123,9 +127,9 @@ class MemorySimilarityTest extends UnitTest {
         // same text" means. Compared against the analyzer directly rather than against a
         // restatement of it, so swapping the analyzer moves both or fails here.
         var text = "The user's daughters were reading books about volcanoes.";
-        var viaAnalyzer = new java.util.HashSet<String>();
-        try (var ts = services.search.LuceneIndexer.ANALYZER.tokenStream("memory", text)) {
-            var term = ts.addAttribute(org.apache.lucene.analysis.tokenattributes.CharTermAttribute.class);
+        var viaAnalyzer = new HashSet<String>();
+        try (var ts = LuceneIndexer.ANALYZER.tokenStream("memory", text)) {
+            var term = ts.addAttribute(CharTermAttribute.class);
             ts.reset();
             while (ts.incrementToken()) viaAnalyzer.add(term.toString());
             ts.end();

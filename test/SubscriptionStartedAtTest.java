@@ -1,7 +1,9 @@
 import com.google.gson.JsonParser;
+import llm.ProviderRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigKeyCatalog;
@@ -29,7 +31,7 @@ class SubscriptionStartedAtTest extends FunctionalTest {
         ConfigService.set("provider." + PROVIDER + ".baseUrl", "https://example.invalid/v1");
         ConfigService.set("provider." + PROVIDER + ".apiKey", "sk-test");
         ConfigService.delete(KEY);
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         assertIsOk(POST("/api/auth/login", "application/json", """
                 {"username": "admin", "password": "changeme"}
                 """));
@@ -40,14 +42,14 @@ class SubscriptionStartedAtTest extends FunctionalTest {
         for (var suffix : List.of(".baseUrl", ".apiKey", ".subscriptionStartedAt")) {
             ConfigService.delete("provider." + PROVIDER + suffix);
         }
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static LocalDate today() {
         return LocalDate.ofInstant(Instant.now(), TimezoneResolver.appZone());
     }
 
-    private play.mvc.Http.Response save(String value) {
+    private Response save(String value) {
         return POST("/api/config", "application/json", "{\"key\":\"" + KEY + "\",\"value\":\"" + value + "\"}");
     }
 
@@ -63,7 +65,7 @@ class SubscriptionStartedAtTest extends FunctionalTest {
         throw new AssertionError("provider not listed: " + getContent(resp));
     }
 
-    private static String refusal(play.mvc.Http.Response resp) {
+    private static String refusal(Response resp) {
         return JsonParser.parseString(getContent(resp)).getAsJsonObject().get("message").getAsString();
     }
 

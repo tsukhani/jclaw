@@ -3,6 +3,7 @@ import agents.ConversationSink;
 import agents.QueueDrainOrchestrator;
 import agents.SideConversations;
 import agents.ToolRegistry;
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
@@ -2906,7 +2907,7 @@ class ApiSideIncludeTest extends FunctionalTest {
 
     private static String turnBody(Conversation parent, String message) {
         return "{\"agentId\": %d, \"conversationId\": %d, \"message\": %s}"
-                .formatted(parent.agent.id, parent.id, new com.google.gson.Gson().toJson(message));
+                .formatted(parent.agent.id, parent.id, new Gson().toJson(message));
     }
 
     private static JsonObject json(Http.Response response) {

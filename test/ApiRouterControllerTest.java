@@ -27,6 +27,7 @@ import services.Tx;
 import services.decision.JevApi;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -177,7 +178,7 @@ class ApiRouterControllerTest extends FunctionalTest {
             var response = GET("/api/router/status");
             assertIsOk(response);
             var providers = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("providers");
-            var byName = new java.util.HashMap<String, JsonElement>();
+            var byName = new HashMap<String, JsonElement>();
             providers.forEach(p -> byName.put(p.getAsJsonObject().get("provider").getAsString(), p));
 
             assertEquals(entry(routed, true), byName.get(routed));

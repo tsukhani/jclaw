@@ -1,9 +1,11 @@
 import agents.AgentRunner;
+import agents.BackgroundCompletion;
 import agents.DangerousActionGate;
 import agents.QueueDrainOrchestrator;
 import agents.SkillLoader;
 import agents.TaskRunSink;
 import agents.ToolContext;
+import agents.ToolRegistry;
 import channels.TelegramChannel;
 import channels.TelegramReactionNotifier;
 import channels.TelegramReactionNotifier.ReactionDelta;
@@ -12,6 +14,7 @@ import com.sun.net.httpserver.HttpServer;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.AgentToolConfig;
+import models.Conversation;
 import models.SubagentRun;
 import models.Task;
 import models.TaskRun;
@@ -24,9 +27,12 @@ import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.Tx;
+import tools.ConfirmationRequestTool;
+import tools.SubagentSpawnTool;
 import tools.TaskTool;
 import utils.CircuitBreakers;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -36,6 +42,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -261,7 +268,7 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         var expected = new Turn(withoutOperatorOnly(web.offered()), withoutOperatorOnly(web.catalog()),
                 withoutOperatorSkills(web.skills()));
         // Only a Telegram chat carries the Yes/No question confirmation_request asks (JF-1398).
-        var confirm = tools.ConfirmationRequestTool.TOOL_NAME;
+        var confirm = ConfirmationRequestTool.TOOL_NAME;
         assertFalse(web.offered().contains(confirm), "control: web chat is not offered it: " + web.offered());
         var onTelegram = new Turn(with(expected.offered(), confirm), with(expected.catalog(), confirm),
                 expected.skills());
@@ -421,7 +428,7 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
                 AgentService.create(provider + "-other", provider, "agent-model"), "telegram", group).id);
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
-        var rulings = new java.util.concurrent.CompletableFuture<List<Boolean>>();
+        var rulings = new CompletableFuture<List<Boolean>>();
         var unobserve = AgentRunner.observeRequestSavesForTest(id -> {
             if (id.equals(ownersChat)) {
                 rulings.complete(List.of(DangerousActionGate.ownerInitiatedIn(ownersChat),
@@ -532,13 +539,13 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         });
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
-        agents.ToolRegistry.invalidateDisabledToolsCache(Tx.run(() -> (Agent) Agent.findById(agentId)));
+        ToolRegistry.invalidateDisabledToolsCache(Tx.run(() -> (Agent) Agent.findById(agentId)));
         // The skill list is cached with the agent's tool grants applied.
         SkillLoader.clearCache();
     }
 
     /** A skill in {@code agentName}'s workspace that declares it needs {@code tools}. */
-    private static void writeSkill(String agentName, String name, String tools) throws java.io.IOException {
+    private static void writeSkill(String agentName, String name, String tools) throws IOException {
         var folder = AgentService.workspacePath(agentName).resolve("skills").resolve(name);
         Files.createDirectories(folder);
         Files.writeString(folder.resolve("SKILL.md"), """
@@ -586,7 +593,7 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
      * B's own chat, or the chat landed in when B had none]], read from inside the turn.
      */
     private List<Object> ownersGroupTurnOfTheCallee(String group, HandOff handOff) throws Exception {
-        var turn = new java.util.concurrent.CompletableFuture<List<Object>>();
+        var turn = new CompletableFuture<List<Object>>();
         var unobserve = AgentRunner.observeRequestSavesForTest(id -> {
             try {
                 // Process-global: it hears every turn in the JVM, so it keeps to B's.
@@ -756,13 +763,13 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
      */
     private Turn wokenTurn(boolean ownerInitiated) throws Exception {
         var conversationId = conversation("telegram", "4242");
-        var notice = Tx.run(() -> agents.BackgroundCompletion.post(models.Conversation.findById(conversationId),
-                "[subagent result] The check finished.", tools.SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE, "{}").id);
+        var notice = Tx.run(() -> BackgroundCompletion.post(Conversation.findById(conversationId),
+                "[subagent result] The check finished.", SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE, "{}").id);
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
 
-        onVirtualThread(() -> agents.BackgroundCompletion.wake(Tx.run(() -> (Agent) Agent.findById(agentId)),
-                Tx.run(() -> (models.Conversation) models.Conversation.findById(conversationId)), notice,
+        onVirtualThread(() -> BackgroundCompletion.wake(Tx.run(() -> (Agent) Agent.findById(agentId)),
+                Tx.run(() -> (Conversation) Conversation.findById(conversationId)), notice,
                 ownerInitiated));
         AwaitFixture.await().untilAsserted(() -> assertEquals(1, requests.get(), "the woken turn called the model"));
         return lastTurn();

@@ -1,4 +1,6 @@
 import channels.ChannelTransport;
+import channels.TelegramChannel;
+import channels.TelegramInboundTurn;
 import channels.TelegramOffsetStore;
 import channels.TelegramPollingRunner;
 import channels.TelegramPollingRunnerTestHooks;
@@ -23,16 +25,23 @@ import org.telegram.telegrambots.longpolling.TelegramBotsLongPollingApplication;
 import org.telegram.telegrambots.longpolling.exceptions.TelegramApiErrorResponseException;
 import org.telegram.telegrambots.longpolling.util.LongPollingSingleThreadUpdateConsumer;
 import org.telegram.telegrambots.meta.api.methods.updates.GetUpdates;
+import org.telegram.telegrambots.meta.api.objects.ApiResponse;
 import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.api.objects.message.Message;
+import org.telegram.telegrambots.meta.api.objects.messageorigin.MessageOriginHiddenUser;
+import org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.ConfigService;
 import services.EventLogger;
 import services.Tx;
 
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -443,7 +452,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     /** Deserialize a Telegram update JSON into an SDK {@link Update}, as production does. */
     private static Update updateFromJson(String json) {
         try {
-            return new com.fasterxml.jackson.databind.ObjectMapper().readValue(json, Update.class);
+            return new ObjectMapper().readValue(json, Update.class);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -492,7 +501,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         assertEquals("private", delta.chatType());
         assertEquals(Integer.valueOf(42), delta.messageId());
         assertEquals("@ada", delta.reactor());
-        assertEquals(java.util.List.of("👍"), delta.added());
+        assertEquals(List.of("👍"), delta.added());
         assertTrue(delta.removed().isEmpty());
     }
 
@@ -519,31 +528,31 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     @Test
     void reactionEventTextRendersAddAndRemove() {
         var added = new TelegramReactionNotifier.ReactionDelta("1", "private", 7, "5", "@ada",
-                java.util.List.of("👍"), java.util.List.of());
+                List.of("👍"), List.of());
         assertTrue(TelegramReactionNotifier.reactionEventText(added).startsWith("[reaction] @ada reacted"),
                 "added-only delta must read as a 'reacted' event");
         assertTrue(TelegramReactionNotifier.reactionEventText(added).contains("message 7"));
 
         var removed = new TelegramReactionNotifier.ReactionDelta("1", "private", 7, "5", "@ada",
-                java.util.List.of(), java.util.List.of("👍"));
+                List.of(), List.of("👍"));
         assertTrue(TelegramReactionNotifier.reactionEventText(removed).contains("removed reaction"),
                 "removed-only delta must read as a 'removed reaction' event");
     }
 
     @Test
     void reactionNotifyModeDefaultsToOwnAndNormalizesUnknown() {
-        services.ConfigService.delete("telegram.reactions.notify"); // → default
+        ConfigService.delete("telegram.reactions.notify"); // → default
         assertEquals("own", TelegramReactionNotifier.reactionNotifyMode(),
                 "missing config must default to 'own'");
         try {
-            services.ConfigService.set("telegram.reactions.notify", "garbage");
+            ConfigService.set("telegram.reactions.notify", "garbage");
             assertEquals("own", TelegramReactionNotifier.reactionNotifyMode(),
                     "an unknown value must normalize to 'own'");
-            services.ConfigService.set("telegram.reactions.notify", "ALL");
+            ConfigService.set("telegram.reactions.notify", "ALL");
             assertEquals("all", TelegramReactionNotifier.reactionNotifyMode(),
                     "case-insensitive parse of 'all'");
         } finally {
-            services.ConfigService.delete("telegram.reactions.notify");
+            ConfigService.delete("telegram.reactions.notify");
         }
     }
 
@@ -610,18 +619,18 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         // stays suppressed. DM own is unaffected.
         String token = "jclaw383-gate-e2e-" + System.nanoTime();
         try {
-            channels.TelegramChannel.installForTest(token, null);
+            TelegramChannel.installForTest(token, null);
             // Pre-populate the cache as a send would (id 4242 sent into chat 100).
-            channels.TelegramChannel.forToken(token).recordSentForTest("100", 4242);
+            TelegramChannel.forToken(token).recordSentForTest("100", 4242);
 
-            boolean botSentHit = channels.TelegramChannel.wasSentByBot(token, "100", 4242);
-            boolean botSentMiss = channels.TelegramChannel.wasSentByBot(token, "100", 9999);
+            boolean botSentHit = TelegramChannel.wasSentByBot(token, "100", 4242);
+            boolean botSentMiss = TelegramChannel.wasSentByBot(token, "100", 9999);
             assertTrue(TelegramReactionNotifier.shouldNotifyReaction("own", "supergroup", botSentHit),
                     "a group reaction on the cached bot-sent id must notify under own");
             assertFalse(TelegramReactionNotifier.shouldNotifyReaction("own", "supergroup", botSentMiss),
                     "a group reaction on an uncached id must stay suppressed under own");
         } finally {
-            channels.TelegramChannel.clearForTest(token);
+            TelegramChannel.clearForTest(token);
         }
     }
 
@@ -635,7 +644,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
 
     private static Agent invokeResolveTopicAgent(String token, String chatId,
                                                  Integer threadId, Agent defaultAgent) {
-        return channels.TelegramInboundTurn.resolveTopicAgent(token, chatId, threadId, defaultAgent);
+        return TelegramInboundTurn.resolveTopicAgent(token, chatId, threadId, defaultAgent);
     }
 
     /** Seed a (chatId, threadId) override row mapping the topic to {@code overrideAgent}. */
@@ -715,7 +724,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     @Test
     void isForwardTrueForLegacyForwardDate() {
         // Bot API populates the legacy forward_date for backward compatibility.
-        var msg = new org.telegram.telegrambots.meta.api.objects.message.Message();
+        var msg = new Message();
         msg.setMessageId(1);
         msg.setText("forwarded text");
         msg.setForwardDate(1_700_000_000);
@@ -728,13 +737,13 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     @Test
     void isForwardTrueForModernForwardOrigin() {
         // Bot API 7.0+ canonical marker: forward_origin (a MessageOrigin variant).
-        var origin = org.telegram.telegrambots.meta.api.objects.messageorigin.MessageOriginHiddenUser
+        var origin = MessageOriginHiddenUser
                 .builder()
                 .type("hidden_user")
                 .date(1_700_000_000)
                 .senderUserName("Anonymous")
                 .build();
-        var msg = new org.telegram.telegrambots.meta.api.objects.message.Message();
+        var msg = new Message();
         msg.setMessageId(1);
         msg.setText("forwarded text");
         msg.setForwardOrigin(origin);
@@ -746,7 +755,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
 
     @Test
     void isForwardFalseForNormalMessage() {
-        var msg = new org.telegram.telegrambots.meta.api.objects.message.Message();
+        var msg = new Message();
         msg.setMessageId(1);
         msg.setText("just a normal typed message");
         var update = new Update();
@@ -768,9 +777,9 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     @Test
     void classifyPollingErrorAuthCodesAreNonRecoverable() {
         for (int code : new int[] {401, 403, 404}) {
-            var ex = new org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException(
+            var ex = new TelegramApiRequestException(
                     "boom",
-                    org.telegram.telegrambots.meta.api.objects.ApiResponse.builder()
+                    ApiResponse.builder()
                             .ok(false).errorCode(code).errorDescription("denied").build());
             assertEquals(TelegramReactionNotifier.ERR_NON_RECOVERABLE,
                     TelegramReactionNotifier.classifyPollingError(ex),
@@ -782,9 +791,9 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     void classifyPollingErrorTransientCodesAreRecoverable() {
         // 409 (stale-poll conflict the cooldown handles), 429 (rate limit), 500 (server).
         for (int code : new int[] {409, 429, 500, 502}) {
-            var ex = new org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException(
+            var ex = new TelegramApiRequestException(
                     "boom",
-                    org.telegram.telegrambots.meta.api.objects.ApiResponse.builder()
+                    ApiResponse.builder()
                             .ok(false).errorCode(code).errorDescription("transient").build());
             assertEquals(TelegramReactionNotifier.ERR_RECOVERABLE,
                     TelegramReactionNotifier.classifyPollingError(ex),
@@ -795,7 +804,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     @Test
     void classifyPollingErrorPlainExceptionAndNullAreRecoverable() {
         assertEquals(TelegramReactionNotifier.ERR_RECOVERABLE,
-                TelegramReactionNotifier.classifyPollingError(new java.net.SocketTimeoutException("read timed out")),
+                TelegramReactionNotifier.classifyPollingError(new SocketTimeoutException("read timed out")),
                 "a network timeout (no Telegram code) is conservatively recoverable");
         assertEquals(TelegramReactionNotifier.ERR_RECOVERABLE,
                 TelegramReactionNotifier.classifyPollingError(null),

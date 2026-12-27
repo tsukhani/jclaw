@@ -30,10 +30,12 @@ import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * JF-76: what a turn's memories cite as their source is the USER row the turn answers: the one it saved, else the notice
@@ -66,7 +68,7 @@ class MemoryCaptureSourceTest extends UnitTest {
         LuceneTestIndex.closedForTest();
         MemoryStoreFactory.reset();
         provider = "jf76-" + UUID.randomUUID().toString().substring(0, 8);
-        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var calls = new AtomicInteger();
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             try {
@@ -117,7 +119,7 @@ class MemoryCaptureSourceTest extends UnitTest {
         assertNotNull(source, "the parent's turn requested a capture");
         var provenance = source.apply("m1");
         assertEquals(List.of(conv.id, userRows(conv.id).getFirst().id, MemoryAuthorType.HUMAN_TURN),
-                java.util.Arrays.asList(provenance.sourceConversationId(), provenance.sourceMessageId(),
+                Arrays.asList(provenance.sourceConversationId(), provenance.sourceMessageId(),
                         provenance.authorType()));
     }
 
@@ -309,7 +311,7 @@ class MemoryCaptureSourceTest extends UnitTest {
     /** The one memory {@code agent} holds, as its text and source message. */
     private static List<Object> storedSourceOf(Agent agent) {
         var memory = memoryOf(agent);
-        return java.util.Arrays.asList(memory.getFirst(), memory.getLast());
+        return Arrays.asList(memory.getFirst(), memory.getLast());
     }
 
     private static String lastReply(Long conversationId) {
@@ -337,7 +339,7 @@ class MemoryCaptureSourceTest extends UnitTest {
             var memories = Memory.findByAgent(String.valueOf(agent.id));
             assertEquals(1, memories.size(), "one memory for " + agent.name);
             var m = memories.getFirst();
-            return java.util.Arrays.asList(m.text, m.actor, m.authorType, m.sourceMessageId);
+            return Arrays.asList(m.text, m.actor, m.authorType, m.sourceMessageId);
         });
     }
 

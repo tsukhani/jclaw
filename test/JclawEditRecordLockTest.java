@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * JF-339: a request's record is written from its tool call's own thread, while the turn's transaction, as the
@@ -62,7 +63,7 @@ class JclawEditRecordLockTest extends TransactionalUnitTest {
         }
     }
 
-    private static <T> CompletableFuture<T> onAnotherThread(java.util.function.Supplier<T> body) {
+    private static <T> CompletableFuture<T> onAnotherThread(Supplier<T> body) {
         var out = new CompletableFuture<T>();
         Thread.ofVirtual().start(() -> {
             try {

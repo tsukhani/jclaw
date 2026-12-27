@@ -1,6 +1,7 @@
 import agents.CompactionGate;
 import agents.ContextWindowManager;
 import agents.UsageMetricsBuilder;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
@@ -13,8 +14,10 @@ import llm.ProviderRegistry;
 import llm.TokenUsageEstimator;
 import models.Agent;
 import models.Conversation;
+import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,6 +27,7 @@ import services.AgentService;
 import services.CompactionProgress;
 import services.ConfigService;
 import services.ConversationService;
+import services.SessionCompactor;
 import services.Tx;
 import slash.Commands;
 import utils.AppClock;
@@ -96,7 +100,7 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
             choice.addProperty("index", 0);
             choice.add("message", message);
             choice.addProperty("finish_reason", "stop");
-            var choices = new com.google.gson.JsonArray();
+            var choices = new JsonArray();
             choices.add(choice);
             reply.add("choices", choices);
             var usage = new JsonObject();
@@ -321,7 +325,7 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
         var progress = ScopedValue.where(CompactionProgress.SINK, (Consumer<String>) frames::add)
                 .call(() -> CompactionProgress.open(1200));
 
-        progress.skipped(services.SessionCompactor.NO_CUT_REASON);
+        progress.skipped(SessionCompactor.NO_CUT_REASON);
 
         assertEquals(List.of(), frames);
     }
@@ -393,7 +397,7 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
         return TokenUsageEstimator.estimateChatRequest(MODEL, messages, List.of()).promptTokens();
     }
 
-    private static int tokens(services.SessionCompactor.@org.jspecify.annotations.Nullable TurnRequest turn) {
+    private static int tokens(SessionCompactor.@Nullable TurnRequest turn) {
         assertNotNull(turn);
         return TokenUsageEstimator.estimateChatRequest(MODEL, turn.messages(), turn.tools()).promptTokens();
     }
@@ -404,7 +408,7 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
      */
     private static int afterCompaction(Agent agent, Conversation conv, String ack) {
         commitAndReopen();
-        models.Message newest = models.Message.find("conversation.id = ?1 ORDER BY createdAt DESC, id DESC", conv.id).first();
+        Message newest = Message.find("conversation.id = ?1 ORDER BY createdAt DESC, id DESC", conv.id).first();
         assertNotNull(newest);
         assertEquals(ack, newest.content);
         newest.delete();
@@ -475,7 +479,7 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
 
     /** A 280x280 PNG on the newest seeded question, which the summary keeps. */
     private void attachPicture(Agent agent, Conversation conv) throws IOException {
-        models.Message question = models.Message.find("conversation = ?1 AND role = ?2 ORDER BY createdAt DESC, id DESC",
+        Message question = Message.find("conversation = ?1 AND role = ?2 ORDER BY createdAt DESC, id DESC",
                 conv, MessageRole.USER.value).first();
         assertNotNull(question);
         var out = new ByteArrayOutputStream();
@@ -525,7 +529,7 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
 
     /** {@code /compact} as web chat runs it, on a thread with no transaction of its own, {@code sink} bound when given. */
     private static Commands.Result slashCompact(Agent agent, Conversation conv,
-                                                @org.jspecify.annotations.Nullable Consumer<String> sink)
+                                                @Nullable Consumer<String> sink)
             throws Exception {
         var result = new AtomicReference<Commands.Result>();
         var error = new AtomicReference<Exception>();

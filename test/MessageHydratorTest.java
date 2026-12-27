@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConversationService;
+import services.SessionCompactor;
 import services.TaskRunReports;
 import tools.SubagentSpawnTool;
 import utils.GsonHolder;
@@ -375,7 +376,7 @@ class MessageHydratorTest extends TransactionalUnitTest {
         var messages = MessageHydrator.buildMessages("SP", fresh).messages();
         assertEquals(List.of("system", "user", "assistant", "tool", "assistant"),
                 messages.stream().map(m -> m.role()).toList());
-        assertEquals(services.SessionCompactor.LEADING_USER_NOTE, messages.get(1).content());
+        assertEquals(SessionCompactor.LEADING_USER_NOTE, messages.get(1).content());
         assertEquals(MessageRole.ASSISTANT.value, messages.get(2).role());
     }
 
@@ -480,7 +481,7 @@ class MessageHydratorTest extends TransactionalUnitTest {
         // hydrator's elvis ?: USER fallback must kick in. Direct entity write
         // so the role string is not normalized.
         var conv = ConversationService.create(agent, "web", "user1");
-        var bogus = new models.Message();
+        var bogus = new Message();
         bogus.conversation = conv;
         bogus.role = "voice-of-god";
         bogus.content = "ignored";

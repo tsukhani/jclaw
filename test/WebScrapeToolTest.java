@@ -3,6 +3,7 @@ import agents.ToolRegistry;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.ScrapeJob;
+import models.ScrapeJobPage;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -669,7 +670,7 @@ class WebScrapeToolTest extends TransactionalUnitTest {
     /** Every page of the site recorded once and requested once, across both runs. */
     private void assertEveryPageReadOnce(Long id) {
         List<String> requested = SeparateTx.run(() -> {
-            List<models.ScrapeJobPage> rows = models.ScrapeJobPage.find("job.id = ?1", id).fetch();
+            List<ScrapeJobPage> rows = ScrapeJobPage.find("job.id = ?1", id).fetch();
             return rows.stream().map(p -> p.requestedUrl).toList();
         });
         assertEquals(13, requested.size(), requested.toString());

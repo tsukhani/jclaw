@@ -237,7 +237,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         if (OS.MAC.isCurrentOs()) {
             out.add(scratchDir(Path.of(System.getProperty("java.io.tmpdir")), "jf302-").resolve("podman.sock"));
         } else {
-            var uid = new com.sun.security.auth.module.UnixSystem().getUid();
+            var uid = new UnixSystem().getUid();
             var runtime = List.of(Path.of("/run/user/" + uid), Path.of("/run")).stream()
                     .filter(dir -> Files.isDirectory(dir) && Files.isWritable(dir)).findFirst();
             assumeTrue(runtime.isPresent(), "no folder under /run that this user can put a socket in");

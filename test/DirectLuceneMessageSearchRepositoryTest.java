@@ -1,4 +1,7 @@
+import memory.MemoryReembedService;
+import memory.MemoryVectorSettings;
 import models.Agent;
+import models.Memory;
 import models.Message;
 import models.MessageRole;
 import models.SubagentRun;
@@ -13,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
+import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
@@ -120,7 +124,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
 
     private Long seedMemory(Long agentId, String text) {
         return Tx.run(() -> {
-            var m = new models.Memory();
+            var m = new Memory();
             m.agent = Agent.findById(agentId);   // JCLAW-537: real FK
             m.text = text;
             m.save();
@@ -597,7 +601,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     // ─── Backfill: what it rebuilds, and when it decides to (JCLAW-966 / JCLAW-961) ───
 
     private Long seedMemory(Agent agent, String text) {
-        var m = new models.Memory();
+        var m = new Memory();
         m.agent = agent;
         m.text = text;
         m.category = "fact";
@@ -626,7 +630,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
             seedMemory(agent, "livefacttoken about the basement");
             return seedMemory(agent, "supersededfacttoken about the basement");
         });
-        Tx.run(() -> models.Memory.<models.Memory>findById(stale).supersede(999L));
+        Tx.run(() -> Memory.<Memory>findById(stale).supersede(999L));
 
         // Rebuild from scratch, exactly as a wiped index would on the next boot.
         LuceneIndexer.clear(LuceneIndexer.Scope.MEMORY);
@@ -670,19 +674,19 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         repo.init();
         Tx.run(() -> seedMemory(seedAgent("backfill-marker-" + System.nanoTime()), "markerfacttoken"));
 
-        services.ConfigService.set(memory.MemoryVectorSettings.KEY_MODEL, "nomic-embed-text");
+        ConfigService.set(MemoryVectorSettings.KEY_MODEL, "nomic-embed-text");
         try {
-            services.ConfigService.set("memory.jpa.vector.backfilledForModel", "nomic-embed-text");
-            assertTrue(memory.MemoryReembedService.upToDate(), "precondition: marker says up to date");
+            ConfigService.set("memory.jpa.vector.backfilledForModel", "nomic-embed-text");
+            assertTrue(MemoryReembedService.upToDate(), "precondition: marker says up to date");
 
             LuceneIndexer.clear(LuceneIndexer.Scope.MEMORY);
             repo.init();
 
-            assertFalse(memory.MemoryReembedService.upToDate(),
+            assertFalse(MemoryReembedService.upToDate(),
                     "a rebuilt MEMORY index must retire the marker so the operator is prompted");
         } finally {
-            services.ConfigService.delete(memory.MemoryVectorSettings.KEY_MODEL);
-            services.ConfigService.delete("memory.jpa.vector.backfilledForModel");
+            ConfigService.delete(MemoryVectorSettings.KEY_MODEL);
+            ConfigService.delete("memory.jpa.vector.backfilledForModel");
         }
     }
 
@@ -814,7 +818,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
             return new Seeded(a.id, b.id, List.of(a1, a3, a4), List.of(b1, b2), List.of(a2, b3));
         });
         Tx.run(() -> {
-            for (var id : s.superseded()) models.Memory.<models.Memory>findById(id).supersede(999L);
+            for (var id : s.superseded()) Memory.<Memory>findById(id).supersede(999L);
         });
         LuceneIndexer.clear(LuceneIndexer.Scope.MEMORY);
 
@@ -851,7 +855,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         long managed = Tx.run(() -> {
             repo.init();
             return JPA.em().unwrap(Session.class).getStatistics().getEntityKeys().stream()
-                    .filter(k -> models.Memory.class.getName().equals(((EntityKey) k).getEntityName()))
+                    .filter(k -> Memory.class.getName().equals(((EntityKey) k).getEntityName()))
                     .count();
         });
 

@@ -17,7 +17,10 @@ import services.ConversationService;
 import services.Tx;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -239,7 +242,7 @@ class McpAllowlistTest extends UnitTest {
         });
 
         var removed = Tx.run(() ->
-                McpAllowlist.sweepStaleGrants(java.util.Set.of("svc"), java.util.Set.of(runningId)));
+                McpAllowlist.sweepStaleGrants(Set.of("svc"), Set.of(runningId)));
 
         assertTrue(removed >= 2, "the finished subagent's row and the removed server's row, at least");
         Tx.run(() -> {
@@ -574,7 +577,7 @@ class McpAllowlistTest extends UnitTest {
 
     /** One registry tool per action of {@code server}; the empty action is the server-level handle. */
     private static List<ToolRegistry.Tool> mcpTools(String server, String... actions) {
-        var tools = new java.util.ArrayList<ToolRegistry.Tool>();
+        var tools = new ArrayList<ToolRegistry.Tool>();
         for (var action : actions) {
             var name = McpServer.toolName(server, action);
             tools.add(new ToolRegistry.Tool() {
@@ -584,7 +587,7 @@ class McpAllowlistTest extends UnitTest {
                 @Override public String category() { return "MCP"; }
                 @Override public String group() { return server; }
                 @Override public boolean isServerLevel() { return action.isEmpty(); }
-                @Override public java.util.Map<String, Object> parameters() { return java.util.Map.of(); }
+                @Override public Map<String, Object> parameters() { return Map.of(); }
                 @Override public String execute(String argsJson, Agent agent) { return ""; }
             });
         }
@@ -638,8 +641,8 @@ class McpAllowlistTest extends UnitTest {
         return AgentSkillAllowedTool.count("skillName = ?1", skillName);
     }
 
-    private static java.util.Set<Long> rowIds(String skillName) {
-        var ids = new java.util.HashSet<Long>();
+    private static Set<Long> rowIds(String skillName) {
+        var ids = new HashSet<Long>();
         for (Object row : AgentSkillAllowedTool.find("skillName = ?1", skillName).fetch()) {
             ids.add(((AgentSkillAllowedTool) row).id);
         }

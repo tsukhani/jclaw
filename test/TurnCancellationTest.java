@@ -87,7 +87,7 @@ class TurnCancellationTest extends UnitTest {
     @Test
     void actionsRunOffTheCancellingThread() throws Exception {
         var flag = new AtomicBoolean(false);
-        var name = new java.util.concurrent.atomic.AtomicReference<String>();
+        var name = new AtomicReference<String>();
         var ran = new CountDownLatch(1);
         try (var _ = TurnCancellation.register(flag, () -> {
             name.set(Thread.currentThread().getName());

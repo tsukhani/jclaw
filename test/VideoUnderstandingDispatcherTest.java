@@ -6,11 +6,14 @@ import agents.VisionAudioAssembler;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
+import mockwebserver3.MockResponse;
+import mockwebserver3.MockWebServer;
 import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
+import okio.Buffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,11 +32,13 @@ import services.video.VideoUnderstandingDispatcher.Strategy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -206,7 +211,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         // model configured in Settings is NOT consulted. Point a live dedicated model at a mock server
         // and assert the gemini-pro turn produces a native video_url part and never hits it.
         assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
-        try (var server = new mockwebserver3.MockWebServer()) {
+        try (var server = new MockWebServer()) {
             server.start();
             ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
             ConfigService.set("provider.openrouter.apiKey", "sk-test");
@@ -276,16 +281,16 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         // content-PARTS array, so the dedicated model's interpretation never reached it ("I don't see
         // a video"). The splice must keep a pure-text interpretation as a plain content STRING.
         assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
-        try (var server = new mockwebserver3.MockWebServer()) {
+        try (var server = new MockWebServer()) {
             server.start();
             ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
             ConfigService.set("provider.openrouter.apiKey", "sk-test");
             ConfigService.set("video.provider", "openrouter");
             ConfigService.set("video.model", "google/gemini-2.5-flash");
             ConfigService.clearCache();
-            server.enqueue(new mockwebserver3.MockResponse.Builder().code(200)
+            server.enqueue(new MockResponse.Builder().code(200)
                     .addHeader("Content-Type", "application/json")
-                    .body(new okio.Buffer().writeUtf8(
+                    .body(new Buffer().writeUtf8(
                             "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"A waterfall cascades into a green pool.\"}}]}"))
                     .build());
 
@@ -678,7 +683,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
             assertEquals(List.of(Map.of("type", "text", "text", SUMMARY)),
                     VideoUnderstandingDispatcher.dispatchAsText(att), "the stored summary, as before");
-            assertEquals(java.util.Arrays.asList(null, null), stored(att));
+            assertEquals(Arrays.asList(null, null), stored(att));
             assertEquals(List.of(Map.of("type", "text", "text", INTERPRETED)),
                     VideoUnderstandingDispatcher.dispatchAsText(reloaded(att)));
             assertEquals(2, server.getRequestCount());
@@ -894,7 +899,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
     /** The inline cap {@link #overCap} sets. */
     private static final long CAP_BYTES = 1024 * 1024;
 
-    private static <T> T overCap(java.util.function.Supplier<T> body) {
+    private static <T> T overCap(Supplier<T> body) {
         ConfigService.set("video.maxInlineMb", "1");
         ConfigService.clearCache();
         try {
@@ -910,7 +915,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
      * request with "A test pattern".
      */
     private static void captioning(WithServer body) throws Exception {
-        try (var server = new mockwebserver3.MockWebServer()) {
+        try (var server = new MockWebServer()) {
             server.start();
             ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
             ConfigService.set("provider.openrouter.apiKey", "sk-test");
@@ -920,9 +925,9 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             ConfigService.clearCache();
             ProviderRegistry.refresh();
             for (int i = 0; i < 4; i++) {
-                server.enqueue(new mockwebserver3.MockResponse.Builder().code(200)
+                server.enqueue(new MockResponse.Builder().code(200)
                         .addHeader("Content-Type", "application/json")
-                        .body(new okio.Buffer().writeUtf8("{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\","
+                        .body(new Buffer().writeUtf8("{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\","
                                 + "\"message\":{\"role\":\"assistant\",\"content\":\"A test pattern\"}}]}"))
                         .build());
             }
@@ -981,7 +986,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
     private static List<String> stored(MessageAttachment att) {
         var row = JPA.em().createQuery("SELECT a.videoInterpretation, a.videoInterpretationModel FROM MessageAttachment a"
                 + " WHERE a.id = :id", Object[].class).setParameter("id", att.id).getSingleResult();
-        return java.util.Arrays.asList((String) row[0], (String) row[1]);
+        return Arrays.asList((String) row[0], (String) row[1]);
     }
 
     /** {@code att} as a later turn loads it, from the database. */
@@ -1019,7 +1024,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
     }
 
     private interface WithServer {
-        void run(mockwebserver3.MockWebServer server) throws Exception;
+        void run(MockWebServer server) throws Exception;
     }
 
     /** {@code body} with a dedicated video model set, on a server answering each request with {@link #WATERFALL}. */
@@ -1029,7 +1034,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
     /** {@code body} with a dedicated video model set, on a server answering its requests with {@code replies} in turn. */
     private static void interpreting(List<String> replies, WithServer body) throws Exception {
-        try (var server = new mockwebserver3.MockWebServer()) {
+        try (var server = new MockWebServer()) {
             server.start();
             ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
             ConfigService.set("provider.openrouter.apiKey", "sk-test");
@@ -1037,9 +1042,9 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             ConfigService.set("video.model", "google/gemini-2.5-flash");
             ConfigService.clearCache();
             for (var reply : replies) {
-                server.enqueue(new mockwebserver3.MockResponse.Builder().code(200)
+                server.enqueue(new MockResponse.Builder().code(200)
                         .addHeader("Content-Type", "application/json")
-                        .body(new okio.Buffer().writeUtf8("{\"choices\":[{\"message\":{\"role\":\"assistant\","
+                        .body(new Buffer().writeUtf8("{\"choices\":[{\"message\":{\"role\":\"assistant\","
                                 + "\"content\":\"" + reply + "\"}}]}"))
                         .build());
             }

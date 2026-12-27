@@ -10,9 +10,12 @@ import services.printing.RawSocketClient;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
@@ -74,7 +77,7 @@ class PrintBackendTest extends UnitTest {
         });
     }
 
-    private static void ack(java.io.OutputStream out) throws IOException {
+    private static void ack(OutputStream out) throws IOException {
         out.write(0);
         out.flush();
     }
@@ -260,7 +263,7 @@ class PrintBackendTest extends UnitTest {
     @Test
     void reachabilityDistinguishesAListeningPortFromAClosedOne() throws Exception {
         int port;
-        try (var server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+        try (var server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             port = server.getLocalPort();
             assertTrue(PrinterDiscovery.reachable("127.0.0.1", port),
                     "a listening socket must read as reachable");
@@ -312,7 +315,7 @@ class PrintBackendTest extends UnitTest {
 
             var printer = PrinterDiscovery.direct("127.0.0.1", server.getLocalPort(),
                     PrintProtocol.RAW);
-            var outcome = services.printing.PrintDispatcher.print(printer, "job", "tester",
+            var outcome = PrintDispatcher.print(printer, "job", "tester",
                     "application/pdf", "x".getBytes(StandardCharsets.UTF_8),
                     new JobAttributes("two-sided-long-edge", "monochrome", null));
 
@@ -338,7 +341,7 @@ class PrintBackendTest extends UnitTest {
 
             var printer = PrinterDiscovery.direct("127.0.0.1", server.getLocalPort(),
                     PrintProtocol.RAW);
-            var outcome = services.printing.PrintDispatcher.print(printer, "job", "tester",
+            var outcome = PrintDispatcher.print(printer, "job", "tester",
                     "application/pdf", "x".getBytes(StandardCharsets.UTF_8),
                     JobAttributes.DEFAULTS);
 
@@ -372,7 +375,7 @@ class PrintBackendTest extends UnitTest {
         // a first-wins merge would pick differently between scans.
         for (var order : List.of(List.of(ipp, raw, lpd), List.of(lpd, raw, ipp),
                 List.of(raw, lpd, ipp))) {
-            var merged = new java.util.LinkedHashMap<String, DiscoveredPrinter>();
+            var merged = new LinkedHashMap<String, DiscoveredPrinter>();
             for (var p : order) {
                 merged.merge(p.host(), p,
                         (a, b) -> a.protocol().ordinal() <= b.protocol().ordinal() ? a : b);
@@ -407,7 +410,7 @@ class PrintBackendTest extends UnitTest {
     void discoveryDegradesToEmptyRatherThanThrowing() {
         // CI and containers routinely have no multicast route. "No printers found"
         // is the honest answer there; a stack trace would suggest a bug.
-        assertNotNull(PrinterDiscovery.discover(java.time.Duration.ofMillis(50)));
+        assertNotNull(PrinterDiscovery.discover(Duration.ofMillis(50)));
     }
 
     // ─── Reach, and what the failure says (JCLAW-1229) ───

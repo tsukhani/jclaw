@@ -1,10 +1,13 @@
 import agents.ToolRegistry;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import services.AgentService;
 import services.transcription.FfmpegProbe;
 import services.tts.VoiceNoteEncoder;
 import tools.GenerateAudioTool;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.List;
 import java.util.Map;
 
@@ -130,7 +133,7 @@ class GenerateAudioToolTest extends TransactionalUnitTest {
     private static byte[] silentWav() {
         int sampleRate = 16000;
         int dataLen = sampleRate * 3 * 2;
-        var buf = java.nio.ByteBuffer.allocate(44 + dataLen).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        var buf = ByteBuffer.allocate(44 + dataLen).order(ByteOrder.LITTLE_ENDIAN);
         buf.put("RIFF".getBytes()).putInt(36 + dataLen).put("WAVE".getBytes());
         buf.put("fmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) 1)
                 .putInt(sampleRate).putInt(sampleRate * 2).putShort((short) 2).putShort((short) 16);
@@ -187,7 +190,7 @@ class GenerateAudioToolTest extends TransactionalUnitTest {
     /** Skip the codec assertions where ffmpeg is absent (CI images without it) —
      *  the fallback behavior is covered separately and is what runs there. */
     private static void assumeFfmpeg() {
-        org.junit.jupiter.api.Assumptions.assumeTrue(FfmpegProbe.probe().available(),
+        Assumptions.assumeTrue(FfmpegProbe.probe().available(),
                 "ffmpeg not available; codec selection is untestable here");
     }
 

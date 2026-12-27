@@ -1,9 +1,11 @@
 import com.google.gson.JsonParseException;
 import memory.CoreMemoryCapMigration;
 import memory.MemoryCategory;
+import memory.MemoryProvenance;
 import memory.MemoryStoreFactory;
 import models.Agent;
 import models.Memory;
+import models.MemoryAuthorType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -94,7 +96,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
         for (int i = 0; i <= cap(); i++) {
             MemoryStoreFactory.get().storeDeferred(agentId(), "A guest's core note number %d".formatted(i),
                     MemoryCategory.CORE.label, 0.9, null,
-                    memory.MemoryProvenance.extractor("m", models.MemoryAuthorType.GUEST_TURN));
+                    MemoryProvenance.extractor("m", MemoryAuthorType.GUEST_TURN));
         }
 
         var s = CoreMemoryCapMigration.status(agentId());

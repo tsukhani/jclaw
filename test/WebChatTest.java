@@ -8,6 +8,8 @@ import services.ConversationService;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
 
 class WebChatTest extends TransactionalUnitTest {
 
@@ -84,10 +86,10 @@ class WebChatTest extends TransactionalUnitTest {
         assertEquals("call-1", messages.get(2).toolResults);
     }
 
-    private static void deleteDir(java.nio.file.Path dir) {
+    private static void deleteDir(Path dir) {
         if (!Files.exists(dir)) return;
         try (var walk = Files.walk(dir)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
                 try { Files.delete(p); } catch (IOException _) {}
             });
         } catch (IOException _) {}

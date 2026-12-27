@@ -1,4 +1,6 @@
 import com.google.gson.JsonParser;
+import jobs.ToolRegistrationJob;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Message;
 import models.SubagentRun;
@@ -50,8 +52,8 @@ class AcpHarnessConfigValidationTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         EventLogger.clear();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
-        new jobs.ToolRegistrationJob().doJob();
+        ProviderRegistry.refresh();
+        new ToolRegistrationJob().doJob();
 
         // Fake harness: emit a fixed marker, then echo stdin (the task) through.
         harness = Files.createTempFile("jclaw-acp-cfg-harness-", ".sh");
@@ -165,7 +167,7 @@ class AcpHarnessConfigValidationTest extends TransactionalUnitTest {
         ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "pi");
         ConfigService.set("provider.acp-test-prov.baseUrl", "http://127.0.0.1:1/v1");
         ConfigService.set("provider.acp-test-prov.apiKey", "k");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         var parent = grantedAgent("p-acp-model-pi-endpoint");
         commitAndReopen();
 

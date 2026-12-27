@@ -1,9 +1,12 @@
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.SkillPromotionService;
 import services.SkillVaultConverter;
+import utils.GsonHolder;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -24,7 +27,7 @@ class BundledSkillsFormatTest extends UnitTest {
                 var converted = SkillVaultConverter.convert(dir);
                 boolean rewritten = converted.files().values().stream().anyMatch(o -> o.text() != null);
                 if (converted.conversion().changed() || rewritten || !converted.conversion().checks().isEmpty()) {
-                    changed.add(dir.getFileName() + ": " + utils.GsonHolder.GSON.toJson(converted.conversion()));
+                    changed.add(dir.getFileName() + ": " + GsonHolder.GSON.toJson(converted.conversion()));
                 }
             }
         }
@@ -51,14 +54,14 @@ class BundledSkillsFormatTest extends UnitTest {
                         for (var file : walk.filter(Files::isRegularFile).toList()) {
                             var to = unwrapped.resolve(references.relativize(file).toString());
                             Files.createDirectories(to.getParent());
-                            Files.copy(file, to, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);
+                            Files.copy(file, to, StandardCopyOption.COPY_ATTRIBUTES);
                         }
                     }
                     for (var moved : SkillVaultConverter.convert(unwrapped).conversion().moved()) {
                         if (moved.to().startsWith("tools/")) tools.add(dir.getFileName() + ": references/" + moved.from());
                     }
                 } finally {
-                    services.SkillPromotionService.deleteRecursive(unwrapped.getParent());
+                    SkillPromotionService.deleteRecursive(unwrapped.getParent());
                 }
             }
         }

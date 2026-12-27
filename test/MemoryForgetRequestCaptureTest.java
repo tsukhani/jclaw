@@ -10,6 +10,9 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import utils.CircuitBreaker;
 
+import java.util.Arrays;
+import java.util.stream.Collectors;
+
 /**
  * JCLAW-1048: a forget must not leave behind a memory of having been asked.
  *
@@ -69,9 +72,9 @@ class MemoryForgetRequestCaptureTest extends TransactionalUnitTest {
     }
 
     private static MemoryAutoCapture.Extractor extractorReturning(String... texts) {
-        var memories = java.util.Arrays.stream(texts)
+        var memories = Arrays.stream(texts)
                 .map("{\"text\":\"%s\",\"category\":\"preference\",\"importance\":0.7}"::formatted)
-                .collect(java.util.stream.Collectors.joining(","));
+                .collect(Collectors.joining(","));
         var json = "{\"memories\":[%s]}".formatted(memories);
         return _ -> json;
     }

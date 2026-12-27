@@ -5,6 +5,7 @@ import channels.SlackInbound;
 import channels.TelegramChannel;
 import com.google.gson.JsonObject;
 import models.Agent;
+import models.Conversation;
 import models.DeliveredMessage;
 import models.Message;
 import models.Notification;
@@ -121,15 +122,15 @@ class DeliveryDispatcherTest extends UnitTest {
     @Test
     void dispatchWebWritesMessageToParentChainRoot() {
         var parent = createAgent("ds-web-parent");
-        var rootConv = Tx.run(() -> services.ConversationService.create(parent, "web", "admin"));
+        var rootConv = Tx.run(() -> ConversationService.create(parent, "web", "admin"));
         var result = Tx.run(() -> DeliveryDispatcher.dispatch(parent, "web", "ignored", "live progress 42%"));
         assertTrue(result.ok(), "web dispatch must succeed when an active conversation exists, got: " + result.reason());
         // Verify the message landed on the root conversation with the right
         // shape (USER role, messageKind="subagent_send", metadata source).
-        var msgs = Tx.run(() -> models.Message.find(
+        var msgs = Tx.run(() -> Message.find(
                 "conversation = ?1 ORDER BY id ASC", rootConv).fetch());
         assertEquals(1, msgs.size(), "exactly one message appended to the root conversation");
-        var msg = (models.Message) msgs.get(0);
+        var msg = (Message) msgs.get(0);
         assertEquals("user", msg.role, "web routing writes USER-role so the chat UI shows it");
         assertEquals("live progress 42%", msg.content);
         assertEquals("subagent_send", msg.messageKind,
@@ -144,8 +145,8 @@ class DeliveryDispatcherTest extends UnitTest {
         var parent = createAgent("ds-web-walkup-p");
         var child = createAgent("ds-web-walkup-c");
         var rootId = Tx.run(() -> {
-            var rootConv = services.ConversationService.create(parent, "web", "admin");
-            var childConv = services.ConversationService.create(child, "web", "admin");
+            var rootConv = ConversationService.create(parent, "web", "admin");
+            var childConv = ConversationService.create(child, "web", "admin");
             childConv.parentConversation = rootConv;
             childConv.save();
             return rootConv.id;
@@ -154,12 +155,12 @@ class DeliveryDispatcherTest extends UnitTest {
         // root (parent's conversation) and write there, not the child's.
         var result = Tx.run(() -> DeliveryDispatcher.dispatch(child, "web", "ignored", "from subagent"));
         assertTrue(result.ok(), "web dispatch from subagent chain must succeed, got: " + result.reason());
-        var rootConv = Tx.run(() -> (models.Conversation) models.Conversation.findById(rootId));
-        var msgs = Tx.run(() -> models.Message.find(
+        var rootConv = Tx.run(() -> (Conversation) Conversation.findById(rootId));
+        var msgs = Tx.run(() -> Message.find(
                 "conversation = ?1 ORDER BY id ASC", rootConv).fetch());
         assertEquals(1, msgs.size(),
                 "message landed on the parent-chain root, not the child conversation");
-        assertEquals("from subagent", ((models.Message) msgs.get(0)).content);
+        assertEquals("from subagent", ((Message) msgs.get(0)).content);
     }
 
     @Test
@@ -167,8 +168,8 @@ class DeliveryDispatcherTest extends UnitTest {
         var parent = createAgent("ds-web-cue-p");
         var child = createAgent("ds-web-cue-c");
         var ids = Tx.run(() -> {
-            var rootConv = services.ConversationService.create(parent, "web", "admin");
-            var childConv = services.ConversationService.create(child, "web", "admin");
+            var rootConv = ConversationService.create(parent, "web", "admin");
+            var childConv = ConversationService.create(child, "web", "admin");
             childConv.parentConversation = rootConv;
             childConv.save();
             return new long[] {rootConv.id, childConv.id};

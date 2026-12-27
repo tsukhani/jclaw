@@ -2,6 +2,8 @@ import channels.TelegramOutboundPlanner;
 import org.junit.jupiter.api.Test;
 import services.AgentService;
 
+import java.util.List;
+
 /**
  * Unit coverage for the JCLAW-93 outbound planner. Focus: the link-detection
  * regex, image-vs-document extension split, text/file segment ordering, and
@@ -67,8 +69,8 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         // API URL) emits absolute /api/agents/{id}/files/{name} paths. The
         // planner should recognize that shape and pull the filename out so it
         // can upload natively to Telegram instead of leaving the link broken.
-        var agent = services.AgentService.create("planner-api-url", "openrouter", "gpt-4.1");
-        services.AgentService.writeWorkspaceFile(agent.name, "screenshot-42.png", "fake-bytes");
+        var agent = AgentService.create("planner-api-url", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "screenshot-42.png", "fake-bytes");
 
         var md = "[screenshot](/api/agents/99/files/screenshot-42.png) from the page.";
         var segments = TelegramOutboundPlanner.plan(md, agent.name);
@@ -277,7 +279,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
 
     /** Return the single FileSegment in {@code segments}, failing if not exactly one. */
     private static TelegramOutboundPlanner.FileSegment onlyFileSegment(
-            java.util.List<TelegramOutboundPlanner.Segment> segments) {
+            List<TelegramOutboundPlanner.Segment> segments) {
         var files = segments.stream()
                 .filter(s -> s instanceof TelegramOutboundPlanner.FileSegment)
                 .map(s -> (TelegramOutboundPlanner.FileSegment) s)
@@ -482,7 +484,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
     // ── JCLAW-365: media-group coalescing ──
 
     /** Count MediaGroupSegments in {@code segments}. */
-    private static long mediaGroupCount(java.util.List<TelegramOutboundPlanner.Segment> segments) {
+    private static long mediaGroupCount(List<TelegramOutboundPlanner.Segment> segments) {
         return segments.stream()
                 .filter(s -> s instanceof TelegramOutboundPlanner.MediaGroupSegment)
                 .count();
@@ -490,7 +492,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
 
     /** The single MediaGroupSegment in {@code segments}, failing if not exactly one. */
     private static TelegramOutboundPlanner.MediaGroupSegment onlyMediaGroup(
-            java.util.List<TelegramOutboundPlanner.Segment> segments) {
+            List<TelegramOutboundPlanner.Segment> segments) {
         var groups = segments.stream()
                 .filter(s -> s instanceof TelegramOutboundPlanner.MediaGroupSegment)
                 .map(s -> (TelegramOutboundPlanner.MediaGroupSegment) s)

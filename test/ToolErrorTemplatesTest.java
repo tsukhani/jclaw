@@ -9,6 +9,7 @@ import utils.ToolErrorTemplates;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Set;
 
 /**
  * JCLAW-1132: the tool-error seam, and the two couplings a converted tool inherits from it —
@@ -166,7 +167,7 @@ class ToolErrorTemplatesTest extends UnitTest {
         var unreachable = ToolErrorTemplates.webHostUnreachable("https://x.test:81/a", "Connection refused");
         var timedOut = ToolErrorTemplates.webTimedOut("https://x.test/a", 30);
 
-        assertEquals(3, java.util.Set.of(unresolved.code(), unreachable.code(), timedOut.code()).size(),
+        assertEquals(3, Set.of(unresolved.code(), unreachable.code(), timedOut.code()).size(),
                 "three failures whose remedies differ must not share a code");
         assertTrue(ToolErrorTemplates.render(unresolved).contains("Do not retry the same URL"));
         assertTrue(ToolErrorTemplates.render(timedOut).contains("Retry once"));

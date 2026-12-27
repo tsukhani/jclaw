@@ -1,4 +1,5 @@
 import agents.AgentRouter;
+import agents.SkillLoader;
 import agents.SystemPromptAssembler;
 import agents.ToolRegistry;
 import channels.SlackChannel;
@@ -6,6 +7,8 @@ import channels.TelegramChannel;
 import channels.WhatsAppCloudApiParser;
 import com.google.gson.JsonParser;
 import jobs.DefaultConfigJob;
+import jobs.ToolRegistrationJob;
+import memory.MemoryStoreFactory;
 import models.AgentBinding;
 import models.Task;
 import org.junit.jupiter.api.AfterAll;
@@ -20,6 +23,8 @@ import services.EventLogger;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -40,7 +45,7 @@ class IntegrationTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         cleanupTestAgents();
         ConfigService.clearCache();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
     }
 
     @AfterEach
@@ -239,7 +244,7 @@ class IntegrationTest extends TransactionalUnitTest {
         var agent = AgentService.create("memory-agent", "openrouter", "gpt-4.1");
 
         // Store a memory
-        var store = memory.MemoryStoreFactory.get();
+        var store = MemoryStoreFactory.get();
         store.store(String.valueOf(agent.id), "User prefers dark mode interfaces", "preference");
 
         // JF-152: recalled beside the system prompt, for the turn's trailing message
@@ -259,8 +264,8 @@ class IntegrationTest extends TransactionalUnitTest {
         // Create a skill file in the agent's workspace
         var skillDir = AgentService.workspacePath("skill-agent").resolve("skills").resolve("coding");
         try {
-            java.nio.file.Files.createDirectories(skillDir);
-            java.nio.file.Files.writeString(skillDir.resolve("SKILL.md"), """
+            Files.createDirectories(skillDir);
+            Files.writeString(skillDir.resolve("SKILL.md"), """
                     ---
                     name: coding
                     description: Help with code review and writing
@@ -268,9 +273,9 @@ class IntegrationTest extends TransactionalUnitTest {
                     # Coding Skill
                     Review code carefully.
                     """);
-        } catch (java.io.IOException e) { fail(e); }
+        } catch (IOException e) { fail(e); }
 
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
         var assembled = SystemPromptAssembler.assemble(agent, "review my code");
         assertTrue(assembled.systemPrompt().contains("<available_skills>"));
         assertTrue(assembled.systemPrompt().contains("coding"));
@@ -344,10 +349,10 @@ class IntegrationTest extends TransactionalUnitTest {
         }
     }
 
-    private static void deleteDir(java.nio.file.Path dir) {
+    private static void deleteDir(Path dir) {
         if (!Files.exists(dir)) return;
         try (var walk = Files.walk(dir)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
                 try { Files.delete(p); } catch (IOException _) {}
             });
         } catch (IOException _) {}

@@ -1,5 +1,6 @@
 import memory.MemoryCategory;
 import memory.MemoryForgetLog;
+import memory.MemoryStore;
 import memory.MemoryStoreFactory;
 import models.Agent;
 import org.junit.jupiter.api.AfterEach;
@@ -9,6 +10,8 @@ import play.test.Fixtures;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.MessageSearchTestHooks;
 import tools.MemoryTool;
+
+import java.util.List;
 
 /**
  * JCLAW-1049: forget must find the memory the operator meant.
@@ -64,7 +67,7 @@ class MemoryForgetMatchTest extends TransactionalUnitTest {
         MemoryStoreFactory.get().store(String.valueOf(agent.id), text, MemoryCategory.FACT.label, 0.6);
     }
 
-    private java.util.List<String> remaining() {
+    private List<String> remaining() {
         return MemoryStoreFactory.get().list(String.valueOf(agent.id)).stream()
                 .map(m -> m.text()).toList();
     }
@@ -141,10 +144,10 @@ class MemoryForgetMatchTest extends TransactionalUnitTest {
     }
 
     /** Delegates everything except the query-format semantic leg, which returns the seeded rows. */
-    private record SemanticStub(memory.MemoryStore delegate, java.util.List<Long> ids)
-            implements memory.MemoryStore {
+    private record SemanticStub(MemoryStore delegate, List<Long> ids)
+            implements MemoryStore {
         @Override
-        public java.util.List<Long> semanticMatchesForQuery(String a, String q, int l, double c) {
+        public List<Long> semanticMatchesForQuery(String a, String q, int l, double c) {
             return ids;
         }
 
@@ -154,7 +157,7 @@ class MemoryForgetMatchTest extends TransactionalUnitTest {
         }
 
         @Override
-        public java.util.List<MemoryEntry> search(String a, String q, int l) {
+        public List<MemoryEntry> search(String a, String q, int l) {
             return delegate.search(a, q, l);
         }
 
@@ -164,7 +167,7 @@ class MemoryForgetMatchTest extends TransactionalUnitTest {
         }
 
         @Override
-        public java.util.List<MemoryEntry> list(String a) {
+        public List<MemoryEntry> list(String a) {
             return delegate.list(a);
         }
 

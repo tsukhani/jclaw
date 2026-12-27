@@ -7,10 +7,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import play.Play;
 import play.mvc.Http;
 import play.test.FunctionalTest;
+import services.AttachmentService;
+import services.ConversationService;
 import services.Tx;
 
 import java.io.ByteArrayInputStream;
@@ -24,6 +27,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * JCLAW-764/765 — the AD-1 provenance gate, AD-3 fail-closed resolution, and the
@@ -135,13 +139,13 @@ class ApiAppInvokeControllerTest extends FunctionalTest {
         assertTrue(getContent(r).contains(expectedCode));
     }
 
-    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> failClosedManifests() {
-        return java.util.stream.Stream.of(
-                org.junit.jupiter.params.provider.Arguments.of("no_agent",
+    static Stream<Arguments> failClosedManifests() {
+        return Stream.of(
+                Arguments.of("no_agent",
                         "{\"name\":\"NoAgent\",\"version\":\"1.0.0\"}"),
-                org.junit.jupiter.params.provider.Arguments.of("unknown_agent",
+                Arguments.of("unknown_agent",
                         "{\"name\":\"Ghost\",\"version\":\"1.0.0\",\"agent\":\"999999999\"}"),
-                org.junit.jupiter.params.provider.Arguments.of("bad_agent",
+                Arguments.of("bad_agent",
                         "{\"name\":\"Bad\",\"version\":\"1.0.0\",\"agent\":\"not-a-number\"}"));
     }
 
@@ -346,10 +350,10 @@ class ApiAppInvokeControllerTest extends FunctionalTest {
      *  copy; reattach them via reflection or every custom request is unauthenticated (401). */
     private static void attachSavedCookies(Http.Request req) {
         try {
-            var f = play.test.FunctionalTest.class.getDeclaredField("savedCookies");
+            var f = FunctionalTest.class.getDeclaredField("savedCookies");
             f.setAccessible(true);
             @SuppressWarnings("unchecked")
-            var cookies = (java.util.Map<String, Http.Cookie>) f.get(null);
+            var cookies = (Map<String, Http.Cookie>) f.get(null);
             if (cookies != null) req.cookies = cookies;
         } catch (Exception _) {
             // field may shift across play versions — an unauthenticated request surfaces as 401.
@@ -369,9 +373,9 @@ class ApiAppInvokeControllerTest extends FunctionalTest {
                                            String filename, String mime, byte[] bytes) {
         return Tx.run(() -> {
             Agent agent = Agent.findById(agentId);
-            Conversation conv = services.ConversationService.create(agent, channelType, peerId);
-            Message msg = services.ConversationService.appendAssistantMessage(conv, "here is your file", null);
-            MessageAttachment att = services.AttachmentService.persistGeneratedAttachment(
+            Conversation conv = ConversationService.create(agent, channelType, peerId);
+            Message msg = ConversationService.appendAssistantMessage(conv, "here is your file", null);
+            MessageAttachment att = AttachmentService.persistGeneratedAttachment(
                     agent, msg, bytes, mime, null, filename);
             return att.uuid;
         });

@@ -1,6 +1,7 @@
 import agents.AgentRunner;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpServer;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import models.Agent;
@@ -17,6 +18,7 @@ import services.ConversationService;
 import services.Tx;
 import utils.CircuitBreakers;
 
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -39,14 +41,14 @@ class FirstCallUsageTest extends TransactionalUnitTest {
 
     private final AtomicInteger calls = new AtomicInteger();
     private volatile List<String> replies = THREE_CALLS;
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private String provider;
 
     @BeforeEach
     void setUp() throws Exception {
         ToolRegistryFixture.canonicalForTest();
         provider = "first-call-" + UUID.randomUUID().toString().substring(0, 8);
-        llmServer = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         // The reply is chosen by how many tool results the request carries, so a stray call cannot shift the sequence.
         llmServer.createContext("/chat/completions", exchange -> {
             var request = JsonParser.parseString(

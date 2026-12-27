@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.time.Instant;
 
@@ -76,7 +77,7 @@ class ApiTasksControllerResetStatsTest extends FunctionalTest {
     // === Seeding ===
 
     private static void seed(Runnable body) {
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             body.run();
             return null;
         });

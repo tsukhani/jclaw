@@ -8,6 +8,7 @@ import com.hp.jipp.model.Types;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 
@@ -41,7 +42,7 @@ class ApiPrintersControllerTest extends FunctionalTest {
         assertIsOk(resp);
     }
 
-    private static play.mvc.Http.Response putJson(String url, String json) {
+    private static Response putJson(String url, String json) {
         return PUT(url, "application/json", json);
     }
 
@@ -219,7 +220,7 @@ class ApiPrintersControllerTest extends FunctionalTest {
     }
 
     /** The status with the error's code and message, or with the whole body when it is no error. */
-    private static String describe(play.mvc.Http.Response resp) {
+    private static String describe(Response resp) {
         var body = getContent(resp);
         var json = JsonParser.parseString(body).getAsJsonObject();
         return json.has("code")

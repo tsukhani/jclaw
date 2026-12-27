@@ -1,6 +1,7 @@
 import memory.JpaMemoryStore;
 import memory.MemoryAutoCapture;
 import memory.MemoryStoreFactory;
+import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,7 +56,7 @@ class MemoryAutoCaptureDeferredEmbeddingTest extends TransactionalUnitTest {
 
     /** Create a real agent — memories carry a real FK (JCLAW-537). */
     private String agentId(String name) {
-        var a = new models.Agent();
+        var a = new Agent();
         a.name = name;
         a.modelProvider = "openrouter";
         a.modelId = "gpt-4.1";

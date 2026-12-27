@@ -3,6 +3,7 @@ package services.database;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import memory.graph.GraphStore;
+import org.h2.engine.Constants;
 import org.hibernate.JDBCException;
 import org.hibernate.Session;
 import org.jspecify.annotations.Nullable;
@@ -605,7 +606,7 @@ public final class DatabaseService {
                 sizeOf(data.resolve(H2Maintenance.DATA_FILE)), sizeOf(data.resolve(H2Maintenance.TRACE_FILE)),
                 sizeOf(data.resolve(H2Maintenance.PRE_RESTORE_FILE)),
                 manifest == null ? 0 : manifest.intermediateBytes(),
-                freeBytes(data), org.h2.engine.Constants.FULL_VERSION,
+                freeBytes(data), Constants.FULL_VERSION,
                 health.probeMs(), DbPoolStats.snapshot().orElse(null),
                 health.trace().last24h(), health.trace().last7d(), first == null ? null : first.toString(),
                 newest == null ? null : newest.createdAt(), age,

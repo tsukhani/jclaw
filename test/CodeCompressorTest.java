@@ -1,6 +1,7 @@
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Test;
@@ -595,7 +596,7 @@ class CodeCompressorTest extends UnitTest {
             }
         };
         capture.start();
-        var logger = (org.apache.logging.log4j.core.Logger) LogManager.getLogger("play");
+        var logger = (Logger) LogManager.getLogger("play");
         logger.addAppender(capture);
         try {
             compressor.compress(broken, Language.JAVA);

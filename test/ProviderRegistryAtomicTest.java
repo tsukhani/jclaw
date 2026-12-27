@@ -1,3 +1,5 @@
+import llm.OllamaProvider;
+import llm.OpenAiProvider;
 import llm.ProviderRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -5,6 +7,7 @@ import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConfigService;
 
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -102,7 +105,7 @@ class ProviderRegistryAtomicTest extends UnitTest {
 
         var provider = ProviderRegistry.get("ollama-local");
         assertNotNull(provider, "ollama-local should be registered after refresh");
-        assertInstanceOf(llm.OllamaProvider.class, provider,
+        assertInstanceOf(OllamaProvider.class, provider,
                 "ollama-local must route through OllamaProvider via the substring match");
         assertEquals("http://localhost:11434/v1", provider.config().baseUrl());
     }
@@ -126,7 +129,7 @@ class ProviderRegistryAtomicTest extends UnitTest {
 
         var provider = ProviderRegistry.get("registry-compat");
         assertNotNull(provider, "a provider must register when both keys are non-blank");
-        assertInstanceOf(llm.OpenAiProvider.class, provider,
+        assertInstanceOf(OpenAiProvider.class, provider,
                 "a name LlmProvider's factory does not know falls back to OpenAiProvider");
         assertEquals("http://127.0.0.1:1/v1", provider.config().baseUrl());
     }
@@ -175,7 +178,7 @@ class ProviderRegistryAtomicTest extends UnitTest {
     private static void forceColdStart() throws Exception {
         var cacheField = ProviderRegistry.class.getDeclaredField("cache");
         cacheField.setAccessible(true);
-        cacheField.set(null, java.util.Map.of());
+        cacheField.set(null, Map.of());
         var lastRefreshField = ProviderRegistry.class.getDeclaredField("lastRefresh");
         lastRefreshField.setAccessible(true);
         lastRefreshField.setLong(null, 0L);

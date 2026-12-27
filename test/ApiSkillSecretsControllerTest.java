@@ -1,4 +1,7 @@
+import agents.SkillLoader;
+import agents.ToolRegistry;
 import com.google.errorprone.annotations.MustBeClosed;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.AgentAccess;
@@ -7,7 +10,9 @@ import controllers.RequestPrincipal;
 import jobs.CredentialEncryptionJob;
 import models.Agent;
 import models.AgentSkillConfig;
+import models.AgentToolConfig;
 import models.SkillSecret;
+import models.SkillSetting;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,19 +23,33 @@ import play.test.FunctionalTest;
 import services.AgentService;
 import services.EventLogger;
 import services.KeptSkillFiles;
+import services.SkillPromotionService;
+import services.SkillSecrets;
+import services.SkillSecrets.Capture;
+import services.SkillVaultConverter;
 import services.Tx;
 import services.secrets.SecretGrant;
 import services.secrets.SecretGrants;
+import utils.AppClock;
 import utils.CredentialCipher;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.sql.Connection;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -244,11 +263,11 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("SKILL.md"), "---\nname: " + skill + "\ndescription: test skill\n---\n# " + skill
                 + "\n\n## Secrets\n\n```secrets\n" + lines + "```\n\nUse `$API_KEY` in each call.\n");
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
     }
 
     private List<String> offeredSkills() {
-        return Tx.run(() -> agents.SkillLoader.loadSkills(agentName).stream().map(s -> s.name()).sorted().toList());
+        return Tx.run(() -> SkillLoader.loadSkills(agentName).stream().map(s -> s.name()).sorted().toList());
     }
 
     private String missingOf(String skill) {
@@ -571,7 +590,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     void aSkillWithoutTheBlockDeclaresNothingAndIsRunnable() throws Exception {
         var dir = AgentService.workspacePath(agentName).resolve("skills/demo");
         Files.writeString(dir.resolve("SKILL.md"), "---\nname: demo\ndescription: test skill\n---\n# demo\n");
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
         var body = json(GET(base()));
         assertEquals("[]", body.get("expected").toString());
         assertEquals("[]", body.get("missing").toString());
@@ -675,8 +694,8 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     void aChangedRuleClearsWhenTheValueWasLastRenewed() {
         seedPassword();
         assertIsOk(put("SESSION_KEY", "{\"hosts\":[\"api.example.com\"],\"capture\":" + RULE + "}"));
-        assertTrue(Tx.run(() -> services.SkillSecrets.storeCaptured(Agent.findById(agentId), "demo",
-                "SESSION_KEY", services.SkillSecrets.Capture.of("POST", "/v1/sessions/current", "json", "session",
+        assertTrue(Tx.run(() -> SkillSecrets.storeCaptured(Agent.findById(agentId), "demo",
+                "SESSION_KEY", Capture.of("POST", "/v1/sessions/current", "json", "session",
                         "DEMO_PASSWORD", "form password"), "fake-captured-session-jf374")));
         assertFalse(listedSecret("SESSION_KEY").get("renewedAt").isJsonNull());
 
@@ -697,18 +716,18 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     void aValueTypedAfterACaptureInOneSessionMovesWhenItWasSet() {
         seedPassword();
         assertIsOk(put("SESSION_KEY", "{\"hosts\":[\"api.example.com\"],\"capture\":" + RULE + "}"));
-        var captured = java.time.Instant.parse("2026-11-13T09:00:00Z");
-        var typed = java.time.Instant.parse("2026-11-13T10:00:00Z");
+        var captured = Instant.parse("2026-11-13T09:00:00Z");
+        var typed = Instant.parse("2026-11-13T10:00:00Z");
         Tx.run(() -> {
             Agent owner = Agent.findById(agentId);
-            var rule = services.SkillSecrets.Capture.of("POST", "/v1/sessions/current", "json", "session", "DEMO_PASSWORD",
+            var rule = Capture.of("POST", "/v1/sessions/current", "json", "session", "DEMO_PASSWORD",
                     "form password");
-            utils.AppClock.runWith(java.time.Clock.fixed(captured, java.time.ZoneOffset.UTC), () -> {
-                services.SkillSecrets.storeCaptured(owner, "demo", "SESSION_KEY", rule, "fake-captured-session-jf374");
+            AppClock.runWith(Clock.fixed(captured, ZoneOffset.UTC), () -> {
+                SkillSecrets.storeCaptured(owner, "demo", "SESSION_KEY", rule, "fake-captured-session-jf374");
                 JPA.em().flush();
             });
-            utils.AppClock.runWith(java.time.Clock.fixed(typed, java.time.ZoneOffset.UTC), () -> {
-                services.SkillSecrets.put(owner, "demo", "SESSION_KEY", "fake-typed-session-jf374",
+            AppClock.runWith(Clock.fixed(typed, ZoneOffset.UTC), () -> {
+                SkillSecrets.put(owner, "demo", "SESSION_KEY", "fake-typed-session-jf374",
                         List.of("api.example.com"));
                 JPA.em().flush();
             });
@@ -772,8 +791,8 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         declare("other", "SHARED_KEY=api.example.com   # The shared key\n");
         assertIsOk(PUT("/api/agents/" + agentId + "/skills/other/secrets/SHARED_KEY", "application/json",
                 "{\"value\":\"fake-shared-key-jf374\",\"hosts\":[\"api.example.com\"]}"));
-        services.SkillPromotionService.deleteRecursive(AgentService.workspacePath(agentName).resolve("skills/other"));
-        agents.SkillLoader.clearCache();
+        SkillPromotionService.deleteRecursive(AgentService.workspacePath(agentName).resolve("skills/other"));
+        SkillLoader.clearCache();
 
         var row = json(GET(base())).getAsJsonArray("expected").get(0).getAsJsonObject();
         assertEquals("false \"other\" \"notInstalled\" false", row.get("set") + " " + row.get("setIn") + " "
@@ -831,20 +850,20 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("SKILL.md"), "---\nname: " + skill + "\ndescription: test skill\nmetadata:\n"
                 + "  jclaw-tools: " + tool + "\n---\n# " + skill + "\n\n```secrets\n" + lines + "```\n");
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
     }
 
     private void switchToolOff(String tool) {
         Tx.run(() -> {
-            var off = new models.AgentToolConfig();
+            var off = new AgentToolConfig();
             off.agent = Agent.findById(agentId);
             off.toolName = tool;
             off.enabled = false;
             off.save();
-            agents.ToolRegistry.invalidateDisabledToolsCache(off.agent);
+            ToolRegistry.invalidateDisabledToolsCache(off.agent);
             return null;
         });
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
     }
 
     /**
@@ -951,7 +970,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     @MustBeClosed
     @SuppressWarnings("MustBeClosed") // opened in a fresh transaction and returned for the test to close
     private static SecretGrant running(SecretProxyFixture stub, Long id, String name, String command, Runnable midScan) {
-        var grant = Tx.run(() -> agents.SkillLoader.callWithScanHookForTest(midScan, () ->
+        var grant = Tx.run(() -> SkillLoader.callWithScanHookForTest(midScan, () ->
                 SecretGrants.callWithUpstreamForTest(stub.upstream(), () -> SecretGrants.forCommand(
                         Agent.findById(id), command, AgentService.workspacePath(name), false))));
         assertNotNull(grant, "the fixture must give the command a secret, or the test proves nothing");
@@ -1094,7 +1113,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         try (var stub = new SecretProxyFixture()) {
             declare("demo", "API_KEY=api.example.com   # The service's API key\n");
             assertIsOk(put("API_KEY", secretJson(VALUE, stub)));
-            agents.SkillLoader.clearCache();
+            SkillLoader.clearCache();
             var replaced = new AtomicBoolean();
             try (var grant = running(stub, agentId, agentName, "echo $API_KEY", () -> {
                 if (replaced.compareAndSet(false, true)) assertIsOk(put("API_KEY", secretJson("fake-second-value-jf390", stub)));
@@ -1184,7 +1203,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         var failure = new AtomicReference<Throwable>();
         var scan = Thread.ofPlatform().start(() -> {
             try {
-                agents.SkillLoader.callWithScanHookForTest(() -> {
+                SkillLoader.callWithScanHookForTest(() -> {
                     if (!paused.compareAndSet(false, true)) return;
                     read.countDown();
                     try {
@@ -1193,7 +1212,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
                         Thread.currentThread().interrupt();
                         throw new IllegalStateException(e);
                     }
-                }, () -> agents.SkillLoader.enabledSkillFolders(agentName));
+                }, () -> SkillLoader.enabledSkillFolders(agentName));
             } catch (Throwable t) {
                 failure.set(t);
                 read.countDown();
@@ -1210,7 +1229,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         assertFalse(scan.isAlive(), "the scan must finish");
         assertNull(failure.get());
 
-        assertEquals(Set.of(), Tx.run(() -> agents.SkillLoader.enabledSkillFolders(agentName)));
+        assertEquals(Set.of(), Tx.run(() -> SkillLoader.enabledSkillFolders(agentName)));
         assertEquals(List.of(), offeredSkills());
     }
 
@@ -1318,7 +1337,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     @Test
     void anAgentCannotReadOrWriteASetting() {
         for (var action : List.of("putSetting", "deleteSetting")) {
-            var method = java.util.Arrays.stream(ApiSkillSecretsController.class.getMethods())
+            var method = Arrays.stream(ApiSkillSecretsController.class.getMethods())
                     .filter(m -> m.getName().equals(action)).findFirst().orElseThrow();
             assertEquals(AgentAccess.Level.OPERATOR_ONLY, method.getAnnotation(AgentAccess.class).value(), action);
         }
@@ -1349,7 +1368,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
 
         assertIsOk(deleteDemo());
 
-        assertEquals(0L, (long) Tx.run(() -> models.SkillSetting.count("agent.id = ?1", agentId)));
+        assertEquals(0L, (long) Tx.run(() -> SkillSetting.count("agent.id = ?1", agentId)));
         assertEquals(false, Files.exists(state));
         assertEquals(true, Files.isDirectory(AgentService.workspacePath(agentName).resolve("skill-state/other")),
                 "another skill's saved state stays");
@@ -1377,8 +1396,8 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
             assertIsOk(deleteDemo());
             assertEquals("keep\n", Files.readString(workspace.resolve("notes/keep.txt")), "the skill's state folder was a link");
         } finally {
-            agents.SkillLoader.clearCache();
-            services.SkillPromotionService.deleteRecursive(outside);
+            SkillLoader.clearCache();
+            SkillPromotionService.deleteRecursive(outside);
         }
     }
 
@@ -1397,7 +1416,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     @Test
     void everyRouteIsTheOperatorsAloneAndAnAgentChangesNothing() {
         for (var action : List.of("list", "put", "delete")) {
-            var method = java.util.Arrays.stream(ApiSkillSecretsController.class.getMethods())
+            var method = Arrays.stream(ApiSkillSecretsController.class.getMethods())
                     .filter(m -> m.getName().equals(action)).findFirst().orElseThrow();
             assertEquals(AgentAccess.Level.OPERATOR_ONLY, method.getAnnotation(AgentAccess.class).value(), action);
         }
@@ -1526,8 +1545,8 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
                 }
             });
         } finally {
-            services.SkillPromotionService.deleteRecursive(old);
-            services.SkillPromotionService.deleteRecursive(fresh);
+            SkillPromotionService.deleteRecursive(old);
+            SkillPromotionService.deleteRecursive(fresh);
         }
         for (var e : kept()) {
             if (e.getAsJsonObject().get("path").getAsString().equals(path)) return e.getAsJsonObject().get("id").getAsString();
@@ -1535,7 +1554,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         throw new AssertionError("not kept: " + path);
     }
 
-    private com.google.gson.JsonArray kept() {
+    private JsonArray kept() {
         return json(GET("/api/agents/" + agentId + "/skills/demo/kept")).getAsJsonArray("kept");
     }
 
@@ -1744,11 +1763,11 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
             Files.createDirectories(dir.resolve(path).getParent());
             Files.writeString(dir.resolve("SKILL.md"), "# Demo\n");
             Files.writeString(dir.resolve(path), content);
-            var skillMd = java.util.Objects.requireNonNull(
-                    services.SkillVaultConverter.convert(dir).files().get("SKILL.md").text());
+            var skillMd = Objects.requireNonNull(
+                    SkillVaultConverter.convert(dir).files().get("SKILL.md").text());
             return skillMd.substring(skillMd.indexOf("```secrets\n") + "```secrets\n".length(), skillMd.lastIndexOf("```"));
         } finally {
-            services.SkillPromotionService.deleteRecursive(root);
+            SkillPromotionService.deleteRecursive(root);
         }
     }
 
@@ -1846,7 +1865,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     // ==================== the skill's own copy goes with a used-up kept file (JF-405) ====================
 
     /** Put {@code content} at {@code path} in demo's own folder, as an update carries a kept file back into it. */
-    private java.nio.file.Path putBack(String path, String content) throws Exception {
+    private Path putBack(String path, String content) throws Exception {
         var copy = AgentService.workspacePath(agentName).resolve("skills/demo").resolve(path);
         Files.createDirectories(copy.getParent());
         Files.writeString(copy, content);
@@ -1863,7 +1882,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
                 seen -> assertIsOk(put("GAMMA_API_KEY", "{" + keptJson(id) + ",\"hosts\":[\"public-api.gamma.app\"]}")));
 
         assertEquals(List.of(), keptPaths());
-        assertFalse(Files.exists(copy, java.nio.file.LinkOption.NOFOLLOW_LINKS), "no plain copy of the key is left in the skill");
+        assertFalse(Files.exists(copy, LinkOption.NOFOLLOW_LINKS), "no plain copy of the key is left in the skill");
         assertEquals(List.of(
                 "Secret GAMMA_API_KEY added for skill demo, sent only to public-api.gamma.app",
                 "Skill demo's own copy of credentials/gamma-api-key.txt deleted: each name in it has a value",
@@ -1907,7 +1926,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         assertIsOk(putSetting("NAS_USER", "{\"value\":\"typed-operator\"}"));
 
         assertEquals(List.of(), keptPaths());
-        assertFalse(Files.exists(copy, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertFalse(Files.exists(copy, LinkOption.NOFOLLOW_LINKS));
     }
 
     @Test
@@ -1983,7 +2002,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
 
     @Test
     void aWholeFileValueLosesALeadingByteOrderMark() throws Exception {
-        var withMark = new java.io.ByteArrayOutputStream();
+        var withMark = new ByteArrayOutputStream();
         withMark.write(BYTE_ORDER_MARK);
         withMark.write((VALUE + "\r\n").getBytes(StandardCharsets.UTF_8));
         var id = keep("credentials/gamma-api-key.txt", withMark.toByteArray());
@@ -1996,7 +2015,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
 
     @Test
     void aLineFileWithAByteOrderMarkStillReadsItsFirstLine() throws Exception {
-        var withMark = new java.io.ByteArrayOutputStream();
+        var withMark = new ByteArrayOutputStream();
         withMark.write(BYTE_ORDER_MARK);
         withMark.write("SITE_URL=https://bom.example.org\n".getBytes(StandardCharsets.UTF_8));
         var id = keep("config.env", withMark.toByteArray());
@@ -2082,7 +2101,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
 
     @Test
     void aKeptIdThatLeadsOutOfTheKeptFolderIsRefusedAndAMissingOneIsNotFound() {
-        var encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+        var encoder = Base64.getUrlEncoder().withoutPadding();
         var outward = encoder.encodeToString("../../../../certs/.env".getBytes(StandardCharsets.UTF_8));
         var missing = encoder.encodeToString("20261113T000000.000Z/credentials/x.txt".getBytes(StandardCharsets.UTF_8));
 

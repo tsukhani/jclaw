@@ -2,6 +2,7 @@ import com.google.gson.JsonParser;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Cookie;
 import play.mvc.Http.Request;
 import play.mvc.Http.Response;
 import play.test.Fixtures;
@@ -10,6 +11,7 @@ import services.EventLogger;
 
 import java.io.ByteArrayInputStream;
 import java.time.Instant;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -88,7 +90,7 @@ class ApiTasksControllerCoverageTest extends FunctionalTest {
         try {
             var f = FunctionalTest.class.getDeclaredField("savedCookies");
             f.setAccessible(true);
-            var sc = (java.util.Map<String, play.mvc.Http.Cookie>) f.get(null);
+            var sc = (Map<String, Cookie>) f.get(null);
             if (sc != null) request.cookies = sc;
         } catch (ReflectiveOperationException e) {
             throw new RuntimeException("Could not read FunctionalTest.savedCookies", e);

@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.function.BiFunction;
 
 /**
  * PWG Raster encoding (JCLAW-911).
@@ -62,7 +63,7 @@ class PwgRasterEncoderTest extends UnitTest {
         return rows;
     }
 
-    private static BufferedImage image(int w, int h, java.util.function.BiFunction<Integer, Integer, Color> paint) {
+    private static BufferedImage image(int w, int h, BiFunction<Integer, Integer, Color> paint) {
         var img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {

@@ -6,6 +6,7 @@ import channels.TelegramOffsetStore;
 import channels.TelegramPollingRunner;
 import channels.TelegramPollingRunnerTestHooks;
 import channels.TelegramReactionNotifier;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import models.Agent;
 import models.TelegramBinding;
 import org.junit.jupiter.api.AfterEach;
@@ -17,9 +18,12 @@ import org.telegram.telegrambots.longpolling.interfaces.LongPollingUpdateConsume
 import org.telegram.telegrambots.longpolling.util.LongPollingSingleThreadUpdateConsumer;
 import org.telegram.telegrambots.meta.TelegramUrl;
 import org.telegram.telegrambots.meta.api.methods.updates.GetUpdates;
+import org.telegram.telegrambots.meta.api.objects.ApiResponse;
 import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.ConfigService;
 import services.EventLogger;
 import services.Tx;
 
@@ -86,7 +90,7 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
         TelegramPollingRunnerTestHooks.clear();
         if (fakeApp != null) fakeApp.shutdownExecutors();
         if (mock != null) mock.close();
-        services.ConfigService.delete("telegram.reactions.notify");
+        ConfigService.delete("telegram.reactions.notify");
         System.clearProperty(TelegramOffsetStore.OFFSET_PATH_PROPERTY);
         if (offsetTmp != null && Files.exists(offsetTmp)) {
             try (Stream<Path> walk = Files.walk(offsetTmp)) {
@@ -122,7 +126,7 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
     /** Deserialize a Telegram update JSON into an SDK {@link Update}, as production does. */
     private static Update updateFromJson(String json) {
         try {
-            return new com.fasterxml.jackson.databind.ObjectMapper().readValue(json, Update.class);
+            return new ObjectMapper().readValue(json, Update.class);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -252,9 +256,9 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
                                           Supplier<TelegramUrl> telegramUrlSupplier,
                                           Function<Integer, GetUpdates> getUpdatesGenerator,
                                           LongPollingUpdateConsumer updatesConsumer) {
-                var api = new org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException(
+                var api = new TelegramApiRequestException(
                         "unauthorized",
-                        org.telegram.telegrambots.meta.api.objects.ApiResponse.builder()
+                        ApiResponse.builder()
                                 .ok(false).errorCode(401).errorDescription("Unauthorized").build());
                 throw new RuntimeException(api);
             }
@@ -598,7 +602,7 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
                 + "{\"type\":\"custom_emoji\",\"custom_emoji_id\":\"555\"}]}}");
         var delta = TelegramReactionNotifier.parseReaction(update);
         assertNotNull(delta, "an emoji delta must parse even alongside custom-emoji noise");
-        assertEquals(java.util.List.of("🔥"), delta.added(),
+        assertEquals(List.of("🔥"), delta.added(),
                 "only the plain emoji contributes to added");
         assertTrue(delta.removed().isEmpty(),
                 "the unchanged custom emoji must not surface as a removal");
@@ -628,27 +632,27 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
     @Test
     void reactionEventTextCombinesAddWithRemoveAndDefaultsAnonymousToSomeone() {
         var swap = new TelegramReactionNotifier.ReactionDelta("1", "private", 7, "5", "@ada",
-                java.util.List.of("👍"), java.util.List.of("👎"));
+                List.of("👍"), List.of("👎"));
         String text = TelegramReactionNotifier.reactionEventText(swap);
         assertTrue(text.contains("reacted 👍"), "the added emoji leads the event: " + text);
         assertTrue(text.contains("(and removed 👎)"),
                 "a simultaneous removal is appended parenthetically: " + text);
 
         var anonymous = new TelegramReactionNotifier.ReactionDelta("1", "private", 7, null, null,
-                java.util.List.of("👍"), java.util.List.of());
+                List.of("👍"), List.of());
         assertTrue(TelegramReactionNotifier.reactionEventText(anonymous).startsWith("[reaction] Someone "),
                 "a null reactor renders as 'Someone'");
     }
 
     @Test
     void handleReactionNullArgsAndSuppressedGroupProduceNoNotification() {
-        services.ConfigService.delete("telegram.reactions.notify"); // default: own
+        ConfigService.delete("telegram.reactions.notify"); // default: own
         var agent = new Agent();
         agent.name = "reaction-noop-agent";
         var groupDelta = new TelegramReactionNotifier.ReactionDelta("100", "supergroup", 42,
-                "5", "@ada", java.util.List.of("👍"), java.util.List.of());
+                "5", "@ada", List.of("👍"), List.of());
         var nullChatDelta = new TelegramReactionNotifier.ReactionDelta(null, "private", 42,
-                "5", "@ada", java.util.List.of("👍"), java.util.List.of());
+                "5", "@ada", List.of("👍"), List.of());
 
         EventLogger.clear();
         var logged = EventLogger.captureForTest(() -> {

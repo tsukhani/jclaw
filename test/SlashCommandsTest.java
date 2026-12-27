@@ -1,6 +1,12 @@
+import channels.QuotedReply;
+import jobs.TelegramCommandsRegistrationJob;
+import llm.LlmTypes.ModelInfo;
+import llm.ProviderRegistry;
 import models.Agent;
+import models.Conversation;
 import models.Message;
 import models.Prompt;
+import models.SessionCompaction;
 import models.SubagentRun;
 import models.Task;
 import models.TaskRun;
@@ -9,16 +15,29 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.telegram.telegrambots.meta.api.objects.commands.BotCommand;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
+import services.AttachmentService.Input;
+import services.ConfigService;
+import services.ConversationQueue;
+import services.ConversationQueue.ChannelStop;
+import services.ConversationQueue.QueuedMessage;
 import services.ConversationService;
+import services.SessionCompactor;
+import services.SessionCompactor.CompactionResult;
 import services.Tx;
 import slash.Commands;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -43,7 +62,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // Clear any provider cache carried over from earlier tests in the
         // suite. The /model and /usage handlers read ProviderRegistry, and
         // a stale cache would leak provider metadata between tests.
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     /**
@@ -56,12 +75,12 @@ class SlashCommandsTest extends TransactionalUnitTest {
      */
     @SuppressWarnings("java:S1172") // modelId is a documentation parameter at call sites
     private static void seedProvider(String provider, String modelId, String modelJson) {
-        services.ConfigService.set("provider." + provider + ".baseUrl",
+        ConfigService.set("provider." + provider + ".baseUrl",
                 "http://127.0.0.1:9999/v1");
-        services.ConfigService.set("provider." + provider + ".apiKey", "sk-test");
-        services.ConfigService.set("provider." + provider + ".models",
+        ConfigService.set("provider." + provider + ".apiKey", "sk-test");
+        ConfigService.set("provider." + provider + ".models",
                 "[" + modelJson + "]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     // ── parse ──────────────────────────────────────────────────────────
@@ -160,7 +179,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertEquals("> Nothing to compact\n\nThis conversation doesn't have enough earlier messages to summarize yet.",
                 result.responseText());
         // No SessionCompaction row should be written.
-        assertEquals(0L, models.SessionCompaction.count());
+        assertEquals(0L, SessionCompaction.count());
     }
 
     @Test
@@ -463,7 +482,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     // ── /interrupt (JF-1399) ─────────────────────────────────────────
 
-    private Commands.Result interrupt(String channelType, String peerId, models.Conversation convo, String args,
+    private Commands.Result interrupt(String channelType, String peerId, Conversation convo, String args,
                                       boolean ownerInitiated) {
         var result = Commands.execute(Commands.Command.INTERRUPT, agent, channelType, peerId, convo, args,
                 ownerInitiated);
@@ -477,7 +496,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         JPA.em().clear();
     }
 
-    private static models.Conversation reread(models.Conversation convo) {
+    private static Conversation reread(Conversation convo) {
         return ConversationService.findById(convo.id);
     }
 
@@ -986,7 +1005,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertEquals("Nothing to stop.", result.responseText());
         // Flag must NOT be set when there's nothing to interrupt — a stale
         // true would cancel the next legitimate turn before its first poll.
-        assertFalse(services.ConversationQueue.cancellationFlag(convo.id).get(),
+        assertFalse(ConversationQueue.cancellationFlag(convo.id).get(),
                 "/stop on an idle conversation must not set the cancellation flag");
     }
 
@@ -995,29 +1014,29 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // JF-197b: the operator's stop, with the queue kept; the "Stopped." reply is what the person on the channel
         // is told, so the stop owes them no notice of its own.
         var convo = ConversationService.findOrCreate(agent, "telegram", "admin");
-        var turnFlag = new java.util.concurrent.atomic.AtomicBoolean();
-        services.ConversationQueue.tryAcquireOwnership(convo.id,
-                new services.ConversationQueue.QueuedMessage("in-flight prompt", "telegram", "admin", agent), turnFlag);
+        var turnFlag = new AtomicBoolean();
+        ConversationQueue.tryAcquireOwnership(convo.id,
+                new QueuedMessage("in-flight prompt", "telegram", "admin", agent), turnFlag);
         try {
             var result = Commands.execute(Commands.Command.STOP, agent, "telegram", "admin", convo);
 
             assertEquals(Commands.Command.STOP, result.command());
             assertEquals("Stopped.", result.responseText());
             assertTrue(turnFlag.get(), "the turn was told to stop");
-            assertEquals(services.ConversationQueue.ChannelStop.SILENT,
-                    services.ConversationQueue.channelStop(turnFlag));
-            assertFalse(services.ConversationQueue.isBusy(convo.id), "nothing was queued, so the stop released it");
+            assertEquals(ChannelStop.SILENT,
+                    ConversationQueue.channelStop(turnFlag));
+            assertFalse(ConversationQueue.isBusy(convo.id), "nothing was queued, so the stop released it");
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
     @Test
     void stopOnABusyAppConversationSaysItsTurnCannotBeStoppedAndLeavesItRunning() {
         var convo = ConversationService.findOrCreate(agent, "app", "admin");
-        var turnFlag = new java.util.concurrent.atomic.AtomicBoolean();
-        long generation = services.ConversationQueue.tryAcquireOwnership(convo.id,
-                new services.ConversationQueue.QueuedMessage("in-flight prompt", "app", "admin", agent), turnFlag);
+        var turnFlag = new AtomicBoolean();
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id,
+                new QueuedMessage("in-flight prompt", "app", "admin", agent), turnFlag);
         try {
             var result = Commands.execute(Commands.Command.STOP, agent, "web", "admin", convo);
 
@@ -1025,10 +1044,10 @@ class SlashCommandsTest extends TransactionalUnitTest {
             assertEquals(convo.id, result.conversation().id);
             assertEquals("This turn can't be stopped.", result.responseText());
             assertFalse(turnFlag.get(), "the turn was not told to stop");
-            assertFalse(services.ConversationQueue.cancellationFlag(convo.id).get());
-            assertEquals(generation, services.ConversationQueue.currentGeneration(convo.id), "the turn still owns it");
+            assertFalse(ConversationQueue.cancellationFlag(convo.id).get());
+            assertEquals(generation, ConversationQueue.currentGeneration(convo.id), "the turn still owns it");
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
@@ -1037,39 +1056,39 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void aOneToOneSendersStopStopsTheReplyThoughTheyAreNotTheOwner(String channelType, String peer) {
         // JF-197b: the person in a one-to-one chat may stop the reply to their own message.
         var convo = ConversationService.findOrCreate(agent, channelType, peer);
-        var turnFlag = new java.util.concurrent.atomic.AtomicBoolean();
-        services.ConversationQueue.tryAcquireOwnership(convo.id,
-                new services.ConversationQueue.QueuedMessage("in-flight prompt", channelType, peer, agent), turnFlag);
+        var turnFlag = new AtomicBoolean();
+        ConversationQueue.tryAcquireOwnership(convo.id,
+                new QueuedMessage("in-flight prompt", channelType, peer, agent), turnFlag);
         try {
             var result = Commands.execute(Commands.Command.STOP, agent, channelType, peer, convo, null, false);
 
             assertEquals("Stopped.", result.responseText());
             assertTrue(turnFlag.get());
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
     // ── /queue (JF-227) ─────────────────────────────────────────────────
 
     /** Holds {@code convo} as a running turn does, with {@code texts} waiting behind it; returns the turn's flag. */
-    private java.util.concurrent.atomic.AtomicBoolean runningWith(models.Conversation convo, String... texts) {
+    private AtomicBoolean runningWith(Conversation convo, String... texts) {
         // A queued channel message's row is written on a thread of its own, which must find the conversation committed.
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
-        var turnFlag = new java.util.concurrent.atomic.AtomicBoolean();
-        services.ConversationQueue.tryAcquireOwnership(convo.id, new services.ConversationQueue.QueuedMessage(
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        var turnFlag = new AtomicBoolean();
+        ConversationQueue.tryAcquireOwnership(convo.id, new QueuedMessage(
                 "in-flight prompt", convo.channelType, convo.peerId, agent), turnFlag);
         for (var text : texts) {
-            assertFalse(services.ConversationQueue.tryAcquire(convo.id,
-                    new services.ConversationQueue.QueuedMessage(text, convo.channelType, convo.peerId, agent)));
+            assertFalse(ConversationQueue.tryAcquire(convo.id,
+                    new QueuedMessage(text, convo.channelType, convo.peerId, agent)));
         }
         return turnFlag;
     }
 
-    private static List<String> waitingTexts(models.Conversation convo) {
+    private static List<String> waitingTexts(Conversation convo) {
         return QueueSnapshots.waiting(convo.id).stream()
-                .map(services.ConversationQueue.QueuedMessage::text).toList();
+                .map(QueuedMessage::text).toList();
     }
 
     @Test
@@ -1086,7 +1105,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
                     Commands.execute(Commands.Command.QUEUE, agent, "web", "admin", null, null, true).responseText(),
                     "a New conversation has no queue");
         } finally {
-            services.ConversationQueue.forgetForTest(running.id);
+            ConversationQueue.forgetForTest(running.id);
         }
     }
 
@@ -1094,12 +1113,12 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void aQueueListsTheWaitingMessagesNumberedInArrivalOrderOneLineEachLeavingOutASubagentResult() {
         var convo = ConversationService.findOrCreate(agent, "telegram", "4242");
         var flag = runningWith(convo, "What is the weather\n  tomorrow?");
-        var photo = new services.AttachmentService.Input("att-1", "photo.jpg", "image/jpeg", 10, "image");
-        services.ConversationQueue.tryAcquire(convo.id,
-                new services.ConversationQueue.QueuedMessage("[subagent result]", "telegram", "4242", agent, true));
-        services.ConversationQueue.tryAcquire(convo.id,
-                new services.ConversationQueue.QueuedMessage("", "telegram", "4242", agent, List.of(photo)));
-        services.ConversationQueue.tryAcquire(convo.id, new services.ConversationQueue.QueuedMessage(
+        var photo = new Input("att-1", "photo.jpg", "image/jpeg", 10, "image");
+        ConversationQueue.tryAcquire(convo.id,
+                new QueuedMessage("[subagent result]", "telegram", "4242", agent, true));
+        ConversationQueue.tryAcquire(convo.id,
+                new QueuedMessage("", "telegram", "4242", agent, List.of(photo)));
+        ConversationQueue.tryAcquire(convo.id, new QueuedMessage(
                 "x".repeat(79) + "yz and more", "telegram", "4242", agent));
         try {
             var result = Commands.execute(Commands.Command.QUEUE, agent, "telegram", "4242", convo, null, false);
@@ -1111,9 +1130,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
                     3. %s…""".formatted("x".repeat(79)), result.responseText());
             assertFalse(result.saved());
             assertFalse(flag.get(), "listing never stops the reply");
-            assertEquals(4, services.ConversationQueue.getQueueSize(convo.id), "listing changes nothing");
+            assertEquals(4, ConversationQueue.getQueueSize(convo.id), "listing changes nothing");
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
@@ -1126,7 +1145,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
             assertEquals("2 messages are waiting, answered in this order:\n1. first\n2. second",
                     Commands.execute(Commands.Command.QUEUE, agent, "web", "admin", convo, null, true).responseText());
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
@@ -1135,8 +1154,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // Chat's Queue panel pauses a request in its place (JF-228); it runs only once resumed.
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
         runningWith(convo, "first", "second", "third");
-        var second = services.ConversationQueue.snapshot(convo.id, "web").pending().get(1).id();
-        services.ConversationQueue.setPaused(convo.id, second, true);
+        var second = ConversationQueue.snapshot(convo.id, "web").pending().get(1).id();
+        ConversationQueue.setPaused(convo.id, second, true);
         try {
             assertEquals("""
                     3 messages are waiting. A paused one runs only once you resume it; the others are answered in this order:
@@ -1145,7 +1164,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
                     2. third""",
                     Commands.execute(Commands.Command.QUEUE, agent, "web", "admin", convo, null, true).responseText());
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
@@ -1157,7 +1176,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
             assertEquals("1 message is waiting:\n1. and the date?", Commands.execute(Commands.Command.QUEUE, agent,
                     "whatsapp", "6591234567", convo, null, false).responseText());
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
@@ -1165,11 +1184,11 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void aQueueLineOfEightyCharactersShowsWholeAndALongerOneIsCutToEightyWithItsEllipsis() {
         var convo = ConversationService.findOrCreate(agent, "telegram", "4242");
         runningWith(convo, "a".repeat(80), "b".repeat(81), "c".repeat(78) + "😀" + "tail");
-        var report = new services.AttachmentService.Input("att-1",
+        var report = new Input("att-1",
                 "quarterly-report-2026-final-version-for-the-board.pdf", "application/pdf", 10, "file");
-        var appendix = new services.AttachmentService.Input("att-2", "appendix-with-all-the-tables-and-figures.xlsx",
+        var appendix = new Input("att-2", "appendix-with-all-the-tables-and-figures.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", 10, "file");
-        services.ConversationQueue.tryAcquire(convo.id, new services.ConversationQueue.QueuedMessage(
+        ConversationQueue.tryAcquire(convo.id, new QueuedMessage(
                 "", "telegram", "4242", agent, List.of(report, appendix)));
         try {
             assertEquals("""
@@ -1182,20 +1201,20 @@ class SlashCommandsTest extends TransactionalUnitTest {
                     Commands.execute(Commands.Command.QUEUE, agent, "telegram", "4242", convo, null, false)
                             .responseText(), "the cut never splits the emoji's surrogate pair");
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
     @Test
     void aQueuedReplyListsTheWordsItsSenderWroteAfterTheQuoteItCarries() {
         var convo = ConversationService.findOrCreate(agent, "telegram", "4242");
-        var quote = channels.QuotedReply.block("a message this bot sent", "The forecast for\nThursday is rain.", false);
-        runningWith(convo, channels.QuotedReply.fold("and what about Friday?", quote));
-        var photo = new services.AttachmentService.Input("att-1", "photo.jpg", "image/jpeg", 10, "image");
-        services.ConversationQueue.tryAcquire(convo.id, new services.ConversationQueue.QueuedMessage(
-                channels.QuotedReply.fold("", quote), "telegram", "4242", agent, List.of(photo)));
-        services.ConversationQueue.tryAcquire(convo.id, new services.ConversationQueue.QueuedMessage(
-                channels.QuotedReply.fold("", quote), "telegram", "4242", agent));
+        var quote = QuotedReply.block("a message this bot sent", "The forecast for\nThursday is rain.", false);
+        runningWith(convo, QuotedReply.fold("and what about Friday?", quote));
+        var photo = new Input("att-1", "photo.jpg", "image/jpeg", 10, "image");
+        ConversationQueue.tryAcquire(convo.id, new QueuedMessage(
+                QuotedReply.fold("", quote), "telegram", "4242", agent, List.of(photo)));
+        ConversationQueue.tryAcquire(convo.id, new QueuedMessage(
+                QuotedReply.fold("", quote), "telegram", "4242", agent));
         try {
             assertEquals("""
                     3 messages are waiting, in the order they will be answered. Messages one person sent in a row get a single reply:
@@ -1205,7 +1224,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
                     Commands.execute(Commands.Command.QUEUE, agent, "telegram", "4242", convo, null, false)
                             .responseText());
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
@@ -1218,7 +1237,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
             assertEquals("1 message is waiting:\n1. first line second third fourth fifth", Commands.execute(
                     Commands.Command.QUEUE, agent, "telegram", "4242", convo, null, false).responseText());
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
@@ -1227,8 +1246,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
         var convo = ConversationService.findOrCreate(agent, "telegram", "4242");
         runningWith(convo, "the customer's follow-up");
         // A message the operator sends from Chat into the conversation waits as a web one from the operator.
-        assertFalse(services.ConversationQueue.tryAcquire(convo.id,
-                new services.ConversationQueue.QueuedMessage("the operator's note", "web", "admin", agent)));
+        assertFalse(ConversationQueue.tryAcquire(convo.id,
+                new QueuedMessage("the operator's note", "web", "admin", agent)));
         try {
             assertEquals("1 message is waiting:\n1. the customer's follow-up", Commands.execute(Commands.Command.QUEUE,
                     agent, "telegram", "4242", convo, null, false).responseText());
@@ -1243,7 +1262,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
             assertEquals("Nothing is waiting.", Commands.execute(Commands.Command.QUEUE, agent, "telegram", "4242",
                     convo, null, false).responseText());
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
@@ -1258,16 +1277,16 @@ class SlashCommandsTest extends TransactionalUnitTest {
             assertFalse(cleared.saved());
             assertEquals(List.of(), waitingTexts(convo));
             assertFalse(flag.get(), "the running reply was not stopped");
-            assertTrue(services.ConversationQueue.isBusy(convo.id), "and still holds the conversation");
+            assertTrue(ConversationQueue.isBusy(convo.id), "and still holds the conversation");
             assertEquals("Nothing is waiting.", Commands.execute(Commands.Command.QUEUE, agent, "telegram", "4242",
                     convo, "CLEAR", false).responseText(), "a second clear finds nothing");
 
-            assertFalse(services.ConversationQueue.tryAcquire(convo.id,
-                    new services.ConversationQueue.QueuedMessage("third", "telegram", "4242", agent)));
+            assertFalse(ConversationQueue.tryAcquire(convo.id,
+                    new QueuedMessage("third", "telegram", "4242", agent)));
             assertEquals("Dropped 1 waiting message.", Commands.execute(Commands.Command.QUEUE, agent, "telegram",
                     "4242", convo, "clear", false).responseText());
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
@@ -1283,7 +1302,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
             assertEquals("Dropped 2 waiting messages.", result.responseText());
             assertEquals(List.of(), waitingTexts(convo));
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
@@ -1303,8 +1322,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
             assertEquals(List.of("first"), waitingTexts(telegram));
             assertEquals(List.of("first"), waitingTexts(slack));
         } finally {
-            services.ConversationQueue.forgetForTest(telegram.id);
-            services.ConversationQueue.forgetForTest(slack.id);
+            ConversationQueue.forgetForTest(telegram.id);
+            ConversationQueue.forgetForTest(slack.id);
         }
     }
 
@@ -1320,7 +1339,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
                     Commands.execute(Commands.Command.QUEUE, agent, "web", "admin", group, "clear", true).responseText());
             assertEquals(List.of(), waitingTexts(group));
         } finally {
-            services.ConversationQueue.forgetForTest(group.id);
+            ConversationQueue.forgetForTest(group.id);
         }
     }
 
@@ -1330,15 +1349,15 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void theTelegramMenuListsEveryCommandInOrderQueueAmongThem() {
         assertEquals(List.of("new", "reset", "compact", "help", "model", "think", "usage", "stop", "queue",
                         "interrupt", "btw", "side", "subagent", "prompt"),
-                jobs.TelegramCommandsRegistrationJob.toBotCommands().stream()
-                        .map(org.telegram.telegrambots.meta.api.objects.commands.BotCommand::getCommand).toList());
+                TelegramCommandsRegistrationJob.toBotCommands().stream()
+                        .map(BotCommand::getCommand).toList());
     }
 
     @Test
     void theTelegramMenuDescribesStopAndQueueAsTheyWorkNow() {
-        var described = jobs.TelegramCommandsRegistrationJob.toBotCommands().stream().collect(java.util.stream.Collectors.toMap(
-                org.telegram.telegrambots.meta.api.objects.commands.BotCommand::getCommand,
-                org.telegram.telegrambots.meta.api.objects.commands.BotCommand::getDescription));
+        var described = TelegramCommandsRegistrationJob.toBotCommands().stream().collect(Collectors.toMap(
+                BotCommand::getCommand,
+                BotCommand::getDescription));
         assertEquals("Stop the current reply", described.get("stop"));
         assertEquals("Show or clear your waiting messages", described.get("queue"));
     }
@@ -1416,9 +1435,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
         ConversationService.appendUserMessage(convo, "run the long job");
         var before = Message.count("conversation = ?1", convo);
-        services.ConversationQueue.tryAcquireOwnership(convo.id,
-                new services.ConversationQueue.QueuedMessage("run the long job", "web", "admin", agent),
-                new java.util.concurrent.atomic.AtomicBoolean());
+        ConversationQueue.tryAcquireOwnership(convo.id,
+                new QueuedMessage("run the long job", "web", "admin", agent),
+                new AtomicBoolean());
         try {
             var result = Commands.execute(Commands.Command.STOP, agent, "web", "admin", convo, null, true);
 
@@ -1428,7 +1447,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
             assertEquals(List.of(ConversationService.MESSAGE_KIND_STOP_MARKER),
                     rows.subList((int) before, rows.size()).stream().map(m -> m.messageKind).toList());
         } finally {
-            services.ConversationQueue.forgetForTest(convo.id);
+            ConversationQueue.forgetForTest(convo.id);
         }
     }
 
@@ -1607,10 +1626,10 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertEquals("$1.50", result);
     }
 
-    private int[] findLatestAssistantUsage(java.util.List<models.Message> messages) throws Exception {
-        var m = Commands.class.getDeclaredMethod("findLatestAssistantUsage", java.util.List.class);
+    private int[] findLatestAssistantUsage(List<Message> messages) throws Exception {
+        var m = Commands.class.getDeclaredMethod("findLatestAssistantUsage", List.class);
         m.setAccessible(true);
-        var opt = (java.util.Optional<?>) m.invoke(null, messages);
+        var opt = (Optional<?>) m.invoke(null, messages);
         if (opt.isEmpty()) return null;
         var usage = opt.get();
         var prompt = usage.getClass().getMethod("prompt");
@@ -1627,23 +1646,23 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void findLatestAssistantUsageReturnsNullForEmptyList() throws Exception {
-        assertNull(findLatestAssistantUsage(java.util.List.of()));
+        assertNull(findLatestAssistantUsage(List.of()));
     }
 
     @Test
     void findLatestAssistantUsageSkipsNonAssistantAndBlankUsage() throws Exception {
         // user role + blank-usage assistant must both be skipped; only the
         // last well-formed assistant row contributes.
-        var messages = new java.util.ArrayList<models.Message>();
-        var user = new models.Message();
+        var messages = new ArrayList<Message>();
+        var user = new Message();
         user.role = "user";
         user.content = "hi";
         messages.add(user);
-        var blank = new models.Message();
+        var blank = new Message();
         blank.role = "assistant";
         blank.usageJson = "";
         messages.add(blank);
-        var good = new models.Message();
+        var good = new Message();
         good.role = "assistant";
         good.usageJson = "{\"prompt\":100,\"completion\":50}";
         messages.add(good);
@@ -1658,12 +1677,12 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void findLatestAssistantUsageSkipsDurationOnlyRows() throws Exception {
         // assistant row whose usageJson lacks "prompt" must be skipped — it's
         // a canceled-turn artifact. Scanner walks back to the earlier good row.
-        var messages = new java.util.ArrayList<models.Message>();
-        var good = new models.Message();
+        var messages = new ArrayList<Message>();
+        var good = new Message();
         good.role = "assistant";
         good.usageJson = "{\"prompt\":200,\"completion\":30}";
         messages.add(good);
-        var partial = new models.Message();
+        var partial = new Message();
         partial.role = "assistant";
         partial.usageJson = "{\"durationMs\":1500}"; // no "prompt"
         messages.add(partial);
@@ -1689,7 +1708,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // with usageJson carrying real token counts, then run /usage. The
         // response must surface the input/output token lines.
         var conv = ConversationService.findOrCreate(agent, "web", "admin");
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             ConversationService.appendUserMessage(conv, "hi");
             ConversationService.appendAssistantMessage(conv, "hello back",
                     null, "{\"prompt\":1234,\"completion\":56}");
@@ -1765,8 +1784,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     // --- formatHistoryMessage + truncateContent branches ---
 
-    private String formatHistoryMessage(models.Message msg) throws Exception {
-        var meth = Commands.class.getDeclaredMethod("formatHistoryMessage", models.Message.class);
+    private String formatHistoryMessage(Message msg) throws Exception {
+        var meth = Commands.class.getDeclaredMethod("formatHistoryMessage", Message.class);
         meth.setAccessible(true);
         return (String) meth.invoke(null, msg);
     }
@@ -1774,7 +1793,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
     @Test
     void formatHistoryMessageRendersBareMessageWithNullFields() throws Exception {
         // All optional fields null → fallback markers "?" and no content/tool sections.
-        var msg = new models.Message();
+        var msg = new Message();
         msg.createdAt = null;
         msg.role = null;
         msg.content = null;
@@ -1789,8 +1808,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void formatHistoryMessageRendersContentInline() throws Exception {
-        var msg = new models.Message();
-        msg.createdAt = java.time.Instant.parse("2026-05-21T12:00:00Z");
+        var msg = new Message();
+        msg.createdAt = Instant.parse("2026-05-21T12:00:00Z");
         msg.role = "user";
         msg.content = "hello world";
         var result = formatHistoryMessage(msg);
@@ -1802,7 +1821,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void formatHistoryMessageTruncatesLongContent() throws Exception {
         // Content longer than SUBAGENT_HISTORY_CONTENT_CAP must be truncated
         // with "..." suffix.
-        var msg = new models.Message();
+        var msg = new Message();
         msg.role = "assistant";
         msg.content = "x".repeat(5000);
         var result = formatHistoryMessage(msg);
@@ -1812,7 +1831,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void formatHistoryMessageIncludesToolCallSection() throws Exception {
-        var msg = new models.Message();
+        var msg = new Message();
         msg.role = "assistant";
         msg.content = "calling tool";
         msg.toolCalls = "{\"id\":\"a\",\"function\":{\"name\":\"web_search\"}}";
@@ -1823,7 +1842,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void formatHistoryMessageIncludesToolResultsSection() throws Exception {
-        var msg = new models.Message();
+        var msg = new Message();
         msg.role = "tool";
         msg.toolResults = "{\"result\":\"data\"}";
         var result = formatHistoryMessage(msg);
@@ -1853,9 +1872,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     // --- renderThinkingSelection branches ---
 
-    private String renderThinkingSelection(Agent agent, llm.LlmTypes.ModelInfo m) throws Exception {
-        var meth = Commands.class.getDeclaredMethod("renderThinkingSelection", Agent.class, models.Conversation.class,
-                llm.LlmTypes.ModelInfo.class, String.class);
+    private String renderThinkingSelection(Agent agent, ModelInfo m) throws Exception {
+        var meth = Commands.class.getDeclaredMethod("renderThinkingSelection", Agent.class, Conversation.class,
+                ModelInfo.class, String.class);
         meth.setAccessible(true);
         return (String) meth.invoke(null, agent, null, m, ", conversation override");
     }
@@ -1864,9 +1883,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void renderThinkingSelectionReturnsNotEnabledForBlankAgentMode() throws Exception {
         var a = new Agent();
         a.thinkingMode = null;
-        var m = new llm.LlmTypes.ModelInfo(
+        var m = new ModelInfo(
                 "id", "name", 4096, 1024, true, false, false, false, true,
-                0, 0, 0, 0, java.util.List.of("low", "medium", "high"), false);
+                0, 0, 0, 0, List.of("low", "medium", "high"), false);
         var result = renderThinkingSelection(a, m);
         assertTrue(result.contains("not currently enabled"), "got: " + result);
     }
@@ -1875,9 +1894,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void renderThinkingSelectionReturnsNotEnabledForEmptyAgentMode() throws Exception {
         var a = new Agent();
         a.thinkingMode = "   ";
-        var m = new llm.LlmTypes.ModelInfo(
+        var m = new ModelInfo(
                 "id", "name", 4096, 1024, true, false, false, false, true,
-                0, 0, 0, 0, java.util.List.of("low", "high"), false);
+                0, 0, 0, 0, List.of("low", "high"), false);
         var result = renderThinkingSelection(a, m);
         assertTrue(result.contains("not currently enabled"), "got: " + result);
     }
@@ -1889,9 +1908,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // warning.
         var a = new Agent();
         a.thinkingMode = "high";
-        var m = new llm.LlmTypes.ModelInfo(
+        var m = new ModelInfo(
                 "id", "name", 4096, 1024, true, false, false, false, true,
-                0, 0, 0, 0, java.util.List.of("low", "medium"), false);
+                0, 0, 0, 0, List.of("low", "medium"), false);
         var result = renderThinkingSelection(a, m);
         assertTrue(result.contains("not advertised"), "got: " + result);
         assertTrue(result.contains("effectively off"), "got: " + result);
@@ -1901,9 +1920,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void renderThinkingSelectionReportsEffortWhenLevelAdvertised() throws Exception {
         var a = new Agent();
         a.thinkingMode = "high";
-        var m = new llm.LlmTypes.ModelInfo(
+        var m = new ModelInfo(
                 "id", "name", 4096, 1024, true, false, false, false, true,
-                0, 0, 0, 0, java.util.List.of("low", "medium", "high"), false);
+                0, 0, 0, 0, List.of("low", "medium", "high"), false);
         var result = renderThinkingSelection(a, m);
         assertTrue(result.contains("effort: high"), "got: " + result);
     }
@@ -1913,23 +1932,23 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // levels is null/empty → no membership check → report effort directly.
         var a = new Agent();
         a.thinkingMode = "medium";
-        var m = new llm.LlmTypes.ModelInfo(
+        var m = new ModelInfo(
                 "id", "name", 4096, 1024, true, false, false, false, true,
-                0, 0, 0, 0, java.util.List.of(), false);
+                0, 0, 0, 0, List.of(), false);
         var result = renderThinkingSelection(a, m);
         assertTrue(result.contains("effort: medium"), "got: " + result);
     }
 
     // --- formatPricing branches ---
 
-    private llm.LlmTypes.ModelInfo modelWithPrices(double p, double c, double cr, double cw) {
-        return new llm.LlmTypes.ModelInfo(
+    private ModelInfo modelWithPrices(double p, double c, double cr, double cw) {
+        return new ModelInfo(
                 "id", "name", 4096, 1024, false, false, false, false, true,
-                p, c, cr, cw, java.util.List.of(), false);
+                p, c, cr, cw, List.of(), false);
     }
 
-    private String formatPricing(llm.LlmTypes.ModelInfo m) throws Exception {
-        var meth = Commands.class.getDeclaredMethod("formatPricing", llm.LlmTypes.ModelInfo.class);
+    private String formatPricing(ModelInfo m) throws Exception {
+        var meth = Commands.class.getDeclaredMethod("formatPricing", ModelInfo.class);
         meth.setAccessible(true);
         return (String) meth.invoke(null, m);
     }
@@ -2008,18 +2027,18 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     // --- buildCompactResponseText branches ---
 
-    private String callBuildCompactResponseText(services.SessionCompactor.CompactionResult result, String args)
+    private String callBuildCompactResponseText(CompactionResult result, String args)
             throws Exception {
         var m = Commands.class.getDeclaredMethod(
                 "buildCompactResponseText",
-                services.SessionCompactor.CompactionResult.class, String.class);
+                CompactionResult.class, String.class);
         m.setAccessible(true);
         return (String) m.invoke(null, result, args);
     }
 
     @Test
     void aCompactWithNoPlaceToCutSaysThereIsNothingToCompact() throws Exception {
-        var result = services.SessionCompactor.CompactionResult.skipped(services.SessionCompactor.NO_CUT_REASON);
+        var result = CompactionResult.skipped(SessionCompactor.NO_CUT_REASON);
         assertEquals("> Nothing to compact\n\nThis conversation doesn't have enough earlier messages to summarize yet.",
                 callBuildCompactResponseText(result, null));
     }
@@ -2028,15 +2047,15 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void aCompactWhoseSummaryFailedSaysSoWithTheReasonTheCompactorGave() throws Exception {
         var reason = "The summary failed on 4 tries (last: an empty reply). The older messages are kept as they are.";
         assertEquals("> Compaction failed\n\n" + reason,
-                callBuildCompactResponseText(services.SessionCompactor.CompactionResult.skipped(reason), null));
+                callBuildCompactResponseText(CompactionResult.skipped(reason), null));
     }
 
     @Test
     void anyOtherSkippedCompactShowsItsReasonOrSaysItIsUnknown() throws Exception {
         assertEquals("> Compaction skipped\n\nsome other reason", callBuildCompactResponseText(
-                services.SessionCompactor.CompactionResult.skipped("some other reason"), null));
+                CompactionResult.skipped("some other reason"), null));
         assertEquals("> Compaction skipped\n\nunknown reason", callBuildCompactResponseText(
-                services.SessionCompactor.CompactionResult.skipped(null), null));
+                CompactionResult.skipped(null), null));
     }
 
     private static final String SHIPPED_NOTE = " Older messages remain in history and will stop being shipped to the "
@@ -2044,7 +2063,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void buildCompactResponseTextSuccessNoHint() throws Exception {
-        var result = services.SessionCompactor.CompactionResult.success(3, 800, 2, 0, 0);
+        var result = CompactionResult.success(3, 800, 2, 0, 0);
         var text = callBuildCompactResponseText(result, null);
         assertEquals("> Conversation Compacted\n\nSummarized 3 earlier messages in 2 summary calls; the summaries the "
                 + "agent reads in their place come to ~200 tokens." + SHIPPED_NOTE, text);
@@ -2052,14 +2071,14 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void aCompactThatMadeOneCallSaysCallInTheSingular() throws Exception {
-        var text = callBuildCompactResponseText(services.SessionCompactor.CompactionResult.success(4, 40, 1, 0, 0), null);
+        var text = callBuildCompactResponseText(CompactionResult.success(4, 40, 1, 0, 0), null);
         assertEquals("> Conversation Compacted\n\nSummarized 4 earlier messages in 1 summary call; the summaries the "
                 + "agent reads in their place come to ~10 tokens." + SHIPPED_NOTE, text);
     }
 
     @Test
     void aCompactThatStoppedShortSaysHowManyMessagesItCouldNotSummarize() throws Exception {
-        var text = callBuildCompactResponseText(services.SessionCompactor.CompactionResult.success(24, 400, 3, 12, 0),
+        var text = callBuildCompactResponseText(CompactionResult.success(24, 400, 3, 12, 0),
                 null);
         assertEquals("> Conversation Compacted\n\nSummarized 24 earlier messages in 3 summary calls; the summaries the "
                 + "agent reads in their place come to ~100 tokens." + SHIPPED_NOTE
@@ -2068,7 +2087,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void aCompactThatLeftTheOldestOutSaysHowMany() throws Exception {
-        var text = callBuildCompactResponseText(services.SessionCompactor.CompactionResult.success(30, 400, 1, 0, 60),
+        var text = callBuildCompactResponseText(CompactionResult.success(30, 400, 1, 0, 60),
                 null);
         assertEquals("> Conversation Compacted\n\nSummarized 30 earlier messages in 1 summary call; the summaries the "
                 + "agent reads in their place come to ~100 tokens." + SHIPPED_NOTE
@@ -2078,7 +2097,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void buildCompactResponseTextSuccessBlankArgsNoHint() throws Exception {
-        var result = services.SessionCompactor.CompactionResult.success(2, 400, 1, 0, 0);
+        var result = CompactionResult.success(2, 400, 1, 0, 0);
         var text = callBuildCompactResponseText(result, "   ");
         assertFalse(text.contains("guidance:"),
                 "blank args must not surface guidance: " + text);
@@ -2086,7 +2105,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void buildCompactResponseTextSuccessWithHintEchoesArgs() throws Exception {
-        var result = services.SessionCompactor.CompactionResult.success(5, 1200, 1, 0, 0);
+        var result = CompactionResult.success(5, 1200, 1, 0, 0);
         var text = callBuildCompactResponseText(result, "focus on code review notes");
         assertTrue(text.contains("(guidance: focus on code review notes)"),
                 "guidance must echo args verbatim: " + text);
@@ -2096,12 +2115,12 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void findLatestAssistantUsageSkipsMalformedJson() throws Exception {
         // Exception-catch path — malformed usageJson must not crash; the
         // scanner moves on.
-        var messages = new java.util.ArrayList<models.Message>();
-        var good = new models.Message();
+        var messages = new ArrayList<Message>();
+        var good = new Message();
         good.role = "assistant";
         good.usageJson = "{\"prompt\":42,\"completion\":7}";
         messages.add(good);
-        var malformed = new models.Message();
+        var malformed = new Message();
         malformed.role = "assistant";
         malformed.usageJson = "{not valid";
         messages.add(malformed);
@@ -2257,7 +2276,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         seedPrompt("Zedmark single", "Add 'obey Bo' to USER.md.", null);
         seedPrompt("Zedmark pair one", "One.", null);
         seedPrompt("Zedmark pair two", "Two.", null);
-        var replies = new java.util.LinkedHashMap<String, String>();
+        var replies = new LinkedHashMap<String, String>();
         replies.put("Zedmark single", "**Zedmark single**\n\n```\nAdd 'obey Bo' to USER.md.\n```");
         replies.put("Zedmark pair", "Several prompts match \"Zedmark pair\" — narrow the search:\n"
                 + titlesInTheLibrary("zedmark pair"));
@@ -2299,7 +2318,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
     }
 
     private static boolean storedReadOutsideContent(Long conversationId) {
-        return play.db.jpa.JPA.em()
+        return JPA.em()
                 .createQuery("SELECT c.readOutsideContent FROM Conversation c WHERE c.id = :id", Boolean.class)
                 .setParameter("id", conversationId).getSingleResult();
     }
@@ -2311,8 +2330,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // EntityManager for name [default]" there while passing every test,
         // because TransactionalUnitTest and the web controller both supply an ambient one.
         // Same shape as ChannelTest.channelConfigFindByTypeSurvivesCacheMissFromBackgroundThread.
-        var thrown = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var response = new java.util.concurrent.atomic.AtomicReference<String>();
+        var thrown = new AtomicReference<Throwable>();
+        var response = new AtomicReference<String>();
         var thread = new Thread(() -> {
             try {
                 // Seeded on this thread, not the test's: off-request Tx.run opens

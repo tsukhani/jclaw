@@ -7,6 +7,7 @@ import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.Tx;
+import utils.UniqueViolations;
 
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -83,7 +84,7 @@ class ToolApprovalGrantTest extends UnitTest {
         var thrown = assertThrows(PersistenceException.class,
                 () -> ToolApprovalGrant.upsert(ghost, TOOL, "telegram", "555"));
 
-        assertFalse(utils.UniqueViolations.causedBy(thrown), "control: the failure is no duplicate key");
+        assertFalse(UniqueViolations.causedBy(thrown), "control: the failure is no duplicate key");
         assertEquals(List.of(), grants(-1L));
     }
 

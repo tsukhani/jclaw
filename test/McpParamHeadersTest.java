@@ -5,6 +5,7 @@ import mcp.McpParamHeaders;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -87,7 +88,7 @@ class McpParamHeadersTest extends UnitTest {
     @Test
     void anAnnotationReachedThroughAnythingButPropertiesIsInvalid() {
         var annotated = "{\"type\":\"string\",\"x-mcp-header\":\"Region\"}";
-        var placements = new java.util.LinkedHashMap<String, String>();
+        var placements = new LinkedHashMap<String, String>();
         placements.put("items", "{\"type\":\"object\",\"properties\":{\"r\":" + annotated + "}}");
         placements.put("prefixItems", "[{\"type\":\"object\",\"properties\":{\"r\":" + annotated + "}}]");
         for (var keyword : new String[] {"oneOf", "anyOf", "allOf"}) {

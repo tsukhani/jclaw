@@ -1,3 +1,4 @@
+import com.sun.security.auth.module.UnixSystem;
 import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -6,11 +7,13 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.test.UnitTest;
+import tools.ClaudeAdapter;
 import tools.HarnessSandbox;
 import utils.SandboxHiddenRoots;
 import utils.TestJvm;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
@@ -29,6 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -181,7 +185,7 @@ class JclawEditSandboxTest extends UnitTest {
     }
 
     /** What {@code argv} printed after it read and wrote every folder of the fake checkout and one outside it. */
-    private String probe(Path checkout, java.util.function.Function<List<String>, List<String>> wrap) throws Exception {
+    private String probe(Path checkout, Function<List<String>, List<String>> wrap) throws Exception {
         var script = String.join("\n",
                 "cd " + checkout,
                 "cat certs/.env 2>/dev/null",
@@ -746,7 +750,7 @@ class JclawEditSandboxTest extends UnitTest {
     private record Ran(int exit, List<String> lines) {}
 
     /** {@code script} in {@code dir}, as {@code wrap} starts it; output to a file, which a process left behind cannot hold open. */
-    private static Ran run(Path dir, java.util.function.Function<List<String>, List<String>> wrap, String script)
+    private static Ran run(Path dir, Function<List<String>, List<String>> wrap, String script)
             throws Exception {
         var output = Files.createTempFile("jf339-run", ".out");
         try {
@@ -767,7 +771,7 @@ class JclawEditSandboxTest extends UnitTest {
         return HarnessSandbox.wrapJclawEdit(argv, fenceOf(checkout), allowances);
     }
 
-    private static final List<String> CLAUDE = new tools.ClaudeAdapter().sandboxAllowances();
+    private static final List<String> CLAUDE = new ClaudeAdapter().sandboxAllowances();
 
     private static void assumeWorkingSandbox() {
         var ready = HarnessSandbox.availability();
@@ -918,10 +922,10 @@ class JclawEditSandboxTest extends UnitTest {
     /** Whether a confined run here sees a procfs of its own PID namespace; macOS gives a run none, so its pids are the host's. */
     private static boolean aRunSeesItsOwnPids() throws Exception {
         if (!OS.LINUX.isCurrentOs()) return true;
-        var asRoot = new com.sun.security.auth.module.UnixSystem().getUid() == 0;
+        var asRoot = new UnixSystem().getUid() == 0;
         var probe = new ProcessBuilder(HarnessSandbox.pidNamespaceProbe(HarnessSandbox.LinuxPids.OWN, asRoot))
                 .redirectErrorStream(true).start();
-        probe.getInputStream().transferTo(java.io.OutputStream.nullOutputStream());
+        probe.getInputStream().transferTo(OutputStream.nullOutputStream());
         return probe.waitFor(30, TimeUnit.SECONDS) && probe.exitValue() == 0;
     }
 

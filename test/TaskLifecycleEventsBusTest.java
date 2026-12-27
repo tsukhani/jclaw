@@ -1,3 +1,5 @@
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import models.Task;
 import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
@@ -81,11 +83,11 @@ class TaskLifecycleEventsBusTest extends UnitTest {
 
         assertTrue(fireMs < NotificationBus.LISTENER_TIMEOUT_MS / 2, "the fire waited " + fireMs + " ms on a blocked client");
         assertEquals(List.of(event("task.started"), event("task.completed"), event("task.delivered")),
-                received.stream().map(sse -> com.google.gson.JsonParser.parseString(sse.substring("data: ".length()))).toList());
+                received.stream().map(sse -> JsonParser.parseString(sse.substring("data: ".length()))).toList());
     }
 
-    private static com.google.gson.JsonElement event(String type) {
-        return com.google.gson.JsonParser.parseString("{\"type\":\"" + type + "\",\"data\":{\"taskId\":103,\"runId\":203}}");
+    private static JsonElement event(String type) {
+        return JsonParser.parseString("{\"type\":\"" + type + "\",\"data\":{\"taskId\":103,\"runId\":203}}");
     }
 
     @Test

@@ -1,3 +1,4 @@
+import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.sdk.metrics.data.HistogramPointData;
@@ -200,8 +201,8 @@ class GenAiSpansTest extends UnitTest {
 
         assertTrue(turn.getEvents().stream().anyMatch(e -> e.getName().equals(LatencyTrace.PROLOGUE_DONE)),
                 "marks become events on the turn span");
-        assertEquals(1L, turn.getAttributes().get(io.opentelemetry.api.common.AttributeKey.longKey("jclaw.llm.calls")));
-        assertEquals(1L, turn.getAttributes().get(io.opentelemetry.api.common.AttributeKey.longKey("jclaw.llm.cached_calls")));
+        assertEquals(1L, turn.getAttributes().get(AttributeKey.longKey("jclaw.llm.calls")));
+        assertEquals(1L, turn.getAttributes().get(AttributeKey.longKey("jclaw.llm.cached_calls")));
 
         var http = httpClientSpan(spans);
         assertEquals(chat.getSpanContext().getSpanId(), http.getParentSpanContext().getSpanId(),
@@ -221,7 +222,7 @@ class GenAiSpansTest extends UnitTest {
             assertEquals(1L, point.getCount());
             assertEquals("openrouter", point.getAttributes().get(GenAiAttributes.GEN_AI_PROVIDER_NAME));
             assertEquals("gpt-x", point.getAttributes().get(GenAiAttributes.GEN_AI_REQUEST_MODEL));
-            assertNull(point.getAttributes().get(io.opentelemetry.api.common.AttributeKey.stringKey("gen_ai.token.type")));
+            assertNull(point.getAttributes().get(AttributeKey.stringKey("gen_ai.token.type")));
             assertTrue(point.getBoundaries().contains(4.0), () -> "semconv buckets on tokens: " + point.getBoundaries());
         }
         assertTrue(metrics.stream().noneMatch(m -> m.getName().equals("gen_ai.client.token.usage")),

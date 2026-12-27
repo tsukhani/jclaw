@@ -2,6 +2,7 @@ import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.options.RequestOptions;
+import controllers.ApiOnboardingController;
 import models.DatabaseFileSample;
 import models.DatabaseTableSample;
 import org.jspecify.annotations.Nullable;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.ConfigService;
 import services.Tx;
 import tools.PlaywrightBrowserTool;
 import utils.AppClock;
@@ -75,7 +77,7 @@ class DatabaseCardReadoutBrowserTest extends FunctionalTest {
         var today = LocalDate.now(AppClock.clock());
         Tx.run(() -> {
             // An operator past the first login: on a fresh install the tour's intro dialog covers the page.
-            services.ConfigService.set(controllers.ApiOnboardingController.CONFIG_KEY, "1");
+            ConfigService.set(ApiOnboardingController.CONFIG_KEY, "1");
             seedSample(today.minusDays(1), 550 * MB, 420 * MB, 250 * MB);
             seedSample(today, 560 * MB, 425 * MB, 253 * MB);
             return null;

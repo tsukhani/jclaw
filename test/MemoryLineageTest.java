@@ -1,9 +1,15 @@
+import memory.MemoryProvenance;
+import memory.MemoryStoreFactory;
 import models.Agent;
 import models.Memory;
+import models.MemoryAuthorType;
+import models.MemoryDerivation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
+
+import java.util.List;
 
 /**
  * JCLAW-529: deleting a memory must not leave retired rows pointing at an id that no
@@ -130,18 +136,18 @@ class MemoryLineageTest extends TransactionalUnitTest {
 
     @Test
     void deletingAnInputKeepsItsDerivationLinksTurnRefs() {
-        var store = memory.MemoryStoreFactory.get();
+        var store = MemoryStoreFactory.get();
         var aid = String.valueOf(agent.id);
         var input = store.storeDeferred(aid, "The user lives in Berlin", "fact", 0.5, null,
-                memory.MemoryProvenance.extractor("m1").withSource(31L, 310L));
+                MemoryProvenance.extractor("m1").withSource(31L, 310L));
         var derived = store.storeDeferred(aid, "The user is based in Germany", "fact", 0.5, null,
-                new memory.MemoryProvenance(null, null, memory.MemoryProvenance.process("consolidation"),
-                        models.MemoryAuthorType.CONSOLIDATION_DERIVED, java.util.List.of(Long.parseLong(input))));
+                new MemoryProvenance(null, null, MemoryProvenance.process("consolidation"),
+                        MemoryAuthorType.CONSOLIDATION_DERIVED, List.of(Long.parseLong(input))));
 
         ((Memory) Memory.findById(Long.parseLong(input))).deleteWithLineage();
 
-        java.util.List<models.MemoryDerivation> links =
-                models.MemoryDerivation.find("derivedMemory.id = ?1", Long.parseLong(derived)).fetch();
+        List<MemoryDerivation> links =
+                MemoryDerivation.find("derivedMemory.id = ?1", Long.parseLong(derived)).fetch();
         assertEquals(1, links.size(), "the link outlives its input");
         assertNull(links.getFirst().inputMemoryId, "the input is gone, so the pointer must say so");
         assertEquals(31L, links.getFirst().inputConversationId);

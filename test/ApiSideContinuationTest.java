@@ -1,5 +1,6 @@
 import agents.SideConversations;
 import agents.SideConversations.Continuation;
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
@@ -11,6 +12,7 @@ import models.SessionCompaction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
@@ -408,7 +410,7 @@ class ApiSideContinuationTest extends FunctionalTest {
         return exchange;
     }
 
-    private static play.mvc.Http.Response continueAt(long conversationId, long exchangeId) {
+    private static Response continueAt(long conversationId, long exchangeId) {
         return POST("/api/conversations/" + conversationId + "/btw/" + exchangeId + "/side", "application/json", "{}");
     }
 
@@ -496,7 +498,7 @@ class ApiSideContinuationTest extends FunctionalTest {
         });
     }
 
-    private static void assertRefused(play.mvc.Http.Response response, int status, String code, String message) {
+    private static void assertRefused(Response response, int status, String code, String message) {
         assertStatus(status, response);
         var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
         assertEquals("error", body.get("type").getAsString());
@@ -551,15 +553,15 @@ class ApiSideContinuationTest extends FunctionalTest {
 
     private static String turnBody(long agentId, long conversationId, String message) {
         return "{\"agentId\": %d, \"conversationId\": %d, \"message\": %s}"
-                .formatted(agentId, conversationId, new com.google.gson.Gson().toJson(message));
+                .formatted(agentId, conversationId, new Gson().toJson(message));
     }
 
-    private JsonObject json(play.mvc.Http.Response response) {
+    private JsonObject json(Response response) {
         assertIsOk(response);
         return JsonParser.parseString(getContent(response)).getAsJsonObject();
     }
 
-    private JsonArray jsonArray(play.mvc.Http.Response response) {
+    private JsonArray jsonArray(Response response) {
         assertIsOk(response);
         return JsonParser.parseString(getContent(response)).getAsJsonArray();
     }

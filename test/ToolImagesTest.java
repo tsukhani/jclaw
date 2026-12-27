@@ -35,6 +35,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,6 +44,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -53,7 +55,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
+import java.util.zip.CRC32;
 
 /** How the images a turn's tools return reach the model's requests (JF-828). */
 class ToolImagesTest extends UnitTest {
@@ -105,7 +109,7 @@ class ToolImagesTest extends UnitTest {
         var sent = ImageIO.read(new ByteArrayInputStream(image.jpeg()));
         assertEquals(List.of(1568, 1018), List.of(sent.getWidth(), sent.getHeight()));
         assertEquals(List.of((byte) 0xFF, (byte) 0xD8), List.of(image.jpeg()[0], image.jpeg()[1]), "a JPEG");
-        assertEquals("data:image/jpeg;base64," + java.util.Base64.getEncoder().encodeToString(image.jpeg()),
+        assertEquals("data:image/jpeg;base64," + Base64.getEncoder().encodeToString(image.jpeg()),
                 image.dataUrl());
     }
 
@@ -446,7 +450,7 @@ class ToolImagesTest extends UnitTest {
         var workspace = AgentService.workspacePath(agent.name);
         Files.createDirectories(workspace);
         Files.writeString(workspace.resolve(ToolImages.FOLDER), "a file where the folder would go");
-        var received = new java.util.concurrent.atomic.AtomicReference<ToolImages.Received>();
+        var received = new AtomicReference<ToolImages.Received>();
 
         var events = EventLogger.captureForTest(() -> received.set(
                 ToolImages.save(agent, "shots-snap", ToolImagesTest.pngUnchecked(8, 8), "image/png")));
@@ -540,7 +544,7 @@ class ToolImagesTest extends UnitTest {
         var elsewhere = Files.createTempDirectory("jf847-");
         try {
             Files.createSymbolicLink(workspace.resolve(ToolImages.FOLDER), elsewhere);
-            var received = new java.util.concurrent.atomic.AtomicReference<ToolImages.Received>();
+            var received = new AtomicReference<ToolImages.Received>();
 
             var events = EventLogger.captureForTest(() -> received.set(
                     ToolImages.save(agent, "shots-snap", ToolImagesTest.pngUnchecked(8, 8), "image/png")));
@@ -1254,7 +1258,7 @@ class ToolImagesTest extends UnitTest {
     void anImageAndItsResultNeverPrintTheirBytes() {
         var image = new ToolImage("a.png", JPEG, 2, 2, 2, 2);
         var result = ToolRegistry.ToolResult.text("ok").withModelImages(List.of(image));
-        assertFalse(result.toString().contains(java.util.Base64.getEncoder().encodeToString(JPEG)), result.toString());
+        assertFalse(result.toString().contains(Base64.getEncoder().encodeToString(JPEG)), result.toString());
         assertEquals("ToolImage[file=a.png, 2x2 of 2x2, 5 bytes]", image.toString());
     }
 
@@ -1411,10 +1415,10 @@ class ToolImagesTest extends UnitTest {
     /** The start of a PNG of the given size: its signature and its header chunk, which is where a reader finds the size. */
     private static byte[] pngHeader(int width, int height) throws IOException {
         var header = Arrays.copyOf(png(1, 1), 33);
-        java.nio.ByteBuffer.wrap(header, 16, 8).putInt(width).putInt(height);
-        var crc = new java.util.zip.CRC32();
+        ByteBuffer.wrap(header, 16, 8).putInt(width).putInt(height);
+        var crc = new CRC32();
         crc.update(header, 12, 17);
-        java.nio.ByteBuffer.wrap(header, 29, 4).putInt((int) crc.getValue());
+        ByteBuffer.wrap(header, 29, 4).putInt((int) crc.getValue());
         return header;
     }
 

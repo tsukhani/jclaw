@@ -6,6 +6,7 @@ import services.factory.FactoryProcess;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.OptionalInt;
 
@@ -82,7 +83,7 @@ class FactorySettingsTest extends UnitTest {
 
                 FACTORY_MODEL=claude-x
                 """);
-        var updates = new java.util.LinkedHashMap<String, String>();
+        var updates = new LinkedHashMap<String, String>();
         updates.put("FACTORY_CPUS", "3");
         updates.put("FACTORY_MAX_PARALLEL", "5");
         FactoryHome.writeSettings(file, updates);

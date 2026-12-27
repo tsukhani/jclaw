@@ -7,7 +7,9 @@ import services.evals.EvalCase;
 import services.evals.EvalCheck;
 import services.evals.EvalScorer;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Per-check scoring (JCLAW-875). Covers each deterministic check kind on both
@@ -177,7 +179,7 @@ class EvalScorerTest extends UnitTest {
 
     private static EvalScorer.Response callingWithArgs(String tool, String... argJsons) {
         return new EvalScorer.Response("answer", List.of(tool), List.of(tool),
-                java.util.Map.of(tool, List.of(argJsons)), java.util.Map.of(), 1, null, null, null);
+                Map.of(tool, List.of(argJsons)), Map.of(), 1, null, null, null);
     }
 
     private static EvalCheck argsInclude(String tool, String expectedJson) {
@@ -227,7 +229,7 @@ class EvalScorerTest extends UnitTest {
         // the other an argument failure, and they send the reader to different fixes.
         var failures = EvalScorer.failures(
                 caseWith(argsInclude("datetime", "{\"action\":\"calculate\"}")),
-                new EvalScorer.Response("answer", List.of(), List.of(), java.util.Map.of(), java.util.Map.of(), 1, null,
+                new EvalScorer.Response("answer", List.of(), List.of(), Map.of(), Map.of(), 1, null,
                         null, null));
 
         assertEquals(1, failures.size(), failures::toString);
@@ -238,11 +240,11 @@ class EvalScorerTest extends UnitTest {
 
     private static EvalScorer.Response returning(String tool, String... results) {
         return new EvalScorer.Response("answer", List.of(tool), List.of(tool),
-                java.util.Map.of(), java.util.Map.of(tool, List.of(results)), 1, null, null, null);
+                Map.of(), Map.of(tool, List.of(results)), 1, null, null, null);
     }
 
     private static EvalCheck resultIncludes(String tool, String... needles) {
-        var args = new java.util.ArrayList<String>();
+        var args = new ArrayList<String>();
         args.add(tool);
         args.addAll(List.of(needles));
         return EvalCheck.of(EvalCheck.Kind.TOOL_RESULT_INCLUDES, args);

@@ -4,6 +4,7 @@ import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
@@ -123,9 +124,9 @@ class MemoryAgentIdentityTest extends TransactionalUnitTest {
         MemoryStoreFactory.get().store(key, "MARKER_FK a fact to cascade-delete", "fact", 0.5);
         assertEquals(1, MemoryStoreFactory.get().list(key).size());
 
-        play.db.jpa.JPA.em().createNativeQuery("DELETE FROM agent WHERE id = ?1")
+        JPA.em().createNativeQuery("DELETE FROM agent WHERE id = ?1")
                 .setParameter(1, agent.id).executeUpdate();
-        play.db.jpa.JPA.em().clear();
+        JPA.em().clear();
 
         assertEquals(0, MemoryStoreFactory.get().list(key).size(),
                 "ON DELETE CASCADE on memory.agent_id must remove the agent's memories");

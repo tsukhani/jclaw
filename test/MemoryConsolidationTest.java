@@ -3,6 +3,7 @@ import memory.MemoryAutoCapture;
 import memory.MemoryProvenance;
 import memory.MemorySimilarity;
 import memory.MemoryStoreFactory;
+import models.Agent;
 import models.Memory;
 import models.MemoryAuthorType;
 import org.junit.jupiter.api.AfterEach;
@@ -55,9 +56,9 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
     }
 
     private String agentId(String name) {
-        var a = models.Agent.find("name = ?1", name).<models.Agent>first();
+        var a = Agent.find("name = ?1", name).<Agent>first();
         if (a == null) {
-            a = new models.Agent();
+            a = new Agent();
             a.name = name;
             a.modelProvider = "openrouter";
             a.modelId = "gpt-4.1";

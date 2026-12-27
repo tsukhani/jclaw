@@ -23,6 +23,7 @@ import slash.Commands;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * JF-237: commands parse in Telegram and WhatsApp groups, and a member's {@code /queue} and {@code /stop} act on
@@ -247,7 +248,7 @@ class GroupChatCommandsTest extends TransactionalUnitTest {
 
     // --- helpers ---
 
-    private static <T> T as(String senderId, java.util.function.Supplier<T> body) {
+    private static <T> T as(String senderId, Supplier<T> body) {
         return DangerousActionGate.withSender(senderId, body);
     }
 

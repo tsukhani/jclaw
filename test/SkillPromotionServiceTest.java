@@ -5,10 +5,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import play.test.UnitTest;
+import services.SkillBinaryScanner.Violation;
 import services.SkillPromotionService;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 class SkillPromotionServiceTest extends UnitTest {
 
@@ -146,9 +148,9 @@ class SkillPromotionServiceTest extends UnitTest {
 
     @Test
     void formatViolationsJoinsWithSemicolon() {
-        var violations = java.util.List.of(
-                new services.SkillBinaryScanner.Violation("tools/bad.bin", "abc123", "MalwareBazaar", "Mirai"),
-                new services.SkillBinaryScanner.Violation("tools/evil.exe", "def456", "MetaDefender", "Trojan")
+        var violations = List.of(
+                new Violation("tools/bad.bin", "abc123", "MalwareBazaar", "Mirai"),
+                new Violation("tools/evil.exe", "def456", "MetaDefender", "Trojan")
         );
         var formatted = SkillPromotionService.formatViolations(violations);
         assertTrue(formatted.contains("tools/bad.bin"));
@@ -158,7 +160,7 @@ class SkillPromotionServiceTest extends UnitTest {
 
     @Test
     void formatViolationsEmptyList() {
-        var formatted = SkillPromotionService.formatViolations(java.util.List.of());
+        var formatted = SkillPromotionService.formatViolations(List.of());
         assertEquals("", formatted);
     }
 }

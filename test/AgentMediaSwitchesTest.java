@@ -1,6 +1,7 @@
 import agents.MediaAccess;
 import agents.MediaAccess.Kind;
 import agents.ModelResolver;
+import llm.LlmProvider;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ToolDef;
 import llm.ProviderRegistry;
@@ -236,7 +237,7 @@ class AgentMediaSwitchesTest extends UnitTest {
         return agent;
     }
 
-    private llm.LlmProvider registered() {
+    private LlmProvider registered() {
         return ProviderRegistry.get(provider);
     }
 

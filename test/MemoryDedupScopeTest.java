@@ -1,11 +1,22 @@
 import memory.MemoryAutoCapture;
+import memory.MemoryProvenance;
 import memory.MemoryStoreFactory;
+import models.Agent;
+import models.Conversation;
 import models.Memory;
+import models.MemoryAuthorType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.ConversationService;
 import utils.CircuitBreaker;
+
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 
 /**
@@ -36,9 +47,9 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
     }
 
     private String agentId(String name) {
-        var a = models.Agent.find("name = ?1", name).<models.Agent>first();
+        var a = Agent.find("name = ?1", name).<Agent>first();
         if (a == null) {
-            a = new models.Agent();
+            a = new Agent();
             a.name = name;
             a.modelProvider = "openrouter";
             a.modelId = "gpt-4.1";
@@ -60,7 +71,7 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
 
     /** Read past the persistence context: corroboration is a bulk update. */
     private static int corroborations(Long id) {
-        return play.db.jpa.JPA.em()
+        return JPA.em()
                 .createQuery("SELECT m.corroborationCount FROM Memory m WHERE m.id = :id", Integer.class)
                 .setParameter("id", id).getSingleResult();
     }
@@ -101,7 +112,7 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
 
     // ─── JCLAW-1353: a guest's restatement is a duplicate but not a corroboration ──
 
-    private int captureAs(String agentId, String candidateText, memory.MemoryProvenance provenance) {
+    private int captureAs(String agentId, String candidateText, MemoryProvenance provenance) {
         MemoryAutoCapture.Extractor extractor = msgs ->
                 "{\"memories\":[{\"text\":\"%s\",\"category\":\"fact\",\"importance\":0.7}]}"
                         .formatted(candidateText);
@@ -117,7 +128,7 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
         MemoryStoreFactory.get().store(agent, stored, "fact", 0.7);
 
         assertEquals(0, captureAs(agent, stored,
-                memory.MemoryProvenance.extractor("m1", models.MemoryAuthorType.GUEST_TURN)));
+                MemoryProvenance.extractor("m1", MemoryAuthorType.GUEST_TURN)));
         var rows = Memory.findByAgent(agent);
         assertEquals(1, rows.size(), "still a duplicate, so no second row");
         assertEquals(0, corroborations(rows.getFirst().id));
@@ -130,19 +141,19 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
         MemoryStoreFactory.get().store(agent, stored, "fact", 0.7);
 
         assertEquals(0, captureAs(agent, stored,
-                memory.MemoryProvenance.extractor("m1", models.MemoryAuthorType.HUMAN_TURN)));
+                MemoryProvenance.extractor("m1", MemoryAuthorType.HUMAN_TURN)));
         assertEquals(1, corroborations(Memory.findByAgent(agent).getFirst().id));
     }
 
     // ─── JF-147: a guest's write and the operator's never retire each other ──
 
-    private static memory.MemoryProvenance guestIn(models.Conversation chat) {
-        return new memory.MemoryProvenance(chat.id, null, memory.MemoryProvenance.guest(chat.channelType),
-                models.MemoryAuthorType.GUEST_TURN, java.util.List.of());
+    private static MemoryProvenance guestIn(Conversation chat) {
+        return new MemoryProvenance(chat.id, null, MemoryProvenance.guest(chat.channelType),
+                MemoryAuthorType.GUEST_TURN, List.of());
     }
 
-    private static models.Conversation chat(String agentId, String channel, String peer) {
-        return services.ConversationService.create(models.Agent.findById(Long.valueOf(agentId)), channel, peer);
+    private static Conversation chat(String agentId, String channel, String peer) {
+        return ConversationService.create(Agent.findById(Long.valueOf(agentId)), channel, peer);
     }
 
     @Test
@@ -154,12 +165,12 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
                 guestIn(group)));
 
         assertEquals(1, captureAs(agent, stated,
-                memory.MemoryProvenance.extractor("m1", models.MemoryAuthorType.HUMAN_TURN).withSource(group.id, null)));
+                MemoryProvenance.extractor("m1", MemoryAuthorType.HUMAN_TURN).withSource(group.id, null)));
 
         var rows = Memory.findByAgent(agent);
         assertEquals(2, rows.size(), "the operator's statement is stored as the operator's own row");
-        assertEquals(java.util.Set.of(models.MemoryAuthorType.GUEST_TURN, models.MemoryAuthorType.HUMAN_TURN),
-                rows.stream().map(m -> m.authorType).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(Set.of(MemoryAuthorType.GUEST_TURN, MemoryAuthorType.HUMAN_TURN),
+                rows.stream().map(m -> m.authorType).collect(Collectors.toSet()));
         assertEquals(0, corroborations(guestRow), "the guest's row is untouched");
     }
 
@@ -167,7 +178,7 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
     void aGuestContradictingTheOperatorsFactNeverSupersedesIt() {
         var agent = agentId("dedup-guest-contradicts");
         var operatorsRow = Long.valueOf(MemoryStoreFactory.get().store(agent, "The user drives an Xpeng G6", "fact", 0.7));
-        var judged = new java.util.concurrent.atomic.AtomicBoolean();
+        var judged = new AtomicBoolean();
         MemoryAutoCapture.Extractor extractor = msgs ->
                 "{\"memories\":[{\"text\":\"The user drives a Volvo EX30 since March\",\"category\":\"fact\",\"importance\":0.7}]}";
         MemoryAutoCapture.Consolidator consolidator = msgs -> {
@@ -189,26 +200,26 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
 
     @Test
     void aGuestRestatingTheOwnersFactOnMainIsStoredAsTheGuestsOwnRow() {
-        var main = agentId(models.Agent.MAIN_AGENT_NAME);
+        var main = agentId(Agent.MAIN_AGENT_NAME);
         var stated = "The user drives a Tesla Model Y in Malaysia.";
         var ownersRow = Long.valueOf(MemoryStoreFactory.get().storeDeferred(main, stated, "fact", 0.7, null,
-                memory.MemoryProvenance.extractor("m1")));
+                MemoryProvenance.extractor("m1")));
 
         assertEquals(1, captureAs(main, stated, guestIn(chat(main, "telegram", "-100200"))));
 
         var rows = Memory.findByAgent(main);
-        assertEquals(java.util.Set.of(models.MemoryAuthorType.GUEST_TURN, models.MemoryAuthorType.HUMAN_TURN),
-                rows.stream().map(m -> m.authorType).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(Set.of(MemoryAuthorType.GUEST_TURN, MemoryAuthorType.HUMAN_TURN),
+                rows.stream().map(m -> m.authorType).collect(Collectors.toSet()));
         assertEquals(2, rows.size());
         assertEquals(0, corroborations(ownersRow), "the owner's row is untouched");
     }
 
     @Test
     void aGuestContradictingTheOwnersFactOnMainNeverPutsItBeforeTheJudge() {
-        var main = agentId(models.Agent.MAIN_AGENT_NAME);
+        var main = agentId(Agent.MAIN_AGENT_NAME);
         var ownersRow = Long.valueOf(MemoryStoreFactory.get().storeDeferred(main, "The user drives an Xpeng G6",
-                "fact", 0.7, null, memory.MemoryProvenance.extractor("m1")));
-        var judged = new java.util.concurrent.atomic.AtomicBoolean();
+                "fact", 0.7, null, MemoryProvenance.extractor("m1")));
+        var judged = new AtomicBoolean();
         MemoryAutoCapture.Extractor extractor = msgs ->
                 "{\"memories\":[{\"text\":\"The user drives a Volvo EX30 since March\",\"category\":\"fact\",\"importance\":0.7}]}";
         MemoryAutoCapture.Consolidator consolidator = msgs -> {
@@ -228,7 +239,7 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
 
     @Test
     void aGuestRestatingTheirChatsOwnFactOnMainIsStillADuplicate() {
-        var main = agentId(models.Agent.MAIN_AGENT_NAME);
+        var main = agentId(Agent.MAIN_AGENT_NAME);
         var group = chat(main, "telegram", "-100200");
         var stated = "The user drives a Tesla Model Y in Malaysia.";
         MemoryStoreFactory.get().storeDeferred(main, stated, "fact", 0.7, null, guestIn(group));

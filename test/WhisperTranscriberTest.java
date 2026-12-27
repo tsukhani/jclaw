@@ -2,6 +2,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.UvProbe;
+import services.UvProbe.ProbeResult;
 import services.transcription.AsrModel;
 import services.transcription.TranscriptionException;
 import services.transcription.WhisperTranscriber;
@@ -45,14 +47,14 @@ class WhisperTranscriberTest extends UnitTest {
     @Test
     void transcribeSegments_failsFastWithSetupInstructions_withoutUv() {
         // JCLAW-650: sidecar-or-error — no whisper.cpp fallback exists.
-        services.UvProbe.setForTest(new services.UvProbe.ProbeResult(false, "forced off"));
+        UvProbe.setForTest(new ProbeResult(false, "forced off"));
         try {
             var ex = assertThrows(TranscriptionException.class,
                     () -> WhisperTranscriber.transcribeSegments(tempWav, AsrModel.DEFAULT, null));
             assertTrue(ex.getMessage().contains("uv"), ex.getMessage());
             assertTrue(ex.getMessage().contains("setup"), ex.getMessage());
         } finally {
-            services.UvProbe.setForTest(null);
+            UvProbe.setForTest(null);
         }
     }
 

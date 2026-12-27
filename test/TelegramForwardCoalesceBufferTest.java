@@ -2,13 +2,16 @@ import channels.BufferOutcome;
 import channels.InboundMessage;
 import channels.PendingAttachment;
 import channels.TelegramForwardCoalesceBuffer;
+import models.MessageAttachment;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * Unit tests for {@link TelegramForwardCoalesceBuffer} (JCLAW-387 B1 forwarded-
@@ -37,7 +40,7 @@ class TelegramForwardCoalesceBufferTest extends UnitTest {
     void aBurstIsHandedOnByItsFirstForwardsDispatcher() {
         // The first forward's dispatcher holds the burst's place in its chat's order (JF-1024): a text sent between
         // two forwards of one burst must wait for the burst, so the later forward's dispatcher never runs.
-        var handedOnBy = new java.util.ArrayList<String>();
+        var handedOnBy = new ArrayList<String>();
         var first = fwd("chat", 7, "user", "forwarded one", 100, true, null);
         var second = fwd("chat", 7, "user", "forwarded two", 101, false, null);
 
@@ -54,7 +57,7 @@ class TelegramForwardCoalesceBufferTest extends UnitTest {
     void twoForwardsSameKeyWithinWindowMergeIntoOneDispatch() {
         var dispatched = new AtomicReference<InboundMessage>();
         var count = new AtomicInteger();
-        java.util.function.Consumer<InboundMessage> sink =
+        Consumer<InboundMessage> sink =
                 m -> { count.incrementAndGet(); dispatched.set(m); };
 
         var first = fwd("chat", 7, "user", "forwarded one", 100, true, "in reply to: hi");
@@ -131,17 +134,17 @@ class TelegramForwardCoalesceBufferTest extends UnitTest {
     @Test
     void forwardBurstAccumulatesAttachments() {
         var dispatched = new AtomicReference<InboundMessage>();
-        java.util.function.Consumer<InboundMessage> sink = dispatched::set;
+        Consumer<InboundMessage> sink = dispatched::set;
 
         var photo1 = new InboundMessage(
                 "chat", "private", "cap one", "user", "handle", "Display Name", false,
                 List.of(new PendingAttachment(
-                        "F1", null, "image/jpeg", 100L, models.MessageAttachment.KIND_IMAGE)),
+                        "F1", null, "image/jpeg", 100L, MessageAttachment.KIND_IMAGE)),
                 null, 100, 7, null, false, false);
         var photo2 = new InboundMessage(
                 "chat", "private", null, "user", "handle", "Display Name", false,
                 List.of(new PendingAttachment(
-                        "F2", null, "image/jpeg", 200L, models.MessageAttachment.KIND_IMAGE)),
+                        "F2", null, "image/jpeg", 200L, MessageAttachment.KIND_IMAGE)),
                 null, 101, 7, null, false, false);
 
         TelegramForwardCoalesceBuffer.add(photo1, sink);
@@ -164,7 +167,7 @@ class TelegramForwardCoalesceBufferTest extends UnitTest {
         var photo = new InboundMessage(
                 "chat", "private", "cap", "user", "handle", "Display Name", false,
                 List.of(new PendingAttachment(
-                        "F1", null, "image/jpeg", 100L, models.MessageAttachment.KIND_IMAGE)),
+                        "F1", null, "image/jpeg", 100L, MessageAttachment.KIND_IMAGE)),
                 "group-A", 100, 7, null, false, false);
 
         TelegramForwardCoalesceBuffer.add(photo, dispatched::set);

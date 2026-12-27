@@ -6,7 +6,12 @@ import agents.ToolRegistry;
 import channels.ChannelTransport;
 import channels.TelegramChannel;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
 import jakarta.persistence.PersistenceException;
+import jobs.ToolRegistrationJob;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.AgentSkillAllowedTool;
 import models.Conversation;
@@ -32,11 +37,15 @@ import slash.Commands;
 import tools.SubagentSpawnTool;
 import tools.SubagentYieldTool;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -67,7 +76,7 @@ import java.util.function.Consumer;
  */
 class SubagentYieldToolTest extends TransactionalUnitTest {
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     /** One call each, so a call a test holds keeps no other waiting. */
     private final ExecutorService llmThreads = Executors.newCachedThreadPool();
     private int port;
@@ -77,8 +86,8 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         EventLogger.clear();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
-        new jobs.ToolRegistrationJob().doJob();
+        ProviderRegistry.refresh();
+        new ToolRegistrationJob().doJob();
     }
 
     @AfterEach
@@ -476,7 +485,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
                 "yielded run still terminates via the standard COMPLETE path");
 
         // Announce Message exists in the parent Conversation, USER-role.
-        java.util.List<Message> announces = Message.find(
+        List<Message> announces = Message.find(
                 "conversation = ?1 AND messageKind = ?2 ORDER BY createdAt ASC",
                 Conversation.findById(parentConvId),
                 SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE).fetch();
@@ -495,7 +504,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         // which appended a final ASSISTANT-role message to the parent
         // conversation. Look for any assistant message dated after the
         // announce.
-        java.util.List<Message> parentAssistants = Message.find(
+        List<Message> parentAssistants = Message.find(
                 "conversation = ?1 AND role = ?2 ORDER BY createdAt ASC",
                 Conversation.findById(parentConvId), MessageRole.ASSISTANT.value).fetch();
         assertFalse(parentAssistants.isEmpty(),
@@ -550,7 +559,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         SubagentRun fresh = SubagentRun.findById(runId);
         assertEquals(SubagentRun.Status.FAILED, fresh.status);
 
-        java.util.List<Message> announces = Message.find(
+        List<Message> announces = Message.find(
                 "conversation = ?1 AND messageKind = ?2",
                 Conversation.findById(parentConvId),
                 SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE).fetch();
@@ -561,10 +570,10 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         assertEquals("FAILED", payload.get("status").getAsString());
 
         // Parent received its resume turn: the child never reached the model, so this is the only reply.
-        java.util.List<Message> parentAssistants = Message.find(
+        List<Message> parentAssistants = Message.find(
                 "conversation = ?1 AND role = ?2",
                 Conversation.findById(parentConvId), MessageRole.ASSISTANT.value).fetch();
-        assertEquals(java.util.List.of("Resumed after failure"), parentAssistants.stream().map(m -> m.content).toList(),
+        assertEquals(List.of("Resumed after failure"), parentAssistants.stream().map(m -> m.content).toList(),
                 "yield resume must fire even when the child failed");
     }
 
@@ -577,13 +586,13 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         // the mock until the test releases the gate. The first call
         // (child) hits the gate; the resume's call (after the timeout)
         // releases through the same gate path.
-        var llmGate = new java.util.concurrent.CountDownLatch(1);
-        var callCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        var llmGate = new CountDownLatch(1);
+        var callCount = new AtomicInteger(0);
         startLlmServer(exchange -> {
             int n = callCount.incrementAndGet();
             if (n == 1) {
                 // First call: the child. Block until released.
-                try { llmGate.await(15, java.util.concurrent.TimeUnit.SECONDS); }
+                try { llmGate.await(15, TimeUnit.SECONDS); }
                 catch (InterruptedException _) { Thread.currentThread().interrupt(); }
             }
             // Second call and beyond: respond immediately so the parent's
@@ -630,7 +639,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
             SubagentRun fresh = SubagentRun.findById(runId);
             assertEquals(SubagentRun.Status.TIMEOUT, fresh.status);
 
-            java.util.List<Message> announces = Message.find(
+            List<Message> announces = Message.find(
                     "conversation = ?1 AND messageKind = ?2",
                     Conversation.findById(parentConvId),
                     SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE).fetch();
@@ -688,7 +697,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         SubagentRun fresh = SubagentRun.findById(runId);
         assertEquals(SubagentRun.Status.COMPLETED, fresh.status);
 
-        java.util.List<Message> announces = Message.find(
+        List<Message> announces = Message.find(
                 "conversation = ?1 AND messageKind = ?2",
                 Conversation.findById(parentConvId),
                 SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE).fetch();
@@ -698,7 +707,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
         // No resume turn: parent has no assistant message (the announce VT
         // body never re-invoked AgentRunner on the parent).
-        java.util.List<Message> parentAssistants = Message.find(
+        List<Message> parentAssistants = Message.find(
                 "conversation = ?1 AND role = ?2",
                 Conversation.findById(parentConvId), MessageRole.ASSISTANT.value).fetch();
         assertTrue(parentAssistants.isEmpty(),
@@ -744,9 +753,9 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
     @Test
     void aWakeThatThrowsReleasesTheAnnounceForTheParentsNextTurnWhereItWasSaved() throws Exception {
-        var requests = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var requests = new CopyOnWriteArrayList<String>();
         startLlmServer(exchange -> {
-            requests.add(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            requests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             LlmReplyFixture.send(exchange, simpleResponse(requests.size() == 1
                     ? "The logs show two failed deploys." : "Two deploys failed."));
         });
@@ -847,7 +856,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
     /** Each message a chat completion request sent after its system prompt, bar the clock block, as {@code role: content}. */
     private static List<String> conversationSent(String requestBody) {
-        var sent = new java.util.ArrayList<String>();
+        var sent = new ArrayList<String>();
         for (var element : JsonParser.parseString(requestBody).getAsJsonObject().getAsJsonArray("messages")) {
             var message = element.getAsJsonObject();
             var role = message.get("role").getAsString();
@@ -905,7 +914,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
     @Test
     void aYieldedRunSendsOnlyTheResumedReplyToATelegramParentAndNothingToAWebParent() throws Exception {
         // Each run's child call answers first; the parent's resume turn answers second.
-        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var calls = new AtomicInteger();
         startLlmServer(exchange -> {
             LlmReplyFixture.send(exchange, simpleResponse(calls.getAndIncrement() % 2 == 0 ? "Child result" : "Parent wrap-up"));
         });
@@ -951,10 +960,10 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
     @Test
     void anOperatorKillSendsNothingToATelegramParent() throws Exception {
-        var release = new java.util.concurrent.CountDownLatch(1);
+        var release = new CountDownLatch(1);
         startLlmServer(exchange -> {
             try {
-                release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                release.await(20, TimeUnit.SECONDS);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
@@ -982,8 +991,8 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
                         runId, childAgentId, childConvId, parentConvId, parentName,
                         "session", "fresh", "kill-tg", 30, "never finishes"));
                 AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertTrue(
-                        services.SubagentRegistry.isActive(runId), "the run never registered as active"));
-                assertTrue(services.SubagentRegistry.kill(runId, "operator stop").killed());
+                        SubagentRegistry.isActive(runId), "the run never registered as active"));
+                assertTrue(SubagentRegistry.kill(runId, "operator stop").killed());
                 announcer.join(15_000);
                 release.countDown();
                 assertFalse(announcer.isAlive(), "the announce thread returns after the kill");
@@ -1431,7 +1440,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
             {"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_jf762",
              "type":"function","function":{"name":"%s","arguments":%s}}]},"finish_reason":"tool_calls"}],
              "usage":{"prompt_tokens":10,"completion_tokens":5}}""".formatted(SubagentYieldTool.TOOL_NAME,
-                new com.google.gson.JsonPrimitive(argsJson));
+                new JsonPrimitive(argsJson));
     }
 
     /** An async run of a parent conversation, its child held in its model call until {@code childReply}. */
@@ -1451,7 +1460,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
     /** {@link #startYieldedRun(String, String, String)}, with {@code laterCalls} answering every model call after the child's first. */
     private YieldedRun startYieldedRun(String parentName, String childChannel, @Nullable String childPeer,
-                                       com.sun.net.httpserver.HttpHandler laterCalls) throws Exception {
+                                       HttpHandler laterCalls) throws Exception {
         var started = startRun(parentName, childChannel, childPeer, laterCalls);
         assertEquals("{\"action\":\"yielded\",\"runId\":\"" + started.runId() + "\"}",
                 invokeYieldOnVt(started.parentId(), started.parentConvId(), "{\"runId\":\"" + started.runId() + "\"}"),
@@ -1461,7 +1470,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
     /** {@link #startYieldedRun(String, String, String, com.sun.net.httpserver.HttpHandler)}, without the parent's yield. */
     private YieldedRun startRun(String parentName, String childChannel, @Nullable String childPeer,
-                                com.sun.net.httpserver.HttpHandler laterCalls) throws Exception {
+                                HttpHandler laterCalls) throws Exception {
         return startRun(parentName, childChannel, childPeer, laterCalls,
                 (runId, childAgentId, childConvId, parentConvId) -> SubagentSpawnTool.runAsyncAndAnnounce(
                         runId, childAgentId, childConvId, parentConvId, parentName,
@@ -1495,7 +1504,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
     }
 
     private YieldedRun startRun(String parentName, String childChannel, @Nullable String childPeer,
-                                com.sun.net.httpserver.HttpHandler laterCalls, RunStart start) throws Exception {
+                                HttpHandler laterCalls, RunStart start) throws Exception {
         var childAsked = new CountDownLatch(1);
         var childReply = new CountDownLatch(1);
         var calls = new AtomicInteger();
@@ -1650,10 +1659,10 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
     @Test
     void aGuestsTimedOutRunSendsTheNeutralLine() throws Exception {
-        var release = new java.util.concurrent.CountDownLatch(1);
+        var release = new CountDownLatch(1);
         startLlmServer(exchange -> {
             try {
-                release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                release.await(20, TimeUnit.SECONDS);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
@@ -1772,9 +1781,9 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         return run;
     }
 
-    private void startLlmServer(com.sun.net.httpserver.HttpHandler handler) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    private void startLlmServer(HttpHandler handler) throws Exception {
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", handler);
         llmServer.setExecutor(llmThreads);
         llmServer.start();
@@ -1792,7 +1801,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static String simpleResponse(String content) {

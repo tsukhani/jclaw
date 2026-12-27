@@ -1,16 +1,26 @@
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.printing.DiscoveredPrinter;
 import services.printing.IppClient;
+import services.printing.IppClient.RasterCapabilities;
 import services.printing.JobAttributes;
 import services.printing.PrintFormatNegotiator;
+import services.printing.PrintProtocol;
 import services.printing.PrintRenderer;
+import tools.PrinterTool;
 
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
 
 import java.awt.Color;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -51,14 +61,14 @@ class PrintRenderingTest extends UnitTest {
     void textWrapsAtTheColumnAndKeepsExplicitNewlines() {
         var wrapped = PrintRenderer.wrap("aaaaaaaaaa\n\nbb", 4);
         // Long line splits into ceil(10/4)=3; the blank line survives; short line intact.
-        assertEquals(java.util.List.of("aaaa", "aaaa", "aa", "", "bb"), wrapped);
+        assertEquals(List.of("aaaa", "aaaa", "aa", "", "bb"), wrapped);
     }
 
     @Test
     void anImageIsFittedWholeRatherThanCropped() throws Exception {
         // A wide image on a portrait page gets bars, not a trimmed subject —
         // cropping a photo to fit is a silent content change.
-        var wide = ImageIO.read(new java.io.ByteArrayInputStream(png(400, 100)));
+        var wide = ImageIO.read(new ByteArrayInputStream(png(400, 100)));
         var fitted = PrintRenderer.fitToPage(wide, PrintRenderer.PageSize.a4());
 
         assertEquals(PrintRenderer.PageSize.a4().width(), fitted.getWidth());
@@ -75,7 +85,7 @@ class PrintRenderingTest extends UnitTest {
         // matches on. Both sides were tested alone, so no image filename crossed the join.
         var canon = Set.of("application/octet-stream", "image/jpeg", "image/urf", "image/pwg-raster");
         var prepared = PrintFormatNegotiator.prepare(
-                png(120, 80), tools.PrinterTool.formatFor("photo.jpeg"),
+                png(120, 80), PrinterTool.formatFor("photo.jpeg"),
                 canon, JobAttributes.DEFAULTS);
 
         // Sent unchanged as the type the printer advertises, not sniffed as bytes.
@@ -92,11 +102,11 @@ class PrintRenderingTest extends UnitTest {
         g.dispose();
         var writer = ImageIO.getImageWritersByFormatName("jpeg").next();
         var param = writer.getDefaultWriteParam();
-        param.setProgressiveMode(javax.imageio.ImageWriteParam.MODE_DEFAULT);
+        param.setProgressiveMode(ImageWriteParam.MODE_DEFAULT);
         var out = new ByteArrayOutputStream();
         try (var stream = ImageIO.createImageOutputStream(out)) {
             writer.setOutput(stream);
-            writer.write(null, new javax.imageio.IIOImage(img, null, null), param);
+            writer.write(null, new IIOImage(img, null, null), param);
         }
         writer.dispose();
         return out.toByteArray();
@@ -155,7 +165,7 @@ class PrintRenderingTest extends UnitTest {
                 600, true, Set.of("sgray_8"), "na_legal_8.5x14in");
 
         var prepared = PrintFormatNegotiator.prepare(
-                png(120, 80), tools.PrinterTool.formatFor("photo.jpeg"),
+                png(120, 80), PrinterTool.formatFor("photo.jpeg"),
                 canon, JobAttributes.DEFAULTS, legalLoaded);
 
         assertFalse(prepared.converted(), "image/jpeg is advertised, so this is pass-through");
@@ -172,7 +182,7 @@ class PrintRenderingTest extends UnitTest {
         var wantsA4 = new JobAttributes(null, null, "iso_a4_210x297mm");
 
         var prepared = PrintFormatNegotiator.prepare(
-                png(120, 80), tools.PrinterTool.formatFor("photo.jpeg"),
+                png(120, 80), PrinterTool.formatFor("photo.jpeg"),
                 canon, wantsA4, legalLoaded);
 
         assertEquals("iso_a4_210x297mm", prepared.media());
@@ -184,7 +194,7 @@ class PrintRenderingTest extends UnitTest {
         // the format is neither "image/" nor PDF and the PNG renders as text.
         var rasterOnly = Set.of("image/pwg-raster");
         var prepared = PrintFormatNegotiator.prepare(
-                png(120, 80), tools.PrinterTool.formatFor("diagram.png"),
+                png(120, 80), PrinterTool.formatFor("diagram.png"),
                 rasterOnly, JobAttributes.DEFAULTS);
 
         assertEquals("image/pwg-raster", prepared.format());
@@ -197,7 +207,7 @@ class PrintRenderingTest extends UnitTest {
 
     @Test
     void aCorruptImageFailsWithSomethingActionable() {
-        var boom = assertThrows(java.io.IOException.class,
+        var boom = assertThrows(IOException.class,
                 () -> PrintRenderer.render("not an image".getBytes(StandardCharsets.UTF_8),
                         "image/png", PrintRenderer.PageSize.a4()));
         assertTrue(boom.getMessage().contains("image"), boom.getMessage());
@@ -258,17 +268,17 @@ class PrintRenderingTest extends UnitTest {
         // "normal(4)" and orientation as "portrait(3)". IPP carries the integer,
         // so offering the rendered string as the value would have an operator save
         // print-quality=normal(4), which no printer accepts.
-        var quality = services.printing.IppClient.toOptionValue("normal(4)");
+        var quality = IppClient.toOptionValue("normal(4)");
         assertEquals("4", quality.value(), "the wire value is the enum code");
         assertEquals("normal", quality.label());
 
-        var resolution = services.printing.IppClient.toOptionValue("600x600 dpi(3)");
+        var resolution = IppClient.toOptionValue("600x600 dpi(3)");
         assertEquals("3", resolution.value());
         assertEquals("600x600 dpi", resolution.label());
 
         // Keyword attributes are already wire-ready and must pass through intact —
         // 'one-sided' is literally what IPP carries.
-        var sides = services.printing.IppClient.toOptionValue("one-sided");
+        var sides = IppClient.toOptionValue("one-sided");
         assertEquals("one-sided", sides.value());
         assertEquals("one-sided", sides.label());
     }
@@ -293,7 +303,7 @@ class PrintRenderingTest extends UnitTest {
         // The root cause of three rounds of failed prints: JClaw assumed A4 while
         // the printer had Legal loaded. media-ready is the printer telling us what
         // is physically in the tray, and it must win over our default.
-        var caps = new services.printing.IppClient.RasterCapabilities(
+        var caps = new RasterCapabilities(
                 600, true, Set.of("sgray_8"), "na_legal_8.5x14in");
         var prepared = PrintFormatNegotiator.prepare(
                 "hi".getBytes(StandardCharsets.UTF_8), "text/plain",
@@ -308,7 +318,7 @@ class PrintRenderingTest extends UnitTest {
     void anExplicitMediaRequestBeatsWhatIsLoaded() throws Exception {
         // Defaulting to the tray must not become overriding the operator: someone
         // who asks for A4 has presumably just loaded it.
-        var caps = new services.printing.IppClient.RasterCapabilities(
+        var caps = new RasterCapabilities(
                 600, true, Set.of("sgray_8"), "na_legal_8.5x14in");
         var prepared = PrintFormatNegotiator.prepare(
                 "hi".getBytes(StandardCharsets.UTF_8), "text/plain",
@@ -321,7 +331,7 @@ class PrintRenderingTest extends UnitTest {
     @Test
     void grayscaleRenderingIsAQuarterOfTheHeapAndAThirdOfTheWire() throws Exception {
         var canon = Set.of("image/pwg-raster");
-        var caps = new services.printing.IppClient.RasterCapabilities(600, true, Set.of("sgray_8"), null);
+        var caps = new RasterCapabilities(600, true, Set.of("sgray_8"), null);
         var text = "hello printer".getBytes(StandardCharsets.UTF_8);
 
         var gray = PrintFormatNegotiator.prepare(text, "text/plain", canon,
@@ -398,7 +408,7 @@ class PrintRenderingTest extends UnitTest {
 
     @Test
     void aPrinterAcceptingNothingWeProduceFailsLoudly() {
-        var boom = assertThrows(java.io.IOException.class, () ->
+        var boom = assertThrows(IOException.class, () ->
                 PrintFormatNegotiator.prepare("x".getBytes(StandardCharsets.UTF_8), "text/plain",
                         Set.of("application/vnd.hp-PCL"), JobAttributes.DEFAULTS));
         // Naming what it does accept is the difference between "buy a different
@@ -408,9 +418,9 @@ class PrintRenderingTest extends UnitTest {
 
     @Test
     void advertisedFormatsComeFromTheMdnsPdlRecord() {
-        var printer = new services.printing.DiscoveredPrinter("P", "10.0.0.5", 631,
-                services.printing.PrintProtocol.IPP,
-                java.util.Map.of("pdl", "application/octet-stream,image/jpeg,image/pwg-raster"));
+        var printer = new DiscoveredPrinter("P", "10.0.0.5", 631,
+                PrintProtocol.IPP,
+                Map.of("pdl", "application/octet-stream,image/jpeg,image/pwg-raster"));
         var formats = PrintFormatNegotiator.advertisedFormats(printer);
 
         assertTrue(formats.contains("image/pwg-raster"));
@@ -418,7 +428,7 @@ class PrintRenderingTest extends UnitTest {
         assertEquals(3, formats.size());
         // No pdl record at all is "unknown", not "supports nothing".
         assertTrue(PrintFormatNegotiator.advertisedFormats(
-                new services.printing.DiscoveredPrinter("P", "h", 631,
-                        services.printing.PrintProtocol.IPP, java.util.Map.of())).isEmpty());
+                new DiscoveredPrinter("P", "h", 631,
+                        PrintProtocol.IPP, Map.of())).isEmpty());
     }
 }

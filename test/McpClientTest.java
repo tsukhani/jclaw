@@ -17,11 +17,15 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import play.test.UnitTest;
+import services.AgentService;
+import services.ConversationService;
 import services.EventLogger;
+import services.NotificationBus;
 import services.Tx;
 import utils.AppClock;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -44,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -831,9 +836,9 @@ class McpClientTest extends UnitTest {
     /** A top-level conversation on {@code channel} of a new agent. */
     private static long conversation(String channel) {
         return Tx.run(() -> {
-            var agent = services.AgentService.create("mcp-elicit-" + UUID.randomUUID().toString().substring(0, 8),
+            var agent = AgentService.create("mcp-elicit-" + UUID.randomUUID().toString().substring(0, 8),
                     "openrouter", "gpt-4.1");
-            return services.ConversationService.create(agent, channel, "web".equals(channel) ? "admin" : "peer-1").id;
+            return ConversationService.create(agent, channel, "web".equals(channel) ? "admin" : "peer-1").id;
         });
     }
 
@@ -1048,7 +1053,7 @@ class McpClientTest extends UnitTest {
     void oneWaitCoversTheCallSoAFormAfterOneThatTimedOutIsNeverShownAndBothCancel() throws Exception {
         var web = conversation("web");
         var announced = new CopyOnWriteArrayList<String>();
-        var unsubscribe = services.NotificationBus.subscribe(e -> {
+        var unsubscribe = NotificationBus.subscribe(e -> {
             if (e.contains("\"type\":\"mcp.elicitation\"") && e.contains("\"conversationId\":" + web + ",")) announced.add(e);
         });
         var transports = new CopyOnWriteArrayList<ScriptedTransport>();
@@ -1057,13 +1062,13 @@ class McpClientTest extends UnitTest {
                 try {
                     return client.callTool("echo", new JsonObject());
                 } catch (IOException e) {
-                    throw new java.io.UncheckedIOException(e);
+                    throw new UncheckedIOException(e);
                 }
             })).get(10, TimeUnit.SECONDS);
             assertEquals("{\"email\":{\"action\":\"cancel\"},\"plan\":{\"action\":\"cancel\"}}", result.content());
             assertEquals("JClaw: the operator did not answer the request for input from MCP server 'fake' within 0.3 seconds.",
                     result.note());
-            services.NotificationBus.awaitDetachedForTest();
+            NotificationBus.awaitDetachedForTest();
             assertEquals(1, announced.size(), "the second form was never shown: " + announced);
             assertTrue(announced.getFirst().contains("\"message\":\"Your email?\""), announced.getFirst());
             assertEquals(2, calls(transports.getFirst()).size(), "one retry carries both cancels");
@@ -1141,7 +1146,7 @@ class McpClientTest extends UnitTest {
         var transports = new CopyOnWriteArrayList<ScriptedTransport>();
         try (var client = modernClient(transports, asking("{\"email\":" + EMAIL_FORM
                 + ",\"roots\":{\"method\":\"roots/list\"}}"))) {
-            var ex = assertThrows(java.util.concurrent.ExecutionException.class,
+            var ex = assertThrows(ExecutionException.class,
                     () -> onTurn(web, () -> client.callTool("echo", new JsonObject())).get(10, TimeUnit.SECONDS));
             assertEquals("the server asked for input mid-request (roots/list), which JClaw cannot give: it offers no sampling"
                     + " or roots. Call the tool again with every argument it needs filled in, or use another tool.",
@@ -1168,7 +1173,7 @@ class McpClientTest extends UnitTest {
                 }
                 return result.isDone();
             });
-            var ex = assertThrows(java.util.concurrent.ExecutionException.class, () -> result.get(1, TimeUnit.SECONDS));
+            var ex = assertThrows(ExecutionException.class, () -> result.get(1, TimeUnit.SECONDS));
             assertEquals("tools/call still asked for another round after " + McpClient.MAX_INPUT_RETRIES
                     + " retries, so JClaw stopped: the server never completed the request\nJClaw: the operator declined the"
                     + " request for input from MCP server 'fake'.", ex.getCause().getMessage(), "the operator's answers stay told");
@@ -1440,7 +1445,7 @@ class McpClientTest extends UnitTest {
             this.script = script;
         }
 
-        private volatile java.util.function.BiConsumer<Object, McpException> onRequestFailed = (_, _) -> {};
+        private volatile BiConsumer<Object, McpException> onRequestFailed = (_, _) -> {};
 
         @Override
         public void start(Consumer<JsonRpc.Message> onMessage, Consumer<Throwable> onError) {
@@ -1449,7 +1454,7 @@ class McpClientTest extends UnitTest {
 
         @Override
         public void start(Consumer<JsonRpc.Message> onMessage,
-                          java.util.function.BiConsumer<Object, McpException> onRequestFailed,
+                          BiConsumer<Object, McpException> onRequestFailed,
                           Consumer<Throwable> onError) {
             this.onMessage = onMessage;
             this.onRequestFailed = onRequestFailed;

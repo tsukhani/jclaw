@@ -3,6 +3,7 @@ import agents.AgentRunner;
 import agents.ConversationSink;
 import agents.DangerousActionGate;
 import agents.ParallelToolExecutor;
+import agents.TaskRunSink;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonElement;
@@ -16,6 +17,9 @@ import mcp.McpServerTool;
 import models.Agent;
 import models.Conversation;
 import models.MessageAttachment;
+import models.SubagentRun;
+import models.Task;
+import models.TaskRun;
 import models.VideoGenerationJob;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,24 +27,29 @@ import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
+import services.AttachmentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
 import services.SubagentRegistry;
+import services.TaskRunRegistry;
 import services.Tx;
 import tools.DocumentsTool;
 import tools.FileSystemTools;
 import tools.MemoryTool;
 import tools.ShellExecTool;
 import tools.SkillReadTool;
+import tools.SubagentSpawnTool;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -82,7 +91,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         ToolRegistryFixture.canonicalForTest();
         concurrentExecutions = new AtomicInteger();
         peakConcurrency = new AtomicInteger();
-        executionOrder = java.util.Collections.synchronizedList(new ArrayList<>());
+        executionOrder = Collections.synchronizedList(new ArrayList<>());
         ToolRegistry.publish(List.of(
                 sleepTool("slow_a", false),
                 sleepTool("slow_b", false),
@@ -214,9 +223,9 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         // JCLAW-883: trailing Set is the turn's offered tool names, which the
         // dispatch guard checks against. null = unrestricted; these tests exercise
         // scheduling semantics, not the guard.
-        var m = agents.ParallelToolExecutor.class.getDeclaredMethod("executeToolsParallel",
+        var m = ParallelToolExecutor.class.getDeclaredMethod("executeToolsParallel",
                 List.class, Agent.class, Long.class, List.class,
-                java.util.function.Consumer.class, java.util.function.Consumer.class,
+                Consumer.class, Consumer.class,
                 List.class, AtomicBoolean.class, AgentExecutionSink.class,
                 Set.class);
         m.setAccessible(true);
@@ -702,7 +711,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 return "read".equals(ToolRegistry.actionOf(argsJson));
             }
             @Override public String execute(String argsJson, Agent agent) {
-                var label = com.google.gson.JsonParser.parseString(argsJson).getAsJsonObject().get("label").getAsString();
+                var label = JsonParser.parseString(argsJson).getAsJsonObject().get("label").getAsString();
                 events.add(label + ":start");
                 int nowRunning = concurrentExecutions.incrementAndGet();
                 peakConcurrency.updateAndGet(p -> Math.max(p, nowRunning));
@@ -802,7 +811,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 return null;
             });
 
-            var byId = new java.util.LinkedHashMap<String, String>();
+            var byId = new LinkedHashMap<String, String>();
             for (var m : messages) byId.put(m.toolCallId(), String.valueOf(m.content()));
             assertEquals(List.of("before-1", "before-2", "write", "after-1", "after-2"), List.copyOf(byId.keySet()));
             assertTrue(byId.get("before-1").contains("old") && byId.get("before-2").contains("old"), byId.toString());
@@ -984,21 +993,21 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     void generatedAttachmentFramesCarryTheSameShapeAsAConversationReload() throws Exception {
         // JCLAW-1231: the live tool_call frame and the reload response each built the
         // per-attachment JSON themselves, and the frame's copy had lost `deleted`.
-        var att = new models.MessageAttachment();
+        var att = new MessageAttachment();
         att.uuid = "att-uuid";
         att.originalFilename = "render.png";
         att.mimeType = "image/png";
         att.sizeBytes = 1234L;
-        att.kind = models.MessageAttachment.KIND_IMAGE;
+        att.kind = MessageAttachment.KIND_IMAGE;
         att.generated = true;
 
-        var m = agents.ParallelToolExecutor.class.getDeclaredMethod(
+        var m = ParallelToolExecutor.class.getDeclaredMethod(
                 "generatedAttachmentsJson", List.class);
         m.setAccessible(true);
-        var frame = com.google.gson.JsonParser.parseString((String) m.invoke(null, List.of(att)))
+        var frame = JsonParser.parseString((String) m.invoke(null, List.of(att)))
                 .getAsJsonArray().get(0).getAsJsonObject();
 
-        assertEquals(services.AttachmentService.toView(att).keySet(), frame.keySet(),
+        assertEquals(AttachmentService.toView(att).keySet(), frame.keySet(),
                 "the streamed frame must carry the same keys the reload response does");
         assertFalse(frame.get("deleted").getAsBoolean(),
                 "a freshly generated attachment is present, so the chip shows no deleted marker");
@@ -1006,7 +1015,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
 
     /** {@code expandMcpCallForLogging}'s display name and args, reached by reflection: the record is private. */
     private static List<Object> mcpDisplay(String name, String args) throws Exception {
-        var m = agents.ParallelToolExecutor.class.getDeclaredMethod("expandMcpCallForLogging", String.class, String.class);
+        var m = ParallelToolExecutor.class.getDeclaredMethod("expandMcpCallForLogging", String.class, String.class);
         m.setAccessible(true);
         var display = m.invoke(null, name, args);
         var displayName = display.getClass().getDeclaredMethod("name");
@@ -1344,7 +1353,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     private static final ToolCall CANCEL_WATCH = new ToolCall("cw", "function", new FunctionCall("cancel_watch", "{}"));
 
     /** Registers a cancel action and reports whether it ran within 5 s. */
-    private static ToolRegistry.Tool cancelWatcher(java.util.concurrent.CountDownLatch started,
+    private static ToolRegistry.Tool cancelWatcher(CountDownLatch started,
                                                    CompletableFuture<String> outcome) {
         return new ToolRegistry.Tool() {
             @Override public String name() { return "cancel_watch"; }
@@ -1353,10 +1362,10 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 return Map.of("type", "object", "properties", Map.of());
             }
             @Override public String execute(String argsJson, Agent agent) {
-                var stopped = new java.util.concurrent.CountDownLatch(1);
+                var stopped = new CountDownLatch(1);
                 try (var _ = ToolContext.onCancel(stopped::countDown)) {
                     started.countDown();
-                    outcome.complete(stopped.await(5, java.util.concurrent.TimeUnit.SECONDS) ? "stopped" : "never");
+                    outcome.complete(stopped.await(5, TimeUnit.SECONDS) ? "stopped" : "never");
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                 }
@@ -1392,7 +1401,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
         var agent = (Agent) Agent.findById(ids[0]);
         var runId = -ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
-        var started = new java.util.concurrent.CountDownLatch(1);
+        var started = new CountDownLatch(1);
         var outcome = new CompletableFuture<String>();
         ToolRegistry.publish(List.of(cancelWatcher(started, outcome), sleepTool("safe_x", true)));
         SubagentRegistry.register(runId, new CompletableFuture<Void>());
@@ -1407,10 +1416,10 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
             }
         });
         try {
-            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS), "the tool started");
+            assertTrue(started.await(5, TimeUnit.SECONDS), "the tool started");
             // The idle or ceiling timeout's stop; kill flips the same flag.
             SubagentRegistry.requestStop(runId);
-            return outcome.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            return outcome.get(10, TimeUnit.SECONDS);
         } finally {
             SubagentRegistry.unregister(runId);
             loop.join(10_000);
@@ -1425,25 +1434,25 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
         var agent = (Agent) Agent.findById(ids[0]);
-        var run = (models.TaskRun) models.TaskRun.findById(taskRunId);
-        var started = new java.util.concurrent.CountDownLatch(1);
+        var run = (TaskRun) TaskRun.findById(taskRunId);
+        var started = new CountDownLatch(1);
         var outcome = new CompletableFuture<String>();
         ToolRegistry.publish(List.of(cancelWatcher(started, outcome)));
-        services.TaskRunRegistry.register(taskRunId);
+        TaskRunRegistry.register(taskRunId);
         var loop = Thread.ofVirtual().start(() -> {
             try {
-                invokeParallel(List.of(CANCEL_WATCH), agent, ids[1], new ArrayList<>(), null, new agents.TaskRunSink(run));
+                invokeParallel(List.of(CANCEL_WATCH), agent, ids[1], new ArrayList<>(), null, new TaskRunSink(run));
             } catch (Exception e) {
                 outcome.completeExceptionally(e);
             }
         });
         try {
-            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS), "the tool started");
+            assertTrue(started.await(5, TimeUnit.SECONDS), "the tool started");
             // The operator's cancel, the deadline's and shutdown's all go through here.
-            assertTrue(services.TaskRunRegistry.requestCancel(taskRunId));
-            assertEquals("stopped", outcome.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(TaskRunRegistry.requestCancel(taskRunId));
+            assertEquals("stopped", outcome.get(10, TimeUnit.SECONDS));
         } finally {
-            services.TaskRunRegistry.unregister(taskRunId);
+            TaskRunRegistry.unregister(taskRunId);
             loop.join(10_000);
         }
     }
@@ -1461,7 +1470,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
         var agent = (Agent) Agent.findById(ids[0]);
-        var started = new java.util.concurrent.CountDownLatch(1);
+        var started = new CountDownLatch(1);
         var outcome = new CompletableFuture<String>();
         ToolRegistry.publish(List.of(cancelWatcher(started, outcome)));
         SubagentRegistry.register(runId, new CompletableFuture<Void>());
@@ -1476,9 +1485,9 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
             }
         });
         try {
-            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS), "the tool started");
+            assertTrue(started.await(5, TimeUnit.SECONDS), "the tool started");
             assertFalse(SubagentRegistry.kill(runId, "killed by the test").killed(), "the row was already terminal");
-            assertEquals("stopped", outcome.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals("stopped", outcome.get(10, TimeUnit.SECONDS));
         } finally {
             SubagentRegistry.unregister(runId);
             loop.join(10_000);
@@ -1487,16 +1496,16 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
 
     private static long seedTaskRun(long agentId) {
         return Tx.run(() -> {
-            var task = new models.Task();
+            var task = new Task();
             task.agent = (Agent) Agent.findById(agentId);
             task.name = "parallel-tool-fire";
-            task.type = models.Task.Type.CRON;
+            task.type = Task.Type.CRON;
             task.cronExpression = "*/30 * * * *";
             task.status = models.Task.Status.RUNNING;
             task.save();
-            var run = new models.TaskRun();
+            var run = new TaskRun();
             run.task = task;
-            run.startedAt = java.time.Instant.now();
+            run.startedAt = Instant.now();
             run.status = models.TaskRun.Status.RUNNING;
             run.save();
             return run.id;
@@ -1517,7 +1526,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         long child = runs[0];
         long grandchild = runs[1];
         var grandchildFuture = new CompletableFuture<AgentRunner.RunResult>();
-        var waiting = new java.util.concurrent.CountDownLatch(1);
+        var waiting = new CountDownLatch(1);
         ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
             @Override public String name() { return "await_child"; }
             @Override public String description() { return "Waits on the grandchild, for the test."; }
@@ -1526,7 +1535,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
             }
             @Override public String execute(String argsJson, Agent a) {
                 waiting.countDown();
-                return tools.SubagentSpawnTool.awaitFuture(grandchildFuture, 3600, 3600, grandchild).terminalStatus().name();
+                return SubagentSpawnTool.awaitFuture(grandchildFuture, 3600, 3600, grandchild).terminalStatus().name();
             }
         }));
         SubagentRegistry.register(child, new CompletableFuture<Void>());
@@ -1543,14 +1552,14 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
             }
         });
         try {
-            assertTrue(waiting.await(5, java.util.concurrent.TimeUnit.SECONDS), "the child is waiting on the grandchild");
+            assertTrue(waiting.await(5, TimeUnit.SECONDS), "the child is waiting on the grandchild");
             assertTrue(SubagentRegistry.kill(child, "killed by the test").killed());
 
             AwaitFixture.await().untilAsserted(() -> assertTrue(grandchildFuture.isCancelled(),
                     "killing the child kills the grandchild it waits on"));
             AwaitFixture.await().untilAsserted(() -> {
                 JPA.em().clear();
-                models.SubagentRun row = models.SubagentRun.findById(grandchild);
+                SubagentRun row = SubagentRun.findById(grandchild);
                 assertEquals(models.SubagentRun.Status.KILLED, row.status);
             });
         } finally {
@@ -1560,14 +1569,14 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         }
     }
 
-    private static models.SubagentRun runningRun(Agent parent, String childName) {
+    private static SubagentRun runningRun(Agent parent, String childName) {
         var childAgent = new Agent();
         childAgent.name = childName;
         childAgent.modelProvider = "test";
         childAgent.modelId = "test";
         childAgent.parentAgent = parent;
         childAgent.save();
-        var run = new models.SubagentRun();
+        var run = new SubagentRun();
         run.parentAgent = parent;
         run.childAgent = childAgent;
         run.childConversation = ConversationService.create(childAgent, "web", null);

@@ -1,6 +1,7 @@
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.tts.TtsModel;
+import services.tts.TtsReferenceVoice;
 
 /**
  * Reference-clip voice cloning (JCLAW-865). Covers the two pure decisions —
@@ -38,25 +39,25 @@ class TtsReferenceVoiceTest extends UnitTest {
 
     @Test
     void acceptsTheAudioFormatsTheEnginesCanRead() {
-        assertNull(services.tts.TtsReferenceVoice.validate("clip.wav", 1024));
-        assertNull(services.tts.TtsReferenceVoice.validate("clip.mp3", 1024));
-        assertNull(services.tts.TtsReferenceVoice.validate("CLIP.FLAC", 1024), "extension check is case-insensitive");
+        assertNull(TtsReferenceVoice.validate("clip.wav", 1024));
+        assertNull(TtsReferenceVoice.validate("clip.mp3", 1024));
+        assertNull(TtsReferenceVoice.validate("CLIP.FLAC", 1024), "extension check is case-insensitive");
     }
 
     @Test
     void rejectsFormatsThatWouldFailInsidePython() {
         // Caught at upload, where the operator still has the file and can act, rather
         // than deep in the engine on some later read-aloud.
-        assertNotNull(services.tts.TtsReferenceVoice.validate("clip.txt", 1024));
-        assertNotNull(services.tts.TtsReferenceVoice.validate("clip", 1024), "no extension");
-        assertNotNull(services.tts.TtsReferenceVoice.validate(null, 1024));
+        assertNotNull(TtsReferenceVoice.validate("clip.txt", 1024));
+        assertNotNull(TtsReferenceVoice.validate("clip", 1024), "no extension");
+        assertNotNull(TtsReferenceVoice.validate(null, 1024));
     }
 
     @Test
     void rejectsEmptyAndOversizedClips() {
-        assertNotNull(services.tts.TtsReferenceVoice.validate("clip.wav", 0));
+        assertNotNull(TtsReferenceVoice.validate("clip.wav", 0));
         // Cloning wants a few seconds of speech; a huge file is a mistake, not
         // better input.
-        assertNotNull(services.tts.TtsReferenceVoice.validate("clip.wav", 50L * 1024 * 1024));
+        assertNotNull(TtsReferenceVoice.validate("clip.wav", 50L * 1024 * 1024));
     }
 }

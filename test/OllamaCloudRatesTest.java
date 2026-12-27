@@ -1,3 +1,4 @@
+import llm.ProviderRegistry;
 import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
@@ -49,7 +50,7 @@ class OllamaCloudRatesTest extends UnitTest {
         ConfigService.delete(OllamaCloudRates.CONFIG_KEY);
         ConfigService.delete("pricing.refresh.enabled");
         for (var suffix : List.of(".baseUrl", ".apiKey")) ConfigService.delete("provider.ollama-cloud" + suffix);
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static Map<String, ModelRates> fiveModels() {
@@ -357,7 +358,7 @@ class OllamaCloudRatesTest extends UnitTest {
         ConfigService.set("pricing.refresh.enabled", "true");
         ConfigService.set("provider.ollama-cloud.baseUrl", "https://ollama.com/v1");
         ConfigService.set("provider.ollama-cloud.apiKey", "test-key");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static PricingRefreshService.RefreshResult refreshAt(Instant at, int code, String body) {
@@ -396,7 +397,7 @@ class OllamaCloudRatesTest extends UnitTest {
     @Test
     void thePriceRefreshLeavesOllamaComAloneWhenOllamaCloudIsNotConfigured() {
         ConfigService.set("pricing.refresh.enabled", "true");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         var asked = new ArrayList<String>();
 
         var result = HttpFactories.callWith(canned(200, OllamaPricingFixture.fivePage(), asked),

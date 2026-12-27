@@ -1,3 +1,4 @@
+import agents.SystemPromptAssembler;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmProvider;
@@ -334,7 +335,7 @@ class LlmProviderTest extends UnitTest {
         // OpenRouter Anthropic route consumes it (by splitting on it); every other
         // route used to ship the literal HTML comment because the strip lived in
         // OpenRouterProvider. The base class now scrubs it for all four.
-        var marker = agents.SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
+        var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
         var systemText = "stable prefix\n" + marker + "\nvariable suffix";
         List<LlmProvider> providers = List.of(openAi(), openRouter(), ollama(), togetherAi());
 
@@ -356,7 +357,7 @@ class LlmProviderTest extends UnitTest {
         // replayed history row — carrying the marker shipped the literal HTML comment, which
         // is exactly what this scrub exists to prevent, and handed the model a JClaw-looking
         // sentinel to quote back when asked about its instructions.
-        var marker = agents.SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
+        var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
         List<LlmProvider> providers = List.of(openAi(), openRouter(), ollama(), togetherAi());
 
         for (var p : providers) {
@@ -379,7 +380,7 @@ class LlmProviderTest extends UnitTest {
         // The base-class strip must not pre-empt the split: on the Anthropic route the
         // marker still has to become a block boundary carrying cache_control, not just
         // vanish from a single block.
-        var marker = agents.SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
+        var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
         var req = new ChatRequest("anthropic/claude-3-7-sonnet",
                 List.of(ChatMessage.system("stable prefix\n" + marker + "\nvariable suffix"),
                         ChatMessage.user("hi")),

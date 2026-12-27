@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
@@ -836,7 +837,7 @@ class ConversationServiceTest extends TransactionalUnitTest {
 
             runHistoryLimitFloor();
 
-            assertEquals(java.util.Arrays.asList(null, null, null), historyLimits());
+            assertEquals(Arrays.asList(null, null, null), historyLimits());
             assertEquals("1000", ConfigService.get(DefaultConfigJob.HISTORY_LIMIT_FLOOR_KEY));
         } finally {
             ConfigService.delete(DefaultConfigJob.HISTORY_LIMIT_FLOOR_KEY);
@@ -1233,28 +1234,28 @@ class ConversationServiceTest extends TransactionalUnitTest {
 
             // The conversation's attachment directory exists with the bytes in it.
             var dir = AgentService.acquireWorkspacePath(agent.name, "attachments/" + conv.id);
-            assertTrue(java.nio.file.Files.isDirectory(dir), "precondition: attachment dir must exist");
+            assertTrue(Files.isDirectory(dir), "precondition: attachment dir must exist");
             assertArrayEquals(bytes, AttachmentService.readBytes(att), "precondition: bytes on disk");
             var file = AgentService.workspaceRoot().resolve(att.storagePath);
             var frames = file.resolveSibling(file.getFileName() + ".frames");
-            java.nio.file.Files.createDirectories(frames.resolve("2"));
-            java.nio.file.Files.write(frames.resolve("2/0.jpg"), new byte[]{(byte) 0xFF, (byte) 0xD8});
+            Files.createDirectories(frames.resolve("2"));
+            Files.write(frames.resolve("2/0.jpg"), new byte[]{(byte) 0xFF, (byte) 0xD8});
 
             ConversationService.deleteByIds(List.of(conv.id));
 
             // Both the on-disk directory and the rows are gone.
-            assertFalse(java.nio.file.Files.exists(frames), "frames sampled from an attachment go with it");
-            assertFalse(java.nio.file.Files.exists(dir), "attachment directory must be swept from disk");
+            assertFalse(Files.exists(frames), "frames sampled from an attachment go with it");
+            assertFalse(Files.exists(dir), "attachment directory must be swept from disk");
             assertEquals(0L, MessageAttachment.count("uuid = ?1", att.uuid), "attachment row must be swept");
             assertEquals(0L, Conversation.count("id = ?1", conv.id), "conversation row must be deleted");
         } finally {
             // Best-effort: remove anything this test planted in the test workspace.
             try {
                 var root = AgentService.workspacePath(agent.name);
-                if (java.nio.file.Files.exists(root)) {
-                    try (var s = java.nio.file.Files.walk(root)) {
-                        s.sorted(java.util.Comparator.reverseOrder())
-                                .forEach(p -> { try { java.nio.file.Files.deleteIfExists(p); } catch (Exception _) {} });
+                if (Files.exists(root)) {
+                    try (var s = Files.walk(root)) {
+                        s.sorted(Comparator.reverseOrder())
+                                .forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception _) {} });
                     }
                 }
             } catch (Exception _) { /* best-effort */ }

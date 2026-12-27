@@ -1,8 +1,12 @@
+import com.google.gson.JsonParser;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.FunctionalTest;
 import slash.Commands;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * JCLAW-1071: /api/slash-commands feeds the web composer's "/" menu. The
@@ -55,16 +59,16 @@ class ApiSlashCommandsControllerTest extends FunctionalTest {
 
     @Test
     void listsQueueAfterStopWithItsDescription() {
-        var body = com.google.gson.JsonParser.parseString(getContent(GET("/api/slash-commands"))).getAsJsonArray();
-        var literals = new java.util.ArrayList<String>();
+        var body = JsonParser.parseString(getContent(GET("/api/slash-commands"))).getAsJsonArray();
+        var literals = new ArrayList<String>();
         body.forEach(e -> literals.add(e.getAsJsonObject().get("literal").getAsString()));
 
-        assertEquals(java.util.List.of("/new", "/reset", "/compact", "/help", "/model", "/think", "/usage", "/stop",
+        assertEquals(List.of("/new", "/reset", "/compact", "/help", "/model", "/think", "/usage", "/stop",
                 "/queue", "/interrupt", "/btw", "/side", "/subagent", "/prompt"), literals);
-        assertEquals(com.google.gson.JsonParser.parseString(
+        assertEquals(JsonParser.parseString(
                         "{\"literal\":\"/queue\",\"name\":\"queue\",\"description\":\"Show or clear your waiting messages\"}"),
                 body.get(literals.indexOf("/queue")));
-        assertEquals(com.google.gson.JsonParser.parseString(
+        assertEquals(JsonParser.parseString(
                         "{\"literal\":\"/side\",\"name\":\"side\",\"description\":\"Start a side conversation in web chat\"}"),
                 body.get(literals.indexOf("/side")));
     }

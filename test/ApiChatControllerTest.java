@@ -1,21 +1,35 @@
 import agents.QueueDrainOrchestrator;
 import agents.ToolRegistry;
+import agents.TurnFrames;
 import channels.QuotedReply;
+import com.google.gson.Gson;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+import controllers.ApiChatController;
+import controllers.ApiEventsController;
+import llm.ProviderRegistry;
 import mcp.McpElicitations;
 import models.Agent;
+import models.Conversation;
 import models.Message;
+import models.Prompt;
+import models.Prompt.Category;
 import models.SubagentRun;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import play.db.jpa.JPA;
+import play.db.jpa.NoTransaction;
 import play.libs.ws.MultipartFormData;
 import play.mvc.Http;
+import play.mvc.Http.Header;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
@@ -23,8 +37,16 @@ import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
+import services.EventLogger;
+import services.EventLogger.Captured;
 import services.NotificationBus;
 import services.Tx;
+import services.UploadLimits;
+import slash.Commands;
+import tools.SubagentSpawnTool;
+import utils.ApiResponses;
+import utils.ErrorTemplates;
+import utils.GsonHolder;
 
 import javax.imageio.ImageIO;
 
@@ -38,15 +60,20 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * Functional HTTP tests for {@code ApiChatController}: send, streamChat, startTurn and
@@ -90,7 +117,7 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     private String extractId(String json) {
-        var matcher = java.util.regex.Pattern.compile("\"id\":(\\d+)").matcher(json);
+        var matcher = Pattern.compile("\"id\":(\\d+)").matcher(json);
         return matcher.find() ? matcher.group(1) : null;
     }
 
@@ -194,14 +221,14 @@ class ApiChatControllerTest extends FunctionalTest {
         var response = POST("/api/chat/send", "application/json", body);
         assertIsOk(response);
         assertContentType("application/json", response);
-        var answer = com.google.gson.JsonParser.parseString(getContent(response)).getAsJsonObject();
+        var answer = JsonParser.parseString(getContent(response)).getAsJsonObject();
         long webChat = Tx.run(() -> {
-            models.Conversation c = models.Conversation.find("agent.id = ?1 AND channelType = ?2 AND peerId = ?3",
+            Conversation c = Conversation.find("agent.id = ?1 AND channelType = ?2 AND peerId = ?3",
                     Long.parseLong(id), "web", "admin").first();
             return c.id;
         });
-        assertEquals(java.util.Map.of("conversationId", webChat,
-                "response", slash.Commands.HELP_TEXT, "agentId", Long.parseLong(id), "agentName", "send-slash-help"),
+        assertEquals(Map.of("conversationId", webChat,
+                "response", Commands.HELP_TEXT, "agentId", Long.parseLong(id), "agentName", "send-slash-help"),
                 flat(answer), "a slash command answers its text and the agent's web chat, with no status");
     }
 
@@ -283,13 +310,13 @@ class ApiChatControllerTest extends FunctionalTest {
     private long sendTo(long agentId, String message) {
         var response = POST("/api/chat/send", "application/json", """
                 {"agentId": %d, "message": %s}
-                """.formatted(agentId, new com.google.gson.Gson().toJson(message)));
+                """.formatted(agentId, new Gson().toJson(message)));
         assertIsOk(response);
         return JsonParser.parseString(getContent(response)).getAsJsonObject().get("conversationId").getAsLong();
     }
 
     private static List<Long> topLevelWebChats(long agentId) {
-        return Tx.run(() -> play.db.jpa.JPA.em().createQuery("SELECT c.id FROM Conversation c WHERE c.agent.id = :agent"
+        return Tx.run(() -> JPA.em().createQuery("SELECT c.id FROM Conversation c WHERE c.agent.id = :agent"
                         + " AND c.channelType = 'web' AND c.peerId = 'admin' AND " + ConversationService.TOP_LEVEL, Long.class)
                 .setParameter("agent", agentId).getResultList());
     }
@@ -451,7 +478,7 @@ class ApiChatControllerTest extends FunctionalTest {
         // runs before the size check, and the size check itself respects the
         // runtime-configured value (not a compile-time constant).
         login();
-        services.ConfigService.set("upload.maxFileBytes", "100");
+        ConfigService.set("upload.maxFileBytes", "100");
         try {
             var id = createAgent("upload-capped");
             var f = makeTempFile("over.txt", 500);
@@ -470,8 +497,8 @@ class ApiChatControllerTest extends FunctionalTest {
                 f.delete();
             }
         } finally {
-            services.ConfigService.set("upload.maxFileBytes",
-                    String.valueOf(services.UploadLimits.DEFAULT_MAX_FILE_BYTES));
+            ConfigService.set("upload.maxFileBytes",
+                    String.valueOf(UploadLimits.DEFAULT_MAX_FILE_BYTES));
         }
     }
 
@@ -642,10 +669,10 @@ class ApiChatControllerTest extends FunctionalTest {
         var id = createAgent("send-image-no-vision");
         // Stage a fake attachment file so finalizeAttachment can resolve the id
         // past validation; findStagedFile matches {uuid}.{ext}.
-        var stagingDir = services.AgentService.acquireWorkspacePath(
+        var stagingDir = AgentService.acquireWorkspacePath(
                 "send-image-no-vision", "attachments/staging");
-        java.nio.file.Files.createDirectories(stagingDir);
-        java.nio.file.Files.write(stagingDir.resolve("img-1.png"),
+        Files.createDirectories(stagingDir);
+        Files.write(stagingDir.resolve("img-1.png"),
                 new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47}); // tiny PNG header
         var body = """
                 {"agentId": %s, "message": "describe this",
@@ -672,10 +699,10 @@ class ApiChatControllerTest extends FunctionalTest {
         // Stage a fake attachment file so AttachmentService.finalizeAttachment
         // can resolve the id past validation. findStagedFile matches
         // {uuid}.{ext} so the .wav suffix is mandatory.
-        var stagingDir = services.AgentService.acquireWorkspacePath(
+        var stagingDir = AgentService.acquireWorkspacePath(
                 "send-audio-ok", "attachments/staging");
-        java.nio.file.Files.createDirectories(stagingDir);
-        java.nio.file.Files.write(stagingDir.resolve("aud-1.wav"),
+        Files.createDirectories(stagingDir);
+        Files.write(stagingDir.resolve("aud-1.wav"),
                 new byte[]{0x52, 0x49, 0x46, 0x46}); // tiny RIFF header
         var body = """
                 {"agentId": %s, "message": "transcribe",
@@ -702,7 +729,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 "{\"agentId\":%s,\"message\":\"/help\"}".formatted(id));
         assertIsOk(first);
         var firstBody = getContent(first);
-        var convMatcher = java.util.regex.Pattern.compile(
+        var convMatcher = Pattern.compile(
                 "\"conversationId\":(\\d+)").matcher(firstBody);
         // The /help on a fresh agent (no conversation present) creates one
         // via findOrCreate, so the first response should already carry a
@@ -755,27 +782,27 @@ class ApiChatControllerTest extends FunctionalTest {
         // send runs with no request transaction (JF-163): each command must commit its own writes.
         login();
         var id = Long.parseLong(createAgent("send-slash-new-reset"));
-        var created = com.google.gson.JsonParser.parseString(getContent(POST("/api/chat/send", "application/json",
+        var created = JsonParser.parseString(getContent(POST("/api/chat/send", "application/json",
                 "{\"agentId\":%d,\"message\":\"/new\"}".formatted(id)))).getAsJsonObject();
         var convId = created.get("conversationId").getAsLong();
-        assertEquals(java.util.Map.of("conversationId", convId, "response", slash.Commands.NEW_TEXT,
+        assertEquals(Map.of("conversationId", convId, "response", Commands.NEW_TEXT,
                 "agentId", id, "agentName", "send-slash-new-reset"), flat(created));
 
-        var reset = com.google.gson.JsonParser.parseString(getContent(POST("/api/chat/send", "application/json",
+        var reset = JsonParser.parseString(getContent(POST("/api/chat/send", "application/json",
                 "{\"agentId\":%d,\"message\":\"/reset\",\"conversationId\":%d}".formatted(id, convId))))
                 .getAsJsonObject();
-        assertEquals(java.util.Map.of("conversationId", convId, "response", slash.Commands.RESET_TEXT,
+        assertEquals(Map.of("conversationId", convId, "response", Commands.RESET_TEXT,
                 "agentId", id, "agentName", "send-slash-new-reset"), flat(reset));
 
         var row = Tx.run(() -> {
-            models.Conversation c = models.Conversation.findById(convId);
-            return java.util.List.of(c.messageCount, c.contextSince != null);
+            Conversation c = Conversation.findById(convId);
+            return List.of(c.messageCount, c.contextSince != null);
         });
-        assertEquals(java.util.List.of(1, true), row, "/new saved its greeting and /reset stamped the context cut");
+        assertEquals(List.of(1, true), row, "/new saved its greeting and /reset stamped the context cut");
     }
 
-    private static java.util.Map<String, Object> flat(com.google.gson.JsonObject body) {
-        var out = new java.util.HashMap<String, Object>();
+    private static Map<String, Object> flat(JsonObject body) {
+        var out = new HashMap<String, Object>();
         for (var e : body.entrySet()) {
             var v = e.getValue().getAsJsonPrimitive();
             out.put(e.getKey(), v.isNumber() ? (Object) v.getAsLong() : v.getAsString());
@@ -792,16 +819,16 @@ class ApiChatControllerTest extends FunctionalTest {
         // services.UploadLimits.ABSOLUTE_MAX_FILES is 5. Pin maxFiles to a
         // small number via ConfigService, then push one past it.
         login();
-        services.ConfigService.set(services.UploadLimits.KEY_MAX_FILES, "2");
+        ConfigService.set(UploadLimits.KEY_MAX_FILES, "2");
         try {
             var id = createAgent("upload-too-many");
             var f1 = makeTempFile("a.txt", 16);
             var f2 = makeTempFile("b.txt", 16);
             var f3 = makeTempFile("c.txt", 16);
             try {
-                var params = new java.util.HashMap<String, String>();
+                var params = new HashMap<String, String>();
                 params.put("agentId", id);
-                var files = new java.util.HashMap<String, File>();
+                var files = new HashMap<String, File>();
                 // Play's multipart binding picks one file per param name; the
                 // controller's check on `files.length > maxFiles` only fires
                 // when Play actually binds an array. The three-file payload
@@ -828,8 +855,8 @@ class ApiChatControllerTest extends FunctionalTest {
                 f3.delete();
             }
         } finally {
-            services.ConfigService.set(services.UploadLimits.KEY_MAX_FILES,
-                    String.valueOf(services.UploadLimits.DEFAULT_MAX_FILES));
+            ConfigService.set(UploadLimits.KEY_MAX_FILES,
+                    String.valueOf(UploadLimits.DEFAULT_MAX_FILES));
         }
     }
 
@@ -839,14 +866,14 @@ class ApiChatControllerTest extends FunctionalTest {
         // collapses to "" which trips the "Invalid filename" branch.
         login();
         var id = createAgent("upload-dot-only");
-        var dir = java.nio.file.Files.createTempDirectory("chat-upload-dots");
+        var dir = Files.createTempDirectory("chat-upload-dots");
         var f = dir.resolve("...").toFile();
-        java.nio.file.Files.write(f.toPath(), new byte[]{1, 2, 3});
+        Files.write(f.toPath(), new byte[]{1, 2, 3});
         f.deleteOnExit();
         try {
-            var params = new java.util.HashMap<String, String>();
+            var params = new HashMap<String, String>();
             params.put("agentId", id);
-            var files = new java.util.HashMap<String, File>();
+            var files = new HashMap<String, File>();
             files.put("files", f);
             var response = POST("/api/chat/upload", params, files);
             // sanitizeFilename strips leading dots and "..." becomes ""
@@ -868,9 +895,9 @@ class ApiChatControllerTest extends FunctionalTest {
         var id = createAgent("upload-multi");
         var f = makeTempFile("multi.txt", 32);
         try {
-            var params = new java.util.HashMap<String, String>();
+            var params = new HashMap<String, String>();
             params.put("agentId", id);
-            var files = new java.util.HashMap<String, File>();
+            var files = new HashMap<String, File>();
             files.put("files", f);
             var response = POST("/api/chat/upload", params, files);
             assertIsOk(response);
@@ -891,14 +918,14 @@ class ApiChatControllerTest extends FunctionalTest {
         // Use a known mime (text/plain → "txt") via a no-extension file.
         login();
         var id = createAgent("upload-no-ext");
-        var dir = java.nio.file.Files.createTempDirectory("chat-upload-noext");
+        var dir = Files.createTempDirectory("chat-upload-noext");
         var f = dir.resolve("noextension").toFile();
-        java.nio.file.Files.write(f.toPath(), "hello world".getBytes());
+        Files.write(f.toPath(), "hello world".getBytes());
         f.deleteOnExit();
         try {
-            var params = new java.util.HashMap<String, String>();
+            var params = new HashMap<String, String>();
             params.put("agentId", id);
-            var files = new java.util.HashMap<String, File>();
+            var files = new HashMap<String, File>();
             files.put("files", f);
             var response = POST("/api/chat/upload", params, files);
             assertIsOk(response);
@@ -917,14 +944,14 @@ class ApiChatControllerTest extends FunctionalTest {
         // segments. Verifies the response never echoes traversal segments.
         login();
         var id = createAgent("upload-traversal");
-        var dir = java.nio.file.Files.createTempDirectory("chat-upload-trav");
+        var dir = Files.createTempDirectory("chat-upload-trav");
         var f = dir.resolve("safe.txt").toFile();
-        java.nio.file.Files.write(f.toPath(), new byte[]{1, 2, 3});
+        Files.write(f.toPath(), new byte[]{1, 2, 3});
         f.deleteOnExit();
         try {
-            var params = new java.util.HashMap<String, String>();
+            var params = new HashMap<String, String>();
             params.put("agentId", id);
-            var files = new java.util.HashMap<String, File>();
+            var files = new HashMap<String, File>();
             // Use a regular file but with a traversal-looking original name
             // — the controller reads upload.getFileName() which in this
             // FunctionalTest harness reflects the actual file name. The
@@ -951,15 +978,15 @@ class ApiChatControllerTest extends FunctionalTest {
         // 2-30s for a real LLM) and the pool exhausts at modest concurrency.
         // AgentRunner does its own short Tx.run scoping internally, so the
         // outer Play tx is pure overhead.
-        var streamChat = controllers.ApiChatController.class.getDeclaredMethod("streamChat");
-        assertNotNull(streamChat.getAnnotation(play.db.jpa.NoTransaction.class),
+        var streamChat = ApiChatController.class.getDeclaredMethod("streamChat");
+        assertNotNull(streamChat.getAnnotation(NoTransaction.class),
                 "ApiChatController.streamChat must keep @NoTransaction (JCLAW-199) — "
                 + "removing it re-introduces the HikariCP pool-exhaustion ceiling.");
 
         // Same fix applies to the long-lived events SSE (24h timeout); covered
         // here for proximity since both annotations exist for the same reason.
-        var eventsStream = controllers.ApiEventsController.class.getDeclaredMethod("stream");
-        assertNotNull(eventsStream.getAnnotation(play.db.jpa.NoTransaction.class),
+        var eventsStream = ApiEventsController.class.getDeclaredMethod("stream");
+        assertNotNull(eventsStream.getAnnotation(NoTransaction.class),
                 "ApiEventsController.stream must keep @NoTransaction (JCLAW-199).");
     }
 
@@ -1000,7 +1027,7 @@ class ApiChatControllerTest extends FunctionalTest {
     // ── JCLAW-1196: picks made on a fresh chat land on the conversation, never the agent ──
 
     private static String extractConversationId(String json) {
-        var m = java.util.regex.Pattern.compile("\"conversationId\":(\\d+)").matcher(json);
+        var m = Pattern.compile("\"conversationId\":(\\d+)").matcher(json);
         return m.find() ? m.group(1) : null;
     }
 
@@ -1015,10 +1042,10 @@ class ApiChatControllerTest extends FunctionalTest {
         assertIsOk(response);
         var convoId = Long.valueOf(extractConversationId(getContent(response)));
 
-        var row = Tx.run(() -> (models.Conversation) models.Conversation.findById(convoId));
+        var row = Tx.run(() -> (Conversation) Conversation.findById(convoId));
         assertEquals("off", row.thinkingModeOverride);
         assertNull(row.modelProviderOverride, "no model pick was sent");
-        var agent = Tx.run(() -> (models.Agent) models.Agent.findById(Long.valueOf(agentId)));
+        var agent = Tx.run(() -> (Agent) Agent.findById(Long.valueOf(agentId)));
         assertNull(agent.thinkingMode, "the agent's default is never written from the chat page");
     }
 
@@ -1029,13 +1056,13 @@ class ApiChatControllerTest extends FunctionalTest {
         Tx.run(() -> {
             // A closed loopback port: the turn fails fast without the network, and the
             // conversation it created is what this test is about.
-            services.ConfigService.set("provider.jclaw1196-alt.baseUrl", "http://127.0.0.1:9/v1");
-            services.ConfigService.set("provider.jclaw1196-alt.apiKey", "sk-test");
-            services.ConfigService.set("provider.jclaw1196-alt.models",
+            ConfigService.set("provider.jclaw1196-alt.baseUrl", "http://127.0.0.1:9/v1");
+            ConfigService.set("provider.jclaw1196-alt.apiKey", "sk-test");
+            ConfigService.set("provider.jclaw1196-alt.models",
                     "[{\"id\":\"other\",\"contextWindow\":1000,\"supportsThinking\":true}]");
             return null;
         });
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         var body = """
                 {"agentId": %s, "message": "hello", "modelProvider": "jclaw1196-alt", "modelId": "other", "thinkingMode": "high"}
                 """.formatted(agentId);
@@ -1043,11 +1070,11 @@ class ApiChatControllerTest extends FunctionalTest {
         assertIsOk(response);
         var convoId = Long.valueOf(extractConversationId(getContent(response)));
 
-        var row = Tx.run(() -> (models.Conversation) models.Conversation.findById(convoId));
+        var row = Tx.run(() -> (Conversation) Conversation.findById(convoId));
         assertEquals("jclaw1196-alt", row.modelProviderOverride);
         assertEquals("other", row.modelIdOverride);
         assertEquals("high", row.thinkingModeOverride);
-        var agent = Tx.run(() -> (models.Agent) models.Agent.findById(Long.valueOf(agentId)));
+        var agent = Tx.run(() -> (Agent) Agent.findById(Long.valueOf(agentId)));
         assertEquals("openrouter", agent.modelProvider);
         assertEquals("gpt-4.1", agent.modelId);
     }
@@ -1068,7 +1095,7 @@ class ApiChatControllerTest extends FunctionalTest {
         var body = "{\"agentId\": " + agentId + ", \"message\": \"hello\", " + fields + "}";
         var response = POST(endpoint, "application/json", body);
         assertEquals(400, response.status.intValue(), getContent(response));
-        Long created = Tx.run(() -> models.Conversation.count("agent.id = ?1", Long.valueOf(agentId)));
+        Long created = Tx.run(() -> Conversation.count("agent.id = ?1", Long.valueOf(agentId)));
         assertEquals(0L, created, "a rejected pick must not leave a conversation behind");
     }
 
@@ -1092,7 +1119,7 @@ class ApiChatControllerTest extends FunctionalTest {
         var response = POST(endpoint, "application/json", body);
 
         assertEquals(400, response.status.intValue(), getContent(response));
-        assertEquals(errorBody(utils.ApiResponses.INVALID_REQUEST,
+        assertEquals(errorBody(ApiResponses.INVALID_REQUEST,
                 "'modelProvider' and 'modelId' go together: send both or neither"), json(response));
     }
 
@@ -1120,7 +1147,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 var response = POST(endpoint, "application/json", body);
 
                 assertEquals(400, response.status.intValue(), getContent(response));
-                assertEquals(errorBody(utils.ApiResponses.INVALID_REQUEST, "Conversation %d does not belong to agent %d"
+                assertEquals(errorBody(ApiResponses.INVALID_REQUEST, "Conversation %d does not belong to agent %d"
                                 .formatted(owner.conversationId(), other.agentId())),
                         json(response));
             } finally {
@@ -1289,7 +1316,7 @@ class ApiChatControllerTest extends FunctionalTest {
         try (var model = HeldModel.answering(markWhenCalled)) {
             var source = seedWebChat(model);
             markWhenCalled.watch(source.agentId());
-            var gson = new com.google.gson.Gson();
+            var gson = new Gson();
             var body = ("{\"agentId\": %d, \"message\": \"ok\", "
                     + "\"quote\": {\"kind\": \"assistant\", \"text\": %s, \"conversationId\": %d}}")
                     .formatted(source.agentId(), gson.toJson(INJECTED), source.conversationId());
@@ -1317,7 +1344,7 @@ class ApiChatControllerTest extends FunctionalTest {
             var chat = seedWebChat(model);
             markWhenCalled.watch(chat.agentId());
             var body = "{\"agentId\": %d, \"message\": \"ok\", \"quote\": {\"kind\": \"reminder\", \"text\": %s}}"
-                    .formatted(chat.agentId(), new com.google.gson.Gson().toJson(INJECTED));
+                    .formatted(chat.agentId(), new Gson().toJson(INJECTED));
 
             assertIsOk(POST(endpoint, "application/json", body));
 
@@ -1338,11 +1365,11 @@ class ApiChatControllerTest extends FunctionalTest {
         login();
         try (var model = HeldModel.answering()) {
             var chat = seedWebChat(model);
-            String agentName = Tx.run(() -> ((models.Agent) models.Agent.findById(chat.agentId())).name);
+            String agentName = Tx.run(() -> ((Agent) Agent.findById(chat.agentId())).name);
 
             var answer = json(POST("/api/chat/send", "application/json", quotingBody(chat, "/help", "reminder")));
 
-            assertEquals(Map.of("conversationId", chat.conversationId(), "response", slash.Commands.HELP_TEXT,
+            assertEquals(Map.of("conversationId", chat.conversationId(), "response", Commands.HELP_TEXT,
                     "agentId", chat.agentId(), "agentName", agentName), flat(answer));
             assertEquals(0, model.calls.get(), "no turn read the quote");
             assertFalse(storedReadOutsideContent(chat.conversationId()));
@@ -1351,7 +1378,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
     /** {@code chat}'s turn body for {@code message} as a reply quoting {@link #INJECTED}, a message of {@code kind}. */
     private static String quotingBody(Seeded chat, String message, String kind) {
-        var gson = new com.google.gson.Gson();
+        var gson = new Gson();
         return "{\"agentId\": %d, \"conversationId\": %d, \"message\": %s, \"quote\": {\"kind\": %s, \"text\": %s}}"
                 .formatted(chat.agentId(), chat.conversationId(), gson.toJson(message), gson.toJson(kind),
                         gson.toJson(INJECTED));
@@ -1365,7 +1392,7 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     private static boolean storedReadOutsideContent(long conversationId) {
-        return Tx.run(() -> play.db.jpa.JPA.em().createQuery(
+        return Tx.run(() -> JPA.em().createQuery(
                 "SELECT c.readOutsideContent FROM Conversation c WHERE c.id = :id", Boolean.class)
                 .setParameter("id", conversationId).getSingleResult());
     }
@@ -1376,7 +1403,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
     private static final String TURN_REPLY = HeldModel.REPLY;
     private static final String COMPLETE_REPLY =
-            new String(agents.TurnFrames.json(agents.TurnFrames.complete(TURN_REPLY)), StandardCharsets.UTF_8);
+            new String(TurnFrames.json(TurnFrames.complete(TURN_REPLY)), StandardCharsets.UTF_8);
     private static final String STOPPED = "{\"type\":\"stopped\"}";
     private static final String MARK = "{\"type\":\"status\",\"content\":\"marker turn\"}";
 
@@ -1402,7 +1429,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 model.release();
                 var heard = ConversationTurnStreamTest.data(sink.awaitData(COMPLETE_REPLY));
                 var init = JsonParser.parseString(heard.getFirst()).getAsJsonObject();
-                assertEquals(java.util.Set.of("type", "conversationId", "startedAt", "turn", "messageId"), init.keySet());
+                assertEquals(Set.of("type", "conversationId", "startedAt", "turn", "messageId"), init.keySet());
                 assertEquals("init", init.get("type").getAsString());
                 assertEquals(chat.conversationId(), init.get("conversationId").getAsLong());
                 assertDoesNotThrow(() -> Instant.parse(init.get("startedAt").getAsString()));
@@ -1502,8 +1529,8 @@ class ApiChatControllerTest extends FunctionalTest {
             assertNotEquals(chat.conversationId(), created, "a send with no conversation starts a new one");
             AwaitFixture.awaitTurnEnded(created);
             var row = Tx.run(() -> {
-                models.Conversation c = models.Conversation.findById(created);
-                return java.util.List.of(c.agent.id, c.channelType, c.peerId);
+                Conversation c = Conversation.findById(created);
+                return List.of(c.agent.id, c.channelType, c.peerId);
             });
             assertEquals(List.of(chat.agentId(), "web", "admin"), row);
             assertEquals(TURN_REPLY, assistantReply(created));
@@ -1524,11 +1551,11 @@ class ApiChatControllerTest extends FunctionalTest {
             assertEquals(Map.of("status", "started", "conversationId", created), flat(answer));
             AwaitFixture.awaitTurnEnded(created);
             var picks = Tx.run(() -> {
-                models.Conversation c = models.Conversation.findById(created);
-                return java.util.Arrays.asList(c.modelProviderOverride, c.modelIdOverride, c.thinkingModeOverride);
+                Conversation c = Conversation.findById(created);
+                return Arrays.asList(c.modelProviderOverride, c.modelIdOverride, c.thinkingModeOverride);
             });
-            assertEquals(java.util.Arrays.asList(model.provider, HeldModel.OTHER_MODEL, null), picks);
-            models.Agent agent = Tx.run(() -> models.Agent.findById(chat.agentId()));
+            assertEquals(Arrays.asList(model.provider, HeldModel.OTHER_MODEL, null), picks);
+            Agent agent = Tx.run(() -> Agent.findById(chat.agentId()));
             assertEquals(HeldModel.MODEL, agent.modelId, "the agent's default is never written from the chat page");
         }
     }
@@ -1601,17 +1628,17 @@ class ApiChatControllerTest extends FunctionalTest {
                 var response = POST("/api/chat/turn", "application/json", body);
 
                 assertEquals(500, response.status.intValue());
-                var template = utils.ErrorTemplates.forCode(utils.ApiResponses.INTERNAL_ERROR);
-                var parts = new java.util.LinkedHashMap<String, Object>();
+                var template = ErrorTemplates.forCode(ApiResponses.INTERNAL_ERROR);
+                var parts = new LinkedHashMap<String, Object>();
                 parts.put("whatBroke", template.whatBroke());
                 parts.put("whatToCheck", template.whatToCheck());
                 parts.put("howToRetry", template.howToRetry());
-                var expected = new java.util.LinkedHashMap<String, Object>();
+                var expected = new LinkedHashMap<String, Object>();
                 expected.put("type", "error");
-                expected.put("code", utils.ApiResponses.INTERNAL_ERROR);
+                expected.put("code", ApiResponses.INTERNAL_ERROR);
                 expected.put("message", "The turn could not start.");
                 expected.put("template", parts);
-                assertEquals(JsonParser.parseString(utils.GsonHolder.GSON.toJson(expected)), json(response));
+                assertEquals(JsonParser.parseString(GsonHolder.GSON.toJson(expected)), json(response));
                 AwaitFixture.awaitTurnEnded(chat.conversationId());
                 assertFalse(ConversationQueue.isBusy(chat.conversationId()), "the failed turn released its conversation");
                 marker(chat.conversationId());
@@ -1635,11 +1662,11 @@ class ApiChatControllerTest extends FunctionalTest {
 
             assertIsOk(started);
             assertEquals(Map.of("status", "command", "conversationId", chat.conversationId(),
-                    "content", slash.Commands.HELP_TEXT, "saved", "true"), flat(json(started)));
+                    "content", Commands.HELP_TEXT, "saved", "true"), flat(json(started)));
             var frames = getContent(streamed).lines().filter(l -> l.startsWith("data: "))
                     .map(l -> JsonParser.parseString(l.substring("data: ".length())).getAsJsonObject()).toList();
             assertEquals(chat.conversationId(), frames.get(0).get("conversationId").getAsLong());
-            assertEquals(slash.Commands.HELP_TEXT, frames.get(1).get("content").getAsString());
+            assertEquals(Commands.HELP_TEXT, frames.get(1).get("content").getAsString());
             assertEquals(0, model.calls.get(), "a command never reaches the model");
         }
     }
@@ -1654,7 +1681,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
             long created = answer.get("conversationId").getAsLong();
             assertNotEquals(chat.conversationId(), created);
-            assertEquals(Map.of("status", "command", "conversationId", created, "content", slash.Commands.NEW_TEXT,
+            assertEquals(Map.of("status", "command", "conversationId", created, "content", Commands.NEW_TEXT,
                     "saved", "true"), flat(answer));
         }
     }
@@ -1666,23 +1693,23 @@ class ApiChatControllerTest extends FunctionalTest {
         try (var model = HeldModel.replying(_ -> summaryCompletion())) {
             var chat = seedWebChat(model);
             Tx.run(() -> {
-                models.Conversation conv = models.Conversation.findById(chat.conversationId());
+                Conversation conv = Conversation.findById(chat.conversationId());
                 for (int r = 0; r < 24; r++) {
                     var text = "Row " + r + " about the ledger. " + "l".repeat(4_000);
-                    if (r % 2 == 0) services.ConversationService.appendUserMessage(conv, text);
-                    else services.ConversationService.appendAssistantMessage(conv, text, null);
+                    if (r % 2 == 0) ConversationService.appendUserMessage(conv, text);
+                    else ConversationService.appendAssistantMessage(conv, text, null);
                 }
                 return null;
             });
-            var seen = new java.util.concurrent.CopyOnWriteArrayList<String>();
+            var seen = new CopyOnWriteArrayList<String>();
             var off = NotificationBus.subscribeEvents((type, data) -> {
                 if (Long.valueOf(chat.conversationId()).equals(data.get("conversationId"))
                         && NotificationBus.BUS_CONVERSATION_COMPACTION.equals(type)) {
                     seen.add(((JsonObject) data.get("compaction")).get("phase").getAsString());
                 }
             });
-            var offCues = services.ConversationTurnStream.observeCuesForTest((id, cue) -> {
-                if (id == chat.conversationId() && new String(cue, java.nio.charset.StandardCharsets.UTF_8)
+            var offCues = ConversationTurnStream.observeCuesForTest((id, cue) -> {
+                if (id == chat.conversationId() && new String(cue, StandardCharsets.UTF_8)
                         .equals("{\"type\":\"rows\"}")) {
                     seen.add("rows: " + assistantReply(chat.conversationId()));
                 }
@@ -1716,7 +1743,7 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     private static ConversationQueue.QueuedMessage running(long agentId, String channelType) {
-        models.Agent agent = Tx.run(() -> models.Agent.findById(agentId));
+        Agent agent = Tx.run(() -> Agent.findById(agentId));
         return new ConversationQueue.QueuedMessage("running", channelType, "admin", agent);
     }
 
@@ -1811,7 +1838,7 @@ class ApiChatControllerTest extends FunctionalTest {
         login();
         try (var model = HeldModel.answering()) {
             var chat = seedWebChat(model);
-            var flag = new java.util.concurrent.atomic.AtomicBoolean();
+            var flag = new AtomicBoolean();
             var generation = ConversationQueue.tryAcquireOwnership(chat.conversationId(),
                     running(chat.agentId(), "web"), flag);
             try {
@@ -1961,20 +1988,20 @@ class ApiChatControllerTest extends FunctionalTest {
         try (var model = HeldModel.answering()) {
             // The conversation a New Chat's command would otherwise resolve to: the agent's web chat with the operator.
             var chat = seedWebChat(model);
-            var flag = new java.util.concurrent.atomic.AtomicBoolean();
+            var flag = new AtomicBoolean();
             ConversationQueue.tryAcquireOwnership(chat.conversationId(), running(chat.agentId(), "web"), flag);
             ConversationQueue.tryAcquire(chat.conversationId(), running(chat.agentId(), "web"));
-            String agentName = Tx.run(() -> ((models.Agent) models.Agent.findById(chat.agentId())).name);
+            String agentName = Tx.run(() -> ((Agent) Agent.findById(chat.agentId())).name);
             try {
-                var heard = new java.util.ArrayList<services.EventLogger.Captured>();
+                var heard = new ArrayList<Captured>();
                 var answer = new JsonObject[1];
-                services.EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+                EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
                     answer[0] = json(POST("/api/chat/turn", "application/json",
                             "{\"agentId\": %d, \"message\": \"/stop\"}".formatted(chat.agentId())));
                     heard.addAll(seen);
                 });
 
-                assertEquals(List.of(new services.EventLogger.Captured("INFO", "SLASH_COMMAND", agentName, "web",
+                assertEquals(List.of(new Captured("INFO", "SLASH_COMMAND", agentName, "web",
                         "/stop with no current conversation", null)), heard);
                 assertEquals(JsonParser.parseString("{\"status\":\"command\",\"conversationId\":null,"
                         + "\"content\":\"No active conversation. Nothing to stop.\",\"saved\":false}"), answer[0]);
@@ -2268,7 +2295,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
             var answer = sentFromANewChat(model, chat, newChatBody(chat, "/help"));
 
-            assertEquals(commandAnswer(slash.Commands.HELP_TEXT, null), answer);
+            assertEquals(commandAnswer(Commands.HELP_TEXT, null), answer);
         }
     }
 
@@ -2277,10 +2304,10 @@ class ApiChatControllerTest extends FunctionalTest {
         login();
         var title = "new-chat-prompt-" + UUID.randomUUID().toString().substring(0, 8);
         Tx.run(() -> {
-            var prompt = new models.Prompt();
+            var prompt = new Prompt();
             prompt.title = title;
             prompt.content = "Draft the reply.";
-            prompt.category = models.Prompt.Category.CUSTOM;
+            prompt.category = Category.CUSTOM;
             prompt.save();
             return null;
         });
@@ -2291,7 +2318,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
             assertEquals(commandAnswer("**" + title + "**\n\n```\nDraft the reply.\n```", null), answer);
         } finally {
-            Tx.run(() -> models.Prompt.delete("title = ?1", title));
+            Tx.run(() -> Prompt.delete("title = ?1", title));
         }
     }
 
@@ -2313,7 +2340,7 @@ class ApiChatControllerTest extends FunctionalTest {
         try (var model = HeldModel.answering()) {
             var chat = seedLivedInWebChat(model);
             Supplier<Long> conversations = () -> Tx.run(
-                    () -> models.Conversation.count("agent.id = ?1", chat.agentId()));
+                    () -> Conversation.count("agent.id = ?1", chat.agentId()));
             long before = conversations.get();
             var was = stateOf(chat.conversationId());
 
@@ -2321,17 +2348,17 @@ class ApiChatControllerTest extends FunctionalTest {
                     pickedBody(chat, "/new", model.provider, HeldModel.OTHER_MODEL, "off")));
 
             long created = answer.get("conversationId").getAsLong();
-            assertEquals(Map.of("status", "command", "conversationId", created, "content", slash.Commands.NEW_TEXT,
+            assertEquals(Map.of("status", "command", "conversationId", created, "content", Commands.NEW_TEXT,
                     "saved", "true"), flat(answer));
             assertEquals(before + 1, conversations.get(), "one conversation, the one /new started");
             var started = Tx.run(() -> {
-                models.Conversation c = models.Conversation.findById(created);
-                List<models.Message> rows = models.Message.find("conversation = ?1 ORDER BY id", c).fetch();
-                return java.util.Arrays.asList(c.channelType, c.peerId, c.modelProviderOverride, c.modelIdOverride,
+                Conversation c = Conversation.findById(created);
+                List<Message> rows = Message.find("conversation = ?1 ORDER BY id", c).fetch();
+                return Arrays.asList(c.channelType, c.peerId, c.modelProviderOverride, c.modelIdOverride,
                         c.thinkingModeOverride, rows.stream().map(m -> m.role + ": " + m.content).toList());
             });
-            assertEquals(java.util.Arrays.asList("web", "admin", model.provider, HeldModel.OTHER_MODEL, "off",
-                    List.of("assistant: " + slash.Commands.NEW_TEXT)), started);
+            assertEquals(Arrays.asList("web", "admin", model.provider, HeldModel.OTHER_MODEL, "off",
+                    List.of("assistant: " + Commands.NEW_TEXT)), started);
             assertEquals(was, stateOf(chat.conversationId()), "the agent's web conversation is untouched");
             assertEquals(0, model.calls.get(), "a command never reaches the model");
         }
@@ -2349,7 +2376,7 @@ class ApiChatControllerTest extends FunctionalTest {
         try (var model = HeldModel.answering()) {
             var chat = seedLivedInWebChat(model);
             Supplier<Long> conversations = () -> Tx.run(
-                    () -> models.Conversation.count("agent.id = ?1", chat.agentId()));
+                    () -> Conversation.count("agent.id = ?1", chat.agentId()));
             long before = conversations.get();
             var was = stateOf(chat.conversationId());
 
@@ -2370,14 +2397,14 @@ class ApiChatControllerTest extends FunctionalTest {
         login();
         try (var model = HeldModel.answering()) {
             var chat = seedLivedInWebChat(model);
-            String agentName = Tx.run(() -> ((models.Agent) models.Agent.findById(chat.agentId())).name);
+            String agentName = Tx.run(() -> ((Agent) Agent.findById(chat.agentId())).name);
 
             var answer = json(POST("/api/chat/send", "application/json", newChatBody(chat, "/reset")));
 
-            assertEquals(Map.of("conversationId", chat.conversationId(), "response", slash.Commands.RESET_TEXT,
+            assertEquals(Map.of("conversationId", chat.conversationId(), "response", Commands.RESET_TEXT,
                     "agentId", chat.agentId(), "agentName", agentName), flat(answer));
             Instant cut = Tx.run(
-                    () -> ((models.Conversation) models.Conversation.findById(chat.conversationId())).contextSince);
+                    () -> ((Conversation) Conversation.findById(chat.conversationId())).contextSince);
             assertNotNull(cut, "/reset stamped the context cut on the agent's web conversation");
         }
     }
@@ -2386,11 +2413,11 @@ class ApiChatControllerTest extends FunctionalTest {
     private static Seeded seedLivedInWebChat(HeldModel model) {
         var chat = seedWebChat(model);
         Tx.run(() -> {
-            models.Conversation c = models.Conversation.findById(chat.conversationId());
-            services.ConversationService.appendUserMessage(c, "What time is it?");
-            services.ConversationService.appendAssistantMessage(c, HeldModel.REPLY, null);
-            services.ConversationService.setModelOverride(c, model.provider, HeldModel.OTHER_MODEL);
-            services.ConversationService.setThinkingOverride(c, "off");
+            Conversation c = Conversation.findById(chat.conversationId());
+            ConversationService.appendUserMessage(c, "What time is it?");
+            ConversationService.appendAssistantMessage(c, HeldModel.REPLY, null);
+            ConversationService.setModelOverride(c, model.provider, HeldModel.OTHER_MODEL);
+            ConversationService.setThinkingOverride(c, "off");
             return null;
         });
         return chat;
@@ -2399,9 +2426,9 @@ class ApiChatControllerTest extends FunctionalTest {
     /** What a command could change on a conversation: its overrides, context cut, checklist and rows. */
     private static List<Object> stateOf(long conversationId) {
         return Tx.run(() -> {
-            models.Conversation c = models.Conversation.findById(conversationId);
-            List<models.Message> rows = models.Message.find("conversation = ?1 ORDER BY id", c).fetch();
-            return java.util.Arrays.asList(c.modelProviderOverride, c.modelIdOverride, c.thinkingModeOverride,
+            Conversation c = Conversation.findById(conversationId);
+            List<Message> rows = Message.find("conversation = ?1 ORDER BY id", c).fetch();
+            return Arrays.asList(c.modelProviderOverride, c.modelIdOverride, c.thinkingModeOverride,
                     c.contextSince, c.checklist, rows.stream().map(m -> m.id + " " + m.role + ": " + m.content).toList());
         });
     }
@@ -2409,7 +2436,7 @@ class ApiChatControllerTest extends FunctionalTest {
     /** POST {@code body}, a command from an empty New conversation, and check it created nothing and left {@code chat} alone. */
     private JsonObject sentFromANewChat(HeldModel model, Seeded chat, String body) {
         Supplier<Long> conversations = () -> Tx.run(
-                () -> models.Conversation.count("agent.id = ?1", chat.agentId()));
+                () -> Conversation.count("agent.id = ?1", chat.agentId()));
         long before = conversations.get();
         var was = stateOf(chat.conversationId());
 
@@ -2422,7 +2449,7 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     private static String newChatBody(Seeded chat, String message) {
-        return "{\"agentId\": %d, \"message\": %s}".formatted(chat.agentId(), new com.google.gson.Gson().toJson(message));
+        return "{\"agentId\": %d, \"message\": %s}".formatted(chat.agentId(), new Gson().toJson(message));
     }
 
     /** A New conversation's message carrying the picks held there; a null pick is left out. */
@@ -2440,7 +2467,7 @@ class ApiChatControllerTest extends FunctionalTest {
     private static JsonObject commandAnswer(String content, String pick) {
         var answer = new JsonObject();
         answer.addProperty("status", "command");
-        answer.add("conversationId", com.google.gson.JsonNull.INSTANCE);
+        answer.add("conversationId", JsonNull.INSTANCE);
         answer.addProperty("content", content);
         answer.addProperty("saved", false);
         if (pick != null) answer.add("pick", JsonParser.parseString(pick));
@@ -2464,7 +2491,7 @@ class ApiChatControllerTest extends FunctionalTest {
         login();
         try (var model = HeldModel.answering()) {
             var chat = seedWebChat(model);
-            var flag = new java.util.concurrent.atomic.AtomicBoolean();
+            var flag = new AtomicBoolean();
             ConversationQueue.tryAcquireOwnership(chat.conversationId(), running(chat.agentId(), "web"), flag);
             try {
                 var streamed = POST("/api/chat/stream", "application/json", turnBody(chat, "/stop"));
@@ -2488,7 +2515,7 @@ class ApiChatControllerTest extends FunctionalTest {
         try (var model = HeldModel.answering()) {
             // POST /api/chat/send with no id addresses the agent's web conversation with the operator, as it always has.
             var chat = seedWebChat(model);
-            var flag = new java.util.concurrent.atomic.AtomicBoolean();
+            var flag = new AtomicBoolean();
             ConversationQueue.tryAcquireOwnership(chat.conversationId(), running(chat.agentId(), "web"), flag);
             try {
                 var answer = json(POST("/api/chat/send", "application/json",
@@ -2510,11 +2537,11 @@ class ApiChatControllerTest extends FunctionalTest {
         try (var model = HeldModel.answering()) {
             var chat = seedWebChat(model);
             long telegram = Tx.run(() -> {
-                models.Agent agent = models.Agent.findById(chat.agentId());
-                return services.ConversationService.create(agent, "telegram", "jf202-peer").id;
+                Agent agent = Agent.findById(chat.agentId());
+                return ConversationService.create(agent, "telegram", "jf202-peer").id;
             });
             var onTelegram = new Seeded(chat.agentId(), telegram);
-            var flag = new java.util.concurrent.atomic.AtomicBoolean();
+            var flag = new AtomicBoolean();
             ConversationQueue.tryAcquireOwnership(telegram, running(chat.agentId(), "telegram"), flag);
             try {
                 var answer = json(POST("/api/chat/turn", "application/json", turnBody(onTelegram, "/stop")));
@@ -2549,7 +2576,7 @@ class ApiChatControllerTest extends FunctionalTest {
     void anAgentPrincipalCannotStartATurn() {
         var request = newRequest();
         request.headers.put("authorization",
-                new play.mvc.Http.Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
+                new Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
 
         var response = POST(request, "/api/chat/turn", "application/json", "{\"agentId\": 1, \"message\": \"hi\"}");
 
@@ -2641,9 +2668,9 @@ class ApiChatControllerTest extends FunctionalTest {
         ToolRegistryFixture.canonicalForTest();
         try (var model = HeldModel.replying(ApiChatControllerTest::spawnACodingRunThenReply)) {
             Tx.run(() -> {
-                ConfigService.set(tools.SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
-                ConfigService.set(tools.SubagentSpawnTool.ACP_HARNESS_KEY, "generic");
-                ConfigService.set(tools.SubagentSpawnTool.ACP_MODE_KEY, "json");
+                ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
+                ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "generic");
+                ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, "json");
                 return null;
             });
             var chat = seedWebChat(model, true);
@@ -2665,8 +2692,8 @@ class ApiChatControllerTest extends FunctionalTest {
         } finally {
             ToolRegistryFixture.release();
             Tx.run(() -> {
-                for (var key : new String[] {tools.SubagentSpawnTool.ACP_COMMAND_KEY,
-                        tools.SubagentSpawnTool.ACP_HARNESS_KEY, tools.SubagentSpawnTool.ACP_MODE_KEY}) {
+                for (var key : new String[] {SubagentSpawnTool.ACP_COMMAND_KEY,
+                        SubagentSpawnTool.ACP_HARNESS_KEY, SubagentSpawnTool.ACP_MODE_KEY}) {
                     ConfigService.delete(key);
                 }
                 return null;
@@ -2702,7 +2729,7 @@ class ApiChatControllerTest extends FunctionalTest {
             var sse = new StringBuilder();
             for (var token : tokens) {
                 sse.append("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":")
-                        .append(new com.google.gson.Gson().toJson(token)).append("}}]}\n\n");
+                        .append(new Gson().toJson(token)).append("}}]}\n\n");
             }
             sse.append("""
                     data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],\
@@ -2720,7 +2747,7 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     /** The content of each token frame the chat stream {@code response} carried, in order. */
-    private static List<String> tokenFrames(play.mvc.Http.Response response) {
+    private static List<String> tokenFrames(Response response) {
         return getContent(response).lines().filter(l -> l.startsWith("data: "))
                 .map(l -> JsonParser.parseString(l.substring("data: ".length())).getAsJsonObject())
                 .filter(f -> "token".equals(f.get("type").getAsString()))
@@ -2744,7 +2771,7 @@ class ApiChatControllerTest extends FunctionalTest {
      * left out) and every other number it reports, token counts and context size alike.
      */
     private static List<JsonElement> normalized(List<String> frames) {
-        var trees = new java.util.ArrayList<JsonElement>();
+        var trees = new ArrayList<JsonElement>();
         for (var frame : frames) {
             var tree = JsonParser.parseString(frame).getAsJsonObject();
             for (var stamp : new String[] {"timestamp", "startedAt"}) {
@@ -2785,12 +2812,12 @@ class ApiChatControllerTest extends FunctionalTest {
 
     private static Seeded seedWebChat(HeldModel model, boolean acpAllowed) {
         return Tx.run(() -> {
-            var agent = services.AgentService.create(
+            var agent = AgentService.create(
                     "chat-turn-agent-" + UUID.randomUUID().toString().substring(0, 8), model.provider, HeldModel.MODEL);
             agent.enabled = true;
             agent.acpAllowed = acpAllowed;
             agent.save();
-            var conversation = services.ConversationService.create(agent, "web", "admin");
+            var conversation = ConversationService.create(agent, "web", "admin");
             return new Seeded(agent.id, conversation.id);
         });
     }
@@ -2798,14 +2825,14 @@ class ApiChatControllerTest extends FunctionalTest {
     /** A second web chat of {@code chat}'s agent, so two turns share its prompt. */
     private static Seeded anotherWebChat(Seeded chat) {
         return Tx.run(() -> {
-            models.Agent agent = models.Agent.findById(chat.agentId());
-            return new Seeded(agent.id, services.ConversationService.create(agent, "web", "admin").id);
+            Agent agent = Agent.findById(chat.agentId());
+            return new Seeded(agent.id, ConversationService.create(agent, "web", "admin").id);
         });
     }
 
     /** Hold {@code chat}'s conversation as a running turn would, so sends queue; returns the generation held. */
     private static long holdConversation(Seeded chat) {
-        models.Agent agent = Tx.run(() -> models.Agent.findById(chat.agentId()));
+        Agent agent = Tx.run(() -> Agent.findById(chat.agentId()));
         long held = ConversationQueue.tryAcquireOwnership(chat.conversationId(),
                 new ConversationQueue.QueuedMessage("holding", "web", "admin", agent), null);
         assertTrue(held >= 0, "test precondition: the test holds the conversation");
@@ -2814,10 +2841,10 @@ class ApiChatControllerTest extends FunctionalTest {
 
     private static String turnBody(Seeded chat, String message) {
         return "{\"agentId\": %d, \"conversationId\": %d, \"message\": %s}"
-                .formatted(chat.agentId(), chat.conversationId(), new com.google.gson.Gson().toJson(message));
+                .formatted(chat.agentId(), chat.conversationId(), new Gson().toJson(message));
     }
 
-    private JsonObject json(play.mvc.Http.Response response) {
+    private JsonObject json(Response response) {
         return JsonParser.parseString(getContent(response)).getAsJsonObject();
     }
 
@@ -2835,9 +2862,9 @@ class ApiChatControllerTest extends FunctionalTest {
         ConversationTurnStream.begin(conversationId, Long.MAX_VALUE).end(MARK.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static @org.jspecify.annotations.Nullable String assistantReply(long conversationId) {
+    private static @Nullable String assistantReply(long conversationId) {
         return Tx.run(() -> {
-            List<models.Message> rows = models.Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC",
+            List<Message> rows = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC",
                     conversationId, "assistant").fetch();
             return rows.isEmpty() ? null : rows.getFirst().content;
         });
@@ -2846,44 +2873,44 @@ class ApiChatControllerTest extends FunctionalTest {
     /** Every row, oldest first, as its role and content. */
     private static List<String> transcript(long conversationId) {
         return Tx.run(() -> {
-            List<models.Message> rows = models.Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
+            List<Message> rows = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
             return rows.stream().map(m -> m.role + " " + m.content).toList();
         });
     }
 
     /** The body {@code ApiResponses.error} renders for {@code code}, its template included. */
     private static JsonElement errorBody(String code, String message) {
-        var template = utils.ErrorTemplates.forCode(code);
-        var parts = new java.util.LinkedHashMap<String, Object>();
+        var template = ErrorTemplates.forCode(code);
+        var parts = new LinkedHashMap<String, Object>();
         parts.put("whatBroke", template.whatBroke());
         parts.put("whatToCheck", template.whatToCheck());
         parts.put("howToRetry", template.howToRetry());
-        var body = new java.util.LinkedHashMap<String, Object>();
+        var body = new LinkedHashMap<String, Object>();
         body.put("type", "error");
         body.put("code", code);
         body.put("message", message);
         body.put("template", parts);
-        return JsonParser.parseString(utils.GsonHolder.GSON.toJson(body));
+        return JsonParser.parseString(GsonHolder.GSON.toJson(body));
     }
 
     /** The conversation's message count, and whether a {@code /reset} has cut its context. */
     private static List<Object> conversationState(long conversationId) {
         return Tx.run(() -> {
-            models.Conversation c = models.Conversation.findById(conversationId);
+            Conversation c = Conversation.findById(conversationId);
             return List.<Object>of(c.messageCount, c.contextSince != null);
         });
     }
 
     private static List<Long> conversationsOf(long agentId) {
         return Tx.run(() -> {
-            List<models.Conversation> rows = models.Conversation.find("agent.id = ?1 ORDER BY id", agentId).fetch();
+            List<Conversation> rows = Conversation.find("agent.id = ?1 ORDER BY id", agentId).fetch();
             return rows.stream().map(c -> c.id).toList();
         });
     }
 
     private static List<Long> userMessageIds(long conversationId) {
         return Tx.run(() -> {
-            List<models.Message> rows = models.Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id",
+            List<Message> rows = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id",
                     conversationId, "user").fetch();
             return rows.stream().map(m -> m.id).toList();
         });
@@ -2891,7 +2918,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
     private static List<String> userMessages(long conversationId) {
         return Tx.run(() -> {
-            List<models.Message> rows = models.Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id",
+            List<Message> rows = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id",
                     conversationId, "user").fetch();
             return rows.stream().map(m -> m.content).toList();
         });

@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.Tx;
+import utils.PasswordHasher;
 
 
 /**
@@ -43,12 +45,12 @@ class StaleSessionCredentialTest extends FunctionalTest {
     }
 
     private static void commitConfig(String key, String value) {
-        services.Tx.run(() -> ConfigService.set(key, value));
+        Tx.run(() -> ConfigService.set(key, value));
         ConfigService.clearCache();
     }
 
     private void seedPassword() {
-        commitConfig(ApiAuthController.PASSWORD_HASH_KEY, utils.PasswordHasher.hash(PASSWORD));
+        commitConfig(ApiAuthController.PASSWORD_HASH_KEY, PasswordHasher.hash(PASSWORD));
     }
 
     private void login() {

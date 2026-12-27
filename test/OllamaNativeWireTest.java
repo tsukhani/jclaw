@@ -1,4 +1,5 @@
 import agents.SystemPromptAssembler;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmFailureClassifier.CallSite;
@@ -178,7 +179,7 @@ class OllamaNativeWireTest extends TransactionalUnitTest {
         assertEquals("max", think(wire, "xhigh").getAsString(), "clamped to Ollama's top tier rather than refused");
     }
 
-    private static com.google.gson.JsonElement think(OllamaNativeWire wire, String thinkingMode) {
+    private static JsonElement think(OllamaNativeWire wire, String thinkingMode) {
         var body = JsonParser.parseString(wire.serialize(new ChatRequest("m", HI, null, true, null, thinkingMode)));
         return body.getAsJsonObject().get("think");
     }

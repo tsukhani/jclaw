@@ -3,6 +3,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import utils.TokenHasher;
 
+import java.time.Instant;
+
 /**
  * Model-level + helper coverage for the in-process API-token
  * persistence layer (JCLAW-282, post-external-surface-drop).
@@ -122,7 +124,7 @@ class ApiTokenTest extends TransactionalUnitTest {
         // Simulate a prior call that landed before the throttle window.
         // Subtracting 2× the throttle ensures we're past it regardless of
         // clock drift between this line and the markUsed() call.
-        row.lastUsedAt = java.time.Instant.now()
+        row.lastUsedAt = Instant.now()
                 .minusSeconds(ApiToken.MARK_USED_THROTTLE_SECONDS * 2);
         var staleUseAt = row.lastUsedAt;
 

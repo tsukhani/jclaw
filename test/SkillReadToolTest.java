@@ -3,6 +3,7 @@ import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import models.Agent;
 import models.AgentSkillConfig;
+import models.AgentToolConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import services.AgentService;
@@ -88,7 +89,7 @@ class SkillReadToolTest extends TransactionalUnitTest {
         newAgent("skill-read-missing-tool");
         writeSkill("abundent-api", BODY);
         writeSkill("shell-skill", "---\nname: shell-skill\ndescription: Needs exec\ntools: [exec]\n---\nSHELL_BODY\n");
-        var row = new models.AgentToolConfig();
+        var row = new AgentToolConfig();
         row.agent = agent;
         row.toolName = "exec";
         row.enabled = false;

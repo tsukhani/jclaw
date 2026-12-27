@@ -80,7 +80,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         try {
             Files.deleteIfExists(RestartService.aotDir().resolve("aot-cache.off"));
             Files.deleteIfExists(RestartService.aotDir().resolve("aot-cache.status"));
-        } catch (java.io.IOException e) {
+        } catch (IOException e) {
             throw new IllegalStateException(e);
         }
     }

@@ -1,4 +1,10 @@
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -11,16 +17,23 @@ import services.SkillVaultConverter.Declared;
 import services.SkillVaultConverter.LeftOut;
 import services.SkillVaultConverter.Moved;
 import services.SkillVaultConverter.ValueFile;
+import utils.GsonHolder;
 
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static services.SkillVaultConverter.SECRET;
 import static services.SkillVaultConverter.SETTING;
@@ -72,14 +85,14 @@ class SkillVaultConverterTest extends UnitTest {
 
     /** A one-page PDF holding {@code text}, or no text at all when it is null. */
     private static void pdf(Path file, String text) throws Exception {
-        try (var doc = new org.apache.pdfbox.pdmodel.PDDocument()) {
-            var page = new org.apache.pdfbox.pdmodel.PDPage();
+        try (var doc = new PDDocument()) {
+            var page = new PDPage();
             doc.addPage(page);
             if (text != null) {
-                try (var cs = new org.apache.pdfbox.pdmodel.PDPageContentStream(doc, page)) {
+                try (var cs = new PDPageContentStream(doc, page)) {
                     cs.beginText();
-                    cs.setFont(new org.apache.pdfbox.pdmodel.font.PDType1Font(
-                            org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA), 12);
+                    cs.setFont(new PDType1Font(
+                            FontName.HELVETICA), 12);
                     cs.newLineAtOffset(72, 700);
                     cs.showText(text);
                     cs.endText();
@@ -141,7 +154,7 @@ class SkillVaultConverterTest extends UnitTest {
                 "credentials/config.json", "{\"stripe_api_key\": \"" + STRIPE_KEY + "\", \"account_email\": \"ops@example.com\"}",
                 "token.txt", "ghp_0123456789abcdefghijABCDEFGHIJ0123\n");
 
-        var json = utils.GsonHolder.GSON.toJson(SkillVaultConverter.convert(dir).conversion());
+        var json = GsonHolder.GSON.toJson(SkillVaultConverter.convert(dir).conversion());
 
         assertEquals("{\"declared\":["
                 + "{\"name\":\"STRIPE_API_KEY\",\"kind\":\"secret\",\"origin\":\"credentials/config.json (stripe_api_key)\"},"
@@ -450,7 +463,7 @@ class SkillVaultConverterTest extends UnitTest {
                 "tools/run.py", "load_dotenv('.env')\n");
         Files.write(dir.resolve("tools/client.p12"), new byte[]{0x30, (byte) 0x82, 0, 0x0A, 0});
         for (var path : List.of("tools/.env", "tools/client.p12", "tools/datasets/colors.csv")) {
-            Files.setPosixFilePermissions(dir.resolve(path), java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+            Files.setPosixFilePermissions(dir.resolve(path), PosixFilePermissions.fromString("rwxr-xr-x"));
         }
 
         var converted = SkillVaultConverter.convert(dir);
@@ -738,7 +751,7 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aFileJclawCannotDecodeIsLeftOutWhenItsNameSaysTextAndNamedInACheckOtherwise() throws Exception {
-        var cp1252 = java.nio.charset.Charset.forName("windows-1252");
+        var cp1252 = Charset.forName("windows-1252");
         var dir = skill("SKILL.md", HEAD);
         Files.createDirectories(dir.resolve("tools"));
         Files.write(dir.resolve("tools/notes.txt"), ("Café notes\nkey: " + STRIPE_KEY + "\n").getBytes(cp1252));
@@ -1155,7 +1168,7 @@ class SkillVaultConverterTest extends UnitTest {
                 + "SCOPES_API_KEY=   # From credentials/scopes.json (api_key)\n"
                 + "TOKENS=   # From credentials/tokens.json (the whole file)\n```\n", written(converted).get("SKILL.md"));
         assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
-        var record = (c + allText(converted)).toUpperCase(java.util.Locale.ROOT);
+        var record = (c + allText(converted)).toUpperCase(Locale.ROOT);
         assertFalse(record.contains("0123456789ABCDEFGHIJ"), record);
         assertFalse(record.contains("51HXQK2EZVKYLO2C0ABCDEFGH"), record);
     }
@@ -1211,8 +1224,8 @@ class SkillVaultConverterTest extends UnitTest {
                 + "setting REGION=   # From credentials/[redacted] (region)\n```\n";
         assertEquals(Map.of("SKILL.md", skillMd, "tools/fetch.py", "print(open('" + keyRun + ".txt').read())\n"),
                 written(converted));
-        var shown = (utils.GsonHolder.GSON.toJson(c) + skillMd).toUpperCase(java.util.Locale.ROOT);
-        for (var part : List.of("ZQ8RTY2UVW4XKP6SLM0NBC3DFG5HJK7AQE1W", "3F2C8A1E", "9E8D7C6B", keyRun.toUpperCase(java.util.Locale.ROOT),
+        var shown = (GsonHolder.GSON.toJson(c) + skillMd).toUpperCase(Locale.ROOT);
+        for (var part : List.of("ZQ8RTY2UVW4XKP6SLM0NBC3DFG5HJK7AQE1W", "3F2C8A1E", "9E8D7C6B", keyRun.toUpperCase(Locale.ROOT),
                 "51HXQK2EZVKYLO2C0ABCDEFGH")) {
             assertFalse(shown.contains(part), part + " in " + shown);
         }
@@ -1278,7 +1291,7 @@ class SkillVaultConverterTest extends UnitTest {
                 + "SECRET_2=   # From credentials/[redacted] (the whole file)\n"
                 + "DB_PASSWORD=   # From [redacted] (DB_PASSWORD)\n```\n";
         assertEquals(Map.of("SKILL.md", skillMd), written(converted));
-        var shown = (utils.GsonHolder.GSON.toJson(c) + skillMd).toUpperCase(java.util.Locale.ROOT);
+        var shown = (GsonHolder.GSON.toJson(c) + skillMd).toUpperCase(Locale.ROOT);
         for (var part : List.of("3F2C8A1E", "7A6B5C4D", "5D4C3B2A", "ZQ8RTY2UVW4XKP6SLM0NBC3DFG5HJK7AQE1W")) {
             assertFalse(shown.contains(part), part + " in " + shown);
         }
@@ -1340,23 +1353,23 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of(full, full.substring(0, 62) + "_2"), namesOfDifferentValuesUnder(full, 2));
         assertEquals(List.of(full, full.substring(0, 62) + "_2", full.substring(0, 62) + "_3"),
                 namesOfDifferentValuesUnder(full, 3));
-        var fitting = java.util.stream.Stream.concat(java.util.stream.Stream.of(roomFor9),
-                java.util.stream.IntStream.rangeClosed(2, 9).mapToObj(n -> roomFor9 + "_" + n)).toList();
+        var fitting = Stream.concat(Stream.of(roomFor9),
+                IntStream.rangeClosed(2, 9).mapToObj(n -> roomFor9 + "_" + n)).toList();
         var tenth = roomFor9.substring(0, 61) + "_10";
-        assertEquals(java.util.stream.Stream.concat(fitting.stream(), java.util.stream.Stream.of(tenth)).toList(),
+        assertEquals(Stream.concat(fitting.stream(), Stream.of(tenth)).toList(),
                 namesOfDifferentValuesUnder(roomFor9, 10));
-        assertEquals(java.util.stream.Stream.concat(fitting.stream(),
-                java.util.stream.Stream.of(tenth, roomFor9.substring(0, 61) + "_11")).toList(),
+        assertEquals(Stream.concat(fitting.stream(),
+                Stream.of(tenth, roomFor9.substring(0, 61) + "_11")).toList(),
                 namesOfDifferentValuesUnder(roomFor9, 11));
     }
 
     /** The names declared for {@code count} different values of {@code key}, one values file each; fails, not hangs. */
     private List<String> namesOfDifferentValuesUnder(String key, int count) {
-        var files = java.util.stream.IntStream.rangeClosed(1, count).boxed()
-                .flatMap(n -> java.util.stream.Stream.of("credentials/v%02d.env".formatted(n), key + "=Tr0ub4dor3x" + n + "q\n"));
-        var pathsAndTexts = java.util.stream.Stream.concat(java.util.stream.Stream.of("SKILL.md", HEAD), files)
+        var files = IntStream.rangeClosed(1, count).boxed()
+                .flatMap(n -> Stream.of("credentials/v%02d.env".formatted(n), key + "=Tr0ub4dor3x" + n + "q\n"));
+        var pathsAndTexts = Stream.concat(Stream.of("SKILL.md", HEAD), files)
                 .toArray(String[]::new);
-        var c = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(10),
+        var c = Assertions.assertTimeoutPreemptively(Duration.ofSeconds(10),
                 () -> conversionOf(pathsAndTexts));
         return c.declared().stream().map(Declared::name).toList();
     }
@@ -3883,7 +3896,7 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of(new Declared("GITHUB_TOKEN", SECRET, "tools/run.py (line 1)"),
                 new Declared("ANTHROPIC_API_KEY", SECRET, "tools/run.py (line 1)")), c.declared());
         assertEquals("PAIRS = {\"$GITHUB_TOKEN\": \"$ANTHROPIC_API_KEY\"}\n", written(converted).get("tools/run.py"));
-        var record = (c + allText(converted)).toUpperCase(java.util.Locale.ROOT);
+        var record = (c + allText(converted)).toUpperCase(Locale.ROOT);
         assertFalse(record.contains("0123456789ABCDEFGHIJ"), record);
     }
 
@@ -4667,7 +4680,7 @@ class SkillVaultConverterTest extends UnitTest {
     @Test
     void anExecutableFileIsATool() throws Exception {
         var dir = skill("SKILL.md", HEAD, "run", "echo hi\n", "notes", "echo hi\n");
-        Files.setPosixFilePermissions(dir.resolve("run"), java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+        Files.setPosixFilePermissions(dir.resolve("run"), PosixFilePermissions.fromString("rwxr-xr-x"));
 
         var moved = SkillVaultConverter.convert(dir).conversion().moved();
 
@@ -4755,11 +4768,11 @@ class SkillVaultConverterTest extends UnitTest {
     void aFolderThatCannotBeWalkedIsNotMarked() throws Exception {
         var dir = skill("SKILL.md", HEAD, "locked/notes.md", "Notes.\n");
         var locked = dir.resolve("locked");
-        Files.setPosixFilePermissions(locked, java.nio.file.attribute.PosixFilePermissions.fromString("---------"));
+        Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("---------"));
         try {
             assertFalse(SkillVaultConverter.isOldFormat(dir));
         } finally {
-            Files.setPosixFilePermissions(locked, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
         assertTrue(SkillVaultConverter.isOldFormat(dir), "once it can be walked, its notes.md marks it");
     }

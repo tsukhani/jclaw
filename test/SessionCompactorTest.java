@@ -1,9 +1,12 @@
 import agents.BackgroundCompletion;
+import agents.CompactionGate;
 import agents.MessageHydrator;
+import agents.ToolRegistry;
 import agents.ToolResultPruner;
 import agents.UsageMetricsBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import jobs.DefaultConfigJob;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ChatResponse;
@@ -26,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.CompactionProgress;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
@@ -34,18 +38,25 @@ import services.SessionCompactor;
 import services.SessionCompactor.MessageSnapshot;
 import services.SessionCompactor.TurnRequest;
 import services.TaskRunReports;
+import services.TimezoneResolver;
 import services.Tx;
 import services.compression.ContentHash;
 import tools.ConversationSearchTool;
+import tools.SubagentSpawnTool;
 import utils.AppClock;
+import utils.GsonHolder;
+import utils.LlmErrorTemplates.Failure;
 import utils.LlmErrorTemplates.Remedy;
 
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -54,6 +65,7 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntFunction;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
@@ -240,7 +252,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
     @Test
     void aModelWithNoKnownWindowUsesTheTokenCapAlone() {
         var noWindow = new ModelInfo("m", "M", 0, 0, false);
-        for (var mi : java.util.Arrays.asList(noWindow, null)) {
+        for (var mi : Arrays.asList(noWindow, null)) {
             assertEquals(150_000, SessionCompactor.triggerThreshold(mi, 50, 150_000));
             assertTrue(SessionCompactor.shouldCompact(150_000, mi, 50, 150_000));
             assertFalse(SessionCompactor.shouldCompact(149_999, mi, 50, 150_000));
@@ -526,7 +538,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
         for (int r = 31; r < 61; r++) {
             ConversationService.appendMessage(Conversation.<Conversation>findById(conv.id), MessageRole.ASSISTANT,
-                    "step " + r, utils.GsonHolder.GSON.toJson(new ToolCall("call-" + r, "function",
+                    "step " + r, GsonHolder.GSON.toJson(new ToolCall("call-" + r, "function",
                             new FunctionCall("datetime", "{}"))), null, null);
             ConversationService.appendMessage(Conversation.<Conversation>findById(conv.id), MessageRole.TOOL,
                     "result " + r, null, "call-" + r, null);
@@ -577,7 +589,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "web", "user1");
         seedMessages(conv, 25);
         commitAndReopen();
-        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var calls = new AtomicInteger();
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
                 new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
@@ -697,7 +709,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "web", "user1");
         seedMessages(conv, 25);
         commitAndReopen();
-        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var calls = new AtomicInteger();
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
                 new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
@@ -1037,7 +1049,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             // Out of line with the rows, so the first try is the transcript alone.
             var shifted = new ArrayList<>(turnMessages(conv.id));
             shifted.remove(1);
-            var calls = new java.util.concurrent.atomic.AtomicInteger();
+            var calls = new AtomicInteger();
 
             var result = SessionCompactor.compact(conv.id, "openrouter/test-model", new TurnRequest(shifted, TOOLS),
                     (msgs, defs) -> {
@@ -1184,7 +1196,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             var conv = ConversationService.create(agent, "web", "reason-" + c.brief());
             seedMessages(conv, 25);
             commitAndReopen();
-            var calls = new java.util.concurrent.atomic.AtomicInteger();
+            var calls = new AtomicInteger();
 
             var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
                 calls.incrementAndGet();
@@ -1439,7 +1451,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
                     released.set(BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE),
                             TaskRunReports.MESSAGE_KIND_RESULT, "{}"));
                     var card = ConversationService.appendMessage(conv, MessageRole.SYSTEM, ANNOUNCE, null, null, null);
-                    card.messageKind = tools.SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE;
+                    card.messageKind = SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE;
                     card.save();
                     held.set(BackgroundCompletion.post(conv, sized(MessageRole.USER, "Task 'audit' (run 5) completed."),
                             TaskRunReports.MESSAGE_KIND_RESULT, "{}"));
@@ -1757,8 +1769,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var frames = new ArrayList<String>();
 
         try {
-            var result = ScopedValue.where(services.CompactionProgress.SINK, frames::add).call(() ->
-                    services.CompactionProgress.open(5_000).around(() ->
+            var result = ScopedValue.where(CompactionProgress.SINK, frames::add).call(() ->
+                    CompactionProgress.open(5_000).around(() ->
                             SessionCompactor.compact(conv.id, "openrouter/test-model",
                                     new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
                                         calls.add(msgs);
@@ -1869,8 +1881,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
             ConfigService.set(SessionCompactor.MIN_SUMMARY_TOKENS_KEY, "0");
             var frames = new ArrayList<String>();
 
-            var second = ScopedValue.where(services.CompactionProgress.SINK, frames::add).call(() ->
-                    services.CompactionProgress.open(5_000).around(() ->
+            var second = ScopedValue.where(CompactionProgress.SINK, frames::add).call(() ->
+                    CompactionProgress.open(5_000).around(() ->
                             SessionCompactor.compact(conv.id, "openrouter/test-model", summarizer)));
 
             assertTrue(second.compacted(), second.skipReason());
@@ -1946,8 +1958,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var frames = new ArrayList<String>();
 
         try {
-            var result = ScopedValue.where(services.CompactionProgress.SINK, frames::add).call(() ->
-                    services.CompactionProgress.open(5_000).around(() ->
+            var result = ScopedValue.where(CompactionProgress.SINK, frames::add).call(() ->
+                    CompactionProgress.open(5_000).around(() ->
                             SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
                                 seen.add(msgs.getLast());
                                 return asSummary("summary of Early");
@@ -1973,7 +1985,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "web", "user1");
         seedMessages(conv, 5);
         commitAndReopen();
-        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var calls = new AtomicInteger();
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
             calls.incrementAndGet();
@@ -2058,7 +2070,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
 
         // Capture the system prompt the summarizer sees to verify the extra hint is present.
-        var captured = new java.util.concurrent.atomic.AtomicReference<String>();
+        var captured = new AtomicReference<String>();
         SessionCompactor.Summarizer capturing = msgs -> {
             captured.set(msgs.get(0).content() instanceof String s ? s : "");
             return asSummary("Summary with hint applied.");
@@ -2309,7 +2321,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertEquals(texts, stored.subList(0, 5));
         var segments = storedSegments(conv.id);
         var result = segments.getLast();
-        assertEquals(java.util.Arrays.asList(result.id, result.id, result.id, null, null, null),
+        assertEquals(Arrays.asList(result.id, result.id, result.id, null, null, null),
                 segments.stream().map(sc -> sc.mergedIntoId).toList(), "exactly the oldest three are marked merged");
         assertEquals(rows.getFirst().createdAt(), result.coversFrom);
         assertEquals(rows.get(mergedEnd).createdAt(), result.coversTo);
@@ -2360,7 +2372,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertEquals(mergeOf(5), segments.get(7).summary);
         var first = segments.get(3).id;
         var second = segments.get(7).id;
-        assertEquals(java.util.Arrays.asList(first, first, first, second, second, second, second, null),
+        assertEquals(Arrays.asList(first, first, first, second, second, second, second, null),
                 segments.stream().map(sc -> sc.mergedIntoId).toList(), "every merged segment stays, marked");
         assertEquals("SYS\n\n" + SessionCompactor.PRIOR_SUMMARY_HEADER + "\n\n"
                         + label(segments.getFirst().coversFrom, segments.get(6).coversTo) + "\n\n" + mergeOf(5),
@@ -2381,8 +2393,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
         var frames = new ArrayList<String>();
 
-        var result = ScopedValue.where(services.CompactionProgress.SINK, frames::add).call(() ->
-                services.CompactionProgress.open(5_000).around(() ->
+        var result = ScopedValue.where(CompactionProgress.SINK, frames::add).call(() ->
+                CompactionProgress.open(5_000).around(() ->
                         SessionCompactor.compact(conv.id, "openrouter/test-model", summarizer)));
 
         assertTrue(result.compacted(), "reason=" + result.skipReason());
@@ -2469,7 +2481,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
                 + "errors and Next steps; the summaries stay as they are").formatted(conv.id)), mergeLines(events));
         var segments = storedSegments(conv.id);
         assertEquals(List.of(sectioned(0), sectioned(1), sectioned(2)), segments.stream().map(sc -> sc.summary).toList());
-        assertEquals(java.util.Arrays.asList(null, null, null), segments.stream().map(sc -> sc.mergedIntoId).toList());
+        assertEquals(Arrays.asList(null, null, null), segments.stream().map(sc -> sc.mergedIntoId).toList());
     }
 
     @Test
@@ -2495,7 +2507,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
                 mergeLines(events));
         var segments = storedSegments(conv.id);
         assertEquals(List.of(sectioned(0), sectioned(1), sectioned(2)), segments.stream().map(sc -> sc.summary).toList());
-        assertEquals(java.util.Arrays.asList(null, null, null), segments.stream().map(sc -> sc.mergedIntoId).toList());
+        assertEquals(Arrays.asList(null, null, null), segments.stream().map(sc -> sc.mergedIntoId).toList());
     }
 
     @Test
@@ -2525,7 +2537,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var segments = storedSegments(conv.id);
         assertEquals(mergeOf(2), segments.getLast().summary);
         var result = segments.getLast().id;
-        assertEquals(java.util.Arrays.asList(result, result, result, null),
+        assertEquals(Arrays.asList(result, result, result, null),
                 segments.stream().map(sc -> sc.mergedIntoId).toList());
     }
 
@@ -2920,7 +2932,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var segments = storedSegments(conv.id);
         assertEquals("WHOLE MERGE", segments.getLast().summary);
         var result = segments.getLast().id;
-        assertEquals(java.util.Arrays.asList(result, result, result, null),
+        assertEquals(Arrays.asList(result, result, result, null),
                 segments.stream().map(sc -> sc.mergedIntoId).toList());
     }
 
@@ -3088,7 +3100,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         conv.save();
         commitAndReopen();
         try {
-            ConfigService.delete(jobs.DefaultConfigJob.SUMMARY_SEGMENTS_KEY);
+            ConfigService.delete(DefaultConfigJob.SUMMARY_SEGMENTS_KEY);
             runSegmentUpgrade();
             commitAndReopen();
 
@@ -3098,11 +3110,11 @@ class SessionCompactorTest extends TransactionalUnitTest {
             assertEquals(List.of("SUMMARY v1", "SUMMARY v1 v2", "SUMMARY v1 v2 v3"), storedSummaries(conv.id));
             var chain = storedSegments(conv.id);
             var latest = chain.getLast();
-            assertEquals(java.util.Arrays.asList(latest.id, latest.id, null),
+            assertEquals(Arrays.asList(latest.id, latest.id, null),
                     chain.stream().map(sc -> sc.mergedIntoId).toList());
             assertEquals(seeded.getFirst().createdAt(), latest.coversFrom);
             assertEquals(seeded.get(19).createdAt(), latest.coversTo);
-            assertEquals("true", ConfigService.get(jobs.DefaultConfigJob.SUMMARY_SEGMENTS_KEY));
+            assertEquals("true", ConfigService.get(DefaultConfigJob.SUMMARY_SEGMENTS_KEY));
 
             // A chain written after the marker stays as it is, which only a step that did not run again leaves.
             var later = ConversationService.create(agent, "web", "user2");
@@ -3111,10 +3123,10 @@ class SessionCompactorTest extends TransactionalUnitTest {
             commitAndReopen();
             runSegmentUpgrade();
             commitAndReopen();
-            assertEquals(java.util.Arrays.asList(null, null),
+            assertEquals(Arrays.asList(null, null),
                     storedSegments(later.id).stream().map(sc -> sc.mergedIntoId).toList());
         } finally {
-            ConfigService.set(jobs.DefaultConfigJob.SUMMARY_SEGMENTS_KEY, "true");
+            ConfigService.set(DefaultConfigJob.SUMMARY_SEGMENTS_KEY, "true");
         }
     }
 
@@ -3471,7 +3483,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
     @Test
     void theTurnsPromptCarriesTheUsersWordsAndTheSearchNoteOnlyWhenTheAgentHasConversationSearchInsideItsFence() {
-        assertNotNull(agents.ToolRegistry.lookupTool(ConversationSearchTool.TOOL_NAME));
+        assertNotNull(ToolRegistry.lookupTool(ConversationSearchTool.TOOL_NAME));
         ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, "100");
         var conv = compactedOn(List.of("My partner is vegetarian."));
         var end = "\n\n" + VERBATIM_HEADER_TEXT + "\n\n" + entry(0, "My partner is vegetarian.") + "\n\n" + summaryEnd();
@@ -3485,7 +3497,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             grant.toolName = ConversationSearchTool.TOOL_NAME;
             grant.enabled = true;
             grant.save();
-            agents.ToolRegistry.invalidateDisabledToolsCache(grant.agent);
+            ToolRegistry.invalidateDisabledToolsCache(grant.agent);
             var withTool = nextSystemPrompt(conv.id);
             assertTrue(withTool.endsWith("\n\n" + SEARCH_NOTE_TEXT + end), withTool);
 
@@ -3496,7 +3508,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             assertTrue(outsideFence.endsWith(end), outsideFence);
             assertFalse(outsideFence.contains(SEARCH_NOTE_TEXT), "the conversation's tool list leaves it out");
         } finally {
-            agents.ToolRegistry.invalidateDisabledToolsCache(agent);
+            ToolRegistry.invalidateDisabledToolsCache(agent);
         }
     }
 
@@ -3516,12 +3528,12 @@ class SessionCompactorTest extends TransactionalUnitTest {
             off.toolName = "ccr_retrieve";
             off.enabled = false;
             off.save();
-            agents.ToolRegistry.invalidateDisabledToolsCache(off.agent);
+            ToolRegistry.invalidateDisabledToolsCache(off.agent);
             assertEquals(withVerbatim(entry(0, "h".repeat(2_000) + shortened
                             + "the full text cannot be fetched again in this conversation]\n" + "t".repeat(1_000))),
                     afterBasePrompt(nextSystemPrompt(conv.id)));
         } finally {
-            agents.ToolRegistry.invalidateDisabledToolsCache(agent);
+            ToolRegistry.invalidateDisabledToolsCache(agent);
         }
     }
 
@@ -3654,7 +3666,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var failed = new AtomicReference<SessionCompactor.CompactionResult>();
         var events = EventLogger.captureForTest(() -> failed.set(SessionCompactor.compact(failing.id,
                 "openrouter/test-model", msgs -> {
-                    if (calls.incrementAndGet() == 2) throw new java.io.IOException("connection reset");
+                    if (calls.incrementAndGet() == 2) throw new IOException("connection reset");
                     return asSummary("UNCHECKED SUMMARY");
                 })));
 
@@ -3665,7 +3677,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
         assertEquals(List.of(asSummary("UNCHECKED SUMMARY")), storedSummaries(failing.id));
 
-        for (var reply : java.util.Arrays.asList("", "   ", null)) {
+        for (var reply : Arrays.asList("", "   ", null)) {
             var conv = ConversationService.create(agent, "web", "empty-" + reply);
             seedMessages(conv, 25);
             commitAndReopen();
@@ -3737,7 +3749,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
         for (int r = 31; r < 61; r++) {
             ConversationService.appendMessage(Conversation.<Conversation>findById(conv.id), MessageRole.ASSISTANT,
-                    "step " + r, utils.GsonHolder.GSON.toJson(new ToolCall("call-" + r, "function",
+                    "step " + r, GsonHolder.GSON.toJson(new ToolCall("call-" + r, "function",
                             new FunctionCall("datetime", "{}"))), null, null);
             ConversationService.appendMessage(Conversation.<Conversation>findById(conv.id), MessageRole.TOOL,
                     "result " + r, null, "call-" + r, null);
@@ -3821,18 +3833,18 @@ class SessionCompactorTest extends TransactionalUnitTest {
     /** Rows seeded at a fixed past instant, so a segment's label names minutes this test chose. */
     private static final Instant BASE = Instant.parse("2026-10-20T08:00:00Z");
 
-    private static final java.time.format.DateTimeFormatter LABEL_TIME =
-            java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    private static final DateTimeFormatter LABEL_TIME =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     /** The label of a segment whose rows are undated: the time it was written, in the operator's zone. */
     private static String labelUpTo(Instant compactedAt) {
-        var zone = services.TimezoneResolver.appZone();
+        var zone = TimezoneResolver.appZone();
         return "[Turns up to " + LABEL_TIME.format(compactedAt.atZone(zone)) + ", " + zone.getId() + "]";
     }
 
     /** The label a segment covering {@code from} to {@code to} carries, in the operator's zone. */
     private static String label(Instant from, Instant to) {
-        var zone = services.TimezoneResolver.appZone();
+        var zone = TimezoneResolver.appZone();
         return "[Turns from " + LABEL_TIME.format(from.atZone(zone)) + " to " + LABEL_TIME.format(to.atZone(zone))
                 + ", " + zone.getId() + "]";
     }
@@ -3855,17 +3867,17 @@ class SessionCompactorTest extends TransactionalUnitTest {
     }
 
     private static void runSegmentUpgrade() throws Exception {
-        var step = jobs.DefaultConfigJob.class.getDeclaredMethod("adoptRollingSummariesOnce");
+        var step = DefaultConfigJob.class.getDeclaredMethod("adoptRollingSummariesOnce");
         step.setAccessible(true);
-        step.invoke(new jobs.DefaultConfigJob());
+        step.invoke(new DefaultConfigJob());
     }
 
     /** One stored tool call as {@code Message.toolCalls} holds it. */
     private static String toolCall(String id, String arguments) {
-        var function = new com.google.gson.JsonObject();
+        var function = new JsonObject();
         function.addProperty("name", "web_fetch");
         function.addProperty("arguments", arguments);
-        var call = new com.google.gson.JsonObject();
+        var call = new JsonObject();
         call.addProperty("id", id);
         call.addProperty("type", "function");
         call.add("function", function);
@@ -3946,7 +3958,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
      * {@code count} rows a millisecond apart, so no two share a timestamp a floor could split. With {@code rendered}
      * above 0, each row's content is padded so the row renders to exactly that many characters for a summary.
      */
-    private static void seedRows(Conversation conv, int count, java.util.function.IntFunction<MessageRole> roleAt,
+    private static void seedRows(Conversation conv, int count, IntFunction<MessageRole> roleAt,
                                  int rendered) {
         var tick = new AtomicLong(Instant.now().minusSeconds(3_600).toEpochMilli());
         var ticking = new Clock() {
@@ -4004,7 +4016,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var m = new Message();
         m.role = MessageRole.ASSISTANT.value;
         m.content = "step " + id;
-        m.toolCalls = utils.GsonHolder.GSON.toJson(new ToolCall(id, "function", new FunctionCall("datetime", "{}")));
+        m.toolCalls = GsonHolder.GSON.toJson(new ToolCall(id, "function", new FunctionCall("datetime", "{}")));
         return padded(m, ROW_CHARS);
     }
 
@@ -4084,7 +4096,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             if (i == 2 + 2 * call) {
                 if (card != null) {
                     var announce = ConversationService.appendMessage(conv, MessageRole.SYSTEM, card, null, null, null);
-                    announce.messageKind = tools.SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE;
+                    announce.messageKind = SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE;
                     announce.save();
                 }
                 notice = BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE),
@@ -4202,8 +4214,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
         return "The summary failed on %d tries (last: %s). The older messages are kept as they are.".formatted(tries, brief);
     }
 
-    private static utils.LlmErrorTemplates.Failure failure(Remedy remedy) {
-        return new utils.LlmErrorTemplates.Failure(remedy, "p", "m", null, null);
+    private static Failure failure(Remedy remedy) {
+        return new Failure(remedy, "p", "m", null, null);
     }
 
     /**
@@ -4236,7 +4248,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
      * then every line of {@code text} behind "> ".
      */
     private static String entry(int minute, String text) {
-        var zone = services.TimezoneResolver.appZone();
+        var zone = TimezoneResolver.appZone();
         var quoted = String.join("\n", text.lines().map(line -> line.isEmpty() ? ">" : "> " + line).toList());
         return "[" + LABEL_TIME.format(BASE.plusSeconds(60L * minute).atZone(zone)) + ", " + zone.getId() + "]\n" + quoted;
     }
@@ -4269,7 +4281,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
     /** The system prompt the conversation's next turn starts from. */
     private String nextSystemPrompt(Long conversationId) {
         commitAndReopen();
-        var next = agents.CompactionGate.nextTurnRequest(agent, conversationId);
+        var next = CompactionGate.nextTurnRequest(agent, conversationId);
         assertNotNull(next);
         return (String) next.messages().getFirst().content();
     }

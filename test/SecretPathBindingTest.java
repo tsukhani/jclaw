@@ -7,17 +7,23 @@ import services.secrets.SecretGrant;
 import services.secrets.SecretGrants;
 import services.secrets.SecretProxy;
 
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManagerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 
 /**
@@ -60,7 +66,7 @@ class SecretPathBindingTest extends UnitTest {
     private String send(String method, String target, String headers, String body) throws Exception {
         var head = method + " " + target + " HTTP/1.1\r\nHost: " + bound + "\r\n" + headers
                 + "Content-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\nConnection: close\r\n\r\n" + body;
-        var proxyUrl = java.net.URI.create(grant.environment().get("HTTPS_PROXY"));
+        var proxyUrl = URI.create(grant.environment().get("HTTPS_PROXY"));
         try (var socket = new Socket(InetAddress.getLoopbackAddress(), SecretProxy.portForTest())) {
             socket.setSoTimeout(30_000);
             socket.getOutputStream().write(("CONNECT " + bound + " HTTP/1.1\r\nProxy-Authorization: Basic "
@@ -147,7 +153,7 @@ class SecretPathBindingTest extends UnitTest {
         var password = standIn("PASSWORD");
         var basic = "Authorization: Basic " + Base64.getEncoder().encodeToString(("admin:" + password)
                 .getBytes(StandardCharsets.UTF_8)) + "\r\n";
-        var places = new java.util.LinkedHashMap<String, String[]>();
+        var places = new LinkedHashMap<String, String[]>();
         places.put("query", new String[] {"/v1/sessions/current?password=" + password, "", ""});
         places.put("header", new String[] {"/v1/sessions/current", "X-Password: " + password + "\r\n", ""});
         places.put("basic", new String[] {"/v1/sessions/current", basic, ""});
@@ -178,17 +184,17 @@ class SecretPathBindingTest extends UnitTest {
     }
 
     private static SSLSocketFactory trustingJclaw() throws Exception {
-        var store = java.security.KeyStore.getInstance("PKCS12");
+        var store = KeyStore.getInstance("PKCS12");
         store.load(null, null);
         store.setCertificateEntry("jclaw", SecretProxy.caForTest());
-        var tmf = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+        var tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         tmf.init(store);
-        var context = javax.net.ssl.SSLContext.getInstance("TLS");
+        var context = SSLContext.getInstance("TLS");
         context.init(null, tmf.getTrustManagers(), null);
         return context.getSocketFactory();
     }
 
-    private static String readLine(java.io.InputStream in) throws IOException {
+    private static String readLine(InputStream in) throws IOException {
         var out = new ByteArrayOutputStream();
         int c;
         while ((c = in.read()) >= 0 && c != '\n') out.write(c);

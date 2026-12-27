@@ -1,9 +1,11 @@
+import agents.ToolAction;
 import agents.ToolContext;
 import com.github.kagkarlsson.scheduler.SchedulerClient;
 import com.github.kagkarlsson.scheduler.task.TaskInstance;
 import com.github.kagkarlsson.scheduler.task.TaskInstanceId;
 import com.google.gson.JsonParser;
 import models.Agent;
+import models.Conversation;
 import models.Notification;
 import models.Task;
 import models.TaskRun;
@@ -17,6 +19,8 @@ import services.DeliveryDispatcher;
 import services.EventLogger;
 import services.ReminderDispatcher;
 import services.TaskRunReports;
+import services.TaskSchedulingServiceTestHooks;
+import services.TaskWriteService;
 import services.Tx;
 import tools.TaskTool;
 import utils.AppClock;
@@ -27,7 +31,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * JCLAW-310: direct coverage for {@link TaskTool}'s {@code execute()}
@@ -74,13 +83,13 @@ class TaskToolTest extends TransactionalUnitTest {
         otherAgent = persistAgent("other-agent");
         tool = new TaskTool();
         stub = new RecordingSchedulerStub();
-        services.TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
+        TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
     }
 
     @AfterEach
     void tearDown() {
         DeferredSchedulerCalls.discard();
-        services.TaskSchedulingServiceTestHooks.reset();
+        TaskSchedulingServiceTestHooks.reset();
         EventLogger.flush();
     }
 
@@ -92,7 +101,7 @@ class TaskToolTest extends TransactionalUnitTest {
         assertEquals("Utilities", tool.category());
         assertEquals("tasks", tool.icon());
         var actionNames = tool.actions().stream()
-                .map(agents.ToolAction::name).toList();
+                .map(ToolAction::name).toList();
         assertTrue(actionNames.contains("createTask"));
         assertTrue(actionNames.contains("updateTask"));
         assertTrue(actionNames.contains("pause"));
@@ -103,21 +112,21 @@ class TaskToolTest extends TransactionalUnitTest {
         assertTrue(actionNames.contains("listReminders"));
         // The schema has `action` listed as required.
         @SuppressWarnings("unchecked")
-        var required = (java.util.List<String>) tool.parameters().get("required");
+        var required = (List<String>) tool.parameters().get("required");
         assertTrue(required.contains("action"));
     }
 
     @Test
     void schemaOffersExactlyTheseArguments() {
         @SuppressWarnings("unchecked")
-        var props = (java.util.Map<String, Object>) tool.parameters().get("properties");
-        assertEquals(java.util.Set.of("action", "name", "description", "schedule", "paused",
+        var props = (Map<String, Object>) tool.parameters().get("properties");
+        assertEquals(Set.of("action", "name", "description", "schedule", "paused",
                         "delivery", "payloadType", "modelProvider", "modelId", "enabledToolNames",
                         "autoDeleteOnComplete", "timezone"),
                 props.keySet());
         var text = tool.description() + props;
-        for (var key : services.TaskWriteService.UNBUILT_KEYS) {
-            assertFalse(java.util.regex.Pattern.compile("\\b" + key + "\\b").matcher(text).find(),
+        for (var key : TaskWriteService.UNBUILT_KEYS) {
+            assertFalse(Pattern.compile("\\b" + key + "\\b").matcher(text).find(),
                     "schema or description still mentions " + key);
         }
     }
@@ -170,7 +179,7 @@ class TaskToolTest extends TransactionalUnitTest {
                 {"action":"updateTask","name":"jf286-update","modelProvider":"other-provider","description":"after"}"""));
         commitAndReopen();
         var refused = findTaskByName("jf286-update");
-        assertEquals(java.util.Arrays.asList(null, "before"), java.util.Arrays.asList(refused.modelProvider, refused.description));
+        assertEquals(Arrays.asList(null, "before"), Arrays.asList(refused.modelProvider, refused.description));
 
         assertEquals("Task 'jf286-update' updated.", execute("""
                 {"action":"updateTask","name":"jf286-update","modelProvider":null,"description":"after"}"""));
@@ -722,7 +731,7 @@ class TaskToolTest extends TransactionalUnitTest {
         // should backfill the target from the calling agent's most-recently-
         // updated conversation (auto-delivery wire — Bug 1 fix).
         var conv = Tx.run(() -> {
-            var c = new models.Conversation();
+            var c = new Conversation();
             c.agent = agent;
             c.channelType = "web";
             c.save();
@@ -738,7 +747,7 @@ class TaskToolTest extends TransactionalUnitTest {
     @Test
     void createTaskAutoInfersDeliveryWhenOmitted() {
         var conv = Tx.run(() -> {
-            var c = new models.Conversation();
+            var c = new Conversation();
             c.agent = agent;
             c.channelType = "web";
             c.save();
@@ -771,7 +780,7 @@ class TaskToolTest extends TransactionalUnitTest {
         // the bare value was stored verbatim — DeliverySpec.validate() accepted
         // it but DeliveryDispatcher rejected "web" (no target) at every fire.
         var conv = Tx.run(() -> {
-            var c = new models.Conversation();
+            var c = new Conversation();
             c.agent = agent;
             c.channelType = "web";
             c.save();
@@ -802,13 +811,13 @@ class TaskToolTest extends TransactionalUnitTest {
 
     // === JCLAW-1407: arguments whose fire-time behavior is not built ===
 
-    private static final java.util.Map<String, String> UNBUILT_VALUES = java.util.Map.of(
+    private static final Map<String, String> UNBUILT_VALUES = Map.of(
             "repeatLimit", "3", "preCheck", "\"true\"", "contextFromTaskIds", "\"[1]\"",
             "workdir", "\"/tmp\"", "script", "\"echo hi\"", "noAgent", "true");
 
     @Test
     void createTaskRefusesEachUnbuiltArgumentAndStoresNothing() {
-        assertEquals(java.util.Set.copyOf(services.TaskWriteService.UNBUILT_KEYS), UNBUILT_VALUES.keySet());
+        assertEquals(Set.copyOf(TaskWriteService.UNBUILT_KEYS), UNBUILT_VALUES.keySet());
         for (var e : UNBUILT_VALUES.entrySet()) {
             var name = "c-" + e.getKey().toLowerCase();
             var reply = tool.execute("""
@@ -1250,7 +1259,7 @@ class TaskToolTest extends TransactionalUnitTest {
     private Task findTaskByName(String name) {
         return Tx.run(() -> {
             @SuppressWarnings("unchecked")
-            var list = (java.util.List<Object>) (java.util.List<?>)
+            var list = (List<Object>) (List<?>)
                     Task.find("name = ?1 ORDER BY id DESC", name).fetch();
             return list.isEmpty() ? null : (Task) list.getFirst();
         });
@@ -1258,8 +1267,8 @@ class TaskToolTest extends TransactionalUnitTest {
 
     /** The test's transaction wraps the tool, which defers its scheduler calls to the commit (JCLAW-1515). */
     private static void commitAndReopen() {
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
     }
 
     private long countTasksWithName(String name) {
@@ -1412,7 +1421,7 @@ class TaskToolTest extends TransactionalUnitTest {
             if (r == int.class || r == Integer.class) return 0;
             if (r == long.class || r == Long.class) return 0L;
             if (r == List.class) return List.of();
-            if (r == java.util.Optional.class) return java.util.Optional.empty();
+            if (r == Optional.class) return Optional.empty();
             return null;
         }
     }

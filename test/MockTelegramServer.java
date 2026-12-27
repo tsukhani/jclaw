@@ -7,10 +7,12 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -55,9 +57,9 @@ public final class MockTelegramServer implements AutoCloseable {
     // next canned response off its queue, so a test can script "fail then succeed".
     // Once a queue is drained, the handler falls back to the static override (if
     // any) and then the default response.
-    private final ConcurrentHashMap<String, java.util.Queue<CannedResponse>> sequences =
+    private final ConcurrentHashMap<String, Queue<CannedResponse>> sequences =
             new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, java.util.Queue<CountDownLatch>> holds = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Queue<CountDownLatch>> holds = new ConcurrentHashMap<>();
     private volatile Consumer<RecordedRequest> beforeAnswer = _ -> { };
     private volatile long globalDelayMs = 0;
 
@@ -77,7 +79,7 @@ public final class MockTelegramServer implements AutoCloseable {
     @Override
     public void close() {
         server.stop(0);
-        if (server.getExecutor() instanceof java.util.concurrent.ExecutorService es) {
+        if (server.getExecutor() instanceof ExecutorService es) {
             es.shutdownNow();
         }
     }
@@ -149,7 +151,7 @@ public final class MockTelegramServer implements AutoCloseable {
      */
     public void enqueueResponse(String methodName, int statusCode, String body) {
         sequences.computeIfAbsent(methodName.toLowerCase(),
-                        _ -> new java.util.concurrent.ConcurrentLinkedQueue<>())
+                        _ -> new ConcurrentLinkedQueue<>())
                 .add(new CannedResponse(statusCode, body, 0));
     }
 

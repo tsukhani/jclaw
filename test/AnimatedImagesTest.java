@@ -3,6 +3,7 @@ import play.test.UnitTest;
 import utils.AnimatedImages;
 
 import javax.imageio.ImageIO;
+import javax.imageio.metadata.IIOMetadataNode;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -10,7 +11,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 
 /** Real cwebp output of 24x16 stills: lossy (A, B), lossless (C), lossy with alpha (D) and a 20x16 lossy (E). */
@@ -117,17 +120,17 @@ class AnimatedImagesTest extends UnitTest {
 
     @Test
     void aTruncatedWebpIsRefused() {
-        var cut = java.util.Arrays.copyOf(A, A.length - 10);
+        var cut = Arrays.copyOf(A, A.length - 10);
 
         assertEquals("truncated WebP chunk", message(() -> AnimatedImages.webp(List.of(cut), 100)));
     }
 
     @Test
     void theFrameLimitIsEnforced() {
-        var many = java.util.Collections.nCopies(AnimatedImages.MAX_FRAMES + 1, A);
+        var many = Collections.nCopies(AnimatedImages.MAX_FRAMES + 1, A);
 
         assertEquals("at most 1000 frames", message(() -> AnimatedImages.webp(many, 100)));
-        var atLimit = AnimatedImages.webp(java.util.Collections.nCopies(AnimatedImages.MAX_FRAMES, A), 100);
+        var atLimit = AnimatedImages.webp(Collections.nCopies(AnimatedImages.MAX_FRAMES, A), 100);
         assertEquals(AnimatedImages.MAX_FRAMES, chunksOf(atLimit, 12, atLimit.length).stream().filter(c -> c.id().equals("ANMF")).count());
     }
 
@@ -144,7 +147,7 @@ class AnimatedImagesTest extends UnitTest {
             var frame = reader.read(i);
             assertEquals(40, frame.getWidth());
             assertEquals(30, frame.getHeight());
-            var root = (javax.imageio.metadata.IIOMetadataNode) reader.getImageMetadata(i).getAsTree("javax_imageio_gif_image_1.0");
+            var root = (IIOMetadataNode) reader.getImageMetadata(i).getAsTree("javax_imageio_gif_image_1.0");
             var control = root.getElementsByTagName("GraphicControlExtension").item(0);
             assertEquals("40", control.getAttributes().getNamedItem("delayTime").getNodeValue());
         }

@@ -4,12 +4,14 @@ import channels.TelegramStreamingSinkTestHooks;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmProvider;
+import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
 import services.AttachmentService;
+import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
 import utils.LlmErrorTemplates;
@@ -42,7 +44,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
     private static final String CHAT_ID = "12345";
 
     private MockTelegramServer server;
-    private models.Agent agent;
+    private Agent agent;
 
     @BeforeEach
     void setup() throws Exception {
@@ -187,7 +189,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
     @Test
     void duplicateImageReferencesResultInOneSendPhoto() {
         // Seed a workspace file so TelegramOutboundPlanner can resolve the URL.
-        services.AgentService.writeWorkspaceFile(agent.name, "screenshot-42.png", "png-bytes");
+        AgentService.writeWorkspaceFile(agent.name, "screenshot-42.png", "png-bytes");
         String url = "/api/agents/" + agent.id + "/files/screenshot-42.png";
 
         // sendMessage via TelegramChannel (bypassing the sink) exercises
@@ -389,7 +391,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
         // Drives messageId != null + containsMediaOrFileRefs
         // → delete placeholder then route via planner. Seed a workspace file
         // so the planner has something concrete to dispatch as a photo.
-        services.AgentService.writeWorkspaceFile(agent.name, "scrn-325.png", "png-bytes");
+        AgentService.writeWorkspaceFile(agent.name, "scrn-325.png", "png-bytes");
         String url = "/api/agents/" + agent.id + "/files/scrn-325.png";
 
         var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 8L, "private");
@@ -481,7 +483,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
         // The streaming placeholder is the turn's first message, so under the
         // default reply mode (first) it must carry reply_parameters for the
         // inbound message id, and message_thread_id for the (non-General) topic.
-        services.ConfigService.delete("telegram.replyTo.mode"); // → default "first"
+        ConfigService.delete("telegram.replyTo.mode"); // → default "first"
         var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 11L, "supergroup",
                 4321, 88);
         pokePending(sink, "live preview tokens");
@@ -531,7 +533,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
     @Test
     void aStopLeavesThePartialAsItStoodAndRepliesWithTheNoticeOnceInTheSameChatAndTopic() {
-        services.ConfigService.delete("telegram.replyTo.mode"); // → default "first"
+        ConfigService.delete("telegram.replyTo.mode"); // → default "first"
         var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 14L, "supergroup", 4321, 88);
         pokePending(sink, "Half an answer");
         TelegramStreamingSinkTestHooks.flush(sink);
@@ -585,7 +587,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
     void ackReactionSetsWorkingOnStartAndSuccessOnSealWhenEnabled() {
         // AC2: ackReaction=on → 👀 on turn start (constructor), ✅ on seal.
         // The triggering message is the sink's replyToMessageId (= 4321 here).
-        services.ConfigService.set("telegram.ackReaction", "on");
+        ConfigService.set("telegram.ackReaction", "on");
         try {
             var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 20L, "private",
                     4321, null);
@@ -599,14 +601,14 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
                     "seal must replace the working reaction with a success reaction");
             assertReactionBody(server, "✅", 4321); // ✅
         } finally {
-            services.ConfigService.delete("telegram.ackReaction");
+            ConfigService.delete("telegram.ackReaction");
         }
     }
 
     @Test
     void ackReactionSetsErrorOnErrorFallbackWhenEnabled() {
         // AC2: ackReaction=on → ❌ on errorFallback.
-        services.ConfigService.set("telegram.ackReaction", "on");
+        ConfigService.set("telegram.ackReaction", "on");
         try {
             var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 21L, "private",
                     777, null);
@@ -617,14 +619,14 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
                     "errorFallback must place the error reaction");
             assertReactionBody(server, "❌", 777); // ❌
         } finally {
-            services.ConfigService.delete("telegram.ackReaction");
+            ConfigService.delete("telegram.ackReaction");
         }
     }
 
     @Test
     void ackReactionDisabledByDefaultSendsNoReaction() {
         // AC2: default off — no setMessageReaction at any point in the lifecycle.
-        services.ConfigService.delete("telegram.ackReaction"); // → default off
+        ConfigService.delete("telegram.ackReaction"); // → default off
         var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 22L, "private",
                 999, null);
         sink.seal("done");
@@ -636,14 +638,14 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
     void ackReactionNoOpWhenReplyTargetIsNull() {
         // AC2: no-op when replyToMessageId is null even if the feature is on —
         // there is no message to react to.
-        services.ConfigService.set("telegram.ackReaction", "on");
+        ConfigService.set("telegram.ackReaction", "on");
         try {
             var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 23L, "private");
             sink.seal("done");
             assertEquals(0, server.countRequests("setMessageReaction"),
                     "null reply target must suppress the ack lifecycle; requests=" + server.requests());
         } finally {
-            services.ConfigService.delete("telegram.ackReaction");
+            ConfigService.delete("telegram.ackReaction");
         }
     }
 
@@ -677,7 +679,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
     @Test
     void aStopClearsTheWorkingReactionAndNothingAfterItSetsAnother() {
-        services.ConfigService.set("telegram.ackReaction", "on");
+        ConfigService.set("telegram.ackReaction", "on");
         try {
             var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 24L, "private", 4321, null);
             pokePending(sink, "Half an answer");
@@ -691,13 +693,13 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
             assertEquals(List.of(reaction(4321, "👀"), reaction(4321, CLEARED)), reactionsSent());
             assertEquals(List.of("Half an answer", NOTICE), sentTexts());
         } finally {
-            services.ConfigService.delete("telegram.ackReaction");
+            ConfigService.delete("telegram.ackReaction");
         }
     }
 
     @Test
     void aStopTheTurnsOwnStopAnsweredStillClearsTheWorkingReaction() {
-        services.ConfigService.set("telegram.ackReaction", "on");
+        ConfigService.set("telegram.ackReaction", "on");
         try {
             var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 25L, "private", 4321, null);
 
@@ -706,13 +708,13 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
             assertEquals(List.of(reaction(4321, "👀"), reaction(4321, CLEARED)), reactionsSent());
             assertEquals(List.of(), sentTexts());
         } finally {
-            services.ConfigService.delete("telegram.ackReaction");
+            ConfigService.delete("telegram.ackReaction");
         }
     }
 
     @Test
     void aCancelClearsTheWorkingReactionAndNothingAfterItSetsAnother() {
-        services.ConfigService.set("telegram.ackReaction", "on");
+        ConfigService.set("telegram.ackReaction", "on");
         try {
             var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 26L, "private", 555, null);
             pokePending(sink, "Half an answer");
@@ -726,13 +728,13 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
             assertEquals(List.of(reaction(555, "👀"), reaction(555, CLEARED)), reactionsSent());
             assertEquals(List.of("Half an answer"), sentTexts());
         } finally {
-            services.ConfigService.delete("telegram.ackReaction");
+            ConfigService.delete("telegram.ackReaction");
         }
     }
 
     @Test
     void aStopOrCancelAfterTheReplyWasDeliveredLeavesTheSuccessReaction() {
-        services.ConfigService.set("telegram.ackReaction", "on");
+        ConfigService.set("telegram.ackReaction", "on");
         try {
             var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 27L, "private", 4321, null);
 
@@ -742,13 +744,13 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
             assertEquals(List.of(reaction(4321, "👀"), reaction(4321, "✅")), reactionsSent());
         } finally {
-            services.ConfigService.delete("telegram.ackReaction");
+            ConfigService.delete("telegram.ackReaction");
         }
     }
 
     @Test
     void aStopOrCancelAfterAnErrorLeavesTheErrorReaction() {
-        services.ConfigService.set("telegram.ackReaction", "on");
+        ConfigService.set("telegram.ackReaction", "on");
         try {
             var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 28L, "private", 777, null);
 
@@ -758,13 +760,13 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
             assertEquals(List.of(reaction(777, "👀"), reaction(777, "❌")), reactionsSent());
         } finally {
-            services.ConfigService.delete("telegram.ackReaction");
+            ConfigService.delete("telegram.ackReaction");
         }
     }
 
     @Test
     void withTheAckReactionOffAStopAndACancelSetNoReaction() {
-        services.ConfigService.delete("telegram.ackReaction"); // → default off
+        ConfigService.delete("telegram.ackReaction"); // → default off
         var stopped = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 29L, "private", 4321, null);
         var canceled = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 31L, "private", 4322, null);
 
@@ -777,7 +779,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
     @Test
     void withNoMessageToReactToAStopAndACancelSetNoReaction() {
-        services.ConfigService.set("telegram.ackReaction", "on");
+        ConfigService.set("telegram.ackReaction", "on");
         try {
             var stopped = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 32L, "private");
             var canceled = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 33L, "private");
@@ -788,13 +790,13 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
             assertEquals(List.of(), reactionsSent());
             assertEquals(List.of(NOTICE), sentTexts());
         } finally {
-            services.ConfigService.delete("telegram.ackReaction");
+            ConfigService.delete("telegram.ackReaction");
         }
     }
 
     @Test
     void aStopWhoseReactionTelegramRefusesStillSendsTheNotice() {
-        services.ConfigService.set("telegram.ackReaction", "on");
+        ConfigService.set("telegram.ackReaction", "on");
         server.respondWith("setMessageReaction", 400,
                 "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: REACTION_INVALID\"}");
         try {
@@ -805,7 +807,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
             assertEquals(List.of(reaction(4321, "👀"), reaction(4321, CLEARED)), reactionsSent());
             assertEquals(List.of(NOTICE), sentTexts());
         } finally {
-            services.ConfigService.delete("telegram.ackReaction");
+            ConfigService.delete("telegram.ackReaction");
         }
     }
 

@@ -21,6 +21,7 @@ import services.TaskDeadExecutionHandler;
 import services.TaskExecutionHandler;
 import services.TaskExecutor;
 import services.TaskRunRegistry;
+import services.TaskSchedulingServiceTestHooks;
 import services.TimezoneResolver;
 
 import java.lang.reflect.Method;
@@ -29,6 +30,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -61,13 +63,13 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         agent = persistAgent();
         stub = new RecordingSchedulerStub();
-        services.TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
+        TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
     }
 
     @AfterEach
     void tearDown() {
         DeferredSchedulerCalls.discard();
-        services.TaskSchedulingServiceTestHooks.reset();
+        TaskSchedulingServiceTestHooks.reset();
     }
 
     @Test
@@ -644,7 +646,7 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
             if (r == int.class || r == Integer.class) return 0;
             if (r == long.class || r == Long.class) return 0L;
             if (r == List.class) return List.of();
-            if (r == java.util.Optional.class) return java.util.Optional.empty();
+            if (r == Optional.class) return Optional.empty();
             return null;
         }
     }

@@ -1,9 +1,14 @@
+import llm.ProviderRegistry;
 import models.Agent;
 import models.AgentBinding;
 import models.AgentToolConfig;
 import models.Conversation;
 import models.Message;
+import models.Notification;
 import models.Task;
+import models.TelegramBinding;
+import models.TelegramTopicBinding;
+import models.ToolApprovalGrant;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,10 +16,15 @@ import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
+import services.ConversationService;
+import services.Tx;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 
 /**
  * Service-layer tests for {@link AgentService}: CRUD, lookup, sandboxed
@@ -318,46 +328,46 @@ class AgentServiceTest extends TransactionalUnitTest {
         var agent = AgentService.create("svc-delete-fk-rows", "openrouter", "gpt-4.1");
         var agentId = agent.id;
 
-        var grant = new models.ToolApprovalGrant();
+        var grant = new ToolApprovalGrant();
         grant.agent = agent;
         grant.toolName = "shell";
         grant.save();
 
-        var note = new models.Notification();
+        var note = new Notification();
         note.agent = agent;
         note.content = "test notification";
         note.save();
 
         // A TelegramBinding plus a TelegramTopicBinding that FKs it — exercises
         // the delete ordering (the topic binding must go before its binding).
-        var tb = new models.TelegramBinding();
+        var tb = new TelegramBinding();
         tb.agent = agent;
         tb.botToken = "delete-fk-test-token";
         tb.telegramUserId = "12345";
         tb.save();
 
-        var topic = new models.TelegramTopicBinding();
+        var topic = new TelegramTopicBinding();
         topic.agent = agent;
         topic.binding = tb;
         topic.chatId = "chat-1";
         topic.threadId = 7;
         topic.save();
 
-        assertTrue(models.ToolApprovalGrant.count("agent.id = ?1", agentId) > 0);
-        assertTrue(models.Notification.count("agent.id = ?1", agentId) > 0);
-        assertTrue(models.TelegramBinding.count("agent.id = ?1", agentId) > 0);
-        assertTrue(models.TelegramTopicBinding.count("agent.id = ?1", agentId) > 0);
+        assertTrue(ToolApprovalGrant.count("agent.id = ?1", agentId) > 0);
+        assertTrue(Notification.count("agent.id = ?1", agentId) > 0);
+        assertTrue(TelegramBinding.count("agent.id = ?1", agentId) > 0);
+        assertTrue(TelegramTopicBinding.count("agent.id = ?1", agentId) > 0);
 
         // Previously threw ConstraintViolationException on TOOL_APPROVAL_GRANT.
         AgentService.delete(agent);
 
-        assertEquals(0L, models.ToolApprovalGrant.count("agent.id = ?1", agentId),
+        assertEquals(0L, ToolApprovalGrant.count("agent.id = ?1", agentId),
                 "tool-approval grants must cascade");
-        assertEquals(0L, models.Notification.count("agent.id = ?1", agentId),
+        assertEquals(0L, Notification.count("agent.id = ?1", agentId),
                 "notifications must cascade");
-        assertEquals(0L, models.TelegramBinding.count("agent.id = ?1", agentId),
+        assertEquals(0L, TelegramBinding.count("agent.id = ?1", agentId),
                 "telegram bindings must cascade");
-        assertEquals(0L, models.TelegramTopicBinding.count("agent.id = ?1", agentId),
+        assertEquals(0L, TelegramTopicBinding.count("agent.id = ?1", agentId),
                 "telegram topic bindings must cascade");
         assertEquals(0L, Agent.count("id = ?1", agentId), "agent row must be deleted");
     }
@@ -380,7 +390,7 @@ class AgentServiceTest extends TransactionalUnitTest {
 
         // Give the grandchild its own conversation so we can confirm the
         // recursive sweep cleans descendant data, not just the Agent row.
-        var grandchildConvo = services.ConversationService.create(grandchild, "web", "u-cascade");
+        var grandchildConvo = ConversationService.create(grandchild, "web", "u-cascade");
         var grandchildConvoId = grandchildConvo.id;
 
         var parentId = parent.id;
@@ -428,14 +438,14 @@ class AgentServiceTest extends TransactionalUnitTest {
 
     @Test
     void aDescriptionIsStrippedCutAt255CharactersAndABlankOneIsNone() {
-        var descriptions = new java.util.ArrayList<String>();
-        var inputs = java.util.Arrays.asList("d".repeat(255), "e".repeat(256), "  spaced  ", "   ", null);
+        var descriptions = new ArrayList<String>();
+        var inputs = Arrays.asList("d".repeat(255), "e".repeat(256), "  spaced  ", "   ", null);
         for (int i = 0; i < inputs.size(); i++) {
             descriptions.add(AgentService.create("svc-desc-" + i, "openrouter", "gpt-4.1", null, inputs.get(i), false)
                     .description);
         }
 
-        assertEquals(java.util.Arrays.asList("d".repeat(255), "e".repeat(255), "spaced", null, null), descriptions);
+        assertEquals(Arrays.asList("d".repeat(255), "e".repeat(255), "spaced", null, null), descriptions);
     }
 
     @Test
@@ -659,7 +669,7 @@ class AgentServiceTest extends TransactionalUnitTest {
     private static void deleteRecursively(Path p) {
         if (!Files.exists(p)) return;
         try (var walk = Files.walk(p)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(child -> {
+            walk.sorted(Comparator.reverseOrder()).forEach(child -> {
                 try { Files.delete(child); } catch (Exception _) { /* best-effort */ }
             });
         } catch (Exception _) {
@@ -706,9 +716,9 @@ class AgentServiceTest extends TransactionalUnitTest {
     void syncEnabledStatesReEnablesMainAgent() {
         // Main agent must stay enabled. Construct one in a disabled state
         // and verify sync flips it back.
-        var main = services.Tx.run(() -> {
+        var main = Tx.run(() -> {
             Agent a = new Agent();
-            a.name = models.Agent.MAIN_AGENT_NAME;
+            a.name = Agent.MAIN_AGENT_NAME;
             a.modelProvider = "openrouter";
             a.modelId = "gpt-4.1";
             a.enabled = false;
@@ -716,7 +726,7 @@ class AgentServiceTest extends TransactionalUnitTest {
             return a;
         });
         AgentService.syncEnabledStates();
-        Agent reread = services.Tx.run(() -> (Agent) Agent.findById(main.id));
+        Agent reread = Tx.run(() -> (Agent) Agent.findById(main.id));
         assertTrue(reread.enabled, "main agent must be auto-enabled by sync");
     }
 
@@ -728,14 +738,14 @@ class AgentServiceTest extends TransactionalUnitTest {
         var agent = AgentService.create("svc-sync-disable",
                 "definitely-no-provider", "any-model");
         // Force enabled true to set up the divergence.
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             Agent a = (Agent) Agent.findById(agent.id);
             a.enabled = true;
             a.save();
             return null;
         });
         AgentService.syncEnabledStates();
-        Agent reread = services.Tx.run(() -> (Agent) Agent.findById(agent.id));
+        Agent reread = Tx.run(() -> (Agent) Agent.findById(agent.id));
         assertFalse(reread.enabled,
                 "agent with unregistered provider must be flipped to disabled");
     }
@@ -743,15 +753,15 @@ class AgentServiceTest extends TransactionalUnitTest {
     @Test
     void syncEnabledStatesEnablesNonMainWithConfiguredProvider() {
         // Pins the "provider:modelId" key format the enable path's bulk lookup relies on.
-        services.ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
-        services.ConfigService.set("provider.openrouter.apiKey", "sk-test");
-        services.ConfigService.set("provider.openrouter.models",
+        ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
+        ConfigService.set("provider.openrouter.apiKey", "sk-test");
+        ConfigService.set("provider.openrouter.models",
                 "[{\"id\":\"sync-enable-model\",\"name\":\"X\",\"contextWindow\":1000,\"maxTokens\":100}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
 
         var agent = AgentService.create("svc-sync-enable", "openrouter", "sync-enable-model");
         // create() already enabled it — force disabled to set up the divergence.
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             Agent a = (Agent) Agent.findById(agent.id);
             a.enabled = false;
             a.save();
@@ -759,21 +769,21 @@ class AgentServiceTest extends TransactionalUnitTest {
         });
 
         AgentService.syncEnabledStates();
-        Agent reread = services.Tx.run(() -> (Agent) Agent.findById(agent.id));
+        Agent reread = Tx.run(() -> (Agent) Agent.findById(agent.id));
         assertTrue(reread.enabled,
                 "agent whose provider+model is configured must be flipped to enabled");
     }
 
     @Test
     void syncEnabledStatesKeepsAnAgentWhoseProviderIsGoneButWhoseFallbackIsConfigured() {
-        services.ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
-        services.ConfigService.set("provider.openrouter.apiKey", "sk-test");
-        services.ConfigService.set("provider.openrouter.models",
+        ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
+        ConfigService.set("provider.openrouter.apiKey", "sk-test");
+        ConfigService.set("provider.openrouter.models",
                 "[{\"id\":\"sync-fallback-model\",\"name\":\"X\",\"contextWindow\":1000,\"maxTokens\":100}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
 
         var agent = AgentService.create("svc-sync-fallback", "removed-provider", "removed-model");
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             Agent a = (Agent) Agent.findById(agent.id);
             a.fallbackProvider = "openrouter";
             a.fallbackModelId = "sync-fallback-model";
@@ -783,7 +793,7 @@ class AgentServiceTest extends TransactionalUnitTest {
         });
 
         AgentService.syncEnabledStates();
-        Agent reread = services.Tx.run(() -> (Agent) Agent.findById(agent.id));
+        Agent reread = Tx.run(() -> (Agent) Agent.findById(agent.id));
         assertTrue(reread.enabled, "its turns run on the fallback, so the agent stays usable");
     }
 
@@ -808,11 +818,11 @@ class AgentServiceTest extends TransactionalUnitTest {
     void supportsVisionReturnsFalseWhenModelNotInProviderList() {
         // Seed openrouter with a model that does NOT include the agent's
         // model id → findFirst().isEmpty → orElse(false).
-        services.ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
-        services.ConfigService.set("provider.openrouter.apiKey", "sk-test");
-        services.ConfigService.set("provider.openrouter.models",
+        ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
+        ConfigService.set("provider.openrouter.apiKey", "sk-test");
+        ConfigService.set("provider.openrouter.models",
                 "[{\"id\":\"some-other-model\",\"name\":\"X\",\"contextWindow\":1000,\"maxTokens\":100}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
 
         var agent = AgentService.create("svc-no-match", "openrouter", "missing-model-id");
         assertFalse(AgentService.supportsVision(agent));

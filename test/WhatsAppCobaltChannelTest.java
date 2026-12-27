@@ -1,6 +1,7 @@
 import channels.WhatsAppCobaltChannel;
 import channels.WhatsAppCobaltRunner;
 import channels.WhatsAppCobaltSession;
+import models.WhatsAppBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -73,7 +74,7 @@ class WhatsAppCobaltChannelTest extends UnitTest {
     @Test
     void trySendFailsForABindingWithoutAnId() {
         // An unsaved binding (id null) can't resolve a session either.
-        var binding = new models.WhatsAppBinding();
+        var binding = new WhatsAppBinding();
         assertFalse(WhatsAppCobaltChannel.forBinding(binding)
                         .trySend("447911111111@s.whatsapp.net", "hi").ok(),
                 "null binding id → no session → FAILED");
@@ -150,7 +151,7 @@ class WhatsAppCobaltChannelTest extends UnitTest {
     // ── helpers ──
 
     private static WhatsAppCobaltChannel channelFor(long bindingId) {
-        var binding = new models.WhatsAppBinding();
+        var binding = new WhatsAppBinding();
         binding.id = bindingId;
         return WhatsAppCobaltChannel.forBinding(binding);
     }

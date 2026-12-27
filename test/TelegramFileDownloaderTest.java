@@ -3,6 +3,7 @@ import channels.TelegramFileDownloader;
 import com.sun.net.httpserver.HttpServer;
 import models.MessageAttachment;
 import okhttp3.Interceptor;
+import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Response;
@@ -83,7 +84,7 @@ class TelegramFileDownloaderTest extends TransactionalUnitTest {
                 .protocol(Protocol.HTTP_1_1)
                 .code(200)
                 .message("OK")
-                .body(ResponseBody.create(payload, okhttp3.MediaType.parse("application/octet-stream")))
+                .body(ResponseBody.create(payload, MediaType.parse("application/octet-stream")))
                 .build();
         DOWNLOAD_CLIENT_FIELD.set(null, new OkHttpClient.Builder()
                 .addInterceptor(stub)

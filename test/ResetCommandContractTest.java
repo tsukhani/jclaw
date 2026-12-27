@@ -5,6 +5,7 @@ import play.test.UnitTest;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -68,7 +69,7 @@ class ResetCommandContractTest extends UnitTest {
             shell.setIn(noStdin);
             shell.runTool("-url", url, "-sql", sql);
         }
-        catch (java.io.IOException e) {
+        catch (IOException e) {
             throw new AssertionError(e);
         }
         return captured.toString(StandardCharsets.UTF_8);

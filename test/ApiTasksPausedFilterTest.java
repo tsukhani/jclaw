@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.time.Instant;
 
@@ -66,7 +67,7 @@ class ApiTasksPausedFilterTest extends FunctionalTest {
     }
 
     private static void seed() {
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             var agent = new Agent();
             agent.name = "paused-filter-agent";
             agent.modelProvider = "openrouter";

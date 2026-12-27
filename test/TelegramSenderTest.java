@@ -1,12 +1,18 @@
 import channels.TelegramChannel;
 import channels.TelegramOutboundPlanner;
 import com.google.gson.JsonParser;
+import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.telegram.telegrambots.meta.TelegramUrl;
 import org.telegram.telegrambots.meta.api.objects.ReplyParameters;
 import play.test.UnitTest;
+import services.ConfigService;
 
+import java.io.File;
+import java.net.ServerSocket;
+import java.nio.file.Files;
 import java.util.List;
 
 /**
@@ -43,8 +49,8 @@ class TelegramSenderTest extends UnitTest {
 
     @AfterEach
     void teardown() {
-        services.ConfigService.delete("telegram.linkPreview");
-        services.ConfigService.delete("telegram.replyTo.mode");
+        ConfigService.delete("telegram.linkPreview");
+        ConfigService.delete("telegram.replyTo.mode");
         if (mock != null) mock.close();
     }
 
@@ -56,9 +62,9 @@ class TelegramSenderTest extends UnitTest {
                 .findFirst().orElse("");
     }
 
-    private java.io.File tempFile(String suffix) throws Exception {
-        var tmp = java.nio.file.Files.createTempFile("jclaw-sender-", suffix);
-        java.nio.file.Files.write(tmp, new byte[]{ 1, 2, 3, 4 });
+    private File tempFile(String suffix) throws Exception {
+        var tmp = Files.createTempFile("jclaw-sender-", suffix);
+        Files.write(tmp, new byte[]{ 1, 2, 3, 4 });
         tmp.toFile().deleteOnExit();
         return tmp.toFile();
     }
@@ -127,7 +133,7 @@ class TelegramSenderTest extends UnitTest {
                     "with the default config the edit must not carry link_preview_options");
 
             // telegram.linkPreview=off: the edit must disable the preview.
-            services.ConfigService.set("telegram.linkPreview", "off");
+            ConfigService.set("telegram.linkPreview", "off");
             TelegramChannel.editMessageText(token, "100", 5, "updated again");
             var edits = mock.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("editMessageText"))
@@ -151,10 +157,10 @@ class TelegramSenderTest extends UnitTest {
         // plain TelegramApiException (no request envelope, no retry_after) and
         // trySend must map it to FAILED rather than throwing.
         int deadPort;
-        try (var probe = new java.net.ServerSocket(0)) {
+        try (var probe = new ServerSocket(0)) {
             deadPort = probe.getLocalPort();
         }
-        var deadUrl = org.telegram.telegrambots.meta.TelegramUrl.builder()
+        var deadUrl = TelegramUrl.builder()
                 .schema("http").host("127.0.0.1").port(deadPort).build();
         String token = "dead-" + System.nanoTime();
         try {
@@ -398,7 +404,7 @@ class TelegramSenderTest extends UnitTest {
         String token = "agent-text-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
-            var agent = new models.Agent();
+            var agent = new Agent();
             agent.name = "sender-test-agent-" + System.nanoTime();
             var result = TelegramChannel.forToken(token)
                     .sendText("100", "hello from the agent", agent);

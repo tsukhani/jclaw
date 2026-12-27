@@ -1,3 +1,5 @@
+import llm.ProviderRegistry;
+import models.Agent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -6,12 +8,25 @@ import org.junit.jupiter.params.provider.ValueSource;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.ConfigService;
+import services.NotificationBus;
+import services.Tx;
+import tools.DateTimeTool;
+import tools.FileSystemTools;
+import tools.ShellExecTool;
+import tools.WebFetchTool;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 /**
  * Functional HTTP tests for the 8 API controllers that previously had zero coverage:
@@ -472,11 +487,11 @@ class ControllerApiTest extends FunctionalTest {
         // JCLAW-894: publish through the helper and let it restore —
         // the old idiom snapshotted listTools() (the MERGED map) and republished it
         // as natives, promoting any MCP tool into a slot nothing unpublishes.
-        ToolRegistryFixture.withTools(java.util.List.of(
-                new tools.ShellExecTool(),
-                new tools.FileSystemTools(),
-                new tools.WebFetchTool(),
-                new tools.DateTimeTool()
+        ToolRegistryFixture.withTools(List.of(
+                new ShellExecTool(),
+                new FileSystemTools(),
+                new WebFetchTool(),
+                new DateTimeTool()
         ), () -> {
             login();
             var response = GET("/api/tools/meta");
@@ -628,12 +643,12 @@ class ControllerApiTest extends FunctionalTest {
         var response = new Http.Response();
         response.out = new ByteArrayOutputStream();
         var type = "test.stalled-stream-" + System.nanoTime();
-        var parked = new java.util.concurrent.CountDownLatch(1);
+        var parked = new CountDownLatch(1);
         // Ends a red run: the next frame (a 30 s heartbeat at the latest) closes the stream, so a stream
         // the fix failed to close cannot hold the functional-test executor past this test.
-        var abandon = new java.util.concurrent.atomic.AtomicBoolean();
+        var abandon = new AtomicBoolean();
         // Never counted down before the test ends: only the bus's interrupt ends the stalled write.
-        var stalled = new java.util.concurrent.CountDownLatch(1);
+        var stalled = new CountDownLatch(1);
         response.onWriteChunk(chunk -> {
             if (abandon.get()) throw new IllegalStateException("test over");
             if (!new String((byte[]) chunk, StandardCharsets.UTF_8).contains("\"type\":\"" + type + "\"")) return;
@@ -645,8 +660,8 @@ class ControllerApiTest extends FunctionalTest {
             }
             throw new IllegalStateException("test over");
         });
-        int before = services.NotificationBus.listenerCount();
-        var done = new java.util.concurrent.CountDownLatch(1);
+        int before = NotificationBus.listenerCount();
+        var done = new CountDownLatch(1);
         Thread.ofPlatform().daemon().start(() -> {
             try {
                 makeRequest(request, response);
@@ -655,14 +670,14 @@ class ControllerApiTest extends FunctionalTest {
             }
         });
         try {
-            AwaitFixture.await().atMost(java.time.Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(before + 1,
-                    services.NotificationBus.listenerCount(), "the stream never subscribed"));
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(before + 1,
+                    NotificationBus.listenerCount(), "the stream never subscribed"));
 
-            services.NotificationBus.publishDetached(type, java.util.Map.of("n", 1));
+            NotificationBus.publishDetached(type, Map.of("n", 1));
 
             assertTrue(parked.await(5, TimeUnit.SECONDS), "the stream's write never started");
             assertTrue(done.await(5, TimeUnit.SECONDS), "the stream stayed open after the bus gave up on its write");
-            assertEquals(before, services.NotificationBus.listenerCount(), "the aborted stream is still subscribed");
+            assertEquals(before, NotificationBus.listenerCount(), "the aborted stream is still subscribed");
         } finally {
             abandon.set(true);
             stalled.countDown();
@@ -679,24 +694,24 @@ class ControllerApiTest extends FunctionalTest {
     @Test
     void configDeleteOnLoadtestMockKeyReturns409() {
         login();
-        services.ConfigService.set("provider.loadtest-mock.baseUrl", "http://127.0.0.1:19999/v1");
+        ConfigService.set("provider.loadtest-mock.baseUrl", "http://127.0.0.1:19999/v1");
         try {
             var response = DELETE("/api/config/provider.loadtest-mock.baseUrl");
             assertEquals(409, response.status.intValue());
         } finally {
-            services.ConfigService.delete("provider.loadtest-mock.baseUrl");
+            ConfigService.delete("provider.loadtest-mock.baseUrl");
         }
     }
 
     @Test
     void configListHidesLoadtestMockProviderKeys() {
         login();
-        services.ConfigService.set("provider.loadtest-mock.baseUrl", "http://127.0.0.1:19999/v1");
+        ConfigService.set("provider.loadtest-mock.baseUrl", "http://127.0.0.1:19999/v1");
         var response = GET("/api/config");
         assertIsOk(response);
         assertFalse(getContent(response).contains("provider.loadtest-mock."),
                 "Reserved provider.loadtest-mock.* keys must not appear in /api/config");
-        services.ConfigService.delete("provider.loadtest-mock.baseUrl");
+        ConfigService.delete("provider.loadtest-mock.baseUrl");
     }
 
     @Test
@@ -718,7 +733,7 @@ class ControllerApiTest extends FunctionalTest {
             assertTrue(getContent(getResp).contains("provider.openrouter.enabled"),
                     "round-tripped enabled key should appear in /api/config");
         } finally {
-            services.ConfigService.delete("provider.openrouter.enabled");
+            ConfigService.delete("provider.openrouter.enabled");
         }
     }
 
@@ -734,11 +749,11 @@ class ControllerApiTest extends FunctionalTest {
         // args-carrying overload now fires and /model status returns the
         // full model metadata.
         login();
-        services.ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
-        services.ConfigService.set("provider.openrouter.apiKey", "sk-test");
-        services.ConfigService.set("provider.openrouter.models",
+        ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
+        ConfigService.set("provider.openrouter.apiKey", "sk-test");
+        ConfigService.set("provider.openrouter.models",
                 "[{\"id\":\"gpt-4.1\",\"name\":\"GPT 4.1\",\"contextWindow\":128000,\"maxTokens\":8192}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         var agentId = createAgent("slash-status-agent");
         try {
             var chatBody = """
@@ -753,10 +768,10 @@ class ControllerApiTest extends FunctionalTest {
             assertTrue(content.contains("128K"),
                     "/model status should include formatted context window: " + content);
         } finally {
-            services.ConfigService.delete("provider.openrouter.baseUrl");
-            services.ConfigService.delete("provider.openrouter.apiKey");
-            services.ConfigService.delete("provider.openrouter.models");
-            llm.ProviderRegistry.refresh();
+            ConfigService.delete("provider.openrouter.baseUrl");
+            ConfigService.delete("provider.openrouter.apiKey");
+            ConfigService.delete("provider.openrouter.models");
+            ProviderRegistry.refresh();
         }
     }
 
@@ -767,11 +782,11 @@ class ControllerApiTest extends FunctionalTest {
         // summary. We verify by inspecting the confirmation text — the
         // summary and the switch confirmation are visibly distinct.
         login();
-        services.ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
-        services.ConfigService.set("provider.openrouter.apiKey", "sk-test");
-        services.ConfigService.set("provider.openrouter.models",
+        ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
+        ConfigService.set("provider.openrouter.apiKey", "sk-test");
+        ConfigService.set("provider.openrouter.models",
                 "[{\"id\":\"gpt-4.1\",\"contextWindow\":128000}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         var agentId = createAgent("slash-switch-agent");
         try {
             var chatBody = """
@@ -783,18 +798,18 @@ class ControllerApiTest extends FunctionalTest {
             assertTrue(content.contains("Switched this conversation"),
                     "/model NAME should render the switch-confirmation text: " + content);
         } finally {
-            services.ConfigService.delete("provider.openrouter.baseUrl");
-            services.ConfigService.delete("provider.openrouter.apiKey");
-            services.ConfigService.delete("provider.openrouter.models");
-            llm.ProviderRegistry.refresh();
+            ConfigService.delete("provider.openrouter.baseUrl");
+            ConfigService.delete("provider.openrouter.apiKey");
+            ConfigService.delete("provider.openrouter.models");
+            ProviderRegistry.refresh();
         }
     }
 
     @Test
     void agentsListHidesLoadtestAgent() {
         login();
-        services.Tx.run(() -> {
-            var a = new models.Agent();
+        Tx.run(() -> {
+            var a = new Agent();
             a.name = "__loadtest__";
             a.modelProvider = "loadtest-mock";
             a.modelId = "mock-model";
@@ -812,7 +827,7 @@ class ControllerApiTest extends FunctionalTest {
 
     /** Extract the first "id":N value from a JSON string. */
     private String extractId(String json) {
-        var matcher = java.util.regex.Pattern.compile("\"id\":(\\d+)").matcher(json);
+        var matcher = Pattern.compile("\"id\":(\\d+)").matcher(json);
         return matcher.find() ? matcher.group(1) : null;
     }
 }

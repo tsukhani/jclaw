@@ -2,6 +2,8 @@ import agents.DangerousActionGate;
 import agents.ToolContext;
 import controllers.RequestPrincipal;
 import models.Agent;
+import models.Task;
+import models.TaskRun;
 import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
@@ -16,10 +18,12 @@ import services.EventLogger;
 import tools.JClawApiTool;
 import utils.HttpFactories;
 
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.SortedSet;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -250,7 +254,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
         var sent = new AtomicReference<Request>();
         var client = canned(sent, "End your turn now.");
         // JF-148: the chat must exist, since whether the owner reads it alone is read off it.
-        var agent = AgentService.create("jf148-api-" + java.util.UUID.randomUUID(), "openrouter", "gpt-4.1");
+        var agent = AgentService.create("jf148-api-" + UUID.randomUUID(), "openrouter", "gpt-4.1");
         var chat = ConversationService.create(agent, "web", null).id;
 
         var result = HttpFactories.callWith(client, () -> ToolContext.withConversation(chat,
@@ -408,15 +412,15 @@ class JClawApiToolTest extends TransactionalUnitTest {
 
     /** A task run of a task recorded with {@code origin} and {@code ownerReadsAlone}, in the ambient transaction. */
     private static Long taskRun(Agent agent, String origin, Boolean ownerReadsAlone) {
-        var task = new models.Task();
+        var task = new Task();
         task.agent = agent;
-        task.name = "jf148-api-task-" + java.util.UUID.randomUUID();
-        task.type = models.Task.Type.IMMEDIATE;
-        task.status = models.Task.initialStatusFor(models.Task.Type.IMMEDIATE);
+        task.name = "jf148-api-task-" + UUID.randomUUID();
+        task.type = Task.Type.IMMEDIATE;
+        task.status = Task.initialStatusFor(Task.Type.IMMEDIATE);
         task.originChannel = origin;
         task.ownerReadsAlone = ownerReadsAlone;
         task.save();
-        var run = new models.TaskRun();
+        var run = new TaskRun();
         run.task = task;
         run.save();
         return run.id;
@@ -426,7 +430,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
 
     @Test
     void aWriteIsLoggedWithItsEndpointTheFieldsItSentAndTheStatus() {
-        var agent = AgentService.create("api-log-" + java.util.UUID.randomUUID(), "openrouter", "gpt-4.1");
+        var agent = AgentService.create("api-log-" + UUID.randomUUID(), "openrouter", "gpt-4.1");
         var chat = ConversationService.create(agent, "web", null).id;
 
         var lines = EventLogger.captureForTest(() -> HttpFactories.callWith(replying(new AtomicReference<>(), 200, "{}"),
@@ -481,7 +485,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
     @Test
     void aRequestThatNeverArrivesIsLoggedAsFailed() {
         Interceptor down = chain -> {
-            throw new java.io.IOException("connection refused");
+            throw new IOException("connection refused");
         };
 
         assertEquals(List.of("WARN POST /api/tasks/5/run: failed, connection refused"),
@@ -585,7 +589,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
 
     @Test
     void aTurnTheOwnerDidNotStartIsRefusedBeforeAnyRequestIsSent() {
-        var agent = AgentService.create("jf148-api-" + java.util.UUID.randomUUID(), "openrouter", "gpt-4.1");
+        var agent = AgentService.create("jf148-api-" + UUID.randomUUID(), "openrouter", "gpt-4.1");
         var whatsapp = ConversationService.create(agent, "whatsapp", "15550001111").id;
         var telegram = ConversationService.create(agent, "telegram", "5151").id;
         var telegramGroup = ConversationService.create(agent, "telegram", "-100200").id;
@@ -622,7 +626,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
 
     @Test
     void theOwnersTurnsStillReachTheApi() {
-        var agent = AgentService.create("jf148-api-" + java.util.UUID.randomUUID(), "openrouter", "gpt-4.1");
+        var agent = AgentService.create("jf148-api-" + UUID.randomUUID(), "openrouter", "gpt-4.1");
         var web = ConversationService.create(agent, "web", null).id;
         var voice = ConversationService.create(agent, "voice", "admin").id;
         var telegram = ConversationService.create(agent, "telegram", "4242").id;

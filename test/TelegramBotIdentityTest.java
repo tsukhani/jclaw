@@ -11,6 +11,10 @@ import org.junit.jupiter.api.Test;
 import play.test.FunctionalTest;
 import services.Tx;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
 /**
  * Coverage for {@link TelegramBotIdentity} (JCLAW-371). The bot user id is
  * derived from the token prefix with no API call; the username is resolved via
@@ -55,12 +59,12 @@ class TelegramBotIdentityTest extends FunctionalTest {
         TelegramBotIdentityTestHooks.clear(FAIL_TOKEN);
     }
 
-    private final java.util.List<Long> seededAgents = new java.util.ArrayList<>();
+    private final List<Long> seededAgents = new ArrayList<>();
 
     private Long bindToken(String token) {
         return Tx.run(() -> {
             var agent = new Agent();
-            agent.name = "jf889-identity-" + java.util.UUID.randomUUID();
+            agent.name = "jf889-identity-" + UUID.randomUUID();
             agent.modelProvider = "jf889-no-provider";
             agent.modelId = "gpt-4.1";
             agent.save();
@@ -134,7 +138,7 @@ class TelegramBotIdentityTest extends FunctionalTest {
     private Long enabledAgent() {
         return Tx.run(() -> {
             var agent = new Agent();
-            agent.name = "jf889-identity-" + java.util.UUID.randomUUID();
+            agent.name = "jf889-identity-" + UUID.randomUUID();
             agent.modelProvider = "jf889-no-provider";
             agent.modelId = "gpt-4.1";
             agent.enabled = true;

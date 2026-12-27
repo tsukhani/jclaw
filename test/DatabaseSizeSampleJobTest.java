@@ -1,4 +1,5 @@
 import jobs.DatabaseSizeSampleJob;
+import models.Config;
 import models.DatabaseFileSample;
 import models.DatabaseTableSample;
 import org.junit.jupiter.api.AfterEach;
@@ -85,7 +86,7 @@ class DatabaseSizeSampleJobTest extends FunctionalTest {
         assertTrue(names.containsAll(List.of("CONFIG", "MESSAGE", "DATABASE_TABLE_SAMPLE", "DATABASE_FILE_SAMPLE")),
                 () -> "tables read: " + names);
         DatabaseTableSample config = Tx.run(() -> DatabaseTableSample.find("sampledOn = ?1 AND tableName = 'CONFIG'", DAY).first());
-        assertEquals(Tx.run(() -> models.Config.count()), config.rowCount);
+        assertEquals(Tx.run(() -> Config.count()), config.rowCount);
     }
 
     @Test

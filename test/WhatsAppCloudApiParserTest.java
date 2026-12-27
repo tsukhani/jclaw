@@ -1,4 +1,5 @@
 import channels.WhatsAppCloudApiParser;
+import channels.WhatsAppDeliveryStatus;
 import channels.WhatsAppInboundMessage;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -6,6 +7,8 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * Unit coverage for {@link WhatsAppCloudApiParser} (JCLAW-446) — pure data
@@ -328,8 +331,8 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                  {"id":"wamid.B","status":"failed","timestamp":"2","errors":[{"code":131042,"title":"pay"}]},
                  {"id":"wamid.C","status":"failed","timestamp":"3"}]
                 """));
-        assertEquals(java.util.List.of("wamid.A", "wamid.B", "wamid.C"),
-                list.stream().map(channels.WhatsAppDeliveryStatus::messageId).toList());
+        assertEquals(List.of("wamid.A", "wamid.B", "wamid.C"),
+                list.stream().map(WhatsAppDeliveryStatus::messageId).toList());
         assertEquals(131042, list.get(1).errorCode());
         assertNull(list.get(1).errorDetails());
     }
@@ -387,12 +390,12 @@ class WhatsAppCloudApiParserTest extends UnitTest {
     }
 
     private static JsonObject entries(String... changesPerEntry) {
-        var entries = java.util.Arrays.stream(changesPerEntry)
+        var entries = Arrays.stream(changesPerEntry)
                 .map(changes -> "{\"id\":\"WABA\",\"changes\":[" + changes + "]}").toList();
         return json("{\"object\":\"whatsapp_business_account\",\"entry\":[" + String.join(",", entries) + "]}");
     }
 
-    private static java.util.List<String> ids(java.util.List<WhatsAppCloudApiParser.Received> received) {
+    private static List<String> ids(List<WhatsAppCloudApiParser.Received> received) {
         return received.stream().map(r -> r.message().messageId()).toList();
     }
 
@@ -401,7 +404,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
         var received = WhatsAppCloudApiParser.parse(envelope(
                 text("wamid.A", "447900000001", "1751142000") + "," + text("wamid.B", "447900000002", "1751142060")));
 
-        assertEquals(java.util.List.of("wamid.A", "wamid.B"), ids(received));
+        assertEquals(List.of("wamid.A", "wamid.B"), ids(received));
         assertEquals(Instant.ofEpochSecond(1751142000L), received.get(0).sentAt());
         assertEquals(Instant.ofEpochSecond(1751142060L), received.get(1).sentAt());
         assertEquals("body of wamid.B", received.get(1).message().text());
@@ -414,8 +417,8 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                 change("PNID-1", text("wamid.E0C0", "1", "10")) + "," + change("PNID-2", text("wamid.E0C1", "2", "20")),
                 change("PNID-3", text("wamid.E1C0", "3", "30"))));
 
-        assertEquals(java.util.List.of("wamid.E0C0", "wamid.E0C1", "wamid.E1C0"), ids(received));
-        assertEquals(java.util.List.of("PNID-1", "PNID-2", "PNID-3"),
+        assertEquals(List.of("wamid.E0C0", "wamid.E0C1", "wamid.E1C0"), ids(received));
+        assertEquals(List.of("PNID-1", "PNID-2", "PNID-3"),
                 received.stream().map(r -> r.message().phoneNumberId()).toList());
     }
 
@@ -426,7 +429,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                 {"from":"447900000001","id":"wamid.BADTS","timestamp":"soon","type":"text","text":{"body":"b"}}
                 """));
 
-        assertEquals(java.util.List.of("wamid.NOTS", "wamid.BADTS"), ids(received));
+        assertEquals(List.of("wamid.NOTS", "wamid.BADTS"), ids(received));
         assertNull(received.get(0).sentAt());
         assertNull(received.get(1).sentAt());
     }
@@ -442,7 +445,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                 %s
                 """.formatted(text("wamid.OK1", "447900000001", "1"), text("wamid.OK2", "447900000001", "2"))));
 
-        assertEquals(java.util.List.of("wamid.OK1", "wamid.OK2"), ids(received));
+        assertEquals(List.of("wamid.OK1", "wamid.OK2"), ids(received));
     }
 
     @Test
@@ -451,7 +454,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                 {"entry":["nope",{"changes":"nope"},{"changes":["nope",{"value":"nope"},%s]}]}
                 """.formatted(change("PNID-1", text("wamid.LAST", "1", "1"))));
 
-        assertEquals(java.util.List.of("wamid.LAST"), ids(WhatsAppCloudApiParser.parse(payload)));
+        assertEquals(List.of("wamid.LAST"), ids(WhatsAppCloudApiParser.parse(payload)));
     }
 
     @Test
@@ -462,7 +465,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                   "messages":[%s,%s,%s]}}]}]}
                 """.formatted(text("wamid.G", "222", "1"), text("wamid.A", "111", "1"), text("wamid.X", "333", "1"))));
 
-        assertEquals(java.util.List.of("Grace", "Ada", "Ada"),
+        assertEquals(List.of("Grace", "Ada", "Ada"),
                 received.stream().map(r -> r.message().senderDisplayName()).toList());
     }
 }

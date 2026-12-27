@@ -14,6 +14,7 @@ import play.test.Fixtures;
 import services.EventLogger;
 import services.TaskExecutionHandler;
 import services.TaskSchedulingService;
+import services.TaskSchedulingServiceTestHooks;
 import utils.AppClock;
 
 import java.lang.reflect.Method;
@@ -24,6 +25,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -63,12 +65,12 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         agent = persistAgent();
         stub = new RecordingSchedulerStub();
-        services.TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
+        TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
     }
 
     @AfterEach
     void tearDown() {
-        services.TaskSchedulingServiceTestHooks.reset();
+        TaskSchedulingServiceTestHooks.reset();
     }
 
     @Test
@@ -421,7 +423,7 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
             if (ret == int.class || ret == Integer.class) return 0;
             if (ret == long.class || ret == Long.class) return 0L;
             if (ret == List.class) return List.of();
-            if (ret == java.util.Optional.class) return java.util.Optional.empty();
+            if (ret == Optional.class) return Optional.empty();
             return null;
         }
     }

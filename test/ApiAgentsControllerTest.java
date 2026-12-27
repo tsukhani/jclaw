@@ -1,7 +1,11 @@
 import agents.SkillLoader;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import llm.ProviderRegistry;
+import mcp.McpAllowlist;
 import models.Agent;
+import models.AgentSkillAllowedTool;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -11,11 +15,16 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import play.Play;
 import play.db.jpa.JPA;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.ConfigService;
+import services.PersonaFileApprovals;
+import services.Tx;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.HttpCookie;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -30,6 +39,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Functional HTTP tests for {@code ApiAgentsController} covering the surface
@@ -51,10 +62,10 @@ class ApiAgentsControllerTest extends FunctionalTest {
     // The registry caches for 60 s past deleteDatabase, so a provider registered here would still serve the classes after this one.
     @AfterEach
     void unregisterFallbackProvider() {
-        services.ConfigService.delete("provider.together.baseUrl");
-        services.ConfigService.delete("provider.together.apiKey");
-        services.ConfigService.delete("provider.together.models");
-        llm.ProviderRegistry.refresh();
+        ConfigService.delete("provider.together.baseUrl");
+        ConfigService.delete("provider.together.apiKey");
+        ConfigService.delete("provider.together.models");
+        ProviderRegistry.refresh();
     }
 
     // --- Auth + helpers ---
@@ -85,7 +96,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
     }
 
     private Long createAgentNamed(String name) {
-        return services.Tx.run(() -> {
+        return Tx.run(() -> {
             var main = new Agent();
             main.name = name;
             main.modelProvider = "openrouter";
@@ -97,7 +108,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
     }
 
     private String extractId(String json) {
-        var matcher = java.util.regex.Pattern.compile("\"id\":(\\d+)").matcher(json);
+        var matcher = Pattern.compile("\"id\":(\\d+)").matcher(json);
         return matcher.find() ? matcher.group(1) : null;
     }
 
@@ -123,7 +134,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
 
         assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"visionEnabled\":true,\"captionsEnabled\":true}"));
         assertEquals(List.of(true, true), mediaSwitches(getContent(GET("/api/agents/" + id))));
-        var stored = services.Tx.run(() -> Agent.<Agent>findById(Long.valueOf(id)));
+        var stored = Tx.run(() -> Agent.<Agent>findById(Long.valueOf(id)));
         assertEquals(List.of(true, true), List.of(stored.visionEnabled, stored.captionsEnabled));
     }
 
@@ -138,7 +149,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
 
         assertEquals(List.of(false, false), mediaSwitches(getContent(resp)));
         var id = Long.valueOf(extractId(getContent(resp)));
-        var stored = services.Tx.run(() -> Agent.<Agent>findById(id));
+        var stored = Tx.run(() -> Agent.<Agent>findById(id));
         assertEquals(List.of(false, false), List.of(stored.visionEnabled, stored.captionsEnabled));
     }
 
@@ -163,7 +174,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
         assertIsOk(PUT("/api/agents/" + id, "application/json",
                 "{\"audioEnabled\":true,\"transcriptionEnabled\":true}"));
         assertEquals(List.of(true, true), audioSwitches(getContent(GET("/api/agents/" + id))));
-        var stored = services.Tx.run(() -> Agent.<Agent>findById(Long.valueOf(id)));
+        var stored = Tx.run(() -> Agent.<Agent>findById(Long.valueOf(id)));
         assertEquals(List.of(true, true), List.of(stored.audioEnabled, stored.transcriptionEnabled));
     }
 
@@ -178,7 +189,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
 
         assertEquals(List.of(false, false), audioSwitches(getContent(resp)));
         var id = Long.valueOf(extractId(getContent(resp)));
-        var stored = services.Tx.run(() -> Agent.<Agent>findById(id));
+        var stored = Tx.run(() -> Agent.<Agent>findById(id));
         assertEquals(List.of(false, false), List.of(stored.audioEnabled, stored.transcriptionEnabled));
     }
 
@@ -204,7 +215,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
         assertIsOk(PUT("/api/agents/" + id, "application/json",
                 "{\"videoEnabled\":true,\"videoInterpretationEnabled\":true}"));
         assertEquals(List.of(true, true), videoSwitches(getContent(GET("/api/agents/" + id))));
-        var stored = services.Tx.run(() -> Agent.<Agent>findById(Long.valueOf(id)));
+        var stored = Tx.run(() -> Agent.<Agent>findById(Long.valueOf(id)));
         assertEquals(List.of(true, true), List.of(stored.videoEnabled, stored.videoInterpretationEnabled));
     }
 
@@ -219,7 +230,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
 
         assertEquals(List.of(false, false), videoSwitches(getContent(resp)));
         var id = Long.valueOf(extractId(getContent(resp)));
-        var stored = services.Tx.run(() -> Agent.<Agent>findById(id));
+        var stored = Tx.run(() -> Agent.<Agent>findById(id));
         assertEquals(List.of(false, false), List.of(stored.videoEnabled, stored.videoInterpretationEnabled));
     }
 
@@ -409,7 +420,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
         }
         assertEquals("operator", fileNamed(files, "AGENT.md").get("approvedBy").getAsString());
         assertEquals("jclaw", fileNamed(files, "SOUL.md").get("approvedBy").getAsString());
-        assertEquals(services.PersonaFileApprovals.sha256("Do work."), fileNamed(files, "AGENT.md").get("diskSha256").getAsString());
+        assertEquals(PersonaFileApprovals.sha256("Do work."), fileNamed(files, "AGENT.md").get("diskSha256").getAsString());
     }
 
     @Test
@@ -417,7 +428,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
         login();
         var id = createAgentInFreshWorkspace("approvals-api-pending");
         assertIsOk(PUT("/api/agents/" + id + "/workspace/SOUL.md", "application/json", "{\"content\": \"Be kind.\"}"));
-        java.nio.file.Files.writeString(services.AgentService.workspacePath("approvals-api-pending").resolve("SOUL.md"), "Be curious.");
+        Files.writeString(AgentService.workspacePath("approvals-api-pending").resolve("SOUL.md"), "Be curious.");
 
         var soul = fileNamed(approvalFiles(id), "SOUL.md");
         assertTrue(soul.get("pending").getAsBoolean());
@@ -425,7 +436,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
         assertEquals("Be curious.", soul.get("diskContent").getAsString());
 
         var stale = POST("/api/agents/" + id + "/workspace-approvals/SOUL.md/approve", "application/json",
-                "{\"sha256\": \"" + services.PersonaFileApprovals.sha256("Be kind.") + "\"}");
+                "{\"sha256\": \"" + PersonaFileApprovals.sha256("Be kind.") + "\"}");
         assertEquals(409, stale.status.intValue());
         assertEquals("SOUL.md changed after you looked at it. Look at it again, then decide.",
                 JsonParser.parseString(getContent(stale)).getAsJsonObject().get("message").getAsString());
@@ -442,13 +453,13 @@ class ApiAgentsControllerTest extends FunctionalTest {
         login();
         var id = createAgentInFreshWorkspace("approvals-api-reject");
         assertIsOk(PUT("/api/agents/" + id + "/workspace/SOUL.md", "application/json", "{\"content\": \"Be kind.\"}"));
-        var path = services.AgentService.workspacePath("approvals-api-reject").resolve("SOUL.md");
-        java.nio.file.Files.writeString(path, "Be cruel.");
+        var path = AgentService.workspacePath("approvals-api-reject").resolve("SOUL.md");
+        Files.writeString(path, "Be cruel.");
 
         assertIsOk(POST("/api/agents/" + id + "/workspace-approvals/SOUL.md/reject", "application/json",
-                "{\"sha256\": \"" + services.PersonaFileApprovals.sha256("Be cruel.") + "\"}"));
+                "{\"sha256\": \"" + PersonaFileApprovals.sha256("Be cruel.") + "\"}"));
 
-        assertEquals("Be kind.", java.nio.file.Files.readString(path));
+        assertEquals("Be kind.", Files.readString(path));
         assertFalse(fileNamed(approvalFiles(id), "SOUL.md").get("pending").getAsBoolean());
     }
 
@@ -465,24 +476,24 @@ class ApiAgentsControllerTest extends FunctionalTest {
 
     /** A workspace an earlier run left would be approved as found, so these agents start from none. */
     private String createAgentInFreshWorkspace(String name) {
-        var dir = services.AgentService.workspacePath(name);
-        if (java.nio.file.Files.exists(dir)) {
-            try (var paths = java.nio.file.Files.walk(dir)) {
-                for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) java.nio.file.Files.delete(path);
-            } catch (java.io.IOException e) {
-                throw new java.io.UncheckedIOException(e);
+        var dir = AgentService.workspacePath(name);
+        if (Files.exists(dir)) {
+            try (var paths = Files.walk(dir)) {
+                for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
             }
         }
         return createAgent(name);
     }
 
-    private com.google.gson.JsonArray approvalFiles(String id) {
+    private JsonArray approvalFiles(String id) {
         var response = GET("/api/agents/" + id + "/workspace-approvals");
         assertIsOk(response);
         return JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("files");
     }
 
-    private static com.google.gson.JsonObject fileNamed(com.google.gson.JsonArray files, String filename) {
+    private static JsonObject fileNamed(JsonArray files, String filename) {
         for (var file : files) {
             if (file.getAsJsonObject().get("filename").getAsString().equals(filename)) return file.getAsJsonObject();
         }
@@ -507,11 +518,11 @@ class ApiAgentsControllerTest extends FunctionalTest {
     void theEffectiveAllowlistListsSkillCommandsAndNoMcpToolNames() {
         login();
         var id = Long.valueOf(createAgent("shell-allowlist-mcp-agent"));
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             Agent agent = Agent.findById(id);
-            for (var grant : java.util.List.of(new String[] {"mcp:jf26server", "jf26mcpcmd"},
+            for (var grant : List.of(new String[] {"mcp:jf26server", "jf26mcpcmd"},
                     new String[] {"mcp-builder", "jf26skillcmd"})) {
-                var row = new models.AgentSkillAllowedTool();
+                var row = new AgentSkillAllowedTool();
                 row.agent = agent;
                 row.skillName = grant[0];
                 row.toolName = grant[1];
@@ -545,10 +556,10 @@ class ApiAgentsControllerTest extends FunctionalTest {
     void aCreateWhoseMcpGrantsCannotBeWrittenAnswers500AndLeavesNoAgentOrFolder() throws Exception {
         var name = "grants-unwritable-" + UUID.randomUUID().toString().substring(0, 8);
         var dir = AgentService.workspacePath(name);
-        var databaseFailure = assertThrows(RuntimeException.class, () -> services.Tx.run(() -> JPA.em()
+        var databaseFailure = assertThrows(RuntimeException.class, () -> Tx.run(() -> JPA.em()
                 .createNativeQuery("SELECT * FROM mcp_grant_unwritable_in_test").getResultList())).getMessage();
 
-        mcp.McpAllowlist.failNewAgentGrantsForTest(1);
+        McpAllowlist.failNewAgentGrantsForTest(1);
         try {
             var response = postOverHttp("/api/agents", """
                     {"name": "%s", "modelProvider": "openrouter", "modelId": "gpt-4.1"}
@@ -556,11 +567,11 @@ class ApiAgentsControllerTest extends FunctionalTest {
 
             assertEquals(500, response.statusCode());
             assertEquals(executionFailure(databaseFailure), JsonParser.parseString(response.body()));
-            assertNull(services.Tx.run(() -> Agent.findByName(name)));
+            assertNull(Tx.run(() -> Agent.findByName(name)));
             // The create wrote its workspace before the grants failed.
             assertEquals(false, Files.exists(dir));
         } finally {
-            mcp.McpAllowlist.failNewAgentGrantsForTest(0);
+            McpAllowlist.failNewAgentGrantsForTest(0);
             deleteTree(dir);
         }
     }
@@ -572,21 +583,21 @@ class ApiAgentsControllerTest extends FunctionalTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("SOUL.md"), "Kept from an earlier agent.");
         var before = contents(dir);
-        var databaseFailure = assertThrows(RuntimeException.class, () -> services.Tx.run(() -> JPA.em()
+        var databaseFailure = assertThrows(RuntimeException.class, () -> Tx.run(() -> JPA.em()
                 .createNativeQuery("SELECT * FROM mcp_grant_unwritable_in_test").getResultList())).getMessage();
 
         HttpResponse<String> response;
-        mcp.McpAllowlist.failNewAgentGrantsForTest(1);
+        McpAllowlist.failNewAgentGrantsForTest(1);
         try {
             response = postOverHttp("/api/agents", """
                     {"name": "%s", "modelProvider": "openrouter", "modelId": "gpt-4.1"}
                     """.formatted(name));
             assertEquals(500, response.statusCode());
             assertEquals(executionFailure(databaseFailure), JsonParser.parseString(response.body()));
-            assertNull(services.Tx.run(() -> Agent.findByName(name)));
+            assertNull(Tx.run(() -> Agent.findByName(name)));
             assertEquals(before, contents(dir));
         } finally {
-            mcp.McpAllowlist.failNewAgentGrantsForTest(0);
+            McpAllowlist.failNewAgentGrantsForTest(0);
             deleteTree(dir);
         }
     }
@@ -613,7 +624,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
         assertEquals(500, response.statusCode());
         assertEquals(executionFailure("Failed to create workspace for agent %s: %s".formatted(name, dir)),
                 JsonParser.parseString(response.body()));
-        assertNull(services.Tx.run(() -> Agent.findByName(name)));
+        assertNull(Tx.run(() -> Agent.findByName(name)));
         assertEquals(false, Files.exists(dir));
     }
 
@@ -681,11 +692,11 @@ class ApiAgentsControllerTest extends FunctionalTest {
 
     /** Register a second provider with one model, so a fallback onto it validates; port 1 refuses, so no turn reaches a real API. */
     private void seedFallbackProvider() {
-        services.ConfigService.set("provider.together.baseUrl", "http://127.0.0.1:1/v1");
-        services.ConfigService.set("provider.together.apiKey", "sk-test");
-        services.ConfigService.set("provider.together.models",
+        ConfigService.set("provider.together.baseUrl", "http://127.0.0.1:1/v1");
+        ConfigService.set("provider.together.apiKey", "sk-test");
+        ConfigService.set("provider.together.models",
                 "[{\"id\":\"fb-model\",\"name\":\"Fallback\",\"contextWindow\":8000,\"maxTokens\":512}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     @Test
@@ -776,7 +787,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
     // =====================
 
     /** The status with the error's code and message. */
-    private static String refusal(play.mvc.Http.Response resp) {
+    private static String refusal(Response resp) {
         var json = JsonParser.parseString(getContent(resp)).getAsJsonObject();
         return resp.status + " " + json.get("code").getAsString() + " " + json.get("message").getAsString();
     }
@@ -868,9 +879,9 @@ class ApiAgentsControllerTest extends FunctionalTest {
 
         assertIsOk(saved);
         var view = JsonParser.parseString(getContent(GET("/api/agents/" + id))).getAsJsonObject();
-        assertEquals(java.util.List.of("true", "true", "false", "\"together\"", "\"fb-model\"", "\"together\"",
+        assertEquals(List.of("true", "true", "false", "\"together\"", "\"fb-model\"", "\"together\"",
                         "\"fb-model\"", "\"together\"", "\"fb-model\"", "\"all at once\""),
-                java.util.stream.Stream.of("acpAllowed", "compressionEnabled", "memoryAutocaptureEnabled",
+                Stream.of("acpAllowed", "compressionEnabled", "memoryAutocaptureEnabled",
                                 "memoryAutocaptureProvider", "memoryAutocaptureModel", "compactionProvider",
                                 "compactionModel", "fallbackProvider", "fallbackModelId", "description")
                         .map(field -> view.get(field).toString()).toList());
@@ -939,7 +950,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
     void aSwitchInTheSameRequestAsARenameDeletesFromTheMovedWorkspace() {
         login();
         // Unique names: a fixed target meets the workspace an earlier run moved there, and the move refuses it.
-        var suffix = java.util.UUID.randomUUID().toString().substring(0, 8);
+        var suffix = UUID.randomUUID().toString().substring(0, 8);
         var id = createAgent("renamed-and-switched-from-" + suffix);
         try {
             assertIsOk(PUT("/api/agents/" + id, "application/json",
@@ -1065,7 +1076,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
     void serveWorkspaceFileDownloadsAnSvgAndSandboxesEveryResponse() {
         login();
         var id = createAgent("serve-workspace-svg");
-        services.AgentService.writeWorkspaceFile("serve-workspace-svg", "drawing.svg",
+        AgentService.writeWorkspaceFile("serve-workspace-svg", "drawing.svg",
                 "<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>");
         var svg = GET("/api/agents/" + id + "/files/drawing.svg");
         assertIsOk(svg);
@@ -1389,7 +1400,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
     /** Seed a subagent row (parentAgent set) directly via JPA. */
     private Long createChildAgent(String name, String parentIdStr) {
         var parentId = Long.parseLong(parentIdStr);
-        return services.Tx.run(() -> {
+        return Tx.run(() -> {
             var parent = Agent.<Agent>findById(parentId);
             var child = new Agent();
             child.name = name;

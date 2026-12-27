@@ -7,6 +7,7 @@ import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.concurrent.ThreadLocalRandom;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -88,7 +89,7 @@ class TestPortsTest extends UnitTest {
     }
 
     private static int randomInRange() {
-        return java.util.concurrent.ThreadLocalRandom.current().nextInt(TestPorts.FIRST, TestPorts.LAST + 1);
+        return ThreadLocalRandom.current().nextInt(TestPorts.FIRST, TestPorts.LAST + 1);
     }
 
     private static boolean isFree(int port) {

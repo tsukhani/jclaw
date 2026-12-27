@@ -18,6 +18,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
@@ -188,7 +190,7 @@ class AttachmentServiceTest extends TransactionalUnitTest {
                         (long) bytes.length, "FILE"));
 
         var b64 = AttachmentService.readAsBase64(att);
-        var decoded = java.util.Base64.getDecoder().decode(b64);
+        var decoded = Base64.getDecoder().decode(b64);
         assertArrayEquals(bytes, decoded, "base64 must round-trip the on-disk bytes");
     }
 
@@ -205,7 +207,7 @@ class AttachmentServiceTest extends TransactionalUnitTest {
                 "data-URL prefix must include MIME type: " + dataUrl.substring(0, Math.min(40, dataUrl.length())));
         // The bytes after the comma must round-trip.
         var b64 = dataUrl.substring("data:image/png;base64,".length());
-        assertArrayEquals(bytes, java.util.Base64.getDecoder().decode(b64));
+        assertArrayEquals(bytes, Base64.getDecoder().decode(b64));
     }
 
     // ── when the transaction that holds the row ends (JF-962) ───────
@@ -340,7 +342,7 @@ class AttachmentServiceTest extends TransactionalUnitTest {
         return new AttachmentService.Input(attachmentId, "f.txt", "text/plain", 1L, MessageAttachment.KIND_FILE);
     }
 
-    private List<String> staged() throws java.io.IOException {
+    private List<String> staged() throws IOException {
         try (var files = Files.list(stagingDir)) {
             return files.map(f -> f.getFileName().toString()).sorted().toList();
         }
@@ -413,11 +415,11 @@ class AttachmentServiceTest extends TransactionalUnitTest {
                 0x42, (byte) 0x85, (byte) 0x81, 0x02};
     }
 
-    private static void deleteRecursive(Path p) throws java.io.IOException {
+    private static void deleteRecursive(Path p) throws IOException {
         if (!Files.exists(p)) return;
         try (var stream = Files.walk(p)) {
-            stream.sorted(java.util.Comparator.reverseOrder()).forEach(child -> {
-                try { Files.deleteIfExists(child); } catch (java.io.IOException _) { /* best-effort */ }
+            stream.sorted(Comparator.reverseOrder()).forEach(child -> {
+                try { Files.deleteIfExists(child); } catch (IOException _) { /* best-effort */ }
             });
         }
     }

@@ -1,7 +1,10 @@
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.mvc.Http.Response;
 import play.test.FunctionalTest;
+
+import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -22,7 +25,7 @@ class ApplicationControllerTest extends FunctionalTest {
         Response response = GET("/");
         assertIsOk(response);
         assertContentType("text/html", response);
-        assertCharset(play.Play.defaultWebEncoding, response);
+        assertCharset(Play.defaultWebEncoding, response);
         // Body assertion intentionally omitted: Application.index uses
         // renderBinary(File) when public/spa/index.html exists, which in
         // Play 1.x's FunctionalTest bypasses response.out (sendfile path).
@@ -91,7 +94,7 @@ class ApplicationControllerTest extends FunctionalTest {
      */
     @Test
     void indexSendsNoCacheOnSpaShell() {
-        assumeTrue(play.Play.getFile("public/spa/index.html").exists(),
+        assumeTrue(Play.getFile("public/spa/index.html").exists(),
                 "SPA not built — no shell to assert the cache header against");
         Response response = GET("/");
         assertIsOk(response);
@@ -103,7 +106,7 @@ class ApplicationControllerTest extends FunctionalTest {
     void spaCatchAllSendsNoCacheOnSpaShell() {
         // Same contract on the client-routing fallback: Application.spa serves
         // the identical shell, so it carries the identical requirement.
-        assumeTrue(play.Play.getFile("public/spa/index.html").exists(),
+        assumeTrue(Play.getFile("public/spa/index.html").exists(),
                 "SPA not built — no shell to assert the cache header against");
         Response response = GET("/some/spa/route");
         assertIsOk(response);
@@ -126,9 +129,9 @@ class ApplicationControllerTest extends FunctionalTest {
      */
     @Test
     void hashedNuxtChunkIsImmutable() {
-        var nuxtDir = play.Play.getFile("public/spa/_nuxt");
+        var nuxtDir = Play.getFile("public/spa/_nuxt");
         assumeTrue(nuxtDir.isDirectory(), "SPA not built — no hashed chunks to probe");
-        var chunk = java.util.Arrays.stream(nuxtDir.listFiles())
+        var chunk = Arrays.stream(nuxtDir.listFiles())
                 .filter(f -> f.isFile() && f.getName().endsWith(".js"))
                 .findFirst();
         assumeTrue(chunk.isPresent(), "no hashed chunk under public/spa/_nuxt");

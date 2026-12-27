@@ -19,10 +19,12 @@ import services.ConfigService;
 import services.Tx;
 import tools.SubagentSpawnTool;
 import utils.CircuitBreakers;
+import utils.GsonHolder;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -196,7 +198,7 @@ class ChatSendSubagentTest extends FunctionalTest {
             LlmReplyFixture.send(exchange, reply(userText.toString().contains(CHILD_REPLY) ? PARENT_FINAL
                     : "the announce carried no child reply: " + userText));
         } else {
-            var spawn = new java.util.LinkedHashMap<String, Object>(Map.of("task", CHILD_TASK, "label", "report"));
+            var spawn = new LinkedHashMap<String, Object>(Map.of("task", CHILD_TASK, "label", "report"));
             if (asyncSpawn) spawn.put("async", true);
             LlmReplyFixture.send(exchange, toolCall("call_spawn", "subagent_spawn", spawn));
         }
@@ -233,7 +235,7 @@ class ChatSendSubagentTest extends FunctionalTest {
     private static String toolCall(String id, String name, Map<String, Object> arguments) {
         var function = new JsonObject();
         function.addProperty("name", name);
-        function.addProperty("arguments", utils.GsonHolder.GSON.toJson(arguments));
+        function.addProperty("arguments", GsonHolder.GSON.toJson(arguments));
         var call = new JsonObject();
         call.addProperty("id", id);
         call.addProperty("type", "function");

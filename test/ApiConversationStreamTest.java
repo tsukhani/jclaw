@@ -23,11 +23,14 @@ import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
@@ -355,9 +358,9 @@ class ApiConversationStreamTest extends FunctionalTest {
             var live = watching.awaitUntil(events -> events.getLast().data().contains("\"complete\""), "heard the end");
             var init = JsonParser.parseString(live.get(0).data()).getAsJsonObject();
             assertEquals("init", init.get("type").getAsString());
-            assertDoesNotThrow(() -> java.time.Instant.parse(init.get("startedAt").getAsString()));
+            assertDoesNotThrow(() -> Instant.parse(init.get("startedAt").getAsString()));
             assertEquals(token(" now"), live.get(3).data(), "test precondition: three deltas before the viewer opened");
-            var expected = new java.util.ArrayList<String>();
+            var expected = new ArrayList<String>();
             expected.add(OPEN);
             expected.add(event(live.get(0)));
             expected.add(event(live.get(1)));
@@ -419,7 +422,7 @@ class ApiConversationStreamTest extends FunctionalTest {
                     StandardCharsets.UTF_8));
             assertEquals(ChannelTurnBroadcastTest.expectedFrames(conversation, List.of("It", " is now.")),
                     ChannelTurnBroadcastTest.normalized(ConversationTurnStreamTest.data(live)));
-            var expected = new java.util.ArrayList<String>();
+            var expected = new ArrayList<String>();
             expected.add(OPEN);
             // The turn taking the conversation cues its queue before it begins (JF-208).
             expected.add("data: {\"type\":\"queue\"}\n\n");
@@ -446,7 +449,7 @@ class ApiConversationStreamTest extends FunctionalTest {
                     "{\"agentId\": " + ids[0] + ", \"conversationId\": " + ids[1] + ", \"message\": \"What time is it?\"}");
 
             assertEquals(200, response.status.intValue());
-            var sent = new java.util.ArrayList<String>();
+            var sent = new ArrayList<String>();
             for (var chunk : response.chunks) {
                 assertTrue(chunk.startsWith("data: ") && chunk.indexOf('\n') == chunk.length() - 2
                         && chunk.endsWith("\n\n"), "one whole frame a chunk: " + chunk);
@@ -537,7 +540,7 @@ class ApiConversationStreamTest extends FunctionalTest {
     void aStreamWhoseConversationIsDeletedBeforeItSubscribesClosesAtOnce() {
         login();
         long conversation = seedConversation();
-        var deleted = new java.util.concurrent.atomic.AtomicInteger(-1);
+        var deleted = new AtomicInteger(-1);
 
         // The open comment goes out before the stream subscribes, so a delete committed here has nothing to forget yet.
         var chunks = read(conversation, "", Map.of(), sent -> {

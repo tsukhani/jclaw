@@ -4,6 +4,8 @@ import models.SubagentRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Cookie;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
@@ -12,7 +14,10 @@ import services.EventLogger;
 import services.SubagentRegistry;
 import services.Tx;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -265,7 +270,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
      * drive {@code makeRequest} directly. Mirrors the identical helper in
      * {@link ApiSubagentRunsControllerTest}.
      */
-    private static play.mvc.Http.Response deleteWithJsonBody(String url, String json) {
+    private static Response deleteWithJsonBody(String url, String json) {
         var req = newRequest();
         req.method = "DELETE";
         req.contentType = "application/json";
@@ -273,13 +278,13 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
         req.url = url;
         req.path = qIdx >= 0 ? url.substring(0, qIdx) : url;
         req.querystring = qIdx >= 0 ? url.substring(qIdx + 1) : "";
-        req.body = new java.io.ByteArrayInputStream(
-                json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(
+                json.getBytes(StandardCharsets.UTF_8));
         try {
             var f = FunctionalTest.class.getDeclaredField("savedCookies");
             f.setAccessible(true);
             @SuppressWarnings("unchecked")
-            var cookies = (java.util.Map<String, play.mvc.Http.Cookie>) f.get(null);
+            var cookies = (Map<String, Cookie>) f.get(null);
             if (cookies != null) req.cookies = cookies;
         } catch (Exception _) {
             // savedCookies field may shift across play versions; an

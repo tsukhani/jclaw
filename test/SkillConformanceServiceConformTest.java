@@ -3,6 +3,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
+import services.ConfigService;
 import services.SkillConformanceService;
 import services.SkillConformanceService.ConformedSkill;
 import services.SkillConformanceService.ProposedSkill;
@@ -35,7 +36,7 @@ class SkillConformanceServiceConformTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() throws Exception {
         Fixtures.deleteDatabase();
-        services.ConfigService.clearCache();
+        ConfigService.clearCache();
         stagedDir = Files.createTempDirectory("skill-conform-test-");
     }
 

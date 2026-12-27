@@ -1,8 +1,12 @@
 import agents.AgentRunner;
 import agents.CurrentTimeInjector;
+import agents.SkillLoader;
+import agents.SkillLoader.SkillAccess;
 import agents.SystemPromptAssembler;
+import agents.ToolRegistry;
 import memory.MemoryStore;
 import models.Agent;
+import models.AgentToolConfig;
 import models.Conversation;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,10 +15,12 @@ import play.Play;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
+import services.LoadTestRunner;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 
@@ -385,7 +391,7 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
                 """);
         // SkillLoader caches per agent — reset so the freshly-seeded skill is
         // visible without waiting for the TTL.
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
 
         var prompt = SystemPromptAssembler.assemble(agent, null, null, "web").systemPrompt();
         assertTrue(prompt.contains("<available_skills>"),
@@ -417,17 +423,17 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
                 ---
                 Body.
                 """);
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
         return agent;
     }
 
     private static void setTool(Agent agent, String tool, boolean enabled) {
-        var row = new models.AgentToolConfig();
+        var row = new AgentToolConfig();
         row.agent = agent;
         row.toolName = tool;
         row.enabled = enabled;
         row.save();
-        agents.ToolRegistry.invalidateDisabledToolsCache(agent);
+        ToolRegistry.invalidateDisabledToolsCache(agent);
     }
 
     /** The Skills section: the instructions through the end of the skills XML. */
@@ -436,8 +442,8 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
         return prompt.substring(prompt.indexOf("## Skills (mandatory)"), prompt.indexOf(end) + end.length());
     }
 
-    private static String expectedSkillsSection(agents.SkillLoader.SkillAccess access) {
-        return agents.SkillLoader.skillMatchingInstructions(access) + "\n<available_skills>\n" + SKILL_ENTRY_HEAD
+    private static String expectedSkillsSection(SkillAccess access) {
+        return SkillLoader.skillMatchingInstructions(access) + "\n<available_skills>\n" + SKILL_ENTRY_HEAD
                 + (access.showsLocation() ? SKILL_LOCATION : "") + "  </skill>\n</available_skills>";
     }
 
@@ -447,7 +453,7 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
 
         var prompt = SystemPromptAssembler.assemble(agent, null, null, "web").systemPrompt();
 
-        assertEquals(expectedSkillsSection(agents.SkillLoader.SkillAccess.FILESYSTEM), skillsSection(prompt));
+        assertEquals(expectedSkillsSection(SkillAccess.FILESYSTEM), skillsSection(prompt));
     }
 
     @Test
@@ -458,7 +464,7 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
 
         var section = skillsSection(SystemPromptAssembler.assemble(agent, null, null, "web").systemPrompt());
 
-        assertEquals(expectedSkillsSection(agents.SkillLoader.SkillAccess.SKILL_READ), section);
+        assertEquals(expectedSkillsSection(SkillAccess.SKILL_READ), section);
         assertTrue(section.contains("calling `skill_read` with the skill's <name>"), section);
         assertFalse(section.contains("<location>"), section);
         assertFalse(section.contains("filesystem"), section);
@@ -471,7 +477,7 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
 
         var section = skillsSection(SystemPromptAssembler.assemble(agent, null, null, "web").systemPrompt());
 
-        assertEquals(expectedSkillsSection(agents.SkillLoader.SkillAccess.NONE), section);
+        assertEquals(expectedSkillsSection(SkillAccess.NONE), section);
         assertTrue(section.contains("You have no tool that opens a skill's SKILL.md"), section);
         assertFalse(section.contains("<location>"), section);
         assertFalse(section.contains("filesystem"), section);
@@ -486,20 +492,20 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
 
         // fencedDisabled walks the registered tools, so it needs the canonical set, not an earlier class's stub.
         ToolRegistryFixture.withCanonicalTools(() -> {
-            assertEquals(expectedSkillsSection(agents.SkillLoader.SkillAccess.FILESYSTEM),
+            assertEquals(expectedSkillsSection(SkillAccess.FILESYSTEM),
                     fencedSkillsSection(granted, Set.of("filesystem", "skill_read")));
-            assertEquals(expectedSkillsSection(agents.SkillLoader.SkillAccess.SKILL_READ),
+            assertEquals(expectedSkillsSection(SkillAccess.SKILL_READ),
                     fencedSkillsSection(granted, Set.of("skill_read")));
-            assertEquals(expectedSkillsSection(agents.SkillLoader.SkillAccess.NONE),
+            assertEquals(expectedSkillsSection(SkillAccess.NONE),
                     fencedSkillsSection(granted, Set.of("web_fetch")));
-            assertEquals(expectedSkillsSection(agents.SkillLoader.SkillAccess.NONE),
+            assertEquals(expectedSkillsSection(SkillAccess.NONE),
                     fencedSkillsSection(notGranted, Set.of("skill_read")),
                     "a task listing skill_read cannot turn it on for an agent that has it off");
         });
     }
 
     private static String fencedSkillsSection(Agent agent, Set<String> allowed) {
-        var fence = agents.ToolRegistry.fencedDisabled(agent, allowed);
+        var fence = ToolRegistry.fencedDisabled(agent, allowed);
         return skillsSection(SystemPromptAssembler.assemble(agent, null, fence, "web").systemPrompt());
     }
 
@@ -779,7 +785,7 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
     private static void deleteRecursively(Path p) {
         if (!Files.exists(p)) return;
         try (var walk = Files.walk(p)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(child -> {
+            walk.sorted(Comparator.reverseOrder()).forEach(child -> {
                 try { Files.delete(child); } catch (Exception _) { /* best-effort */ }
             });
         } catch (Exception _) {
@@ -793,7 +799,7 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
 
     @Test
     void loadtestAgentEmitsOnlySafetyExecutionBiasAndChannelGuidance() throws Exception {
-        var agent = newAgent(services.LoadTestRunner.LOADTEST_AGENT_NAME);
+        var agent = newAgent(LoadTestRunner.LOADTEST_AGENT_NAME);
         // Add a workspace file the loadtest path should IGNORE — proves the
         // slim path is genuinely skipping content rather than the test
         // happening to land on an empty workspace.
@@ -843,7 +849,7 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
 
     @Test
     void loadtestAgentSkipsChannelGuidanceWhenChannelHasNone() {
-        var agent = newAgent(services.LoadTestRunner.LOADTEST_AGENT_NAME);
+        var agent = newAgent(LoadTestRunner.LOADTEST_AGENT_NAME);
         // Slack has no registered channel guidance → section silently absent.
         var assembled = SystemPromptAssembler.assemble(agent, "x", null, "slack");
         assertFalse(assembled.systemPrompt().toLowerCase().contains("channel guidance"),

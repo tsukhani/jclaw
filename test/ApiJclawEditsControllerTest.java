@@ -21,8 +21,10 @@ import utils.TestJvm;
 
 import java.nio.file.Files;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -131,12 +133,12 @@ class ApiJclawEditsControllerTest extends FunctionalTest {
         assertEquals(HARNESS, request.get("command").getAsString());
         assertEquals(root.toString(), request.get("checkout").getAsString());
         assertEquals(1, request.get("ordinal").getAsInt());
-        var raisedAt = java.time.Instant.parse(request.get("raisedAt").getAsString());
+        var raisedAt = Instant.parse(request.get("raisedAt").getAsString());
         assertFalse(raisedAt.isBefore(asked) || raisedAt.isAfter(seen), "raised while the call ran");
         assertEquals(raisedAt.plusSeconds(300).toString(), request.get("expiresAt").getAsString(),
                 "the instance's approval timeout, five minutes unless set");
         assertTrue(request.getAsJsonArray("writable").contains(GSON.toJsonTree(
-                java.util.Map.of("name", "conf", "usedOutside", "JClaw reads it when it next starts"))), request.toString());
+                Map.of("name", "conf", "usedOutside", "JClaw reads it when it next starts"))), request.toString());
 
         var recordId = request.get("recordId").getAsLong();
         var records = messagesOf(chat.conversationId());

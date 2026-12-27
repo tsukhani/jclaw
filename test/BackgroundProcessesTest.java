@@ -1,10 +1,13 @@
 import agents.ToolContext;
+import com.google.gson.JsonObject;
 import models.Agent;
 import models.Conversation;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
@@ -16,9 +19,12 @@ import utils.TestJvm;
 
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.FileTime;
 import java.time.Clock;
 import java.time.Duration;
@@ -27,6 +33,7 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -259,7 +266,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         // The link is the agent's attempt to hide its server; the file is exec's and its process holds it on fd 4.
         var link = Files.createLink(dir.resolve("c1-" + UUID.randomUUID() + ".log"), Path.of(entry.outputFile()));
         try {
-            assertTrue(Files.readString(play.Play.applicationPath.toPath().resolve("data/exec-outputs-test-" + TestJvm.number()))
+            assertTrue(Files.readString(Play.applicationPath.toPath().resolve("data/exec-outputs-test-" + TestJvm.number()))
                     .contains(entry.outputFile()), "the record under data/ names the file exec created");
             assertTrue(BackgroundProcesses.list(List.of(agent)).stream().anyMatch(e -> e.pid() == entry.pid()),
                     "a second link to its own file hides nothing");
@@ -314,21 +321,21 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     void linksPlantedInTheOutputFolderAreNeverFollowed() throws Exception {
         var dir = AgentService.workspacePath(AGENT).resolve(".exec");
         Files.createDirectories(dir);
-        var stale = java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofDays(3)));
+        var stale = FileTime.from(Instant.now().minus(Duration.ofDays(3)));
         // Past the size cap, sparse so it costs no disk.
         var target = Files.createTempFile("exec-target", ".bin");
-        try (var raf = new java.io.RandomAccessFile(target.toFile(), "rw")) {
-            raf.write("marker".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        try (var raf = new RandomAccessFile(target.toFile(), "rw")) {
+            raf.write("marker".getBytes(StandardCharsets.UTF_8));
             raf.setLength(17L * 1024 * 1024);
         }
-        var symlink = Files.createSymbolicLink(dir.resolve(java.util.UUID.randomUUID() + ".log"), target);
-        Files.getFileAttributeView(symlink, java.nio.file.attribute.BasicFileAttributeView.class,
-                java.nio.file.LinkOption.NOFOLLOW_LINKS).setTimes(stale, null, null);
+        var symlink = Files.createSymbolicLink(dir.resolve(UUID.randomUUID() + ".log"), target);
+        Files.getFileAttributeView(symlink, BasicFileAttributeView.class,
+                LinkOption.NOFOLLOW_LINKS).setTimes(stale, null, null);
         try {
             BackgroundProcesses.sweep(List.of(agent));
             assertEquals(17L * 1024 * 1024, Files.size(target), "the linked file is never emptied");
             try (var in = Files.newInputStream(target)) {
-                assertEquals("marker", new String(in.readNBytes(6), java.nio.charset.StandardCharsets.UTF_8));
+                assertEquals("marker", new String(in.readNBytes(6), StandardCharsets.UTF_8));
             }
         } finally {
             Files.deleteIfExists(symlink);
@@ -340,7 +347,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     void aServerIsListedWithTheAddressItListensOn() throws Exception {
         int port = TestPorts.freeNonEphemeral();
         var text = execIn(1L, "python3 -m http.server %d --bind 127.0.0.1 & echo started".formatted(port));
-        org.junit.jupiter.api.Assumptions.assumeTrue(text.contains("started"), "python3 is not on this host: " + text);
+        Assumptions.assumeTrue(text.contains("started"), "python3 is not on this host: " + text);
         var server = "http.server %d --bind 127.0.0.1".formatted(port);
         try {
             AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("127.0.0.1:" + port),
@@ -359,14 +366,14 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
                 "   0: 0100007F:2310 00000000:0000 0A 00000000:00000000 00:00000000 00000000   501        0 111 1",
                 "   1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000   501        0 222 1",
                 "   2: 0100007F:2310 0100007F:C350 01 00000000:00000000 00:00000000 00000000   501        0 333 1");
-        assertEquals(java.util.Map.of("111", "127.0.0.1:8976", "222", "*:8080"),
+        assertEquals(Map.of("111", "127.0.0.1:8976", "222", "*:8080"),
                 BackgroundProcesses.listeningSockets(v4));
         var v6 = List.of(
                 "   0: 00000000000000000000000001000000:2328 00000000000000000000000000000000:0000 0A 00000000:00000000"
                         + " 00:00000000 00000000   501        0 444 1",
                 "   1: 00000000000000000000000000000000:0050 00000000000000000000000000000000:0000 0A 00000000:00000000"
                         + " 00:00000000 00000000   501        0 555 1");
-        assertEquals(java.util.Map.of("444", "[0:0:0:0:0:0:0:1]:9000", "555", "*:80"),
+        assertEquals(Map.of("444", "[0:0:0:0:0:0:0:1]:9000", "555", "*:80"),
                 BackgroundProcesses.listeningSockets(v6));
     }
 
@@ -375,7 +382,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     }
 
     private String execIn(Agent owner, Long conversationId, String command) {
-        var json = new com.google.gson.JsonObject();
+        var json = new JsonObject();
         json.addProperty("command", command);
         return ShellExecTool.callWithSentinelGraceForTest(LEFT_RUNNING_GRACE,
                 () -> ToolContext.withScope(conversationId, null, () -> tool.execute(json.toString(), owner)));

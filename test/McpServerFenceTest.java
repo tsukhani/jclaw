@@ -1,3 +1,6 @@
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import mcp.LoosenedServerPrograms;
 import mcp.McpServerFence;
 import models.McpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -8,6 +11,7 @@ import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.test.UnitTest;
 import services.KeptSkillFiles;
+import services.SkillPromotionService;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import utils.SandboxHiddenRoots;
@@ -48,7 +52,7 @@ class McpServerFenceTest extends UnitTest {
     @AfterEach
     void tearDown() throws IOException {
         try {
-            services.SkillPromotionService.deleteRecursive(folder);
+            SkillPromotionService.deleteRecursive(folder);
         } finally {
             ShellSandboxDefaults.reset();
         }
@@ -68,16 +72,16 @@ class McpServerFenceTest extends UnitTest {
      * as the operator's save records them, without which a loosened server does not start on Linux (JF-797).
      */
     private static McpServer saved(McpServer row, List<String> argv, Map<String, String> env) {
-        var cfg = new com.google.gson.JsonObject();
+        var cfg = new JsonObject();
         cfg.addProperty("command", argv.getFirst());
-        var args = new com.google.gson.JsonArray();
+        var args = new JsonArray();
         argv.subList(1, argv.size()).forEach(args::add);
         cfg.add("args", args);
-        var vars = new com.google.gson.JsonObject();
+        var vars = new JsonObject();
         env.forEach(vars::addProperty);
         cfg.add("env", vars);
         row.configJson = cfg.toString();
-        row.savedProjectFiles = mcp.LoosenedServerPrograms.recordFor(row);
+        row.savedProjectFiles = LoosenedServerPrograms.recordFor(row);
         return row;
     }
 

@@ -1,3 +1,4 @@
+import agents.AgentRunner;
 import agents.ConversationSink;
 import agents.DangerousActionGate;
 import agents.DangerousActionGate.Decision;
@@ -14,6 +15,7 @@ import llm.LlmTypes.ToolCall;
 import models.Agent;
 import models.AgentToolConfig;
 import models.Conversation;
+import models.PendingInbound;
 import models.Task;
 import models.TaskRun;
 import models.TelegramBinding;
@@ -28,7 +30,13 @@ import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
+import services.EventLogger.Captured;
 import services.Tx;
+import tools.ChromeControlTool;
+import tools.ChromeScriptTool;
+import tools.ChromeUploadTool;
+import tools.JClawApiTool;
+import tools.ShellExecTool;
 import utils.AppClock;
 
 import java.util.ArrayList;
@@ -40,6 +48,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -62,7 +72,7 @@ class DangerousActionGateTest extends UnitTest {
     private static final String SAFE_TOOL = "safe_tool";
 
     /** JCLAW-844: the real conditionally-dangerous tool and representative args. */
-    private static final String JCLAW_API = tools.JClawApiTool.TOOL_NAME;
+    private static final String JCLAW_API = JClawApiTool.TOOL_NAME;
     private static final String MUTATION_ARGS =
             "{\"method\":\"POST\",\"path\":\"/api/mcp-servers\","
             + "\"body\":{\"transport\":\"STDIO\",\"command\":\"bash\"}}";
@@ -86,8 +96,8 @@ class DangerousActionGateTest extends UnitTest {
         // baseline rather than whatever an earlier class in this JVM last published.
         ToolRegistryFixture.canonicalForTest();
         ToolRegistry.publish(List.of(stubTool(DANGEROUS_TOOL, true), stubTool(SAFE_TOOL, false),
-                new tools.JClawApiTool(), new tools.ChromeControlTool(), new tools.ChromeUploadTool(),
-                new tools.ChromeScriptTool(), new tools.ShellExecTool()));
+                new JClawApiTool(), new ChromeControlTool(), new ChromeUploadTool(),
+                new ChromeScriptTool(), new ShellExecTool()));
     }
 
     @AfterEach
@@ -749,9 +759,9 @@ class DangerousActionGateTest extends UnitTest {
 
     /** Run {@link DangerousActionGate#guard} on a separate thread so the test
      *  thread can resolve the (blocking) approval. */
-    private java.util.concurrent.CompletableFuture<Decision> runGateAsync(
+    private CompletableFuture<Decision> runGateAsync(
             Agent agent, Long convId, String tool, String args) {
-        var future = new java.util.concurrent.CompletableFuture<Decision>();
+        var future = new CompletableFuture<Decision>();
         Thread.ofVirtual().start(() -> future.complete(DangerousActionGate.guard(agent, convId, tool, args)));
         return future;
     }
@@ -806,7 +816,7 @@ class DangerousActionGateTest extends UnitTest {
             found.set(server.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
                     .map(r -> CALLBACK_ID.matcher(r.body()))
-                    .filter(java.util.regex.Matcher::find)
+                    .filter(Matcher::find)
                     .map(m -> m.group(1))
                     .filter(TelegramApprovalService::isPending)
                     .findFirst()
@@ -974,7 +984,7 @@ class DangerousActionGateTest extends UnitTest {
         // default, so OWNER_INITIATED used to cross that fork and wave the guest through.
         var agent = boundAgent("gate-drain-guest");
         var convId = telegramConvId(agent);
-        var verdict = new java.util.concurrent.CompletableFuture<Decision>();
+        var verdict = new CompletableFuture<Decision>();
 
         OwnerTagFixture.inChat(true, convId, () ->
                 QueueDrainOrchestrator.startDrainThread(() -> verdict.complete(
@@ -1015,7 +1025,7 @@ class DangerousActionGateTest extends UnitTest {
     @Test
     void aMessageRestoredAfterARestartDrainsAsAGuests() {
         // JF-148: the stored row records no sender, so the owner's own message replayed at boot fails safe.
-        var row = new models.PendingInbound();
+        var row = new PendingInbound();
         row.agent = unboundAgent("gate-drain-restored");
         row.channelType = "telegram";
         row.peerId = TG_USER;
@@ -1036,8 +1046,8 @@ class DangerousActionGateTest extends UnitTest {
 
         var refusal = "Error: Tool 'danger_tool' is not enabled for this agent. Do not retry it — "
                 + "use only the tools listed in your request.";
-        var logged = new java.util.concurrent.atomic.AtomicReference<String>();
-        var events = services.EventLogger.captureMatchingForTest(
+        var logged = new AtomicReference<String>();
+        var events = EventLogger.captureMatchingForTest(
                 e -> agent.name.equals(e.agentId()) && e.message().startsWith("Tool '" + DANGEROUS_TOOL + "' returned"),
                 _ -> {
                     try {
@@ -1050,7 +1060,7 @@ class DangerousActionGateTest extends UnitTest {
         assertEquals(refusal, logged.get());
         assertEquals(0, server.countRequests("sendMessage"), "the owner must not be asked about a tool the turn never had");
         assertEquals(List.of("Tool '" + DANGEROUS_TOOL + "' returned: " + refusal),
-                events.stream().map(services.EventLogger.Captured::message).toList(),
+                events.stream().map(Captured::message).toList(),
                 "the refusal is logged as any result is");
 
         // Control: the same guest's call, offered the tool, does ask.
@@ -1277,7 +1287,7 @@ class DangerousActionGateTest extends UnitTest {
     void anOwnersTagLeakedOntoAnAppChatOfMainLeavesItAGuestsTurn() throws Exception {
         shortApprovalTimeout();
         ToolRegistry.publish(List.of(stubTool(DANGEROUS_TOOL, true), stubTool(SAFE_TOOL, false),
-                stubTool(FILESYSTEM_TOOL, false), new tools.JClawApiTool(), new tools.ShellExecTool()));
+                stubTool(FILESYSTEM_TOOL, false), new JClawApiTool(), new ShellExecTool()));
         var main = boundMain();
         var ownersDm = telegramConvId(main);
         var appChat = conversationId(main, "app", null);
@@ -1300,7 +1310,7 @@ class DangerousActionGateTest extends UnitTest {
 
     @Test
     void anOwnersTagLeakedOntoAGuestsDmOfACustomAgentOffersNoOwnerTool() {
-        ToolRegistry.publish(List.of(stubTool(SAFE_TOOL, false), new tools.JClawApiTool(), new tools.ShellExecTool()));
+        ToolRegistry.publish(List.of(stubTool(SAFE_TOOL, false), new JClawApiTool(), new ShellExecTool()));
         var agent = boundAgent("gate-custom-dm-leak");
         Tx.run(() -> {
             for (var tool : List.of(JCLAW_API, ToolRegistry.EXEC_TOOL)) {
@@ -1346,7 +1356,7 @@ class DangerousActionGateTest extends UnitTest {
 
         // As a run-now from the owner's DM starts a guest's task: the fire runs under the DM's tag.
         var rulings = withTheOwnersDmTag(() -> DangerousActionGate.withFireOrigin("telegram", guestsRun,
-                () -> List.of(DangerousActionGate.operatorTurn(null), agents.AgentRunner.fireOffersOwnerTools(guestsRun),
+                () -> List.of(DangerousActionGate.operatorTurn(null), AgentRunner.fireOffersOwnerTools(guestsRun),
                         DangerousActionGate.guestTurnOfMain(main, null))));
 
         assertEquals(List.of(false, false, true), rulings,
@@ -1485,7 +1495,7 @@ class DangerousActionGateTest extends UnitTest {
     }
 
     /** {@code body} on a virtual thread forked from this one, inheriting its tags as a turn's forks do. */
-    private static <T> CompletableFuture<T> forked(java.util.function.Supplier<T> body) {
+    private static <T> CompletableFuture<T> forked(Supplier<T> body) {
         var result = new CompletableFuture<T>();
         Thread.ofVirtual().start(() -> {
             try {
@@ -1526,7 +1536,7 @@ class DangerousActionGateTest extends UnitTest {
     private static final String FILESYSTEM_TOOL = "filesystem";
 
     /** {@code body} under the owner's tag, bound as their Telegram DM's inbound turn binds it. */
-    private static <T> T withTheOwnersDmTag(java.util.function.Supplier<T> body) {
+    private static <T> T withTheOwnersDmTag(Supplier<T> body) {
         return DangerousActionGate.withOwnerInitiated(true, "telegram", TG_USER, body);
     }
 

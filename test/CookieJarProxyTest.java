@@ -1,11 +1,15 @@
+import agents.SkillLoader;
 import com.google.errorprone.annotations.MustBeClosed;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
+import models.SkillSecret;
+import okhttp3.HttpUrl;
 import okhttp3.Request;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Response;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.CredentialMask;
@@ -16,14 +20,19 @@ import services.secrets.CookieJar;
 import services.secrets.SecretGrant;
 import services.secrets.SecretGrants;
 import utils.AppClock;
+import utils.GsonHolder;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 /**
  * JF-376: the secrets proxy keeps a skill's cookie jar for the jar's hosts. A command given the jar gets its cookies
@@ -112,7 +121,7 @@ class CookieJarProxyTest extends FunctionalTest {
         var dir = AgentService.workspacePath(agentName).resolve("skills/" + skill);
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("SKILL.md"), md);
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
     }
 
     private String bound() {
@@ -123,7 +132,7 @@ class CookieJarProxyTest extends FunctionalTest {
         return SecretProxyFixture.OTHER + ":" + stub.port();
     }
 
-    private play.mvc.Http.Response put(String skill, String secret, String json) {
+    private Response put(String skill, String secret, String json) {
         return PUT("/api/agents/" + agentId + "/skills/" + skill + "/secrets/" + secret, "application/json", json);
     }
 
@@ -141,7 +150,7 @@ class CookieJarProxyTest extends FunctionalTest {
     }
 
     private static String quoted(String text) {
-        return utils.GsonHolder.GSON.toJson(text);
+        return GsonHolder.GSON.toJson(text);
     }
 
     @MustBeClosed
@@ -151,7 +160,7 @@ class CookieJarProxyTest extends FunctionalTest {
 
     @MustBeClosed
     @SuppressWarnings("MustBeClosed") // opened in a fresh transaction and returned for the test to close
-    private SecretGrant runningIn(String command, java.nio.file.Path workdir) {
+    private SecretGrant runningIn(String command, Path workdir) {
         var grant = Tx.run(() -> SecretGrants.callWithUpstreamForTest(stub.upstream(), () -> SecretGrants
                 .forCommand(Agent.findById(agentId), command, workdir, false)));
         assertNotNull(grant, "the fixture must give the command a secret, or the test proves nothing");
@@ -249,7 +258,7 @@ class CookieJarProxyTest extends FunctionalTest {
             assertEquals("200 [] kept ok | sess=" + RENEWED, get(grant, SecretProxyFixture.BOUND, "/profile"),
                     "expired");
         }
-        assertEquals("sess=" + RENEWED, stored().header(okhttp3.HttpUrl.get("https://" + bound() + "/"),
+        assertEquals("sess=" + RENEWED, stored().header(HttpUrl.get("https://" + bound() + "/"),
                 AppClock.now()));
         assertEquals("[" + cookie("sess", "/", "\"changed\"") + "]", listed().get("cookies").toString());
         assertEquals("{\"hosts\":[\"" + bound() + "\"],\"changed\":1,\"added\":0,\"removed\":[{\"name\":\"pref\","
@@ -279,8 +288,8 @@ class CookieJarProxyTest extends FunctionalTest {
 
     /** {@code text} with each distinct placeholder written as {@code <secret N>}, numbered as they first appear. */
     private static String numbered(String text) {
-        var seen = new java.util.ArrayList<String>();
-        var matcher = java.util.regex.Pattern.compile("jclaw-secret-[a-z2-7]{32}").matcher(text);
+        var seen = new ArrayList<String>();
+        var matcher = Pattern.compile("jclaw-secret-[a-z2-7]{32}").matcher(text);
         var out = new StringBuilder();
         while (matcher.find()) {
             if (!seen.contains(matcher.group())) seen.add(matcher.group());
@@ -517,7 +526,7 @@ class CookieJarProxyTest extends FunctionalTest {
                 events.stream().filter(e -> e.message().startsWith("Secrets proxy:"))
                         .map(e -> e.level() + " " + e.message()).toList());
         assertEquals(List.of("pref", "sess"), stored().listed().stream().map(CookieJar.Listed::name).toList());
-        assertEquals("sess=" + SESSION, stored().header(okhttp3.HttpUrl.get("https://" + bound() + "/"),
+        assertEquals("sess=" + SESSION, stored().header(HttpUrl.get("https://" + bound() + "/"),
                 AppClock.now()));
     }
 
@@ -562,11 +571,11 @@ class CookieJarProxyTest extends FunctionalTest {
                 + quoted(exported()) + ",\"hosts\":[\"" + bound() + "\"]}")));
         assertEquals("The export holds no cookie that has not expired.", refusal(put("books", JAR,
                 "{\"value\":\"[]\",\"hosts\":[\"" + bound() + "\"]}")));
-        assertEquals("sess=" + SESSION, stored().header(okhttp3.HttpUrl.get("https://" + bound() + "/"),
+        assertEquals("sess=" + SESSION, stored().header(HttpUrl.get("https://" + bound() + "/"),
                 AppClock.now()), "a refused paste keeps the stored jar");
     }
 
-    private static String refusal(play.mvc.Http.Response response) {
+    private static String refusal(Response response) {
         assertStatus(400, response);
         return JsonParser.parseString(getContent(response)).getAsJsonObject().get("message").getAsString();
     }
@@ -642,7 +651,7 @@ class CookieJarProxyTest extends FunctionalTest {
     /** Store {@code export} as the jar's value directly, read as of {@code at}, so it may hold cookies expired since. */
     private void storeAsOf(String export, Instant at) {
         Tx.run(() -> {
-            models.SkillSecret row = models.SkillSecret.find("agent.id = ?1 AND skillName = ?2 AND name = ?3", agentId,
+            SkillSecret row = SkillSecret.find("agent.id = ?1 AND skillName = ?2 AND name = ?3", agentId,
                     "books", JAR).first();
             row.value = CookieJar.fromPaste(export, List.of(bound()), at).write();
             row.save();
@@ -718,7 +727,7 @@ class CookieJarProxyTest extends FunctionalTest {
             setCookies = List.of("sess=" + RENEWED + "; Path=/; Secure");
             assertEquals("200 [] kept ok | sess=" + SESSION, get(grant, SecretProxyFixture.BOUND, "/profile"));
         }
-        assertEquals("sess=" + RENEWED, stored().header(okhttp3.HttpUrl.get("https://" + bound() + "/"),
+        assertEquals("sess=" + RENEWED, stored().header(HttpUrl.get("https://" + bound() + "/"),
                 AppClock.now()), "a command given the jar through the skill declaring it keeps the jar's session");
         try (var grant = running("bash skills/other/fetch.sh")) {
             assertEquals(List.of("OTHER_KEY"), grant.names());
@@ -737,19 +746,19 @@ class CookieJarProxyTest extends FunctionalTest {
         try (var grant = running("bash skills/books/fetch.sh")) {
             // A host stored for the jar with no reconcile run yet, as between a change's commit and its reconcile.
             Tx.run(() -> {
-                models.SkillSecret row = models.SkillSecret.find("agent.id = ?1 AND skillName = ?2 AND name = ?3",
+                SkillSecret row = SkillSecret.find("agent.id = ?1 AND skillName = ?2 AND name = ?3",
                         agentId, "books", JAR).first();
                 row.hosts = bound() + "\n" + other();
                 row.save();
                 return null;
             });
-            agents.SkillLoader.clearCache();
+            SkillLoader.clearCache();
             setCookies = List.of("away=fake-away-new-jf376; Path=/");
             assertEquals("200 [] kept ok | null", get(grant, SecretProxyFixture.OTHER, "/profile"));
             setCookies = List.of();
             assertEquals("200 [] kept ok | sess=" + SESSION, get(grant, SecretProxyFixture.BOUND, "/profile"));
         }
-        assertEquals("away=fake-away-jf376", stored().header(okhttp3.HttpUrl.get("https://" + other() + "/"),
+        assertEquals("away=fake-away-jf376", stored().header(HttpUrl.get("https://" + other() + "/"),
                 AppClock.now()), "the answer from the added host was not stored");
     }
 
@@ -780,7 +789,7 @@ class CookieJarProxyTest extends FunctionalTest {
     @SuppressWarnings("MustBeClosed") // closed by the store hook, once, as a stopped command's grant is
     void aCommandClosedWhileItsCookieIsStoredLeavesNoUpdateOpenAndTheNextCommandStartsAnother() throws Exception {
         storeJar();
-        var stopping = new java.util.concurrent.atomic.AtomicReference<SecretGrant>();
+        var stopping = new AtomicReference<SecretGrant>();
         // The command stops after the proxy found it held the jar and before the store joined its update.
         var grant = running("bash skills/books/fetch.sh", () -> { }, () -> {
             var closing = stopping.get();
@@ -809,7 +818,7 @@ class CookieJarProxyTest extends FunctionalTest {
     void anAnswerMasksItsOwnJarValuesAndThoseOfTheSixtyFourLastSeenEarlierButNoOlder() throws Exception {
         storeJar();
         try (var grant = running("bash skills/books/fetch.sh")) {
-            var rotated = new java.util.ArrayList<String>();
+            var rotated = new ArrayList<String>();
             for (int i = 1; i <= 70; i++) {
                 rotated.add("fake-rot-" + i + "-jf376");
                 setCookie(grant, SecretProxyFixture.BOUND, "rot=" + rotated.getLast() + "; Path=/");

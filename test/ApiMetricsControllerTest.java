@@ -1,6 +1,7 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.ApiMetricsController;
+import models.Agent;
 import models.LatencyMetric;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -9,8 +10,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import play.Play;
 import play.mvc.Http;
+import play.mvc.Http.Request;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.ConversationService;
 import services.LatencyRowsCache;
 import services.Tx;
 import utils.LatencyStats;
@@ -324,7 +327,7 @@ class ApiMetricsControllerTest extends FunctionalTest {
         // Simulate the PlayHandler stamp by writing acceptedAtNanos to the
         // current request's args before building the trace from it.
         long simulatedAcceptNs = System.nanoTime() - 4_000_000L; // 4ms ago
-        play.mvc.Http.Request.current().args.put("acceptedAtNanos", simulatedAcceptNs);
+        Request.current().args.put("acceptedAtNanos", simulatedAcceptNs);
 
         var trace = LatencyTrace.forTurn("web", LatencyTrace.acceptedAtNsFromCurrentRequest());
         trace.mark(LatencyTrace.PROLOGUE_DONE);
@@ -342,7 +345,7 @@ class ApiMetricsControllerTest extends FunctionalTest {
     @Test
     void queueWaitAbsentWhenNoAcceptedStamp() {
         login();
-        play.mvc.Http.Request.current().args.remove("acceptedAtNanos");
+        Request.current().args.remove("acceptedAtNanos");
 
         var trace = LatencyTrace.forTurn("web", LatencyTrace.acceptedAtNsFromCurrentRequest());
         trace.mark(LatencyTrace.PROLOGUE_DONE);
@@ -825,7 +828,7 @@ class ApiMetricsControllerTest extends FunctionalTest {
                         + "\"durationMs\":100,\"promptPrice\":0.5,\"completionPrice\":1.0}");
 
         // Future "since" returns nothing (no messages from after now).
-        var farFuture = java.time.Instant.now().plus(1, java.time.temporal.ChronoUnit.DAYS);
+        var farFuture = Instant.now().plus(1, ChronoUnit.DAYS);
         var response = GET("/api/metrics/cost?since=" + farFuture);
         assertIsOk(response);
         assertTrue(getContent(response).contains("\"rows\":[]"),
@@ -869,15 +872,15 @@ class ApiMetricsControllerTest extends FunctionalTest {
      * Returns the agent's id so callers can assert on filter behavior.
      */
     private long seedAgentWithUsage(String agentName, String channel, String peer, String usageJson) {
-        return services.Tx.run(() -> {
-            var agent = new models.Agent();
+        return Tx.run(() -> {
+            var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
             agent.enabled = true;
             agent.save();
-            var conv = services.ConversationService.create(agent, channel, peer);
-            services.ConversationService.appendAssistantMessage(conv, "test response", null, usageJson);
+            var conv = ConversationService.create(agent, channel, peer);
+            ConversationService.appendAssistantMessage(conv, "test response", null, usageJson);
             return agent.id;
         });
     }
@@ -888,20 +891,20 @@ class ApiMetricsControllerTest extends FunctionalTest {
      * to assistant-only rows by way of {@code usageJson IS NOT NULL}.
      */
     private void seedConversationWithMixedMessages(String agentName, String channel, String peer) {
-        services.Tx.run(() -> {
-            var agent = new models.Agent();
+        Tx.run(() -> {
+            var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
             agent.enabled = true;
             agent.save();
-            var conv = services.ConversationService.create(agent, channel, peer);
-            services.ConversationService.appendUserMessage(conv, "first prompt");
+            var conv = ConversationService.create(agent, channel, peer);
+            ConversationService.appendUserMessage(conv, "first prompt");
             var usageJson = "{\"prompt\":10,\"completion\":5,\"total\":15,\"reasoning\":0,"
                     + "\"cached\":0,\"durationMs\":100,\"promptPrice\":0.5,\"completionPrice\":1.0}";
-            services.ConversationService.appendAssistantMessage(conv, "first reply", null, usageJson);
-            services.ConversationService.appendUserMessage(conv, "second prompt");
-            services.ConversationService.appendAssistantMessage(conv, "second reply", null, usageJson);
+            ConversationService.appendAssistantMessage(conv, "first reply", null, usageJson);
+            ConversationService.appendUserMessage(conv, "second prompt");
+            ConversationService.appendAssistantMessage(conv, "second reply", null, usageJson);
             return null;
         });
     }

@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import play.test.FunctionalTest;
 import services.ConfigService;
 import services.Tx;
+import services.UvProbe;
+import services.UvProbe.ProbeResult;
 import services.transcription.AsrModel;
 import services.transcription.AsrModelStore;
 import services.transcription.DiarizeModelStore;
@@ -25,7 +27,7 @@ class ApiTranscriptionControllerTest extends FunctionalTest {
         AuthFixture.seedAdminPassword(TEST_PASSWORD);
         AsrModelStore.resetForTest();
         DiarizeModelStore.resetForTest();
-        services.UvProbe.setForTest(new services.UvProbe.ProbeResult(false, "forced off in test"));
+        UvProbe.setForTest(new ProbeResult(false, "forced off in test"));
         FfmpegProbe.setForTest(new FfmpegProbe.ProbeResult(true, "available"));
         var loginBody = """
                 {"username":"admin","password":"%s"}
@@ -39,7 +41,7 @@ class ApiTranscriptionControllerTest extends FunctionalTest {
         AuthFixture.clearAdminPassword();
         AsrModelStore.resetForTest();
         DiarizeModelStore.resetForTest();
-        services.UvProbe.setForTest(null);
+        UvProbe.setForTest(null);
         FfmpegProbe.setForTest(null);
     }
 

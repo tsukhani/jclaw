@@ -1,8 +1,15 @@
 import agents.AgentRunner;
+import agents.DangerousActionGate;
 import agents.ToolRegistry;
+import agents.TurnCancellation;
+import com.sun.net.httpserver.HttpServer;
 import llm.LlmResilience;
+import llm.ProviderRegistry;
+import memory.MemoryAutoCapture;
 import models.Agent;
 import models.Conversation;
+import models.Memory;
+import models.MemoryAuthorType;
 import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
@@ -12,17 +19,31 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.AgentService;
+import services.AttachmentService.Input;
 import services.ConfigService;
+import services.ConversationQueue;
+import services.ConversationQueue.OperatorStop;
+import services.ConversationQueue.QueuedMessage;
 import services.ConversationService;
 import services.EventLogger;
+import services.EventLogger.Captured;
+import services.Tx;
 import utils.CircuitBreakers;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -48,7 +69,7 @@ import java.util.function.Supplier;
  */
 class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private int port;
     /** The thread of each turn the test streamed, recorded by its terminal callback. */
     private final List<Thread> turnThreads = new CopyOnWriteArrayList<>();
@@ -57,7 +78,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     @AfterEach
@@ -143,9 +164,9 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
         // Manually grab the queue with a sentinel inbound — mimics a real
         // in-flight turn holding the lock.
-        var blocker = new services.ConversationQueue.QueuedMessage(
+        var blocker = new QueuedMessage(
                 "blocker", "web", "u-queue-busy", agent);
-        assertTrue(services.ConversationQueue.tryAcquire(convo.id, blocker),
+        assertTrue(ConversationQueue.tryAcquire(convo.id, blocker),
                 "test precondition: queue must be acquirable");
 
         JPA.em().getTransaction().commit();
@@ -163,12 +184,12 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                             + harness.completed.get());
             assertNotNull(harness.initConvo.get(),
                     "onInit must fire with the resolved conversation even on queue-busy");
-            assertTrue(services.ConversationQueue.isBusy(convo.id),
+            assertTrue(ConversationQueue.isBusy(convo.id),
                     "a turn that never acquired must not release the holder's ownership");
         } finally {
             // Defensive: release so subsequent tests in the suite don't
             // see a stuck queue.
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
         }
     }
 
@@ -182,7 +203,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
 
         try {
-            var stale = new services.AttachmentService.Input(
+            var stale = new Input(
                     "no-such-staged-upload-" + UUID.randomUUID(), "a.png", "image/png", 1, MessageAttachment.KIND_IMAGE);
             var h = new Harness();
             var cb = new AgentRunner.StreamingCallbacks(
@@ -196,12 +217,12 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             assertTrue(h.terminated.await(30, TimeUnit.SECONDS), "the failed turn reaches a terminal callback");
             assertNotNull(h.error.get(), "the stale attachment surfaces as onError");
             assertNull(h.initConvo.get(), "the save threw before onInit");
-            assertFalse(services.ConversationQueue.isBusy(convo.id), "the failed turn released the conversation");
-            assertNotEquals(services.ConversationQueue.NOT_ACQUIRED, services.ConversationQueue.tryAcquireOwnership(
-                    convo.id, new services.ConversationQueue.QueuedMessage("next", "web", convo.peerId, agent), null),
+            assertFalse(ConversationQueue.isBusy(convo.id), "the failed turn released the conversation");
+            assertNotEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(
+                    convo.id, new QueuedMessage("next", "web", convo.peerId, agent), null),
                     "the next message acquires instead of being queued");
         } finally {
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
         }
     }
 
@@ -222,7 +243,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                     error -> { h.error.set(error); h.end(); },
                     () -> { h.cancelled.set(true); h.end(); });
 
-            var events = services.EventLogger.captureMatchingForTest(
+            var events = EventLogger.captureMatchingForTest(
                     e -> agent.name.equals(e.agentId()) && e.level().equals("ERROR"), _ -> {
                         AgentRunner.runStreaming(agent, convo.id, "web", convo.peerId, "hello",
                                 new AtomicBoolean(false), cb, null, List.of());
@@ -236,10 +257,10 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             assertEquals("java.lang.StackOverflowError", h.error.get().getMessage());
             assertInstanceOf(StackOverflowError.class, h.error.get().getCause());
             assertEquals(List.of("Streaming error: java.lang.StackOverflowError"),
-                    events.stream().map(services.EventLogger.Captured::message).toList());
-            assertFalse(services.ConversationQueue.isBusy(convo.id), "the failed turn released the conversation");
+                    events.stream().map(Captured::message).toList());
+            assertFalse(ConversationQueue.isBusy(convo.id), "the failed turn released the conversation");
         } finally {
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
         }
     }
 
@@ -252,9 +273,9 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         var secondArrived = new CountDownLatch(1);
         var releaseSecond = new CountDownLatch(1);
         var requests = new AtomicInteger();
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
-        llmServer.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         llmServer.createContext("/chat/completions", exchange -> {
             boolean first = requests.getAndIncrement() == 0;
             try {
@@ -272,7 +293,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                 try (var os = exchange.getResponseBody()) { os.write(bytes); }
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
-            } catch (java.io.IOException _) {
+            } catch (IOException _) {
                 // The stopped turn may have hung up already.
             }
         });
@@ -289,11 +310,11 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         try {
             var stopped = streamAndAwait(agent, convo.id, "web", convo.peerId, "long task", stoppedFlag);
             assertTrue(firstArrived.await(30, TimeUnit.SECONDS), "the first turn reached the model");
-            assertTrue(services.ConversationQueue.isBusy(convo.id));
+            assertTrue(ConversationQueue.isBusy(convo.id));
 
             assertTrue(stopLikeTheEndpoint(convo.id));
             assertTrue(stoppedFlag.get(), "stop flips the running turn's own cancel flag");
-            assertFalse(services.ConversationQueue.isBusy(convo.id), "stop releases the conversation at once");
+            assertFalse(ConversationQueue.isBusy(convo.id), "stop releases the conversation at once");
 
             var fresh = streamAndAwait(agent, convo.id, "web", convo.peerId, "follow-up", new AtomicBoolean(false));
             assertTrue(secondArrived.await(30, TimeUnit.SECONDS),
@@ -301,17 +322,17 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
             releaseFirst.countDown();
             assertTrue(stopped.terminated.await(60, TimeUnit.SECONDS), "the stopped turn terminates");
-            assertTrue(services.ConversationQueue.isBusy(convo.id),
+            assertTrue(ConversationQueue.isBusy(convo.id),
                     "the stopped turn's late release leaves the new turn's ownership intact");
 
             releaseSecond.countDown();
             assertTrue(fresh.terminated.await(60, TimeUnit.SECONDS));
             assertEquals("fresh", fresh.completed.get());
-            assertFalse(services.ConversationQueue.isBusy(convo.id), "the new turn released on completion");
+            assertFalse(ConversationQueue.isBusy(convo.id), "the new turn released on completion");
         } finally {
             releaseFirst.countDown();
             releaseSecond.countDown();
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         }
     }
@@ -334,9 +355,9 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         var secondArrived = new CountDownLatch(1);
         var releaseSecond = new CountDownLatch(1);
         var requests = new AtomicInteger();
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
-        llmServer.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         llmServer.createContext("/chat/completions", exchange -> {
             boolean first = requests.getAndIncrement() == 0;
             try {
@@ -354,7 +375,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                 try (var os = exchange.getResponseBody()) { os.write(bytes); }
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
-            } catch (java.io.IOException _) {
+            } catch (IOException _) {
                 // A turn may have hung up already.
             }
         });
@@ -382,7 +403,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
                     releaseTool.countDown();
                     assertTrue(stopped.terminated.await(60, TimeUnit.SECONDS), "the stopped turn terminates");
-                    assertTrue(services.ConversationQueue.isBusy(convo.id),
+                    assertTrue(ConversationQueue.isBusy(convo.id),
                             "the stopped turn's late release leaves the new turn's ownership intact");
                     // The drop line is written in the stopped turn's finally, after its terminal callback and any capture.
                     stopped.awaitThreadEnd();
@@ -391,7 +412,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                     assertTrue(drops.getFirst().message().contains("Dropped 2 message rows")
                                     && drops.getFirst().message().contains("conversation " + convo.id),
                             drops.getFirst().message());
-                    assertFalse(memory.MemoryAutoCapture.captureRequestedForTest(convo.id),
+                    assertFalse(MemoryAutoCapture.captureRequestedForTest(convo.id),
                             "the stopped exchange is never captured");
 
                     releaseSecond.countDown();
@@ -410,7 +431,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             } finally {
                 releaseTool.countDown();
                 releaseSecond.countDown();
-                services.ConversationQueue.releaseOwnership(convo.id);
+                ConversationQueue.releaseOwnership(convo.id);
                 CircuitBreakers.remove(LlmResilience.breakerName(provider));
             }
         });
@@ -419,8 +440,8 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
     @Test
     void anUnstoppedToolRoundPersistsItsRowsAndIsCaptured() throws Exception {
         var requests = new AtomicInteger();
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             var body = requests.getAndIncrement() == 0 ? HOLD_TOOL_CALL_SSE : contentSse("done");
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
@@ -453,12 +474,12 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                             "the tool-result row persists");
                     // The early release precedes onComplete, and capture follows finalize: wait for it too.
                     AwaitFixture.await().untilAsserted(() -> assertTrue(
-                            memory.MemoryAutoCapture.captureRequestedForTest(convo.id),
+                            MemoryAutoCapture.captureRequestedForTest(convo.id),
                             "the test can see a capture request"));
                 });
                 assertEquals(0, drops.size(), "an unstopped turn drops nothing");
             } finally {
-                services.ConversationQueue.releaseOwnership(convo.id);
+                ConversationQueue.releaseOwnership(convo.id);
                 CircuitBreakers.remove(LlmResilience.breakerName(provider));
             }
         });
@@ -468,9 +489,9 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
     void aReplyTheFenceDropsIsNotCaptured() throws Exception {
         var arrived = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
-        llmServer.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         llmServer.createContext("/chat/completions", exchange -> {
             try {
                 arrived.countDown();
@@ -497,9 +518,9 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                 var h = streamAndAwait(agent, convo.id, "web", convo.peerId, "question", new AtomicBoolean(false));
                 assertTrue(arrived.await(30, TimeUnit.SECONDS));
                 // Ownership leaves the turn with its flag unset, so only the fence stands between it and a save.
-                services.ConversationQueue.releaseOwnership(convo.id);
-                assertNotEquals(services.ConversationQueue.NOT_ACQUIRED, services.ConversationQueue.tryAcquireOwnership(
-                        convo.id, new services.ConversationQueue.QueuedMessage("other", "web", convo.peerId, agent), null));
+                ConversationQueue.releaseOwnership(convo.id);
+                assertNotEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(
+                        convo.id, new QueuedMessage("other", "web", convo.peerId, agent), null));
                 release.countDown();
                 assertTrue(h.terminated.await(60, TimeUnit.SECONDS));
 
@@ -508,11 +529,11 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             });
             assertFalse(dropped.isEmpty(), "the reply was dropped by the fence");
             assertTrue(messages(convo.id).stream().noneMatch(m -> "late reply".equals(m.content)));
-            assertFalse(memory.MemoryAutoCapture.captureRequestedForTest(convo.id),
+            assertFalse(MemoryAutoCapture.captureRequestedForTest(convo.id),
                     "a reply the fence dropped is not captured");
         } finally {
             release.countDown();
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         }
     }
@@ -527,7 +548,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         var h = new Harness();
         var cb = new AgentRunner.StreamingCallbacks(h.initConvo::set, h.tokens::add, h.reasoning::add, _ -> {}, _ -> {},
                 content -> {
-                    services.Tx.run(() -> ConversationService.appendUserMessage(
+                    Tx.run(() -> ConversationService.appendUserMessage(
                             ConversationService.findById(convo.id), queued));
                     h.completed.set(content);
                     h.end();
@@ -545,7 +566,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         assertTrue(h.terminated.await(60, TimeUnit.SECONDS), "the turn reaches its terminal callback");
         assertEquals("Noted.", h.completed.get());
         AwaitFixture.await().untilAsserted(() -> assertTrue(
-                memory.MemoryAutoCapture.captureRequestedForTest(convo.id), "the turn requested a capture"));
+                MemoryAutoCapture.captureRequestedForTest(convo.id), "the turn requested a capture"));
         assertEquals(List.of(request, queued), messages(convo.id).stream()
                         .filter(m -> MessageRole.USER.value.equals(m.role)).map(m -> m.content).toList(),
                 "test precondition: the queued message is saved after the turn's own request");
@@ -572,14 +593,14 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             var queued = "What is the weather there?";
             awaitCapture(startWithAMessageQueuedBehind(agent, convo, request, queued), convo, request, queued);
 
-            var source = memory.MemoryAutoCapture.captureSourceForTest(convo.id);
+            var source = MemoryAutoCapture.captureSourceForTest(convo.id);
             assertNotNull(source, "the turn requested a capture");
             var provenance = source.apply("m1");
             assertEquals(convo.id, provenance.sourceConversationId());
             assertEquals(userRowId(convo.id, request), provenance.sourceMessageId());
-            assertEquals(models.MemoryAuthorType.HUMAN_TURN, provenance.authorType());
+            assertEquals(MemoryAuthorType.HUMAN_TURN, provenance.authorType());
         } finally {
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         }
     }
@@ -596,25 +617,25 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
 
         try {
-            var guestTurn = agents.DangerousActionGate.withOwnerInitiated(false, guestChat,
+            var guestTurn = DangerousActionGate.withOwnerInitiated(false, guestChat,
                     () -> startWithAMessageQueuedBehind(agent, guestChat, "I keep a kayak by the lake.", "And a canoe."));
             awaitCapture(guestTurn, guestChat, "I keep a kayak by the lake.", "And a canoe.");
-            var ownerTurn = agents.DangerousActionGate.withOwnerInitiated(true, ownerChat,
+            var ownerTurn = DangerousActionGate.withOwnerInitiated(true, ownerChat,
                     () -> startWithAMessageQueuedBehind(agent, ownerChat, "I keep the NAS in the basement.", "And the router?"));
             awaitCapture(ownerTurn, ownerChat, "I keep the NAS in the basement.", "And the router?");
 
-            var guest = java.util.Objects.requireNonNull(
-                    memory.MemoryAutoCapture.captureSourceForTest(guestChat.id)).apply("m1");
-            var owner = java.util.Objects.requireNonNull(
-                    memory.MemoryAutoCapture.captureSourceForTest(ownerChat.id)).apply("m1");
-            assertEquals(List.of(models.MemoryAuthorType.GUEST_TURN, userRowId(guestChat.id, "I keep a kayak by the lake.")),
+            var guest = Objects.requireNonNull(
+                    MemoryAutoCapture.captureSourceForTest(guestChat.id)).apply("m1");
+            var owner = Objects.requireNonNull(
+                    MemoryAutoCapture.captureSourceForTest(ownerChat.id)).apply("m1");
+            assertEquals(List.of(MemoryAuthorType.GUEST_TURN, userRowId(guestChat.id, "I keep a kayak by the lake.")),
                     List.of(guest.authorType(), guest.sourceMessageId()));
-            assertEquals(List.of(models.MemoryAuthorType.HUMAN_TURN,
+            assertEquals(List.of(MemoryAuthorType.HUMAN_TURN,
                             userRowId(ownerChat.id, "I keep the NAS in the basement.")),
                     List.of(owner.authorType(), owner.sourceMessageId()));
         } finally {
-            services.ConversationQueue.releaseOwnership(guestChat.id);
-            services.ConversationQueue.releaseOwnership(ownerChat.id);
+            ConversationQueue.releaseOwnership(guestChat.id);
+            ConversationQueue.releaseOwnership(ownerChat.id);
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         }
     }
@@ -626,9 +647,9 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
     /** Request {@code i} counts down {@code arrived[i]}, waits on {@code release[i]}, then answers {@code replies[i]}. */
     private void startHeldServer(CountDownLatch[] arrived, CountDownLatch[] release, String... replies) throws Exception {
         var requests = new AtomicInteger();
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
-        llmServer.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         llmServer.createContext("/chat/completions", exchange -> {
             int i = Math.min(requests.getAndIncrement(), replies.length - 1);
             try {
@@ -640,7 +661,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                 try (var os = exchange.getResponseBody()) { os.write(bytes); }
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
-            } catch (java.io.IOException _) {
+            } catch (IOException _) {
                 // A stopped turn may have hung up already.
             }
         });
@@ -650,16 +671,16 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
     /** Stop as the {@code @NoTransaction} endpoint does: with no ambient transaction for the marker to join. */
     private static boolean stopLikeTheEndpoint(Long conversationId) {
-        return withNoTransaction(() -> services.ConversationQueue.stop(conversationId));
+        return withNoTransaction(() -> ConversationQueue.stop(conversationId));
     }
 
     /** A one-to-one Telegram chat's {@code /stop}, which the channel's dispatcher runs with no ambient transaction. */
-    private static services.ConversationQueue.OperatorStop slashStopOnTelegram(Long conversationId) {
-        return withNoTransaction(() -> services.ConversationQueue.stopOperatorTurn(conversationId, "telegram", false));
+    private static OperatorStop slashStopOnTelegram(Long conversationId) {
+        return withNoTransaction(() -> ConversationQueue.stopOperatorTurn(conversationId, "telegram", false));
     }
 
     private static <T> T withNoTransaction(Supplier<T> stop) {
-        var stopped = new java.util.concurrent.CompletableFuture<T>();
+        var stopped = new CompletableFuture<T>();
         Thread.ofPlatform().start(() -> {
             try {
                 stopped.complete(stop.get());
@@ -749,7 +770,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         } finally {
             release[0].countDown();
             release[1].countDown();
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         }
     }
@@ -767,26 +788,26 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
 
         // A channel turn reads the conversation's flag before it acquires, so the queue state must exist.
-        services.ConversationQueue.drain(convo.id, services.ConversationQueue.tryAcquireOwnership(convo.id,
-                new services.ConversationQueue.QueuedMessage("earlier", "telegram", convo.peerId, agent), null));
+        ConversationQueue.drain(convo.id, ConversationQueue.tryAcquireOwnership(convo.id,
+                new QueuedMessage("earlier", "telegram", convo.peerId, agent), null));
         try {
             var h = streamAndAwait(agent, convo.id, "telegram", convo.peerId, "long task",
-                    services.ConversationQueue.cancellationFlag(convo.id));
+                    ConversationQueue.cancellationFlag(convo.id));
             assertTrue(arrived[0].await(30, TimeUnit.SECONDS));
 
-            assertEquals(services.ConversationQueue.OperatorStop.STOPPED, slashStopOnTelegram(convo.id));
+            assertEquals(OperatorStop.STOPPED, slashStopOnTelegram(convo.id));
             release[0].countDown();
             assertTrue(h.terminated.await(60, TimeUnit.SECONDS));
             AwaitFixture.awaitIdle(convo.id);
 
             assertEquals(List.of("user:long task", "marker:" + ConversationService.STOP_MARKER_CONTENT),
                     transcript(convo.id));
-            assertFalse(memory.MemoryAutoCapture.captureRequestedForTest(convo.id),
+            assertFalse(MemoryAutoCapture.captureRequestedForTest(convo.id),
                     "a stopped request and its marker are never captured");
-            assertEquals(0, models.Memory.count("sourceConversationId = ?1", convo.id));
+            assertEquals(0, Memory.count("sourceConversationId = ?1", convo.id));
         } finally {
             release[0].countDown();
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         }
     }
@@ -808,7 +829,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             var h = streamAndAwait(agent, convo.id, "web", convo.peerId, "long task", cancelled);
             assertTrue(arrived[0].await(30, TimeUnit.SECONDS));
 
-            agents.TurnCancellation.cancel(cancelled);
+            TurnCancellation.cancel(cancelled);
             release[0].countDown();
             assertTrue(h.terminated.await(60, TimeUnit.SECONDS));
             AwaitFixture.awaitIdle(convo.id);
@@ -818,7 +839,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                     transcript(convo.id));
         } finally {
             release[0].countDown();
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         }
     }
@@ -845,17 +866,17 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                 error -> { h.error.set(error); h.end(); },
                 () -> { h.cancelled.set(true); h.end(); });
         var held = new CountDownLatch(1);
-        var flipped = new java.util.concurrent.CompletableFuture<Boolean>();
+        var flipped = new CompletableFuture<Boolean>();
         try {
             AgentRunner.runStreaming(agent, convo.id, "web", convo.peerId, "long task", cancelled, cb, null);
             assertTrue(arrived[0].await(30, TimeUnit.SECONDS));
-            long gen = services.ConversationQueue.currentGeneration(convo.id);
+            long gen = ConversationQueue.currentGeneration(convo.id);
 
             // Hold the queue lock so the turn passes its last cancel check and parks on the reply's
             // commit; flip its flag only once it is parked there.
             Thread.ofPlatform().start(() -> {
                 try {
-                    flipped.complete(services.ConversationQueue.commitIfOwner(convo.id, gen, null, () -> {
+                    flipped.complete(ConversationQueue.commitIfOwner(convo.id, gen, null, () -> {
                         held.countDown();
                         AwaitFixture.await().untilAsserted(() -> assertEquals(Thread.State.BLOCKED,
                                 turnThread.get().getState(), "the turn parked on the reply's commit"));
@@ -879,7 +900,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                     transcript(convo.id), "one marker, holding the refused reply the stream showed, cut off");
         } finally {
             release[0].countDown();
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         }
     }
@@ -888,8 +909,8 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         return new ToolRegistry.Tool() {
             @Override public String name() { return HOLD_TOOL; }
             @Override public String description() { return "Blocks until the test releases it"; }
-            @Override public java.util.Map<String, Object> parameters() {
-                return java.util.Map.of("type", "object", "properties", java.util.Map.of());
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
             }
             @Override public String execute(String argsJson, Agent agent) {
                 entered.countDown();
@@ -914,7 +935,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
     private static List<Message> messages(Long conversationId) {
         JPA.em().clear();
-        List<Message> rows = new java.util.ArrayList<>();
+        List<Message> rows = new ArrayList<>();
         for (Object o : Message.find("conversation.id = ?1 order by id", conversationId).fetch()) {
             rows.add((Message) o);
         }
@@ -1007,7 +1028,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                 _ -> {
                     terminal.set("complete");
                     insideATransaction.set(JPA.isInsideTransaction());
-                    seenAtComplete.set(services.Tx.run(() -> {
+                    seenAtComplete.set(Tx.run(() -> {
                         List<Message> rows = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC",
                                 convo.id, MessageRole.ASSISTANT.value).fetch(1);
                         return rows.isEmpty() ? null : rows.getFirst().content;
@@ -1371,8 +1392,8 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
     }
 
     private void startSseServer(String sseBody) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             var bytes = sseBody.getBytes();
@@ -1388,8 +1409,8 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
     /** Answers successive chat completions with successive SSE bodies and records each request body. */
     private void startSseSequenceServer(List<String> requestBodies, String... sseBodies) throws Exception {
         var next = new AtomicInteger(0);
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             requestBodies.add(new String(exchange.getRequestBody().readAllBytes()));
             var body = sseBodies[Math.min(next.getAndIncrement(), sseBodies.length - 1)];
@@ -1410,7 +1431,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096,\"supportsThinking\":true}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private void configureProvider() {
@@ -1422,13 +1443,13 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         ConfigService.set("provider." + name + ".apiKey", "sk-test");
         ConfigService.set("provider." + name + ".models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     /** Answers every chat completion with {@code status} and counts them. */
     private void startStatusServer(int status, AtomicInteger calls) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             calls.incrementAndGet();
             var bytes = "{\"error\":{\"message\":\"boom\"}}".getBytes();
@@ -1444,13 +1465,13 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096,\"supportsAudio\":true}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     /** First /chat/completions → 400 audio-format rejection; subsequent → 200 SSE success. Records bodies. */
     private void startAudioRejectThenSucceedServer(List<String> bodies, AtomicInteger calls) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             bodies.add(new String(exchange.getRequestBody().readAllBytes()));
             if (calls.incrementAndGet() == 1) {
@@ -1478,7 +1499,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
     /** Persist a prior USER turn carrying a voice note (staged file + a known transcript). */
     private void seedAudioMessage(Agent agent, Conversation convo, String transcript) throws Exception {
         var uuid = UUID.randomUUID().toString();
-        var dir = services.AgentService.acquireWorkspacePath(agent.name, "attachments/" + convo.id);
+        var dir = AgentService.acquireWorkspacePath(agent.name, "attachments/" + convo.id);
         Files.createDirectories(dir);
         Files.write(dir.resolve(uuid + ".mp3"), new byte[]{0, 1, 2, 3, 4, 5, 6, 7});
         var msg = new Message();

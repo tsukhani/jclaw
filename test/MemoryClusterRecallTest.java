@@ -1,4 +1,5 @@
 import agents.SystemPromptAssembler;
+import llm.LlmTypes.ChatMessage;
 import memory.JpaMemoryStore;
 import memory.MemoryAutoCapture;
 import memory.MemoryStore;
@@ -6,6 +7,7 @@ import memory.MemoryStoreFactory;
 import models.Agent;
 import models.Memory;
 import models.MemoryAuthorType;
+import models.MemoryScope;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
@@ -16,6 +18,7 @@ import utils.AppClock;
 import utils.CircuitBreaker;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
@@ -53,7 +56,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
     private static SystemPromptAssembler.RecallResult recall(Agent agent, String query, int limit,
                                                              Set<String> excludeIds) {
         return SystemPromptAssembler.recall(String.valueOf(agent.id), query, excludeIds, null, limit,
-                models.MemoryScope.NONE);
+                MemoryScope.NONE);
     }
 
     @Test
@@ -240,7 +243,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
             List<Memory> rows = Memory.find("agent.id = ?1 ORDER BY id", agent.id).fetch();
             assertEquals(4, rows.size(), rows.toString());
             var routineId = rows.getFirst().id;
-            assertEquals(java.util.Arrays.asList(null, routineId, routineId, routineId),
+            assertEquals(Arrays.asList(null, routineId, routineId, routineId),
                     rows.stream().map(m -> m.extendsId).toList());
 
             var result = recall(agent, "podcast", 10, Set.of());
@@ -293,7 +296,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
         return "{\"memories\":[{\"text\":\"" + text + "\",\"category\":\"fact\",\"importance\":0.7}]}";
     }
 
-    private static int existingIndex(List<llm.LlmTypes.ChatMessage> msgs, String text) {
+    private static int existingIndex(List<ChatMessage> msgs, String text) {
         var rendered = String.valueOf(msgs.get(1).content());
         for (var line : rendered.substring(rendered.indexOf("EXISTING:")).split("\n")) {
             int colon = line.indexOf(": ");

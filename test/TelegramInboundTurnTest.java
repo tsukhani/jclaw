@@ -42,6 +42,7 @@ import utils.AppClock;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -1161,7 +1162,7 @@ class TelegramInboundTurnTest extends UnitTest {
         try {
             assertTrue(ConversationQueue.tryAcquireOwnership(convo.id,
                     new ConversationQueue.QueuedMessage("running", "telegram", "-100889", agent),
-                    new java.util.concurrent.atomic.AtomicBoolean()) >= 0);
+                    new AtomicBoolean()) >= 0);
             var named = TelegramChannel.parseUpdate(new ObjectMapper().readValue("""
                     {"update_id":1,"message":{"message_id":2,
                       "from":{"id":501,"is_bot":false,"first_name":"Mei Lin","last_name":"Tan"},
@@ -1183,7 +1184,7 @@ class TelegramInboundTurnTest extends UnitTest {
                     ConversationQueue.snapshot(convo.id, "telegram").pending().size(),
                     "both messages wait behind the running turn"));
             var waiting = ConversationQueue.snapshot(convo.id, "telegram").pending();
-            assertEquals(java.util.Arrays.asList("Mei Lin Tan", null),
+            assertEquals(Arrays.asList("Mei Lin Tan", null),
                     waiting.stream().map(ConversationQueue.PendingView::senderName).toList());
         } finally {
             ConversationQueue.forgetForTest(convo.id);

@@ -34,7 +34,10 @@ import services.RestartService;
 import services.SystemEventDelivery;
 import services.SystemEvents;
 import services.Tx;
+import slash.Commands;
+import slash.Commands.Command;
 import tools.ConversationSendTool;
+import utils.AotTraining;
 import utils.AppClock;
 import utils.CircuitBreakers;
 
@@ -724,13 +727,13 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
 
     @Test
     void onlyAJvmRecordingTheAotCacheIsATrainingRun() {
-        assertTrue(utils.AotTraining.isTrainingRun(
+        assertTrue(AotTraining.isTrainingRun(
                 List.of("--enable-native-access=ALL-UNNAMED", "-XX:AOTCacheOutput=app.aot.new", "-Xmx2g")));
-        assertTrue(utils.AotTraining.isTrainingRun(
+        assertTrue(AotTraining.isTrainingRun(
                 List.of("-XX:AOTMode=record", "-XX:AOTConfiguration=app.aotconf")));
-        assertFalse(utils.AotTraining.isTrainingRun(List.of("-XX:AOTCache=app.aot", "-Xmx2g")));
-        assertFalse(utils.AotTraining.isTrainingRun(List.of("-XX:AOTMode=off")));
-        assertFalse(utils.AotTraining.isTrainingRun(List.of()));
+        assertFalse(AotTraining.isTrainingRun(List.of("-XX:AOTCache=app.aot", "-Xmx2g")));
+        assertFalse(AotTraining.isTrainingRun(List.of("-XX:AOTMode=off")));
+        assertFalse(AotTraining.isTrainingRun(List.of()));
     }
 
     @Test
@@ -996,7 +999,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         assertFalse(ConversationQueue.tryAcquire(convo.id, channelMessage(agent, convo, "queued two")));
         assertEquals(List.of("queued one", "queued two"), pendingTexts(convo), "test precondition: both are stored");
 
-        assertEquals("Dropped 2 waiting messages.", slash.Commands.execute(slash.Commands.Command.QUEUE, agent,
+        assertEquals("Dropped 2 waiting messages.", Commands.execute(Command.QUEUE, agent,
                 convo.channelType, convo.peerId, convo, "clear", false).responseText());
         commit();
         assertEquals(List.of(), pendingTexts(convo));

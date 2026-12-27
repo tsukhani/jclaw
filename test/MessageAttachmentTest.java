@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
@@ -187,8 +188,8 @@ class MessageAttachmentTest extends TransactionalUnitTest {
         att.em().flush();
         att.em().clear();
         var unset = MessageAttachment.findByUuid(att.uuid);
-        assertEquals(java.util.Arrays.asList(null, null),
-                java.util.Arrays.asList(unset.videoInterpretation, unset.videoInterpretationModel));
+        assertEquals(Arrays.asList(null, null),
+                Arrays.asList(unset.videoInterpretation, unset.videoInterpretationModel));
 
         unset.videoInterpretation = "A waterfall cascades into a green pool.";
         unset.videoInterpretationModel = "openrouter/google/gemini-2.5-flash";

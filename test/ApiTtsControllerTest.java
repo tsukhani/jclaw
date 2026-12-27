@@ -3,6 +3,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.UvProbe;
+import services.UvProbe.ProbeResult;
+
+import java.util.Map;
 
 /**
  * Functional coverage for the read-aloud API (JCLAW-789/793). Exercises the
@@ -95,11 +99,11 @@ class ApiTtsControllerTest extends FunctionalTest {
      * switch that stops the suite reaching the network.
      */
     private static void withoutSidecar(Runnable body) {
-        services.UvProbe.setForTest(new services.UvProbe.ProbeResult(false, "forced off in test"));
+        UvProbe.setForTest(new ProbeResult(false, "forced off in test"));
         try {
             body.run();
         } finally {
-            services.UvProbe.setForTest(null);
+            UvProbe.setForTest(null);
         }
     }
 
@@ -111,7 +115,7 @@ class ApiTtsControllerTest extends FunctionalTest {
         // that matters: the request is no longer turned away for its length.
         login();
         withoutSidecar(() -> {
-            var body = GSON.toJson(java.util.Map.of("text", longSpeakableText()));
+            var body = GSON.toJson(Map.of("text", longSpeakableText()));
             var resp = POST("/api/tts/stream", "application/json", body);
             assertNotEquals(400, resp.status.intValue());
         });
@@ -123,7 +127,7 @@ class ApiTtsControllerTest extends FunctionalTest {
         // the whole synthesis with nothing to interleave and no way to cancel. This
         // one is rejected during validation, so no engine is touched either way.
         login();
-        var body = GSON.toJson(java.util.Map.of("text", longSpeakableText()));
+        var body = GSON.toJson(Map.of("text", longSpeakableText()));
         assertEquals(400, POST("/api/tts/synthesize", "application/json", body).status.intValue());
     }
 
@@ -136,7 +140,7 @@ class ApiTtsControllerTest extends FunctionalTest {
         withoutSidecar(() -> {
             var text = "Here is the answer.\n\n```\n" + "x".repeat(6000) + "\n```\n";
             var resp = POST("/api/tts/synthesize", "application/json",
-                    GSON.toJson(java.util.Map.of("text", text)));
+                    GSON.toJson(Map.of("text", text)));
             assertNotEquals(400, resp.status.intValue());
         });
     }

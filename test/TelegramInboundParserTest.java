@@ -1,6 +1,7 @@
 import channels.InboundMessage;
 import channels.TelegramInboundParser;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import models.Agent;
 import models.MessageAttachment;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -10,6 +11,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import play.test.UnitTest;
+import services.ConfigService;
 
 import java.util.stream.Stream;
 
@@ -36,17 +38,17 @@ class TelegramInboundParserTest extends UnitTest {
 
     @BeforeEach
     void snapshotWakeWordConfig() {
-        previousWakePatterns = services.ConfigService.get(WAKE_CFG_KEY);
+        previousWakePatterns = ConfigService.get(WAKE_CFG_KEY);
         // Deterministic baseline: wake-words off unless a test opts in.
-        services.ConfigService.delete(WAKE_CFG_KEY);
+        ConfigService.delete(WAKE_CFG_KEY);
     }
 
     @AfterEach
     void restoreWakeWordConfig() {
         if (previousWakePatterns == null) {
-            services.ConfigService.delete(WAKE_CFG_KEY);
+            ConfigService.delete(WAKE_CFG_KEY);
         } else {
-            services.ConfigService.set(WAKE_CFG_KEY, previousWakePatterns);
+            ConfigService.set(WAKE_CFG_KEY, previousWakePatterns);
         }
     }
 
@@ -365,7 +367,7 @@ class TelegramInboundParserTest extends UnitTest {
         // Config mixes a blank token, a valid pattern, and an invalid regex —
         // the blank is skipped, the invalid is dropped at compile time, and
         // the valid pattern still matches.
-        services.ConfigService.set(WAKE_CFG_KEY, "  ,(?i)\\bjarvis\\b,[oops");
+        ConfigService.set(WAKE_CFG_KEY, "  ,(?i)\\bjarvis\\b,[oops");
         var hit = parse("""
                 {"update_id":1,"message":{"message_id":1,
                   "from":{"id":42,"is_bot":false,"first_name":"Ada"},
@@ -389,7 +391,7 @@ class TelegramInboundParserTest extends UnitTest {
 
     @Test
     void wakeWordInCaptionFlagsBot() throws Exception {
-        services.ConfigService.set(WAKE_CFG_KEY, "(?i)\\bjarvis\\b");
+        ConfigService.set(WAKE_CFG_KEY, "(?i)\\bjarvis\\b");
         var msg = parse("""
                 {"update_id":1,"message":{"message_id":1,
                   "from":{"id":42,"is_bot":false,"first_name":"Ada"},
@@ -877,7 +879,7 @@ class TelegramInboundParserTest extends UnitTest {
         // Empty attachments must short-circuit to an empty list BEFORE any
         // network/agent access — the token, chat id, and agent are never
         // dereferenced on this path (a bogus token proves no download fires).
-        var agent = new models.Agent();
+        var agent = new Agent();
         agent.name = "parser-test-agent";
         var textOnly = new InboundMessage("123", "private", "just text", "42", "ada");
 

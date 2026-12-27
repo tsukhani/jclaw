@@ -1,16 +1,43 @@
+import agents.DangerousActionGate;
+import agents.ToolContext;
 import memory.MemoryCategory;
 import memory.MemoryForgetLog;
+import memory.MemoryProvenance;
+import memory.MemoryStore.MemoryEntry;
 import memory.MemoryStoreFactory;
+import memory.MemoryTrust;
+import memory.MemoryTrust.GraphTier;
 import models.Agent;
+import models.Conversation;
+import models.Memory;
+import models.MemoryAuthorType;
+import models.Message.Kind;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.ConfigService;
+import services.ConversationQueue.SteerForm;
+import services.ConversationQueue.Steered;
+import services.ConversationService;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 import services.search.SearchIndexRebuild;
+import slash.Commands;
+import slash.Commands.Command;
 import tools.MemoryTool;
+
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * JCLAW-919: the agent-callable memory tool.
@@ -53,8 +80,8 @@ class MemoryToolTest extends TransactionalUnitTest {
 
     // --- JCLAW-529: universal retrieval keys ---
 
-    private static models.Memory onlyMemory() {
-        var all = models.Memory.find("order by id desc").<models.Memory>fetch();
+    private static Memory onlyMemory() {
+        var all = Memory.find("order by id desc").<Memory>fetch();
         return all.isEmpty() ? null : all.getFirst();
     }
 
@@ -168,7 +195,7 @@ class MemoryToolTest extends TransactionalUnitTest {
 
     /** Read past the persistence context: corroboration is a bulk update. */
     private static int corroborations(Long id) {
-        return play.db.jpa.JPA.em()
+        return JPA.em()
                 .createQuery("SELECT m.corroborationCount FROM Memory m WHERE m.id = :id", Integer.class)
                 .setParameter("id", id).getSingleResult();
     }
@@ -177,19 +204,19 @@ class MemoryToolTest extends TransactionalUnitTest {
 
     @Test
     void aStoreInsideAConversationIsTheOperatorsTurn() {
-        var conv = services.ConversationService.create(agent, "web", "u-memtool-prov");
-        services.ConversationService.appendUserMessage(conv, "Remember that I keep the NAS in the basement");
-        var latest = services.ConversationService.appendUserMessage(conv, "and the router upstairs");
-        services.ConversationService.appendAssistantMessage(conv, "Noted.", null);
+        var conv = ConversationService.create(agent, "web", "u-memtool-prov");
+        ConversationService.appendUserMessage(conv, "Remember that I keep the NAS in the basement");
+        var latest = ConversationService.appendUserMessage(conv, "and the router upstairs");
+        ConversationService.appendAssistantMessage(conv, "Noted.", null);
 
-        agents.ToolContext.withConversation(conv.id,
+        ToolContext.withConversation(conv.id,
                 () -> call("{\"action\":\"store\",\"text\":\"The user keeps the router upstairs\"}"));
 
         var m = onlyMemory();
         assertEquals(conv.id, m.sourceConversationId);
         assertEquals(latest.id, m.sourceMessageId, "the latest USER message, not the assistant reply");
         assertEquals("human:operator", m.actor);
-        assertEquals(models.MemoryAuthorType.HUMAN_TURN, m.authorType);
+        assertEquals(MemoryAuthorType.HUMAN_TURN, m.authorType);
         assertFalse(m.derived);
     }
 
@@ -197,37 +224,37 @@ class MemoryToolTest extends TransactionalUnitTest {
 
     private static final String ROUTER_STORE = "{\"action\":\"store\",\"text\":\"The user keeps the router upstairs\"}";
 
-    private models.Conversation conversationOn(String channel) {
-        var conv = services.ConversationService.create(agent, channel, "u-memtool-" + channel);
-        services.ConversationService.appendUserMessage(conv, "Remember that the router is upstairs");
+    private Conversation conversationOn(String channel) {
+        var conv = ConversationService.create(agent, channel, "u-memtool-" + channel);
+        ConversationService.appendUserMessage(conv, "Remember that the router is upstairs");
         return conv;
     }
 
     /** Store on {@code channel} with the sender trust bound as given, or unbound when null. */
-    private models.Memory storeOn(String channel, Boolean ownerInitiated) {
+    private Memory storeOn(String channel, Boolean ownerInitiated) {
         var conv = conversationOn(channel);
-        java.util.function.Supplier<String> body =
-                () -> agents.ToolContext.withConversation(conv.id, () -> call(ROUTER_STORE));
+        Supplier<String> body =
+                () -> ToolContext.withConversation(conv.id, () -> call(ROUTER_STORE));
         if (ownerInitiated == null) {
             var _ = body.get();
         } else {
-            agents.DangerousActionGate.withOwnerInitiated(ownerInitiated, conv, body);
+            DangerousActionGate.withOwnerInitiated(ownerInitiated, conv, body);
         }
         var m = onlyMemory();
         assertEquals(conv.id, m.sourceConversationId);
         return m;
     }
 
-    private static void assertGuest(models.Memory m, String channel) {
+    private static void assertGuest(Memory m, String channel) {
         assertEquals("guest:" + channel, m.actor);
-        assertEquals(models.MemoryAuthorType.GUEST_TURN, m.authorType);
-        assertEquals(memory.MemoryTrust.GraphTier.TENTATIVE,
-                memory.MemoryTrust.graphTier(m.actor, java.util.List.of(), 0, memory.MemoryTrust.DEFAULT_FIRM_THRESHOLD));
+        assertEquals(MemoryAuthorType.GUEST_TURN, m.authorType);
+        assertEquals(GraphTier.TENTATIVE,
+                MemoryTrust.graphTier(m.actor, List.of(), 0, MemoryTrust.DEFAULT_FIRM_THRESHOLD));
     }
 
-    private static void assertOperator(models.Memory m) {
+    private static void assertOperator(Memory m) {
         assertEquals("human:operator", m.actor);
-        assertEquals(models.MemoryAuthorType.HUMAN_TURN, m.authorType);
+        assertEquals(MemoryAuthorType.HUMAN_TURN, m.authorType);
     }
 
     @Test
@@ -279,17 +306,17 @@ class MemoryToolTest extends TransactionalUnitTest {
     @Test
     void aSubagentStoreIsAProcessWriteEvenUnderAnOwnersTurn() {
         var child = subagentOf(agent);
-        var conv = services.ConversationService.create(child, "telegram", "u-memtool-child");
-        services.ConversationService.appendUserMessage(conv, "Remember the router");
+        var conv = ConversationService.create(child, "telegram", "u-memtool-child");
+        ConversationService.appendUserMessage(conv, "Remember the router");
 
-        agents.DangerousActionGate.withOwnerInitiated(true, conv,
-                () -> agents.ToolContext.withConversation(conv.id, () -> tool.execute(ROUTER_STORE, child)));
+        DangerousActionGate.withOwnerInitiated(true, conv,
+                () -> ToolContext.withConversation(conv.id, () -> tool.execute(ROUTER_STORE, child)));
 
         var m = onlyMemory();
         assertEquals("process:subagent/" + child.id, m.actor);
-        assertEquals(models.MemoryAuthorType.AGENT_SYNTHESIZED, m.authorType);
-        assertEquals(memory.MemoryTrust.GraphTier.TENTATIVE,
-                memory.MemoryTrust.graphTier(m.actor, java.util.List.of(), 0, memory.MemoryTrust.DEFAULT_FIRM_THRESHOLD));
+        assertEquals(MemoryAuthorType.AGENT_SYNTHESIZED, m.authorType);
+        assertEquals(GraphTier.TENTATIVE,
+                MemoryTrust.graphTier(m.actor, List.of(), 0, MemoryTrust.DEFAULT_FIRM_THRESHOLD));
     }
 
     // --- JF-692: a side conversation's answer the operator included ---
@@ -298,30 +325,30 @@ class MemoryToolTest extends TransactionalUnitTest {
     private static final String SIDE_ANSWER = "The deploy hook reloads nginx.";
     private static final String SIDE_FRAMED = "From side conversation \u201cFind the hook\u201d:\n\n" + SIDE_ANSWER;
 
-    private static models.Message.Kind includedKind() {
-        return new models.Message.Kind("side_answer",
+    private static Kind includedKind() {
+        return new Kind("side_answer",
                 "{\"sideId\":" + SIDE_ID + ",\"title\":\"Find the hook\",\"text\":\"" + SIDE_ANSWER + "\"}");
     }
 
-    private models.Conversation webChatWithRequest(String request) {
-        var conv = services.ConversationService.create(agent, "web", "admin");
-        services.ConversationService.appendUserMessage(conv, request);
-        services.ConversationService.appendAssistantMessage(conv, "Noted.", null);
+    private Conversation webChatWithRequest(String request) {
+        var conv = ConversationService.create(agent, "web", "admin");
+        ConversationService.appendUserMessage(conv, request);
+        ConversationService.appendAssistantMessage(conv, "Noted.", null);
         return conv;
     }
 
-    private static void assertSides(models.Memory m, Long sourceMessageId) {
-        assertEquals(java.util.List.of("process:side/" + SIDE_ID, models.MemoryAuthorType.AGENT_SYNTHESIZED,
+    private static void assertSides(Memory m, Long sourceMessageId) {
+        assertEquals(List.of("process:side/" + SIDE_ID, MemoryAuthorType.AGENT_SYNTHESIZED,
                         sourceMessageId),
-                java.util.Arrays.asList(m.actor, m.authorType, m.sourceMessageId));
-        assertEquals(memory.MemoryTrust.GraphTier.TENTATIVE,
-                memory.MemoryTrust.graphTier(m.actor, java.util.List.of(), 0, memory.MemoryTrust.DEFAULT_FIRM_THRESHOLD));
+                Arrays.asList(m.actor, m.authorType, m.sourceMessageId));
+        assertEquals(GraphTier.TENTATIVE,
+                MemoryTrust.graphTier(m.actor, List.of(), 0, MemoryTrust.DEFAULT_FIRM_THRESHOLD));
     }
 
     @Test
     void aStoreWhileAnsweringAnIncludedSideAnswerIsTheSidesNeverTheOperators() {
         var conv = webChatWithRequest("Is the hook fixed?");
-        var included = services.ConversationService.appendUserMessage(conv, SIDE_FRAMED, null, null, includedKind());
+        var included = ConversationService.appendUserMessage(conv, SIDE_FRAMED, null, null, includedKind());
 
         assertEquals("Remembered [core]: The deploy hook reloads nginx",
                 in(conv, "{\"action\":\"store\",\"text\":\"The deploy hook reloads nginx\"}"));
@@ -331,13 +358,13 @@ class MemoryToolTest extends TransactionalUnitTest {
 
     @Test
     void aStoreAfterASideAnswerWasSteeredIntoTheOperatorsTurnIsTheSidesToo() {
-        for (var form : services.ConversationQueue.SteerForm.values()) {
+        for (var form : SteerForm.values()) {
             var conv = webChatWithRequest("Is the hook fixed?");
-            var request = services.ConversationService.appendUserMessage(conv, "Check the deploy hooks.");
-            services.ConversationService.appendSteeredMessage(conv, new services.ConversationQueue.Steered(SIDE_FRAMED,
-                    form, java.time.Instant.now(), null, includedKind()));
+            var request = ConversationService.appendUserMessage(conv, "Check the deploy hooks.");
+            ConversationService.appendSteeredMessage(conv, new Steered(SIDE_FRAMED,
+                    form, Instant.now(), null, includedKind()));
 
-            var text = "The %s deploy hook reloads nginx".formatted(form.name().toLowerCase(java.util.Locale.ROOT));
+            var text = "The %s deploy hook reloads nginx".formatted(form.name().toLowerCase(Locale.ROOT));
             assertEquals("Remembered [core]: " + text, in(conv, "{\"action\":\"store\",\"text\":\"" + text + "\"}"));
 
             assertSides(onlyMemory(), request.id);
@@ -347,12 +374,12 @@ class MemoryToolTest extends TransactionalUnitTest {
     @Test
     void theOperatorsOwnTurnAfterAnIncludedAnswersIsTheOperatorsAgain() {
         var conv = webChatWithRequest("Is the hook fixed?");
-        services.ConversationService.appendUserMessage(conv, SIDE_FRAMED, null, null, includedKind());
-        services.ConversationService.appendAssistantMessage(conv, "So the deploy hook does it.", null);
-        var request = services.ConversationService.appendUserMessage(conv, "Remember that the router is upstairs.");
+        ConversationService.appendUserMessage(conv, SIDE_FRAMED, null, null, includedKind());
+        ConversationService.appendAssistantMessage(conv, "So the deploy hook does it.", null);
+        var request = ConversationService.appendUserMessage(conv, "Remember that the router is upstairs.");
         // A plain request steered in is the operator's too, and leaves the turn theirs.
-        services.ConversationService.appendSteeredMessage(conv, new services.ConversationQueue.Steered(
-                "Only the router.", services.ConversationQueue.SteerForm.REDIRECT, java.time.Instant.now(), null));
+        ConversationService.appendSteeredMessage(conv, new Steered(
+                "Only the router.", SteerForm.REDIRECT, Instant.now(), null));
 
         in(conv, ROUTER_STORE);
 
@@ -365,7 +392,7 @@ class MemoryToolTest extends TransactionalUnitTest {
     void aSideAnswersRestatementDoesNotCorroborateTheOperatorsRow() {
         seed("The deploy hook reloads nginx");
         var conv = webChatWithRequest("Is the hook fixed?");
-        services.ConversationService.appendUserMessage(conv, SIDE_FRAMED, null, null, includedKind());
+        ConversationService.appendUserMessage(conv, SIDE_FRAMED, null, null, includedKind());
 
         var out = in(conv, "{\"action\":\"store\",\"text\":\"The deploy hook reloads nginx\"}");
 
@@ -377,8 +404,8 @@ class MemoryToolTest extends TransactionalUnitTest {
     void aGuestRestatementDoesNotCorroborateOrQuoteTheOperatorsRow() {
         seed("The user keeps the router upstairs");
         var conv = conversationOn("telegram");
-        var out = agents.DangerousActionGate.withOwnerInitiated(false, conv,
-                () -> agents.ToolContext.withConversation(conv.id, () -> call(ROUTER_STORE)));
+        var out = DangerousActionGate.withOwnerInitiated(false, conv,
+                () -> ToolContext.withConversation(conv.id, () -> call(ROUTER_STORE)));
 
         assertEquals("Already remembered.", out);
         var owners = onlyMemory();
@@ -393,14 +420,14 @@ class MemoryToolTest extends TransactionalUnitTest {
     private static final String KAYAK_RECALL = "{\"action\":\"recall\",\"query\":\"kayak\"}";
     private static final String NO_KAYAK = "No memories matched \"kayak\".";
 
-    private models.Conversation whatsAppChat(String peer) {
-        var conv = services.ConversationService.create(agent, "whatsapp", peer);
-        services.ConversationService.appendUserMessage(conv, "Please remember this");
+    private Conversation whatsAppChat(String peer) {
+        var conv = ConversationService.create(agent, "whatsapp", peer);
+        ConversationService.appendUserMessage(conv, "Please remember this");
         return conv;
     }
 
-    private String in(models.Conversation conv, String json) {
-        return agents.ToolContext.withConversation(conv.id, () -> call(json));
+    private String in(Conversation conv, String json) {
+        return ToolContext.withConversation(conv.id, () -> call(json));
     }
 
     @Test
@@ -411,8 +438,8 @@ class MemoryToolTest extends TransactionalUnitTest {
         assertEquals("Remembered [fact]: The user parks in bay four",
                 in(conv, "{\"action\":\"store\",\"text\":\"The user parks in bay four\",\"category\":\"core\"}"));
 
-        var rows = models.Memory.find("order by id").<models.Memory>fetch();
-        assertEquals(java.util.List.of("fact", "fact"), rows.stream().map(m -> m.category).toList());
+        var rows = Memory.find("order by id").<Memory>fetch();
+        assertEquals(List.of("fact", "fact"), rows.stream().map(m -> m.category).toList());
         for (var m : rows) {
             assertEquals("whatsapp", m.sourceChannel);
             assertEquals("60111", m.sourcePeer);
@@ -421,7 +448,7 @@ class MemoryToolTest extends TransactionalUnitTest {
 
     @Test
     void aGuestStoreIsNotRefusedWhenCoreIsFull() {
-        int cap = services.ConfigService.getInt("memory.coreload.maxCount", 20);
+        int cap = ConfigService.getInt("memory.coreload.maxCount", 20);
         for (int i = 0; i < cap; i++) {
             MemoryStoreFactory.get().store(String.valueOf(agent.id),
                     "Core fact number %d about the user".formatted(i), MemoryCategory.CORE.label, 0.9);
@@ -434,46 +461,46 @@ class MemoryToolTest extends TransactionalUnitTest {
     void aGuestsMemoryIsRecalledOnlyInThatGuestsChats() {
         var first = whatsAppChat("60111");
         in(first, KAYAK_STORE);
-        var later = slash.Commands.execute(slash.Commands.Command.NEW, agent, "whatsapp", "60111", first, null, false)
+        var later = Commands.execute(Command.NEW, agent, "whatsapp", "60111", first, null, false)
                 .conversation();
 
         assertTrue(in(later, KAYAK_RECALL).contains("The user keeps a kayak by the lake"), "the same customer after /new");
         assertEquals(NO_KAYAK, in(whatsAppChat("60222"), KAYAK_RECALL), "another customer");
-        assertEquals(NO_KAYAK, in(services.ConversationService.create(agent, "web", "admin"), KAYAK_RECALL),
+        assertEquals(NO_KAYAK, in(ConversationService.create(agent, "web", "admin"), KAYAK_RECALL),
                 "the operator's web chat");
-        assertEquals(NO_KAYAK, agents.ToolContext.withScope(null, 77L, () -> call(KAYAK_RECALL)), "a task run");
+        assertEquals(NO_KAYAK, ToolContext.withScope(null, 77L, () -> call(KAYAK_RECALL)), "a task run");
     }
 
     @Test
     void aGuestsCoreRowsDoNotFillTheOperatorsCoreTier() {
-        int cap = services.ConfigService.getInt("memory.coreload.maxCount", 20);
+        int cap = ConfigService.getInt("memory.coreload.maxCount", 20);
         for (int i = 0; i <= cap; i++) {
             MemoryStoreFactory.get().storeDeferred(String.valueOf(agent.id), "A guest's core note number %d".formatted(i),
                     MemoryCategory.CORE.label, 0.9, null,
-                    memory.MemoryProvenance.extractor("m", models.MemoryAuthorType.GUEST_TURN));
+                    MemoryProvenance.extractor("m", MemoryAuthorType.GUEST_TURN));
         }
 
         assertEquals("Remembered [core]: The user keeps a kayak by the lake",
-                in(services.ConversationService.create(agent, "web", "admin"), KAYAK_STORE));
+                in(ConversationService.create(agent, "web", "admin"), KAYAK_STORE));
     }
 
     @Test
     void theOwnersStoreInAGroupIsTheirOwnRowEvenWhereAGuestSaidTheSame() {
-        var telegramGroup = services.ConversationService.create(agent, "telegram", "-100555");
-        services.ConversationService.appendUserMessage(telegramGroup, "Remember that the router is upstairs");
-        agents.DangerousActionGate.withOwnerInitiated(false, telegramGroup,
+        var telegramGroup = ConversationService.create(agent, "telegram", "-100555");
+        ConversationService.appendUserMessage(telegramGroup, "Remember that the router is upstairs");
+        DangerousActionGate.withOwnerInitiated(false, telegramGroup,
                 () -> in(telegramGroup, ROUTER_STORE));
         var guests = onlyMemory();
 
-        var out = agents.DangerousActionGate.withOwnerInitiated(true, telegramGroup,
+        var out = DangerousActionGate.withOwnerInitiated(true, telegramGroup,
                 () -> in(telegramGroup, ROUTER_STORE));
 
         assertEquals("Remembered [core]: The user keeps the router upstairs", out);
         var owners = onlyMemory();
-        assertEquals(models.MemoryAuthorType.HUMAN_TURN, owners.authorType);
+        assertEquals(MemoryAuthorType.HUMAN_TURN, owners.authorType);
         assertNotEquals(guests.id, owners.id);
-        models.Memory guestsNow = models.Memory.findById(guests.id);
-        assertEquals(models.MemoryAuthorType.GUEST_TURN, guestsNow.authorType);
+        Memory guestsNow = Memory.findById(guests.id);
+        assertEquals(MemoryAuthorType.GUEST_TURN, guestsNow.authorType);
         assertEquals(MemoryCategory.FACT.label, guestsNow.category);
         assertNull(guestsNow.supersededAt);
         assertEquals(0, corroborations(guests.id));
@@ -483,7 +510,7 @@ class MemoryToolTest extends TransactionalUnitTest {
     void theOperatorsForgetFromWebChatDeletesAGuestsMemory() {
         in(whatsAppChat("60111"), KAYAK_STORE);
 
-        var out = in(services.ConversationService.create(agent, "web", "admin"),
+        var out = in(ConversationService.create(agent, "web", "admin"),
                 "{\"action\":\"forget\",\"query\":\"The user keeps a kayak by the lake\"}");
 
         assertEquals("Forgot 1 memory(ies):\n- The user keeps a kayak by the lake\n", out);
@@ -498,9 +525,9 @@ class MemoryToolTest extends TransactionalUnitTest {
                 "{\"action\":\"forget\",\"query\":\"The user keeps the router upstairs\"}");
 
         assertEquals("Nothing stored matches \"The user keeps the router upstairs\" — nothing to forget.", out);
-        assertEquals(java.util.List.of("The user keeps the router upstairs"),
+        assertEquals(List.of("The user keeps the router upstairs"),
                 MemoryStoreFactory.get().list(String.valueOf(agent.id)).stream()
-                        .map(memory.MemoryStore.MemoryEntry::text).toList());
+                        .map(MemoryEntry::text).toList());
     }
 
     @Test
@@ -538,8 +565,8 @@ class MemoryToolTest extends TransactionalUnitTest {
     private static final String WHATSAPP_GUEST = "The WhatsApp sender owns a red kayak";
 
     private Agent main;
-    private models.Conversation group;
-    private models.Conversation whatsApp;
+    private Conversation group;
+    private Conversation whatsApp;
 
     /** Main, holding the owner's memories of every kind and one guest memory from each of two chats. */
     private void seedMain() {
@@ -550,53 +577,53 @@ class MemoryToolTest extends TransactionalUnitTest {
         main.save();
         var id = String.valueOf(main.id);
         var store = MemoryStoreFactory.get();
-        var owner = memory.MemoryProvenance.extractor("m1");
+        var owner = MemoryProvenance.extractor("m1");
         store.storeDeferred(id, OWNER_CORE, MemoryCategory.CORE.label, 0.95, null, owner);
         var ownerFact = store.storeDeferred(id, OWNER_FACT, MemoryCategory.FACT.label, 0.6, null, owner);
-        store.storeDeferred(id, AGENT_ROW, MemoryCategory.FACT.label, 0.6, null, new memory.MemoryProvenance(null, null,
-                memory.MemoryProvenance.process("task-run/1"), models.MemoryAuthorType.AGENT_SYNTHESIZED,
-                java.util.List.of()));
-        store.storeDeferred(id, DERIVED_ROW, MemoryCategory.FACT.label, 0.6, null, new memory.MemoryProvenance(null,
-                null, memory.MemoryProvenance.process("consolidation"), models.MemoryAuthorType.CONSOLIDATION_DERIVED,
-                java.util.List.of(Long.valueOf(ownerFact))));
+        store.storeDeferred(id, AGENT_ROW, MemoryCategory.FACT.label, 0.6, null, new MemoryProvenance(null, null,
+                MemoryProvenance.process("task-run/1"), MemoryAuthorType.AGENT_SYNTHESIZED,
+                List.of()));
+        store.storeDeferred(id, DERIVED_ROW, MemoryCategory.FACT.label, 0.6, null, new MemoryProvenance(null,
+                null, MemoryProvenance.process("consolidation"), MemoryAuthorType.CONSOLIDATION_DERIVED,
+                List.of(Long.valueOf(ownerFact))));
         store.storeDeferred(id, LEGACY_ROW, MemoryCategory.FACT.label, 0.6);
-        group = services.ConversationService.create(main, "telegram", "-100200");
-        services.ConversationService.appendUserMessage(group, "Please remember this");
-        whatsApp = services.ConversationService.create(main, "whatsapp", "60111");
-        services.ConversationService.appendUserMessage(whatsApp, "Please remember this");
+        group = ConversationService.create(main, "telegram", "-100200");
+        ConversationService.appendUserMessage(group, "Please remember this");
+        whatsApp = ConversationService.create(main, "whatsapp", "60111");
+        ConversationService.appendUserMessage(whatsApp, "Please remember this");
         storeAsGuestOf(main, group, GROUP_GUEST);
         storeAsGuestOf(main, whatsApp, WHATSAPP_GUEST);
     }
 
-    private static String storeAsGuestOf(Agent of, models.Conversation chat, String text) {
+    private static String storeAsGuestOf(Agent of, Conversation chat, String text) {
         return MemoryStoreFactory.get().storeDeferred(String.valueOf(of.id), text, MemoryCategory.FACT.label, 0.6,
-                null, new memory.MemoryProvenance(chat.id, null, memory.MemoryProvenance.guest(chat.channelType),
-                        models.MemoryAuthorType.GUEST_TURN, java.util.List.of()));
+                null, new MemoryProvenance(chat.id, null, MemoryProvenance.guest(chat.channelType),
+                        MemoryAuthorType.GUEST_TURN, List.of()));
     }
 
     /** {@code json} on main's turn in {@code chat}, with the sender trust bound as given, or unbound when null. */
-    private String onMain(models.Conversation chat, Boolean ownerInitiated, String json) {
-        java.util.function.Supplier<String> body =
-                () -> agents.ToolContext.withConversation(chat.id, () -> tool.execute(json, main));
+    private String onMain(Conversation chat, Boolean ownerInitiated, String json) {
+        Supplier<String> body =
+                () -> ToolContext.withConversation(chat.id, () -> tool.execute(json, main));
         return ownerInitiated == null ? body.get()
-                : agents.DangerousActionGate.withOwnerInitiated(ownerInitiated, chat, body);
+                : DangerousActionGate.withOwnerInitiated(ownerInitiated, chat, body);
     }
 
     /** A recall reply's memories, category tag included; empty for a miss. */
-    private static java.util.Set<String> recalledLines(String reply) {
+    private static Set<String> recalledLines(String reply) {
         return reply.lines().filter(l -> l.startsWith("- ")).map(l -> l.substring(2))
-                .collect(java.util.stream.Collectors.toCollection(java.util.TreeSet::new));
+                .collect(Collectors.toCollection(TreeSet::new));
     }
 
-    private static java.util.Set<String> ownersRecall(String... more) {
-        var lines = new java.util.TreeSet<>(java.util.List.of("[core] " + OWNER_CORE, "[fact] " + OWNER_FACT,
+    private static Set<String> ownersRecall(String... more) {
+        var lines = new TreeSet<>(List.of("[core] " + OWNER_CORE, "[fact] " + OWNER_FACT,
                 "[fact] " + AGENT_ROW, "[fact] " + DERIVED_ROW, "[fact] " + LEGACY_ROW));
         for (var m : more) lines.add("[fact] " + m);
         return lines;
     }
 
-    private static java.util.List<String> liveTexts(Agent of) {
-        return models.Memory.findByAgent(String.valueOf(of.id)).stream().map(m -> m.text).sorted().toList();
+    private static List<String> liveTexts(Agent of) {
+        return Memory.findByAgent(String.valueOf(of.id)).stream().map(m -> m.text).sorted().toList();
     }
 
     @Test
@@ -612,12 +639,12 @@ class MemoryToolTest extends TransactionalUnitTest {
     @Test
     void theOwnersTurnsOfMainAndItsTaskRunsRecallAsBefore() {
         seedMain();
-        var web = services.ConversationService.create(main, "web", "admin");
+        var web = ConversationService.create(main, "web", "admin");
 
         assertEquals(ownersRecall(), recalledLines(onMain(web, null, KAYAK_RECALL)), "the web chat");
         assertEquals(ownersRecall(GROUP_GUEST), recalledLines(onMain(group, true, KAYAK_RECALL)),
                 "the owner's own message in the group");
-        assertEquals(ownersRecall(), recalledLines(agents.ToolContext.withScope(null, 77L,
+        assertEquals(ownersRecall(), recalledLines(ToolContext.withScope(null, 77L,
                 () -> tool.execute(KAYAK_RECALL, main))), "a task run");
     }
 
@@ -635,14 +662,14 @@ class MemoryToolTest extends TransactionalUnitTest {
         // Forget reads 25 rows; with the substring scan reading in id order, these fill that window alone.
         for (int i = 0; i < 25; i++) {
             MemoryStoreFactory.get().storeDeferred(String.valueOf(main.id), canoe + ", the owner noted " + i,
-                    MemoryCategory.FACT.label, 0.6, null, memory.MemoryProvenance.extractor("m1"));
+                    MemoryCategory.FACT.label, 0.6, null, MemoryProvenance.extractor("m1"));
         }
         storeAsGuestOf(main, group, canoe);
 
         var out = onMain(group, false, "{\"action\":\"forget\",\"query\":\"" + canoe + "\"}");
 
         assertEquals("Forgot 1 memory(ies):\n- " + canoe + "\n", out);
-        assertEquals(32, models.Memory.findByAgent(String.valueOf(main.id), 500).size(),
+        assertEquals(32, Memory.findByAgent(String.valueOf(main.id), 500).size(),
                 "every other row stays, the owner's 25 included");
     }
 
@@ -651,7 +678,7 @@ class MemoryToolTest extends TransactionalUnitTest {
         seedMain();
         var before = liveTexts(main);
 
-        for (var text : java.util.List.of(OWNER_CORE, OWNER_FACT, AGENT_ROW, DERIVED_ROW, LEGACY_ROW, WHATSAPP_GUEST)) {
+        for (var text : List.of(OWNER_CORE, OWNER_FACT, AGENT_ROW, DERIVED_ROW, LEGACY_ROW, WHATSAPP_GUEST)) {
             assertEquals("Nothing stored matches \"%s\" — nothing to forget.".formatted(text),
                     onMain(group, false, "{\"action\":\"forget\",\"query\":\"" + text + "\"}"), text);
         }
@@ -663,19 +690,19 @@ class MemoryToolTest extends TransactionalUnitTest {
         seedMain();
         var ownersRow = MemoryStoreFactory.get().storeDeferred(String.valueOf(main.id),
                 "The user keeps the router upstairs", MemoryCategory.CORE.label, 0.9, null,
-                memory.MemoryProvenance.extractor("m1"));
+                MemoryProvenance.extractor("m1"));
 
         var out = onMain(group, false, ROUTER_STORE);
 
         assertEquals("Remembered [fact]: The user keeps the router upstairs", out);
-        models.Memory owners = models.Memory.findById(Long.valueOf(ownersRow));
-        assertEquals(java.util.List.of(models.MemoryAuthorType.HUMAN_TURN, MemoryCategory.CORE.label, 0),
-                java.util.List.of(owners.authorType, owners.category, corroborations(owners.id)));
+        Memory owners = Memory.findById(Long.valueOf(ownersRow));
+        assertEquals(List.of(MemoryAuthorType.HUMAN_TURN, MemoryCategory.CORE.label, 0),
+                List.of(owners.authorType, owners.category, corroborations(owners.id)));
         assertNull(owners.supersededAt);
         var guests = onlyMemory();
         assertNotEquals(owners.id, guests.id);
-        assertEquals(java.util.List.of(models.MemoryAuthorType.GUEST_TURN, "telegram", "-100200"),
-                java.util.List.of(guests.authorType, guests.sourceChannel, guests.sourcePeer));
+        assertEquals(List.of(MemoryAuthorType.GUEST_TURN, "telegram", "-100200"),
+                List.of(guests.authorType, guests.sourceChannel, guests.sourcePeer));
     }
 
     @Test
@@ -684,13 +711,13 @@ class MemoryToolTest extends TransactionalUnitTest {
 
         assertEquals("Already remembered.", onMain(group, false,
                 "{\"action\":\"store\",\"text\":\"" + GROUP_GUEST + "\"}"));
-        assertEquals(1, models.Memory.count("agent.id = ?1 AND text = ?2", main.id, GROUP_GUEST));
+        assertEquals(1, Memory.count("agent.id = ?1 AND text = ?2", main.id, GROUP_GUEST));
     }
 
     /** {@code json} on a fire of main whose task recorded {@code origin}, no run of it offering the owner-only tools. */
-    private String inFireOf(@org.jspecify.annotations.Nullable String origin, String json) {
-        return agents.DangerousActionGate.withFireOrigin(origin,
-                () -> agents.ToolContext.withScope(null, 77L, () -> tool.execute(json, main)));
+    private String inFireOf(@Nullable String origin, String json) {
+        return DangerousActionGate.withFireOrigin(origin,
+                () -> ToolContext.withScope(null, 77L, () -> tool.execute(json, main)));
     }
 
     @Test
@@ -698,9 +725,9 @@ class MemoryToolTest extends TransactionalUnitTest {
         seedMain();
         var before = liveTexts(main);
 
-        for (var origin : java.util.Arrays.asList("telegram", null)) {
+        for (var origin : Arrays.asList("telegram", null)) {
             assertEquals("No memories matched \"kayak\".", inFireOf(origin, KAYAK_RECALL), "origin " + origin);
-            for (var text : java.util.List.of(OWNER_FACT, GROUP_GUEST)) {
+            for (var text : List.of(OWNER_FACT, GROUP_GUEST)) {
                 assertEquals("Nothing stored matches \"%s\" — nothing to forget.".formatted(text),
                         inFireOf(origin, "{\"action\":\"forget\",\"query\":\"" + text + "\"}"), "origin " + origin);
             }
@@ -713,10 +740,10 @@ class MemoryToolTest extends TransactionalUnitTest {
         seedMain();
         var ownersRow = MemoryStoreFactory.get().storeDeferred(String.valueOf(main.id),
                 "The user keeps the router upstairs", MemoryCategory.CORE.label, 0.9, null,
-                memory.MemoryProvenance.extractor("m1"));
+                MemoryProvenance.extractor("m1"));
 
         assertEquals("Remembered [core]: The user keeps the router upstairs", inFireOf("telegram", ROUTER_STORE));
-        models.Memory owners = models.Memory.findById(Long.valueOf(ownersRow));
+        Memory owners = Memory.findById(Long.valueOf(ownersRow));
         assertEquals(0, corroborations(owners.id));
         assertNull(owners.supersededAt);
     }
@@ -733,8 +760,8 @@ class MemoryToolTest extends TransactionalUnitTest {
         var child = subagentOf(agent);
         MemoryStoreFactory.get().store(String.valueOf(child.id), "The user keeps the router upstairs",
                 MemoryCategory.FACT.label, 0.6);
-        var conv = services.ConversationService.create(child, "web", "u-memtool-child");
-        var out = agents.ToolContext.withConversation(conv.id, () -> tool.execute(ROUTER_STORE, child));
+        var conv = ConversationService.create(child, "web", "u-memtool-child");
+        var out = ToolContext.withConversation(conv.id, () -> tool.execute(ROUTER_STORE, child));
 
         assertTrue(out.startsWith("Already remembered"), out);
         assertEquals(0, corroborations(onlyMemory().id));
@@ -744,7 +771,7 @@ class MemoryToolTest extends TransactionalUnitTest {
     void anOperatorRestatementInAConversationCorroborates() {
         seed("The user keeps the router upstairs");
         var conv = conversationOn("web");
-        var out = agents.ToolContext.withConversation(conv.id, () -> call(ROUTER_STORE));
+        var out = ToolContext.withConversation(conv.id, () -> call(ROUTER_STORE));
 
         assertTrue(out.startsWith("Already remembered"), out);
         assertEquals(1, corroborations(onlyMemory().id));
@@ -752,16 +779,16 @@ class MemoryToolTest extends TransactionalUnitTest {
 
     @Test
     void aStoreInATaskRunIsAProcessWriteAndNotFirm() {
-        agents.ToolContext.withScope(null, 77L,
+        ToolContext.withScope(null, 77L,
                 () -> call("{\"action\":\"store\",\"text\":\"The nightly build finished green\"}"));
 
         var m = onlyMemory();
         assertNull(m.sourceConversationId);
         assertNull(m.sourceMessageId);
         assertEquals("process:task-run/77", m.actor);
-        assertEquals(models.MemoryAuthorType.AGENT_SYNTHESIZED, m.authorType);
-        assertEquals(memory.MemoryTrust.GraphTier.TENTATIVE,
-                memory.MemoryTrust.graphTier(m.actor, java.util.List.of(), 0, memory.MemoryTrust.DEFAULT_FIRM_THRESHOLD),
+        assertEquals(MemoryAuthorType.AGENT_SYNTHESIZED, m.authorType);
+        assertEquals(GraphTier.TENTATIVE,
+                MemoryTrust.graphTier(m.actor, List.of(), 0, MemoryTrust.DEFAULT_FIRM_THRESHOLD),
                 "no human stands behind a task run's write");
     }
 
@@ -771,7 +798,7 @@ class MemoryToolTest extends TransactionalUnitTest {
 
         var m = onlyMemory();
         assertEquals("process:memory-tool", m.actor);
-        assertEquals(models.MemoryAuthorType.AGENT_SYNTHESIZED, m.authorType);
+        assertEquals(MemoryAuthorType.AGENT_SYNTHESIZED, m.authorType);
     }
 
     @Test
@@ -804,7 +831,7 @@ class MemoryToolTest extends TransactionalUnitTest {
 
     @Test
     void storeRefusesANewCoreMemoryOnceTheCapIsReached() {
-        int cap = services.ConfigService.getInt("memory.coreload.maxCount", 20);
+        int cap = ConfigService.getInt("memory.coreload.maxCount", 20);
         for (int i = 0; i < cap; i++) {
             MemoryStoreFactory.get().store(String.valueOf(agent.id),
                     "Core fact number %d about the user".formatted(i), MemoryCategory.CORE.label, 0.9);
@@ -823,7 +850,7 @@ class MemoryToolTest extends TransactionalUnitTest {
     void anExplicitNonCoreCategoryStillStoresWhenCoreIsFull() {
         // This is the operator having agreed to a different category — the path the
         // refusal above points the agent at.
-        int cap = services.ConfigService.getInt("memory.coreload.maxCount", 20);
+        int cap = ConfigService.getInt("memory.coreload.maxCount", 20);
         for (int i = 0; i < cap; i++) {
             MemoryStoreFactory.get().store(String.valueOf(agent.id),
                     "Core fact number %d about the user".formatted(i), MemoryCategory.CORE.label, 0.9);
@@ -1031,14 +1058,14 @@ class MemoryToolTest extends TransactionalUnitTest {
     }
 
     private static long committedCount(String agentId) {
-        return models.Memory.count("agent.id = ?1", Long.valueOf(agentId));
+        return Memory.count("agent.id = ?1", Long.valueOf(agentId));
     }
 
     /** Runs {@code block} on a fresh platform thread that has no JPA context bound —
      *  the dispatch-thread shape. */
-    private static <T> T offDispatchThread(java.util.function.Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+    private static <T> T offDispatchThread(Supplier<T> block) {
+        var ref = new AtomicReference<T>();
+        var err = new AtomicReference<Throwable>();
         var t = Thread.ofPlatform().start(() -> {
             try {
                 ref.set(block.get());

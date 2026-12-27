@@ -1,5 +1,6 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.security.auth.module.UnixSystem;
 import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -71,7 +72,7 @@ class MainFenceLandlockTest extends TransactionalUnitTest {
     private static final int ALLOW = 0x7fff0000;
 
     private static final boolean ROOT = OS.LINUX.isCurrentOs()
-            && new com.sun.security.auth.module.UnixSystem().getUid() == 0;
+            && new UnixSystem().getUid() == 0;
     private static final List<String> SANDBOX = HarnessSandbox.mainFenceLandlockProbe(ROOT);
 
     private final List<Process> started = new ArrayList<>();

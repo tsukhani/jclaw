@@ -14,11 +14,15 @@ import services.Tx;
 import services.WorkspaceFiles;
 import utils.AppClock;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Comparator;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * JF-136: the prompt carries only an approved version of each persona file. JClaw's own writes and the operator's
@@ -279,18 +283,18 @@ class PersonaFileApprovalsTest extends TransactionalUnitTest {
     private static Agent newAgent(String name) {
         try {
             clearWorkspace(name);
-        } catch (java.io.IOException e) {
-            throw new java.io.UncheckedIOException(e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
         return AgentService.create(name, "approvals-provider", "approvals-model");
     }
 
     /** A workspace left by an earlier run of the same test would be approved as found, so each agent starts clean. */
-    private static void clearWorkspace(String name) throws java.io.IOException {
+    private static void clearWorkspace(String name) throws IOException {
         var dir = AgentService.workspacePath(name);
-        if (!java.nio.file.Files.exists(dir)) return;
-        try (var paths = java.nio.file.Files.walk(dir)) {
-            for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) java.nio.file.Files.delete(path);
+        if (!Files.exists(dir)) return;
+        try (var paths = Files.walk(dir)) {
+            for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
         }
     }
 
@@ -319,6 +323,6 @@ class PersonaFileApprovalsTest extends TransactionalUnitTest {
     }
 
     private static List<String> concat(List<String> a, List<String> b) {
-        return java.util.stream.Stream.concat(a.stream(), b.stream()).toList();
+        return Stream.concat(a.stream(), b.stream()).toList();
     }
 }

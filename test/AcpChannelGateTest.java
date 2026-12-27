@@ -1,8 +1,15 @@
+import agents.DangerousActionGate;
+import jobs.ToolRegistrationJob;
+import llm.ProviderRegistry;
+import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.AgentService;
 import services.ConfigService;
+import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 import tools.SubagentSpawnTool;
@@ -29,9 +36,9 @@ class AcpChannelGateTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         EventLogger.clear();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
-        new jobs.ToolRegistrationJob().doJob();
-        agents.DangerousActionGate.clearGrantsForTest();
+        ProviderRegistry.refresh();
+        new ToolRegistrationJob().doJob();
+        DangerousActionGate.clearGrantsForTest();
 
         sentinel = Files.createTempFile("jclaw-gate-sentinel-", ".txt");
         Files.deleteIfExists(sentinel);
@@ -71,20 +78,20 @@ class AcpChannelGateTest extends TransactionalUnitTest {
 
     /** Spawn a synchronous acp run whose parent conversation uses {@code channelType}. */
     private String spawnAcp(String parentName, String channelType) throws Exception {
-        var parent = services.AgentService.create(parentName, "test-provider", "test-model");
+        var parent = AgentService.create(parentName, "test-provider", "test-model");
         parent.enabled = true;
         parent.acpAllowed = true;
         parent.save();
-        services.ConversationService.create(parent, channelType, "u-" + parentName);
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        ConversationService.create(parent, channelType, "u-" + parentName);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var parentId = parent.id;
         var resultRef = new AtomicReference<String>();
         var errorRef = new AtomicReference<Exception>();
         var thread = Thread.ofVirtual().start(() -> {
             try {
-                var p = Tx.run(() -> (models.Agent) models.Agent.findById(parentId));
+                var p = Tx.run(() -> (Agent) Agent.findById(parentId));
                 var tool = new SubagentSpawnTool();
                 resultRef.set(tool.execute("{\"task\":\"gate-check\",\"runtime\":\"acp\"}", p));
             } catch (Exception e) {

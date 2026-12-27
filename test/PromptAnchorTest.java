@@ -2,6 +2,7 @@ import agents.CompactionGate;
 import agents.ContextWindowManager;
 import agents.PromptAnchor;
 import agents.UsageMetricsBuilder;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
@@ -696,7 +697,7 @@ class PromptAnchorTest extends TransactionalUnitTest {
         return new ReplyReads(bounded, unbounded);
     }
 
-    private static com.google.gson.JsonObject usageOf(Conversation convo) {
+    private static JsonObject usageOf(Conversation convo) {
         Message newest = Message.find("conversation = ?1 AND usageJson IS NOT NULL ORDER BY createdAt DESC, id DESC",
                 convo).first();
         assertNotNull(newest);

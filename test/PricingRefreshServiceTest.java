@@ -1,3 +1,4 @@
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import mockwebserver3.MockResponse;
@@ -25,6 +26,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -626,9 +628,9 @@ class PricingRefreshServiceTest extends UnitTest {
         assertEquals(List.of(new EventLogger.Captured("INFO", "llm", null, null, "Removed model gone/model from provider "
                 + "openrouter: its own model list has not listed it since 2026-12-16T19:00:00Z", null)),
                 events.stream().filter(e -> "llm".equals(e.category())).toList());
-        assertEquals(java.util.Arrays.asList(null, null), Tx.run(() -> {
+        assertEquals(Arrays.asList(null, null), Tx.run(() -> {
             Conversation chat = Conversation.findById(chatId);
-            return java.util.Arrays.asList(chat.modelProviderOverride, chat.modelIdOverride);
+            return Arrays.asList(chat.modelProviderOverride, chat.modelIdOverride);
         }));
         assertEquals("[]", storedRow("provider.openrouter.models"));
     }
@@ -716,52 +718,52 @@ class PricingRefreshServiceTest extends UnitTest {
 
     // --- private helper branch coverage (reflection) ---
 
-    private static double callExtractPerMillion(com.google.gson.JsonObject entry, String key)
+    private static double callExtractPerMillion(JsonObject entry, String key)
             throws Exception {
         var m = PricingRefreshService.class.getDeclaredMethod(
-                "extractPerMillion", com.google.gson.JsonObject.class, String.class);
+                "extractPerMillion", JsonObject.class, String.class);
         m.setAccessible(true);
         return (double) m.invoke(null, entry, key);
     }
 
-    private static boolean callFillIfMissing(com.google.gson.JsonObject model, String field, double value)
+    private static boolean callFillIfMissing(JsonObject model, String field, double value)
             throws Exception {
         var m = PricingRefreshService.class.getDeclaredMethod(
-                "fillIfMissing", com.google.gson.JsonObject.class, String.class, double.class);
+                "fillIfMissing", JsonObject.class, String.class, double.class);
         m.setAccessible(true);
         return (boolean) m.invoke(null, model, field, value);
     }
 
     @Test
     void extractPerMillionReturnsNegativeOneForMissingKey() throws Exception {
-        var entry = new com.google.gson.JsonObject();
+        var entry = new JsonObject();
         assertEquals(-1.0, callExtractPerMillion(entry, "absent"), 0.0001);
     }
 
     @Test
     void extractPerMillionReturnsNegativeOneForNullValue() throws Exception {
-        var entry = new com.google.gson.JsonObject();
-        entry.add("k", com.google.gson.JsonNull.INSTANCE);
+        var entry = new JsonObject();
+        entry.add("k", JsonNull.INSTANCE);
         assertEquals(-1.0, callExtractPerMillion(entry, "k"), 0.0001);
     }
 
     @Test
     void extractPerMillionConvertsPerTokenToPerMillion() throws Exception {
-        var entry = new com.google.gson.JsonObject();
+        var entry = new JsonObject();
         entry.addProperty("input_cost_per_token", 0.000003);
         assertEquals(3.0, callExtractPerMillion(entry, "input_cost_per_token"), 0.0001);
     }
 
     @Test
     void fillIfMissingReturnsFalseForNegativeNewValue() throws Exception {
-        var model = new com.google.gson.JsonObject();
+        var model = new JsonObject();
         assertFalse(callFillIfMissing(model, "promptPrice", -1.0));
         assertFalse(model.has("promptPrice"));
     }
 
     @Test
     void fillIfMissingPersistsWhenFieldAbsent() throws Exception {
-        var model = new com.google.gson.JsonObject();
+        var model = new JsonObject();
         assertTrue(callFillIfMissing(model, "promptPrice", 2.5));
         assertEquals(2.5, model.get("promptPrice").getAsDouble(), 0.0001);
     }
@@ -769,7 +771,7 @@ class PricingRefreshServiceTest extends UnitTest {
     @Test
     void fillIfMissingPreservesExistingNonSentinelValue() throws Exception {
         // Operator-set value (anything other than -1) must survive.
-        var model = new com.google.gson.JsonObject();
+        var model = new JsonObject();
         model.addProperty("promptPrice", 5.0);
         assertFalse(callFillIfMissing(model, "promptPrice", 99.0));
         assertEquals(5.0, model.get("promptPrice").getAsDouble(), 0.0001);
@@ -778,7 +780,7 @@ class PricingRefreshServiceTest extends UnitTest {
     @Test
     void fillIfMissingOverwritesSentinelValue() throws Exception {
         // -1 sentinel means "no value yet" → overwrite with the new value.
-        var model = new com.google.gson.JsonObject();
+        var model = new JsonObject();
         model.addProperty("promptPrice", -1.0);
         assertTrue(callFillIfMissing(model, "promptPrice", 4.2));
         assertEquals(4.2, model.get("promptPrice").getAsDouble(), 0.0001);

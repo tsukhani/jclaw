@@ -1,5 +1,6 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.security.auth.module.UnixSystem;
 import models.Agent;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -15,10 +16,12 @@ import tools.HarnessSandbox;
 import tools.ShellExecTool;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -713,10 +716,10 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
      */
     private static boolean aRunSeesItsOwnPids() throws Exception {
         if (!OS.LINUX.isCurrentOs()) return true;
-        var asRoot = new com.sun.security.auth.module.UnixSystem().getUid() == 0;
+        var asRoot = new UnixSystem().getUid() == 0;
         var probe = new ProcessBuilder(HarnessSandbox.pidNamespaceProbe(HarnessSandbox.LinuxPids.OWN, asRoot))
                 .redirectErrorStream(true).start();
-        probe.getInputStream().transferTo(java.io.OutputStream.nullOutputStream());
+        probe.getInputStream().transferTo(OutputStream.nullOutputStream());
         return probe.waitFor(30, TimeUnit.SECONDS) && probe.exitValue() == 0;
     }
 
@@ -907,7 +910,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
 
         var jvm = listening(startJvm());
         var pid = Files.writeString(scratch.resolve("new-jvm.pid"), Long.toString(jvm.pid()));
-        Files.move(pid, runFolder.resolve("new-jvm.pid"), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        Files.move(pid, runFolder.resolve("new-jvm.pid"), StandardCopyOption.ATOMIC_MOVE);
 
         assertTrue(run.waitFor(60, TimeUnit.SECONDS), "the run did not finish: " + Files.readString(output));
         var lines = Files.readAllLines(output);

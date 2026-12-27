@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -598,13 +599,13 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         var convo = seedConversation("web", "web-one-build-" + UUID.randomUUID());
         var sink = new ConversationTurnStreamTest.RecordingSink();
         var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
-        var sent = new java.util.concurrent.CopyOnWriteArrayList<byte[]>();
+        var sent = new CopyOnWriteArrayList<byte[]>();
         var tab = new TurnBroadcast.Tab(sent::add);
         var published = new AtomicReference<byte[]>();
         var stopObserving = ConversationTurnStream.observeTerminalFramesForTest((id, frame) -> {
             if (id.equals(convo.id)) published.set(frame);
         });
-        var publishedBefore = new java.util.concurrent.CopyOnWriteArrayList<byte[]>();
+        var publishedBefore = new CopyOnWriteArrayList<byte[]>();
         var stopObservingFrames = ConversationTurnStream.observeFramesForTest((id, frame) -> {
             if (id.equals(convo.id)) publishedBefore.add(frame);
         });
@@ -653,7 +654,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         var held = ConversationQueue.tryAcquireOwnership(convo.id,
                 new ConversationQueue.QueuedMessage("holding", "web", convo.peerId, convo.agent), null);
         assertTrue(held >= 0, "test precondition: the test holds the conversation");
-        var sent = new java.util.concurrent.CopyOnWriteArrayList<byte[]>();
+        var sent = new CopyOnWriteArrayList<byte[]>();
         var tab = new TurnBroadcast.Tab(sent::add);
         var ended = new CountDownLatch(1);
         try {
@@ -691,7 +692,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         var convo = seedConversation("web", "web-failing-tab-" + UUID.randomUUID());
         var sink = new ConversationTurnStreamTest.RecordingSink();
         var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
-        var sent = new java.util.concurrent.CopyOnWriteArrayList<byte[]>();
+        var sent = new CopyOnWriteArrayList<byte[]>();
         var tab = new TurnBroadcast.Tab(sent::add);
         var failure = new AtomicReference<Throwable>();
         var ended = new CountDownLatch(1);

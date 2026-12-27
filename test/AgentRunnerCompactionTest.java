@@ -1,5 +1,12 @@
 import agents.AgentRunner;
+import agents.SkillLoader;
+import agents.ToolRegistry;
+import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+import llm.ProviderRegistry;
 import models.Agent;
+import models.AgentToolConfig;
 import models.Conversation;
 import models.Message;
 import models.MessageRole;
@@ -9,13 +16,22 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.SessionCompactor;
 import services.Tx;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 /**
  * JCLAW-308: pin the AgentRunner ↔ {@link agents.CompactionGate} integration.
@@ -39,14 +55,14 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 class AgentRunnerCompactionTest extends TransactionalUnitTest {
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private int port;
 
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     @AfterEach
@@ -252,7 +268,7 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
 
         JPA.em().clear();
         var convoId = convo.id;
-        java.util.List<Message> rows = Tx.run(() -> Message.find(
+        List<Message> rows = Tx.run(() -> Message.find(
                 "conversation = ?1 AND content LIKE ?2 ORDER BY id ASC",
                 Conversation.findById(convoId), "%the new user turn%").fetch());
         assertTrue(rows.size() >= 1,
@@ -261,7 +277,7 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
                 "the matching row must be the user input");
 
         // Assistant reply ("Round response.") must also exist for this turn.
-        java.util.List<Message> asstRows = Tx.run(() -> Message.find(
+        List<Message> asstRows = Tx.run(() -> Message.find(
                 "conversation = ?1 AND role = ?2 AND content = ?3",
                 Conversation.findById(convoId), MessageRole.ASSISTANT.value,
                 "Round response.").fetch());
@@ -273,12 +289,12 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
     void aCompactedTurnTheOwnerDoesNotReadAloneIsStillNotToldAboutTheOperatorOnlyTools() throws Exception {
         // JF-148: the rebuild after compaction assembles the prompt again, so it must leave jclaw_api and agent_spawn
         // out again. Both are opt-in for a custom agent (JF-288, JF-293); this one is granted both.
-        var chatPrompts = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var chatPrompts = new CopyOnWriteArrayList<String>();
         startLlmServer(exchange -> {
-            var body = new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             var summarizing = body.contains(SummaryFixture.SUMMARY_REQUEST_MARK);
             if (!summarizing) {
-                chatPrompts.add(com.google.gson.JsonParser.parseString(body).getAsJsonObject()
+                chatPrompts.add(JsonParser.parseString(body).getAsJsonObject()
                         .getAsJsonArray("messages").get(0).getAsJsonObject().get("content").getAsString());
             }
             LlmReplyFixture.send(exchange, simpleResponse(summarizing ? SummaryFixture.asSummaryInJson("SUMMARY-OF-OLDER-TURNS") : "Reply after compaction."));
@@ -288,26 +304,26 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
         ConfigService.set("chat.compactionReserveTokensFloor", "100");
 
         var agent = createAgent("compaction-jf148-agent", "test-provider", "test-model");
-        var grant = new models.AgentToolConfig();
+        var grant = new AgentToolConfig();
         grant.agent = agent;
         grant.toolName = "jclaw_api";
         grant.enabled = true;
         grant.save();
-        var handOff = new models.AgentToolConfig();
+        var handOff = new AgentToolConfig();
         handOff.agent = agent;
         handOff.toolName = "agent_spawn";
         handOff.enabled = true;
         handOff.save();
         // The Tool Catalog section is written only for an agent with a skill.
-        var skill = services.AgentService.workspacePath(agent.name).resolve("skills").resolve("notes");
-        java.nio.file.Files.createDirectories(skill);
-        java.nio.file.Files.writeString(skill.resolve("SKILL.md"), "---\nname: notes\ndescription: Keep notes\n---\n# Notes\n");
+        var skill = AgentService.workspacePath(agent.name).resolve("skills").resolve("notes");
+        Files.createDirectories(skill);
+        Files.writeString(skill.resolve("SKILL.md"), "---\nname: notes\ndescription: Keep notes\n---\n# Notes\n");
         var app = seededConversation(agent, "app", "an-app");
         var web = seededConversation(agent, "web", "u-jf148");
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
-        agents.ToolRegistry.invalidateDisabledToolsCache(agent);
-        agents.SkillLoader.clearCache();
+        ToolRegistry.invalidateDisabledToolsCache(agent);
+        SkillLoader.clearCache();
 
         ToolRegistryFixture.withCanonicalTools(() -> {
             runOnVirtualThread(agent, app, "What's next?");
@@ -319,9 +335,9 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
             assertTrue(prompt.contains("SUMMARY-OF-OLDER-TURNS"), "each chat call carries the rebuilt prompt");
         }
         var fromWeb = catalogTools(chatPrompts.get(1));
-        assertTrue(fromWeb.containsAll(java.util.Set.of("jclaw_api", "agent_spawn")),
+        assertTrue(fromWeb.containsAll(Set.of("jclaw_api", "agent_spawn")),
                 "control: the operator's compacted turn is told about them: " + fromWeb);
-        var expected = new java.util.TreeSet<>(fromWeb);
+        var expected = new TreeSet<>(fromWeb);
         expected.remove("jclaw_api");
         expected.remove("agent_spawn");
         assertEquals(expected, catalogTools(chatPrompts.get(0)), "a hosted app's compacted turn");
@@ -338,12 +354,12 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
     }
 
     /** The tool names in {@code prompt}'s Tool Catalog section. */
-    private static java.util.Set<String> catalogTools(String prompt) {
+    private static Set<String> catalogTools(String prompt) {
         int start = prompt.indexOf("## Tool Catalog");
         assertTrue(start >= 0, "the prompt must carry a Tool Catalog section for this check to mean anything");
         int end = prompt.indexOf("\n## ", start + 1);
-        var names = new java.util.TreeSet<String>();
-        var rows = java.util.regex.Pattern.compile("(?m)^\\| `([A-Za-z0-9_.-]+)` \\|")
+        var names = new TreeSet<String>();
+        var rows = Pattern.compile("(?m)^\\| `([A-Za-z0-9_.-]+)` \\|")
                 .matcher(prompt.substring(start, end < 0 ? prompt.length() : end));
         while (rows.find()) names.add(rows.group(1));
         return names;
@@ -361,9 +377,9 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
         return agent;
     }
 
-    private void startLlmServer(com.sun.net.httpserver.HttpHandler handler) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    private void startLlmServer(HttpHandler handler) throws Exception {
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", handler);
         llmServer.start();
         port = llmServer.getAddress().getPort();
@@ -374,7 +390,7 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     /**
@@ -386,7 +402,7 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":2000,\"maxTokens\":256}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static String simpleResponse(String content) {

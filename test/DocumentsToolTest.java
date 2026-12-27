@@ -1,20 +1,32 @@
+import models.Agent;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import play.test.Fixtures;
+import services.AgentService;
 import services.ConfigService;
 import services.OcrHealthProbe;
+import services.OcrInstallHint;
 import tools.DocumentsTool;
 
 import javax.imageio.ImageIO;
 
 import java.awt.Color;
 import java.awt.Font;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 
 /**
  * Covers the collision-avoidance helpers used by {@link DocumentsTool#writeDocument}.
@@ -34,7 +46,7 @@ class DocumentsToolTest extends TransactionalUnitTest {
     void teardown() throws Exception {
         if (tmp != null) {
             try (var walk = Files.walk(tmp)) {
-                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> {
                     try { Files.deleteIfExists(p); } catch (Exception _) {}
                 });
             }
@@ -139,7 +151,7 @@ class DocumentsToolTest extends TransactionalUnitTest {
             // The install command for THIS host, not a list of every platform's. The
             // agent reads this string when OCR silently returns nothing, so on Windows
             // the old brew/apt wording sent it to two package managers that are not there.
-            assertTrue(result.contains(services.OcrInstallHint.current()),
+            assertTrue(result.contains(OcrInstallHint.current()),
                     "Expected the shared per-OS install hint, got: " + result);
         } finally {
             OcrHealthProbe.setForTest(saved);
@@ -178,12 +190,12 @@ class DocumentsToolTest extends TransactionalUnitTest {
         // and assert the extraction completes — no exception, real result.
         var img = renderTextPng("PDF OCR Hello World", 600, 200);
         var pdfPath = tmp.resolve("scanned.pdf");
-        try (var pdf = new org.apache.pdfbox.pdmodel.PDDocument()) {
-            var page = new org.apache.pdfbox.pdmodel.PDPage();
+        try (var pdf = new PDDocument()) {
+            var page = new PDPage();
             pdf.addPage(page);
-            var pdImg = org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory
+            var pdImg = LosslessFactory
                     .createFromImage(pdf, img);
-            try (var cs = new org.apache.pdfbox.pdmodel.PDPageContentStream(pdf, page)) {
+            try (var cs = new PDPageContentStream(pdf, page)) {
                 cs.drawImage(pdImg, 50, 400, 500, 200);
             }
             pdf.save(pdfPath.toFile());
@@ -220,12 +232,12 @@ class DocumentsToolTest extends TransactionalUnitTest {
 
             var img = renderTextPng("PDF OCR Hello World", 600, 200);
             var pdfPath = tmp.resolve("scanned-ocr-off.pdf");
-            try (var pdf = new org.apache.pdfbox.pdmodel.PDDocument()) {
-                var page = new org.apache.pdfbox.pdmodel.PDPage();
+            try (var pdf = new PDDocument()) {
+                var page = new PDPage();
                 pdf.addPage(page);
-                var pdImg = org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory
+                var pdImg = LosslessFactory
                         .createFromImage(pdf, img);
-                try (var cs = new org.apache.pdfbox.pdmodel.PDPageContentStream(pdf, page)) {
+                try (var cs = new PDPageContentStream(pdf, page)) {
                     cs.drawImage(pdImg, 50, 400, 500, 200);
                 }
                 pdf.save(pdfPath.toFile());
@@ -275,8 +287,8 @@ class DocumentsToolTest extends TransactionalUnitTest {
         var img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
         var g = img.createGraphics();
         try {
-            g.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING,
-                    java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,
+                    RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setColor(Color.WHITE);
             g.fillRect(0, 0, w, h);
             g.setColor(Color.BLACK);
@@ -453,11 +465,11 @@ class DocumentsToolTest extends TransactionalUnitTest {
         assertTrue(result.contains("report.pdf"), "response must reference the .pdf name: " + result);
         assertFalse(result.contains("report.md"), "response must not reference the .md path: " + result);
 
-        var workspace = services.AgentService.workspacePath("docs-ext-correct");
+        var workspace = AgentService.workspacePath("docs-ext-correct");
         assertTrue(Files.exists(workspace.resolve("report.pdf")), "report.pdf must exist");
         assertFalse(Files.exists(workspace.resolve("report.md")), "report.md must NOT be written");
         var head = Files.readAllBytes(workspace.resolve("report.pdf"));
-        var magic = new String(head, 0, 4, java.nio.charset.StandardCharsets.ISO_8859_1);
+        var magic = new String(head, 0, 4, StandardCharsets.ISO_8859_1);
         assertEquals("%PDF", magic, "written file must be a real PDF");
     }
 
@@ -465,10 +477,10 @@ class DocumentsToolTest extends TransactionalUnitTest {
     void execute_writePdfEmbedsAnImageFromTheAgentsWorkspace() throws Exception {
         var tool = new DocumentsTool();
         var agent = freshAgent("docs-pdf-image");
-        var workspace = services.AgentService.workspacePath("docs-pdf-image");
+        var workspace = AgentService.workspacePath("docs-pdf-image");
         var chart = workspace.resolve("charts/q4.png");
         Files.createDirectories(chart.getParent());
-        javax.imageio.ImageIO.write(renderTextPng("Q4", 200, 100), "png", chart.toFile());
+        ImageIO.write(renderTextPng("Q4", 200, 100), "png", chart.toFile());
 
         var result = tool.execute("{\"action\":\"writeDocument\",\"path\":\"report.pdf\","
                 + "\"content\":\"# Q4\\n\\n![chart](charts/q4.png)\"}", agent);
@@ -498,7 +510,7 @@ class DocumentsToolTest extends TransactionalUnitTest {
         assertEquals("proposal.pdf", att.filename());
         assertEquals("application/pdf", att.mimeType());
         assertTrue(att.bytes().length > 0, "attachment must carry the produced bytes");
-        var magic = new String(att.bytes(), 0, 4, java.nio.charset.StandardCharsets.ISO_8859_1);
+        var magic = new String(att.bytes(), 0, 4, StandardCharsets.ISO_8859_1);
         assertEquals("%PDF", magic, "produced attachment must be a real PDF");
     }
 
@@ -512,8 +524,8 @@ class DocumentsToolTest extends TransactionalUnitTest {
         assertTrue(rich.attachments().isEmpty(), "read must not produce an attachment");
     }
 
-    private models.Agent freshAgent(String name) {
-        play.test.Fixtures.deleteDatabase();
+    private Agent freshAgent(String name) {
+        Fixtures.deleteDatabase();
         // Reset the on-disk workspace too so files (drafts, rendered outputs,
         // appended chunks) from a prior run can't leak into this one.
         // Fixtures.deleteDatabase() only wipes the JPA tables; the workspace
@@ -521,23 +533,23 @@ class DocumentsToolTest extends TransactionalUnitTest {
         // flakes like execute_appendDocumentCreatesDraftWhenMissing failing
         // on a re-run because new-draft.md already existed from the first
         // run and appendDocument took the "already exists" branch.
-        java.nio.file.Path workspaceDir = services.AgentService.workspacePath(name);
-        if (java.nio.file.Files.exists(workspaceDir)) {
-            try (var paths = java.nio.file.Files.walk(workspaceDir)) {
-                paths.sorted(java.util.Comparator.reverseOrder())
+        Path workspaceDir = AgentService.workspacePath(name);
+        if (Files.exists(workspaceDir)) {
+            try (var paths = Files.walk(workspaceDir)) {
+                paths.sorted(Comparator.reverseOrder())
                         .forEach(p -> {
                             try {
-                                java.nio.file.Files.delete(p);
-                            } catch (java.io.IOException e) {
+                                Files.delete(p);
+                            } catch (IOException e) {
                                 throw new RuntimeException(
                                         "Could not clean workspace dir " + p + ": " + e.getMessage(), e);
                             }
                         });
-            } catch (java.io.IOException e) {
+            } catch (IOException e) {
                 throw new RuntimeException(
                         "Could not walk workspace dir " + workspaceDir + ": " + e.getMessage(), e);
             }
         }
-        return services.AgentService.create(name, "openrouter", "gpt-4.1");
+        return AgentService.create(name, "openrouter", "gpt-4.1");
     }
 }

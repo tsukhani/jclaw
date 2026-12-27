@@ -3,6 +3,7 @@ import agents.CancellationManager;
 import models.Agent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.test.Fixtures;
 
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -40,7 +41,7 @@ class AgentRunnerCancellationTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        play.test.Fixtures.deleteDatabase();
+        Fixtures.deleteDatabase();
     }
 
     // === checkCancelled (private static) — unit contract via reflection ===

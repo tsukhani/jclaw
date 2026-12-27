@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.mvc.Http.Response;
 import play.test.FunctionalTest;
+import services.ConfigService;
 
 import java.util.List;
 
@@ -91,6 +92,6 @@ class ConfigSecretMaskReadTest extends FunctionalTest {
         assertEquals(List.of("403", "That is the saved value's mask, not a new value. Enter the whole new value, or leave "
                         + SECRET_KEY + " unchanged."),
                 List.of(String.valueOf(refused.status), String.valueOf(message(refused))));
-        assertEquals("abc", services.ConfigService.entry(SECRET_KEY).value());
+        assertEquals("abc", ConfigService.entry(SECRET_KEY).value());
     }
 }

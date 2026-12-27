@@ -1,11 +1,31 @@
+import agents.DangerousActionGate;
+import agents.ToolContext;
 import memory.JpaMemoryStore;
+import memory.MemoryProvenance;
 import memory.MemoryStore;
+import memory.MemoryStoreFactory;
+import models.Agent;
+import models.Memory;
+import models.MemoryAuthorType;
+import models.MemoryScope;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
+import services.ConfigService;
+import services.ConversationService;
+import services.search.DirectLuceneMessageSearchRepository;
+import services.search.LuceneIndexer;
+import services.search.LuceneIndexer.Scope;
+import services.search.MessageSearchTestHooks;
+import tools.MemoryTool;
 
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * JCLAW-555: store-then-recall through the Lucene HNSW vector backend — the
@@ -69,7 +89,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
 
     /** Create a real agent (memories carry a real FK, JCLAW-537). */
     private String agentId(String name) {
-        var a = new models.Agent();
+        var a = new Agent();
         a.name = name;
         a.modelProvider = "openrouter";
         a.modelId = "gpt-4.1";
@@ -95,7 +115,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
         assertTrue(knnStillFinds(agent, BERLIN), "precondition: the vector is indexed");
 
         // What the Memories page does when an operator nudges importance.
-        var m = (models.Memory) models.Memory.findById(Long.valueOf(id));
+        var m = (Memory) Memory.findById(Long.valueOf(id));
         m.importance = 0.95;
         m.save();
 
@@ -108,7 +128,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
         var agent = agentId("vec-category-edit");
         var id = store.store(agent, BERLIN, "fact", 0.6);
 
-        var m = (models.Memory) models.Memory.findById(Long.valueOf(id));
+        var m = (Memory) Memory.findById(Long.valueOf(id));
         m.category = "core";
         m.save();
 
@@ -122,7 +142,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
         var id = store.store(agent, BERLIN, "fact", 0.6);
         assertTrue(knnStillFinds(agent, BERLIN));
 
-        var m = (models.Memory) models.Memory.findById(Long.valueOf(id));
+        var m = (Memory) Memory.findById(Long.valueOf(id));
         m.supersede(999_999L);
 
         assertFalse(knnStillFinds(agent, BERLIN),
@@ -256,7 +276,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
         // Plant a vector doc under this agent's key with an id that has no
         // Memory row; its vector is the closest to the query, so it tops the
         // KNN leg — the exact shape of an index left behind by a deleted row.
-        services.search.LuceneIndexer.upsert(services.search.LuceneIndexer.Scope.MEMORY,
+        LuceneIndexer.upsert(Scope.MEMORY,
                 999_999L, "ghost row", agent, new float[] {0.95f, 0.05f, 0f, 0f});
 
         var results = store.search(agent, NONSENSE_QUERY, 5);
@@ -342,12 +362,12 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
         store.store(agent, BERLIN, "fact", 0.6);
         assertTrue(store.search(agent, DEPLOY_QUERY, 10).isEmpty(), "precondition: gated at the default");
 
-        services.ConfigService.set(JpaMemoryStore.KEY_RECALL_MIN_COSINE, "-1.0");
+        ConfigService.set(JpaMemoryStore.KEY_RECALL_MIN_COSINE, "-1.0");
         try {
             assertFalse(store.search(agent, DEPLOY_QUERY, 10).isEmpty(),
                     "a floor below every cosine must let the vector leg through again");
         } finally {
-            services.ConfigService.delete(JpaMemoryStore.KEY_RECALL_MIN_COSINE);
+            ConfigService.delete(JpaMemoryStore.KEY_RECALL_MIN_COSINE);
         }
     }
 
@@ -360,18 +380,18 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
      * leg — more of the query's words, nearer vectors, lower ids — then a search for another
      * customer's chat, returning the texts it recalled and the texts it should have.
      */
-    private java.util.List<java.util.Set<String>> fillCase(MemoryStore searched, String agentName, String query) {
+    private List<Set<String>> fillCase(MemoryStore searched, String agentName, String query) {
         var agent = agentId(agentName);
-        var owner = (models.Agent) models.Agent.findById(Long.valueOf(agent));
-        var first = services.ConversationService.create(owner, "whatsapp", "60111");
-        var other = services.ConversationService.create(owner, "whatsapp", "60222");
-        var vectors = new java.util.HashMap<String, float[]>();
+        var owner = (Agent) Agent.findById(Long.valueOf(agent));
+        var first = ConversationService.create(owner, "whatsapp", "60111");
+        var other = ConversationService.create(owner, "whatsapp", "60222");
+        var vectors = new HashMap<String, float[]>();
         vectors.put(query, new float[] {1f, 0f, 0f, 0f});
         for (int i = 0; i <= FILL; i++) {
             var text = "widget gadget sprocket order %d from the first customer".formatted(i);
             vectors.put(text, new float[] {1f, 0.01f * i, 0f, 0f});
         }
-        var visible = new java.util.HashSet<String>();
+        var visible = new HashSet<String>();
         for (int i = 0; i < FILL; i++) {
             var text = "widget order %d the shop knows".formatted(i);
             vectors.put(text, new float[] {0.8f, 0.6f, 0f, 0f});
@@ -380,38 +400,38 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
         JpaMemoryStore.setEmbedderForTest(vectors::get);
         for (int i = 0; i <= FILL; i++) {
             var id = searched.storeDeferred(agent, "widget gadget sprocket order %d from the first customer".formatted(i),
-                    "fact", 0.6, null, new memory.MemoryProvenance(first.id, null, memory.MemoryProvenance.guest("whatsapp"),
-                            models.MemoryAuthorType.GUEST_TURN, java.util.List.of()));
+                    "fact", 0.6, null, new MemoryProvenance(first.id, null, MemoryProvenance.guest("whatsapp"),
+                            MemoryAuthorType.GUEST_TURN, List.of()));
             searched.embedStored(id);
         }
         for (var text : visible) searched.store(agent, text, "fact", 0.6);
 
-        var hits = searched.search(agent, query, FILL, null, models.MemoryScope.of(other));
-        return java.util.List.of(hits.stream().map(MemoryStore.MemoryEntry::text)
-                .collect(java.util.stream.Collectors.toSet()), visible);
+        var hits = searched.search(agent, query, FILL, null, MemoryScope.of(other));
+        return List.of(hits.stream().map(MemoryStore.MemoryEntry::text)
+                .collect(Collectors.toSet()), visible);
     }
 
     @Test
     void bothLuceneLegsFillTheLimitPastAnotherCustomersCloserMemories() {
-        services.search.MessageSearchTestHooks.setRepository(
-                new services.search.DirectLuceneMessageSearchRepository());
+        MessageSearchTestHooks.setRepository(
+                new DirectLuceneMessageSearchRepository());
         try {
             var outcome = fillCase(store, "vec-guest-fill-lucene", "widget gadget sprocket");
             assertEquals(outcome.get(1), outcome.get(0));
         } finally {
-            services.search.MessageSearchTestHooks.setRepository(null);
+            MessageSearchTestHooks.setRepository(null);
         }
     }
 
     @Test
     void theKeywordLegAloneFillsTheLimitPastAnotherCustomersBetterMatches() {
-        services.search.MessageSearchTestHooks.setRepository(
-                new services.search.DirectLuceneMessageSearchRepository());
+        MessageSearchTestHooks.setRepository(
+                new DirectLuceneMessageSearchRepository());
         try {
             var outcome = fillCase(new JpaMemoryStore(false, false), "vec-guest-fill-keyword", "widget gadget sprocket");
             assertEquals(outcome.get(1), outcome.get(0));
         } finally {
-            services.search.MessageSearchTestHooks.setRepository(null);
+            MessageSearchTestHooks.setRepository(null);
         }
     }
 
@@ -425,7 +445,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
     @Test
     void theLikeFallbackFillsTheLimitPastAnotherCustomersEarlierMemories() {
         // No search backend installed: keyword recall is the substring scan, which reads in id order.
-        services.search.MessageSearchTestHooks.setRepository(null);
+        MessageSearchTestHooks.setRepository(null);
         var outcome = fillCase(new JpaMemoryStore(false, false), "vec-guest-fill-like", "widget");
         assertEquals(outcome.get(1), outcome.get(0));
     }
@@ -438,16 +458,16 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
      * and the texts it should have. Recall over-fetches twice its limit, so a filter applied to the search's results
      * would leave it {@code FILL - 1}.
      */
-    private java.util.List<java.util.Set<String>> mainGuestFillCase(MemoryStore searched, String query) {
-        var mainId = agentId(models.Agent.MAIN_AGENT_NAME);
-        var main = (models.Agent) models.Agent.findById(Long.valueOf(mainId));
-        var group = services.ConversationService.create(main, "telegram", "-100200");
-        var vectors = new java.util.HashMap<String, float[]>();
+    private List<Set<String>> mainGuestFillCase(MemoryStore searched, String query) {
+        var mainId = agentId(Agent.MAIN_AGENT_NAME);
+        var main = (Agent) Agent.findById(Long.valueOf(mainId));
+        var group = ConversationService.create(main, "telegram", "-100200");
+        var vectors = new HashMap<String, float[]>();
         vectors.put(query, new float[] {1f, 0f, 0f, 0f});
         for (int i = 0; i <= FILL; i++) {
             vectors.put("widget gadget sprocket order %d the owner placed".formatted(i), new float[] {1f, 0.01f * i, 0f, 0f});
         }
-        var visible = new java.util.HashSet<String>();
+        var visible = new HashSet<String>();
         for (int i = 0; i < FILL; i++) {
             var text = "widget order %d the group asked about".formatted(i);
             vectors.put(text, new float[] {0.8f, 0.6f, 0f, 0f});
@@ -456,48 +476,48 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
         JpaMemoryStore.setEmbedderForTest(vectors::get);
         for (int i = 0; i <= FILL; i++) {
             searched.embedStored(searched.storeDeferred(mainId, "widget gadget sprocket order %d the owner placed"
-                    .formatted(i), "fact", 0.6, null, memory.MemoryProvenance.extractor("m1")));
+                    .formatted(i), "fact", 0.6, null, MemoryProvenance.extractor("m1")));
         }
         for (var text : visible) {
-            searched.embedStored(searched.storeDeferred(mainId, text, "fact", 0.6, null, new memory.MemoryProvenance(
-                    group.id, null, memory.MemoryProvenance.guest("telegram"), models.MemoryAuthorType.GUEST_TURN,
-                    java.util.List.of())));
+            searched.embedStored(searched.storeDeferred(mainId, text, "fact", 0.6, null, new MemoryProvenance(
+                    group.id, null, MemoryProvenance.guest("telegram"), MemoryAuthorType.GUEST_TURN,
+                    List.of())));
         }
 
-        memory.MemoryStoreFactory.setForTest(searched);
+        MemoryStoreFactory.setForTest(searched);
         try {
-            var reply = agents.DangerousActionGate.withOwnerInitiated(false, group.channelType, group.peerId,
-                    () -> agents.ToolContext.withConversation(group.id, () -> new tools.MemoryTool().execute(
+            var reply = DangerousActionGate.withOwnerInitiated(false, group.channelType, group.peerId,
+                    () -> ToolContext.withConversation(group.id, () -> new MemoryTool().execute(
                             "{\"action\":\"recall\",\"query\":\"%s\",\"limit\":%d}".formatted(query, FILL), main)));
             var recalled = reply.lines().filter(l -> l.startsWith("- [fact] ")).map(l -> l.substring(9))
-                    .collect(java.util.stream.Collectors.toSet());
-            return java.util.List.of(recalled, visible);
+                    .collect(Collectors.toSet());
+            return List.of(recalled, visible);
         } finally {
-            memory.MemoryStoreFactory.reset();
+            MemoryStoreFactory.reset();
         }
     }
 
     @Test
     void bothLuceneLegsFillAGuestsRecallOnMainPastTheOwnersCloserMemories() {
-        services.search.MessageSearchTestHooks.setRepository(
-                new services.search.DirectLuceneMessageSearchRepository());
+        MessageSearchTestHooks.setRepository(
+                new DirectLuceneMessageSearchRepository());
         try {
             var outcome = mainGuestFillCase(store, "widget gadget sprocket");
             assertEquals(outcome.get(1), outcome.get(0));
         } finally {
-            services.search.MessageSearchTestHooks.setRepository(null);
+            MessageSearchTestHooks.setRepository(null);
         }
     }
 
     @Test
     void theKeywordLegAloneFillsAGuestsRecallOnMainPastTheOwnersBetterMatches() {
-        services.search.MessageSearchTestHooks.setRepository(
-                new services.search.DirectLuceneMessageSearchRepository());
+        MessageSearchTestHooks.setRepository(
+                new DirectLuceneMessageSearchRepository());
         try {
             var outcome = mainGuestFillCase(new JpaMemoryStore(false, false), "widget gadget sprocket");
             assertEquals(outcome.get(1), outcome.get(0));
         } finally {
-            services.search.MessageSearchTestHooks.setRepository(null);
+            MessageSearchTestHooks.setRepository(null);
         }
     }
 
@@ -509,7 +529,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
 
     @Test
     void theLikeFallbackFillsAGuestsRecallOnMainPastTheOwnersEarlierMemories() {
-        services.search.MessageSearchTestHooks.setRepository(null);
+        MessageSearchTestHooks.setRepository(null);
         var outcome = mainGuestFillCase(new JpaMemoryStore(false, false), "widget");
         assertEquals(outcome.get(1), outcome.get(0));
     }

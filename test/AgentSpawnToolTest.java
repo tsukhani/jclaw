@@ -17,6 +17,9 @@ import models.Agent;
 import models.AgentToolConfig;
 import models.Conversation;
 import models.SubagentRun;
+import models.Task;
+import models.Task.Status;
+import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,6 +43,7 @@ import utils.LatencyTrace;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -1058,18 +1062,18 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
     }
 
     private static Long seedTaskRun(Agent agent, String enabledToolNames, String originChannel) {
-        var task = new models.Task();
+        var task = new Task();
         task.enabledToolNames = enabledToolNames;
         task.agent = agent;
         task.name = "fenced-" + agent.name;
         task.originChannel = originChannel;
-        task.type = models.Task.Type.IMMEDIATE;
-        task.status = models.Task.Status.RUNNING;
-        task.nextRunAt = java.time.Instant.now();
+        task.type = Task.Type.IMMEDIATE;
+        task.status = Status.RUNNING;
+        task.nextRunAt = Instant.now();
         task.save();
-        var run = new models.TaskRun();
+        var run = new TaskRun();
         run.task = task;
-        run.startedAt = java.time.Instant.now();
+        run.startedAt = Instant.now();
         run.save();
         return run.id;
     }

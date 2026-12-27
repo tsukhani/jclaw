@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import play.Play;
 import play.mvc.Http;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -44,7 +45,7 @@ class ApiEvalsControllerTest extends FunctionalTest {
 
     private void seedAgent() {
         var id = new AtomicLong();
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             if (Agent.findByName(AGENT) != null) return null;
             var a = new Agent();
             a.name = AGENT;

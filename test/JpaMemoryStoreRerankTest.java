@@ -1,6 +1,7 @@
 import memory.JpaMemoryStore;
 import memory.MemoryReranker;
 import memory.MemoryStore;
+import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -62,7 +63,7 @@ class JpaMemoryStoreRerankTest extends TransactionalUnitTest {
     }
 
     private String seedThreeMemories() {
-        var a = new models.Agent();
+        var a = new Agent();
         a.name = "rerank-agent";
         a.modelProvider = "openrouter";
         a.modelId = "gpt-4.1";

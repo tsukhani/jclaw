@@ -1,3 +1,9 @@
+import jobs.DbSchedulerBootstrapJob;
+import jobs.DbSchedulerSchemaInitJob;
+import jobs.DefaultConfigJob;
+import jobs.LmStudioProbeJob;
+import jobs.OllamaLocalProbeJob;
+import jobs.ToolRegistrationJob;
 import org.junit.jupiter.api.Test;
 import play.jobs.OnApplicationStart;
 import play.test.UnitTest;
@@ -23,23 +29,23 @@ class BootOrderingTest extends UnitTest {
 
     @Test
     void schedulerBootstrapRunsAfterConfigToolsAndSchema() {
-        int bootstrap = priority(jobs.DbSchedulerBootstrapJob.class);
-        assertTrue(priority(jobs.DefaultConfigJob.class) < bootstrap,
+        int bootstrap = priority(DbSchedulerBootstrapJob.class);
+        assertTrue(priority(DefaultConfigJob.class) < bootstrap,
                 "config must be seeded before the scheduler can fire tasks");
-        assertTrue(priority(jobs.ToolRegistrationJob.class) < bootstrap,
+        assertTrue(priority(ToolRegistrationJob.class) < bootstrap,
                 "built-in tools must register before the scheduler fires (JCLAW-411)");
-        assertTrue(priority(jobs.DbSchedulerSchemaInitJob.class) < bootstrap,
+        assertTrue(priority(DbSchedulerSchemaInitJob.class) < bootstrap,
                 "scheduled_tasks schema must exist before the scheduler starts");
     }
 
     @Test
     void defaultConfigRunsBeforeItsStartupReaders() {
-        int config = priority(jobs.DefaultConfigJob.class);
-        assertTrue(config < priority(jobs.ToolRegistrationJob.class),
+        int config = priority(DefaultConfigJob.class);
+        assertTrue(config < priority(ToolRegistrationJob.class),
                 "DefaultConfigJob must run before ToolRegistrationJob reads config");
-        assertTrue(config < priority(jobs.OllamaLocalProbeJob.class),
+        assertTrue(config < priority(OllamaLocalProbeJob.class),
                 "DefaultConfigJob must run before the Ollama probe reads config");
-        assertTrue(config < priority(jobs.LmStudioProbeJob.class),
+        assertTrue(config < priority(LmStudioProbeJob.class),
                 "DefaultConfigJob must run before the LM-Studio probe reads config");
     }
 
@@ -47,9 +53,9 @@ class BootOrderingTest extends UnitTest {
     void orderedBootJobsAreSynchronous() {
         // Async jobs are only *submitted* in priority order; the before/after
         // guarantee these orderings depend on requires the jobs to be synchronous.
-        assertTrue(isSync(jobs.DefaultConfigJob.class), "DefaultConfigJob must be synchronous");
-        assertTrue(isSync(jobs.ToolRegistrationJob.class), "ToolRegistrationJob must be synchronous");
-        assertTrue(isSync(jobs.DbSchedulerSchemaInitJob.class), "DbSchedulerSchemaInitJob must be synchronous");
-        assertTrue(isSync(jobs.DbSchedulerBootstrapJob.class), "DbSchedulerBootstrapJob must be synchronous");
+        assertTrue(isSync(DefaultConfigJob.class), "DefaultConfigJob must be synchronous");
+        assertTrue(isSync(ToolRegistrationJob.class), "ToolRegistrationJob must be synchronous");
+        assertTrue(isSync(DbSchedulerSchemaInitJob.class), "DbSchedulerSchemaInitJob must be synchronous");
+        assertTrue(isSync(DbSchedulerBootstrapJob.class), "DbSchedulerBootstrapJob must be synchronous");
     }
 }

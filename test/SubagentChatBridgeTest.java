@@ -20,9 +20,12 @@ import tools.SubagentSpawnTool;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -288,7 +291,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
 
         var heard = ConversationTurnStreamTest.data(sink.awaitData(MARK));
         assertEquals(1, relayed, "the watchers heard the one touch once");
-        assertEquals(java.util.Collections.nCopies(relayed, STILL_WORKING), heard.subList(0, relayed));
+        assertEquals(Collections.nCopies(relayed, STILL_WORKING), heard.subList(0, relayed));
         assertEquals(List.of(MARK), heard.subList(relayed, heard.size()));
         unsubscribe.run();
     }
@@ -380,7 +383,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
             var heard = ConversationTurnStreamTest.data(chat.sink.awaitData(complete("done")));
             assertEquals(6, heard.size(), "four tokens, one tool call, the end: " + heard);
             var first = JsonParser.parseString(heard.get(0)).getAsJsonObject();
-            assertEquals(java.util.Set.of("type", "content", "timestamp"), first.keySet(), "the turn's first token is stamped");
+            assertEquals(Set.of("type", "content", "timestamp"), first.keySet(), "the turn's first token is stamped");
             assertEquals(nonce + "-Hel", first.get("content").getAsString());
             assertEquals(List.of(delta("lo "), WRITE_CALL, delta("wor"), delta("ld"), complete("done")),
                     heard.subList(1, heard.size()));
@@ -479,7 +482,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
      * A pi JSONL harness: a token, then (once {@code go} exists, when one is given) another, a {@code write} tool
      * call and two more. The wait gives up after 30 s, so a test that fails first leaves no harness behind for long.
      */
-    private static java.nio.file.Path piHarness(String nonce, java.nio.file.@Nullable Path go) throws Exception {
+    private static Path piHarness(String nonce, @Nullable Path go) throws Exception {
         var script = new StringBuilder("#!/bin/sh\ncat >/dev/null\n").append(piToken(nonce + "-Hel"));
         if (go != null) {
             script.append("i=0; while [ ! -f '").append(go).append("' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n");
@@ -518,7 +521,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
             this.turn = TurnBroadcast.owning(conversationId, running);
         }
 
-        static PiChat open(String nonce, java.nio.file.Path harness) {
+        static PiChat open(String nonce, Path harness) {
             ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
             ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "pi");
             ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, "json");

@@ -3,6 +3,7 @@ import channels.TelegramChannel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.ConfigService;
 
 /**
  * Unit coverage for the JCLAW-371 access matrix in {@link TelegramAccessPolicy}.
@@ -77,14 +78,14 @@ class TelegramAccessPolicyTest extends UnitTest {
 
     @AfterEach
     void clearWakeWordConfig() {
-        services.ConfigService.delete("telegram.mentionPatterns");
+        ConfigService.delete("telegram.mentionPatterns");
     }
 
     @Test
     void wakeWordMatchAdmitsGroupMessageViaIsAllowed() {
         // A configured wake-word match surfaces as botMentioned=true, which the
         // existing group branch of isAllowed admits — no policy change needed.
-        services.ConfigService.set("telegram.mentionPatterns", "(?i)\\bjarvis\\b");
+        ConfigService.set("telegram.mentionPatterns", "(?i)\\bjarvis\\b");
         boolean addressed = TelegramChannel.matchesWakeWord("Jarvis, what's up");
         assertTrue(addressed, "the configured wake-word must match");
         assertTrue(TelegramAccessPolicy.isAllowed(false, "group", addressed, false),
@@ -93,7 +94,7 @@ class TelegramAccessPolicyTest extends UnitTest {
 
     @Test
     void nonMatchingGroupMessageStillIgnored() {
-        services.ConfigService.set("telegram.mentionPatterns", "(?i)\\bjarvis\\b");
+        ConfigService.set("telegram.mentionPatterns", "(?i)\\bjarvis\\b");
         boolean addressed = TelegramChannel.matchesWakeWord("just chatting");
         assertFalse(addressed, "an unrelated message must not match the wake-word");
         assertFalse(TelegramAccessPolicy.isAllowed(false, "group", addressed, false),

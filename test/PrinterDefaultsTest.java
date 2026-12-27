@@ -2,8 +2,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.UnitTest;
+import services.ConfigService;
 import services.printing.JobAttributes;
 import services.printing.PrinterDefaults;
+
+import java.util.Map;
 
 /**
  * The operator's saved default printer (JCLAW-911).
@@ -33,7 +36,7 @@ class PrinterDefaultsTest extends UnitTest {
     void roundTripsThePrinterAndItsJobOptions() {
         PrinterDefaults.save(new PrinterDefaults.Defaults(
                 "Office LaserJet", "10.0.0.5", 631, "IPP",
-                java.util.Map.of("sides", "two-sided-long-edge",
+                Map.of("sides", "two-sided-long-edge",
                         "print-color-mode", "monochrome", "media", "iso_a4_210x297mm")));
 
         var d = PrinterDefaults.load();
@@ -53,7 +56,7 @@ class PrinterDefaultsTest extends UnitTest {
     @Test
     void clearingLeavesNothingBehind() {
         PrinterDefaults.save(new PrinterDefaults.Defaults("P", "10.0.0.5", 631, "IPP",
-                java.util.Map.of("sides", "two-sided-long-edge", "print-color-mode", "color",
+                Map.of("sides", "two-sided-long-edge", "print-color-mode", "color",
                         "media", "a4")));
         PrinterDefaults.clear();
 
@@ -69,14 +72,14 @@ class PrinterDefaultsTest extends UnitTest {
 
     @Test
     void matchesTheDiscoveredPrinterItWasChosenFrom() {
-        var withPort = new PrinterDefaults.Defaults("P", "10.0.0.5", 631, "IPP", java.util.Map.of());
+        var withPort = new PrinterDefaults.Defaults("P", "10.0.0.5", 631, "IPP", Map.of());
         assertTrue(withPort.matches("10.0.0.5", 631));
         assertFalse(withPort.matches("10.0.0.6", 631));
         assertFalse(withPort.matches("10.0.0.5", 9100));
 
         // Port 0 means "the protocol's standard port", so it must still match the
         // printer it was chosen from — otherwise the UI never shows the badge.
-        var noPort = new PrinterDefaults.Defaults("P", "10.0.0.5", 0, null, java.util.Map.of());
+        var noPort = new PrinterDefaults.Defaults("P", "10.0.0.5", 0, null, Map.of());
         assertTrue(noPort.matches("10.0.0.5", 631));
         assertTrue(noPort.matches("10.0.0.5", 9100));
 
@@ -87,8 +90,8 @@ class PrinterDefaultsTest extends UnitTest {
     void aNonNumericPortDoesNotBreakLoading() {
         // A hand-edited config row should degrade to the protocol default rather
         // than throwing on every print.
-        services.ConfigService.set("printer.default.host", "10.0.0.9");
-        services.ConfigService.set("printer.default.port", "not-a-number");
+        ConfigService.set("printer.default.host", "10.0.0.9");
+        ConfigService.set("printer.default.port", "not-a-number");
 
         var d = PrinterDefaults.load();
         assertEquals("10.0.0.9", d.host());
@@ -102,11 +105,11 @@ class PrinterDefaultsTest extends UnitTest {
         // JobAttributes.validationError as an invalid keyword — every print then
         // failed with "invalid 'sides' value ''" until the default was re-saved.
         PrinterDefaults.save(new PrinterDefaults.Defaults("P", "10.0.0.5", 631, "IPP",
-                java.util.Map.of("sides", "two-sided-long-edge", "print-color-mode", "color",
+                Map.of("sides", "two-sided-long-edge", "print-color-mode", "color",
                         "media", "a4")));
         // Operator switches duplex back to "Printer default", keeping everything else.
         PrinterDefaults.save(new PrinterDefaults.Defaults("P", "10.0.0.5", 631, "IPP",
-                java.util.Map.of("print-color-mode", "color", "media", "a4")));
+                Map.of("print-color-mode", "color", "media", "a4")));
 
         var d = PrinterDefaults.load();
         assertNull(d.sides(), "a cleared option must read back as null, not \"\"");
@@ -120,7 +123,7 @@ class PrinterDefaultsTest extends UnitTest {
         // The set of options is the printer's to decide, so storage must hold
         // whatever it announced — a tray or output bin needs no schema change.
         PrinterDefaults.save(new PrinterDefaults.Defaults("P", "10.0.0.5", 631, "IPP",
-                java.util.Map.of("media-source", "tray-2", "output-bin", "face-down",
+                Map.of("media-source", "tray-2", "output-bin", "face-down",
                         "print-quality", "5")));
 
         var d = PrinterDefaults.load();
@@ -134,9 +137,9 @@ class PrinterDefaultsTest extends UnitTest {
         // An office laser's tray-2 must not ride along to a home inkjet that has
         // no second tray — the printer would reject a job it never offered.
         PrinterDefaults.save(new PrinterDefaults.Defaults("Laser", "10.0.0.5", 631, "IPP",
-                java.util.Map.of("media-source", "tray-2", "sides", "two-sided-long-edge")));
+                Map.of("media-source", "tray-2", "sides", "two-sided-long-edge")));
         PrinterDefaults.save(new PrinterDefaults.Defaults("Inkjet", "10.0.0.9", 631, "IPP",
-                java.util.Map.of("sides", "one-sided")));
+                Map.of("sides", "one-sided")));
 
         var d = PrinterDefaults.load();
         assertNull(d.options().get("media-source"), "the old printer's tray must not survive");

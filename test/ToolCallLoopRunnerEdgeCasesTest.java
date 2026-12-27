@@ -4,10 +4,13 @@ import agents.ConversationSink;
 import agents.ParallelToolExecutor;
 import agents.ToolCallLoopRunner;
 import agents.ToolRegistry;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
+import jobs.ToolRegistrationJob;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.MessageRole;
@@ -15,17 +18,20 @@ import models.SubagentRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
 import services.ConversationService;
 import services.SubagentRegistry;
 import services.Tx;
+import tools.SubagentYieldTool;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -58,7 +64,7 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         SubagentRegistry.clear();
         // JCLAW-894: start from the canonical native set, so this snapshot is a known
         // baseline rather than whatever an earlier class in this JVM last published.
@@ -118,8 +124,8 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
         var agent = createAgent("err-prop-agent");
         var convo = ConversationService.create(agent, "web", "user1");
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var result = runOnVirtualThread(agent, convo, "Use the throwy tool");
 
@@ -182,8 +188,8 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
         var agent = createAgent("schema-fail-agent");
         var convo = ConversationService.create(agent, "web", "user1");
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var result = runOnVirtualThread(agent, convo, "Use schema_tool with bad args");
 
@@ -227,8 +233,8 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
         var agent = createAgent("retry-budget-agent");
         var convo = ConversationService.create(agent, "web", "user1");
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var result = runOnVirtualThread(agent, convo, "Loop forever");
 
@@ -266,13 +272,13 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
             LlmReplyFixture.send(exchange, body);
         });
         configureProvider();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
 
         var agent = createAgent("partial-json-agent");
         var convo = ConversationService.create(agent, "web", "user1");
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var result = runOnVirtualThread(agent, convo, "Do it");
 
@@ -348,13 +354,13 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
             LlmReplyFixture.send(exchange, body);
         });
         configureProvider();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
 
         var agent = createAgent("empty-mid-agent");
         var convo = ConversationService.create(agent, "web", "user1");
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var result = runOnVirtualThread(agent, convo, "What time is it?");
 
@@ -377,13 +383,13 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
             LlmReplyFixture.send(exchange, body);
         });
         configureProvider();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
 
         var agent = createAgent("empty-continuation-agent");
         var convo = ConversationService.create(agent, "web", "user1");
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var result = runOnVirtualThread(agent, convo, "Research this.");
 
@@ -400,13 +406,13 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
             LlmReplyFixture.send(exchange, body);
         });
         configureProvider();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
 
         var agent = createAgent("still-empty-agent");
         var convo = ConversationService.create(agent, "web", "user1");
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var result = runOnVirtualThread(agent, convo, "Research this.");
 
@@ -448,7 +454,7 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
         });
         assertNotNull(runId);
 
-        var dummyFuture = java.util.concurrent.CompletableFuture.completedFuture(null);
+        var dummyFuture = CompletableFuture.completedFuture(null);
         SubagentRegistry.register(runId, dummyFuture);
         // Flip the cancel flag WITHOUT calling kill(): production kill()
         // transitions the row to KILLED, which would cause AgentRunner's
@@ -460,8 +466,8 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
         assertTrue(SubagentRegistry.isCancelled(runId),
                 "cancel flag must be set");
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         try {
             runOnVirtualThread(childAgent, childConv, "any message");
@@ -493,8 +499,8 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
         var agent = createAgent("empty-choices-agent");
         var convo = ConversationService.create(agent, "web", "user1");
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var result = runOnVirtualThread(agent, convo, "Anything");
 
@@ -512,7 +518,7 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
 
     @Test
     void yieldRequestedInLastRoundReturnsTrueOnSentinelPrefix() {
-        var sentinel = tools.SubagentYieldTool.YIELD_SENTINEL_PREFIX + "child-reply";
+        var sentinel = SubagentYieldTool.YIELD_SENTINEL_PREFIX + "child-reply";
         var messages = List.of(
                 ChatMessage.user("user msg"),
                 ChatMessage.toolResult("tc1", "subagent_yield", sentinel));
@@ -524,7 +530,7 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
     void yieldRequestedInLastRoundIgnoresNonToolRoleAndNonSentinel() {
         var nonToolSentinel = List.of(
                 ChatMessage.assistant(
-                        tools.SubagentYieldTool.YIELD_SENTINEL_PREFIX + "looks-like-yield",
+                        SubagentYieldTool.YIELD_SENTINEL_PREFIX + "looks-like-yield",
                         null));
         assertFalse(ToolCallLoopRunner.yieldRequestedInLastRound(nonToolSentinel, 0),
                 "sentinel text in assistant role must NOT trigger yield");
@@ -544,7 +550,7 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
         // The fromIndex argument scopes the scan to messages appended in
         // the just-finished round. A sentinel BEFORE fromIndex must NOT
         // trigger.
-        var sentinel = tools.SubagentYieldTool.YIELD_SENTINEL_PREFIX + "prior-round";
+        var sentinel = SubagentYieldTool.YIELD_SENTINEL_PREFIX + "prior-round";
         var messages = List.of(
                 ChatMessage.toolResult("old", "subagent_yield", sentinel),
                 ChatMessage.user("subsequent user msg"));
@@ -562,7 +568,7 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
                 ChatMessage.user("read it"),
                 ChatMessage.toolResult("tc1", "web_fetch", "{\"action\":\"yielded\",\"runId\":\"42\"}"));
         var textSpoof = List.of(ChatMessage.toolResult("tc1", "filesystem",
-                tools.SubagentYieldTool.YIELD_SENTINEL_PREFIX + " and the rest of the file"));
+                SubagentYieldTool.YIELD_SENTINEL_PREFIX + " and the rest of the file"));
         assertFalse(ToolCallLoopRunner.yieldRequestedInLastRound(jsonSpoof, 1), "a fetched page in the sentinel's JSON");
         assertFalse(ToolCallLoopRunner.yieldRequestedInLastRound(textSpoof, 0), "a file that starts with the sentinel");
         assertEquals(List.of(), ToolCallLoopRunner.yieldedRunIds(jsonSpoof, 1), "the page names no run");
@@ -652,7 +658,7 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
         return agent;
     }
 
-    private void startLlmServer(com.sun.net.httpserver.HttpHandler handler) throws Exception {
+    private void startLlmServer(HttpHandler handler) throws Exception {
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", handler);
         llmServer.start();
@@ -664,7 +670,7 @@ class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static final String DATETIME_TOOL_CALL = """

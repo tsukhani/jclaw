@@ -5,7 +5,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 
 /**
@@ -33,7 +36,7 @@ class ApiTasksControllerRecentRunsTest extends FunctionalTest {
      * default 24h window) and a FAILED run started 48h ago (outside it).
      */
     private static void seedRuns() {
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             var agent = new Agent();
             agent.name = "tl-agent";
             agent.modelProvider = "openrouter";
@@ -103,7 +106,7 @@ class ApiTasksControllerRecentRunsTest extends FunctionalTest {
     }
 
     private static String enc(String s) {
-        return java.net.URLEncoder.encode(s, java.nio.charset.StandardCharsets.UTF_8);
+        return URLEncoder.encode(s, StandardCharsets.UTF_8);
     }
 
     @Test

@@ -3,9 +3,11 @@ import channels.InboundMessage;
 import channels.PendingAttachment;
 import channels.TelegramMediaGroupBuffer;
 import models.MessageAttachment;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -31,7 +33,7 @@ class TelegramMediaGroupBufferTest extends UnitTest {
 
     @Test
     void anAlbumIsHandedOnByItsFirstPhotosDispatcherAndASinglePhotoAtOnce() {
-        var handedOnBy = new java.util.ArrayList<String>();
+        var handedOnBy = new ArrayList<String>();
         var first = photo("F1", "jf1024-album", "two photos");
         var second = photo("F2", "jf1024-album", "");
         var single = photo("F3", null, "one photo");
@@ -44,7 +46,7 @@ class TelegramMediaGroupBufferTest extends UnitTest {
         assertEquals(List.of("single", "first"), handedOnBy);
     }
 
-    private static InboundMessage photo(String fileId, @org.jspecify.annotations.Nullable String groupId,
+    private static InboundMessage photo(String fileId, @Nullable String groupId,
                                         String caption) {
         return new InboundMessage("chat", "private", caption, "user", "user",
                 List.of(new PendingAttachment(fileId, null, "image/jpeg", 100L, MessageAttachment.KIND_IMAGE)),

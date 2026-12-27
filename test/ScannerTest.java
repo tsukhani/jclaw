@@ -1,3 +1,4 @@
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,11 +16,13 @@ import services.scanners.VirusTotalScanner;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 
 /**
@@ -84,7 +87,7 @@ class ScannerTest extends UnitTest {
     /** Lambda alias — checked-exception-friendly signature for the handler ref. */
     @FunctionalInterface
     interface Handler {
-        void handle(com.sun.net.httpserver.HttpExchange ex) throws IOException;
+        void handle(HttpExchange ex) throws IOException;
     }
 
     private String baseUrl() {
@@ -95,7 +98,7 @@ class ScannerTest extends UnitTest {
         handlerRef.set(exchange -> writeJson(exchange, status, body));
     }
 
-    private static void writeJson(com.sun.net.httpserver.HttpExchange exchange, int status, String body)
+    private static void writeJson(HttpExchange exchange, int status, String body)
             throws IOException {
         var bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json");
@@ -117,11 +120,11 @@ class ScannerTest extends UnitTest {
         var names = ScannerRegistry.createDefaultScanners().stream()
                 .map(Scanner::name)
                 .toList();
-        assertEquals(java.util.List.of("MalwareBazaar", "MetaDefender", "VirusTotal"), names);
+        assertEquals(List.of("MalwareBazaar", "MetaDefender", "VirusTotal"), names);
 
         var keys = ScannerRegistry.defaultConfig().stream()
                 .map(ScannerRegistry.ConfigDefault::key)
-                .collect(java.util.stream.Collectors.toSet());
+                .collect(Collectors.toSet());
         assertTrue(keys.contains("scanner.malwarebazaar.authKey"));
         assertTrue(keys.contains("scanner.metadefender.apiKey"));
         assertTrue(keys.contains("scanner.virustotal.apiKey"));

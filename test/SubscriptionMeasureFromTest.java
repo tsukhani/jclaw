@@ -2,6 +2,7 @@ import com.google.gson.JsonParser;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigKeyCatalog;
@@ -34,11 +35,11 @@ class SubscriptionMeasureFromTest extends FunctionalTest {
         clearCookies();
     }
 
-    private play.mvc.Http.Response save(String value) {
+    private Response save(String value) {
         return POST("/api/config", "application/json", "{\"key\":\"" + KEY + "\",\"value\":\"" + value + "\"}");
     }
 
-    private static String refusal(play.mvc.Http.Response resp) {
+    private static String refusal(Response resp) {
         return JsonParser.parseString(getContent(resp)).getAsJsonObject().get("message").getAsString();
     }
 

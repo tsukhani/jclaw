@@ -3,6 +3,7 @@ import agents.ParallelToolExecutor;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
+import jobs.ToolRegistrationJob;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
@@ -50,7 +51,7 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         EventLogger.clear();
         ConfigService.clearCache();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
         parentAgent = AgentService.create("p-send", "openrouter", "gpt-4.1");
         childAgent = AgentService.create("c-send", "openrouter", "gpt-4.1");
         childAgent.parentAgent = parentAgent;

@@ -12,6 +12,7 @@ import services.scanners.VirusTotalScanner;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -78,7 +79,7 @@ class SkillBinaryScannerTest extends UnitTest {
     void teardown() throws Exception {
         if (tmpSkill != null && Files.exists(tmpSkill)) {
             try (var walk = Files.walk(tmpSkill)) {
-                walk.sorted(java.util.Comparator.reverseOrder())
+                walk.sorted(Comparator.reverseOrder())
                         .forEach(p -> { try { Files.delete(p); } catch (Exception _) {} });
             }
         }
@@ -362,16 +363,16 @@ class SkillBinaryScannerTest extends UnitTest {
     void scanReturnsEmptyForEmptyScannerList() throws Exception {
         // Empty active-scanner list path: even with binaries on disk, with
         // no enabled scanners the walk is short-circuited.
-        var dir = java.nio.file.Files.createTempDirectory("scanner-no-active-");
+        var dir = Files.createTempDirectory("scanner-no-active-");
         try {
-            java.nio.file.Files.write(dir.resolve("payload.bin"), new byte[]{1, 2, 3, 4});
-            var result = SkillBinaryScanner.scan(dir, java.util.List.of());
+            Files.write(dir.resolve("payload.bin"), new byte[]{1, 2, 3, 4});
+            var result = SkillBinaryScanner.scan(dir, List.of());
             assertTrue(result.isEmpty(),
                     "no active scanners → no violations regardless of file contents");
         } finally {
-            try (var walk = java.nio.file.Files.walk(dir)) {
-                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
-                    try { java.nio.file.Files.deleteIfExists(p); } catch (Exception _) {}
+            try (var walk = Files.walk(dir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception _) {}
                 });
             }
         }

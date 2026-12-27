@@ -16,6 +16,7 @@ import tools.WebSearchTool;
 import utils.AppClock;
 
 import java.time.Instant;
+import java.util.List;
 
 /**
  * JCLAW-312: HTTP-level coverage for {@link WebSearchTool}.
@@ -550,7 +551,7 @@ class WebSearchToolHttpTest extends UnitTest {
         // fields it must populate. query is the only required arg.
         var params = tool.parameters();
         @SuppressWarnings("unchecked")
-        var required = (java.util.List<String>) params.get("required");
+        var required = (List<String>) params.get("required");
         assertTrue(required.contains("query"),
                 "query is the only required field; numResults is optional");
         assertEquals(1, required.size());

@@ -1,6 +1,7 @@
 import agents.AgentRunner;
 import channels.ChannelTransport;
 import channels.TelegramChannel;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.AgentBinding;
 import models.TelegramBinding;
@@ -37,7 +38,7 @@ class AgentRunnerWebhookDispatchTest extends TransactionalUnitTest {
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     // ─── processWebhookMessage ──────────────────────────────────────────

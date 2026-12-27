@@ -1,3 +1,5 @@
+
+import com.google.gson.Gson;
 /** A summary in the five sections the summary prompt asks for (JF-427 stores no other), for a stub model to return. */
 public final class SummaryFixture {
 
@@ -17,7 +19,7 @@ public final class SummaryFixture {
 
     /** {@link #asSummary} escaped for a stub that writes it between the quotes of a JSON string. */
     public static String asSummaryInJson(String body) {
-        var quoted = new com.google.gson.Gson().toJson(asSummary(body));
+        var quoted = new Gson().toJson(asSummary(body));
         return quoted.substring(1, quoted.length() - 1);
     }
 }

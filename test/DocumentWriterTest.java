@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -56,7 +57,7 @@ class DocumentWriterTest extends UnitTest {
         // Clean up temp files
         if (tempDir != null && Files.exists(tempDir)) {
             try (var walk = Files.walk(tempDir)) {
-                walk.sorted(java.util.Comparator.reverseOrder())
+                walk.sorted(Comparator.reverseOrder())
                         .forEach(p -> {
                             try { Files.deleteIfExists(p); } catch (IOException _) {}
                         });

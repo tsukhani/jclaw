@@ -1,12 +1,15 @@
 import agents.AgentRunner;
 import agents.PromptAnchor;
 import agents.UsageMetricsBuilder;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmProvider;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderMetrics;
 import llm.LlmTypes.Usage;
 import llm.TokenUsageEstimator;
+import models.Agent;
+import models.Conversation;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
@@ -378,7 +381,7 @@ class AgentRunnerUsageTest extends UnitTest {
         var model = new ModelInfo("flash-preview", "Google Flash Preview", 128000, 8192, false,
                 0.30, 2.50, 0.08, 0.38);
 
-        var agent = new models.Agent();
+        var agent = new Agent();
         agent.modelProvider = "openrouter";
         agent.modelId = "flash-preview";
 
@@ -403,11 +406,11 @@ class AgentRunnerUsageTest extends UnitTest {
         var model = new ModelInfo("override-model", "Override", 100000, 4096, false,
                 1.0, 2.0, 0.1, 0.2);
 
-        var agent = new models.Agent();
+        var agent = new Agent();
         agent.modelProvider = "agent-provider";
         agent.modelId = "agent-model";
 
-        var conversation = new models.Conversation();
+        var conversation = new Conversation();
         conversation.modelProviderOverride = "override-provider";
         conversation.modelIdOverride = "override-model";
 
@@ -429,11 +432,11 @@ class AgentRunnerUsageTest extends UnitTest {
         var turn = new LlmProvider.TurnUsage();
         turn.addRound(roundWithUsage(new Usage(100, 50, 150, 0, 0, 0)));
 
-        var agent = new models.Agent();
+        var agent = new Agent();
         agent.modelProvider = "agent-provider";
         agent.modelId = "agent-model";
 
-        var conversation = new models.Conversation();
+        var conversation = new Conversation();
         conversation.modelProviderOverride = "only-provider-set";
         // modelIdOverride intentionally null
 
@@ -1020,7 +1023,7 @@ class AgentRunnerUsageTest extends UnitTest {
                 .timing(reasoningStartNanos, firstContentNanos, completedNanos).build();
     }
 
-    private static com.google.gson.JsonObject usageOf(LlmProvider.TurnUsage turn) {
+    private static JsonObject usageOf(LlmProvider.TurnUsage turn) {
         return JsonParser.parseString(
                 UsageMetricsBuilder.buildUsageJson(turn, null, System.currentTimeMillis(), null, null)).getAsJsonObject();
     }

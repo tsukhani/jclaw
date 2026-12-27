@@ -9,6 +9,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import play.Play;
+import play.mvc.Http.Header;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
@@ -17,6 +20,7 @@ import services.Tx;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
+import java.io.ByteArrayInputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -137,7 +141,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
         }
     }
 
-    private static play.mvc.Http.Response postWithSlackHeaders(Long bindingId, String body,
+    private static Response postWithSlackHeaders(Long bindingId, String body,
                                                                 String timestamp, String signature) {
         var url = "/api/webhooks/slack/" + bindingId;
         var req = newRequest();
@@ -146,11 +150,11 @@ class WebhookSlackControllerTest extends FunctionalTest {
         req.url = url;
         req.path = url;
         req.querystring = "";
-        req.body = new java.io.ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
         req.headers.put("x-slack-request-timestamp",
-                new play.mvc.Http.Header("x-slack-request-timestamp", timestamp));
+                new Header("x-slack-request-timestamp", timestamp));
         req.headers.put("x-slack-signature",
-                new play.mvc.Http.Header("x-slack-signature", signature));
+                new Header("x-slack-signature", signature));
         return makeRequest(req);
     }
 
@@ -299,7 +303,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
      * form-encoded, but binding the Number-typed {@code bindingId} route arg skips
      * Play's body parse, so the controller still reads the raw body for HMAC.
      */
-    private static play.mvc.Http.Response postInteractive(Long bindingId, String body,
+    private static Response postInteractive(Long bindingId, String body,
                                                           String timestamp, String signature) {
         var url = "/api/webhooks/slack/" + bindingId + "/interactive";
         var req = newRequest();
@@ -308,11 +312,11 @@ class WebhookSlackControllerTest extends FunctionalTest {
         req.url = url;
         req.path = url;
         req.querystring = "";
-        req.body = new java.io.ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
         req.headers.put("x-slack-request-timestamp",
-                new play.mvc.Http.Header("x-slack-request-timestamp", timestamp));
+                new Header("x-slack-request-timestamp", timestamp));
         req.headers.put("x-slack-signature",
-                new play.mvc.Http.Header("x-slack-signature", signature));
+                new Header("x-slack-signature", signature));
         return makeRequest(req);
     }
 
@@ -462,7 +466,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
 
     /** Like {@link #postWithSlackHeaders} but also sets an explicit Content-Length
      *  header so the pre-auth Content-Length guard can be exercised. */
-    private static play.mvc.Http.Response postWithContentLength(Long bindingId, String body,
+    private static Response postWithContentLength(Long bindingId, String body,
             String timestamp, String signature, String contentLength) {
         var url = "/api/webhooks/slack/" + bindingId;
         var req = newRequest();
@@ -471,12 +475,12 @@ class WebhookSlackControllerTest extends FunctionalTest {
         req.url = url;
         req.path = url;
         req.querystring = "";
-        req.body = new java.io.ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
         req.headers.put("x-slack-request-timestamp",
-                new play.mvc.Http.Header("x-slack-request-timestamp", timestamp));
+                new Header("x-slack-request-timestamp", timestamp));
         req.headers.put("x-slack-signature",
-                new play.mvc.Http.Header("x-slack-signature", signature));
-        req.headers.put("content-length", new play.mvc.Http.Header("content-length", contentLength));
+                new Header("x-slack-signature", signature));
+        req.headers.put("content-length", new Header("content-length", contentLength));
         return makeRequest(req);
     }
 
@@ -486,8 +490,8 @@ class WebhookSlackControllerTest extends FunctionalTest {
         // exceeded. The requests carry a WRONG signature on purpose — a 429 (not the
         // 401 the first three get) proves the rate-limit runs BEFORE findSlackBindingById
         // and the signature verify.
-        play.Play.configuration.setProperty("slack.webhook.rate-limit.max", "3");
-        play.Play.configuration.setProperty("slack.webhook.rate-limit.window-seconds", "60");
+        Play.configuration.setProperty("slack.webhook.rate-limit.max", "3");
+        Play.configuration.setProperty("slack.webhook.rate-limit.window-seconds", "60");
         try {
             var id = seedBinding();
             var ts = String.valueOf(Instant.now().getEpochSecond());
@@ -500,8 +504,8 @@ class WebhookSlackControllerTest extends FunctionalTest {
             assertEquals(429, flooded.status.intValue(),
                     "exceeding the rate-limit window returns 429 before the binding lookup / signature check");
         } finally {
-            play.Play.configuration.remove("slack.webhook.rate-limit.max");
-            play.Play.configuration.remove("slack.webhook.rate-limit.window-seconds");
+            Play.configuration.remove("slack.webhook.rate-limit.max");
+            Play.configuration.remove("slack.webhook.rate-limit.window-seconds");
         }
     }
 
@@ -510,7 +514,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
         // A Content-Length above the cap is rejected with 413 before the body is
         // read. Targeting an UNKNOWN binding id: a 413 (not the 404 an unknown id
         // would otherwise get) proves the size guard runs BEFORE findSlackBindingById.
-        play.Play.configuration.setProperty("slack.webhook.max-body-bytes", "8");
+        Play.configuration.setProperty("slack.webhook.max-body-bytes", "8");
         try {
             var ts = String.valueOf(Instant.now().getEpochSecond());
             var response = postWithContentLength(99999L, "{}", ts, "v0=bad", "100000");
@@ -519,7 +523,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
             assertTrue(body.contains("100,000 bytes") && body.contains("slack.webhook.max-body-bytes"),
                     "the 413 names the declared size and the key that sets the limit: " + body);
         } finally {
-            play.Play.configuration.remove("slack.webhook.max-body-bytes");
+            Play.configuration.remove("slack.webhook.max-body-bytes");
         }
     }
 }

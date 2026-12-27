@@ -1,7 +1,9 @@
 import agents.SkillLoader;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.AgentSkillConfig;
+import models.AgentToolConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -103,7 +105,7 @@ class SkillSecretGrantsTest extends TransactionalUnitTest {
             config.enabled = false;
             config.save();
         });
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
         assertEquals(List.of(), given("bash skills/demo/run.sh"));
         assertEquals(List.of("TWO_KEY"), given("bash skills/demo-two/run.sh"));
     }
@@ -116,9 +118,9 @@ class SkillSecretGrantsTest extends TransactionalUnitTest {
     void aSkillStillWaitingForASecretKeepsGivingTheOnesItHolds() throws Exception {
         declare("demo", "API_KEY=api.example.com      # held\nNOT_YET=api.example.com      # not provided\n");
         declare("demo-two", "TWO_KEY=two.example.com      # its own\nAPI_KEY=api.example.com      # demo's\n");
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
 
-        var offered = Tx.run(() -> agents.SkillLoader.loadSkills(agent.name).stream().map(s -> s.name()).toList());
+        var offered = Tx.run(() -> SkillLoader.loadSkills(agent.name).stream().map(s -> s.name()).toList());
         assertEquals(List.of("demo-two"), offered, "demo is not runnable; demo-two is, on the key demo holds");
         assertEquals(List.of("API_KEY"), given("curl -H \"X-Key: $API_KEY\" https://api.example.com/"));
         assertEquals(List.of("API_KEY", "OTHER_KEY"), given("bash skills/demo/run.sh"));
@@ -135,16 +137,16 @@ class SkillSecretGrantsTest extends TransactionalUnitTest {
         var sub = Tx.run(() -> {
             var child = AgentService.create(agent.name + "-sub", "openrouter", "gpt-4.1", null, null, false,
                     Agent.findById(agent.id));
-            var off = new models.AgentToolConfig();
+            var off = new AgentToolConfig();
             off.agent = child;
             off.toolName = "filesystem";
             off.enabled = false;
             off.save();
             return child;
         });
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
         try {
-            assertTrue(agents.SkillLoader.loadSkills(sub.name).stream().noneMatch(s -> s.name().equals("demo")),
+            assertTrue(SkillLoader.loadSkills(sub.name).stream().noneMatch(s -> s.name().equals("demo")),
                     "the fixture must hide the skill from the subagent's own list, or the test proves nothing");
             try (SecretGrant grant = SecretGrants.forCommand(sub, "bash skills/demo/run.sh", workspace, false)) {
                 assertEquals(List.of("API_KEY", "OTHER_KEY"), grant == null ? List.of() : grant.names());
@@ -236,7 +238,7 @@ class SkillSecretGrantsTest extends TransactionalUnitTest {
             config.enabled = false;
             config.save();
         });
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
         assertEquals(Map.of(), SecretGrants.settingsFor(agent, "echo $SITE_URL", workspace), "a switched-off skill gives none");
     }
 
@@ -365,7 +367,7 @@ class SkillSecretGrantsTest extends TransactionalUnitTest {
     }
 
     private String run(ShellExecTool tool, String command) {
-        var args = new com.google.gson.JsonObject();
+        var args = new JsonObject();
         args.addProperty("command", command);
         var raw = SecretGrants.callWithUpstreamForTest(stub.upstream(), () -> tool.execute(args.toString(), agent));
         var result = JsonParser.parseString(raw).getAsJsonObject();

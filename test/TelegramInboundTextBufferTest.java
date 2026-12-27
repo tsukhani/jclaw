@@ -2,13 +2,16 @@ import channels.BufferOutcome;
 import channels.InboundMessage;
 import channels.PendingAttachment;
 import channels.TelegramInboundTextBuffer;
+import models.MessageAttachment;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * Unit tests for {@link TelegramInboundTextBuffer} (M2 inbound long-message
@@ -57,7 +60,7 @@ class TelegramInboundTextBufferTest extends UnitTest {
 
     @Test
     void aPasteIsHandedOnByItsFirstPiecesDispatcherAndAShortTextAtOnce() {
-        var handedOnBy = new java.util.ArrayList<String>();
+        var handedOnBy = new ArrayList<String>();
         var head = textMsg("chat", 7, "user", longText('a', 4096), 100, true, null);
         var tail = textMsg("chat", 7, "user", "the end", 101, false, null);
         var shortText = textMsg("chat", 8, "user", "hello", 102, false, null);
@@ -114,7 +117,7 @@ class TelegramInboundTextBufferTest extends UnitTest {
     void subThresholdTailPieceAppendsToOpenBuffer() {
         var dispatched = new AtomicReference<InboundMessage>();
         var count = new AtomicInteger();
-        java.util.function.Consumer<InboundMessage> sink =
+        Consumer<InboundMessage> sink =
                 m -> { count.incrementAndGet(); dispatched.set(m); };
 
         // A ~9000-char paste the Telegram client auto-splits into 4096 + 4096 +
@@ -174,7 +177,7 @@ class TelegramInboundTextBufferTest extends UnitTest {
         var withAttachment = new InboundMessage(
                 "chat", "private", "caption", "user", "handle",
                 List.of(new PendingAttachment(
-                        "F1", null, "image/jpeg", 100L, models.MessageAttachment.KIND_IMAGE)),
+                        "F1", null, "image/jpeg", 100L, MessageAttachment.KIND_IMAGE)),
                 null);
         assertFalse(TelegramInboundTextBuffer.isEligible(withAttachment),
                 "a message carrying attachments is NOT eligible for text reassembly");

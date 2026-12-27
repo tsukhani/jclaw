@@ -10,6 +10,7 @@ import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConversationService;
 import services.EventLogger;
+import services.TaskSchedulingServiceTestHooks;
 import services.Tx;
 import tools.TaskTool;
 import utils.AppClock;
@@ -42,7 +43,7 @@ class MainGuestTaskToolTest extends TransactionalUnitTest {
     void setup() {
         Fixtures.deleteDatabase();
         main = ConversationTagToolTest.mainAgent();
-        services.TaskSchedulingServiceTestHooks.setSchedulerClient(new TaskToolTest.RecordingSchedulerStub().proxy());
+        TaskSchedulingServiceTestHooks.setSchedulerClient(new TaskToolTest.RecordingSchedulerStub().proxy());
         ownerDm = chat(main, OWNER_DM);
         group = chat(main, GROUP);
         otherGroup = chat(main, OTHER_GROUP);
@@ -51,7 +52,7 @@ class MainGuestTaskToolTest extends TransactionalUnitTest {
     @AfterEach
     void tearDown() {
         DeferredSchedulerCalls.discard();
-        services.TaskSchedulingServiceTestHooks.reset();
+        TaskSchedulingServiceTestHooks.reset();
         EventLogger.flush();
     }
 

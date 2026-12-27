@@ -2,6 +2,7 @@ import models.ChannelType;
 import models.MessageRole;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.AgentService;
 import utils.GsonHolder;
 
 import java.time.Instant;
@@ -55,9 +56,9 @@ class BasicTest extends UnitTest {
         // regex, workspacePath must refuse to return an escape-path. The
         // resolveContained helper normalizes and then asserts startsWith(root).
         assertThrows(SecurityException.class,
-                () -> services.AgentService.workspacePath("../etc"));
+                () -> AgentService.workspacePath("../etc"));
         assertThrows(SecurityException.class,
-                () -> services.AgentService.workspacePath("../../etc"));
+                () -> AgentService.workspacePath("../../etc"));
     }
 
     @Test
@@ -65,7 +66,7 @@ class BasicTest extends UnitTest {
         // Path.resolve with an absolute other returns other verbatim — the
         // root is ignored. Defense layer catches this and refuses.
         assertThrows(SecurityException.class,
-                () -> services.AgentService.workspacePath("/etc/passwd"));
+                () -> AgentService.workspacePath("/etc/passwd"));
     }
 
     @Test
@@ -73,7 +74,7 @@ class BasicTest extends UnitTest {
         // Happy path: a regular agent name resolves successfully. Exact path
         // depends on the test workspace-root config, so we just assert the
         // call doesn't throw and the result is non-null.
-        var path = services.AgentService.workspacePath("normal-agent");
+        var path = AgentService.workspacePath("normal-agent");
         assertNotNull(path);
         assertTrue(path.toString().endsWith("normal-agent"),
                 "path should end with the agent name: " + path);

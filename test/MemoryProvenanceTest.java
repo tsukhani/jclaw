@@ -1,12 +1,17 @@
 import agents.BackgroundCompletion;
+import agents.DangerousActionGate;
+import agents.SystemPromptAssembler;
 import memory.MemoryAutoCapture;
 import memory.MemoryProvenance;
+import memory.MemoryStore.MemoryEntry;
 import memory.MemoryStoreFactory;
 import models.Agent;
 import models.Memory;
 import models.MemoryAuthorType;
 import models.MemoryDerivation;
+import models.MemoryScope;
 import models.MemoryVerification;
+import models.Message.Kind;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,11 +19,17 @@ import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.EventLogger;
+import services.EventLogger.Captured;
 import services.TaskRunReports;
 import utils.CircuitBreaker;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /** JCLAW-1318: what the store records about where a memory came from. */
 class MemoryProvenanceTest extends TransactionalUnitTest {
@@ -171,7 +182,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         ConversationService.appendAssistantMessage(conv, "Noted.", null);
         var queued = ConversationService.appendUserMessage(conv, "What is the weather there?");
 
-        assertEquals(List.of(request.id, queued.id), java.util.Arrays.asList(
+        assertEquals(List.of(request.id, queued.id), Arrays.asList(
                 MemoryAutoCapture.chatTurnSource(conv.id, request.id).apply("m1").sourceMessageId(),
                 MemoryAutoCapture.chatTurnSource(conv.id, null).apply("m1").sourceMessageId()));
     }
@@ -182,13 +193,13 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         var request = ConversationService.appendUserMessage(conv, "Is the hook fixed?");
         var included = ConversationService.appendUserMessage(conv,
                 "From side conversation \u201cFind the hook\u201d:\n\nThe deploy hook.", null, null,
-                new models.Message.Kind("side_answer",
+                new Kind("side_answer",
                         "{\"sideId\":7,\"title\":\"Find the hook\",\"text\":\"The deploy hook.\"}"));
 
         assertEquals(request.id, MemoryAutoCapture.chatTurnSource(conv.id, request.id).apply("m1").sourceMessageId());
         assertNull(MemoryAutoCapture.chatTurnSource(conv.id, included.id));
         assertEquals(List.of(request.id, "process:side/7"),
-                java.util.Arrays.asList(MemoryAutoCapture.turnRequest(conv.id, request.id).messageId(),
+                Arrays.asList(MemoryAutoCapture.turnRequest(conv.id, request.id).messageId(),
                         MemoryAutoCapture.turnRequest(conv.id, included.id).sideActor()));
         assertNull(MemoryAutoCapture.turnRequest(conv.id, request.id).sideActor(),
                 "a later request's included answer is no part of this turn's");
@@ -223,14 +234,14 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         ConversationService.appendAssistantMessage(conv, "Not yet.", null);
         var request = ConversationService.appendUserMessage(conv,
                 "From side conversation \u201cFind the hook\u201d:\n\nThe deploy hook.", null, null,
-                new models.Message.Kind("side_answer",
+                new Kind("side_answer",
                         "{\"sideId\":7,\"title\":\"Find the hook\",\"text\":\"The deploy hook.\"}"));
-        var events = services.EventLogger.captureForTest(() -> MemoryAutoCapture.captureAsync(a, conv.id, request.id,
+        var events = EventLogger.captureForTest(() -> MemoryAutoCapture.captureAsync(a, conv.id, request.id,
                 "From side conversation", "So the deploy hook."));
         assertNull(MemoryAutoCapture.chatTurnSource(conv.id, request.id),
                 "test precondition: the turn answers the side's words");
         assertFalse(MemoryAutoCapture.captureRequestedForTest(conv.id));
-        return events.stream().map(services.EventLogger.Captured::message)
+        return events.stream().map(Captured::message)
                 .filter(m -> m.startsWith("Auto-capture skipped:")).map(m -> m.replace(String.valueOf(conv.id), "#"))
                 .toList();
     }
@@ -250,7 +261,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "telegram", "u-provenance-guest");
         var latest = ConversationService.appendUserMessage(conv, "I'm a group member");
 
-        var p = agents.DangerousActionGate.withOwnerInitiated(false, conv,
+        var p = DangerousActionGate.withOwnerInitiated(false, conv,
                 () -> MemoryAutoCapture.chatTurnSource(conv.id, latest.id)).apply("m1");
 
         assertEquals(conv.id, p.sourceConversationId());
@@ -265,7 +276,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "telegram", "u-provenance-owner");
         ConversationService.appendUserMessage(conv, "I'm the owner");
 
-        var p = agents.DangerousActionGate.withOwnerInitiated(true, conv,
+        var p = DangerousActionGate.withOwnerInitiated(true, conv,
                 () -> MemoryAutoCapture.chatTurnSource(conv.id, null)).apply("m1");
 
         assertEquals(MemoryAuthorType.HUMAN_TURN, p.authorType());
@@ -275,10 +286,10 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
     private MemoryProvenance chatTurnOn(String channel, Boolean ownerInitiated) {
         var conv = ConversationService.create(agent, channel, "u-provenance-" + channel + "-" + ownerInitiated);
         var request = ConversationService.appendUserMessage(conv, "Something worth remembering");
-        java.util.function.Supplier<MemoryProvenance> body =
+        Supplier<MemoryProvenance> body =
                 () -> MemoryAutoCapture.chatTurnSource(conv.id, request.id).apply("m1");
         return ownerInitiated == null ? body.get()
-                : agents.DangerousActionGate.withOwnerInitiated(ownerInitiated, conv, body);
+                : DangerousActionGate.withOwnerInitiated(ownerInitiated, conv, body);
     }
 
     @Test
@@ -334,9 +345,9 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
                 MemoryAuthorType.GUEST_TURN, List.of());
     }
 
-    private List<String> recalled(String query, models.MemoryScope scope) {
-        return agents.SystemPromptAssembler.recall(aid(), query, java.util.Set.of(), null, 10, scope).selected()
-                .stream().map(memory.MemoryStore.MemoryEntry::text).toList();
+    private List<String> recalled(String query, MemoryScope scope) {
+        return SystemPromptAssembler.recall(aid(), query, Set.of(), null, 10, scope).selected()
+                .stream().map(MemoryEntry::text).toList();
     }
 
     @Test
@@ -356,9 +367,9 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
     /** A guest row as a store written before JF-147 holds it: its chat named, its channel and peer not. */
     private Long preScopeGuestRow(String text, Long conversationId) {
         var id = Long.parseLong(storeWith(text, guestIn(conversationId)));
-        play.db.jpa.JPA.em().createQuery("UPDATE Memory m SET m.sourceChannel = NULL, m.sourcePeer = NULL WHERE m.id = :id")
+        JPA.em().createQuery("UPDATE Memory m SET m.sourceChannel = NULL, m.sourcePeer = NULL WHERE m.id = :id")
                 .setParameter("id", id).executeUpdate();
-        play.db.jpa.JPA.em().clear();
+        JPA.em().clear();
         return id;
     }
 
@@ -367,15 +378,15 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         var a = ConversationService.create(agent, "whatsapp", "60111");
         var b = ConversationService.create(agent, "whatsapp", "60222");
         var id = preScopeGuestRow("The guest keeps a kayak by the lake", a.id);
-        assertEquals(List.of(), recalled("kayak", models.MemoryScope.of(a)), "precondition: visible nowhere unfilled");
+        assertEquals(List.of(), recalled("kayak", MemoryScope.of(a)), "precondition: visible nowhere unfilled");
 
         assertEquals(1, Memory.backfillGuestScope());
 
         Memory filled = Memory.findById(id);
         assertEquals(List.of("whatsapp", "60111"), List.of(filled.sourceChannel, filled.sourcePeer));
-        assertEquals(List.of("The guest keeps a kayak by the lake"), recalled("kayak", models.MemoryScope.of(a)));
-        assertEquals(List.of(), recalled("kayak", models.MemoryScope.of(b)));
-        assertEquals(List.of(), recalled("kayak", models.MemoryScope.NONE));
+        assertEquals(List.of("The guest keeps a kayak by the lake"), recalled("kayak", MemoryScope.of(a)));
+        assertEquals(List.of(), recalled("kayak", MemoryScope.of(b)));
+        assertEquals(List.of(), recalled("kayak", MemoryScope.NONE));
     }
 
     @Test
@@ -398,7 +409,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         var orphaned = preScopeGuestRow("The guest keeps a kayak by the lake", gone.id);
         var unsourced = Long.parseLong(MemoryStoreFactory.get().storeDeferred(aid(), "The guest rents a kayak shed",
                 "core", 0.95, null, guestIn(null)));
-        var em = play.db.jpa.JPA.em();
+        var em = JPA.em();
         em.createQuery("UPDATE Memory m SET m.category = 'core', m.importance = 0.95 WHERE m.id = :id")
                 .setParameter("id", orphaned).executeUpdate();
         em.createQuery("DELETE FROM Conversation c WHERE c.id = :id").setParameter("id", gone.id).executeUpdate();
@@ -407,13 +418,13 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         assertEquals(0, Memory.backfillGuestScope(), "a row whose chat is gone has nothing to be filled from");
 
         // The same peer's next chat, a chat with no peer, and no chat at all.
-        for (var scope : List.of(models.MemoryScope.of(gone), new models.MemoryScope("whatsapp", null),
-                models.MemoryScope.NONE)) {
+        for (var scope : List.of(MemoryScope.of(gone), new MemoryScope("whatsapp", null),
+                MemoryScope.NONE)) {
             assertEquals(List.of(), recalled("kayak", scope), scope::toString);
         }
         assertEquals(List.of(), Memory.findCore(aid(), 0.0, 10));
-        assertEquals(java.util.Set.of(orphaned, unsourced),
-                Memory.findByAgent(aid()).stream().map(m -> m.id).collect(java.util.stream.Collectors.toSet()),
+        assertEquals(Set.of(orphaned, unsourced),
+                Memory.findByAgent(aid()).stream().map(m -> m.id).collect(Collectors.toSet()),
                 "both rows are still stored and listed");
     }
 

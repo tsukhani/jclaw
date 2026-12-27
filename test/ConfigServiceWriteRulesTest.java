@@ -1,12 +1,16 @@
 import agents.BackgroundCompletion;
 import agents.ContextWindowManager;
+import agents.DangerousActionGate;
 import agents.SystemPromptAssembler;
 import agents.ToolResultPruner;
 import channels.TelegramSettings;
 import llm.LlmResilience;
 import llm.routing.RouterPolicy;
+import memory.MemoryReranker;
+import memory.MemoryVectorSettings;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import services.ConfigService;
 import services.JavaRuntimePatchCheck;
@@ -44,7 +48,7 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
     }
 
     /** For a namespace whose rule lives with its owner: the write answers exactly what the owner says. */
-    private static void assertRefusedAsOwnerSays(@org.jspecify.annotations.Nullable String owner, String key,
+    private static void assertRefusedAsOwnerSays(@Nullable String owner, String key,
                                                  String value) {
         assertNotNull(owner, () -> "the owner must refuse " + key + "=" + value + ", or this pins nothing");
         assertRefused(owner, key, value);
@@ -142,11 +146,11 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
         assertRefused("Provider 'jclaw1402-remote' is not local. Memory embeddings must use a provider "
                         + "classified as self-hosted in Settings > LLM Providers, so memory text only goes "
                         + "where you allow it.",
-                memory.MemoryVectorSettings.KEY_PROVIDER, "jclaw1402-remote");
+                MemoryVectorSettings.KEY_PROVIDER, "jclaw1402-remote");
         assertRefused("Provider 'jclaw1402-remote' is not local. Memory reranking must use a provider "
                         + "classified as self-hosted in Settings > LLM Providers, so memory text only goes "
                         + "where you allow it.",
-                memory.MemoryReranker.KEY_PROVIDER, "jclaw1402-remote");
+                MemoryReranker.KEY_PROVIDER, "jclaw1402-remote");
     }
 
     @Test
@@ -275,8 +279,8 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
     @Test
     void theApprovalTimeoutRuleOutranksTheTelegramNamespace() {
         assertRefused("telegram.approval.timeout-seconds must be a whole number of seconds, at least 1.",
-                agents.DangerousActionGate.APPROVAL_TIMEOUT_KEY, "0");
-        assertAccepted(agents.DangerousActionGate.APPROVAL_TIMEOUT_KEY, "1");
+                DangerousActionGate.APPROVAL_TIMEOUT_KEY, "0");
+        assertAccepted(DangerousActionGate.APPROVAL_TIMEOUT_KEY, "1");
     }
 
     @Test

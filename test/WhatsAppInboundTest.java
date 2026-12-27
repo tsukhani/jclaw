@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongFunction;
 
@@ -603,7 +604,7 @@ class WhatsAppInboundTest extends UnitTest {
 
     /** Runs {@code body} with a disabled {@code transport} binding of an agent {@code isMain()} reads as main. */
     private static void withDisabledBindingOfMain(WhatsAppTransport transport,
-                                                  java.util.function.Consumer<WhatsAppBinding> body) {
+                                                  Consumer<WhatsAppBinding> body) {
         // "MAIN": isMain() is case-insensitive, findByName exact, so the provisioned main row is untouched.
         var agentId = Tx.run(() -> {
             var a = new Agent();
@@ -648,7 +649,7 @@ class WhatsAppInboundTest extends UnitTest {
     }
 
     /** Runs {@code body} with a disabled Cloud-API binding, so a served message stops before any agent turn. */
-    private static void withDisabledCloudBinding(java.util.function.Consumer<WhatsAppBinding> body) {
+    private static void withDisabledCloudBinding(Consumer<WhatsAppBinding> body) {
         var name = "wa-claim-" + System.nanoTime();
         var agent = Tx.run(() -> AgentService.create(name, "test-provider", "test-model"));
         var binding = Tx.run(() -> {
@@ -706,7 +707,7 @@ class WhatsAppInboundTest extends UnitTest {
         // A claim committed by an earlier process: nothing in this one's memory has seen the id.
         withDisabledCloudBinding(binding -> {
             var id = uniqueId();
-            Tx.run(() -> WhatsAppAcceptedMessage.claim(id, java.time.Instant.now()));
+            Tx.run(() -> WhatsAppAcceptedMessage.claim(id, Instant.now()));
 
             assertEquals(List.of("Duplicate WhatsApp event " + id + " dropped"),
                     dispatched(binding, cloudDm(id, "15550002222")));

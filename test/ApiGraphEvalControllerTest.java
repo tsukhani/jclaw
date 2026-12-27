@@ -56,7 +56,7 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
     }
 
     private void seedAgent() {
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             if (Agent.findByName(AGENT) != null) return null;
             var a = new Agent();
             a.name = AGENT;

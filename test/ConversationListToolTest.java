@@ -1,6 +1,7 @@
 import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
+import jobs.ToolRegistrationJob;
 import models.Agent;
 import models.Conversation;
 import models.SubagentRun;
@@ -48,7 +49,7 @@ class ConversationListToolTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         EventLogger.clear();
         ConfigService.clearCache();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
         parentAgent = AgentService.create("p-list", "openrouter", "gpt-4.1");
         otherParent = AgentService.create("p-other-list", "openrouter", "gpt-4.1");
         childAgentA = AgentService.create("c-list-a", "openrouter", "gpt-4.1");

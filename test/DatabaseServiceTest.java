@@ -2,21 +2,26 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import play.test.UnitTest;
+import services.ConfigService;
 import services.database.DatabaseHealth;
 import services.database.DatabaseService;
 import services.database.H2Maintenance;
+import utils.AppClock;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -160,7 +165,7 @@ class DatabaseServiceTest extends UnitTest {
     void theDailyScheduleFiresOnceOnOrAfterItsTime() {
         var zone = ZoneId.of("Asia/Kuala_Lumpur");
         var today = LocalDate.of(2026, 9, 9);
-        var at = (java.util.function.Function<String, ZonedDateTime>) t -> ZonedDateTime.of(today, java.time.LocalTime.parse(t), zone);
+        var at = (Function<String, ZonedDateTime>) t -> ZonedDateTime.of(today, LocalTime.parse(t), zone);
 
         assertFalse(DatabaseService.isDue("02:30", at.apply("02:29"), null));
         assertTrue(DatabaseService.isDue("02:30", at.apply("02:30"), null));
@@ -176,7 +181,7 @@ class DatabaseServiceTest extends UnitTest {
         // time must read the directory before deciding today has not run.
         var zone = ZoneId.of("Asia/Singapore");
         var now = ZonedDateTime.of(2026, 9, 11, 16, 13, 0, 0, zone);
-        var backup = (java.util.function.Function<String, DatabaseService.BackupInfo>) stampUtc ->
+        var backup = (Function<String, DatabaseService.BackupInfo>) stampUtc ->
                 new DatabaseService.BackupInfo("jclaw-" + stampUtc + ".zip", 1, Instant.parse(
                         stampUtc.substring(0, 4) + "-" + stampUtc.substring(4, 6) + "-" + stampUtc.substring(6, 11)
                         + ":" + stampUtc.substring(11, 13) + ":" + stampUtc.substring(13, 15) + "Z").toString());
@@ -208,14 +213,14 @@ class DatabaseServiceTest extends UnitTest {
         // Written a minute before "now": the same local day in every zone the resolver can pick.
         touch(dir, "jclaw-20260911T115900Z.zip", fixed.minusSeconds(60));
         DatabaseService.resetScheduleMarkerForTest();
-        services.ConfigService.set(DatabaseService.KEY_SCHEDULE, "00:00");
+        ConfigService.set(DatabaseService.KEY_SCHEDULE, "00:00");
         try {
             assertEquals("00:00", DatabaseService.schedule(), "the schedule must be live, or the tick is not due and the test proves nothing");
-            utils.AppClock.runWith(java.time.Clock.fixed(fixed, ZoneId.of("UTC")),
+            AppClock.runWith(Clock.fixed(fixed, ZoneId.of("UTC")),
                     DatabaseService::runScheduledBackupIfDue);
             assertEquals(1, Files.list(dir).count(), "the restart must not add a backup");
         } finally {
-            services.ConfigService.set(DatabaseService.KEY_SCHEDULE, "");
+            ConfigService.set(DatabaseService.KEY_SCHEDULE, "");
             DatabaseService.resetScheduleMarkerForTest();
         }
     }

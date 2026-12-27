@@ -1,12 +1,18 @@
+import agents.CurrentTimeInjector;
+import agents.SystemPromptAssembler;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.ChatRequest;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderConfig;
 import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.ToolCallChunk;
 import llm.LlmTypes.ToolDef;
+import llm.OpenAiProvider;
+import llm.OpenRouterProvider;
 import llm.ProviderRegistry;
 import llm.ToolCallChunkMerger;
 import org.junit.jupiter.api.Test;
@@ -14,6 +20,8 @@ import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConfigService;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -266,7 +274,7 @@ class LlmClientTest extends UnitTest {
         // Streaming lifecycle of a single call: first chunk carries id+name+"",
         // subsequent chunks carry just the arguments fragments. All share
         // index=0. Must collapse into exactly one ToolCall.
-        var acc = new java.util.HashMap<Integer, ToolCallChunkMerger.ToolCallBuilder>();
+        var acc = new HashMap<Integer, ToolCallChunkMerger.ToolCallBuilder>();
         ToolCallChunkMerger.mergeToolCallChunks(List.of(
                 new ToolCallChunk(0, "call_a", "function", new FunctionCall("web_search", ""))
         ), acc);
@@ -287,7 +295,7 @@ class LlmClientTest extends UnitTest {
     @Test
     void mergeToolCallChunks_parallelCallsWithDistinctIndicesStayDistinct() {
         // OpenAI-compliant: parallel calls get distinct index values.
-        var acc = new java.util.HashMap<Integer, ToolCallChunkMerger.ToolCallBuilder>();
+        var acc = new HashMap<Integer, ToolCallChunkMerger.ToolCallBuilder>();
         ToolCallChunkMerger.mergeToolCallChunks(List.of(
                 new ToolCallChunk(0, "call_a", "function", new FunctionCall("web_search", "{\"q\":\"a\"}")),
                 new ToolCallChunk(1, "call_b", "function", new FunctionCall("web_search", "{\"q\":\"b\"}"))
@@ -304,7 +312,7 @@ class LlmClientTest extends UnitTest {
     void mergeToolCallChunks_reusedIndexWithDistinctIdsSplitsSlots() {
         // JCLAW-120 production offender: Gemini-via-Ollama sends every parallel
         // call at index=0 but with distinct ids. Must split into separate slots.
-        var acc = new java.util.HashMap<Integer, ToolCallChunkMerger.ToolCallBuilder>();
+        var acc = new HashMap<Integer, ToolCallChunkMerger.ToolCallBuilder>();
         // Separate deltas simulate per-chunk streaming.
         ToolCallChunkMerger.mergeToolCallChunks(List.of(
                 new ToolCallChunk(0, "functions.web_search:1", "function",
@@ -334,7 +342,7 @@ class LlmClientTest extends UnitTest {
     void mergeToolCallChunks_reusedIndexWithDifferentNamesSplitsSlots() {
         // Provider sends two calls at index=0, same (null) id, different names.
         // Name mismatch alone must force a new slot.
-        var acc = new java.util.HashMap<Integer, ToolCallChunkMerger.ToolCallBuilder>();
+        var acc = new HashMap<Integer, ToolCallChunkMerger.ToolCallBuilder>();
         ToolCallChunkMerger.mergeToolCallChunks(List.of(
                 new ToolCallChunk(0, null, "function", new FunctionCall("web_search", "{\"q\":\"a\"}"))
         ), acc);
@@ -352,7 +360,7 @@ class LlmClientTest extends UnitTest {
         // Defensive: provider bundles two parallel calls in one delta's
         // tool_calls list, both at index=0. Must split even if id/name
         // checks happen to pass (e.g., incomplete metadata).
-        var acc = new java.util.HashMap<Integer, ToolCallChunkMerger.ToolCallBuilder>();
+        var acc = new HashMap<Integer, ToolCallChunkMerger.ToolCallBuilder>();
         ToolCallChunkMerger.mergeToolCallChunks(List.of(
                 new ToolCallChunk(0, "a", "function", new FunctionCall("web_search", "{\"q\":\"x\"}")),
                 new ToolCallChunk(0, "b", "function", new FunctionCall("web_search", "{\"q\":\"y\"}"))
@@ -365,7 +373,7 @@ class LlmClientTest extends UnitTest {
 
     @Test
     void mergeToolCallChunks_nullInputIsNoOp() {
-        var acc = new java.util.HashMap<Integer, ToolCallChunkMerger.ToolCallBuilder>();
+        var acc = new HashMap<Integer, ToolCallChunkMerger.ToolCallBuilder>();
         ToolCallChunkMerger.mergeToolCallChunks(null, acc);
         ToolCallChunkMerger.mergeToolCallChunks(List.of(), acc);
         assertEquals(0, acc.size());
@@ -378,11 +386,11 @@ class LlmClientTest extends UnitTest {
         // Marker present: system message splits into two text blocks —
         // prefix with cache_control, suffix without. Marker text itself is
         // consumed by the split (never reaches the wire).
-        var marker = agents.SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
+        var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
         var systemText = "stable skills + tools catalog\n" + marker + "\n<dynamic memories>";
         var req = chatRequest("anthropic/claude-3-7-sonnet",
-                List.of(llm.LlmTypes.ChatMessage.system(systemText),
-                        llm.LlmTypes.ChatMessage.user("hello")));
+                List.of(ChatMessage.system(systemText),
+                        ChatMessage.user("hello")));
 
         var body = serialize(openRouterProvider(), req);
         var systemMsg = firstSystem(body);
@@ -403,12 +411,12 @@ class LlmClientTest extends UnitTest {
     void openrouter_cache_coreMarkerSplitsPrefixIntoTwoCachedBlocks() {
         // JCLAW-978: the static prefix and the core-memory block get independent
         // breakpoints, so a core-memory write re-prefills only the core block.
-        var core = agents.SystemPromptAssembler.CORE_MEMORY_BOUNDARY_MARKER;
-        var marker = agents.SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
+        var core = SystemPromptAssembler.CORE_MEMORY_BOUNDARY_MARKER;
+        var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
         var req = chatRequest("anthropic/claude-3-7-sonnet",
-                List.of(llm.LlmTypes.ChatMessage.system(
+                List.of(ChatMessage.system(
                                 "skills and tools\n" + core + "\ncore memories\n" + marker + "\nrecalled"),
-                        llm.LlmTypes.ChatMessage.user("hello")));
+                        ChatMessage.user("hello")));
 
         var blocks = firstSystem(serialize(openRouterProvider(), req)).getAsJsonArray("content");
 
@@ -431,10 +439,10 @@ class LlmClientTest extends UnitTest {
     @Test
     void openrouter_cache_noCoreMarker_keepsTheTwoBlockShape() {
         // An agent with no core memories emits no core marker, and must still split in two.
-        var marker = agents.SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
+        var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
         var req = chatRequest("anthropic/claude-3-7-sonnet",
-                List.of(llm.LlmTypes.ChatMessage.system("stable\n" + marker + "\ndynamic"),
-                        llm.LlmTypes.ChatMessage.user("hello")));
+                List.of(ChatMessage.system("stable\n" + marker + "\ndynamic"),
+                        ChatMessage.user("hello")));
 
         var blocks = firstSystem(serialize(openRouterProvider(), req)).getAsJsonArray("content");
         assertEquals(2, blocks.size(), "no core marker → unchanged two-block split");
@@ -447,8 +455,8 @@ class LlmClientTest extends UnitTest {
         // Regression guard for prompts that predate the marker convention —
         // still get cache_control, just on a single block.
         var req = chatRequest("anthropic/claude-3-7-sonnet",
-                List.of(llm.LlmTypes.ChatMessage.system("legacy system prompt, no marker"),
-                        llm.LlmTypes.ChatMessage.user("hello")));
+                List.of(ChatMessage.system("legacy system prompt, no marker"),
+                        ChatMessage.user("hello")));
 
         var body = serialize(openRouterProvider(), req);
         var blocks = firstSystem(body).getAsJsonArray("content");
@@ -463,10 +471,10 @@ class LlmClientTest extends UnitTest {
         // content block with cache_control. Extends cached prefix through
         // all conversation history.
         var req = chatRequest("anthropic/claude-3-7-sonnet",
-                List.of(llm.LlmTypes.ChatMessage.system("sys"),
-                        llm.LlmTypes.ChatMessage.user("first turn"),
-                        llm.LlmTypes.ChatMessage.assistant("response"),
-                        llm.LlmTypes.ChatMessage.user("follow-up")));
+                List.of(ChatMessage.system("sys"),
+                        ChatMessage.user("first turn"),
+                        ChatMessage.assistant("response"),
+                        ChatMessage.user("follow-up")));
 
         var body = serialize(openRouterProvider(), req);
         var messages = body.getAsJsonArray("messages");
@@ -487,11 +495,11 @@ class LlmClientTest extends UnitTest {
         // — which is the whole defect. The breakpoint must land on the last STABLE
         // message instead, leaving the clock past it, uncached and always fresh.
         var req = chatRequest("anthropic/claude-3-7-sonnet",
-                List.of(llm.LlmTypes.ChatMessage.system("sys"),
-                        llm.LlmTypes.ChatMessage.user("first turn"),
-                        llm.LlmTypes.ChatMessage.assistant("response"),
-                        llm.LlmTypes.ChatMessage.user("follow-up"),
-                        llm.LlmTypes.ChatMessage.user(agents.CurrentTimeInjector.block())));
+                List.of(ChatMessage.system("sys"),
+                        ChatMessage.user("first turn"),
+                        ChatMessage.assistant("response"),
+                        ChatMessage.user("follow-up"),
+                        ChatMessage.user(CurrentTimeInjector.block())));
 
         var body = serialize(openRouterProvider(), req);
         var messages = body.getAsJsonArray("messages");
@@ -510,7 +518,7 @@ class LlmClientTest extends UnitTest {
         // JF-366: rounds 2 onward used to carry system breakpoints alone, so the provider
         // prefilled the whole history again every round. A tool result never changes once
         // written, so a breakpoint there lets the next round read all of it.
-        var req = chatRequest("anthropic/claude-3-7-sonnet", toolRound(llm.LlmTypes.ChatMessage.user("look it up")));
+        var req = chatRequest("anthropic/claude-3-7-sonnet", toolRound(ChatMessage.user("look it up")));
 
         var body = serialize(openRouterProvider(), req);
         var messages = body.getAsJsonArray("messages");
@@ -534,8 +542,8 @@ class LlmClientTest extends UnitTest {
         // breakpoint and is read back with the rest; only the turn's first call leaves it
         // past the breakpoint (JCLAW-900).
         var req = chatRequest("anthropic/claude-3-7-sonnet", toolRound(
-                llm.LlmTypes.ChatMessage.user("follow-up"),
-                llm.LlmTypes.ChatMessage.user(agents.CurrentTimeInjector.block())));
+                ChatMessage.user("follow-up"),
+                ChatMessage.user(CurrentTimeInjector.block())));
 
         var messages = serialize(openRouterProvider(), req).getAsJsonArray("messages");
         var clock = messages.get(2).getAsJsonObject();
@@ -548,9 +556,9 @@ class LlmClientTest extends UnitTest {
     @Test
     void openrouter_cache_aTrailingAssistantDraftGetsNoBreakpoint() {
         var req = chatRequest("anthropic/claude-3-7-sonnet",
-                List.of(llm.LlmTypes.ChatMessage.system("sys"),
-                        llm.LlmTypes.ChatMessage.user("hello"),
-                        llm.LlmTypes.ChatMessage.assistant("")));
+                List.of(ChatMessage.system("sys"),
+                        ChatMessage.user("hello"),
+                        ChatMessage.assistant("")));
 
         var messages = serialize(openRouterProvider(), req).getAsJsonArray("messages");
 
@@ -560,10 +568,10 @@ class LlmClientTest extends UnitTest {
 
     @Test
     void openrouter_cache_aToolRoundStaysWithinTheBreakpointBudget() {
-        var core = agents.SystemPromptAssembler.CORE_MEMORY_BOUNDARY_MARKER;
-        var marker = agents.SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
-        var messages = new java.util.ArrayList<>(toolRound(llm.LlmTypes.ChatMessage.user("look it up")));
-        messages.set(0, llm.LlmTypes.ChatMessage.system("stable\n" + core + "\ncore\n" + marker + "\ndynamic"));
+        var core = SystemPromptAssembler.CORE_MEMORY_BOUNDARY_MARKER;
+        var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
+        var messages = new ArrayList<>(toolRound(ChatMessage.user("look it up")));
+        messages.set(0, ChatMessage.system("stable\n" + core + "\ncore\n" + marker + "\ndynamic"));
 
         assertEquals(3, breakpointCount(messages),
                 "the two system breakpoints and one on the last tool result, within Anthropic's 4");
@@ -571,7 +579,7 @@ class LlmClientTest extends UnitTest {
 
     @Test
     void openrouter_cache_aToolRoundOnAModelWithoutExplicitCachingGetsNoBreakpoint() {
-        var req = chatRequest("openai/gpt-4", toolRound(llm.LlmTypes.ChatMessage.user("look it up")));
+        var req = chatRequest("openai/gpt-4", toolRound(ChatMessage.user("look it up")));
 
         assertFalse(serialize(openRouterProvider(), req).toString().contains("cache_control"));
     }
@@ -580,9 +588,9 @@ class LlmClientTest extends UnitTest {
     void openrouter_cache_aTildeAliasOfAnAnthropicModelGetsTheSameBreakpoints() {
         // OpenRouter's "latest" aliases carry a leading tilde (~anthropic/claude-sonnet-latest), which the
         // prefix rule did not see, so a conversation on one cached nothing at all.
-        var marker = agents.SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
-        var messages = List.of(llm.LlmTypes.ChatMessage.system("stable\n" + marker + "\ndynamic"),
-                llm.LlmTypes.ChatMessage.user("hello"));
+        var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
+        var messages = List.of(ChatMessage.system("stable\n" + marker + "\ndynamic"),
+                ChatMessage.user("hello"));
 
         var json = serialize(openRouterProvider(), chatRequest("~anthropic/claude-sonnet-latest", messages)).toString();
         int count = 0;
@@ -592,13 +600,13 @@ class LlmClientTest extends UnitTest {
     }
 
     /** {@code system}, then {@code head}, then an assistant call to web_fetch and its result. */
-    private static List<llm.LlmTypes.ChatMessage> toolRound(llm.LlmTypes.ChatMessage... head) {
-        var messages = new java.util.ArrayList<llm.LlmTypes.ChatMessage>();
-        messages.add(llm.LlmTypes.ChatMessage.system("sys"));
+    private static List<ChatMessage> toolRound(ChatMessage... head) {
+        var messages = new ArrayList<ChatMessage>();
+        messages.add(ChatMessage.system("sys"));
         messages.addAll(List.of(head));
-        messages.add(llm.LlmTypes.ChatMessage.assistant("", List.of(
+        messages.add(ChatMessage.assistant("", List.of(
                 new ToolCall("call_1", "function", new FunctionCall("web_fetch", "{}")))));
-        messages.add(llm.LlmTypes.ChatMessage.toolResult("call_1", "web_fetch", "tool output"));
+        messages.add(ChatMessage.toolResult("call_1", "web_fetch", "tool output"));
         return messages;
     }
 
@@ -606,8 +614,8 @@ class LlmClientTest extends UnitTest {
     void openrouter_cache_nonAnthropicModel_skipsBothBreakpoints() {
         // Non-Anthropic route: no cache_control anywhere.
         var req = chatRequest("openai/gpt-4",
-                List.of(llm.LlmTypes.ChatMessage.system("sys with no marker"),
-                        llm.LlmTypes.ChatMessage.user("hello")));
+                List.of(ChatMessage.system("sys with no marker"),
+                        ChatMessage.user("hello")));
 
         var body = serialize(openRouterProvider(), req);
         var json = body.toString();
@@ -621,10 +629,10 @@ class LlmClientTest extends UnitTest {
         // JCLAW-980: eligibility is per-upstream and was settled by probe. Qwen caches
         // measurably better with an explicit breakpoint; Grok already caches fully on its
         // own, so a directive would only add the cold-call write premium.
-        var marker = agents.SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
+        var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
         var messages = List.of(
-                llm.LlmTypes.ChatMessage.system("stable\n" + marker + "\nvariable"),
-                llm.LlmTypes.ChatMessage.user("hello"));
+                ChatMessage.system("stable\n" + marker + "\nvariable"),
+                ChatMessage.user("hello"));
 
         assertTrue(serialize(openRouterProvider(), chatRequest("qwen/qwen3.7-plus", messages))
                         .toString().contains("cache_control"),
@@ -638,11 +646,11 @@ class LlmClientTest extends UnitTest {
     void openrouter_cache_nonAnthropicModel_stripsBoundaryMarker() {
         // Non-caching route: the marker substring is scrubbed from the
         // system content so it doesn't reach the model.
-        var marker = agents.SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
+        var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
         var systemText = "stable\n" + marker + "\ndynamic";
         var req = chatRequest("openai/gpt-4",
-                List.of(llm.LlmTypes.ChatMessage.system(systemText),
-                        llm.LlmTypes.ChatMessage.user("hello")));
+                List.of(ChatMessage.system(systemText),
+                        ChatMessage.user("hello")));
 
         var body = serialize(openRouterProvider(), req);
         var systemContent = firstSystem(body).get("content");
@@ -656,20 +664,20 @@ class LlmClientTest extends UnitTest {
     void openrouter_cache_breakpointCountAtMost4() {
         // Anthropic allows ≤4 cache_control markers per request. Defensive
         // assertion: no matter what we do upstream, we must not blow past 4.
-        var core = agents.SystemPromptAssembler.CORE_MEMORY_BOUNDARY_MARKER;
-        var marker = agents.SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
-        var tail = List.of(llm.LlmTypes.ChatMessage.user("first"),
-                llm.LlmTypes.ChatMessage.assistant("reply"),
-                llm.LlmTypes.ChatMessage.user("follow-up"));
+        var core = SystemPromptAssembler.CORE_MEMORY_BOUNDARY_MARKER;
+        var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
+        var tail = List.of(ChatMessage.user("first"),
+                ChatMessage.assistant("reply"),
+                ChatMessage.user("follow-up"));
 
-        var noCore = new java.util.ArrayList<llm.LlmTypes.ChatMessage>();
-        noCore.add(llm.LlmTypes.ChatMessage.system("stable\n" + marker + "\ndynamic"));
+        var noCore = new ArrayList<ChatMessage>();
+        noCore.add(ChatMessage.system("stable\n" + marker + "\ndynamic"));
         noCore.addAll(tail);
         assertEquals(2, breakpointCount(noCore),
                 "JCLAW-128 shape — system prefix plus trailing user message");
 
-        var withCore = new java.util.ArrayList<llm.LlmTypes.ChatMessage>();
-        withCore.add(llm.LlmTypes.ChatMessage.system(
+        var withCore = new ArrayList<ChatMessage>();
+        withCore.add(ChatMessage.system(
                 "stable\n" + core + "\ncore\n" + marker + "\ndynamic"));
         withCore.addAll(tail);
         int n = breakpointCount(withCore);
@@ -677,7 +685,7 @@ class LlmClientTest extends UnitTest {
         assertTrue(n <= 4, "must not exceed Anthropic's 4-breakpoint budget, got " + n);
     }
 
-    private static int breakpointCount(List<llm.LlmTypes.ChatMessage> messages) {
+    private static int breakpointCount(List<ChatMessage> messages) {
         var json = serialize(openRouterProvider(), chatRequest("anthropic/claude-3-7-sonnet", messages))
                 .toString();
         int count = 0;
@@ -688,23 +696,23 @@ class LlmClientTest extends UnitTest {
 
     // ─── helpers ─────────────────────────────────────────────────────
 
-    private static llm.OpenRouterProvider openRouterProvider() {
-        return new llm.OpenRouterProvider(new llm.LlmTypes.ProviderConfig(
+    private static OpenRouterProvider openRouterProvider() {
+        return new OpenRouterProvider(new ProviderConfig(
                 "openrouter", "https://openrouter.ai/api/v1", "sk-test", List.of()));
     }
 
-    private static llm.OpenAiProvider openAiProvider() {
-        return new llm.OpenAiProvider(new llm.LlmTypes.ProviderConfig(
+    private static OpenAiProvider openAiProvider() {
+        return new OpenAiProvider(new ProviderConfig(
                 "custom-compat", "http://localhost:1234/v1", "sk-test", List.of()));
     }
 
-    private static llm.LlmTypes.ChatRequest chatRequest(String model, List<llm.LlmTypes.ChatMessage> messages) {
-        return new llm.LlmTypes.ChatRequest(model, messages, null, false, null, null);
+    private static ChatRequest chatRequest(String model, List<ChatMessage> messages) {
+        return new ChatRequest(model, messages, null, false, null, null);
     }
 
-    private static com.google.gson.JsonObject serialize(llm.LlmProvider provider, llm.LlmTypes.ChatRequest req) {
+    private static JsonObject serialize(LlmProvider provider, ChatRequest req) {
         try {
-            var m = llm.LlmProvider.class.getDeclaredMethod("serializeRequest", llm.LlmTypes.ChatRequest.class);
+            var m = LlmProvider.class.getDeclaredMethod("serializeRequest", ChatRequest.class);
             m.setAccessible(true);
             var json = (String) m.invoke(provider, req);
             return JsonParser.parseString(json).getAsJsonObject();
@@ -713,7 +721,7 @@ class LlmClientTest extends UnitTest {
         }
     }
 
-    private static com.google.gson.JsonObject firstSystem(com.google.gson.JsonObject body) {
+    private static JsonObject firstSystem(JsonObject body) {
         for (var el : body.getAsJsonArray("messages")) {
             var msg = el.getAsJsonObject();
             if ("system".equals(msg.get("role").getAsString())) return msg;

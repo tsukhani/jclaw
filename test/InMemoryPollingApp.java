@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -57,8 +58,8 @@ final class InMemoryPollingApp extends TelegramBotsLongPollingApplication {
     private volatile boolean running = true;
     // JCLAW-431: count start() calls so a test can assert the runner NEVER calls
     // app.start() — the SDK app is already running, so start() can only throw.
-    private final java.util.concurrent.atomic.AtomicInteger startInvocations =
-            new java.util.concurrent.atomic.AtomicInteger();
+    private final AtomicInteger startInvocations =
+            new AtomicInteger();
     // Runs with the token before the 4-arg registerBot records it; stands in for the SDK's deleteWebhook round trip.
     private volatile Consumer<String> beforeRegister = _ -> { };
 

@@ -12,8 +12,11 @@ import services.ConfigService;
 import services.SkillPromotionService;
 import tools.ShellExecTool;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * Covers the per-agent shell allowlist contribution model: skills declare
@@ -67,7 +70,7 @@ class SkillAllowlistTest extends TransactionalUnitTest {
     private static void writeSkillMd(Path dir, String skillName, String... commands) throws Exception {
         Files.createDirectories(dir);
         var cmdList = commands.length == 0 ? "[]"
-                : "[" + String.join(", ", java.util.Arrays.stream(commands)
+                : "[" + String.join(", ", Arrays.stream(commands)
                         .map(c -> "\"" + c + "\"").toList()) + "]";
         Files.writeString(dir.resolve("SKILL.md"),
                 "---\n"
@@ -82,7 +85,7 @@ class SkillAllowlistTest extends TransactionalUnitTest {
     private static void deleteDir(Path dir) {
         try {
             if (Files.exists(dir)) SkillPromotionService.deleteRecursive(dir);
-        } catch (java.io.IOException _) {}
+        } catch (IOException _) {}
     }
 
     /** Seed a registry row without going through promotion — used to isolate install behavior. */
@@ -110,7 +113,7 @@ class SkillAllowlistTest extends TransactionalUnitTest {
         var rows = AgentSkillAllowedTool.findByAgentAndSkill(agent, "demo");
         assertEquals(2, rows.size(), "install should create one row per registry-blessed command");
         var tools = rows.stream().map(r -> r.toolName).sorted().toList();
-        assertEquals(java.util.List.of("wacli", "wacli-setup"), tools);
+        assertEquals(List.of("wacli", "wacli-setup"), tools);
 
         // And the command is now allowed for this agent
         assertNull(tool.validateAllowlist("wacli --status", agent),
@@ -246,7 +249,7 @@ class SkillAllowlistTest extends TransactionalUnitTest {
 
         var info = SkillLoader.parseSkillFile(skillDir.resolve("SKILL.md"));
         assertNotNull(info);
-        assertEquals(java.util.List.of("foo", "bar", "baz"), info.commands(),
+        assertEquals(List.of("foo", "bar", "baz"), info.commands(),
                 "commands: frontmatter must parse into SkillInfo.commands");
     }
 }

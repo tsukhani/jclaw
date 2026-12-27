@@ -1,4 +1,6 @@
+import com.github.kagkarlsson.scheduler.ScheduledExecution;
 import com.github.kagkarlsson.scheduler.SchedulerClient;
+import com.github.kagkarlsson.scheduler.exceptions.ExecutionException;
 import com.github.kagkarlsson.scheduler.task.CompletionHandler;
 import com.github.kagkarlsson.scheduler.task.Execution;
 import com.github.kagkarlsson.scheduler.task.ExecutionComplete;
@@ -7,23 +9,32 @@ import com.github.kagkarlsson.scheduler.task.ExecutionOperations;
 import com.github.kagkarlsson.scheduler.task.SchedulableInstance;
 import com.github.kagkarlsson.scheduler.task.TaskInstance;
 import com.github.kagkarlsson.scheduler.task.TaskInstanceId;
+import com.sun.net.httpserver.HttpServer;
 import jobs.BootConsistencyCheck;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Task;
 import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.DB;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
 import services.EventLogger;
 import services.TaskExecutionHandler;
+import services.TaskRunRegistry;
 import services.TaskSchedulingService;
+import services.TaskSchedulingServiceTestHooks;
+import services.Tx;
 import utils.AppClock;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.net.InetSocketAddress;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -31,11 +42,18 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * JCLAW-310: targeted coverage for {@link TaskExecutionHandler} call
@@ -70,7 +88,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 class TaskExecutionHandlerTest extends TransactionalUnitTest {
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private int port;
     private RecordingSchedulerStub stub;
 
@@ -78,13 +96,13 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         stub = new RecordingSchedulerStub();
         // Wire the static schedulerClient field so the CRON / INTERVAL
         // self-reschedule paths can observe the stub instead of the
         // (null) bootstrap reference.
         TaskExecutionHandler.setSchedulerClient(stub.proxy());
-        services.TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
+        TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
     }
 
     @AfterEach
@@ -94,7 +112,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
             llmServer = null;
         }
         DeferredSchedulerCalls.discard();
-        services.TaskSchedulingServiceTestHooks.reset();
+        TaskSchedulingServiceTestHooks.reset();
         // Reset the static handoff so the next test starts clean.
         TaskExecutionHandler.setSchedulerClient(null);
     }
@@ -342,13 +360,13 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         commitAndReopen();
 
         // Stand in for a fire already live on this node, so the dedup guard trips.
-        assertTrue(services.TaskRunRegistry.tryClaimTask(task.id),
+        assertTrue(TaskRunRegistry.tryClaimTask(task.id),
                 "test must own the claim it is simulating");
         CompletionHandler<Void> handler;
         try {
             handler = driveFireCaptureHandler(task.id);
         } finally {
-            services.TaskRunRegistry.releaseTask(task.id);
+            TaskRunRegistry.releaseTask(task.id);
         }
         JPA.em().clear();
 
@@ -562,13 +580,13 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         commitAndReopen();
         var agentId = agent.id;
 
-        var taskIdRef = new java.util.concurrent.atomic.AtomicLong();
-        var taskInserted = new java.util.concurrent.CountDownLatch(1);
-        var mainCanProceed = new java.util.concurrent.CountDownLatch(1);
+        var taskIdRef = new AtomicLong();
+        var taskInserted = new CountDownLatch(1);
+        var mainCanProceed = new CountDownLatch(1);
         var finder = Thread.currentThread();
         var holdFailure = new AtomicReference<Exception>();
 
-        var inserter = Thread.ofVirtual().start(() -> services.Tx.run(() -> {
+        var inserter = Thread.ofVirtual().start(() -> Tx.run(() -> {
             var t = new Task();
             t.agent = (Agent) Agent.findById(agentId);
             t.name = "late-commit-race";
@@ -582,13 +600,13 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
             // Force the INSERT so the autogenerated id is assigned before
             // we signal main — without flush() the id is still null in
             // some Hibernate configs until commit time.
-            play.db.jpa.JPA.em().flush();
+            JPA.em().flush();
             taskIdRef.set(t.id);
             taskInserted.countDown();
             // Hold the Tx open until main's first attempt has missed the row,
             // so the attempt that finds it is a retry.
             try {
-                mainCanProceed.await(2, java.util.concurrent.TimeUnit.SECONDS);
+                mainCanProceed.await(2, TimeUnit.SECONDS);
                 awaitEachInBackoff(List.of(finder));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -600,7 +618,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         }));
 
         // Wait until the inserter has staged the row and we have its id.
-        assertTrue(taskInserted.await(5, java.util.concurrent.TimeUnit.SECONDS),
+        assertTrue(taskInserted.await(5, TimeUnit.SECONDS),
                 "inserter must publish the new Task id within 5s");
         long taskId = taskIdRef.get();
         // The inserter holds the row uncommitted until this thread has
@@ -639,11 +657,11 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         // first attempt has missed (rows uncommitted), then commit so a
         // later attempt sees them. Mirrors the production single-Tx
         // INSERT-then-commit the poll thread races against.
-        var ids = new java.util.concurrent.CopyOnWriteArrayList<Long>();
-        var rowsStaged = new java.util.concurrent.CountDownLatch(1);
+        var ids = new CopyOnWriteArrayList<Long>();
+        var rowsStaged = new CountDownLatch(1);
         var finders = new CompletableFuture<List<Thread>>();
         var holdFailure = new AtomicReference<Exception>();
-        var inserter = Thread.ofVirtual().start(() -> services.Tx.run(() -> {
+        var inserter = Thread.ofVirtual().start(() -> Tx.run(() -> {
             for (int i = 0; i < fleet; i++) {
                 var t = new Task();
                 t.agent = (Agent) Agent.findById(agentId);
@@ -655,14 +673,14 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
                 t.createdAt = Instant.now();
                 t.updatedAt = Instant.now();
                 t.save();
-                play.db.jpa.JPA.em().flush();
+                JPA.em().flush();
                 ids.add(t.id);
             }
             rowsStaged.countDown();
             // Hold the Tx open until every finder has missed once, then let
             // the commit make the rows visible mid-retry.
             try {
-                awaitEachInBackoff(finders.get(5, java.util.concurrent.TimeUnit.SECONDS));
+                awaitEachInBackoff(finders.get(5, TimeUnit.SECONDS));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 holdFailure.set(e);
@@ -672,13 +690,13 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
             return null;
         }));
 
-        assertTrue(rowsStaged.await(5, java.util.concurrent.TimeUnit.SECONDS),
+        assertTrue(rowsStaged.await(5, TimeUnit.SECONDS),
                 "inserter must stage all fleet rows within 5s");
 
         var m = invokeFindWithBackoff();
         var firstError = new AtomicReference<Throwable>();
-        var resolved = new java.util.concurrent.atomic.AtomicInteger();
-        var start = new java.util.concurrent.CountDownLatch(1);
+        var resolved = new AtomicInteger();
+        var start = new CountDownLatch(1);
         var finishers = new ArrayList<Thread>(fleet);
         for (long id : ids) {
             finishers.add(Thread.ofVirtual().start(() -> {
@@ -724,7 +742,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
                 .anyMatch(frame -> "backoffWait".equals(frame.getMethodName()));
     }
 
-    private static java.lang.reflect.Method invokeFindWithBackoff() throws Exception {
+    private static Method invokeFindWithBackoff() throws Exception {
         var m = TaskExecutionHandler.class.getDeclaredMethod(
                 "findTaskWithRaceBackoff", long.class);
         m.setAccessible(true);
@@ -856,8 +874,8 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
     }
 
     private void startLlmServer(String staticResponse) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             LlmReplyFixture.send(exchange, staticResponse);
         });
@@ -870,7 +888,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private static String simpleResponse(String content) {
@@ -886,7 +904,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
     }
 
     private List<TaskRun> listRunsForTask(Long taskId) {
-        return services.Tx.run(() -> {
+        return Tx.run(() -> {
             var raw = TaskRun.find("task.id = ?1 ORDER BY startedAt ASC", taskId).fetch();
             var typed = new ArrayList<TaskRun>(raw.size());
             for (var r : raw) typed.add((TaskRun) r);
@@ -926,7 +944,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         ThrowingStopExecutionOperations(Execution execution) { super(execution); }
 
         @Override public void stop() {
-            throw new com.github.kagkarlsson.scheduler.exceptions.ExecutionException(
+            throw new ExecutionException(
                     "Expected one execution to be removed, but removed 0.", execution());
         }
     }
@@ -1114,17 +1132,17 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
     }
 
     private static void insertScheduledRow(Long taskId) throws Exception {
-        try (var conn = play.db.DB.getDataSource().getConnection()) {
+        try (var conn = DB.getDataSource().getConnection()) {
             conn.setAutoCommit(true);
             try (var ps = conn.prepareStatement("INSERT INTO scheduled_tasks "
                     + "(task_name, task_instance, execution_time, picked, picked_by, last_heartbeat, version) "
                     + "VALUES (?, ?, ?, ?, ?, ?, ?)")) {
                 ps.setString(1, TaskExecutionHandler.TASK_NAME);
                 ps.setString(2, taskId.toString());
-                ps.setTimestamp(3, java.sql.Timestamp.from(Instant.now()));
+                ps.setTimestamp(3, Timestamp.from(Instant.now()));
                 ps.setBoolean(4, true);
                 ps.setString(5, "test-scheduler");
-                ps.setTimestamp(6, java.sql.Timestamp.from(Instant.now().minusSeconds(120)));
+                ps.setTimestamp(6, Timestamp.from(Instant.now().minusSeconds(120)));
                 ps.setLong(7, 1L);
                 ps.executeUpdate();
             }
@@ -1132,7 +1150,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
     }
 
     private static boolean scheduledRowExists(Long taskId) {
-        try (var conn = play.db.DB.getDataSource().getConnection()) {
+        try (var conn = DB.getDataSource().getConnection()) {
             conn.setAutoCommit(true);
             try (var ps = conn.prepareStatement(
                     "SELECT COUNT(*) FROM scheduled_tasks WHERE task_name = ? AND task_instance = ?")) {
@@ -1143,13 +1161,13 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
                     return rs.getInt(1) > 0;
                 }
             }
-        } catch (java.sql.SQLException e) {
+        } catch (SQLException e) {
             throw new IllegalStateException(e);
         }
     }
 
     private static void deleteScheduledRow(Long taskId) throws Exception {
-        try (var conn = play.db.DB.getDataSource().getConnection()) {
+        try (var conn = DB.getDataSource().getConnection()) {
             conn.setAutoCommit(true);
             try (var ps = conn.prepareStatement(
                     "DELETE FROM scheduled_tasks WHERE task_name = ? AND task_instance = ?")) {
@@ -1276,7 +1294,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         final List<TaskInstanceId> cancels = new ArrayList<>();
         final List<TaskInstanceId> reschedules = new ArrayList<>();
         /** Runs with the instance id before a scheduleIfNotExists is recorded. */
-        java.util.function.Consumer<String> beforeScheduleIfNotExists = _ -> { };
+        Consumer<String> beforeScheduleIfNotExists = _ -> { };
         final List<String> scheduledIds = new ArrayList<>();
         boolean throwOnSchedule = false;
         /** What scheduleIfNotExists reports: true = no row existed, so it armed one. */
@@ -1321,11 +1339,11 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
             if ("getScheduledExecutionsForTask".equals(name)
                     && args != null && args.length >= 1
                     && args[0] instanceof String taskName) {
-                var out = new ArrayList<com.github.kagkarlsson.scheduler.ScheduledExecution<Object>>();
+                var out = new ArrayList<ScheduledExecution<Object>>();
                 for (var id : scheduledIds) {
                     var ti = new TaskInstance(taskName, id);
                     var exec = new Execution(Instant.now(), ti);
-                    out.add(new com.github.kagkarlsson.scheduler.ScheduledExecution<>(
+                    out.add(new ScheduledExecution<>(
                             Object.class, exec));
                 }
                 return out;
@@ -1335,7 +1353,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
             if (r == int.class || r == Integer.class) return 0;
             if (r == long.class || r == Long.class) return 0L;
             if (r == List.class) return List.of();
-            if (r == java.util.Optional.class) return java.util.Optional.empty();
+            if (r == Optional.class) return Optional.empty();
             return null;
         }
     }

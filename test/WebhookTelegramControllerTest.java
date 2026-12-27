@@ -1,18 +1,29 @@
 import channels.ChannelTransport;
 import channels.TelegramBotIdentityTestHooks;
 import channels.TelegramChannel;
+import channels.TelegramReactionNotifier;
 import channels.TelegramWebhookRateLimiter;
 import models.Agent;
 import models.TelegramBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.api.objects.message.Message;
+import play.Play;
+import play.mvc.Http.Header;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.ConfigService;
 import services.EventLogger;
 import services.Tx;
 
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Happy-path and edge coverage for
@@ -90,7 +101,7 @@ class WebhookTelegramControllerTest extends FunctionalTest {
 
     // JCLAW-784 (VULN-011): the secret is no longer in the route — the URL keys on
     // {bindingId} only, and auth is solely the X-Telegram-Bot-Api-Secret-Token header.
-    private static play.mvc.Http.Response postWithSecretHeader(Long bindingId,
+    private static Response postWithSecretHeader(Long bindingId,
                                                                 String headerSecret, String body) {
         var req = newRequest();
         req.method = "POST";
@@ -99,10 +110,10 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         req.url = url;
         req.path = url;
         req.querystring = "";
-        req.body = new java.io.ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
         if (headerSecret != null) {
             req.headers.put("x-telegram-bot-api-secret-token",
-                    new play.mvc.Http.Header("x-telegram-bot-api-secret-token", headerSecret));
+                    new Header("x-telegram-bot-api-secret-token", headerSecret));
         }
         return makeRequest(req);
     }
@@ -197,21 +208,21 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         // The controller derives isForward from the same raw SDK Update it passes
         // to parseUpdate; assert that detection seam directly against the shape a
         // webhook body deserializes into (forward_date set vs absent).
-        var fwdMsg = new org.telegram.telegrambots.meta.api.objects.message.Message();
+        var fwdMsg = new Message();
         fwdMsg.setMessageId(1);
         fwdMsg.setText("forwarded");
         fwdMsg.setForwardDate(1700000000);
-        var fwdUpdate = new org.telegram.telegrambots.meta.api.objects.Update();
+        var fwdUpdate = new Update();
         fwdUpdate.setMessage(fwdMsg);
-        assertTrue(channels.TelegramReactionNotifier.isForward(fwdUpdate),
+        assertTrue(TelegramReactionNotifier.isForward(fwdUpdate),
                 "a forwarded webhook message must be detected as a forward");
 
-        var normalMsg = new org.telegram.telegrambots.meta.api.objects.message.Message();
+        var normalMsg = new Message();
         normalMsg.setMessageId(2);
         normalMsg.setText("typed");
-        var normalUpdate = new org.telegram.telegrambots.meta.api.objects.Update();
+        var normalUpdate = new Update();
         normalUpdate.setMessage(normalMsg);
-        assertFalse(channels.TelegramReactionNotifier.isForward(normalUpdate),
+        assertFalse(TelegramReactionNotifier.isForward(normalUpdate),
                 "a normal typed webhook message must NOT be detected as a forward");
     }
 
@@ -274,8 +285,8 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         // returning 429 once the window count is exceeded. The requests carry a
         // WRONG header secret on purpose — a 429 (not 401) proves the rate-limit
         // runs BEFORE verifySecret.
-        play.Play.configuration.setProperty("telegram.webhook.rate-limit.max", "3");
-        play.Play.configuration.setProperty("telegram.webhook.rate-limit.window-seconds", "60");
+        Play.configuration.setProperty("telegram.webhook.rate-limit.max", "3");
+        Play.configuration.setProperty("telegram.webhook.rate-limit.window-seconds", "60");
         try {
             var bindingId = seedBinding(true);
             // First `max` (3) requests: wrong secret → 401 (rate limit not yet hit).
@@ -289,8 +300,8 @@ class WebhookTelegramControllerTest extends FunctionalTest {
             assertEquals(429, flooded.status.intValue(),
                     "exceeding the rate-limit window returns 429 before the secret check");
         } finally {
-            play.Play.configuration.remove("telegram.webhook.rate-limit.max");
-            play.Play.configuration.remove("telegram.webhook.rate-limit.window-seconds");
+            Play.configuration.remove("telegram.webhook.rate-limit.max");
+            Play.configuration.remove("telegram.webhook.rate-limit.window-seconds");
         }
     }
 
@@ -299,7 +310,7 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         // M1: a body larger than the configured max-body-bytes is rejected with
         // 413 before parsing. Valid secrets are supplied so the only thing that
         // can stop the request is the size guard.
-        play.Play.configuration.setProperty("telegram.webhook.max-body-bytes", "8");
+        Play.configuration.setProperty("telegram.webhook.max-body-bytes", "8");
         try {
             var bindingId = seedBinding(true);
             var oversized = "{\"update_id\":1234567890}"; // > 8 bytes
@@ -307,7 +318,7 @@ class WebhookTelegramControllerTest extends FunctionalTest {
             assertEquals(413, response.status.intValue());
             assertTrue(getContent(response).contains("telegram.webhook.max-body-bytes"), getContent(response));
         } finally {
-            play.Play.configuration.remove("telegram.webhook.max-body-bytes");
+            Play.configuration.remove("telegram.webhook.max-body-bytes");
         }
     }
 
@@ -329,14 +340,14 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         // JCLAW-375: the handler is wired into the webhook dispatch path. With
         // notify=off the reaction is parsed but gated out — no agent spawn, no
         // network. Controller still returns 200 so Telegram stops retrying.
-        services.ConfigService.set("telegram.reactions.notify", "off");
+        ConfigService.set("telegram.reactions.notify", "off");
         try {
             var bindingId = seedBinding(true);
             var body = reactionBody("private", 100, 42, BOUND_USER_ID, "👍"); // 👍
             var response = postWithSecretHeader(bindingId, SECRET, body);
             assertEquals(200, response.status.intValue());
         } finally {
-            services.ConfigService.delete("telegram.reactions.notify");
+            ConfigService.delete("telegram.reactions.notify");
         }
     }
 
@@ -345,7 +356,7 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         // Default policy is 'own', which suppresses group reactions (the reacted
         // message's author is unattributable from the update). Parsed, gated out,
         // 200, no agent dispatch.
-        services.ConfigService.delete("telegram.reactions.notify"); // → default 'own'
+        ConfigService.delete("telegram.reactions.notify"); // → default 'own'
         var bindingId = seedBinding(true);
         var body = reactionBody("supergroup", -100, 42, BOUND_USER_ID, "👍");
         var response = postWithSecretHeader(bindingId, SECRET, body);
@@ -397,8 +408,8 @@ class WebhookTelegramControllerTest extends FunctionalTest {
     /** Like {@link #postWithSecretHeader} but injects arbitrary extra request headers
      *  (content-length, x-forwarded-for) so the ingress-hardening branches that read
      *  those headers can be exercised. */
-    private static play.mvc.Http.Response postWithExtraHeaders(Long bindingId,
-            String headerSecret, java.util.Map<String, String> extraHeaders, String body) {
+    private static Response postWithExtraHeaders(Long bindingId,
+            String headerSecret, Map<String, String> extraHeaders, String body) {
         var req = newRequest();
         req.method = "POST";
         req.contentType = "application/json";
@@ -406,12 +417,12 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         req.url = url;
         req.path = url;
         req.querystring = "";
-        req.body = new java.io.ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
         if (headerSecret != null) {
             req.headers.put("x-telegram-bot-api-secret-token",
-                    new play.mvc.Http.Header("x-telegram-bot-api-secret-token", headerSecret));
+                    new Header("x-telegram-bot-api-secret-token", headerSecret));
         }
-        extraHeaders.forEach((k, v) -> req.headers.put(k, new play.mvc.Http.Header(k, v)));
+        extraHeaders.forEach((k, v) -> req.headers.put(k, new Header(k, v)));
         return makeRequest(req);
     }
 
@@ -452,22 +463,22 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         // Early ingress guard: a Content-Length header exceeding max-body-bytes is
         // rejected with 413 BEFORE the body is read. With trusted-proxy on, the
         // audit log records the left-most X-Forwarded-For hop, not the socket peer.
-        play.Play.configuration.setProperty("telegram.webhook.max-body-bytes", "8");
-        play.Play.configuration.setProperty("telegram.webhook.trusted-proxy", "true");
+        Play.configuration.setProperty("telegram.webhook.max-body-bytes", "8");
+        Play.configuration.setProperty("telegram.webhook.trusted-proxy", "true");
         try {
             var bindingId = seedBinding(true);
-            var headers = new java.util.HashMap<String, String>();
+            var headers = new HashMap<String, String>();
             headers.put("content-length", "100000");        // far above the 8-byte cap
             headers.put("x-forwarded-for", "203.0.113.7, 10.0.0.1");
             var audit = EventLogger.captureMatchingForTest(
                     e -> e.message().contains("for binding " + bindingId + " from "),
                     _ -> assertEquals(413, postWithExtraHeaders(bindingId, SECRET, headers, "{}").status.intValue()));
-            assertEquals(java.util.List.of("Oversized webhook body (Content-Length) for binding " + bindingId
+            assertEquals(List.of("Oversized webhook body (Content-Length) for binding " + bindingId
                             + " from 203.0.113.7"),
                     audit.stream().map(EventLogger.Captured::message).toList());
         } finally {
-            play.Play.configuration.remove("telegram.webhook.max-body-bytes");
-            play.Play.configuration.remove("telegram.webhook.trusted-proxy");
+            Play.configuration.remove("telegram.webhook.max-body-bytes");
+            Play.configuration.remove("telegram.webhook.trusted-proxy");
         }
     }
 
@@ -477,7 +488,7 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         // swallows the NumberFormatException and falls through. The malformed-JSON
         // body is then swallowed too, so the webhook still returns 200 (no retry).
         var bindingId = seedBinding(true);
-        var headers = new java.util.HashMap<String, String>();
+        var headers = new HashMap<String, String>();
         headers.put("content-length", "not-a-number");
         var response = postWithExtraHeaders(bindingId, SECRET, headers, "{not-json");
         assertEquals(200, response.status.intValue());

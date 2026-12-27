@@ -1,3 +1,4 @@
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
@@ -14,6 +15,7 @@ import services.Tx;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -216,15 +218,15 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
             return new long[] {busy.id, quiet.id};
         });
 
-        var rows = com.google.gson.JsonParser.parseString(getContent(GET("/api/conversations"))).getAsJsonArray();
-        var byId = new java.util.HashMap<Long, com.google.gson.JsonObject>();
+        var rows = JsonParser.parseString(getContent(GET("/api/conversations"))).getAsJsonArray();
+        var byId = new HashMap<Long, JsonObject>();
         for (var row : rows) byId.put(row.getAsJsonObject().get("id").getAsLong(), row.getAsJsonObject());
         assertEquals(2, byId.get(ids[0]).get("userPromptCount").getAsInt());
         assertEquals(4, byId.get(ids[0]).get("messageRowCount").getAsInt());
         assertEquals(0, byId.get(ids[1]).get("userPromptCount").getAsInt());
         assertEquals(1, byId.get(ids[1]).get("messageRowCount").getAsInt());
 
-        var single = com.google.gson.JsonParser.parseString(getContent(GET("/api/conversations/" + ids[0])))
+        var single = JsonParser.parseString(getContent(GET("/api/conversations/" + ids[0])))
                 .getAsJsonObject();
         assertEquals(2, single.get("userPromptCount").getAsInt());
         assertEquals(4, single.get("messageRowCount").getAsInt());
@@ -243,20 +245,20 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
             return conv.id;
         });
 
-        var rows = com.google.gson.JsonParser.parseString(getContent(GET("/api/conversations"))).getAsJsonArray();
-        com.google.gson.JsonObject listed = null;
+        var rows = JsonParser.parseString(getContent(GET("/api/conversations"))).getAsJsonArray();
+        JsonObject listed = null;
         for (var row : rows) if (row.getAsJsonObject().get("id").getAsLong() == id) listed = row.getAsJsonObject();
         assertNotNull(listed, rows.toString());
-        var single = com.google.gson.JsonParser.parseString(getContent(GET("/api/conversations/" + id)))
+        var single = JsonParser.parseString(getContent(GET("/api/conversations/" + id)))
                 .getAsJsonObject();
         assertEquals(id, single.get("id").getAsLong());
-        for (var row : java.util.List.of(listed, single)) {
+        for (var row : List.of(listed, single)) {
             assertEquals(2, row.get("messageRowCount").getAsInt(), "the counts the meter reads are still there");
-            var present = new java.util.ArrayList<String>();
-            for (var key : java.util.List.of("rowsSinceSummary", "rowsToSummarize", "rowsToCompact")) {
+            var present = new ArrayList<String>();
+            for (var key : List.of("rowsSinceSummary", "rowsToSummarize", "rowsToCompact")) {
                 if (row.has(key)) present.add(key);
             }
-            assertEquals(java.util.List.of(), present, row.toString());
+            assertEquals(List.of(), present, row.toString());
         }
     }
 
@@ -283,12 +285,12 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
 
         var response = GET("/api/conversations/" + ids[0] + "/compactions");
         assertIsOk(response);
-        var rows = com.google.gson.JsonParser.parseString(getContent(response)).getAsJsonArray();
+        var rows = JsonParser.parseString(getContent(response)).getAsJsonArray();
 
         assertEquals(4, rows.size());
-        var order = new java.util.ArrayList<Long>();
+        var order = new ArrayList<Long>();
         for (var row : rows) order.add(row.getAsJsonObject().get("id").getAsLong());
-        assertEquals(java.util.List.of(ids[1], ids[2], ids[3], ids[4]), order, "oldest written first");
+        assertEquals(List.of(ids[1], ids[2], ids[3], ids[4]), order, "oldest written first");
         var setAside = rows.get(0).getAsJsonObject();
         assertEquals("reset", setAside.get("status").getAsString());
         assertEquals("SET ASIDE", setAside.get("summary").getAsString());
@@ -345,7 +347,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
         Tx.run(() -> ConversationService.appendToolResult(ConversationService.findById(id), "call-1", "out"));
         Tx.run(() -> ConversationService.appendToolResult(ConversationService.findById(id), "call-2", "out"));
 
-        var single = com.google.gson.JsonParser.parseString(getContent(GET("/api/conversations/" + id)))
+        var single = JsonParser.parseString(getContent(GET("/api/conversations/" + id)))
                 .getAsJsonObject();
         assertEquals(3, single.get("messageCount").getAsInt());
         assertEquals(3, single.get("messageRowCount").getAsInt());

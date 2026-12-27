@@ -5,6 +5,7 @@ import llm.routing.TaskClass;
 import memory.MemoryStoreFactory;
 import memory.MemoryVectorSettings;
 import models.Agent;
+import models.Config;
 import models.Conversation;
 import models.Task;
 import org.junit.jupiter.api.AfterEach;
@@ -73,7 +74,7 @@ class RemovedOpenAiProviderTest extends UnitTest {
                 "imagegen.openai.model")) {
             assertNull(ConfigService.get(key), key);
         }
-        assertEquals(0L, (long) Tx.run(() -> models.Config.count("key like ?1", "provider.openai.%")));
+        assertEquals(0L, (long) Tx.run(() -> Config.count("key like ?1", "provider.openai.%")));
         assertEquals("https://alt.invalid/v1", ConfigService.get("provider." + ALT + ".baseUrl"));
         assertEquals("true", ConfigService.get(MARKER));
         assertEquals(List.of(

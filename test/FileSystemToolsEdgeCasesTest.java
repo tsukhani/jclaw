@@ -1,4 +1,5 @@
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import models.Agent;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -9,10 +10,13 @@ import tools.FileSystemTools;
 import utils.BuiltInSkills;
 import utils.ToolErrorTemplates;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
  * Edge-case and error-path coverage for {@link FileSystemTools}: argument
@@ -368,7 +372,7 @@ class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
         var result = tool.execute(skillWrite("big-skill", 21_000), agent);
 
         int saved = Files.readString(workspace.resolve("skills/big-skill/SKILL.md")).length();
-        assertEquals("File written successfully: SKILL.md (new skill at version 1.0.0)" + String.format(java.util.Locale.ROOT,
+        assertEquals("File written successfully: SKILL.md (new skill at version 1.0.0)" + String.format(Locale.ROOT,
                 " Warning: SKILL.md is now %,d characters, over the 20,000-character limit, and a long conversation keeps "
                         + "only its first 20,000. Split it: keep the workflow and the rules that always apply in SKILL.md, and "
                         + "move detailed material into references/ (see skill-creator's SKILL.md size limit).", saved), result);
@@ -383,7 +387,7 @@ class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
 
     /** writeFile args for a SKILL.md whose body is {@code bodyChars} characters. */
     private static String skillWrite(String name, int bodyChars) {
-        var args = new com.google.gson.JsonObject();
+        var args = new JsonObject();
         args.addProperty("action", "writeFile");
         args.addProperty("path", "skills/" + name + "/SKILL.md");
         args.addProperty("content", "---\nname: " + name + "\ndescription: >-\n  A test skill.\nmetadata:\n  author: test\n"
@@ -800,8 +804,8 @@ class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
         var failure = tool.executeRich("""
                 {"action": "readFile", "path": "does-not-exist.txt"}
                 """, agent);
-        var error = com.google.gson.JsonParser.parseString(
-                java.util.Objects.requireNonNull(failure.structuredJson()))
+        var error = JsonParser.parseString(
+                Objects.requireNonNull(failure.structuredJson()))
                 .getAsJsonObject().getAsJsonObject("error");
         assertEquals("fs_not_found", error.get("code").getAsString());
         assertTrue(failure.dispatched(), "the tool ran and reported a problem");
@@ -819,9 +823,9 @@ class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
     private static void deleteDir(Path dir) {
         if (!Files.exists(dir)) return;
         try (var walk = Files.walk(dir)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
-                try { Files.delete(p); } catch (java.io.IOException _) {}
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try { Files.delete(p); } catch (IOException _) {}
             });
-        } catch (java.io.IOException _) {}
+        } catch (IOException _) {}
     }
 }

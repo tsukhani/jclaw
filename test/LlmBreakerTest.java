@@ -3,6 +3,7 @@ import llm.LlmProvider.LlmException;
 import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ProviderConfig;
+import llm.ProviderRegistry;
 import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
@@ -342,7 +343,7 @@ class LlmBreakerTest extends UnitTest {
             ConfigService.set("provider." + name + ".baseUrl", UNROUTABLE);
             ConfigService.set("provider." + name + ".apiKey", "k");
         }
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         try {
             LlmResilience.breakerFor(closed);
             LlmResilience.breakerFor(open).trip();
@@ -361,7 +362,7 @@ class LlmBreakerTest extends UnitTest {
                 ConfigService.delete("provider." + name + ".baseUrl");
                 ConfigService.delete("provider." + name + ".apiKey");
             }
-            llm.ProviderRegistry.refresh();
+            ProviderRegistry.refresh();
         }
     }
 

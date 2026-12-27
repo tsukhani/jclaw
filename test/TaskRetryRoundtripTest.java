@@ -4,7 +4,9 @@ import com.github.kagkarlsson.scheduler.task.ExecutionContext;
 import com.github.kagkarlsson.scheduler.task.ExecutionOperations;
 import com.github.kagkarlsson.scheduler.task.SchedulableInstance;
 import com.github.kagkarlsson.scheduler.task.TaskInstance;
+import com.sun.net.httpserver.HttpServer;
 import llm.LlmResilience;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Task;
 import models.TaskRun;
@@ -21,6 +23,7 @@ import services.Tx;
 import utils.AppClock;
 import utils.CircuitBreakers;
 
+import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
 import java.time.Clock;
 import java.time.Instant;
@@ -81,14 +84,14 @@ class TaskRetryRoundtripTest extends TransactionalUnitTest {
 
     private static final Clock FIXED_NOW = Clock.fixed(Instant.parse("2026-09-22T03:00:00Z"), ZoneOffset.UTC);
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private int port;
 
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     @AfterEach
@@ -437,8 +440,8 @@ class TaskRetryRoundtripTest extends TransactionalUnitTest {
     }
 
     private void startLlmServer(String staticResponse) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             LlmReplyFixture.send(exchange, staticResponse);
         });
@@ -455,7 +458,7 @@ class TaskRetryRoundtripTest extends TransactionalUnitTest {
         ConfigService.set("provider." + name + ".apiKey", "sk-test");
         ConfigService.set("provider." + name + ".models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private Task persistRecurringTask(Agent agent, Task.Type type, String cron, Long intervalSeconds, int retryCount) {

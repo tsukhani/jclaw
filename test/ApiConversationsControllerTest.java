@@ -1,5 +1,7 @@
 import com.google.gson.JsonNull;
 import com.google.gson.JsonParser;
+import controllers.ApiConversationsController;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -12,21 +14,34 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import play.db.jpa.NoTransaction;
+import play.mvc.Http.Cookie;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.AtomicDirSwap;
 import services.AttachmentService;
+import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
 import services.ConversationService;
+import services.EventLogger;
+import services.EventLogger.Captured;
 import services.Tx;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 /**
  * Functional HTTP tests for ApiConversationsController CRUD and query endpoints.
@@ -43,10 +58,10 @@ class ApiConversationsControllerTest extends FunctionalTest {
     // The registry caches for 60 s past deleteDatabase, so a provider seeded here would answer the turns of later tests.
     @AfterEach
     void unregisterOpenRouterProvider() {
-        services.ConfigService.delete("provider.openrouter.baseUrl");
-        services.ConfigService.delete("provider.openrouter.apiKey");
-        services.ConfigService.delete("provider.openrouter.models");
-        llm.ProviderRegistry.refresh();
+        ConfigService.delete("provider.openrouter.baseUrl");
+        ConfigService.delete("provider.openrouter.apiKey");
+        ConfigService.delete("provider.openrouter.models");
+        ProviderRegistry.refresh();
     }
 
     // --- Auth helper ---
@@ -71,13 +86,13 @@ class ApiConversationsControllerTest extends FunctionalTest {
     }
 
     private String extractId(String json) {
-        var matcher = java.util.regex.Pattern.compile("\"id\":(\\d+)").matcher(json);
+        var matcher = Pattern.compile("\"id\":(\\d+)").matcher(json);
         return matcher.find() ? matcher.group(1) : null;
     }
 
     /** One conversation the test's own HTTP request can read back. */
     private static Long seededConversationId() {
-        return services.Tx.run(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "queue-status-agent";
             agent.modelProvider = "openrouter";
@@ -158,7 +173,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // List conversations and delete the first one found
         var listResp = GET("/api/conversations");
         var content = getContent(listResp);
-        var idMatcher = java.util.regex.Pattern.compile("\"id\":(\\d+)").matcher(content);
+        var idMatcher = Pattern.compile("\"id\":(\\d+)").matcher(content);
         if (idMatcher.find()) {
             var convoId = idMatcher.group(1);
             var deleteResp = DELETE("/api/conversations/" + convoId);
@@ -172,7 +187,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // Regression for a FK violation seen in prod: session_compaction.conversation_id
         // references conversation(id) without ON DELETE CASCADE, so deleteByIds must
         // hand-delete compaction rows before the parent Conversation delete.
-        Long convoId = services.Tx.run(() -> {
+        Long convoId = Tx.run(() -> {
             var agent = new Agent();
             agent.name = "compaction-delete-agent";
             agent.modelProvider = "openrouter";
@@ -198,8 +213,8 @@ class ApiConversationsControllerTest extends FunctionalTest {
             return convo.id;
         });
 
-        int deleted = services.Tx.run(() ->
-                ConversationService.deleteByIds(java.util.List.of(convoId)));
+        int deleted = Tx.run(() ->
+                ConversationService.deleteByIds(List.of(convoId)));
         assertEquals(1, deleted,
                 "deleteByIds must return 1 when the conversation is purged");
 
@@ -207,7 +222,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // Count queries bypass the persistence context L1 cache, which JPQL bulk
         // DELETEs don't sync; findById would otherwise return the stale managed
         // entity left over from the pre-delete insert.
-        services.Tx.run(() -> {
+        Tx.run(() -> {
             long convoCount = Conversation.count("id = ?1", convoId);
             assertEquals(0L, convoCount, "conversation row must be deleted");
             long compactionCount = SessionCompaction.count(
@@ -655,7 +670,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
      * directly. JCLAW-198's filter-body shape is the only DELETE that needs a
      * payload, so this helper lives here rather than in a shared base class.
      */
-    private static play.mvc.Http.Response deleteWithJsonBody(String url, String json) {
+    private static Response deleteWithJsonBody(String url, String json) {
         var req = newRequest();
         req.method = "DELETE";
         req.contentType = "application/json";
@@ -663,18 +678,18 @@ class ApiConversationsControllerTest extends FunctionalTest {
         req.url = url;
         req.path = qIdx >= 0 ? url.substring(0, qIdx) : url;
         req.querystring = qIdx >= 0 ? url.substring(qIdx + 1) : "";
-        req.body = new java.io.ByteArrayInputStream(
-                json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(
+                json.getBytes(StandardCharsets.UTF_8));
         // The framework helpers attach savedCookies after a login() call;
         // newRequest() doesn't, so we reach for them via reflection — the
         // field is package-private static on FunctionalTest and there's no
         // public accessor. Without this, every test login is silently
         // discarded and the controller returns 401.
         try {
-            var f = play.test.FunctionalTest.class.getDeclaredField("savedCookies");
+            var f = FunctionalTest.class.getDeclaredField("savedCookies");
             f.setAccessible(true);
             @SuppressWarnings("unchecked")
-            var cookies = (java.util.Map<String, play.mvc.Http.Cookie>) f.get(null);
+            var cookies = (Map<String, Cookie>) f.get(null);
             if (cookies != null) req.cookies = cookies;
         } catch (Exception _) {
             // savedCookies field may shift across play versions; an
@@ -851,7 +866,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
                     """, convo.id);
             var expected = "Stopped the turn in conversation %d, kept 2 pending message(s)".formatted(convo.id);
 
-            var seen = services.EventLogger.captureMatchingForTest(e -> convo.agent.name.equals(e.agentId()), _ -> {
+            var seen = EventLogger.captureMatchingForTest(e -> convo.agent.name.equals(e.agentId()), _ -> {
                 var response = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
                 assertIsOk(response);
                 assertEquals(JsonParser.parseString("{\"stopped\":true}"),
@@ -859,7 +874,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
             });
 
             assertEquals(List.of(expected), seen.stream().filter(e -> "queue".equals(e.category()))
-                    .map(services.EventLogger.Captured::message).filter(m -> m.startsWith("Stopped")).toList());
+                    .map(Captured::message).filter(m -> m.startsWith("Stopped")).toList());
             AwaitFixture.awaitIdle(convo.id);
             assertEquals(List.of("first behind the drained one", "second behind the drained one"), userRows(convo.id),
                     "the two queued behind the stopped turn ran, in the order they were sent");
@@ -990,17 +1005,17 @@ class ApiConversationsControllerTest extends FunctionalTest {
     void stopTurnReleasesABusyWebConversation() {
         login();
         var convo = seedConversation("gh12-stop-busy", "web");
-        var msg = new services.ConversationQueue.QueuedMessage("running", "web", "gh12", convo.agent);
-        var ownerFlag = new java.util.concurrent.atomic.AtomicBoolean(false);
-        services.ConversationQueue.tryAcquireOwnership(convo.id, msg, ownerFlag);
+        var msg = new QueuedMessage("running", "web", "gh12", convo.agent);
+        var ownerFlag = new AtomicBoolean(false);
+        ConversationQueue.tryAcquireOwnership(convo.id, msg, ownerFlag);
         try {
             var response = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
             assertIsOk(response);
             assertTrue(getContent(response).contains("\"stopped\":true"));
-            assertFalse(services.ConversationQueue.isBusy(convo.id));
+            assertFalse(ConversationQueue.isBusy(convo.id));
             assertTrue(ownerFlag.get());
         } finally {
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
         }
     }
 
@@ -1011,7 +1026,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         var response = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
         assertIsOk(response);
         assertTrue(getContent(response).contains("\"stopped\":false"));
-        assertFalse(services.ConversationQueue.isBusy(convo.id));
+        assertFalse(ConversationQueue.isBusy(convo.id));
     }
 
     @Test
@@ -1021,7 +1036,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         var response = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
         assertIsOk(response);
         assertEquals(JsonParser.parseString("{\"stopped\":false}"), JsonParser.parseString(getContent(response)));
-        assertFalse(services.ConversationQueue.isBusy(convo.id));
+        assertFalse(ConversationQueue.isBusy(convo.id));
     }
 
     /** The conversation's USER rows' text, oldest first. */
@@ -1035,24 +1050,24 @@ class ApiConversationsControllerTest extends FunctionalTest {
 
     private static long stopMarkers(Long convId) {
         return Tx.run(() -> Message.count("conversation.id = ?1 AND messageKind = ?2",
-                convId, services.ConversationService.MESSAGE_KIND_STOP_MARKER));
+                convId, ConversationService.MESSAGE_KIND_STOP_MARKER));
     }
 
     @Test
     void stopTurnLeavesOneStopMarkerUnderTheRunningRequest() {
         login();
         var convo = seedConversation("jclaw1388-stop-marker", "web");
-        Tx.run(() -> services.ConversationService.appendUserMessage(
+        Tx.run(() -> ConversationService.appendUserMessage(
                 Conversation.findById(convo.id), "run the long command"));
-        var msg = new services.ConversationQueue.QueuedMessage("running", "web", "gh12", convo.agent);
-        services.ConversationQueue.tryAcquireOwnership(convo.id, msg, new java.util.concurrent.atomic.AtomicBoolean(false));
+        var msg = new QueuedMessage("running", "web", "gh12", convo.agent);
+        ConversationQueue.tryAcquireOwnership(convo.id, msg, new AtomicBoolean(false));
         try {
             var response = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
             assertIsOk(response);
             assertTrue(getContent(response).contains("\"stopped\":true"));
             assertEquals(1L, stopMarkers(convo.id));
         } finally {
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
         }
     }
 
@@ -1060,7 +1075,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     void stopTurnThatStopsNothingLeavesNoMarker() {
         login();
         var convo = seedConversation("jclaw1388-stop-idle", "web");
-        Tx.run(() -> services.ConversationService.appendUserMessage(
+        Tx.run(() -> ConversationService.appendUserMessage(
                 Conversation.findById(convo.id), "an unanswered request"));
         var response = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
         assertIsOk(response);
@@ -1070,8 +1085,8 @@ class ApiConversationsControllerTest extends FunctionalTest {
 
     @Test
     void stopTurnOptsOutOfThePerRequestTransaction() throws NoSuchMethodException {
-        var stopTurn = controllers.ApiConversationsController.class.getDeclaredMethod("stopTurn", Long.class);
-        assertNotNull(stopTurn.getAnnotation(play.db.jpa.NoTransaction.class),
+        var stopTurn = ApiConversationsController.class.getDeclaredMethod("stopTurn", Long.class);
+        assertNotNull(stopTurn.getAnnotation(NoTransaction.class),
                 "inside a request transaction the stop marker would commit only after the conversation is released");
     }
 
@@ -1085,13 +1100,13 @@ class ApiConversationsControllerTest extends FunctionalTest {
     void stopTurnRefusesAnAppConversation() {
         login();
         var convo = seedConversation("gh12-stop-app", "app");
-        var msg = new services.ConversationQueue.QueuedMessage("running", "app", "gh12", convo.agent);
-        assertTrue(services.ConversationQueue.tryAcquire(convo.id, msg));
+        var msg = new QueuedMessage("running", "app", "gh12", convo.agent);
+        assertTrue(ConversationQueue.tryAcquire(convo.id, msg));
         try {
             assertStatus(400, POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}"));
-            assertTrue(services.ConversationQueue.isBusy(convo.id), "a refused stop changes nothing");
+            assertTrue(ConversationQueue.isBusy(convo.id), "a refused stop changes nothing");
         } finally {
-            services.ConversationQueue.releaseOwnership(convo.id);
+            ConversationQueue.releaseOwnership(convo.id);
         }
     }
 
@@ -1105,7 +1120,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
             assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, "queued behind it")));
             var expected = "Stopped the turn in conversation %d, kept 1 pending message(s)".formatted(convo.id);
 
-            var seen = services.EventLogger.captureMatchingForTest(e -> convo.agent.name.equals(e.agentId()), _ -> {
+            var seen = EventLogger.captureMatchingForTest(e -> convo.agent.name.equals(e.agentId()), _ -> {
                 var response = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
                 assertIsOk(response);
                 assertEquals(JsonParser.parseString("{\"stopped\":true}"), JsonParser.parseString(getContent(response)));
@@ -1114,7 +1129,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
             assertTrue(ownerFlag.get(), "the channel turn was told to stop");
             assertEquals(ConversationQueue.ChannelStop.NOTICE, ConversationQueue.channelStop(ownerFlag));
             assertEquals(List.of(expected), seen.stream().filter(e -> "queue".equals(e.category()))
-                    .map(services.EventLogger.Captured::message).filter(m -> m.startsWith("Stopped")).toList());
+                    .map(Captured::message).filter(m -> m.startsWith("Stopped")).toList());
             // The queued message ran on its own thread; its writes must end before the next test clears the tables.
             AwaitFixture.awaitIdle(convo.id);
         } finally {
@@ -1301,7 +1316,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
             assertIsOk(resp);
             assertEquals(List.of(false, false, false, true), seeded.present());
         } finally {
-            services.AtomicDirSwap.deleteRecursive(AgentService.workspacePath("delete-msg-video"));
+            AtomicDirSwap.deleteRecursive(AgentService.workspacePath("delete-msg-video"));
         }
     }
 
@@ -1312,15 +1327,15 @@ class ApiConversationsControllerTest extends FunctionalTest {
         try {
             var video = seeded.files().getFirst();
             var other = seeded.files().getLast();
-            java.nio.file.Files.delete(video);
-            java.nio.file.Files.createSymbolicLink(video, other);
+            Files.delete(video);
+            Files.createSymbolicLink(video, other);
 
             assertIsOk(DELETE("/api/conversations/" + seeded.conversationId() + "/messages/" + seeded.messageId()));
 
             assertEquals(List.of(false, false, false, true), seeded.present());
-            assertEquals("notes", java.nio.file.Files.readString(other));
+            assertEquals("notes", Files.readString(other));
         } finally {
-            services.AtomicDirSwap.deleteRecursive(AgentService.workspacePath("delete-msg-link"));
+            AtomicDirSwap.deleteRecursive(AgentService.workspacePath("delete-msg-link"));
         }
     }
 
@@ -1339,7 +1354,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
             assertEquals(List.of(true, true, true, true), seeded.present());
             assertTrue(Tx.run(() -> Message.findById(seeded.messageId()) != null), "the row stays too");
         } finally {
-            services.AtomicDirSwap.deleteRecursive(AgentService.workspacePath("delete-msg-rollback"));
+            AtomicDirSwap.deleteRecursive(AgentService.workspacePath("delete-msg-rollback"));
         }
     }
 
@@ -1347,10 +1362,10 @@ class ApiConversationsControllerTest extends FunctionalTest {
      * The ids of a message carrying a video, and the video's file, transcode and sampled frames beside the file of
      * another message's upload.
      */
-    private record VideoMessages(long conversationId, long messageId, List<java.nio.file.Path> files) {
+    private record VideoMessages(long conversationId, long messageId, List<Path> files) {
         /** Whether each of the video's three files, then the other upload's file, is on disk. */
         List<Boolean> present() {
-            return files.stream().map(java.nio.file.Files::exists).toList();
+            return files.stream().map(Files::exists).toList();
         }
     }
 
@@ -1381,16 +1396,16 @@ class ApiConversationsControllerTest extends FunctionalTest {
             return new long[] {c.id, message.id};
         });
         var folder = AgentService.acquireWorkspacePath(agentName, "attachments/" + ids[0]);
-        java.nio.file.Files.createDirectories(folder.resolve(videoUuid + ".mp4.frames/2"));
+        Files.createDirectories(folder.resolve(videoUuid + ".mp4.frames/2"));
         var video = folder.resolve(videoUuid + ".mp4");
         var transcode = folder.resolve(videoUuid + ".mp4.llm.mp3");
         var frames = folder.resolve(videoUuid + ".mp4.frames");
         var other = folder.resolve(otherUuid + ".txt");
-        java.nio.file.Files.write(video, new byte[] {0, 0, 0, 24});
-        java.nio.file.Files.write(transcode, new byte[] {1});
-        java.nio.file.Files.writeString(frames.resolve("duration"), "4.0");
-        java.nio.file.Files.write(frames.resolve("2/0.jpg"), new byte[] {(byte) 0xFF, (byte) 0xD8});
-        java.nio.file.Files.writeString(other, "notes");
+        Files.write(video, new byte[] {0, 0, 0, 24});
+        Files.write(transcode, new byte[] {1});
+        Files.writeString(frames.resolve("duration"), "4.0");
+        Files.write(frames.resolve("2/0.jpg"), new byte[] {(byte) 0xFF, (byte) 0xD8});
+        Files.writeString(other, "notes");
         return new VideoMessages(ids[0], ids[1], List.of(video, transcode, frames, other));
     }
 
@@ -1535,12 +1550,12 @@ class ApiConversationsControllerTest extends FunctionalTest {
     private void seedOpenRouterProvider(String modelsJson) {
         Tx.run(() -> {
             // Port 1 refuses, so a turn that reaches this provider fails at once instead of calling openrouter.ai.
-            services.ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/v1");
-            services.ConfigService.set("provider.openrouter.apiKey", "sk-test");
-            services.ConfigService.set("provider.openrouter.models", modelsJson);
+            ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/v1");
+            ConfigService.set("provider.openrouter.apiKey", "sk-test");
+            ConfigService.set("provider.openrouter.models", modelsJson);
             return null;
         });
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     // --- clearModelOverride tests (DELETE /api/conversations/{id}/model-override) ---

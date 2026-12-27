@@ -75,7 +75,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         // here would mask that production path.
         var fresh = Message.<Message>findById(message.id);
 
-        var chatMsg = agents.VisionAudioAssembler.userMessageFor(fresh);
+        var chatMsg = VisionAudioAssembler.userMessageFor(fresh);
         assertTrue(chatMsg.content() instanceof List,
                 "multimodal turn must emit a content-parts list, not a string");
         var parts = (List<?>) chatMsg.content();
@@ -112,7 +112,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
 
         var fresh = Message.<Message>findById(message.id);
 
-        var chatMsg = agents.VisionAudioAssembler.userMessageFor(fresh);
+        var chatMsg = VisionAudioAssembler.userMessageFor(fresh);
         var parts = (List<?>) chatMsg.content();
         var audioPart = firstPartOfType(parts, "input_audio");
         assertNotNull(audioPart);
@@ -132,7 +132,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         persistAttachment("rfc.wav", "audio/vnd.wave",
                 MessageAttachment.KIND_AUDIO, new byte[]{1, 2, 3});
         var fresh1 = Message.<Message>findById(message.id);
-        var inner1 = (Map<?, ?>) firstPartOfType((List<?>) agents.VisionAudioAssembler.userMessageFor(fresh1)
+        var inner1 = (Map<?, ?>) firstPartOfType((List<?>) VisionAudioAssembler.userMessageFor(fresh1)
                 .content(), "input_audio").get("input_audio");
         assertEquals("wav", inner1.get("format"),
                 "audio/vnd.wave must alias to 'wav' format hint");
@@ -142,7 +142,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         persistAttachment("legacy.wav", "audio/x-wav",
                 MessageAttachment.KIND_AUDIO, new byte[]{4, 5, 6});
         var fresh2 = Message.<Message>findById(message.id);
-        var inner2 = (Map<?, ?>) firstPartOfType((List<?>) agents.VisionAudioAssembler.userMessageFor(fresh2)
+        var inner2 = (Map<?, ?>) firstPartOfType((List<?>) VisionAudioAssembler.userMessageFor(fresh2)
                 .content(), "input_audio").get("input_audio");
         assertEquals("wav", inner2.get("format"),
                 "audio/x-wav must alias to 'wav' format hint");
@@ -155,7 +155,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
 
         var fresh = Message.<Message>findById(message.id);
 
-        var chatMsg = agents.VisionAudioAssembler.userMessageFor(fresh);
+        var chatMsg = VisionAudioAssembler.userMessageFor(fresh);
         var parts = (List<?>) chatMsg.content();
 
         // No image_url or input_audio parts for a plain document.
@@ -246,7 +246,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
                 MessageAttachment.KIND_AUDIO, new byte[]{1, 2});
 
         var fresh = Message.<Message>findById(message.id);
-        var parts = (List<?>) agents.VisionAudioAssembler.userMessageFor(fresh).content();
+        var parts = (List<?>) VisionAudioAssembler.userMessageFor(fresh).content();
         var text = (String) firstPartOfType(parts, "text").get("text");
 
         assertTrue(text.contains("The image above is in your workspace at"), text);
@@ -271,7 +271,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
                 MessageAttachment.KIND_IMAGE, new byte[]{(byte) 0x89, 'P', 'N', 'G'});
 
         var fresh = Message.<Message>findById(message.id);
-        var parts = (List<?>) agents.VisionAudioAssembler.userMessageFor(fresh).content();
+        var parts = (List<?>) VisionAudioAssembler.userMessageFor(fresh).content();
         var text = (String) firstPartOfType(parts, "text").get("text");
 
         assertFalse(text.contains("The audio above is in your workspace at"), text);
@@ -308,7 +308,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
 
         var fresh = Message.<Message>findById(message.id);
 
-        var chatMsg = agents.VisionAudioAssembler.userMessageFor(fresh);
+        var chatMsg = VisionAudioAssembler.userMessageFor(fresh);
         var parts = (List<?>) chatMsg.content();
 
         // Exactly one of each expected structured kind, plus one text part.

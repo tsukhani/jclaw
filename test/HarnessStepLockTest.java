@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * JF-1075: an inline coding run saves its steps into its parent's conversation from the run's own thread, while the
@@ -85,7 +86,7 @@ class HarnessStepLockTest extends TransactionalUnitTest {
         }
     }
 
-    private static <T> CompletableFuture<T> onAnotherThread(java.util.function.Supplier<T> body) {
+    private static <T> CompletableFuture<T> onAnotherThread(Supplier<T> body) {
         var out = new CompletableFuture<T>();
         Thread.ofVirtual().start(() -> {
             try {

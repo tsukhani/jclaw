@@ -9,6 +9,7 @@ import play.mvc.Scope;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.Tx;
 import utils.AppClock;
 
 import java.util.HashMap;
@@ -55,7 +56,7 @@ class RevokedSessionTest extends FunctionalTest {
     }
 
     private static void commitConfig(String key, String value) {
-        services.Tx.run(() -> ConfigService.set(key, value));
+        Tx.run(() -> ConfigService.set(key, value));
         ConfigService.clearCache();
     }
 

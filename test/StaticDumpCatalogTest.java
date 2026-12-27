@@ -11,6 +11,7 @@ import services.catalog.StaticDumpCatalog;
 import services.search.LuceneIndexer;
 import services.search.MessageSearch;
 
+import java.io.IOException;
 import java.util.List;
 
 /**
@@ -50,7 +51,7 @@ class StaticDumpCatalogTest extends UnitTest {
     }
 
     @BeforeEach
-    void setUp() throws java.io.IOException {
+    void setUp() throws IOException {
         LuceneTestIndex.openForTest();
         MessageSearch.init();
         CatalogRegistry.MASTRA.loadForTest(FIXTURE);

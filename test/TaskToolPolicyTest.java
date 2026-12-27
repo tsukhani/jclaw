@@ -4,9 +4,11 @@ import play.test.UnitTest;
 import services.EventLogger;
 import services.TaskToolPolicy;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * JCLAW-1068: per-task toolset restriction.
@@ -24,7 +26,7 @@ class TaskToolPolicyTest extends UnitTest {
     }
 
     private static List<ToolDef> defs(String... names) {
-        return java.util.Arrays.stream(names).map(TaskToolPolicyTest::def).toList();
+        return Arrays.stream(names).map(TaskToolPolicyTest::def).toList();
     }
 
     private static List<String> namesOf(List<ToolDef> defs) {
@@ -198,7 +200,7 @@ class TaskToolPolicyTest extends UnitTest {
 
     // ==================== JF-378: a named action its server no longer offers ====================
 
-    private static java.util.function.Function<String, Set<String>> servers(Map<String, Set<String>> lists) {
+    private static Function<String, Set<String>> servers(Map<String, Set<String>> lists) {
         return lists::get;
     }
 

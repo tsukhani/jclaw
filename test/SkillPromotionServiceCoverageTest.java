@@ -1,6 +1,9 @@
 import agents.SkillLoader;
+import com.google.gson.JsonParser;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.AgentSkillAllowedTool;
+import models.AgentToolConfig;
 import models.SkillRegistryTool;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -9,19 +12,29 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
 import services.EventLogger;
+import services.EventLogger.Captured;
 import services.NotificationBus;
 import services.SkillPromotionService;
 import services.SkillSanitizer;
 import services.SkillSecrets;
 import services.SkillVaultConverter;
+import services.Tx;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map.Entry;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiPredicate;
 
 /**
  * Supplemental coverage for {@code SkillPromotionService} — focuses on the
@@ -42,7 +55,7 @@ import java.util.concurrent.atomic.AtomicReference;
 class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
 
     private Path globalSkillsDir;
-    private final java.util.List<String> seededAgentNames = new java.util.ArrayList<>();
+    private final List<String> seededAgentNames = new ArrayList<>();
 
     @BeforeEach
     void setup() throws Exception {
@@ -83,7 +96,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
     private static void writeSkillMd(Path dir, String name, String version, String... commands) throws Exception {
         Files.createDirectories(dir);
         var cmdList = commands.length == 0 ? "[]"
-                : "[" + String.join(", ", java.util.Arrays.stream(commands)
+                : "[" + String.join(", ", Arrays.stream(commands)
                         .map(c -> "\"" + c + "\"").toList()) + "]";
         Files.writeString(dir.resolve("SKILL.md"),
                 "---\n"
@@ -314,7 +327,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         var agent = createAgent("sync-mirror");
 
         // Seed registry rows
-        for (var cmd : java.util.List.of("foo", "bar", "baz")) {
+        for (var cmd : List.of("foo", "bar", "baz")) {
             var row = new SkillRegistryTool();
             row.skillName = "demo";
             row.toolName = cmd;
@@ -326,7 +339,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         var snapshot = AgentSkillAllowedTool.findByAgentAndSkill(agent, "demo");
         assertEquals(3, snapshot.size());
         var tools = snapshot.stream().map(r -> r.toolName).sorted().toList();
-        assertEquals(java.util.List.of("bar", "baz", "foo"), tools);
+        assertEquals(List.of("bar", "baz", "foo"), tools);
     }
 
     // ==================== atomicSwap — failure path leaves backup intact ====================
@@ -342,7 +355,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
             Files.createDirectories(target);
             Files.writeString(target.resolve("keep.txt"), "original");
 
-            Assertions.assertThrows(java.io.IOException.class, () ->
+            Assertions.assertThrows(IOException.class, () ->
                     SkillPromotionService.atomicSwap(target, staging, backup, true),
                     "moving a non-existent staging directory must throw");
 
@@ -405,7 +418,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         // syncRegistryToolRows wrote one row per command from the SKILL.md frontmatter
         var rows = SkillRegistryTool.findBySkill("widget").stream()
                 .map(r -> r.toolName).sorted().toList();
-        assertEquals(java.util.List.of("echo", "ls"), rows,
+        assertEquals(List.of("echo", "ls"), rows,
                 "syncRegistryToolRows must mirror the commands frontmatter");
 
         // Cleanup so SkillRegistryTool.findBySkill("widget") doesn't leak into other tests
@@ -457,7 +470,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
                 .resolve("skills").resolve("widget");
         writeSkillMd(workspaceWidget, "widget", "1.0.0");
         Files.writeString(workspaceWidget.resolve("SKILL.md"), "\nRead [the notes](docs/notes.md).\n",
-                java.nio.file.StandardOpenOption.APPEND);
+                StandardOpenOption.APPEND);
         Files.createDirectories(workspaceWidget.resolve("docs"));
         Files.writeString(workspaceWidget.resolve("docs/notes.md"), "Notes.\n");
         var credsDir = workspaceWidget.resolve("credentials");
@@ -470,7 +483,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
                 Duration.ofSeconds(5));
         assertNotNull(payload);
 
-        var event = com.google.gson.JsonParser.parseString(payload.strip().substring("data: ".length()))
+        var event = JsonParser.parseString(payload.strip().substring("data: ".length()))
                 .getAsJsonObject().getAsJsonObject("data");
         var conversion = event.getAsJsonObject("conversion");
         assertEquals("[{\"name\":\"API_KEY\",\"kind\":\"secret\",\"origin\":\"credentials/config.json (apiKey)\"},"
@@ -482,7 +495,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         assertEquals("[{\"from\":\"docs/notes.md\",\"to\":\"references/notes.md\",\"files\":1,\"linkUpdated\":true,"
                 + "\"note\":null}]", conversion.get("moved").toString());
         var global = globalSkillsDir.resolve("widget");
-        assertEquals(java.util.List.of("SKILL.md", "references/notes.md"), relativeFiles(global));
+        assertEquals(List.of("SKILL.md", "references/notes.md"), relativeFiles(global));
         assertEquals("Notes.\n", Files.readString(global.resolve("references/notes.md")));
         assertEquals("""
                         # widget
@@ -499,9 +512,9 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
                         ```
                         """,
                 SkillLoader.splitFrontmatter(Files.readString(global.resolve("SKILL.md"))).body());
-        assertEquals(java.util.List.of("API_KEY"),
+        assertEquals(List.of("API_KEY"),
                 SkillSecrets.declared(global).stream().map(SkillSecrets.Declared::name).toList());
-        assertEquals(java.util.List.of("BASE_URL"),
+        assertEquals(List.of("BASE_URL"),
                 SkillSecrets.declaredSettings(global).stream().map(SkillSecrets.DeclaredSetting::name).toList());
         assertTrue(Files.exists(credsDir.resolve("config.json")), "the agent's own copy keeps its values");
 
@@ -523,12 +536,12 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         Files.createDirectories(workspaceSkill.resolve("credentials"));
         Files.writeString(workspaceSkill.resolve("credentials/config.json"),
                 "{\"ledger_password\": \"correcthorsebatterystaple\", \"ledger_email\": \"books@ledger-example.com\"}");
-        var values = java.util.List.of("correcthorsebatterystaple", "books@ledger-example.com");
-        java.util.function.BiPredicate<services.EventLogger.Captured, String> holds =
+        var values = List.of("correcthorsebatterystaple", "books@ledger-example.com");
+        BiPredicate<Captured, String> holds =
                 (e, text) -> e.message().contains(text) || String.valueOf(e.details()).contains(text);
 
         var payload = new AtomicReference<String>();
-        var logged = services.EventLogger.captureMatchingForTest(
+        var logged = EventLogger.captureMatchingForTest(
                 e -> holds.test(e, "'quietledger'") || values.stream().anyMatch(v -> holds.test(e, v)),
                 _ -> {
                     try {
@@ -544,7 +557,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         assertNotNull(payload.get());
         assertTrue(logged.stream().anyMatch(e -> e.message().equals("Promotion of 'quietledger' completed (created)")),
                 "the promotion's own events were read: " + logged);
-        assertEquals(java.util.List.of(), logged.stream().filter(e -> values.stream().anyMatch(v -> holds.test(e, v))).toList());
+        assertEquals(List.of(), logged.stream().filter(e -> values.stream().anyMatch(v -> holds.test(e, v))).toList());
         assertFalse(values.stream().anyMatch(payload.get()::contains), "no value reaches the notification: " + payload.get());
         SkillRegistryTool.deleteBySkill("quietledger");
     }
@@ -568,7 +581,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         assertNotNull(payload);
 
         var global = globalSkillsDir.resolve("widget");
-        assertEquals(java.util.List.of("SKILL.md", "tools/icon.png"), relativeFiles(global));
+        assertEquals(List.of("SKILL.md", "tools/icon.png"), relativeFiles(global));
         assertArrayEquals(png, Files.readAllBytes(global.resolve("tools/icon.png")));
 
         SkillRegistryTool.deleteBySkill("widget");
@@ -587,7 +600,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         // pipeline falls through and inputs pass unchanged.
         AgentService.create(Agent.MAIN_AGENT_NAME, "no-such-provider-xyz", "no-such-model");
         seededAgentNames.add(Agent.MAIN_AGENT_NAME);
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
 
         var agent = createAgent("promote-e2e-main-no-provider");
         installSkillCreatorWorkspace(agent);
@@ -608,7 +621,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
 
     @Test
     void buildBatchesBySizeFitsEverythingInOneBatchWhenUnderLimit() throws Exception {
-        var input = new java.util.LinkedHashMap<String, String>();
+        var input = new LinkedHashMap<String, String>();
         input.put("a.md", "short");      // 5 chars × 2 = 10 bytes (estimate)
         input.put("b.md", "also short"); // 10 chars × 2 = 20 bytes
         var result = invokeBuildBatchesBySize(input, 1000);
@@ -620,7 +633,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
     void buildBatchesBySizeSplitsAcrossBatchesWhenOverLimit() throws Exception {
         // Each entry is ~200 bytes (100 chars × 2). maxBatchBytes=250 forces
         // each entry into its own batch — accumulation > 250 between entries.
-        var input = new java.util.LinkedHashMap<String, String>();
+        var input = new LinkedHashMap<String, String>();
         input.put("a.md", "x".repeat(100));
         input.put("b.md", "y".repeat(100));
         input.put("c.md", "z".repeat(100));
@@ -637,7 +650,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         // can't split inside a single file). currentBatch is initially
         // empty, so the "isEmpty + over limit" guard doesn't trigger — the
         // entry just lands in the first batch by itself.
-        var input = new java.util.LinkedHashMap<String, String>();
+        var input = new LinkedHashMap<String, String>();
         input.put("huge.md", "x".repeat(5000)); // 10_000 bytes
         var result = invokeBuildBatchesBySize(input, 100); // limit way smaller
         assertEquals(1, result.size(), "single oversize entry yields one batch");
@@ -646,21 +659,21 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
 
     @Test
     void buildBatchesBySizeReturnsEmptyForEmptyInput() throws Exception {
-        var input = new java.util.LinkedHashMap<String, String>();
+        var input = new LinkedHashMap<String, String>();
         var result = invokeBuildBatchesBySize(input, 1000);
         assertTrue(result.isEmpty(), "empty input → no batches");
     }
 
     @SuppressWarnings("unchecked")
-    private java.util.List<java.util.List<java.util.Map.Entry<String, String>>>
-            invokeBuildBatchesBySize(java.util.LinkedHashMap<String, String> input, int max)
+    private List<List<Entry<String, String>>>
+            invokeBuildBatchesBySize(LinkedHashMap<String, String> input, int max)
             throws Exception {
         // JCLAW-727: the size-batching helper moved into SkillSanitizer with the
         // rest of the LLM sanitizer pass; reflect there now.
         var m = SkillSanitizer.class.getDeclaredMethod(
-                "buildBatchesBySize", java.util.LinkedHashMap.class, int.class);
+                "buildBatchesBySize", LinkedHashMap.class, int.class);
         m.setAccessible(true);
-        return (java.util.List<java.util.List<java.util.Map.Entry<String, String>>>)
+        return (List<List<Entry<String, String>>>)
                 m.invoke(null, input, max);
     }
 
@@ -682,10 +695,10 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
                 ---
                 # body
                 """);
-        agents.SkillLoader.clearCache();
+        SkillLoader.clearCache();
 
-        services.Tx.run(() -> {
-            var cfg = new models.AgentToolConfig();
+        Tx.run(() -> {
+            var cfg = new AgentToolConfig();
             cfg.agent = agent;
             cfg.toolName = "filesystem";
             cfg.enabled = false;
@@ -759,13 +772,13 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
             assertTrue(SkillPromotionService.publishToGlobal(staged, "layout-probe"));
 
             var global = globalSkillsDir.resolve("layout-probe");
-            assertEquals(java.util.List.of("SKILL.md", "references/LICENSE.md", "tools/canvas-fonts/Arsenal-Regular.ttf",
+            assertEquals(List.of("SKILL.md", "references/LICENSE.md", "tools/canvas-fonts/Arsenal-Regular.ttf",
                     "tools/requirements.txt", "tools/wacli"), relativeFiles(global));
             assertEquals("Apache License, Version 2.0\n", Files.readString(global.resolve("references/LICENSE.md")));
             assertEquals("pypdf==5.1.0\n", Files.readString(global.resolve("tools/requirements.txt")));
             assertArrayEquals(new byte[]{0, 1, 0, 0, 9},
                     Files.readAllBytes(global.resolve("tools/canvas-fonts/Arsenal-Regular.ttf")));
-            assertEquals(java.util.List.of("wacli"),
+            assertEquals(List.of("wacli"),
                     SkillRegistryTool.findBySkill("layout-probe").stream().map(r -> r.toolName).toList());
         } finally {
             SkillPromotionService.deleteRecursive(staged);
@@ -788,7 +801,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
                 throw new IllegalStateException("For input string: \"" + marker + "\"");
             });
             var published = new AtomicReference<SkillPromotionService.Published>();
-            var events = new java.util.ArrayList<EventLogger.Captured>();
+            var events = new ArrayList<EventLogger.Captured>();
 
             var payload = waitForEvent("skill.promote_failed", () -> events.addAll(EventLogger.captureForTest(
                     () -> published.set(SkillPromotionService.publish(staged, "convert-fails", null)))),
@@ -796,12 +809,12 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
 
             assertEquals(new SkillPromotionService.Published(null, SkillPromotionService.Refusal.CONVERSION),
                     published.get());
-            assertEquals(java.util.List.of(new EventLogger.Captured("ERROR", "skills", null, null,
+            assertEquals(List.of(new EventLogger.Captured("ERROR", "skills", null, null,
                     "Failed to convert skill files: IllegalStateException", null)), events);
             assertNotNull(payload);
-            assertEquals(com.google.gson.JsonParser.parseString("{\"skillName\": \"convert-fails\","
+            assertEquals(JsonParser.parseString("{\"skillName\": \"convert-fails\","
                             + " \"error\": \"Could not convert the skill's files to the vault format.\"}"),
-                    com.google.gson.JsonParser.parseString(payload.substring("data: ".length()))
+                    JsonParser.parseString(payload.substring("data: ".length()))
                             .getAsJsonObject().get("data"));
             assertFalse(payload.contains(marker), payload);
             assertFalse(Files.exists(globalSkillsDir.resolve("convert-fails")));
@@ -823,10 +836,10 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
             assertTrue(SkillPromotionService.publishToGlobal(staged, "sorted-probe"));
 
             var global = globalSkillsDir.resolve("sorted-probe");
-            assertEquals(java.util.List.of("SKILL.md", "tools/helper"), relativeFiles(global));
+            assertEquals(List.of("SKILL.md", "tools/helper"), relativeFiles(global));
             var skillMd = Files.readString(global.resolve("SKILL.md"));
             assertFalse(skillMd.contains("sk-live-1234567890abcdefghij"));
-            assertEquals(java.util.List.of("API_KEY"),
+            assertEquals(List.of("API_KEY"),
                     SkillSecrets.declared(global).stream().map(SkillSecrets.Declared::name).toList());
             assertEquals("From config.json (apiKey)", SkillSecrets.declared(global).getFirst().description());
         } finally {
@@ -847,11 +860,11 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
             assertTrue(SkillPromotionService.publishToGlobal(staged, "words-probe"));
 
             var global = globalSkillsDir.resolve("words-probe");
-            assertEquals(java.util.List.of("SKILL.md"), relativeFiles(global));
+            assertEquals(List.of("SKILL.md"), relativeFiles(global));
             var skillMd = Files.readString(global.resolve("SKILL.md"));
             assertFalse(skillMd.contains("correcthorsebatterystaple"), skillMd);
             assertFalse(skillMd.contains("open sesame"), skillMd);
-            assertEquals(java.util.List.of("DB_PASSWORD", "PASSWORD"),
+            assertEquals(List.of("DB_PASSWORD", "PASSWORD"),
                     SkillSecrets.declared(global).stream().map(SkillSecrets.Declared::name).toList());
         } finally {
             SkillPromotionService.deleteRecursive(staged);
@@ -868,21 +881,21 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
             Files.createDirectories(staged.resolve("tools"));
             var deploy = staged.resolve("tools/deploy");
             Files.writeString(deploy, "#!/bin/sh\nexport GITHUB_TOKEN=ghp_0123456789abcdefghijABCDEFGHIJ0123\ngh release list\n");
-            Files.setPosixFilePermissions(deploy, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-x---"));
+            Files.setPosixFilePermissions(deploy, PosixFilePermissions.fromString("rwxr-x---"));
 
             assertTrue(SkillPromotionService.publishToGlobal(staged, "exec-probe"));
 
             var copy = globalSkillsDir.resolve("exec-probe/tools/deploy");
             assertEquals("#!/bin/sh\nexport GITHUB_TOKEN=$GITHUB_TOKEN\ngh release list\n", Files.readString(copy));
             assertEquals("rwxr-x---",
-                    java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(copy)));
+                    PosixFilePermissions.toString(Files.getPosixFilePermissions(copy)));
         } finally {
             SkillPromotionService.deleteRecursive(staged);
             SkillRegistryTool.deleteBySkill("exec-probe");
         }
     }
 
-    private static java.util.List<String> relativeFiles(Path dir) throws Exception {
+    private static List<String> relativeFiles(Path dir) throws Exception {
         try (var walk = Files.walk(dir)) {
             return walk.filter(Files::isRegularFile).map(f -> dir.relativize(f).toString().replace('\\', '/')).sorted().toList();
         }

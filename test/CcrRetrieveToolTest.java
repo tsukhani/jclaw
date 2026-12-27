@@ -1,5 +1,6 @@
 import agents.ToolContext;
 import agents.ToolRegistry;
+import jobs.ToolRegistrationJob;
 import models.Agent;
 import models.CompressionMetric;
 import models.Conversation;
@@ -33,7 +34,7 @@ class CcrRetrieveToolTest extends TransactionalUnitTest {
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
         agent = AgentService.create("ccr-agent", "openrouter", "gpt-4.1");
         conv = ConversationService.create(agent, "web", "u-ccr");
     }

@@ -1,6 +1,7 @@
 import com.google.gson.JsonParser;
 import jobs.MessageCountRecountJob;
 import jobs.ShutdownJob;
+import models.Agent;
 import models.Config;
 import models.Conversation;
 import models.Message;
@@ -403,7 +404,7 @@ class MessageCountRecountTest extends FunctionalTest {
     /** A web conversation of {@code agentId} holding {@code rows} user rows. */
     private static long conversation(long agentId, int rows) {
         return Tx.run(() -> {
-            var conversation = ConversationService.create(models.Agent.findById(agentId), "web",
+            var conversation = ConversationService.create(Agent.findById(agentId), "web",
                     "admin-" + UUID.randomUUID());
             for (int i = 1; i <= rows; i++) ConversationService.appendUserMessage(conversation, "Request " + i);
             return conversation.id;

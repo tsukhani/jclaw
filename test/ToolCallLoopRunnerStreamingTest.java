@@ -3,6 +3,8 @@ import agents.AgentRunner;
 import agents.ConversationSink;
 import agents.ToolCallLoopRunner;
 import agents.ToolRegistry;
+import agents.VisionAudioAssembler.AudioBearer;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmProvider;
 import llm.LlmResilience;
@@ -13,26 +15,37 @@ import llm.LlmTypes.ProviderConfig;
 import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.ToolDef;
 import llm.OpenAiProvider;
+import llm.ProviderRegistry;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import models.Agent;
 import models.Conversation;
+import models.Message;
+import models.MessageAttachment;
+import models.MessageRole;
+import models.SubagentRun;
+import models.SubagentRun.Status;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
 import services.ConversationService;
 import services.SubagentRegistry;
 import services.Tx;
+import tools.SubagentSpawnTool;
 import utils.CircuitBreakers;
 import utils.LatencyTrace;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -67,7 +80,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         SubagentRegistry.clear();
         // JCLAW-894: start from the canonical native set, so this snapshot is a known
         // baseline rather than whatever an earlier class in this JVM last published.
@@ -118,10 +131,10 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         long msgId = seedUserMessageWithAudioTranscript(convo, "spoken transcript");
 
         var bearers = List.of(
-                new agents.VisionAudioAssembler.AudioBearer(1, msgId, List.of(attachmentIdFor(msgId))));
+                new AudioBearer(1, msgId, List.of(attachmentIdFor(msgId))));
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var outcome = invokeCallWithToolLoop(
                 agent, convo, convo.id,
@@ -138,7 +151,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
     // JCLAW-1203, sync path: a first reply that hit the cap with no content is retried with reasoning off.
     @Test
     void syncReplyThatStoppedWhileReasoningIsRetriedWithReasoningOff() throws Exception {
-        var bodies = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var bodies = new CopyOnWriteArrayList<String>();
         startSyncLlmServer(exchange -> {
             bodies.add(new String(exchange.getRequestBody().readAllBytes()));
             String body = bodies.size() == 1
@@ -153,8 +166,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         var provider = openAiProviderForSyncServer("sync-reason-cut");
         var agent = persistAgent("sync-reason-cut-agent");
         var convo = persistConversation(agent);
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var outcome = invokeCallWithToolLoop(agent, convo, convo.id,
                 List.of(ChatMessage.system("sys"), ChatMessage.user("write a long answer")), List.of(),
@@ -186,10 +199,10 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         long msgId = seedUserMessageWithAudioTranscript(convo, null);
 
         var bearers = List.of(
-                new agents.VisionAudioAssembler.AudioBearer(1, msgId, List.of(attachmentIdFor(msgId))));
+                new AudioBearer(1, msgId, List.of(attachmentIdFor(msgId))));
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var outcome = invokeCallWithToolLoop(
                 agent, convo, convo.id,
@@ -220,10 +233,10 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         var convo = persistConversation(agent);
         long msgId = seedUserMessageWithAudioTranscript(convo, "transcript present");
         var bearers = List.of(
-                new agents.VisionAudioAssembler.AudioBearer(1, msgId, List.of(attachmentIdFor(msgId))));
+                new AudioBearer(1, msgId, List.of(attachmentIdFor(msgId))));
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var outcome = invokeCallWithToolLoop(
                 agent, convo, convo.id,
@@ -243,8 +256,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         var agent = persistAgent("entry-cancel-agent");
         var convo = persistConversation(agent);
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var cb = recordingCallbacks();
         var trace = new LatencyTrace();
@@ -284,8 +297,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         newTools.add(simpleTool("noop_stream", true, "ok"));
         ToolRegistry.publish(newTools);
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var cb = recordingCallbacks();
         var trace = new LatencyTrace();
@@ -327,8 +340,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
             var newTools = new ArrayList<>(originalTools);
             newTools.add(simpleTool("noop_failover", true, "ok"));
             ToolRegistry.publish(newTools);
-            play.db.jpa.JPA.em().getTransaction().commit();
-            play.db.jpa.JPA.em().getTransaction().begin();
+            JPA.em().getTransaction().commit();
+            JPA.em().getTransaction().begin();
 
             String result = invokeHandleToolCallsStreaming(agent, convo, convo.id,
                     new ArrayList<>(List.of(ChatMessage.user("hi"))), List.of(),
@@ -359,8 +372,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
             var newTools = new ArrayList<>(originalTools);
             newTools.add(simpleTool("noop_alone", true, "ok"));
             ToolRegistry.publish(newTools);
-            play.db.jpa.JPA.em().getTransaction().commit();
-            play.db.jpa.JPA.em().getTransaction().begin();
+            JPA.em().getTransaction().commit();
+            JPA.em().getTransaction().begin();
 
             var thrown = assertThrows(LlmProvider.LlmException.ManuallyIsolated.class,
                     () -> invokeHandleToolCallsStreaming(agent, convo, convo.id,
@@ -404,8 +417,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         newTools.add(simpleTool("noop_stream", true, "ok"));
         ToolRegistry.publish(newTools);
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var cb = recordingCallbacks();
         var trace = new LatencyTrace();
@@ -453,8 +466,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         newTools.add(simpleTool("noop_stream", true, "ok"));
         ToolRegistry.publish(newTools);
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var cb = recordingCallbacks();
         var trace = new LatencyTrace();
@@ -496,8 +509,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         newTools.add(simpleTool("noop_stream", true, "ok"));
         ToolRegistry.publish(newTools);
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var turnUsage = new LlmProvider.TurnUsage();
         String result = invokeHandleToolCallsStreaming(agent, convo, convo.id,
@@ -543,8 +556,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
             newTools.add(simpleTool("noop_stream", true, "ok"));
             ToolRegistry.publish(newTools);
 
-            play.db.jpa.JPA.em().getTransaction().commit();
-            play.db.jpa.JPA.em().getTransaction().begin();
+            JPA.em().getTransaction().commit();
+            JPA.em().getTransaction().begin();
 
             String result = invokeHandleToolCallsStreaming(agent, convo, convo.id,
                     new ArrayList<>(List.of(ChatMessage.user("hi"))), List.of(),
@@ -585,8 +598,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         newTools.add(simpleTool("noop_stream", true, "ok"));
         ToolRegistry.publish(newTools);
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var cb = recordingCallbacks();
         var trace = new LatencyTrace();
@@ -629,8 +642,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         });
         configureSyncProvider();
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var result = runOnVirtualThread(agent, convo, "Please yield");
 
@@ -673,8 +686,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         var agent = persistAgent("spoof-loop-agent");
         var convo = persistConversation(agent);
 
-        play.db.jpa.JPA.em().getTransaction().commit();
-        play.db.jpa.JPA.em().getTransaction().begin();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         var result = runOnVirtualThread(agent, convo, "Read the page");
 
@@ -707,15 +720,15 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
             var child = persistAgent(agent.name + "-" + label);
             child.parentAgent = agent;
             child.save();
-            var childConvo = ConversationService.create(child, tools.SubagentSpawnTool.SUBAGENT_CHANNEL, null);
+            var childConvo = ConversationService.create(child, SubagentSpawnTool.SUBAGENT_CHANNEL, null);
             childConvo.parentConversation = convo;
             childConvo.save();
-            var run = new models.SubagentRun();
+            var run = new SubagentRun();
             run.parentAgent = agent;
             run.childAgent = child;
             run.parentConversation = convo;
             run.childConversation = childConvo;
-            run.status = models.SubagentRun.Status.RUNNING;
+            run.status = Status.RUNNING;
             run.save();
             return run.id;
         });
@@ -723,15 +736,15 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
 
     private long seedUserMessageWithAudioTranscript(Conversation convo, String transcript) {
         return Tx.run(() -> {
-            var msg = new models.Message();
+            var msg = new Message();
             msg.conversation = convo;
-            msg.role = models.MessageRole.USER.value;
+            msg.role = MessageRole.USER.value;
             msg.content = "[audio attachment]";
             msg.save();
 
-            var att = new models.MessageAttachment();
+            var att = new MessageAttachment();
             att.message = msg;
-            att.uuid = java.util.UUID.randomUUID().toString();
+            att.uuid = UUID.randomUUID().toString();
             att.originalFilename = "speech.ogg";
             att.storagePath = "/tmp/test-speech.ogg";
             att.mimeType = "audio/ogg";
@@ -745,13 +758,13 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
 
     private long attachmentIdFor(long messageId) {
         return Tx.run(() -> {
-            var att = (models.MessageAttachment) models.MessageAttachment.find(
+            var att = (MessageAttachment) MessageAttachment.find(
                     "message.id = ?1", messageId).first();
             return att.id;
         });
     }
 
-    private void startSyncLlmServer(com.sun.net.httpserver.HttpHandler handler) throws Exception {
+    private void startSyncLlmServer(HttpHandler handler) throws Exception {
         syncLlmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         syncLlmServer.createContext("/chat/completions", handler);
         syncLlmServer.start();
@@ -763,7 +776,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models",
                 "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
     private OpenAiProvider openAiProviderForSyncServer(String name) {
@@ -828,7 +841,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
             Agent agent, Conversation conversation, Long conversationId,
             List<ChatMessage> messages, List<ToolDef> tools,
             LlmProvider primary, LlmProvider.Fallback secondary,
-            List<agents.VisionAudioAssembler.AudioBearer> audioBearers) throws Exception {
+            List<AudioBearer> audioBearers) throws Exception {
 
         Method m = ToolCallLoopRunner.class.getDeclaredMethod(
                 "callWithToolLoop",
@@ -853,7 +866,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         t.join(30_000);
         if (errorRef.get() != null) {
             var e = errorRef.get();
-            if (e instanceof java.lang.reflect.InvocationTargetException ite
+            if (e instanceof InvocationTargetException ite
                     && ite.getCause() instanceof RuntimeException re) {
                 throw re;
             }
@@ -922,7 +935,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         t.join(30_000);
         if (errorRef.get() != null) {
             var e = errorRef.get();
-            if (e instanceof java.lang.reflect.InvocationTargetException ite
+            if (e instanceof InvocationTargetException ite
                     && ite.getCause() instanceof RuntimeException re) {
                 throw re;
             }

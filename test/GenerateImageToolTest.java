@@ -15,11 +15,14 @@ import play.test.Fixtures;
 import services.AgentService;
 import services.AtomicDirSwap;
 import services.ConfigService;
+import services.Tx;
 import tools.GenerateImageTool;
 
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JCLAW-228 coverage for the {@code generate_image} tool and its assistant-turn inlining.
@@ -97,8 +100,8 @@ class GenerateImageToolTest extends TransactionalUnitTest {
         // virtual threads, which carry NO ambient EntityManager. A bare attachment lookup there
         // throws "No active EntityManager"; resolveReferenceImage must wrap it in Tx.run. Reproduce
         // on a fresh platform thread (no JPA tx) and assert the wrap makes the lookup runnable.
-        var bareThrew = new java.util.concurrent.atomic.AtomicBoolean(false);
-        var wrappedError = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var bareThrew = new AtomicBoolean(false);
+        var wrappedError = new AtomicReference<Throwable>();
         var t = Thread.ofPlatform().start(() -> {
             try {
                 MessageAttachment.findLatestUploadedImage(1L);
@@ -106,7 +109,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
                 bareThrew.set(true); // no tx on this thread → the raw finder can't run
             }
             try {
-                services.Tx.run(() -> MessageAttachment.findLatestUploadedImage(1L));
+                Tx.run(() -> MessageAttachment.findLatestUploadedImage(1L));
             } catch (Throwable e) {
                 wrappedError.set(e);
             }
@@ -143,7 +146,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
         var meta = "{\"prompt\":\"a cat\",\"generatedBy\":\"bfl:flux-2-pro\"}";
 
         var returned = new ConversationSink(conv).appendAssistantMessage(
-                null, "[]", java.util.List.of(new GeneratedAttachment(bytes, "image/png", meta)), null);
+                null, "[]", List.of(new GeneratedAttachment(bytes, "image/png", meta)), null);
         // JCLAW-228: the sink returns the persisted rows so the runner can ship them on the live SSE frame.
         assertEquals(1, returned.size(), "the sink must return the persisted attachment for the live tool_call frame");
         assertTrue(returned.get(0).generated);

@@ -22,6 +22,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -208,9 +209,9 @@ class LlmStreamTransportReleaseTest extends UnitTest {
         try {
             var cls = Class.forName("llm.OkHttpLlmHttpDriver");
             var authType = Class.forName("llm.OkHttpLlmHttpDriver$Auth");
-            var ctor = authType.getDeclaredConstructor(java.util.Map.class, String.class);
+            var ctor = authType.getDeclaredConstructor(Map.class, String.class);
             ctor.setAccessible(true);
-            var auth = ctor.newInstance(java.util.Map.of("Authorization", "Bearer sk-test"), "sk-test");
+            var auth = ctor.newInstance(Map.of("Authorization", "Bearer sk-test"), "sk-test");
             var m = cls.getDeclaredMethod("streamSse", OkHttpClient.class, URI.class, authType, String.class,
                     LlmFailureClassifier.CallSite.class, Consumer.class, Runnable.class,
                     Consumer.class, Consumer.class, String.class);

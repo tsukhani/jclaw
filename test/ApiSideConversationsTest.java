@@ -2,6 +2,7 @@ import agents.AgentRunner;
 import agents.SideConversations;
 import agents.ToolContext;
 import agents.ToolImages;
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
@@ -15,6 +16,8 @@ import models.SessionCompaction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http.Cookie;
+import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
@@ -31,6 +34,7 @@ import slash.Commands;
 import utils.AppClock;
 import utils.LlmErrorTemplates;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -40,7 +44,9 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -250,7 +256,7 @@ class ApiSideConversationsTest extends FunctionalTest {
             var parentFolder = AgentService.acquireWorkspacePath(agentName, "attachments/" + chat.conversationId());
             assertEquals("the nginx configs", Files.readString(parentFolder.resolve(upload.uuid() + ".txt")),
                     "the parent keeps its own file");
-            assertEquals(java.util.Arrays.asList(null, null, null), inheritedUsage(sideId),
+            assertEquals(Arrays.asList(null, null, null), inheritedUsage(sideId),
                     "the parent's replies were paid for there, not again here");
         }
     }
@@ -1417,7 +1423,7 @@ class ApiSideConversationsTest extends FunctionalTest {
 
     /** Which of {@code ids} still exist, in the order given. */
     private static List<Long> remaining(long... ids) {
-        return Tx.run(() -> java.util.Arrays.stream(ids).boxed().filter(id -> Conversation.findById(id) != null)
+        return Tx.run(() -> Arrays.stream(ids).boxed().filter(id -> Conversation.findById(id) != null)
                 .toList());
     }
 
@@ -1444,19 +1450,19 @@ class ApiSideConversationsTest extends FunctionalTest {
     }
 
     /** Play's {@code DELETE} helper drops the body; {@code ApiConversationsControllerTest} has the full rationale. */
-    private static play.mvc.Http.Response deleteWithJsonBody(String url, String json) {
+    private static Response deleteWithJsonBody(String url, String json) {
         var req = newRequest();
         req.method = "DELETE";
         req.contentType = "application/json";
         req.url = url;
         req.path = url;
         req.querystring = "";
-        req.body = new java.io.ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8));
+        req.body = new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8));
         try {
             var f = FunctionalTest.class.getDeclaredField("savedCookies");
             f.setAccessible(true);
             @SuppressWarnings("unchecked")
-            var cookies = (java.util.Map<String, play.mvc.Http.Cookie>) f.get(null);
+            var cookies = (Map<String, Cookie>) f.get(null);
             if (cookies != null) req.cookies = cookies;
         } catch (ReflectiveOperationException _) {
             // An unauthenticated DELETE answers 401, which the assertions then report.
@@ -1583,15 +1589,15 @@ class ApiSideConversationsTest extends FunctionalTest {
 
     private static String turnBody(Seeded chat, String message) {
         return "{\"agentId\": %d, \"conversationId\": %d, \"message\": %s}"
-                .formatted(chat.agentId(), chat.conversationId(), new com.google.gson.Gson().toJson(message));
+                .formatted(chat.agentId(), chat.conversationId(), new Gson().toJson(message));
     }
 
-    private JsonObject json(play.mvc.Http.Response response) {
+    private JsonObject json(Response response) {
         assertIsOk(response);
         return JsonParser.parseString(getContent(response)).getAsJsonObject();
     }
 
-    private JsonArray jsonArray(play.mvc.Http.Response response) {
+    private JsonArray jsonArray(Response response) {
         assertIsOk(response);
         return JsonParser.parseString(getContent(response)).getAsJsonArray();
     }

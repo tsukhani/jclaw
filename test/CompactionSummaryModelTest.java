@@ -22,10 +22,12 @@ import models.Agent;
 import models.Conversation;
 import models.MessageRole;
 import models.SessionCompaction;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
+import services.CompactionProgress;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
@@ -51,6 +53,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 /**
  * JF-160: an agent whose configured model is the router writes every compaction summary with the router's summarize
@@ -425,11 +429,11 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "web", "u-slash-frames");
         seed(conv, 12, i -> "turn " + i + " " + "padding ".repeat(200));
         commit();
-        var frames = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var frames = new CopyOnWriteArrayList<String>();
 
         slashCompact(agent, conv, frames::add);
 
-        var phases = frames.stream().map(f -> com.google.gson.JsonParser.parseString(f).getAsJsonObject()
+        var phases = frames.stream().map(f -> JsonParser.parseString(f).getAsJsonObject()
                 .getAsJsonObject("compaction").get("phase").getAsString()).toList();
         assertEquals("start", phases.getFirst(), frames.toString());
         assertEquals("done", phases.getLast(), frames.toString());
@@ -584,7 +588,7 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
         return unit.repeat(tokens / TokenUsageEstimator.estimateText("any-model", unit).tokens());
     }
 
-    private static void seed(Conversation conv, int rows, java.util.function.IntFunction<String> content) {
+    private static void seed(Conversation conv, int rows, IntFunction<String> content) {
         Tx.run(() -> {
             var managed = (Conversation) Conversation.findById(conv.id);
             for (int i = 0; i < rows; i++) {
@@ -601,7 +605,7 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
 
     /** As {@link #slashCompact(Agent, Conversation)}, with {@code sink} bound as the transport binds it around the command. */
     private static Commands.Result slashCompact(Agent agent, Conversation conv,
-                                                java.util.function.@org.jspecify.annotations.Nullable Consumer<String> sink)
+                                                @Nullable Consumer<String> sink)
             throws Exception {
         var result = new AtomicReference<Commands.Result>();
         var error = new AtomicReference<Exception>();
@@ -611,7 +615,7 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
                 var c = Tx.run(() -> (Conversation) Conversation.findById(conv.id));
                 result.set(sink == null
                         ? Commands.execute(Commands.Command.COMPACT, fresh, "web", c.peerId, c, null, true)
-                        : ScopedValue.where(services.CompactionProgress.SINK, sink).call(() ->
+                        : ScopedValue.where(CompactionProgress.SINK, sink).call(() ->
                                 Commands.execute(Commands.Command.COMPACT, fresh, "web", c.peerId, c, null, true)));
             } catch (Exception e) {
                 error.set(e);

@@ -1,5 +1,7 @@
 import memory.JpaMemoryStore;
 import memory.MemoryStore;
+import models.Agent;
+import models.Memory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,7 +53,7 @@ class JpaMemoryStorePgDialectTest extends TransactionalUnitTest {
 
     /** Create a real agent (memories carry a real FK, JCLAW-537). */
     private String agentId(String name) {
-        var a = new models.Agent();
+        var a = new Agent();
         a.name = name;
         a.modelProvider = "openrouter";
         a.modelId = "gpt-4.1";
@@ -189,7 +191,7 @@ class JpaMemoryStorePgDialectTest extends TransactionalUnitTest {
 
     @SuppressWarnings("unchecked")
     private static List<MemoryStore.MemoryEntry> rankScore(JpaMemoryStore store,
-                                                           List<models.Memory> rows) throws Exception {
+                                                           List<Memory> rows) throws Exception {
         return (List<MemoryStore.MemoryEntry>) rankScorer().invoke(store, rows);
     }
 
@@ -205,7 +207,7 @@ class JpaMemoryStorePgDialectTest extends TransactionalUnitTest {
         store.store(agent, "row one", "fact", 0.6);
         store.store(agent, "row two", "fact", 0.6);
         store.store(agent, "row three", "fact", 0.6);
-        var rows = models.Memory.findByAgent(agent);
+        var rows = Memory.findByAgent(agent);
         assertEquals(3, rows.size());
 
         var entries = rankScore(store, rows);
@@ -225,7 +227,7 @@ class JpaMemoryStorePgDialectTest extends TransactionalUnitTest {
         var store = new JpaMemoryStore(false, true);
         var agent = agentId("pg-rank-one");
         store.store(agent, "only row", "fact", 0.6);
-        var rows = models.Memory.findByAgent(agent);
+        var rows = Memory.findByAgent(agent);
         assertEquals(1, rows.size());
 
         var single = rankScore(store, rows);

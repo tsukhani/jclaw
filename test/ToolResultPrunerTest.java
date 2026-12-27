@@ -1,8 +1,10 @@
 import agents.CompressionPipeline;
 import agents.ContextWindowManager;
 import agents.CurrentTimeInjector;
+import agents.MessageHydrator;
 import agents.ToolContext;
 import agents.ToolResultPruner;
+import jobs.ToolRegistrationJob;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
@@ -203,7 +205,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
 
     @Test
     void theCurrentTurnAndTheNewestMessagesAreNeverStubbed() {
-        var messages = new java.util.ArrayList<ChatMessage>();
+        var messages = new ArrayList<ChatMessage>();
         messages.add(ChatMessage.user("one ask, many rounds"));
         for (int i = 0; i < 10; i++) messages.add(tool("c" + i, "web_search", BIG));
         assertSame(messages, ToolResultPruner.prune(messages, 4_000, 2, 1, NO_CAP, null, null, true),
@@ -311,7 +313,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
 
     @Test
     void theNewestSkillsFillTheBudgetAndAnOlderOneIsStubbed() throws Exception {
-        var messages = new java.util.ArrayList<ChatMessage>();
+        var messages = new ArrayList<ChatMessage>();
         messages.add(ChatMessage.user("first ask"));
         for (int i = 0; i < 6; i++) {
             messages.add(call("s" + i, "skill_read", "{\"name\":\"skill-" + i + "\"}"));
@@ -603,7 +605,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
 
     @Test
     void aStubResolvesToTheOriginalThroughTheRetrieveTool() {
-        new jobs.ToolRegistrationJob().doJob();
+        new ToolRegistrationJob().doJob();
         Agent agent = AgentService.create("prune-agent", "openrouter", "gpt-4.1");
         Conversation conv = ConversationService.create(agent, "web", "u-prune");
         var body = "{\"rows\":[" + "\"r\",".repeat(2_000) + "\"end\"]}";
@@ -909,7 +911,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     }
 
     private static List<ChatMessage> hydrated(Conversation conv) {
-        return Tx.run(() -> agents.MessageHydrator.buildMessages("sys", conv).messages());
+        return Tx.run(() -> MessageHydrator.buildMessages("sys", conv).messages());
     }
 
     private static String retrieve(Conversation conv, Agent agent, String handle) {

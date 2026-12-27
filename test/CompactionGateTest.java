@@ -1,19 +1,25 @@
 import agents.CompactionGate;
 import agents.ContextWindowManager;
 import agents.MessageHydrator;
+import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ToolCall;
+import llm.ProviderRegistry;
 import llm.TokenUsageEstimator;
 import models.Agent;
 import models.Conversation;
 import models.MessageRole;
+import models.SessionCompaction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.CompactionProgress;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
@@ -25,12 +31,18 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * Unit tests for {@link CompactionGate} (JCLAW-309).
@@ -55,7 +67,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 class CompactionGateTest extends TransactionalUnitTest {
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private int port;
     private Agent agent;
 
@@ -64,7 +76,7 @@ class CompactionGateTest extends TransactionalUnitTest {
         CompactionDefaults.reset();
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         // The seeded turns are a few tokens each, so a summary here needs only a few of them.
         ConfigService.set(SessionCompactor.MIN_SUMMARY_TOKENS_KEY, "10");
 
@@ -99,7 +111,7 @@ class CompactionGateTest extends TransactionalUnitTest {
         // No HTTP server needed — the snapshot Tx hits findById(null id) and
         // returns null without ever invoking the provider.
         configureProviderWithModel("test-model", 200_000, 8_192);
-        var primary = llm.ProviderRegistry.get("test-provider");
+        var primary = ProviderRegistry.get("test-provider");
         assertNotNull(primary, "test provider must be registered");
 
         var current = List.of(ChatMessage.system("SP"), ChatMessage.user("hi"));
@@ -115,7 +127,7 @@ class CompactionGateTest extends TransactionalUnitTest {
         // Provider configured with a DIFFERENT model id than the agent's;
         // resolveModelInfo returns empty → snapshot.modelInfo is null.
         configureProviderWithModel("some-other-model", 200_000, 8_192);
-        var primary = llm.ProviderRegistry.get("test-provider");
+        var primary = ProviderRegistry.get("test-provider");
 
         var conv = ConversationService.create(agent, "web", "user1");
         commitAndReopen();
@@ -132,7 +144,7 @@ class CompactionGateTest extends TransactionalUnitTest {
     void returnsCurrentForEmptyMessageList() {
         // Empty list trivially under threshold — shouldCompact(0, mi) is false.
         configureProviderWithModel("test-model", 200_000, 8_192);
-        var primary = llm.ProviderRegistry.get("test-provider");
+        var primary = ProviderRegistry.get("test-provider");
         var conv = ConversationService.create(agent, "web", "user1");
         commitAndReopen();
 
@@ -148,7 +160,7 @@ class CompactionGateTest extends TransactionalUnitTest {
         // 200k context window, default reserve=15k, budget=185k. A small message
         // list of ~50 chars produces ~13 tokens — well under budget.
         configureProviderWithModel("test-model", 200_000, 8_192);
-        var primary = llm.ProviderRegistry.get("test-provider");
+        var primary = ProviderRegistry.get("test-provider");
         var conv = ConversationService.create(agent, "web", "user1");
         commitAndReopen();
 
@@ -182,8 +194,8 @@ class CompactionGateTest extends TransactionalUnitTest {
                   {"id":"gemini-3-flash-preview","name":"Gemini 3 Flash","contextWindow":2000,"maxTokens":2000}
                 ]
                 """);
-        llm.ProviderRegistry.refresh();
-        var primary = llm.ProviderRegistry.get("test-provider");
+        ProviderRegistry.refresh();
+        var primary = ProviderRegistry.get("test-provider");
 
         var conv = ConversationService.create(agent, "web", "user1");
         commitAndReopen();
@@ -243,7 +255,7 @@ class CompactionGateTest extends TransactionalUnitTest {
         ConfigService.set("chat.compactionReserveTokensFloor", "100");
         configureProviderWithModel("test-model", 400, 256);
         // Budget = 400 - 100 = 300 tokens.
-        var primary = llm.ProviderRegistry.get("test-provider");
+        var primary = ProviderRegistry.get("test-provider");
         var conv = ConversationService.create(agent, "web", "user1");
         commitAndReopen();
 
@@ -329,7 +341,7 @@ class CompactionGateTest extends TransactionalUnitTest {
 
         startLlmServer(emptySummaryHandler());
         configureProviderWithModel("test-model", 2000, 1024);
-        var primary = llm.ProviderRegistry.get("test-provider");
+        var primary = ProviderRegistry.get("test-provider");
 
         var conv = ConversationService.create(agent, "web", "user1");
         // Seed 25 turns with USER roles on the even indices so the summary
@@ -365,7 +377,7 @@ class CompactionGateTest extends TransactionalUnitTest {
 
         startLlmServer(simpleResponse(SummaryFixture.asSummaryInJson("This is the canned compaction summary.")));
         configureProviderWithModel("test-model", 2000, 1024);
-        var primary = llm.ProviderRegistry.get("test-provider");
+        var primary = ProviderRegistry.get("test-provider");
 
         var conv = ConversationService.create(agent, "whatsapp", "447911111111");
         for (int i = 0; i < 25; i++) {
@@ -397,7 +409,7 @@ class CompactionGateTest extends TransactionalUnitTest {
         // System prompt must include the prior-summary header — confirms
         // appendSummaryToPrompt was invoked on the rebuild path.
         assertTrue(result.getFirst().content() instanceof String s
-                        && s.contains(services.SessionCompactor.PRIOR_SUMMARY_HEADER),
+                        && s.contains(SessionCompactor.PRIOR_SUMMARY_HEADER),
                 "rebuilt system prompt must contain the prior-summary header; got: "
                         + result.getFirst().content());
         assertTrue(result.getFirst().content() instanceof String s
@@ -417,7 +429,7 @@ class CompactionGateTest extends TransactionalUnitTest {
         ConfigService.set("chat.compactionReserveTokensFloor", "500");
         startLlmServer(simpleResponse(SummaryFixture.asSummaryInJson("This is the canned compaction summary.")));
         configureProviderWithModel("test-model", 2000, 1024);
-        var primary = llm.ProviderRegistry.get("test-provider");
+        var primary = ProviderRegistry.get("test-provider");
         var conv = ConversationService.create(agent, "whatsapp", "447911111111");
         for (int i = 0; i < 25; i++) {
             var role = (i % 2 == 0) ? MessageRole.USER : MessageRole.ASSISTANT;
@@ -446,7 +458,7 @@ class CompactionGateTest extends TransactionalUnitTest {
         ConfigService.set("chat.compactionReserveTokensFloor", "500");
         startLlmServer(simpleResponse(SummaryFixture.asSummaryInJson("This is the canned compaction summary.")));
         configureProviderWithModel("test-model", 2000, 1024);
-        var primary = llm.ProviderRegistry.get("test-provider");
+        var primary = ProviderRegistry.get("test-provider");
         var conv = ConversationService.create(agent, "web", "frames-user");
         for (int i = 0; i < 25; i++) {
             ConversationService.appendMessage(conv, i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT,
@@ -456,16 +468,16 @@ class CompactionGateTest extends TransactionalUnitTest {
         var bigContent = ("Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt "
                 + "ut labore et dolore magna aliqua. ").repeat(80);
         var current = List.of(ChatMessage.system("SP"), ChatMessage.user(bigContent));
-        var frames = new java.util.ArrayList<String>();
+        var frames = new ArrayList<String>();
 
-        var rebuilt = new java.util.concurrent.atomic.AtomicReference<List<ChatMessage>>();
-        ScopedValue.where(services.CompactionProgress.SINK, (java.util.function.Consumer<String>) frames::add)
+        var rebuilt = new AtomicReference<List<ChatMessage>>();
+        ScopedValue.where(CompactionProgress.SINK, (Consumer<String>) frames::add)
                 .run(() -> rebuilt.set(CompactionGate.maybeCompactAndRebuild(agent, conv.id, Set.of(), primary, current)));
 
         assertEquals(3, frames.size(), frames.toString());
-        var start = com.google.gson.JsonParser.parseString(frames.get(0)).getAsJsonObject().getAsJsonObject("compaction");
-        var progress = com.google.gson.JsonParser.parseString(frames.get(1)).getAsJsonObject().getAsJsonObject("compaction");
-        var done = com.google.gson.JsonParser.parseString(frames.get(2)).getAsJsonObject().getAsJsonObject("compaction");
+        var start = JsonParser.parseString(frames.get(0)).getAsJsonObject().getAsJsonObject("compaction");
+        var progress = JsonParser.parseString(frames.get(1)).getAsJsonObject().getAsJsonObject("compaction");
+        var done = JsonParser.parseString(frames.get(2)).getAsJsonObject().getAsJsonObject("compaction");
         assertEquals("start", start.get("phase").getAsString());
         assertTrue(start.get("rows").getAsInt() > 0, frames.get(0));
         assertEquals("progress", progress.get("phase").getAsString());
@@ -487,16 +499,16 @@ class CompactionGateTest extends TransactionalUnitTest {
         ConfigService.set("chat.compactionReserveTokens", "500");
         ConfigService.set("chat.compactionReserveTokensFloor", "500");
         configureProviderWithModel("test-model", 2000, 1024);
-        var primary = llm.ProviderRegistry.get("test-provider");
+        var primary = ProviderRegistry.get("test-provider");
         var conv = ConversationService.create(agent, "web", "no-frames-user");
         ConversationService.appendMessage(conv, MessageRole.USER, "only one", null, null, null);
         commitAndReopen();
         var bigContent = ("Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt "
                 + "ut labore et dolore magna aliqua. ").repeat(80);
         var current = List.of(ChatMessage.system("SP"), ChatMessage.user(bigContent));
-        var frames = new java.util.ArrayList<String>();
+        var frames = new ArrayList<String>();
 
-        ScopedValue.where(services.CompactionProgress.SINK, (java.util.function.Consumer<String>) frames::add)
+        ScopedValue.where(CompactionProgress.SINK, (Consumer<String>) frames::add)
                 .run(() -> CompactionGate.maybeCompactAndRebuild(agent, conv.id, Set.of(), primary, current));
 
         assertEquals(List.of(), frames);
@@ -504,13 +516,13 @@ class CompactionGateTest extends TransactionalUnitTest {
 
     @Test
     void theStartNoticeNamesTheTokensBeingCompacted() {
-        assertEquals("Compacting this conversation (~182k tokens)…", services.CompactionProgress.startNotice(
+        assertEquals("Compacting this conversation (~182k tokens)…", CompactionProgress.startNotice(
                 "{\"compaction\":{\"phase\":\"start\",\"tokensBefore\":182345,\"rows\":90}}"));
-        assertEquals("Compacting this conversation (~800 tokens)…", services.CompactionProgress.startNotice(
+        assertEquals("Compacting this conversation (~800 tokens)…", CompactionProgress.startNotice(
                 "{\"compaction\":{\"phase\":\"start\",\"tokensBefore\":800,\"rows\":3}}"));
-        assertNull(services.CompactionProgress.startNotice("{\"compaction\":{\"phase\":\"progress\",\"done\":1,\"total\":2}}"));
-        assertNull(services.CompactionProgress.startNotice("{\"contextTokens\":5}"));
-        assertNull(services.CompactionProgress.startNotice("Using tool: exec"));
+        assertNull(CompactionProgress.startNotice("{\"compaction\":{\"phase\":\"progress\",\"done\":1,\"total\":2}}"));
+        assertNull(CompactionProgress.startNotice("{\"contextTokens\":5}"));
+        assertNull(CompactionProgress.startNotice("Using tool: exec"));
     }
 
     // ─── Tokens sent after the list (JF-152) ────────────────────────────
@@ -529,7 +541,7 @@ class CompactionGateTest extends TransactionalUnitTest {
                         "turn " + i, null, null, null);
             }
             commitAndReopen();
-            var primary = llm.ProviderRegistry.get(provider);
+            var primary = ProviderRegistry.get(provider);
             var unit = " alpha bravo charlie delta echo foxtrot golf hotel india juliet";
             var big = unit.repeat(140_000 / TokenUsageEstimator.estimateText("gate-model", unit).tokens());
             var current = new MessageHydrator.Hydration(List.of(ChatMessage.system("SP"), ChatMessage.user(big)),
@@ -560,7 +572,7 @@ class CompactionGateTest extends TransactionalUnitTest {
         try {
             var conv = ConversationService.create(agent, "web", "user1");
             commitAndReopen();
-            var primary = llm.ProviderRegistry.get(provider);
+            var primary = ProviderRegistry.get(provider);
             var current = new MessageHydrator.Hydration(List.of(ChatMessage.system("SP"), ChatMessage.user("hi")),
                     List.of(), List.of(), List.of());
 
@@ -603,7 +615,7 @@ class CompactionGateTest extends TransactionalUnitTest {
                         "turn " + i, null, null, null);
             }
             commitAndReopen();
-            var primary = llm.ProviderRegistry.get(provider);
+            var primary = ProviderRegistry.get(provider);
             var unit = " alpha bravo charlie delta echo foxtrot golf hotel india juliet";
             var system = ChatMessage.system(unit.repeat(40_000 / TokenUsageEstimator.estimateText("gate-model", unit).tokens()));
             var current = new MessageHydrator.Hydration(List.of(system, ChatMessage.user("hi")), List.of(), List.of(), List.of());
@@ -647,7 +659,7 @@ class CompactionGateTest extends TransactionalUnitTest {
                         "turn " + i, null, null, null);
             }
             commitAndReopen();
-            var primary = llm.ProviderRegistry.get(provider);
+            var primary = ProviderRegistry.get(provider);
             var current = new MessageHydrator.Hydration(List.of(ChatMessage.system("SP"), ChatMessage.user("hi")),
                     List.of(), List.of(), List.of());
 
@@ -681,12 +693,12 @@ class CompactionGateTest extends TransactionalUnitTest {
     void aRequestTheWindowDoesNotTakeWaitsForTheRunningSummaryAndStartsNoSecond() throws Exception {
         ConfigService.set(SessionCompactor.TRIGGER_TOKENS_KEY, "150000");
         var requests = new AtomicInteger();
-        var release = new java.util.concurrent.CountDownLatch(1);
+        var release = new CountDownLatch(1);
         var summary = simpleResponse(SummaryFixture.asSummaryInJson("WAITED SUMMARY"));
         startLlmServer(exchange -> {
             requests.incrementAndGet();
             try {
-                release.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                release.await(30, TimeUnit.SECONDS);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
@@ -700,14 +712,14 @@ class CompactionGateTest extends TransactionalUnitTest {
                         "turn " + i, null, null, null);
             }
             commitAndReopen();
-            var primary = llm.ProviderRegistry.get(provider);
+            var primary = ProviderRegistry.get(provider);
             var current = new MessageHydrator.Hydration(List.of(ChatMessage.system("SP"), ChatMessage.user("hi")),
                     List.of(), List.of(), List.of());
             assertSame(current, CompactionGate.maybeCompactAndRebuild(agent, conv.id, Set.of(), primary, current,
                     List.of(), 150_000), "a request the window takes starts the summary and goes");
             assertNotNull(CompactionGate.runningForTest(conv.id));
 
-            var rebuilt = new java.util.concurrent.atomic.AtomicReference<MessageHydrator.Hydration>();
+            var rebuilt = new AtomicReference<MessageHydrator.Hydration>();
             var turn = Thread.ofVirtual().start(() -> rebuilt.set(CompactionGate.maybeCompactAndRebuild(agent, conv.id,
                     Set.of(), primary, current, List.of(), 1_000_000)));
             turn.join(300);
@@ -734,7 +746,7 @@ class CompactionGateTest extends TransactionalUnitTest {
         var running = CompactionGate.runningForTest(conversationId);
         if (running == null) return;
         try {
-            running.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            running.get(30, TimeUnit.SECONDS);
         } catch (Exception e) {
             throw new AssertionError("the compaction did not end", e);
         }
@@ -750,7 +762,7 @@ class CompactionGateTest extends TransactionalUnitTest {
 
     /** This class's compaction lines that any thread logs while {@code body} runs. */
     private List<String> compactionLinesWhile(Runnable body) {
-        var lines = new java.util.ArrayList<String>();
+        var lines = new ArrayList<String>();
         EventLogger.captureMatchingForTest(e -> "compaction".equals(e.category()) && agent.name.equals(e.agentId()),
                 seen -> {
                     body.run();
@@ -761,7 +773,7 @@ class CompactionGateTest extends TransactionalUnitTest {
 
     /** The label of the segment the gate just stored, which the rebuilt prompt carries above it (JF-161). */
     private static String latestLabel(Long conversationId) {
-        return SessionCompactor.segmentLabel(models.SessionCompaction.findLatest(Conversation.findById(conversationId)));
+        return SessionCompactor.segmentLabel(SessionCompaction.findLatest(Conversation.findById(conversationId)));
     }
 
     private static List<String> compactionLines(List<EventLogger.Captured> events) {
@@ -779,7 +791,7 @@ class CompactionGateTest extends TransactionalUnitTest {
         ConfigService.set("provider." + provider + ".models",
                 "[{\"id\":\"gate-model\",\"name\":\"Gate\",\"contextWindow\":" + contextWindow + ",\"maxTokens\":4096}]");
         ConfigService.set(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + provider, "1.0");
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         agent.modelProvider = provider;
         agent.modelId = "gate-model";
         agent.save();
@@ -789,7 +801,7 @@ class CompactionGateTest extends TransactionalUnitTest {
     private static void removeProvider(String provider) {
         for (var key : List.of("baseUrl", "apiKey", "models")) ConfigService.delete("provider." + provider + "." + key);
         ConfigService.delete(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + provider);
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
         CircuitBreakers.remove(provider);
     }
 
@@ -800,18 +812,18 @@ class CompactionGateTest extends TransactionalUnitTest {
         ConfigService.set("provider.test-provider.models",
                 ("[{\"id\":\"%s\",\"name\":\"Test\",\"contextWindow\":%d,\"maxTokens\":%d}]")
                         .formatted(modelId, contextWindow, maxTokens));
-        llm.ProviderRegistry.refresh();
+        ProviderRegistry.refresh();
     }
 
-    private void startLlmServer(com.sun.net.httpserver.HttpHandler handler) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    private void startLlmServer(HttpHandler handler) throws Exception {
+        llmServer = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", handler);
         llmServer.start();
         port = llmServer.getAddress().getPort();
     }
 
-    private static com.sun.net.httpserver.HttpHandler simpleResponse(String content) {
+    private static HttpHandler simpleResponse(String content) {
         return exchange -> {
             var body = ("{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"%s\"},"
                     + "\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}")
@@ -820,7 +832,7 @@ class CompactionGateTest extends TransactionalUnitTest {
         };
     }
 
-    private static com.sun.net.httpserver.HttpHandler emptySummaryHandler() {
+    private static HttpHandler emptySummaryHandler() {
         return simpleResponse("");
     }
 

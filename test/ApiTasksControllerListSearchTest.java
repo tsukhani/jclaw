@@ -8,6 +8,7 @@ import play.test.FunctionalTest;
 import services.AgentService;
 import services.Tx;
 import services.search.LuceneIndexer;
+import services.search.MessageSearch;
 
 import java.time.Instant;
 
@@ -38,7 +39,7 @@ class ApiTasksControllerListSearchTest extends FunctionalTest {
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         login();
-        services.search.MessageSearch.init();
+        MessageSearch.init();
     }
 
     @AfterEach
