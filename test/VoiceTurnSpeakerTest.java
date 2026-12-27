@@ -61,7 +61,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
         return q;
     }
 
-    private static final LongConsumer IGNORE_FIRST_AUDIO = _ -> { };
+    private static void ignoreFirstAudio(long unusedSynthMs) {}
 
     /** How long a test's speaker waits on a silent stream, in place of 10 minutes. */
     private static final Duration BACKSTOP = Duration.ofMillis(200);
@@ -74,7 +74,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
         var sink = new RecordingSink();
         var speaker = new VoiceTurnSpeaker(sink, 7, new AtomicBoolean(), _ -> audio());
 
-        boolean ended = speaker.speakAll(queueOf("Hello there."), IGNORE_FIRST_AUDIO);
+        boolean ended = speaker.speakAll(queueOf("Hello there."), VoiceTurnSpeakerTest::ignoreFirstAudio);
 
         assertTrue(ended);
         assertEquals(List.of("reply", "audio"), sink.types());
@@ -90,7 +90,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
             throw new RuntimeException("engine down");
         });
 
-        boolean ended = speaker.speakAll(queueOf("First.", "Second."), IGNORE_FIRST_AUDIO);
+        boolean ended = speaker.speakAll(queueOf("First.", "Second."), VoiceTurnSpeakerTest::ignoreFirstAudio);
 
         assertTrue(ended); // the turn still finished, so turn_complete is still owed
         assertEquals(List.of("reply", "reply"), sink.types());
@@ -108,7 +108,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
             throw new RuntimeException("engine down");
         });
 
-        speaker.speakAll(queueOf("One.", "Two.", "Three."), IGNORE_FIRST_AUDIO);
+        speaker.speakAll(queueOf("One.", "Two.", "Three."), VoiceTurnSpeakerTest::ignoreFirstAudio);
 
         assertEquals(3, attempts.get()); // still tried each one — only the log latches
         assertTrue(speaker.degraded());
@@ -122,7 +122,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
         var sink = new RecordingSink();
         var speaker = new VoiceTurnSpeaker(sink, 7, cancel, _ -> audio());
 
-        boolean ended = speaker.speakAll(queueOf("Hello."), IGNORE_FIRST_AUDIO);
+        boolean ended = speaker.speakAll(queueOf("Hello."), VoiceTurnSpeakerTest::ignoreFirstAudio);
 
         assertFalse(ended);
         assertTrue(sink.frames.isEmpty());
@@ -138,7 +138,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
             return audio();
         });
 
-        boolean ended = speaker.speakAll(queueOf("First.", "Second."), IGNORE_FIRST_AUDIO);
+        boolean ended = speaker.speakAll(queueOf("First.", "Second."), VoiceTurnSpeakerTest::ignoreFirstAudio);
 
         assertFalse(ended);
         // Text for the first sentence went out, but its audio did not: cancellation is
@@ -152,7 +152,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
         sink.open = false;
         var speaker = new VoiceTurnSpeaker(sink, 7, new AtomicBoolean(), _ -> audio());
 
-        assertFalse(speaker.speakAll(queueOf("Hello."), IGNORE_FIRST_AUDIO));
+        assertFalse(speaker.speakAll(queueOf("Hello."), VoiceTurnSpeakerTest::ignoreFirstAudio));
         assertTrue(sink.frames.isEmpty());
     }
 
@@ -163,7 +163,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
         var sink = new RecordingSink();
         var speaker = new VoiceTurnSpeaker(sink, 7, new AtomicBoolean(), _ -> audio());
 
-        speaker.speakAll(queueOf("First.", "Second."), IGNORE_FIRST_AUDIO);
+        speaker.speakAll(queueOf("First.", "Second."), VoiceTurnSpeakerTest::ignoreFirstAudio);
 
         assertEquals(List.of("First.", "First. Second."), sink.texts());
     }
@@ -175,7 +175,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
         var sink = new RecordingSink();
         var speaker = new VoiceTurnSpeaker(sink, 7, new AtomicBoolean(), _ -> audio());
 
-        boolean ended = speaker.speakAll(queueOf("   ", "Real sentence."), IGNORE_FIRST_AUDIO);
+        boolean ended = speaker.speakAll(queueOf("   ", "Real sentence."), VoiceTurnSpeakerTest::ignoreFirstAudio);
 
         assertTrue(ended);
         assertEquals(List.of("reply", "audio"), sink.types());
@@ -205,7 +205,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
         var speaker = new VoiceTurnSpeaker(sink, 7, new AtomicBoolean(),
                 _ -> new TtsRouter.Spoken(new byte[] {9}, TtsEngine.JVM, true));
 
-        speaker.speakAll(queueOf("Hello."), IGNORE_FIRST_AUDIO);
+        speaker.speakAll(queueOf("Hello."), VoiceTurnSpeakerTest::ignoreFirstAudio);
 
         var frame = sink.frames.stream().filter(f -> "audio".equals(f.get("type"))).findFirst().orElseThrow();
         assertEquals(TtsEngine.JVM.id(), frame.get("engine"));
@@ -219,7 +219,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
         var sink = new RecordingSink();
         var speaker = new VoiceTurnSpeaker(sink, 7, new AtomicBoolean(), _ -> audio());
 
-        assertTrue(speaker.speakAll(queueOf(), IGNORE_FIRST_AUDIO));
+        assertTrue(speaker.speakAll(queueOf(), VoiceTurnSpeakerTest::ignoreFirstAudio));
         assertTrue(sink.frames.isEmpty());
     }
 
@@ -231,7 +231,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
         var sentences = new LinkedBlockingQueue<String>();
 
         boolean ended = VoiceTurnSpeaker.callWithBackstopForTest(BACKSTOP,
-                () -> speaker.speakAll(sentences, IGNORE_FIRST_AUDIO));
+                () -> speaker.speakAll(sentences, VoiceTurnSpeakerTest::ignoreFirstAudio));
 
         assertTrue(ended);
         assertEquals(List.of(), sink.frames);
@@ -264,7 +264,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
         });
 
         boolean ended = VoiceTurnSpeaker.callWithBackstopForTest(BACKSTOP,
-                () -> speaker.speakAll(sentences, IGNORE_FIRST_AUDIO));
+                () -> speaker.speakAll(sentences, VoiceTurnSpeakerTest::ignoreFirstAudio));
         late.join();
 
         assertNull(lateFailure.get());

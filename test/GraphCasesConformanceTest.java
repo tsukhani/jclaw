@@ -190,25 +190,32 @@ class GraphCasesConformanceTest extends UnitTest {
             assertShort(keepTagged(cases, tag, 0), "at least 12 cases tagged " + tag);
         }
         assertShort(keepTagged(cases, GraphCases.GUEST_ABOUT_OWNER, 0), "at least 4 guest-about-owner cases");
-        assertShort(keepRelations(cases, ENDED, 0), "at least 75 ended relations");
-        assertShort(keepRelations(cases, DENIED, 0), "at least 100 denied relations");
-        assertShort(keepRelations(cases, UNASSERTED, 0), "at least 50 unasserted relations");
+        assertShort(keepRelations(cases, GraphCasesConformanceTest::ended, 0), "at least 75 ended relations");
+        assertShort(keepRelations(cases, GraphCasesConformanceTest::denied, 0), "at least 100 denied relations");
+        assertShort(keepRelations(cases, GraphCasesConformanceTest::unasserted, 0), "at least 50 unasserted relations");
         assertShort(keepTimes(cases, 0), "at least 105 time values");
         assertShort(keepValences(cases, 0), "at least 35 valence values");
         assertShort(undated(cases), SHAPES.stream().map(s -> "date-value shape " + s).toArray(String[]::new));
     }
 
-    private static final BiPredicate<Case, Relation> ENDED =
-            (c, r) -> !r.noise() && c.scoredStatus(r, SCHEMA).equals(GraphCases.ENDED);
-    private static final BiPredicate<Case, Relation> DENIED = (c, r) -> r.status().equals(GraphCases.DENIED);
-    private static final BiPredicate<Case, Relation> UNASSERTED = (c, r) -> r.status().equals(GraphCases.UNASSERTED);
+    private static boolean ended(Case c, Relation r) {
+        return !r.noise() && c.scoredStatus(r, SCHEMA).equals(GraphCases.ENDED);
+    }
+
+    private static boolean denied(Case c, Relation r) {
+        return r.status().equals(GraphCases.DENIED);
+    }
+
+    private static boolean unasserted(Case c, Relation r) {
+        return r.status().equals(GraphCases.UNASSERTED);
+    }
 
     @Test
     void eachGoldFloorPassesAtItsEdgeAndFailsOneBelow() throws Exception {
         var cases = committed();
-        assertEdge(k -> keepRelations(cases, ENDED, k), 75, "at least 75 ended relations");
-        assertEdge(k -> keepRelations(cases, DENIED, k), 100, "at least 100 denied relations");
-        assertEdge(k -> keepRelations(cases, UNASSERTED, k), 50, "at least 50 unasserted relations");
+        assertEdge(k -> keepRelations(cases, GraphCasesConformanceTest::ended, k), 75, "at least 75 ended relations");
+        assertEdge(k -> keepRelations(cases, GraphCasesConformanceTest::denied, k), 100, "at least 100 denied relations");
+        assertEdge(k -> keepRelations(cases, GraphCasesConformanceTest::unasserted, k), 50, "at least 50 unasserted relations");
         assertEdge(k -> keepTimes(cases, k), 105, "at least 105 time values");
         assertEdge(k -> keepValences(cases, k), 35, "at least 35 valence values");
     }

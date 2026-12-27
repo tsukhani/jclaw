@@ -83,8 +83,8 @@ class McpProtocolEraHttpTest extends UnitTest {
         };
     }
 
-    private static BiFunction<String, Object, MockResponse> modern() {
-        return (method, id) -> switch (method) {
+    private static MockResponse modern(String method, Object id) {
+        return switch (method) {
             case "server/discover" -> json(200, result(id, DISCOVER_RESULT)).addHeader("Mcp-Session-Id", "nope").build();
             case "initialize" -> json(400, error(id, -32022, "{\"supported\":[\"2026-07-28\"]}")).build();
             case "tools/list" -> json(200, result(id, TOOLS)).addHeader("Mcp-Session-Id", "nope").build();
@@ -99,7 +99,7 @@ class McpProtocolEraHttpTest extends UnitTest {
     void theCompatibilityMatrixOverHttp() throws Exception {
         var handshake = List.of("server/discover", "initialize", "tools/list");
         var cases = List.of(
-                new EraCase("modern server", modern(), true, List.of("server/discover", "tools/list")),
+                new EraCase("modern server", McpProtocolEraHttpTest::modern, true, List.of("server/discover", "tools/list")),
                 new EraCase("handshake-era, probe refused -32601",
                         handshakeEra((_, id) -> json(200, error(id, -32601, null)).build()), false, handshake),
                 new EraCase("handshake-era, probe ignored", handshakeEra((_, id) -> json(200, result(id, "{}"))
@@ -152,7 +152,7 @@ class McpProtocolEraHttpTest extends UnitTest {
 
     @Test
     void aModernServerSeesNoInitializeAndTheThreeHeadersOnACall() throws Exception {
-        serve(modern());
+        serve(McpProtocolEraHttpTest::modern);
         try (var client = McpEraDetection.open("ctx", McpServer.Protocol.AUTOMATIC, false, clients()).client()) {
             client.callTool("resolve-library-id", new JsonObject());
             var methods = seen.stream().map(Seen::method).toList();

@@ -189,20 +189,22 @@ public final class SecretGrants {
      */
     record CaptureFaults(Runnable rulesRead, Runnable store, Runnable jarsRead, Runnable jarStore) {}
 
-    private static final Runnable NO_FAULT = () -> { };
+    private static void noFault() {}
 
     /**
      * Run {@code body} with each grant it opens running {@code rulesRead} and {@code store} as {@link CaptureFaults}
      * says. The proxy serves each request on a thread of its own, so the grant carries them there.
      */
     public static <T> T callWithCaptureFaultsForTest(Runnable rulesRead, Runnable store, Supplier<T> body) {
-        return ScopedValue.where(CAPTURE_FAULTS_FOR_TEST, new CaptureFaults(rulesRead, store, NO_FAULT, NO_FAULT))
+        return ScopedValue.where(CAPTURE_FAULTS_FOR_TEST,
+                        new CaptureFaults(rulesRead, store, SecretGrants::noFault, SecretGrants::noFault))
                 .call(body::get);
     }
 
     /** As {@link #callWithCaptureFaultsForTest}, for the reads and writes of the owner's cookie jars. */
     public static <T> T callWithJarFaultsForTest(Runnable jarsRead, Runnable jarStore, Supplier<T> body) {
-        return ScopedValue.where(CAPTURE_FAULTS_FOR_TEST, new CaptureFaults(NO_FAULT, NO_FAULT, jarsRead, jarStore))
+        return ScopedValue.where(CAPTURE_FAULTS_FOR_TEST,
+                        new CaptureFaults(SecretGrants::noFault, SecretGrants::noFault, jarsRead, jarStore))
                 .call(body::get);
     }
 

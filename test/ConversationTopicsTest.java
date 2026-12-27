@@ -84,7 +84,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void fiveEndedExchangesBecomeATopicTheCompactionModelNamesAndItsTokensAreRecorded() {
-        var seeded = seed(withCompactionModel(), recent(), 5);
+        var seeded = seed(this::withCompactionModel, recent(), 5);
 
         var logged = EventLogger.captureMatchingForTest(e -> "outline".equals(e.category())
                 && seeded.agentName().equals(e.agentId()), _ -> {
@@ -106,7 +106,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void fourEndedExchangesWaitForTenQuietMinutesFromTheLastRow() {
         var start = recent();
-        var seeded = seed(withCompactionModel(), start, 4);
+        var seeded = seed(this::withCompactionModel, start, 4);
         var lastRow = start.plusSeconds(7);
 
         boolean early = AppClock.callWith(Clock.fixed(lastRow.plus(ConversationTopics.QUIET).minusSeconds(1), ZoneOffset.UTC),
@@ -125,7 +125,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void oneQuietExchangeIsNoPartButTwoAre() {
-        var seeded = seed(withCompactionModel(), longAgo(), 1);
+        var seeded = seed(this::withCompactionModel, longAgo(), 1);
 
         assertFalse(ConversationTopics.nudge(seeded.conversationId(), true));
         assertEquals(0, stub.requests(stub.compaction).size());
@@ -141,7 +141,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void tenQuietMinutesAfterATurnEndsCloseAPartOfTwoWithNoOutlineRead() {
         var start = recent();
-        var seeded = seed(withCompactionModel(), start, 2);
+        var seeded = seed(this::withCompactionModel, start, 2);
         var lastRow = start.plusSeconds(3);
         assertFalse(ConversationTopics.nudge(seeded.conversationId(), true), "two exchanges a minute old are no part yet");
 
@@ -163,7 +163,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void aChatsReadArmsTheQuietCheckThatClosesAPartOfTwoThoughNoTurnEnds() {
         var start = recent();
-        var seeded = seed(withCompactionModel(), start, 1);
+        var seeded = seed(this::withCompactionModel, start, 1);
         var readAt = start.plus(Duration.ofMinutes(3));
         assertFalse(AppClock.callWith(Clock.fixed(readAt, ZoneOffset.UTC),
                 () -> ConversationTopics.nudge(seeded.conversationId(), true)));
@@ -189,8 +189,8 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aTurnsEndArmsNoCheckForAConversationNeitherShownNorKnownToHaveTopics() {
-        var unknown = seed(withCompactionModel(), longAgo(), 6);
-        var outlined = seed(withCompactionModel(), recent(), 6);
+        var unknown = seed(this::withCompactionModel, longAgo(), 6);
+        var outlined = seed(this::withCompactionModel, recent(), 6);
         Tx.run(() -> storeTopic(outlined.conversationId(), "Webhook outage", outlined.lastIdOf(5)));
 
         endATurn(unknown);
@@ -204,8 +204,8 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aShownOutlineIsRememberedForTheLast200ConversationsShown() {
-        var dropped = seed(withCompactionModel(), recent(), 1);
-        var kept = seed(withCompactionModel(), recent(), 1);
+        var dropped = seed(this::withCompactionModel, recent(), 1);
+        var kept = seed(this::withCompactionModel, recent(), 1);
         assertFalse(ConversationTopics.nudge(dropped.conversationId(), true));
         assertFalse(ConversationTopics.nudge(kept.conversationId(), true));
         for (long other = 1; other < 200; other++) {
@@ -226,7 +226,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aReplyStillRunningIsLeftOutAndItsEndClosesThePart() {
-        var seeded = seed(withCompactionModel(), recent(), 5);
+        var seeded = seed(this::withCompactionModel, recent(), 5);
         var agent = Tx.run(() -> (Agent) Agent.findById(seeded.agentId()));
         assertTrue(ConversationQueue.tryAcquire(seeded.conversationId(),
                 new ConversationQueue.QueuedMessage("Prompt 5", "web", "outline", agent)));
@@ -247,7 +247,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aConversationNoChatHasShownIsLeftAloneUntilOneDoes() {
-        var seeded = seed(withCompactionModel(), longAgo(), 6);
+        var seeded = seed(this::withCompactionModel, longAgo(), 6);
 
         assertFalse(ConversationTopics.nudge(seeded.conversationId(), false));
         assertEquals(0, stub.requests(stub.compaction).size());
@@ -263,7 +263,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aBackfillSendsFiveExchangesACallAndAPartThatContinuesExtendsTheLastTopic() {
-        var seeded = seed(withCompactionModel(), longAgo(), 12);
+        var seeded = seed(this::withCompactionModel, longAgo(), 12);
         stub.answer(stub.compaction,
                 "{\"continues\": false, \"heading\": \"Telegram webhook outage\"}",
                 "{\"continues\": true, \"heading\": \"Telegram webhook outage and the token\"}",
@@ -302,7 +302,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void aPartAfterALastTopicWhoseRowsWereAllDeletedStartsATopicAndRewritesNoHeading() {
         var start = recent();
-        var seeded = seed(withCompactionModel(), start, 10);
+        var seeded = seed(this::withCompactionModel, start, 10);
         Tx.run(() -> storeTopic(seeded.conversationId(), "Webhook outage", seeded.lastIdOf(5)));
         Tx.run(() -> storeTopic(seeded.conversationId(), "Token rotation", seeded.lastIdOf(10)));
         Tx.run(() -> Message.delete("conversation.id = ?1 AND id > ?2", seeded.conversationId(), seeded.lastIdOf(5)));
@@ -324,7 +324,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aFirstPartAnsweredAsContinuingStillStartsATopic() {
-        var seeded = seed(withCompactionModel(), recent(), 5);
+        var seeded = seed(this::withCompactionModel, recent(), 5);
         stub.answer(stub.compaction, "{\"continues\": true, \"heading\": \"Rotating the bot token\"}");
 
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
@@ -338,7 +338,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aBacklogOfTenPartsIsReadFiveExchangesACallWithNothingFolded() {
-        var seeded = seed(withCompactionModel(), longAgo(), 50);
+        var seeded = seed(this::withCompactionModel, longAgo(), 50);
 
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
         awaitSummary(seeded.conversationId());
@@ -349,7 +349,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void oneExchangePastTenPartsIsFoldedAloneAndTheNewestTenPartsAreRead() {
-        var seeded = seed(withCompactionModel(), longAgo(), 51);
+        var seeded = seed(this::withCompactionModel, longAgo(), 51);
 
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
         awaitSummary(seeded.conversationId());
@@ -363,7 +363,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void aBacklogOfElevenPartsFoldsTheOldestUnderAHeadingNoModelWritesOrContinues() {
         var start = longAgo();
-        var seeded = seed(withCompactionModel(), start, 55);
+        var seeded = seed(this::withCompactionModel, start, 55);
         stub.answer(stub.compaction, "{\"continues\": true, \"heading\": \"Rotating the bot token\"}");
 
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
@@ -397,7 +397,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aBacklogOfManyTimesTenPartsAfterATopicCallsTheModelTenTimes() {
-        var seeded = seed(withCompactionModel(), longAgo(), 402);
+        var seeded = seed(this::withCompactionModel, longAgo(), 402);
         Tx.run(() -> storeTopic(seeded.conversationId(), "Webhook outage", seeded.lastIdOf(3)));
 
         var logged = EventLogger.captureMatchingForTest(e -> "outline".equals(e.category())
@@ -424,7 +424,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void aFoldStaysWhenItsFirstPartNamesNoHeadingAndTheRetryStillStartsATopicOfItsOwn() {
         var start = longAgo();
-        var seeded = seed(withCompactionModel(), start, 55);
+        var seeded = seed(this::withCompactionModel, start, 55);
         stub.answer(stub.compaction, "\n");
         Consumer<Integer> askAt = hour -> AppClock.runWith(Clock.fixed(start.plus(Duration.ofHours(hour)), ZoneOffset.UTC),
                 () -> {
@@ -449,7 +449,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void aConversationWithTopicsIsOutlinedAtItsNextTurnsEndAfterARestartThoughNoChatShowsIt() {
         var start = recent();
-        var seeded = seed(withCompactionModel(), start, 5);
+        var seeded = seed(this::withCompactionModel, start, 5);
         Tx.run(() -> storeTopic(seeded.conversationId(), "Webhook outage", seeded.lastIdOf(5)));
         restart(() -> {});
         long lastReply = 0;
@@ -468,7 +468,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aTurnThatEndsBeforeTheStartsReloadIsDoneIsAnsweredOnceItIs() {
-        var seeded = seed(withCompactionModel(), recent(), 10);
+        var seeded = seed(this::withCompactionModel, recent(), 10);
         Tx.run(() -> storeTopic(seeded.conversationId(), "Webhook outage", seeded.lastIdOf(5)));
 
         awaitSummaryStartedBy(seeded.conversationId(), () -> {
@@ -585,7 +585,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aConversationWithNoTopicsIsNotWorkedOnAtItsTurnsEndsAfterARestart() {
-        var seeded = seed(withCompactionModel(), longAgo(), 6);
+        var seeded = seed(this::withCompactionModel, longAgo(), 6);
 
         restart(() -> endATurn(seeded));
         assertNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "a turn's end before the reload was done");
@@ -599,7 +599,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void theStartsReloadKnowsThe200MostRecentlyActiveConversationsWithTopicsAndNoOther() {
-        var oldest = seed(withCompactionModel(), recent(), 1);
+        var oldest = seed(this::withCompactionModel, recent(), 1);
         Tx.run(() -> storeTopic(oldest.conversationId(), "Webhook outage", oldest.lastIdOf(1)));
         List<Long> newer = Tx.run(() -> {
             Agent agent = Agent.findById(oldest.agentId());
@@ -629,7 +629,7 @@ class ConversationTopicsTest extends UnitTest {
     void theTranscriptCutsThePromptAndTheReplyAndNamesToolsOnly() {
         var start = longAgo();
         var prompt = "p".repeat(ConversationTopics.PROMPT_CHARS) + "q";
-        var seeded = seed(withCompactionModel(), start, 0,
+        var seeded = seed(this::withCompactionModel, start, 0,
                 user(prompt),
                 m -> {
                     m.role = MessageRole.ASSISTANT.value;
@@ -666,7 +666,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aRequestSteeredIntoATurnReachesTheModelInTheOperatorsWordsInsideThatTurnsExchange() {
-        var seeded = seed(withCompactionModel(), longAgo(), 0,
+        var seeded = seed(this::withCompactionModel, longAgo(), 0,
                 user("Check the three nginx configs, then summarise them."),
                 m -> {
                     m.role = MessageRole.ASSISTANT.value;
@@ -694,7 +694,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void oneQuietExchangeARequestWasSteeredIntoIsStillNoPart() {
-        var seeded = seed(withCompactionModel(), longAgo(), 0, user("Check the configs"),
+        var seeded = seed(this::withCompactionModel, longAgo(), 0, user("Check the configs"),
                 steered(ConversationQueue.SteerForm.REDIRECT, "Only staging."), assistant("Staging is fine."));
 
         assertFalse(ConversationTopics.nudge(seeded.conversationId(), true));
@@ -703,7 +703,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aSideConversationsIncludedAnswerReachesTheModelAsTheSidesWordsQueuedAsAnExchangeOrSteeredIntoOne() {
-        var seeded = seed(withCompactionModel(), longAgo(), 0,
+        var seeded = seed(this::withCompactionModel, longAgo(), 0,
                 user("Check the three nginx configs, then summarise them."),
                 m -> {
                     m.role = MessageRole.ASSISTANT.value;
@@ -765,7 +765,7 @@ class ConversationTopicsTest extends UnitTest {
     void aPromptAndAReplyAtTheirLimitsArriveWhole() {
         var prompt = "p".repeat(ConversationTopics.PROMPT_CHARS);
         var reply = "r".repeat(ConversationTopics.REPLY_CHARS);
-        var seeded = seed(withCompactionModel(), longAgo(), 0, user(prompt), assistant(reply), user("Prompt 2"),
+        var seeded = seed(this::withCompactionModel, longAgo(), 0, user(prompt), assistant(reply), user("Prompt 2"),
                 assistant("Reply 2"));
 
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
@@ -778,7 +778,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void aPromptQuotingALongReplyReachesTheModelByItsWordsAfterTheQuote() {
         var prompt = QuotedReply.fold("Why does the webhook fail?", QuotedReply.webBlock("assistant", "q".repeat(10_000)));
-        var seeded = seed(withCompactionModel(), longAgo(), 0, user(prompt), assistant("Because."), user("Prompt 2"),
+        var seeded = seed(this::withCompactionModel, longAgo(), 0, user(prompt), assistant("Because."), user("Prompt 2"),
                 assistant("Reply 2"));
 
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
@@ -827,7 +827,7 @@ class ConversationTopicsTest extends UnitTest {
         ConfigService.set(chatKey, candidate(stub.own));
         ConfigService.set(summarizeKey, candidate(stub.compaction));
         try {
-            var routed = seed(onTheRouter(), recent(), 5);
+            var routed = seed(ConversationTopicsTest::onTheRouter, recent(), 5);
 
             assertTrue(ConversationTopics.nudge(routed.conversationId(), true));
             awaitSummary(routed.conversationId());
@@ -837,7 +837,7 @@ class ConversationTopicsTest extends UnitTest {
                     stub.requests(stub.compaction).stream().map(r -> r.get("model").getAsString()).toList());
             assertEquals(List.of(topic("A topic", routed.lastIdOf(5), stub.compaction)), topics(routed.conversationId()));
 
-            var failing = seed(onTheRouter(), recent(), 5);
+            var failing = seed(ConversationTopicsTest::onTheRouter, recent(), 5);
             stub.fail(stub.compaction, 400);
             stub.fail(stub.own, 400);
 
@@ -856,7 +856,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void anUnavailableModelLeavesThePromptsWaitingAndIsAskedAgainFiveMinutesLater() {
         var start = recent();
-        var seeded = seed(withCompactionModel(), start, 5);
+        var seeded = seed(this::withCompactionModel, start, 5);
         stub.fail(stub.compaction, 400);
         stub.fail(stub.own, 400);
         var startedAt = start.plusSeconds(60);
@@ -895,7 +895,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aModelThatFailsLateWaitsFiveMinutesFromItsFailureNotFromItsStart() throws InterruptedException {
-        var seeded = seed(withCompactionModel(), longAgo(), 5);
+        var seeded = seed(this::withCompactionModel, longAgo(), 5);
         stub.fail(stub.compaction, 400);
         stub.fail(stub.own, 400);
         var startedAt = longAgo().plus(Duration.ofHours(1));
@@ -927,7 +927,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void anAnswerWithNoHeadingStoresNothingNamesNoModelAndWaitsForItsRetry() {
-        var seeded = seed(withCompactionModel(), recent(), 5);
+        var seeded = seed(this::withCompactionModel, recent(), 5);
         stub.answer(stub.compaction, "\n");
         var at = AppClock.now();
 
@@ -946,7 +946,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void aFailedPartIsAskedAgainFiveMinutesOnThoughNoTurnEndsAndNoChatReads() {
         var start = recent();
-        var seeded = seed(withCompactionModel(), start, 5);
+        var seeded = seed(this::withCompactionModel, start, 5);
         assertFalse(ConversationTopics.runRetryCheckForTest(seeded.conversationId()), "nothing failed yet");
         stub.fail(stub.compaction, 400);
         stub.fail(stub.own, 400);
@@ -977,7 +977,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void aModelThatStaysDownIsAskedByTheTimerThreeTimesThenOnlyOnTheNextNudge() {
         var start = longAgo();
-        var seeded = seed(withCompactionModel(), start, 5);
+        var seeded = seed(this::withCompactionModel, start, 5);
         stub.fail(stub.compaction, 400);
         stub.fail(stub.own, 400);
         AppClock.runWith(Clock.fixed(start.plus(Duration.ofHours(1)), ZoneOffset.UTC), () -> {
@@ -1005,7 +1005,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void aPartWhoseModelNamesNoHeadingInThreeAnswersIsHeadedByItsFirstPromptAndTheNextPartGoesOn() {
         var start = longAgo();
-        var seeded = seed(withCompactionModel(), start, 10);
+        var seeded = seed(this::withCompactionModel, start, 10);
         stub.answer(stub.compaction, "\n", "{\"continues\": false}", "Here is the heading:\n{\"heading\": \"Draft\",}");
         Consumer<Integer> askAt = hour -> AppClock.runWith(Clock.fixed(start.plus(Duration.ofHours(hour)), ZoneOffset.UTC),
                 () -> {
@@ -1038,7 +1038,7 @@ class ConversationTopicsTest extends UnitTest {
     void aPartHeadedByItsFirstPromptReadsThatPromptPastALongQuote() {
         var start = longAgo();
         var prompt = QuotedReply.fold("Why does the webhook fail?", QuotedReply.webBlock("assistant", "q".repeat(10_000)));
-        var seeded = seed(withCompactionModel(), start, 0, user(prompt), assistant("Because."), user("Prompt 2"),
+        var seeded = seed(this::withCompactionModel, start, 0, user(prompt), assistant("Because."), user("Prompt 2"),
                 assistant("Reply 2"));
 
         var logged = answeredWithNoHeadingThreeTimes(seeded, start);
@@ -1052,8 +1052,8 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void aPartWhosePromptsHoldNoWordsIsHeadedByItsFirstReplysLine() {
         var start = longAgo();
-        var seeded = seed(withCompactionModel(), start, 0, user(""), assistant("Checking the webhook logs now.\nThey show a 404."),
-                user(""), assistant("Reply 2"));
+        var seeded = seed(this::withCompactionModel, start, 0, user(""),
+                assistant("Checking the webhook logs now.\nThey show a 404."), user(""), assistant("Reply 2"));
 
         var logged = answeredWithNoHeadingThreeTimes(seeded, start);
 
@@ -1080,7 +1080,7 @@ class ConversationTopicsTest extends UnitTest {
             shapes.add(assistant("Reply " + i));
         }
         @SuppressWarnings("unchecked")
-        var seeded = seed(withCompactionModel(), start, 0, shapes.toArray(Consumer[]::new));
+        var seeded = seed(this::withCompactionModel, start, 0, shapes.toArray(Consumer[]::new));
 
         var logged = answeredWithNoHeadingThreeTimes(seeded, start);
 
@@ -1096,7 +1096,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aCompactionModelsFailoverIsLoggedAsTheOutlinesAndNamesWhatItWrites() {
-        var seeded = seed(withCompactionModel(), recent(), 5);
+        var seeded = seed(this::withCompactionModel, recent(), 5);
         stub.fail(stub.compaction, 400);
         var compaction = stub.compaction + "/" + stub.model(stub.compaction);
 
@@ -1114,7 +1114,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aFailureIsForgottenOnceItsExchangesNoLongerMakeAPart() {
-        var seeded = seed(withCompactionModel(), recent(), 5);
+        var seeded = seed(this::withCompactionModel, recent(), 5);
         stub.fail(stub.compaction, 400);
         stub.fail(stub.own, 400);
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
@@ -1134,7 +1134,7 @@ class ConversationTopicsTest extends UnitTest {
     @Test
     void aQuietPartsFailureOutlastsTheNextReplyWhoseEndWaitsForTheRetry() {
         var start = recent();
-        var seeded = seed(withCompactionModel(), start, 4);
+        var seeded = seed(this::withCompactionModel, start, 4);
         stub.fail(stub.compaction, 400);
         stub.fail(stub.own, 400);
         var failedAt = start.plus(ConversationTopics.QUIET).plusSeconds(60);
@@ -1217,7 +1217,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void deletingTheConversationDeletesItsTopics() {
-        var seeded = seed(withCompactionModel(), recent(), 5);
+        var seeded = seed(this::withCompactionModel, recent(), 5);
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
         awaitSummary(seeded.conversationId());
         assertEquals(1, topics(seeded.conversationId()).size());
@@ -1229,7 +1229,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void deletingAConversationForgetsWhyItsHeadingsStopped() {
-        var seeded = seed(withCompactionModel(), recent(), 5);
+        var seeded = seed(this::withCompactionModel, recent(), 5);
         stub.fail(stub.compaction, 400);
         stub.fail(stub.own, 400);
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
@@ -1243,7 +1243,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void deletingTheAgentForgetsWhyItsConversationsHeadingsStopped() {
-        var seeded = seed(withCompactionModel(), recent(), 5);
+        var seeded = seed(this::withCompactionModel, recent(), 5);
         stub.fail(stub.compaction, 400);
         stub.fail(stub.own, 400);
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
@@ -1257,7 +1257,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aConversationDeletedWhileItsModelAnswersStoresNoTopicAndLogsNone() {
-        var seeded = seed(withCompactionModel(), recent(), 5);
+        var seeded = seed(this::withCompactionModel, recent(), 5);
 
         var logged = deletedMidCall(seeded);
 
@@ -1267,7 +1267,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aConversationDeletedWhileItsModelFailsKeepsNoFailure() {
-        var seeded = seed(withCompactionModel(), recent(), 5);
+        var seeded = seed(this::withCompactionModel, recent(), 5);
         stub.fail(stub.compaction, 400);
         stub.fail(stub.own, 400);
 
@@ -1403,18 +1403,14 @@ class ConversationTopicsTest extends UnitTest {
         return new StoredTopic(heading, throughMessageId, provider + "/" + stub.model(provider));
     }
 
-    private Consumer<Agent> withCompactionModel() {
-        return a -> {
-            a.compactionProvider = stub.compaction;
-            a.compactionModel = stub.model(stub.compaction);
-        };
+    private void withCompactionModel(Agent a) {
+        a.compactionProvider = stub.compaction;
+        a.compactionModel = stub.model(stub.compaction);
     }
 
-    private static Consumer<Agent> onTheRouter() {
-        return a -> {
-            a.modelProvider = ModelRouter.PROVIDER;
-            a.modelId = ModelRouter.MODEL_ID;
-        };
+    private static void onTheRouter(Agent a) {
+        a.modelProvider = ModelRouter.PROVIDER;
+        a.modelId = ModelRouter.MODEL_ID;
     }
 
     private String candidate(String provider) {
@@ -1436,7 +1432,7 @@ class ConversationTopicsTest extends UnitTest {
 
     /** Ten exchanges with a topic over the first five, so one part is due once a turn's end is answered. */
     private Seeded seedAPartAfterATopic() {
-        var seeded = seed(withCompactionModel(), recent(), 10);
+        var seeded = seed(this::withCompactionModel, recent(), 10);
         Tx.run(() -> storeTopic(seeded.conversationId(), "Webhook outage", seeded.lastIdOf(5)));
         return seeded;
     }

@@ -488,7 +488,8 @@ class McpServerStateWriteTest extends FunctionalTest {
         var server = reload(id);
         var decided = connection(server);
 
-        var lines = serverLines(server, () -> writeWaitingBehindAnEdit(id, turnOff(decided, server), disable()));
+        var lines = serverLines(server,
+                () -> writeWaitingBehindAnEdit(id, turnOff(decided, server), McpServerStateWriteTest::disable));
 
         for (var row : List.of(reload(id), stored(id))) {
             assertFalse(row.enabled, "the operator's enabled");
@@ -542,7 +543,7 @@ class McpServerStateWriteTest extends FunctionalTest {
         var decided = connection(server);
 
         var lines = serverLines(server, () -> writeWaitingBehindAnEdit(id,
-                () -> write("persistStatus", decided, server, McpServer.Status.ERROR, EOF), disable()));
+                () -> write("persistStatus", decided, server, McpServer.Status.ERROR, EOF), McpServerStateWriteTest::disable));
 
         for (var row : List.of(reload(id), stored(id))) {
             assertFalse(row.enabled, "the operator's enabled");
@@ -811,11 +812,9 @@ class McpServerStateWriteTest extends FunctionalTest {
     }
 
     /** The operator's disable, as an update makes it. */
-    private static Consumer<McpServer> disable() {
-        return row -> {
-            row.enabled = false;
-            McpServerService.syncRuntime(row);
-        };
+    private static void disable(McpServer row) {
+        row.enabled = false;
+        McpServerService.syncRuntime(row);
     }
 
     /**

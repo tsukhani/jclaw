@@ -21,13 +21,15 @@ public final class TestPorts {
     private static final int ATTEMPTS = 64;
     /** Random draws already handed out in this JVM: a test holds a port unbound for a while. */
     private static final Set<Integer> HANDED_OUT = ConcurrentHashMap.newKeySet();
-    private static final IntSupplier RANDOM = () -> ThreadLocalRandom.current().nextInt(FIRST, LAST + 1);
+    private static int random() {
+        return ThreadLocalRandom.current().nextInt(FIRST, LAST + 1);
+    }
 
     private TestPorts() {}
 
     /** A port in {@link #FIRST}..{@link #LAST} that nothing was listening on when probed, never handed out before in this JVM. */
     public static int freeNonEphemeral() throws IOException {
-        try (var socket = bind(RANDOM, true)) {
+        try (var socket = bind(TestPorts::random, true)) {
             return socket.getLocalPort();
         }
     }
@@ -41,7 +43,7 @@ public final class TestPorts {
 
     /** A socket already listening on a port {@link #freeNonEphemeral()} would return, for a test that must hold it. */
     public static ServerSocket bindNonEphemeral() throws IOException {
-        return bind(RANDOM, true);
+        return bind(TestPorts::random, true);
     }
 
     private static ServerSocket bind(IntSupplier candidates, boolean random) throws IOException {

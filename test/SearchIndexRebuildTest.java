@@ -65,7 +65,7 @@ class SearchIndexRebuildTest extends UnitTest {
     private static final List<String> SERVING = List.of("-XX:AOTCache=app.aot", "-Xmx2g");
     private static final String ANALYZER_KEY = "search.lucene.analyzerGeneration";
     private static final String MESSAGE_TEXT_KEY = "search.lucene.messageTextGeneration";
-    private static final ObjIntConsumer<Scope> NOTHING = (_, _) -> { };
+    private static void nothing(Scope unusedScope, int unusedPage) {}
 
     private DirectLuceneMessageSearchRepository repo;
     private Runnable unsubscribe = () -> { };
@@ -193,7 +193,7 @@ class SearchIndexRebuildTest extends UnitTest {
 
     @Test
     void aWholeIndexLeavesNothingToRebuild() {
-        startAndRebuild(10, NOTHING);
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
         var ids = seedMessages(2, "wholetoken");
         var pages = new AtomicInteger();
 
@@ -207,7 +207,7 @@ class SearchIndexRebuildTest extends UnitTest {
 
     @Test
     void aNewInstallRebuildsNothingAndRecordsWhatItsIndexIsWrittenWith() throws Exception {
-        preparing(10, NOTHING);
+        preparing(10, SearchIndexRebuildTest::nothing);
 
         assertEquals(Phase.IDLE, SearchIndexRebuild.state().phase());
         assertGenerationsStored();
@@ -262,7 +262,7 @@ class SearchIndexRebuildTest extends UnitTest {
     void aRowWhoseDeleteCommitsAfterTheRebuildReadItDoesNotComeBack() throws Exception {
         var ids = seedMessages(3, "uncommittedtoken");
         LuceneIndexer.wipeForTest();
-        preparing(10, NOTHING);
+        preparing(10, SearchIndexRebuildTest::nothing);
         var evicted = new CountDownLatch(1);
         var rebuilt = new CountDownLatch(1);
         var deleting = Thread.ofVirtual().start(() -> Tx.run(() -> {
@@ -318,7 +318,7 @@ class SearchIndexRebuildTest extends UnitTest {
     void anEditAfterTheRebuildIsIndexedAsAlways() {
         var ids = seedMessages(1, "afterwardstoken");
         LuceneIndexer.wipeForTest();
-        startAndRebuild(10, NOTHING);
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
 
         Tx.run(() -> {
             Message m = Message.findById(ids.get(0));
@@ -346,7 +346,7 @@ class SearchIndexRebuildTest extends UnitTest {
         assertNull(ConfigService.get(ANALYZER_KEY));
         assertNull(ConfigService.get(MESSAGE_TEXT_KEY));
 
-        preparing(10, NOTHING);
+        preparing(10, SearchIndexRebuildTest::nothing);
         assertEquals(ids.subList(3, 5), found("stoptoken"), "the stopped rebuild's own pages were kept");
         assertEquals(List.of(new Part(CONVERSATION_MESSAGE, 5, 0, false)), SearchIndexRebuild.state().scopes());
         SearchIndexRebuild.rebuildHereForTest();
@@ -363,7 +363,7 @@ class SearchIndexRebuildTest extends UnitTest {
             if (pages.incrementAndGet() == 2) SearchIndexRebuild.closeIndex();
         });
 
-        preparing(10, NOTHING);
+        preparing(10, SearchIndexRebuildTest::nothing);
 
         assertEquals(5, LuceneIndexer.docCount(CONVERSATION_MESSAGE));
         assertEquals(Phase.REBUILDING, SearchIndexRebuild.state().phase());
@@ -532,7 +532,7 @@ class SearchIndexRebuildTest extends UnitTest {
         assertNull(ConfigService.get(ANALYZER_KEY));
         assertNull(ConfigService.get(MESSAGE_TEXT_KEY));
 
-        startAndRebuild(10, NOTHING);
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
         assertEquals(Phase.FINISHED, SearchIndexRebuild.state().phase());
         assertEquals(ids, found("failtoken"));
         assertGenerationsStored();
@@ -559,7 +559,7 @@ class SearchIndexRebuildTest extends UnitTest {
         assertNull(ConfigService.get(MESSAGE_TEXT_KEY));
 
         SearchIndexRebuild.closeIndex();
-        startAndRebuild(10, NOTHING);
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
         assertEquals(ids, found("committoken"));
         assertGenerationsStored();
     }
@@ -597,7 +597,7 @@ class SearchIndexRebuildTest extends UnitTest {
         assertNull(ConfigService.get(ANALYZER_KEY), "the analyzer's generation covers the memories too");
         assertEquals("operator-words-1", ConfigService.get(MESSAGE_TEXT_KEY));
 
-        startAndRebuild(10, NOTHING);
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
         assertNull(SearchIndexRebuild.state().memoryError());
         assertEquals(1, LuceneIndexer.docCount(MEMORY));
         assertGenerationsStored();
@@ -609,7 +609,7 @@ class SearchIndexRebuildTest extends UnitTest {
         seedMessages(1, "memoryfirsttoken");
         LuceneIndexer.wipeForTest();
 
-        preparing(10, NOTHING);
+        preparing(10, SearchIndexRebuildTest::nothing);
 
         assertEquals(1, repo.searchIds(MEMORY, "memoryfirsttoken", 10).size());
         assertEquals(List.of(), found("memoryfirsttoken"));

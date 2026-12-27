@@ -22,8 +22,6 @@ public final class TurnCancellation {
 
     private static final ConcurrentHashMap<AtomicBoolean, Set<Registration>> ACTIONS = new ConcurrentHashMap<>();
 
-    private static final Supplier<Runnable> NO_HOLD = () -> () -> {};
-
     private static final ScopedValue<Boolean> THREADS_REFUSED_FOR_TEST = ScopedValue.newInstance();
 
     private TurnCancellation() {}
@@ -53,7 +51,7 @@ public final class TurnCancellation {
 
         /** A registration with nothing behind it, for a scope with no turn flag. */
         public static Registration none() {
-            return new Registration(null, () -> {}, NO_HOLD);
+            return new Registration(null, () -> {}, () -> () -> {});
         }
 
         @Override
@@ -74,7 +72,7 @@ public final class TurnCancellation {
      */
     @MustBeClosed
     public static Registration register(AtomicBoolean flag, Runnable action) {
-        return register(flag, action, NO_HOLD);
+        return register(flag, action, () -> () -> {});
     }
 
     /**

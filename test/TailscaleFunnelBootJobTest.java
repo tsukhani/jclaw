@@ -19,7 +19,9 @@ import java.util.function.BooleanSupplier;
 /** JF-16: the boot reconcile runs async, before the server binds, so it waits for the funneled port to answer. */
 class TailscaleFunnelBootJobTest extends UnitTest {
 
-    private static final BooleanSupplier RUNNING = () -> false;
+    private static boolean running() {
+        return false;
+    }
 
     /** Refuses the first {@code refusals} connections, then answers as {@code /api/status} does. */
     private static OkHttpClient listener(int refusals, AtomicInteger attempts, List<String> urls) {
@@ -48,7 +50,8 @@ class TailscaleFunnelBootJobTest extends UnitTest {
         var attempts = new AtomicInteger();
         var urls = new ArrayList<String>();
 
-        assertEquals(Listener.ANSWERED, await(listener(0, attempts, urls), 9123, Duration.ofSeconds(5), Duration.ZERO, RUNNING));
+        assertEquals(Listener.ANSWERED, await(listener(0, attempts, urls), 9123, Duration.ofSeconds(5), Duration.ZERO,
+                TailscaleFunnelBootJobTest::running));
         assertEquals(List.of("http://127.0.0.1:9123/api/status"), urls);
     }
 
@@ -57,7 +60,8 @@ class TailscaleFunnelBootJobTest extends UnitTest {
         var attempts = new AtomicInteger();
 
         assertEquals(Listener.ANSWERED,
-                await(listener(2, attempts, new ArrayList<>()), 9000, Duration.ofSeconds(5), Duration.ZERO, RUNNING));
+                await(listener(2, attempts, new ArrayList<>()), 9000, Duration.ofSeconds(5), Duration.ZERO,
+                        TailscaleFunnelBootJobTest::running));
         assertEquals(3, attempts.get());
     }
 
@@ -66,7 +70,8 @@ class TailscaleFunnelBootJobTest extends UnitTest {
         var attempts = new AtomicInteger();
 
         assertEquals(Listener.TIMED_OUT,
-                await(listener(Integer.MAX_VALUE, attempts, new ArrayList<>()), 9000, Duration.ZERO, Duration.ZERO, RUNNING));
+                await(listener(Integer.MAX_VALUE, attempts, new ArrayList<>()), 9000, Duration.ZERO, Duration.ZERO,
+                        TailscaleFunnelBootJobTest::running));
         assertEquals(1, attempts.get());
     }
 
@@ -75,7 +80,7 @@ class TailscaleFunnelBootJobTest extends UnitTest {
         var attempts = new AtomicInteger();
 
         assertEquals(Listener.TIMED_OUT, await(listener(Integer.MAX_VALUE, attempts, new ArrayList<>()), 9000,
-                Duration.ofMillis(200), Duration.ofMillis(20), RUNNING));
+                Duration.ofMillis(200), Duration.ofMillis(20), TailscaleFunnelBootJobTest::running));
         assertTrue(attempts.get() > 1, "it timed out without retrying: " + attempts.get() + " attempt(s)");
     }
 

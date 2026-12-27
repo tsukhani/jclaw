@@ -28,8 +28,11 @@ import java.util.function.Consumer;
  */
 class StreamCallbackIsolationTest extends UnitTest {
 
-    private static final Consumer<String> THROWS = _ -> { throw new IllegalStateException("the channel could not send"); };
-    private static final Consumer<String> IGNORES = _ -> { };
+    private static void throwing(String unusedToken) {
+        throw new IllegalStateException("the channel could not send");
+    }
+
+    private static void ignoring(String unusedToken) {}
 
     private final List<String> providerNames = new ArrayList<>();
 
@@ -43,7 +46,7 @@ class StreamCallbackIsolationTest extends UnitTest {
         var acc = streamed(frame("{\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\","
                 + "\"content\":\"Looking it up.\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
                 + "\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}")
-                + "data: [DONE]\n\n", THROWS, IGNORES);
+                + "data: [DONE]\n\n", StreamCallbackIsolationTest::throwing, StreamCallbackIsolationTest::ignoring);
 
         assertNull(acc.error(), () -> "stream failed: " + acc.error());
         assertEquals("Looking it up.", acc.content());
@@ -59,7 +62,7 @@ class StreamCallbackIsolationTest extends UnitTest {
                 + "\"reasoning_content\":\"Thinking.\"}}]}")
                 + frame("{\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\" Done.\","
                 + "\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}")
-                + "data: [DONE]\n\n", IGNORES, THROWS);
+                + "data: [DONE]\n\n", StreamCallbackIsolationTest::ignoring, StreamCallbackIsolationTest::throwing);
 
         assertNull(acc.error(), () -> "stream failed: " + acc.error());
         assertEquals("Hi", acc.content());
@@ -90,7 +93,7 @@ class StreamCallbackIsolationTest extends UnitTest {
     void aChoiceCarryingOnlyItsFinishReasonIsReadNotFailedOrLost() throws Exception {
         var acc = streamed(frame(contentChunk("Hi"))
                 + frame("{\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}]}")
-                + "data: [DONE]\n\n", IGNORES, IGNORES);
+                + "data: [DONE]\n\n", StreamCallbackIsolationTest::ignoring, StreamCallbackIsolationTest::ignoring);
 
         assertNull(acc.error(), () -> "stream failed: " + acc.error());
         assertEquals("Hi", acc.content());
@@ -104,7 +107,8 @@ class StreamCallbackIsolationTest extends UnitTest {
                 c -> "llm".equals(c.category()) && c.message().contains(name), _ -> {
                     try {
                         var acc = streamed(name, frame(contentChunk("One")) + frame(contentChunk(" two"))
-                                + frame(contentChunk(" three")) + "data: [DONE]\n\n", THROWS, IGNORES);
+                                + frame(contentChunk(" three")) + "data: [DONE]\n\n",
+                                StreamCallbackIsolationTest::throwing, StreamCallbackIsolationTest::ignoring);
                         assertEquals("One two three", acc.content());
                     } catch (Exception e) {
                         throw new AssertionError(e);
@@ -131,7 +135,7 @@ class StreamCallbackIsolationTest extends UnitTest {
         };
 
         var acc = streamed(frame(contentChunk("One")) + frame(contentChunk(" two")) + frame(contentChunk(" three"))
-                + "data: [DONE]\n\n", recovers, IGNORES);
+                + "data: [DONE]\n\n", recovers, StreamCallbackIsolationTest::ignoring);
 
         assertEquals("One two three", acc.content());
         assertEquals(List.of(" two", " three"), seen);
@@ -145,7 +149,7 @@ class StreamCallbackIsolationTest extends UnitTest {
         var sink = new SlackStreamingSink("C1", null, "U1", slack, 0L);
 
         var acc = streamed(frame(contentChunk("One")) + frame(contentChunk(" two")) + frame(contentChunk(" three"))
-                + "data: [DONE]\n\n", sink::update, IGNORES);
+                + "data: [DONE]\n\n", sink::update, StreamCallbackIsolationTest::ignoring);
 
         assertEquals("One two three", acc.content());
         assertEquals(List.of("postMessage One"), slack.calls);
@@ -156,7 +160,7 @@ class StreamCallbackIsolationTest extends UnitTest {
         var acc = streamed(frame(contentChunk("Hi"))
                 + frame("{\"id\":\"c1\",\"model\":\"m\",\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,"
                 + "\"total_tokens\":15}}")
-                + "data: [DONE]\n\n", IGNORES, IGNORES);
+                + "data: [DONE]\n\n", StreamCallbackIsolationTest::ignoring, StreamCallbackIsolationTest::ignoring);
 
         assertNull(acc.error(), () -> "stream failed: " + acc.error());
         assertEquals("Hi", acc.content());
