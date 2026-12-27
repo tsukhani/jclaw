@@ -24,8 +24,8 @@ import java.util.stream.Collectors;
 
 /**
  * JF-686: the seccomp program the Main Agent's fence loads on Linux, run here by a classic BPF evaluator on every
- * host, for both supported architectures and the 32-bit ABI each kernel also runs. {@code SandboxJvmAttachTest} and
- * {@code ShellExecSandboxTest} load it into a real fence on Linux.
+ * host, for both supported architectures and the 32-bit ABI each kernel also runs. {@code SandboxJvmAttachTest},
+ * {@code ShellExecSandboxTest} and {@code FenceFoldersInPlaceTest} load it into a real fence on Linux.
  */
 class MainFenceSignalFilterTest extends UnitTest {
 
@@ -40,7 +40,16 @@ class MainFenceSignalFilterTest extends UnitTest {
     private static final int TIOCSTI = 0x5412;
     private static final int TCGETS = 0x5401;
 
+    private static final int CLONE_NEWNS = 0x20000;
+    private static final int CLONE_NEWUSER = 0x10000000;
+    private static final int CLONE_NEWPID = 0x20000000;
+    private static final int CLONE_NEWNET = 0x40000000;
+    private static final int UNSHARE_EMPTY_MNTNS = 0x100000;
+    /** What glibc starts a thread with, {@code CLONE_PARENT_SETTID} among them, the bit {@code unshare} reads otherwise. */
+    private static final int THREAD = 0x3d0f00;
+
     private static final String REFUSED = "EPERM";
+    private static final String UNKNOWN = "ENOSYS";
     private static final String ALLOWED = "allow";
 
     private static final int AUDIT_ARCH_X86_64 = 0xC000003E;
@@ -51,17 +60,18 @@ class MainFenceSignalFilterTest extends UnitTest {
 
     /** One ABI's numbers for the syscalls the program checks, from the kernel's syscall tables. */
     private record Abi(String osArch, int auditArch, int kill, int tkill, int tgkill, int sigqueueinfo,
-                       int tgsigqueueinfo, int pidfdSendSignal, List<Integer> fcntl, int ioctl, int read) {}
+                       int tgsigqueueinfo, int pidfdSendSignal, List<Integer> fcntl, int ioctl, int read, int cloneCall,
+                       int unshare, int setns, int clone3) {}
 
     private static final List<Abi> ABIS = List.of(
-            new Abi("amd64", AUDIT_ARCH_X86_64, 62, 200, 234, 129, 297, 424, List.of(72), 16, 0),
+            new Abi("amd64", AUDIT_ARCH_X86_64, 62, 200, 234, 129, 297, 424, List.of(72), 16, 0, 56, 272, 308, 435),
             new Abi("amd64", AUDIT_ARCH_X86_64, X32 | 62, X32 | 200, X32 | 234, X32 | 524, X32 | 536, X32 | 424,
-                    List.of(X32 | 72), X32 | 514, X32),
-            new Abi("amd64", AUDIT_ARCH_I386, 37, 238, 270, 178, 335, 424, List.of(55, 221), 54, 3),
-            new Abi("aarch64", AUDIT_ARCH_AARCH64, 129, 130, 131, 138, 240, 424, List.of(25), 29, 63),
-            new Abi("aarch64", AUDIT_ARCH_ARM, 37, 238, 268, 178, 363, 424, List.of(55, 221), 54, 3));
+                    List.of(X32 | 72), X32 | 514, X32, X32 | 56, X32 | 272, X32 | 308, X32 | 435),
+            new Abi("amd64", AUDIT_ARCH_I386, 37, 238, 270, 178, 335, 424, List.of(55, 221), 54, 3, 120, 310, 346, 435),
+            new Abi("aarch64", AUDIT_ARCH_AARCH64, 129, 130, 131, 138, 240, 424, List.of(25), 29, 63, 220, 97, 268, 435),
+            new Abi("aarch64", AUDIT_ARCH_ARM, 37, 238, 268, 178, 363, 424, List.of(55, 221), 54, 3, 120, 337, 375, 435));
 
-    /** What the program answers for one syscall: EPERM, allow, or the raw return value of anything else. */
+    /** What the program answers for one syscall: EPERM, ENOSYS, allow, or the raw return value of anything else. */
     private static String verdict(byte[] program, int arch, int nr, long... args) {
         var data = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
         data.putInt(0, nr).putInt(4, arch);
@@ -76,8 +86,10 @@ class MainFenceSignalFilterTest extends UnitTest {
             switch (op) {
                 case 0x20 -> accumulator = data.getInt(k);
                 case 0x15 -> pc += accumulator == k ? jt : jf;
+                case 0x45 -> pc += (accumulator & k) != 0 ? jt : jf;
                 case 0x06 -> {
                     if (k == 0x00050001) return REFUSED;
+                    if (k == 0x00050026) return UNKNOWN;
                     if (k == 0x7fff0000) return ALLOWED;
                     return Integer.toHexString(k);
                 }
@@ -179,6 +191,43 @@ class MainFenceSignalFilterTest extends UnitTest {
             }
             assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.ioctl(), 0, TIOCSTI), abi.toString());
             assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.ioctl(), 0, TCGETS), abi.toString());
+        }
+    }
+
+    /**
+     * JF-1572: the fence's mounts hold only in the namespace bwrap made them in, so no call gives a fenced command another,
+     * alone or with other namespaces. {@code setns}'s type 0 takes whatever the descriptor holds.
+     */
+    @Test
+    void aMountNamespaceOfTheCommandsOwnIsRefusedHoweverItAsks() {
+        for (var abi : ABIS) {
+            var p = program(abi);
+            for (var flags : List.of(CLONE_NEWNS, CLONE_NEWUSER | CLONE_NEWNS, CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNS)) {
+                assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.cloneCall(), flags | 17), flags + " " + abi);
+                assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.unshare(), flags), flags + " " + abi);
+                assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.setns(), 5, flags), flags + " " + abi);
+            }
+            assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.unshare(), CLONE_NEWUSER | UNSHARE_EMPTY_MNTNS), abi.toString());
+            assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.setns(), 5, 0), abi.toString());
+            assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.setns(), 5, CLONE_NEWNS | 0x7_0000_0000L),
+                    "the kernel reads a type from the low half alone: " + abi);
+            assertEquals(UNKNOWN, verdict(p, abi.auditArch(), abi.clone3(), 0x7f00_0000_1000L, 88), abi.toString());
+        }
+    }
+
+    /** What starts a process or a thread, and the namespaces Chromium's sandbox takes, which leave the mounts as they are. */
+    @Test
+    void aProcessAThreadAndEveryOtherNamespaceGoThrough() {
+        for (var abi : ABIS) {
+            var p = program(abi);
+            var chromium = CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET;
+            for (var flags : List.of(17, THREAD, chromium | 17)) {
+                assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.cloneCall(), flags), flags + " " + abi);
+            }
+            for (var flags : List.of(0, chromium, CLONE_NEWNS >> 1, CLONE_NEWNS << 1, UNSHARE_EMPTY_MNTNS << 1)) {
+                assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.unshare(), flags), flags + " " + abi);
+            }
+            assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.setns(), 5, CLONE_NEWNET), abi.toString());
         }
     }
 

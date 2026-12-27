@@ -33,6 +33,12 @@ import java.util.function.Supplier;
  * while the program knows only the pid, and JClaw's threads come and go after it is loaded (measured on Linux 7.0
  * through this program, JF-706). Landlock's signal scope refuses both where the kernel has it
  * ({@link MainFenceLandlock}); on a kernel without it they stay open, by the operator's ruling.
+ *
+ * <p>The program also keeps a fenced command among the fence's mounts (JF-1572). What the fence hides or keeps in place
+ * it mounts something over, which holds only in the mount namespace bwrap made: from one of its own, which any user may
+ * have inside a user namespace, a command could leave those mounts behind. {@code clone}, {@code unshare},
+ * {@code setns} and {@code clone3} are the only calls that give a process another, so each is refused one, while every
+ * other kind of namespace goes through: Chromium's sandbox takes a user, a PID and a network namespace.
  */
 public final class MainFenceSignalFilter {
 
@@ -43,14 +49,19 @@ public final class MainFenceSignalFilter {
 
     private static final short LD_W_ABS = 0x20;
     private static final short JEQ_K = 0x15;
+    private static final short JSET_K = 0x45;
     private static final short RET_K = 0x06;
 
     private static final int RET_ALLOW = 0x7fff0000;
     private static final int RET_EPERM = 0x00050000 | 1;
+    private static final int RET_ENOSYS = 0x00050000 | 38;
 
     private static final int SIGQUIT = 3;
     private static final int F_SETSIG = 10;
     private static final int TIOCSTI = 0x5412;
+    private static final int CLONE_NEWNS = 0x00020000;
+    /** An {@code unshare} flag that asks for a mount namespace without {@link #CLONE_NEWNS}; for {@code clone}, the bit every thread is started with. */
+    private static final int UNSHARE_EMPTY_MNTNS = 0x00100000;
 
     /** x86_64's x32 ABI, whose syscalls the kernel tells apart by this bit under the same audit architecture. */
     private static final int X32 = 0x40000000;
@@ -68,22 +79,22 @@ public final class MainFenceSignalFilter {
         /** {@code fcntl(fd, F_SETSIG, sig)}: the signal the descriptor's owner, any process or group, gets. */
         IO_SIGNAL,
         /** {@code ioctl(fd, TIOCSTI, &c)}, whatever {@code c}: a control character typed in signals the foreground group. */
-        TERMINAL_INPUT
+        TERMINAL_INPUT,
+        /** {@code clone(flags, …)}. */
+        CLONE,
+        /** {@code unshare(flags)}. */
+        UNSHARE,
+        /** {@code setns(fd, type)}: a mount namespace, or with type 0 whatever the descriptor holds, which the program cannot see. */
+        SETNS,
+        /** {@code clone3(args, size)}, its flags behind a pointer: refused as by a kernel without it, so a C library calls {@code clone}. */
+        CLONE3
     }
 
     private record Abi(int auditArch, Map<Check, List<Integer>> syscalls) {}
 
-    private static Abi abi(int auditArch, List<Integer> kill, List<Integer> pidThenSignal,
-                           List<Integer> pidThenThreadThenSignal, List<Integer> unseenTargetThenSignal,
-                           List<Integer> ioSignal, List<Integer> terminalInput) {
-        var syscalls = new EnumMap<Check, List<Integer>>(Check.class);
-        syscalls.put(Check.KILL, kill);
-        syscalls.put(Check.PID_THEN_SIGNAL, pidThenSignal);
-        syscalls.put(Check.PID_THEN_THREAD_THEN_SIGNAL, pidThenThreadThenSignal);
-        syscalls.put(Check.UNSEEN_TARGET_THEN_SIGNAL, unseenTargetThenSignal);
-        syscalls.put(Check.IO_SIGNAL, ioSignal);
-        syscalls.put(Check.TERMINAL_INPUT, terminalInput);
-        return new Abi(auditArch, syscalls);
+    /** The checks in their own order, so every JVM compiles the same program. */
+    private static Abi abi(int auditArch, Map<Check, List<Integer>> syscalls) {
+        return new Abi(auditArch, new EnumMap<>(syscalls));
     }
 
     /**
@@ -92,16 +103,51 @@ public final class MainFenceSignalFilter {
      */
     private static final Map<String, List<Abi>> ABIS = Map.of(
             "amd64", List.of(
-                    abi(0xC000003E, List.of(62, X32 | 62), List.of(129, X32 | 524),
-                            List.of(234, X32 | 234, 297, X32 | 536), List.of(200, X32 | 200, 424, X32 | 424),
-                            List.of(72, X32 | 72), List.of(16, X32 | 514)),
-                    abi(0x40000003, List.of(37), List.of(178), List.of(270, 335), List.of(238, 424), List.of(55, 221),
-                            List.of(54))),
+                    abi(0xC000003E, Map.of(
+                            Check.KILL, List.of(62, X32 | 62),
+                            Check.PID_THEN_SIGNAL, List.of(129, X32 | 524),
+                            Check.PID_THEN_THREAD_THEN_SIGNAL, List.of(234, X32 | 234, 297, X32 | 536),
+                            Check.UNSEEN_TARGET_THEN_SIGNAL, List.of(200, X32 | 200, 424, X32 | 424),
+                            Check.IO_SIGNAL, List.of(72, X32 | 72),
+                            Check.TERMINAL_INPUT, List.of(16, X32 | 514),
+                            Check.CLONE, List.of(56, X32 | 56),
+                            Check.UNSHARE, List.of(272, X32 | 272),
+                            Check.SETNS, List.of(308, X32 | 308),
+                            Check.CLONE3, List.of(435, X32 | 435))),
+                    abi(0x40000003, Map.of(
+                            Check.KILL, List.of(37),
+                            Check.PID_THEN_SIGNAL, List.of(178),
+                            Check.PID_THEN_THREAD_THEN_SIGNAL, List.of(270, 335),
+                            Check.UNSEEN_TARGET_THEN_SIGNAL, List.of(238, 424),
+                            Check.IO_SIGNAL, List.of(55, 221),
+                            Check.TERMINAL_INPUT, List.of(54),
+                            Check.CLONE, List.of(120),
+                            Check.UNSHARE, List.of(310),
+                            Check.SETNS, List.of(346),
+                            Check.CLONE3, List.of(435)))),
             "aarch64", List.of(
-                    abi(0xC00000B7, List.of(129), List.of(138), List.of(131, 240), List.of(130, 424), List.of(25),
-                            List.of(29)),
-                    abi(0x40000028, List.of(37), List.of(178), List.of(268, 363), List.of(238, 424), List.of(55, 221),
-                            List.of(54))));
+                    abi(0xC00000B7, Map.of(
+                            Check.KILL, List.of(129),
+                            Check.PID_THEN_SIGNAL, List.of(138),
+                            Check.PID_THEN_THREAD_THEN_SIGNAL, List.of(131, 240),
+                            Check.UNSEEN_TARGET_THEN_SIGNAL, List.of(130, 424),
+                            Check.IO_SIGNAL, List.of(25),
+                            Check.TERMINAL_INPUT, List.of(29),
+                            Check.CLONE, List.of(220),
+                            Check.UNSHARE, List.of(97),
+                            Check.SETNS, List.of(268),
+                            Check.CLONE3, List.of(435))),
+                    abi(0x40000028, Map.of(
+                            Check.KILL, List.of(37),
+                            Check.PID_THEN_SIGNAL, List.of(178),
+                            Check.PID_THEN_THREAD_THEN_SIGNAL, List.of(268, 363),
+                            Check.UNSEEN_TARGET_THEN_SIGNAL, List.of(238, 424),
+                            Check.IO_SIGNAL, List.of(55, 221),
+                            Check.TERMINAL_INPUT, List.of(54),
+                            Check.CLONE, List.of(120),
+                            Check.UNSHARE, List.of(337),
+                            Check.SETNS, List.of(375),
+                            Check.CLONE3, List.of(435)))));
 
     private MainFenceSignalFilter() {}
 
@@ -183,11 +229,27 @@ public final class MainFenceSignalFilter {
         p.label(Check.TERMINAL_INPUT.name());
         p.load(arg(1));
         p.jumpIfEqual(TIOCSTI, DENY, ALLOW);
+        mountNamespaces(p);
         p.label(DENY);
         p.ret(RET_EPERM);
         p.label(ALLOW);
         p.ret(RET_ALLOW);
         return p.assemble();
+    }
+
+    private static void mountNamespaces(Program p) {
+        p.label(Check.CLONE.name());
+        p.load(arg(0));
+        p.jumpIfAnyBit(CLONE_NEWNS, DENY, ALLOW);
+        p.label(Check.UNSHARE.name());
+        p.load(arg(0));
+        p.jumpIfAnyBit(CLONE_NEWNS | UNSHARE_EMPTY_MNTNS, DENY, ALLOW);
+        p.label(Check.SETNS.name());
+        p.load(arg(1));
+        p.jumpIfEqual(0, DENY, null);
+        p.jumpIfAnyBit(CLONE_NEWNS, DENY, ALLOW);
+        p.label(Check.CLONE3.name());
+        p.ret(RET_ENOSYS);
     }
 
     private static void targetThenSignal(Program p, Check check, int signalArg, long pid) {
@@ -198,7 +260,7 @@ public final class MainFenceSignalFilter {
         p.jumpIfEqual((int) pid, DENY, ALLOW);
     }
 
-    /** The low half of argument {@code i}, which holds the whole of a pid, a signal or an ioctl request. */
+    /** The low half of argument {@code i}, which holds the whole of a pid, a signal, an ioctl request or a namespace flag. */
     private static int arg(int i) {
         return ARGS + 8 * i;
     }
@@ -231,6 +293,11 @@ public final class MainFenceSignalFilter {
         /** A null target falls through to the next instruction. */
         void jumpIfEqual(int k, @Nullable String jumpIfTrue, @Nullable String jumpIfFalse) {
             ops.add(new Op(JEQ_K, k, jumpIfTrue == null ? "" : jumpIfTrue, jumpIfFalse == null ? "" : jumpIfFalse));
+        }
+
+        /** Whether what was loaded has any bit of {@code k} set. */
+        void jumpIfAnyBit(int k, String jumpIfTrue, String jumpIfFalse) {
+            ops.add(new Op(JSET_K, k, jumpIfTrue, jumpIfFalse));
         }
 
         void ret(int k) {

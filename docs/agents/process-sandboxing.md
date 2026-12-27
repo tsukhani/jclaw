@@ -339,16 +339,16 @@ fail with EPERM for a SIGQUIT a fenced program sends itself (inferred from musl'
 `tgkill`.
 It refuses every `TIOCSTI`, whatever it types: the character, which a terminal turns into a SIGQUIT for
 its foreground group, sits behind a pointer the program cannot read, so a fenced command cannot type into a terminal
-at all. The program covers x86_64 with its x32 and i386 ABIs and aarch64 with arm's; on any other architecture the
-fence starts nothing, nor where the program's file cannot be written, nor where bwrap cannot load it (a kernel without
-seccomp filters, a container runtime that refuses a nested one), which a probe loading it finds before any command
-starts and names. A SIGQUIT to any other process by `kill`, `tgkill`, `rt_sigqueueinfo` or `rt_tgsigqueueinfo` goes
-through this program, so that without Landlock's signal scope (JF-793, below) the fenced command still attaches to
-every other JVM, which `jcmd` signals by `kill`. bwrap reads the
-program only from a descriptor, so `/bin/sh` opens it from `data/main-fence-signals-<pid>.bpf`,
+at all. It also refuses a fenced command a mount namespace of its own (JF-1572, below). The program covers x86_64 with
+its x32 and i386 ABIs and aarch64 with arm's; on any other architecture the fence starts nothing, nor where the
+program's file cannot be written, nor where bwrap cannot load it (a kernel without seccomp filters, a container runtime
+that refuses a nested one), which a probe loading it finds before any command starts and names. A SIGQUIT to any other
+process by `kill`, `tgkill`, `rt_sigqueueinfo` or `rt_tgsigqueueinfo` goes through this program, so that without
+Landlock's signal scope (JF-793, below) the fenced command still attaches to every other JVM, which `jcmd` signals by
+`kill`. bwrap reads the program only from a descriptor, so `/bin/sh` opens it from `data/main-fence-signals-<pid>.bpf`,
 which the fence hides and no other JVM started from the same folder writes, and becomes bwrap by its path. The shell
-takes no option: busybox ash, `/bin/sh` on Alpine, refuses `-p` ("illegal option -p", exit 2), and with it every
-fenced command and every stdio MCP server would be refused there.
+takes no option: busybox ash, `/bin/sh` on Alpine, refuses `-p` ("illegal option -p", exit 2), and with it every fenced
+command and every stdio MCP server would be refused there.
 
 That shell, and a bwrap that is not setuid, run outside every sandbox, so no variable the model sets may change how
 they load or start: the model's loader variables (`SubprocessEnv.isLoaderVariable`: every `LD_` and `MALLOC_` name and
@@ -534,8 +534,8 @@ to rename a mount point, and the same fenced rename then failed with EBUSY (meas
 each bound folder is a mount of its own and the kernel moves and links no file from one mount to another, even on one
 filesystem: with every folder above a cookie bound, `/tmp` among them for a cookie in a folder of its own there, a
 fenced move from `/tmp` to `/var/tmp` failed with EXDEV (measured), as one from `/tmp` into the home folder would for
-`~/.Xauthority` (inferred). As root every folder can be written to, so every folder above a cookie is bound but those
-above one of the fence's own, and that cost stays.
+`~/.Xauthority` (inferred). As root every folder can be written to, so every folder above a cookie is kept in place;
+`/tmp` is not bound then, since the fence empties tmux's folder in it.
 The cost as a user: a fenced command cannot rename or remove a bound folder,
 such as `xvfb-run`'s while that runs, nor move a file into or out of it other than by copying. A fence with such a
 folder starts its command behind `LockedMountCheck` (below; JF-1491). One without starts as before: the other folders it
@@ -575,21 +575,20 @@ scan, the variables' scan, `ICEAUTHORITY`, the namespace, each of the four uids,
 start time, bwrap, the fence's shell and the file's owner, failed a test when taken out, as did each clause of
 `renamableFolders` and its order.
 
-**What the fence protects by its path stays at that path on Linux too (JF-1572).** The mounts that hide a folder of
+**On Linux, what the Main Agent's fence covers by its path stays at that path (JF-1572).** The mounts that hide a folder of
 JClaw's, or keep it unchanged, name it by its path, so no folder above it may move. In the Main Agent's fence, a stdio MCP
-server's and a coding run's, `mainFenceLinuxArgv` keeps in place every folder above a hidden one, a read-only one or the
-workspaces that a command of JClaw's uid could rename (`foldersKeptInPlace`), as root every one below `/`. `mv`,
-`renameat2` with `RENAME_EXCHANGE`, `rmdir`, and a rename through `/proc/self/root` or an open descriptor fail with EBUSY
-(measured, Linux 7.0). The workspaces folder is a mount point of its own.
+server's and a coding run's, `mainFenceLinuxArgv` keeps in place every folder above a hidden one, a read-only one, the
+workspaces, a service's folder it empties or the attach socket it covers that a command of JClaw's uid could rename
+(`foldersKeptInPlace`): as an ordinary user the folders of JClaw's own path, as root every one below `/`, so `/tmp` too.
+`mv`, `renameat2` with `RENAME_EXCHANGE`, `rmdir`, and a rename through `/proc/self/root` or an open descriptor fail with
+EBUSY (measured, Linux 7.0). The workspaces folder is a mount point of its own.
 
 The kernel renames no folder that something is mounted on anywhere in the command's mount namespace, by whichever path. So
-the fence mounts the folder's parent a second time inside the folder it protects, an empty tmpfs over the folder there, and
-another tmpfs over that whole view, before its own mount (`HarnessSandbox.keptInPlace`). The view lies below the folder it
-keeps, never elsewhere: a command that makes a mount namespace of its own can leave out a mount elsewhere, but the kernel
-copies the folder's parent only with every mount below it. A folder bound over itself, as those above a cookie are, stays in
-place as well, but is a mount of its own. Measured in the dev image (arm64, bubblewrap 0.11.1), as uid 1000 and as root,
-with two folders kept as uid 1000 and three as root, medians of 300 starts in each of three rounds, on a start of 3.6 to
-8.6 ms:
+the fence mounts the folder's parent a second time inside a folder it covers below it, an empty tmpfs over the folder
+there, and another tmpfs over that whole view, before its own mount (`HarnessSandbox.keptInPlace`). A folder bound over
+itself, as those above a cookie are, stays in place as well, but is a mount of its own. Measured in the dev image (arm64,
+bubblewrap 0.11.1), as uid 1000 and as root, with two folders kept as uid 1000 and three as root, medians of 300 starts in
+each of three rounds, on a start of 3.6 to 8.6 ms:
 
 | | Second view | Bound over itself |
 |---|---|---|
@@ -601,10 +600,27 @@ The mounts keep the folder in place and leave moves and links alone on bubblewra
 (Debian 12) too. The cost is that no command behind a fence can move the folder the operator keeps JClaw in, nor one above
 it. The operator still can, while such a command runs too. Comparing each folder's device and inode with those JClaw
 started with was turned down: it does nothing about a command still running, and refuses every command after a move the
-operator made until JClaw restarts. The view and that refusal of the other form are the agent's decisions of 2026-12-27,
-delegated by the operator.
-`FenceFoldersInPlaceTest` runs the three fences in the real sandbox, with a stand-in for the install; its rename tests
-failed first on the fence without the views, and the one in a mount namespace of its own on views put elsewhere.
+operator made until JClaw restarts.
+
+**A fenced command gets no mount namespace of its own (JF-1572).** A mount of the fence holds in the namespace bwrap
+made. So `MainFenceSignalFilter` refuses with EPERM a `clone` or `unshare` that asks for a mount namespace and a `setns`
+to one, or to any namespace whose kind the caller does not name; `clone3`, whose flags sit behind a pointer the program
+cannot read, fails with ENOSYS, on which glibc calls `clone`. Those four are the only calls that change a process's
+mount namespace (read in the kernel's source). A user, PID, network or any other namespace goes through, so Chromium
+starts with its own sandbox on (measured, Playwright's Chromium, headless). A fenced start took the same time with the
+four checks and without (1.9 to 2.0 ms, medians of 300).
+
+The cost is that a sandbox built on mounts does not start behind the fence: `bwrap` and `unshare -m` fail with "No
+permissions to create a new namespace" and "Operation not permitted". Codex runs each of its commands under bubblewrap on
+Linux, so a coding run with `codex exec` can run none, in its default mode or with `-s workspace-write`, while `codex exec
+-s danger-full-access` works, limited by JClaw's fence alone, as Claude Code's `bypassPermissions` is (measured, codex-cli
+0.180.0 against a stand-in for its model). A list of mount calls to refuse instead would stop the same tools and leave out
+what it does not know, and `bwrap --disable-userns` starts nothing in Docker, whose `/proc/sys` is read-only (measured), and
+would take Chromium's sandbox too. The view, this refusal and the refusal of the other forms are the agent's decisions of
+2026-12-27, delegated by the operator.
+`FenceFoldersInPlaceTest` runs the three fences in the real sandbox, with stand-ins for the install, the framework and the
+services' folders, and `MainFenceSignalFilterTest` pins the four calls on every ABI. The rename tests failed first on the
+fence without the views, and those on a mount namespace on the filter without the four checks.
 
 **A process that does not answer the scan holds up no start past 5 s: the start is refused, naming it (JF-826).**
 Reading a process's `cmdline` or `environ` takes the lock on its memory map, as `ps` does, and reading its `exe` waits

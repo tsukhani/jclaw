@@ -68,6 +68,7 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -1045,9 +1046,13 @@ public final class HarnessSandbox {
             return !folder.equals(writable) && !beneathOrAt(folder, hidden) && !alreadyReadOnly(folder);
         }
 
-        /** Which of {@link #mountedOver} below {@code folder} takes the view that keeps it in place, or null for none. */
-        private @Nullable Path viewPointBelow(Path folder) {
-            return mountedOver().filter(p -> p.startsWith(folder) && !p.equals(folder)).findFirst().orElse(null);
+        /**
+         * Which folder below {@code folder} takes the view that keeps it in place: one of {@link #mountedOver}, else one
+         * of {@code emptied}, those of the services, or null for none.
+         */
+        private @Nullable Path viewPointBelow(Path folder, List<Path> emptied) {
+            return Stream.concat(mountedOver(), emptied.stream()).filter(p -> p.startsWith(folder) && !p.equals(folder))
+                    .findFirst().orElse(null);
         }
     }
 
@@ -1314,9 +1319,10 @@ public final class HarnessSandbox {
             var cookies = displayCookies(display.variables(), display.userHome(), session, services);
             var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv(), landlock);
             var opened = landlock == null ? present : present.withReadable(landlock.files());
-            return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), opened, ownAttachSocket(),
-                    RUNS_AS_ROOT, services, cookies, foldersKeptInPlace(cookies, opened, UID)), bwrap, filter),
-                    inside.environment());
+            var attachSocket = ownAttachSocket();
+            return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), opened, attachSocket,
+                    RUNS_AS_ROOT, services, cookies, foldersKeptInPlace(cookies, opened, attachSocket, services, UID)),
+                    bwrap, filter), inside.environment());
         }
         var tmux = fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid(), extraReadable, launchServices,
                 shape.tmuxGrants);
@@ -2343,33 +2349,35 @@ public final class HarnessSandbox {
      * @param serviceMounts  {@link #mainFenceServiceMounts}, before the fence's own binds, so a JClaw folder beneath
      *                       one is bound back, and after what the lock binds outside the workspaces
      * @param displayCookies {@link #displayCookies}, files that exist, as for {@code attachSocket}
-     * @param renamable      {@link #foldersKeptInPlace} for {@code displayCookies} and {@code fence}, outermost first
+     * @param renamable      {@link #foldersKeptInPlace} for the same cookies, fence, socket and service mounts
      */
     public static List<String> mainFenceLinuxArgv(List<String> argv, MainFence fence, @Nullable Path attachSocket,
                                                   boolean asRoot, List<String> serviceMounts, List<Path> displayCookies,
                                                   List<Path> renamable) {
-        var cookieFolders = renamable.stream().filter(f -> fence.viewPointBelow(f) == null).toList();
+        var emptied = emptiedBy(serviceMounts);
+        var boundOverThemselves = renamable.stream().filter(f -> fence.viewPointBelow(f, emptied) == null).toList();
         var out = new ArrayList<String>(List.of(BWRAP));
         if (asRoot) out.addAll(ROOT_FLAGS);
         out.addAll(List.of("--dev-bind", "/", "/"));
         var programs = fence.programs();
         refuseUnusableSeals(programs);
-        pinOutermostFirst(out, cookieFolders, programs, p -> !p.startsWith(fence.writable()));
+        pinOutermostFirst(out, boundOverThemselves, programs, p -> !p.startsWith(fence.writable()));
         lock(out, programs, p -> !p.startsWith(fence.writable()));
         // After the lock's binds, so each folder emptied here is empty whatever the lock binds in it or above it.
+        out.addAll(emptied.stream().flatMap(p -> keptInPlace(renamable, p, fence, emptied).stream()).toList());
         out.addAll(serviceMounts);
         for (var p : fence.readOnly()) {
-            out.addAll(keptInPlace(renamable, p, fence));
+            out.addAll(keptInPlace(renamable, p, fence, emptied));
             out.addAll(List.of("--ro-bind-try", p.toString(), p.toString()));
         }
-        out.addAll(keptInPlace(renamable, fence.writable(), fence));
+        out.addAll(keptInPlace(renamable, fence.writable(), fence, emptied));
         out.addAll(List.of("--bind", fence.writable().toString(), fence.writable().toString()));
         // That bind comes from the host, where no folder is pinned. A read-only one needs no pin: no rename works there.
         pinOutermostFirst(out,
-                cookieFolders.stream().filter(f -> f.startsWith(fence.writable()) && !f.equals(fence.writable())).toList(),
-                programs, p -> p.startsWith(fence.writable()));
+                boundOverThemselves.stream().filter(f -> f.startsWith(fence.writable()) && !f.equals(fence.writable()))
+                        .toList(), programs, p -> p.startsWith(fence.writable()));
         for (var p : fence.hidden()) {
-            out.addAll(keptInPlace(renamable, p, fence));
+            out.addAll(keptInPlace(renamable, p, fence, emptied));
             out.addAll(List.of("--tmpfs", p.toString()));
         }
         for (var p : fence.readable()) {
@@ -2385,25 +2393,26 @@ public final class HarnessSandbox {
         if (attachSocket != null) out.addAll(List.of("--ro-bind", "/dev/null", attachSocket.toString()));
         // The other folders bound here, and those kept in place above them, are mount points in every fence: a command
         // behind one renames none of them.
-        if (!cookieFolders.isEmpty() || programs.binds()) out.addAll(LockedMountCheck.ahead(out, programs, serviceMounts));
+        if (!boundOverThemselves.isEmpty() || programs.binds()) {
+            out.addAll(LockedMountCheck.ahead(out, programs, serviceMounts));
+        }
         out.addAll(argv);
         return inOwnUserNamespace(out);
     }
 
     /**
-     * Keeps in place each of {@code folders} whose view goes in {@code at}, a folder of the fence's own below it
-     * ({@link MainFence#viewPointBelow}): the kernel renames no folder something is mounted on anywhere in the command's
-     * mount namespace, by whichever path (EBUSY), so {@code at} shows the folder's parent once more, an empty folder goes
-     * over the folder there, and another over the whole view. Bound over itself where the command sees it, as
-     * {@link #pinned} does, the folder would be a mount of its own, and no file would move or link between it and the
-     * folder above (EXDEV). The view has to be below the folder: a command that makes a mount namespace of its own can
-     * leave out a mount elsewhere, but the kernel copies the folder's parent only with every mount below it (all measured
-     * on Linux 7.0).
+     * Keeps in place each of {@code folders} whose view goes in {@code at}, a folder below it that the fence mounts
+     * something over next ({@link MainFence#viewPointBelow}): the kernel renames no folder something is mounted on
+     * anywhere in the command's mount namespace, by whichever path (EBUSY), and {@link MainFenceSignalFilter} refuses the
+     * command another namespace. So {@code at} shows the folder's parent once more, an empty folder goes over the folder
+     * there, and another over the whole view. Bound over itself where the command sees it, as {@link #pinned} does, the
+     * folder would be a mount of its own, and no file would move or link between it and the folder above (EXDEV; both
+     * measured on Linux 7.0).
      */
-    private static List<String> keptInPlace(List<Path> folders, Path at, MainFence fence) {
+    private static List<String> keptInPlace(List<Path> folders, Path at, MainFence fence, List<Path> emptied) {
         var out = new ArrayList<String>();
         for (var folder : folders) {
-            if (!at.equals(fence.viewPointBelow(folder))) continue;
+            if (!at.equals(fence.viewPointBelow(folder, emptied))) continue;
             out.addAll(List.of("--ro-bind", Objects.requireNonNull(folder.getParent()).toString(), at.toString(),
                     "--tmpfs", at.resolve(folder.getFileName()).toString()));
         }
@@ -2417,16 +2426,16 @@ public final class HarnessSandbox {
     }
 
     /**
-     * Each folder above a cookie bound over itself ({@link #pinned}) in the order given, and each folder {@code programs}
-     * pins that is {@code among} those wanted here bound onto itself, so the process can neither rename nor remove it,
-     * ahead of the first cookie folder deeper than it: a bind from the host over a folder would undo the bind of one
-     * below it. Both come outermost first.
+     * Each of {@code folders}, such as those above a cookie, bound over itself ({@link #pinned}) in the order given, and
+     * each folder {@code programs} pins that is {@code among} those wanted here bound onto itself, so the process can
+     * neither rename nor remove it, ahead of the first of {@code folders} deeper than it: a bind from the host over a
+     * folder would undo the bind of one below it. Both come outermost first.
      */
-    private static void pinOutermostFirst(List<String> out, List<Path> cookieFolders, ProgramLock programs,
+    private static void pinOutermostFirst(List<String> out, List<Path> folders, ProgramLock programs,
                                           Predicate<Path> among) {
         var programFolders = programs.pinned().stream().filter(among).toList();
         var next = 0;
-        for (var folder : cookieFolders) {
+        for (var folder : folders) {
             while (next < programFolders.size() && programFolders.get(next).getNameCount() < folder.getNameCount()) {
                 out.addAll(programPin(programFolders.get(next++), programs));
             }
@@ -2503,7 +2512,7 @@ public final class HarnessSandbox {
     /**
      * The folders above each of {@code cookies} that a command running as {@code uid}, JClaw's, could rename, outermost
      * first, since a bind from the host over a folder would undo the bind of one below it; public so a test can pin
-     * it. {@link #mainFenceLinuxArgv} binds each over itself, unless a folder of the fence's own lies below it
+     * it. {@link #mainFenceLinuxArgv} binds each over itself, unless a folder the fence mounts over lies below it
      * ({@link #keptInPlace}), and inside the fence the kernel refuses to rename a mount point (EBUSY). Unbound, a fenced
      * command renamed {@code xvfb-run}'s folder in {@code /tmp}, which took the cookie away from the name the next fence
      * finds, so that fence covered nothing (JF-782, both measured). A folder can be renamed only where its parent may be
@@ -2524,13 +2533,25 @@ public final class HarnessSandbox {
 
     /**
      * The folders {@link #mainFenceLinuxArgv} keeps in place, outermost first: the {@link #renamableFolders} of
-     * {@code cookies}, and those of the folders {@code fence} protects, whose paths the next fence is built on (JF-1572),
-     * less the ones no command behind it could rename. Public so a test can pin it.
+     * {@code cookies}, and those of all else the fence covers by its path, which the next fence is built on (JF-1572),
+     * less the ones no command behind it could rename. That is each folder {@code fence} protects, each one
+     * {@code serviceMounts} empties, and {@code attachSocket}: the last two lie in {@code /tmp} and {@code /run}, which
+     * only root could rename. Public so a test can pin it.
      */
-    public static List<Path> foldersKeptInPlace(List<Path> cookies, MainFence fence, long uid) {
-        var aboveItsOwn = renamableFolders(fence.mountedOver().toList(), uid).stream().filter(fence::leavesRenamable);
-        return Stream.concat(renamableFolders(cookies, uid).stream(), aboveItsOwn).distinct()
+    public static List<Path> foldersKeptInPlace(List<Path> cookies, MainFence fence, @Nullable Path attachSocket,
+                                                List<String> serviceMounts, long uid) {
+        var covered = new ArrayList<>(fence.mountedOver().toList());
+        covered.addAll(emptiedBy(serviceMounts));
+        if (attachSocket != null) covered.add(attachSocket);
+        var aboveThem = renamableFolders(covered, uid).stream().filter(fence::leavesRenamable);
+        return Stream.concat(renamableFolders(cookies, uid).stream(), aboveThem).distinct()
                 .sorted(Comparator.comparingInt(Path::getNameCount)).toList();
+    }
+
+    /** The folders {@code serviceMounts} puts an empty one over, each at its real path. */
+    private static List<Path> emptiedBy(List<String> serviceMounts) {
+        return IntStream.range(1, serviceMounts.size()).filter(i -> serviceMounts.get(i - 1).equals("--tmpfs"))
+                .mapToObj(i -> SandboxHiddenRoots.canonical(serviceMounts.get(i))).toList();
     }
 
     /**
@@ -2766,10 +2787,7 @@ public final class HarnessSandbox {
      */
     public static List<Path> displayCookies(Map<String, String> jclawEnvironment, String userHome,
                                             List<String> sessionNamed, List<String> serviceMounts) {
-        var emptied = new ArrayList<Path>();
-        for (int i = 0; i + 1 < serviceMounts.size(); i++) {
-            if (serviceMounts.get(i).equals("--tmpfs")) emptied.add(SandboxHiddenRoots.canonical(serviceMounts.get(i + 1)));
-        }
+        var emptied = emptiedBy(serviceMounts);
         var named = new ArrayList<@Nullable Path>();
         for (var variable : COOKIE_VARIABLES) {
             var value = jclawEnvironment.get(variable);
