@@ -235,8 +235,8 @@ public final class LockedMountCheck {
         var onPath = Stream.of(pathEnv.split(File.pathSeparator)).filter(folder -> folder.startsWith("/"))
                 .flatMap(folder -> executable(name, folder)).filter(LockedMountCheck::keptFromJclawsUser);
         return Stream.concat(ofSystem, onPath).map(Path::toString).findFirst()
-                .orElseThrow(() -> new SandboxUnavailableException(("it has no %s in %s, nor on JClaw's PATH where JClaw's"
-                        + " user could not replace it").formatted(name, String.join(" or ", system))));
+                .orElseThrow(() -> new SandboxUnavailableException(("the sandbox needs %s, and this host has none in %s, nor"
+                        + " on JClaw's PATH where JClaw's user could not replace it").formatted(name, String.join(" or ", system))));
     }
 
     private static Stream<Path> executable(String name, String folder) {

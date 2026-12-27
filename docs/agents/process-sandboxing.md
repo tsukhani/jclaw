@@ -71,7 +71,9 @@ folder, the secret, each link and what to use instead: a folder of the run's own
 `refuseBeforeFolderIsMade` asks before the folder is made and `wrap` again at the launch, ahead of the link check below. A run's
 own folder lies below its parent folder, so the home folder still works as `subagent.acp.workdir`. A secret inside a path a
 harness declares is hidden (`homeSecretMasks`), though no harness declares one that holds any. The check takes about 1 ms
-(macOS, a folder 12 levels deep). `CodingRunHomeSecretsTest` runs it on both platforms, over a stand-in home folder.
+(macOS, a folder 12 levels deep). `CodingRunHomeSecretsTest` runs it on both platforms, over a stand-in home folder, and on
+Linux shows that a run does not start once its folder, or its harness's, leads to a secret by the time bwrap binds it
+(`LockedMountCheck`, below; JF-1491).
 
 **A coding run whose folder a link leads into a hidden folder is refused (JF-1528).** Under `subagent.acp.sandbox`,
 `HarnessSandbox.wrap` compares where the run's folder leads with the path that names it (`CodingRunFolders.asNamed`: the
@@ -101,8 +103,9 @@ a folder of macOS's data volume the name it has at the root, which is the one Se
 whether this system has a sandbox, and on Linux whether bwrap starts), and only then makes the folder, at that same path.
 `wrap` judges the first two again at the launch, so a new reason to refuse a run for its folder goes in both. What only the
 launch refuses, a run left unconfined whose fence cannot start included, loses the folders that were made for it, unless
-they hold something by then (`CodingRunFolders.Folder.removeMade`). `CodingRunFolderLinkTest` runs each case confined, with
-a stand-in for JClaw's folder.
+they hold something by then (`CodingRunFolders.Folder.removeMade`). A run that `LockedMountCheck` stops (below) has been
+launched by then: it fails with status 126 and keeps its folder (read from the code). `CodingRunFolderLinkTest` runs each
+case confined, with a stand-in for JClaw's folder.
 
 **JClaw makes and removes that folder through the folder above it, held open, never by its path.** JClaw is not sandboxed,
 another process may put a link on the way between any two calls, and even `toRealPath` looks up one name after another. So

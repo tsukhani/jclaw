@@ -37,7 +37,8 @@ public final class CodingRunProbe {
         return start(List.of("/bin/sh", "-c", script), folder);
     }
 
-    private static Outcome start(List<String> argv, Path folder) throws Exception {
+    /** {@code argv}, wrapped already, started in {@code folder}, for a test that changes something in between. */
+    public static Outcome start(List<String> argv, Path folder) throws Exception {
         // To a file, not a pipe: a process the run left behind would hold a pipe open.
         var output = Files.createTempFile("jf682-run", ".out");
         try {

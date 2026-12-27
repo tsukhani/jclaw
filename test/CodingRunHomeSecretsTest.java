@@ -19,6 +19,8 @@ import services.EventLogger;
 import services.Tx;
 import tools.HarnessAdapter;
 import tools.HarnessSandbox;
+import tools.LockedMountCheck;
+import tools.PiAdapter;
 import tools.SubagentSpawnTool;
 import utils.TestJvm;
 
@@ -344,6 +346,28 @@ class CodingRunHomeSecretsTest extends TransactionalUnitTest {
             assertEquals(new CodingRunProbe.Outcome(0, "mine\nnot-read\n"), CodingRunProbe.confined(folder, List.of(), script), name);
             assertEquals("new\n", Files.readString(folder.resolve("new.txt")), name);
         }
+    }
+
+    /** A folder of the harness's, then the run's own, a link to a secret by the time bwrap binds it (JF-1491). */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aConfinedRunDoesNotStartOnceAFolderItIsGivenLeadsToASecret() throws Exception {
+        assumeSandbox();
+        var own = Files.createDirectory(home.resolve("project"));
+        var state = Files.createDirectory(home.resolve(".config/pi"));
+        var outcomes = new LinkedHashMap<Path, CodingRunProbe.Outcome>();
+        for (var folder : List.of(state, own)) {
+            var script = "cat '" + folder.resolve(key.getFileName()) + "' 2>/dev/null || echo not-read";
+            var argv = HarnessSandbox.wrap(List.of("/bin/sh", "-c", script), own.toFile(), new PiAdapter(), false);
+            assertEquals(new CodingRunProbe.Outcome(0, "not-read\n"), CodingRunProbe.start(argv, own), "with nothing swapped");
+
+            moveBehindLink(folder, base.resolve("aside"), folder.getParent().relativize(key.getParent()).toString());
+            outcomes.put(folder, CodingRunProbe.start(argv, own));
+            Files.delete(folder);
+            Files.move(base.resolve("aside"), folder);
+        }
+        var refused = new CodingRunProbe.Outcome(LockedMountCheck.EXIT_STATUS, LockedMountCheck.REFUSAL + "\n");
+        assertEquals(Map.of(state, refused, own, refused), outcomes);
     }
 
     /** The whole route, from a spawn that names the folder, with the home folder as every run's parent folder. */

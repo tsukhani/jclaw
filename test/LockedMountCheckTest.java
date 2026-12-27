@@ -119,8 +119,8 @@ class LockedMountCheckTest extends UnitTest {
 
     /**
      * The system's own copy of a program, whatever the PATH names; without one, the first on the PATH that JClaw's user
-     * could not replace, since an agent's command runs as that user; and with neither the reason, which goes into a
-     * sentence of the refusal's.
+     * could not replace, since an agent's command runs as that user; and with neither the reason, which a coding run's
+     * error gives alone.
      */
     @Test
     void theChecksProgramsAreThoseNoCommandCouldReplace() throws Exception {
@@ -131,7 +131,7 @@ class LockedMountCheckTest extends UnitTest {
         assertEquals("/usr/bin/awk", awkFrom(List.of(nowhere.getFirst(), "/usr/bin"), s(root)));
         assertEquals("/usr/bin/awk", awkFrom(nowhere, s(root) + ":bin::/usr/bin"));
         assertTrue(Files.isExecutable(own), "the one passed over runs");
-        assertEquals("it has no awk in " + nowhere.getFirst() + " or " + nowhere.getLast()
+        assertEquals("the sandbox needs awk, and this host has none in " + nowhere.getFirst() + " or " + nowhere.getLast()
                         + ", nor on JClaw's PATH where JClaw's user could not replace it",
                 assertThrows(SandboxUnavailableException.class, () -> awkFrom(nowhere, s(root))).getMessage());
         assertThrows(SandboxUnavailableException.class, () -> awkFrom(nowhere, ""));
