@@ -446,8 +446,11 @@ class MemoryEvalGeneratorTest extends TransactionalUnitTest {
         MemoryEvalGenerator.generateTemporal(agent, "t1", 1, new Clustering("temporal", 7, 2, 5),
                 writerReturning("q?", seen));
 
-        assertEquals(List.of("DATES: 31 January 2026 to 1 February 2026\nFACTS:\n"
-                + "The user commutes by bicycle\nPostgres is the production database"), seen);
+        assertEquals(List.of("""
+                DATES: 31 January 2026 to 1 February 2026
+                FACTS:
+                The user commutes by bicycle
+                Postgres is the production database"""), seen);
     }
 
     // --- writerFor ---

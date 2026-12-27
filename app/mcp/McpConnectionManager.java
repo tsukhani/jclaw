@@ -1390,19 +1390,12 @@ public final class McpConnectionManager {
     private static boolean persistTimestamp(Entry entry, McpServer server, String column) {
         if (server.id == null) return false;
         try {
-            BiConsumer<McpServer, Instant> stamp;
-            String change;
-            switch (column) {
-                case "lastConnectedAt" -> {
-                    stamp = (row, now) -> row.lastConnectedAt = now;
-                    change = "the connect time";
-                }
-                case TIMESTAMP_LAST_DISCONNECTED -> {
-                    stamp = (row, now) -> row.lastDisconnectedAt = now;
-                    change = "the disconnect time";
-                }
+            BiConsumer<McpServer, Instant> stamp = switch (column) {
+                case "lastConnectedAt" -> (row, now) -> row.lastConnectedAt = now;
+                case TIMESTAMP_LAST_DISCONNECTED -> (row, now) -> row.lastDisconnectedAt = now;
                 default -> throw new IllegalArgumentException("Unsupported timestamp column: " + column);
-            }
+            };
+            var change = TIMESTAMP_LAST_DISCONNECTED.equals(column) ? "the disconnect time" : "the connect time";
             return !Tx.inOwnTransaction(
                     () -> updateRow(entry, server, change, row -> stamp.accept(row, AppClock.now())));
         } catch (RuntimeException _) {

@@ -288,25 +288,35 @@ public final class SecretProxy {
         var bound = grant.upstream();
         var client = bound != null ? bound : upstreamClient();
         try (var response = client.newCall(request).execute()) {
-            boolean noBody = head.method().equals("HEAD") || response.code() == 204 || response.code() == 304
-                    || response.code() < 200;
-            byte[] read = null;
             // Judged only now: a streamed body's stand-ins are replaced, and counted, as it is sent.
             var judged = capture != null && SecretCapture.answers(response) ? capture.judge(replaced) : null;
-            if (judged != null) {
-                var taken = judged.take(response, noBody);
-                if (taken == null) {
-                    reply(out, 502, "Bad Gateway", SecretCapture.WITHHELD_REPLY);
-                    return;
-                }
-                read = taken.body();
-            }
-            if (jar != null && held != null) keepCookies(grant, jar, held, url, response);
-            respond(response, noBody, read, grant, jar != null, out);
+            relayAnswer(grant, jar, held, request, response, judged, out);
         } catch (IOException e) {
             if (e.getCause() instanceof PlaceholderRewriter.Refused refused) throw refused;
             reply(out, 502, "Bad Gateway", "JClaw could not reach %s: %s".formatted(host, e.getClass().getSimpleName()));
         }
+    }
+
+    /**
+     * Send the command the {@code response} to {@code request}, less the key {@code judged} takes from it and the
+     * cookies {@code jar} keeps, {@code held} being those the request carried.
+     */
+    private static void relayAnswer(SecretGrant grant, SkillSecrets.@Nullable Jar jar, @Nullable CookieJar held,
+                                    Request request, Response response, @Nullable SecretCapture judged,
+                                    OutputStream out) throws IOException {
+        boolean noBody = request.method().equals("HEAD") || response.code() == 204 || response.code() == 304
+                || response.code() < 200;
+        byte[] read = null;
+        if (judged != null) {
+            var taken = judged.take(response, noBody);
+            if (taken == null) {
+                reply(out, 502, "Bad Gateway", SecretCapture.WITHHELD_REPLY);
+                return;
+            }
+            read = taken.body();
+        }
+        if (jar != null && held != null) keepCookies(grant, jar, held, request.url(), response);
+        respond(response, noBody, read, grant, jar != null, out);
     }
 
     /**

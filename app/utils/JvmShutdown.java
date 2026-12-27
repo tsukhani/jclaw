@@ -57,12 +57,12 @@ public final class JvmShutdown {
         } catch (CancellationException _) {
             throw new IOException(STOPPING);
         } catch (ExecutionException e) {
-            switch (e.getCause()) {
-                case IOException failure -> throw failure;
+            throw switch (e.getCause()) {
+                case IOException failure -> failure;
                 case RuntimeException fault -> throw fault;
                 case Error fault -> throw fault;
-                case null, default -> throw new IOException(e.getCause());
-            }
+                case null, default -> new IOException(e.getCause());
+            };
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException(e);

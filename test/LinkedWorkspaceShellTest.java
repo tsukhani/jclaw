@@ -380,9 +380,9 @@ class LinkedWorkspaceShellTest extends TransactionalUnitTest {
         assertRefusedInto(custom, linkWorkspace(custom, moved), "jf1569-after", moved, moved);
 
         assumeWorkingSandbox();
-        var made = holdingAKey(workspaces.resolve("jf1569-before"));
-        linkWorkspace(custom, made);
-        assertReadsAndWrites(custom, made);
+        var madeLater = holdingAKey(workspaces.resolve("jf1569-before"));
+        linkWorkspace(custom, madeLater);
+        assertReadsAndWrites(custom, madeLater);
     }
 
     /** JClaw deletes the folder with the agent; one that stays is what a new agent of that name would take as it is. */
