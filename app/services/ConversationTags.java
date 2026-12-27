@@ -16,6 +16,7 @@ import java.util.Objects;
 import java.util.TreeSet;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Free-form tags on top-level conversations, the ones the Conversations page lists. A tag is stored normalized: trimmed,
@@ -67,11 +68,11 @@ public final class ConversationTags {
         /** One {@code AND EXISTS} per tag over the conversation alias {@code c}, each tag bound into {@code named}. */
         public String clause(Map<String, Object> named) {
             var out = new StringBuilder();
-            for (int i = 0; i < tags.size(); i++) {
+            IntStream.range(0, tags.size()).forEach(i -> {
                 out.append(" AND EXISTS (SELECT 1 FROM ConversationTag t").append(i).append(" WHERE t").append(i)
                         .append(".conversation = c AND t").append(i).append(".tag = :tag").append(i).append(')');
                 named.put("tag" + i, tags.get(i));
-            }
+            });
             return out.toString();
         }
     }

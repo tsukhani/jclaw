@@ -265,9 +265,8 @@ public final class BackgroundWork {
                 .setParameter("channel", spec.channel())
                 .setParameter("peer", target.strip())
                 .getResultList();
-        for (var candidate : candidates) {
-            if (deliversTo(task, candidate)) ids.add(candidate.id);
-        }
+        ids.addAll(candidates.stream().filter(candidate -> deliversTo(task, candidate)).map(candidate -> candidate.id)
+                .toList());
         return ids;
     }
 

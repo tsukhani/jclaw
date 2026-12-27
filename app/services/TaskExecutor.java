@@ -686,15 +686,10 @@ public final class TaskExecutor {
         // the way that sentence suggests: tool_results carries the call id, content carries
         // the result text. One success is enough — a fire that sent twice and failed once
         // still delivered, so re-dispatching would duplicate it.
-        for (var m : rows) {
-            if (m.role == MessageRole.TOOL
-                    && m.toolResults != null
-                    && deliveringCallIds.contains(m.toolResults)
-                    && MessageTool.isSuccessResult(m.content)) {
-                return true;
-            }
-        }
-        return false;
+        return rows.stream().anyMatch(m -> m.role == MessageRole.TOOL
+                && m.toolResults != null
+                && deliveringCallIds.contains(m.toolResults)
+                && MessageTool.isSuccessResult(m.content));
     }
 
     /**

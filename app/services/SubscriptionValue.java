@@ -15,6 +15,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -87,10 +88,7 @@ public final class SubscriptionValue {
 
         /** The choice {@code value} names exactly; null for any other value. */
         public static @Nullable MeasureFrom parse(@Nullable String value) {
-            for (var m : values()) {
-                if (m.value.equals(value)) return m;
-            }
-            return null;
+            return Arrays.stream(values()).filter(m -> m.value.equals(value)).findFirst().orElse(null);
         }
     }
 
@@ -431,13 +429,10 @@ public final class SubscriptionValue {
      * cannot hold a part of theirs, failover included, so it is never parsed.
      */
     private static List<Turn> turns(List<UsageTurns.Row> rows, Set<String> providers) {
-        var out = new ArrayList<Turn>();
-        for (var r : rows) {
-            if (providers.contains(r.provider()) || providers.stream().anyMatch(r.usageJson()::contains)) {
-                out.add(new Turn(r.at(), UsageTurns.recordedProvider(r.usageJson(), r.provider()), r.usageJson()));
-            }
-        }
-        return out;
+        return rows.stream()
+                .filter(r -> providers.contains(r.provider()) || providers.stream().anyMatch(r.usageJson()::contains))
+                .map(r -> new Turn(r.at(), UsageTurns.recordedProvider(r.usageJson(), r.provider()), r.usageJson()))
+                .toList();
     }
 
     private static @Nullable Instant earliestTurn(List<Turn> turns, Instant now) {

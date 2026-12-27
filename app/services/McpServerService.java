@@ -26,7 +26,6 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -663,14 +662,10 @@ public final class McpServerService {
 
     private static Map<String, String> optionalStringMap(JsonObject obj, String key) {
         if (!obj.has(key) || !obj.get(key).isJsonObject()) return Map.of();
-        var out = new HashMap<String, String>();
-        for (var entry : obj.getAsJsonObject(key).entrySet()) {
-            if (!entry.getValue().isJsonNull()) {
-                out.put(entry.getKey(), entry.getValue().getAsString());
-            }
-        }
-        return out.entrySet().stream()
-                .sorted(Comparator.comparing(Map.Entry::getKey))
+        return obj.getAsJsonObject(key).entrySet().stream()
+                .filter(entry -> !entry.getValue().isJsonNull())
+                .map(entry -> Map.entry(entry.getKey(), entry.getValue().getAsString()))
+                .sorted(Map.Entry.comparingByKey())
                 .collect(Collectors.toMap(
                         Map.Entry::getKey, Map.Entry::getValue,
                         (a, _) -> a, LinkedHashMap::new));

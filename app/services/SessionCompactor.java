@@ -824,8 +824,7 @@ public final class SessionCompactor {
         if (total <= budget || live.size() < 2) return Optional.empty();
         int take = live.size();
         for (int k = 2; k < live.size(); k++) {
-            long head = 0;
-            for (var s : live.subList(0, k)) head += tokens(s);
+            long head = live.subList(0, k).stream().mapToLong(SessionCompactor::tokens).sum();
             if (total - head + mergedTokens(live.subList(0, k), maxOut, ceiling) <= budget) {
                 take = k;
                 break;
@@ -1083,12 +1082,10 @@ public final class SessionCompactor {
     /** Each dropped item and the one said to replace it, as the check reads them: "[N] old, replaced by [M] new". */
     private static String drops(Map<String, List<String>> carried, Map<Integer, Integer> replaced) {
         var items = carried.getOrDefault(DROPPABLE_SECTION, List.of());
-        var lines = new ArrayList<String>(replaced.size());
-        for (var drop : new TreeMap<>(replaced).entrySet()) {
-            lines.add("[" + drop.getKey() + "] " + itemKey(items.get(drop.getKey() - 1)) + " — replaced by ["
-                    + drop.getValue() + "] " + itemKey(items.get(drop.getValue() - 1)));
-        }
-        return String.join("\n", lines);
+        return new TreeMap<>(replaced).entrySet().stream()
+                .map(drop -> "[" + drop.getKey() + "] " + itemKey(items.get(drop.getKey() - 1)) + " — replaced by ["
+                        + drop.getValue() + "] " + itemKey(items.get(drop.getValue() - 1)))
+                .collect(Collectors.joining("\n"));
     }
 
     /**
@@ -1301,18 +1298,12 @@ public final class SessionCompactor {
     private static @Nullable String sectionName(String line, List<String> asked) {
         var name = headingText(line);
         if (name == null) return null;
-        for (var section : asked) {
-            if (section.equalsIgnoreCase(name)) return section;
-        }
-        return null;
+        return asked.stream().filter(section -> section.equalsIgnoreCase(name)).findFirst().orElse(null);
     }
 
     private static @Nullable String requestLabel(String line) {
         var text = line.strip();
-        for (var label : REQUEST_LABELS) {
-            if (text.startsWith(label)) return label;
-        }
-        return null;
+        return REQUEST_LABELS.stream().filter(text::startsWith).findFirst().orElse(null);
     }
 
     /** A whole merge's check reply as stored, and what was left out of it, empty when nothing. */
@@ -1468,10 +1459,9 @@ public final class SessionCompactor {
 
     /** The five sections in {@link #SECTIONS}' order: the carried items, then the model's three, "None." where empty. */
     private static String assembled(Map<String, List<String>> carriedItems, Map<String, List<String>> condensed) {
-        var all = new LinkedHashMap<String, List<String>>();
-        for (var name : SECTION_NAMES) {
-            all.put(name, (carriedItems.containsKey(name) ? carriedItems : condensed).getOrDefault(name, List.of()));
-        }
+        var all = SECTION_NAMES.stream().collect(Collectors.toMap(Function.identity(),
+                name -> (carriedItems.containsKey(name) ? carriedItems : condensed).getOrDefault(name, List.of()),
+                (_, last) -> last, LinkedHashMap::new));
         return render(all, SECTION_NAMES);
     }
 
@@ -1488,9 +1478,8 @@ public final class SessionCompactor {
     private static int liveChars(Long conversationId) {
         var conv = Conversation.<Conversation>findById(conversationId);
         if (conv == null) return 0;
-        int chars = 0;
-        for (var s : SessionCompaction.findLive(conv)) chars += s.summary == null ? 0 : s.summary.strip().length();
-        return chars;
+        return SessionCompaction.findLive(conv).stream()
+                .mapToInt(s -> s.summary == null ? 0 : s.summary.strip().length()).sum();
     }
 
     /**
@@ -1538,11 +1527,9 @@ public final class SessionCompactor {
         for (var conversationId : conversationIds) {
             var conv = Conversation.<Conversation>findById(conversationId);
             if (conv == null) continue;
-            List<SessionCompaction> chain = new ArrayList<>();
-            for (Object row : SessionCompaction.find("conversation = ?1 AND mergedIntoId IS NULL AND coversFrom IS NULL"
-                    + " AND coversTo IS NULL ORDER BY compactedAt DESC, id DESC", conv).fetch()) {
-                chain.add((SessionCompaction) row);
-            }
+            var chain = SessionCompaction.find("conversation = ?1 AND mergedIntoId IS NULL AND coversFrom IS NULL"
+                    + " AND coversTo IS NULL ORDER BY compactedAt DESC, id DESC", conv).fetch().stream()
+                    .map(SessionCompaction.class::cast).toList();
             if (chain.isEmpty()) continue;
             var latest = chain.getFirst();
             for (var earlier : chain.subList(1, chain.size())) {
@@ -2006,10 +1993,9 @@ public final class SessionCompactor {
         var text = stored == null ? "" : stored;
         if (sent.content() instanceof String body) return body.equals(text);
         if (!(sent.content() instanceof List<?> parts)) return text.isEmpty();
-        for (var part : parts) {
-            if (isTextPart(part) && ((Map<?, ?>) part).get("text") instanceof String t) return t.startsWith(text);
-        }
-        return text.isEmpty();
+        return parts.stream().filter(SessionCompactor::isTextPart).map(part -> ((Map<?, ?>) part).get("text"))
+                .filter(String.class::isInstance).map(String.class::cast).findFirst()
+                .map(t -> t.startsWith(text)).orElseGet(text::isEmpty);
     }
 
     private static int leadingNotes(List<ChatMessage> turn) {
@@ -2091,9 +2077,8 @@ public final class SessionCompactor {
                                  long minTokens, int lowest) {
         int n = rows.size();
         var roles = cutRoles(rows, held);
-        var tokens = new long[n];
         // The turn's request leaves a held notice out, so it fills neither the kept tail nor the summary's minimum.
-        for (int i = 0; i < n; i++) tokens[i] = isHeld(rows.get(i), held) ? 0 : rowTokens(rows.get(i));
+        var tokens = rows.stream().mapToLong(row -> isHeld(row, held) ? 0 : rowTokens(row)).toArray();
         int fits = n;
         long tail = 0;
         while (fits > 0 && tail + tokens[fits - 1] <= keepTokens) {

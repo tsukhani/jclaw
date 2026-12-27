@@ -5,6 +5,8 @@ import com.google.gson.JsonSyntaxException;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-260: a {@link models.Task}'s {@code description} optionally carries
@@ -84,11 +86,7 @@ public final class TaskSteps {
         var steps = parse(description);
         if (steps.isEmpty()) return description == null ? "" : description;
         if (steps.size() == 1) return steps.getFirst();
-        var sb = new StringBuilder();
-        for (int i = 0; i < steps.size(); i++) {
-            if (i > 0) sb.append('\n');
-            sb.append(i + 1).append(". ").append(steps.get(i));
-        }
-        return sb.toString();
+        return IntStream.range(0, steps.size()).mapToObj(i -> (i + 1) + ". " + steps.get(i))
+                .collect(Collectors.joining("\n"));
     }
 }

@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -46,10 +47,7 @@ public final class SystemEvents {
         }
 
         public static @Nullable Kind forSubcommand(String subcommand) {
-            for (var kind : values()) {
-                if (kind.subcommand().equals(subcommand)) return kind;
-            }
-            return null;
+            return Arrays.stream(values()).filter(kind -> kind.subcommand().equals(subcommand)).findFirst().orElse(null);
         }
     }
 

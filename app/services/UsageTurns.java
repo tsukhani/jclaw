@@ -103,11 +103,8 @@ public final class UsageTurns {
                 .setParameter("since", since);
         if (agentId != null) query.setParameter("agentId", agentId);
         if (channelType != null) query.setParameter("channelType", channelType);
-        var rows = new ArrayList<Row>();
-        for (var r : query.getResultList()) {
-            rows.add(new Row((Instant) r[0], (Long) r[1], (String) r[2], (String) r[3], (String) r[4]));
-        }
-        return rows;
+        return query.getResultList().stream()
+                .map(r -> new Row((Instant) r[0], (Long) r[1], (String) r[2], (String) r[3], (String) r[4])).toList();
     }
 
     @SuppressWarnings("java:S2077")

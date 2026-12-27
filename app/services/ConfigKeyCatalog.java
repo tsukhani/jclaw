@@ -1,5 +1,6 @@
 package services;
 
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -463,13 +464,8 @@ public final class ConfigKeyCatalog {
 
     /** The regex a catalog line stands for: {@code *} is any non-empty run, everything else literal. */
     public static String regexOf(String line) {
-        var out = new StringBuilder();
-        var parts = line.split("\\*", -1);
-        for (int i = 0; i < parts.length; i++) {
-            if (i > 0) out.append(".+");
-            if (!parts[i].isEmpty()) out.append(Pattern.quote(parts[i]));
-        }
-        return out.toString();
+        return Arrays.stream(line.split("\\*", -1)).map(part -> part.isEmpty() ? "" : Pattern.quote(part))
+                .collect(Collectors.joining(".+"));
     }
 
     private static List<String> lines(String block) {

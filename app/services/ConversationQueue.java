@@ -27,6 +27,7 @@ import java.lang.reflect.Type;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -45,6 +46,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * Per-conversation message queue that serializes agent processing.
@@ -471,19 +473,15 @@ public class ConversationQueue {
 
         /** Whether a hand-over has something to run: a paused request never runs by itself (JF-228). */
         boolean hasRunnable() {
-            for (var waiting : pending) if (!waiting.paused) return true;
-            return false;
+            return pending.stream().anyMatch(waiting -> !waiting.paused);
         }
 
         int listedCount() {
-            int n = 0;
-            for (var waiting : pending) if (waiting.listed()) n++;
-            return n;
+            return (int) pending.stream().filter(Waiting::listed).count();
         }
 
         @Nullable Waiting find(long id) {
-            for (var waiting : pending) if (waiting.id == id) return waiting;
-            return null;
+            return pending.stream().filter(waiting -> waiting.id == id).findFirst().orElse(null);
         }
 
         /** The form {@code waiting} is steered into the running turn with; null when it is not, or into an earlier one. */
@@ -2156,9 +2154,8 @@ public class ConversationQueue {
         if (messages.size() == 1) return messages.getFirst().text();
 
         var sb = new StringBuilder("[Queued messages while agent was busy]\n");
-        for (int i = 0; i < messages.size(); i++) {
-            sb.append("\n---\nMessage %d:\n%s\n".formatted(i + 1, messages.get(i).text()));
-        }
+        IntStream.range(0, messages.size())
+                .forEach(i -> sb.append("\n---\nMessage %d:\n%s\n".formatted(i + 1, messages.get(i).text())));
         return sb.toString();
     }
 
@@ -2500,9 +2497,7 @@ public class ConversationQueue {
 
     /** Under {@code state}'s lock: {@link #holds}'s answer for a conversation that has a line. */
     private static boolean holdsIn(QueueState state, Predicate<Message.@Nullable Kind> copy, BooleanSupplier saved) {
-        for (var waiting : state.pending) {
-            if (copy.test(waiting.message.kind())) return true;
-        }
+        if (state.pending.stream().anyMatch(waiting -> copy.test(waiting.message.kind()))) return true;
         var owner = state.ownerMessage;
         if (state.ownerRequestPending && owner != null && copy.test(owner.kind())) return true;
         var writing = state.markerOwedRequest;
@@ -2582,14 +2577,12 @@ public class ConversationQueue {
         }
 
         public static @Nullable SteerForm of(@Nullable String wire) {
-            for (var form : values()) if (form.wire.equals(wire)) return form;
-            return null;
+            return Arrays.stream(values()).filter(form -> form.wire.equals(wire)).findFirst().orElse(null);
         }
 
         /** The form a row of {@code messageKind} was steered with; null for a row no one steered. */
         public static @Nullable SteerForm ofKind(@Nullable String messageKind) {
-            for (var form : values()) if (form.messageKind.equals(messageKind)) return form;
-            return null;
+            return Arrays.stream(values()).filter(form -> form.messageKind.equals(messageKind)).findFirst().orElse(null);
         }
 
         /** What the model is sent, and the row saves. */
@@ -2862,9 +2855,9 @@ public class ConversationQueue {
             line.remove(waiting);
             line.add(to, waiting);
             var next = line.iterator();
-            for (int i = 0; i < state.pending.size(); i++) {
+            IntStream.range(0, state.pending.size()).forEach(i -> {
                 if (state.pending.get(i).listed()) state.pending.set(i, next.next());
-            }
+            });
             stored = takeLine(state);
             busy = state.processing;
         }

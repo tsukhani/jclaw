@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import java.util.stream.Gatherers;
 
 /**
@@ -115,8 +116,8 @@ public final class ToolImageDeletion {
     }
 
     private static Map<Path, Set<Long>> byWorkspace(TakenIn takenIn, List<Object[]> rows) {
-        var byAgent = new LinkedHashMap<String, Set<Long>>();
-        for (var row : rows) byAgent.computeIfAbsent((String) row[1], _ -> new HashSet<>()).add((Long) row[0]);
+        var byAgent = rows.stream().collect(Collectors.groupingBy(row -> (String) row[1], LinkedHashMap::new,
+                Collectors.mapping(row -> (Long) row[0], Collectors.toUnmodifiableSet())));
         var byWorkspace = new LinkedHashMap<Path, Set<Long>>();
         byAgent.forEach((agentName, ids) -> {
             try {

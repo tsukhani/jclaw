@@ -8,12 +8,12 @@ import utils.JpqlFilter;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.IntStream;
 
 /**
  * One page of the event log for {@code GET /api/logs}, which the Logs page polls every 5 s: newest first, the higher
@@ -47,17 +47,11 @@ public final class EventLogQuery {
 
         /** The events a filter on this category and level matches; a null or blank one matches any. */
         public long matching(@Nullable String category, @Nullable String level) {
-            long n = 0;
-            for (var byCategory : byCategoryAndLevel.entrySet()) {
-                if (isBlank(category) || byCategory.getKey().equals(category)) {
-                    for (var byLevel : byCategory.getValue().entrySet()) {
-                        if (isBlank(level) || byLevel.getKey().equals(level)) {
-                            n += byLevel.getValue();
-                        }
-                    }
-                }
-            }
-            return n;
+            return byCategoryAndLevel.entrySet().stream()
+                    .filter(byCategory -> isBlank(category) || byCategory.getKey().equals(category))
+                    .flatMap(byCategory -> byCategory.getValue().entrySet().stream())
+                    .filter(byLevel -> isBlank(level) || byLevel.getKey().equals(level))
+                    .mapToLong(Map.Entry::getValue).sum();
         }
     }
 
@@ -93,9 +87,7 @@ public final class EventLogQuery {
         var where = where(filter, "agent_id");
         var query = JPA.em().createNativeQuery(timestampIndexSql(where), EventLog.class);
         var params = where.params();
-        for (int i = 0; i < params.length; i++) {
-            query.setParameter(i + 1, params[i]);
-        }
+        IntStream.range(0, params.length).forEach(i -> query.setParameter(i + 1, params[i]));
         return copy(query.setFirstResult(offset).setMaxResults(limit).getResultList());
     }
 
@@ -183,10 +175,6 @@ public final class EventLogQuery {
     }
 
     private static List<EventLog> copy(List<?> rows) {
-        var out = new ArrayList<EventLog>(rows.size());
-        for (var row : rows) {
-            out.add((EventLog) row);
-        }
-        return out;
+        return rows.stream().<EventLog>map(EventLog.class::cast).toList();
     }
 }

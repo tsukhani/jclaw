@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -367,10 +368,7 @@ public final class TailscaleFunnel {
     }
 
     private static String firstNonBlank(String... vals) {
-        for (var v : vals) {
-            if (v != null && !v.isBlank()) return v.strip();
-        }
-        return "";
+        return Arrays.stream(vals).filter(v -> v != null && !v.isBlank()).findFirst().map(String::strip).orElse("");
     }
 
     // ===================== exec-driven (runner injected) =====================

@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Masks the credentials JClaw holds wherever a tool's result carries them, before the model or the conversation sees
@@ -261,7 +262,7 @@ public final class CredentialMask {
             // An unreadable workspace adds nothing to mask; the stored credentials are still masked.
         }
         var stamps = new long[watched.size() * 2];
-        for (int i = 0; i < watched.size(); i++) stamp(watched.get(i), stamps, i * 2);
+        IntStream.range(0, watched.size()).forEach(i -> stamp(watched.get(i), stamps, i * 2));
         var values = new LinkedHashMap<String, String>();
         for (var file : files) addStateFile(values, root, file);
         return new StateScan(List.copyOf(watched), stamps, values);

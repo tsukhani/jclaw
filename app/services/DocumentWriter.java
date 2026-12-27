@@ -51,6 +51,7 @@ import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Markdown-in, document-out writer.
@@ -296,13 +297,13 @@ public class DocumentWriter {
             p.setSpacingAfter(CODE_BLOCK_SPACING);
             p.setIndentationLeft(CODE_BLOCK_INDENT);
             var lines = content.split("\n", -1);
-            for (int i = 0; i < lines.length; i++) {
+            IntStream.range(0, lines.length).forEach(i -> {
                 var r = p.createRun();
                 r.setFontFamily("Courier New");
                 r.setFontSize(CODE_FONT_SIZE);
                 r.setText(lines[i]);
                 if (i < lines.length - 1) r.addBreak();
-            }
+            });
         }
 
         private void visitBlockQuote(BlockQuote node) {
@@ -376,9 +377,7 @@ public class DocumentWriter {
             var ctTbl = xwpfTable.getCTTbl();
             var ctGrid = ctTbl.getTblGrid() != null ? ctTbl.getTblGrid() : ctTbl.addNewTblGrid();
             while (ctGrid.sizeOfGridColArray() > 0) ctGrid.removeGridCol(0);
-            for (int i = 0; i < cols; i++) {
-                ctGrid.addNewGridCol().setW(BigInteger.valueOf(colWidth));
-            }
+            IntStream.range(0, cols).forEach(_ -> ctGrid.addNewGridCol().setW(BigInteger.valueOf(colWidth)));
         }
 
         private void populateTableCells(TableBlock table, XWPFTable xwpfTable, int colWidth) {

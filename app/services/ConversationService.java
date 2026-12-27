@@ -35,6 +35,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 public class ConversationService {
 
@@ -1439,9 +1440,7 @@ public class ConversationService {
         String jpql = "SELECT c.id FROM Conversation c WHERE " + fullWhere;
         var q = JPA.em().createQuery(jpql, Long.class);
         var params = filter.paramList();
-        for (int i = 0; i < params.size(); i++) {
-            q.setParameter(i + 1, params.get(i));
-        }
+        IntStream.range(0, params.size()).forEach(i -> q.setParameter(i + 1, params.get(i)));
         named.forEach(q::setParameter);
         if (conversationIds != null) q.setParameter("ids", conversationIds);
         // The delete is the operator's, whose list counts every agent's background work.

@@ -19,6 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Two-way links between top-level conversations, and the groups they form. A group's edges are the stored links plus
@@ -210,9 +211,8 @@ public final class ConversationLinks {
             parent.putIfAbsent(edge.b(), edge.b());
             parent.put(root(parent, edge.a()), root(parent, edge.b()));
         }
-        var byRoot = new LinkedHashMap<Long, Set<Long>>();
-        for (var id : parent.keySet()) byRoot.computeIfAbsent(root(parent, id), _ -> new LinkedHashSet<>()).add(id);
-        return List.copyOf(byRoot.values());
+        return List.copyOf(parent.keySet().stream().collect(Collectors.groupingBy(id -> root(parent, id),
+                LinkedHashMap::new, Collectors.toCollection(LinkedHashSet::new))).values());
     }
 
     /**

@@ -70,13 +70,9 @@ public final class TaskWriteService {
      * value for, or null when it carries none. A JSON null is read as absent.
      */
     public static @Nullable String unbuiltFieldError(JsonObject body) {
-        for (var key : UNBUILT_KEYS) {
-            if (body.has(key) && !body.get(key).isJsonNull()) {
-                return ("'%s' is not available yet: nothing reads it when the task fires, "
-                        + "so it would be stored and ignored. Omit it.").formatted(key);
-            }
-        }
-        return null;
+        return UNBUILT_KEYS.stream().filter(key -> body.has(key) && !body.get(key).isJsonNull()).findFirst()
+                .map(key -> ("'%s' is not available yet: nothing reads it when the task fires, "
+                        + "so it would be stored and ignored. Omit it.").formatted(key)).orElse(null);
     }
 
     /**

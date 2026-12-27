@@ -6,7 +6,7 @@ import utils.SsrfGuard;
 import utils.Urls;
 
 import java.net.URI;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -139,10 +139,7 @@ public final class ChromeBridgePolicy {
     }
 
     private static List<String> split(String raw) {
-        var out = new ArrayList<String>();
-        for (var token : SEPARATORS.split(raw.strip())) {
-            if (!token.isEmpty()) out.add(token.toLowerCase(Locale.ROOT));
-        }
-        return out;
+        return Arrays.stream(SEPARATORS.split(raw.strip())).filter(token -> !token.isEmpty())
+                .map(token -> token.toLowerCase(Locale.ROOT)).toList();
     }
 }

@@ -43,7 +43,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.IntFunction;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Drives concurrent chat turns over HTTP for load testing, by default as the chat page sends and reads them
@@ -357,8 +360,8 @@ public final class LoadTestRunner {
         costs.add(cost("client.ttft", withoutSubscriber.clientTtftMeanMs(), withSubscriber.clientTtftMeanMs()));
         costs.add(cost("client.duration", withoutSubscriber.clientDurationMeanMs(),
                 withSubscriber.clientDurationMeanMs()));
-        var with = new LinkedHashMap<String, SegmentBreakdown>();
-        for (var segment : withSubscriber.serverSegments()) with.put(segment.segment(), segment);
+        var with = withSubscriber.serverSegments().stream().collect(Collectors.toMap(SegmentBreakdown::segment,
+                Function.identity(), (_, last) -> last, LinkedHashMap::new));
         for (var without : withoutSubscriber.serverSegments()) {
             var other = with.get(without.segment());
             if (without.count() == 0 && (other == null || other.count() == 0)) continue;
@@ -514,9 +517,8 @@ public final class LoadTestRunner {
         return Tx.inOwnTransaction(() -> {
             var agent = AgentService.findById(agentId);
             var ids = new long[count];
-            for (int i = 0; i < count; i++) {
-                ids[i] = ConversationService.create(agent, ChannelType.WEB.value, LOADTEST_USERNAME).id;
-            }
+            IntStream.range(0, count).forEach(
+                    i -> ids[i] = ConversationService.create(agent, ChannelType.WEB.value, LOADTEST_USERNAME).id);
             return ids;
         });
     }
@@ -757,10 +759,8 @@ public final class LoadTestRunner {
         RunMetrics(int concurrency, int turns) {
             turnTtftMs = new long[concurrency][turns];
             turnDurationMs = new long[concurrency][turns];
-            for (int w = 0; w < concurrency; w++) {
-                Arrays.fill(turnTtftMs[w], -1L);
-                Arrays.fill(turnDurationMs[w], -1L);
-            }
+            for (var worker : turnTtftMs) Arrays.fill(worker, -1L);
+            for (var worker : turnDurationMs) Arrays.fill(worker, -1L);
         }
 
         void failed(String turn, LoadTestFailures.Reason reason) {
@@ -789,10 +789,8 @@ public final class LoadTestRunner {
     private static void runConcurrentWorkers(WorkerCtx ctx, long[] conversationIds) throws InterruptedException {
         var latch = new CountDownLatch(ctx.req().concurrency());
         try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
-            for (int w = 0; w < ctx.req().concurrency(); w++) {
-                final int workerIdx = w;
-                exec.submit(() -> runWorker(workerIdx, conversationIds[workerIdx], ctx, latch));
-            }
+            IntStream.range(0, ctx.req().concurrency())
+                    .forEach(w -> exec.submit(() -> runWorker(w, conversationIds[w], ctx, latch)));
             latch.await();
         }
     }
@@ -804,9 +802,7 @@ public final class LoadTestRunner {
      */
     private static void runWorker(int workerIdx, long conversationId, WorkerCtx ctx, CountDownLatch latch) {
         try (var driver = openDriver(ctx, conversationId, TURN_TIMEOUT)) {
-            for (int t = 0; t < ctx.req().turns(); t++) {
-                runTurn(workerIdx, t, ctx, driver, conversationId);
-            }
+            IntStream.range(0, ctx.req().turns()).forEach(t -> runTurn(workerIdx, t, ctx, driver, conversationId));
         } finally {
             latch.countDown();
         }
@@ -981,23 +977,16 @@ public final class LoadTestRunner {
     private static List<TurnBucket> buildTurnBuckets(
             long[][] turnTtftMs, long[][] turnDurationMs) {
         int turns = turnDurationMs[0].length;
-        int workers = turnDurationMs.length;
-        var buckets = new ArrayList<TurnBucket>(turns);
-        for (int t = 0; t < turns; t++) {
-            var ttfts = new ArrayList<Long>(workers);
-            var durations = new ArrayList<Long>(workers);
-            for (int w = 0; w < workers; w++) {
-                if (turnDurationMs[w][t] >= 0) durations.add(turnDurationMs[w][t]);
-                if (turnTtftMs[w][t] >= 0) ttfts.add(turnTtftMs[w][t]);
-            }
+        return IntStream.range(0, turns).mapToObj(t -> {
+            var ttfts = Arrays.stream(turnTtftMs).map(worker -> worker[t]).filter(ms -> ms >= 0).toList();
+            var durations = Arrays.stream(turnDurationMs).map(worker -> worker[t]).filter(ms -> ms >= 0).toList();
             var ttftStats = computeStats(ttfts);
             var durStats = computeStats(durations);
-            buckets.add(new TurnBucket(
+            return new TurnBucket(
                     t + 1, durations.size(), ttfts.size(),
                     ttftStats[0], ttftStats[1], ttftStats[2],
-                    durStats[0], durStats[1], durStats[2]));
-        }
-        return buckets;
+                    durStats[0], durStats[1], durStats[2]);
+        }).toList();
     }
 
     /**

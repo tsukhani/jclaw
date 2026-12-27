@@ -166,10 +166,7 @@ public final class SideThreads {
 
     /** {@code conversationId}'s exchange {@code exchangeId} as {@link #of} holds it; null when the thread holds none. */
     public static @Nullable Exchange exchange(Long conversationId, long exchangeId) {
-        for (var exchange : of(conversationId)) {
-            if (exchange.id() == exchangeId) return exchange;
-        }
-        return null;
+        return of(conversationId).stream().filter(exchange -> exchange.id() == exchangeId).findFirst().orElse(null);
     }
 
     /**

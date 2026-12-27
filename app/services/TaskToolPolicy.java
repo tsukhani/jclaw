@@ -106,10 +106,7 @@ public final class TaskToolPolicy {
     public static boolean allows(Set<String> allowed, String toolName) {
         if (allowed.contains(toolName)) return true;
         if (!toolName.startsWith(McpServer.HANDLE_PREFIX)) return false;
-        for (var entry : allowed) {
-            if (actionOf(entry, toolName) != null) return true;
-        }
-        return false;
+        return allowed.stream().anyMatch(entry -> actionOf(entry, toolName) != null);
     }
 
     /**
@@ -167,11 +164,8 @@ public final class TaskToolPolicy {
      */
     public static @Nullable Set<String> forOwnRun(@Nullable Set<String> allowed) {
         if (allowed == null) return null;
-        var own = new LinkedHashSet<String>();
-        for (var entry : allowed) {
-            if (!entry.startsWith(SUBAGENTS_ONLY)) own.add(entry);
-        }
-        return own;
+        return allowed.stream().filter(entry -> !entry.startsWith(SUBAGENTS_ONLY))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     /** The entries a subagent of the fire may use: the whole list, each marked entry with its mark removed. */

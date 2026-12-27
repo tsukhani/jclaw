@@ -90,10 +90,8 @@ public final class OllamaCloudRates {
         }
 
         private @Nullable ModelRates find(String lowerCaseName) {
-            for (var e : models.entrySet()) {
-                if (e.getKey().toLowerCase(Locale.ROOT).equals(lowerCaseName)) return e.getValue();
-            }
-            return null;
+            return models.entrySet().stream().filter(e -> e.getKey().toLowerCase(Locale.ROOT).equals(lowerCaseName))
+                    .findFirst().map(Map.Entry::getValue).orElse(null);
         }
     }
 

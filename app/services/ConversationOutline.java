@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The chat's outline of a conversation (JF-232): the operator's prompts, each with its 1-based row among all the
@@ -285,9 +286,8 @@ public final class ConversationOutline {
                         + " WHERE a.message.id IN :ids ORDER BY a.id", Object[].class)
                 .setParameter("ids", messageIds)
                 .getResultList();
-        var out = new HashMap<Long, List<String>>();
-        for (var r : rows) out.computeIfAbsent((Long) r[0], _ -> new ArrayList<>()).add((String) r[1]);
-        return out;
+        return rows.stream().collect(Collectors.groupingBy(r -> (Long) r[0], HashMap::new,
+                Collectors.mapping(r -> (String) r[1], Collectors.toUnmodifiableList())));
     }
 
     /** What the operator wrote, without the quote a reply carries ahead of it. */

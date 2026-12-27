@@ -74,6 +74,7 @@ import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.SequencedMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -650,9 +651,10 @@ public class ConfigService {
      * every picker, so one matching another provider would pass the one off as the other.
      */
     private static @Nullable String providerNamedBy(String name, String provider) {
-        for (var builtIn : ProviderLabels.BUILT_IN.entrySet()) {
-            if (!builtIn.getKey().equals(provider) && builtIn.getValue().equalsIgnoreCase(name)) return builtIn.getKey();
-        }
+        var builtIn = ProviderLabels.BUILT_IN.entrySet().stream()
+                .filter(e -> !e.getKey().equals(provider) && e.getValue().equalsIgnoreCase(name))
+                .findFirst().map(Map.Entry::getKey).orElse(null);
+        if (builtIn != null) return builtIn;
         for (var row : entriesUnder(PROVIDER_KEY_PREFIX)) {
             var rest = row.key().substring(PROVIDER_KEY_PREFIX.length());
             var dot = rest.indexOf('.');

@@ -11,6 +11,7 @@ import utils.CredentialCipher;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.stream.Collectors;
 
 /**
  * The stored credentials that do not decrypt under this installation's secret (JCLAW-1455), each named with the page
@@ -32,12 +33,9 @@ public final class UnreadableCredentials {
 
     @SuppressWarnings("java:S2077") // table and column names come from BindingCredential, never from input
     public static List<Item> list() {
-        var out = new ArrayList<Item>();
-        for (var entry : ConfigService.listAll()) {
-            if (entry.unreadable()) {
-                out.add(new Item("config", entry.key(), entry.key(), "/settings"));
-            }
-        }
+        var out = ConfigService.listAll().stream().filter(ConfigService.Entry::unreadable)
+                .map(entry -> new Item("config", entry.key(), entry.key(), "/settings"))
+                .collect(Collectors.toCollection(ArrayList::new));
         var cipher = CredentialCipher.current();
         for (var credential : BindingCredential.values()) {
             var channel = credential.table.replace("_binding", "");
@@ -60,16 +58,14 @@ public final class UnreadableCredentials {
         }
         List<McpServer> servers = McpServer.findAll();
         for (var server : servers) {
-            for (var path : JsonCredential.MCP_SERVER.unreadable(server.configJson)) {
-                out.add(new Item("mcp", server.name, path, "/mcp-servers"));
-            }
+            out.addAll(JsonCredential.MCP_SERVER.unreadable(server.configJson).stream()
+                    .map(path -> new Item("mcp", server.name, path, "/mcp-servers")).toList());
         }
         List<ChannelConfig> channels = ChannelConfig.findAll();
         for (var channel : channels) {
             var type = channel.channelType.toLowerCase(Locale.ROOT);
-            for (var path : JsonCredential.CHANNEL_CONFIG.unreadable(channel.configJson)) {
-                out.add(new Item(type, type + " (app-wide)", path, "/channels/" + type));
-            }
+            out.addAll(JsonCredential.CHANNEL_CONFIG.unreadable(channel.configJson).stream()
+                    .map(path -> new Item(type, type + " (app-wide)", path, "/channels/" + type)).toList());
         }
         return out;
     }

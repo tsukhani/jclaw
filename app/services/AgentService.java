@@ -17,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 public class AgentService {
 
@@ -333,12 +334,9 @@ public class AgentService {
      * cost back to O(N+M).
      */
     public static Set<String> configuredModelKeys() {
-        var keys = new HashSet<String>();
-        for (var p : ProviderRegistry.listAll()) {
-            for (var m : p.config().models()) {
-                keys.add(p.config().name() + ":" + m.id());
-            }
-        }
+        var keys = ProviderRegistry.listAll().stream()
+                .flatMap(p -> p.config().models().stream().map(m -> p.config().name() + ":" + m.id()))
+                .collect(Collectors.toCollection(HashSet::new));
         if (ModelRouter.isAvailable()) keys.add(ModelRouter.PROVIDER + ":" + ModelRouter.MODEL_ID);
         return keys;
     }

@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 
 /**
  * JCLAW-560: disambiguate audio-only WebM/Matroska uploads. Tika sniffs every
@@ -88,13 +89,8 @@ public final class MatroskaTracks {
      * compiles into the default package.
      */
     public static boolean isAudioOnly(byte[] header) {
-        for (String id : VIDEO_CODEC_IDS) {
-            if (contains(header, id)) return false;
-        }
-        for (String id : AUDIO_CODEC_IDS) {
-            if (contains(header, id)) return true;
-        }
-        return false;
+        return Arrays.stream(VIDEO_CODEC_IDS).noneMatch(id -> contains(header, id))
+                && Arrays.stream(AUDIO_CODEC_IDS).anyMatch(id -> contains(header, id));
     }
 
     private static boolean contains(byte[] haystack, String ascii) {

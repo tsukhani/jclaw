@@ -72,11 +72,8 @@ public final class ChannelStatusService {
             // ChannelConfig-backed channel just needs to write a ChannelConfig
             // row, no code change here.
             List<ChannelConfig> configs = ChannelConfig.find(ENABLED_TRUE).fetch();
-            for (var c : configs) {
-                if (c.channelType != null && !c.channelType.isBlank()) {
-                    active.add(c.channelType);
-                }
-            }
+            active.addAll(configs.stream().filter(c -> c.channelType != null && !c.channelType.isBlank())
+                    .map(c -> c.channelType).toList());
 
             return active;
         });

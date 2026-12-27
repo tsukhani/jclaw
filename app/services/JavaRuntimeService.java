@@ -23,6 +23,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -35,6 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Keeps the Java runtime under JClaw on the newest patch of its major version (Settings → Maintenance →
@@ -134,18 +136,13 @@ public final class JavaRuntimeService {
         public static @Nullable Vendor of(@Nullable String implementor) {
             if (implementor == null) return null;
             var name = implementor.toLowerCase(Locale.ROOT);
-            for (var v : values()) {
-                if (name.contains(v.implementor)) return v;
-            }
-            return null;
+            return Arrays.stream(values()).filter(v -> name.contains(v.implementor)).findFirst().orElse(null);
         }
 
         /** The vendor whose {@link #label} this is, case aside, or null. */
         public static @Nullable Vendor named(@Nullable String label) {
-            for (var v : values()) {
-                if (v.label.equalsIgnoreCase(label == null ? "" : label.strip())) return v;
-            }
-            return null;
+            return Arrays.stream(values()).filter(v -> v.label.equalsIgnoreCase(label == null ? "" : label.strip()))
+                    .findFirst().orElse(null);
         }
 
         /** HTTPS to where the catalog's download links point. */
@@ -949,11 +946,11 @@ public final class JavaRuntimeService {
         if (version == null || version.isBlank()) return new int[0];
         var split = version.strip().split("\\.");
         var out = new int[split.length];
-        for (int i = 0; i < split.length; i++) {
+        IntStream.range(0, split.length).forEach(i -> {
             int end = 0;
             while (end < split[i].length() && Character.isDigit(split[i].charAt(end))) end++;
             out[i] = end == 0 ? 0 : Integer.parseInt(split[i].substring(0, Math.min(end, 9)));
-        }
+        });
         return out;
     }
 

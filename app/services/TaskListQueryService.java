@@ -10,6 +10,7 @@ import utils.JpqlFilter;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-676: {@code GET /api/tasks} query assembly — JpqlFilter construction,
@@ -83,9 +84,7 @@ public final class TaskListQueryService {
                 : "SELECT t FROM Task t LEFT JOIN FETCH t.agent WHERE " + where + " ORDER BY t.createdAt DESC";
         var jpaQ = JPA.em().createQuery(jpql, Task.class);
         var params = filter.paramList();
-        for (int i = 0; i < params.size(); i++) {
-            jpaQ.setParameter(i + 1, params.get(i));
-        }
+        IntStream.range(0, params.size()).forEach(i -> jpaQ.setParameter(i + 1, params.get(i)));
         if (ftsTaskIds != null) jpaQ.setParameter("fts", ftsTaskIds);
         if (pausedOnly) bindPausedParams(jpaQ);
         List<Task> tasks = jpaQ.setFirstResult(effectiveOffset)
@@ -100,9 +99,7 @@ public final class TaskListQueryService {
                 ? "SELECT COUNT(t) FROM Task t"
                 : "SELECT COUNT(t) FROM Task t WHERE " + where;
         var countQ = JPA.em().createQuery(countJpql, Long.class);
-        for (int i = 0; i < params.size(); i++) {
-            countQ.setParameter(i + 1, params.get(i));
-        }
+        IntStream.range(0, params.size()).forEach(i -> countQ.setParameter(i + 1, params.get(i)));
         if (ftsTaskIds != null) countQ.setParameter("fts", ftsTaskIds);
         if (pausedOnly) bindPausedParams(countQ);
         Long total = countQ.getSingleResult();

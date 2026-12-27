@@ -38,6 +38,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Processes an agent's exec commands left running in the background (JCLAW-1565). A command's shell holds
@@ -564,12 +565,10 @@ public final class BackgroundProcesses {
     private static String hostOf(String hex) {
         var bytes = new byte[hex.length() / 2];
         // Each 32-bit word is little-endian; IPv6 is four of them in order.
-        for (int word = 0; word < bytes.length / 4; word++) {
-            for (int i = 0; i < 4; i++) {
-                int at = (word * 4 + 3 - i) * 2;
-                bytes[word * 4 + i] = (byte) Integer.parseInt(hex.substring(at, at + 2), 16);
-            }
-        }
+        IntStream.range(0, bytes.length / 4).forEach(word -> IntStream.range(0, 4).forEach(i -> {
+            int at = (word * 4 + 3 - i) * 2;
+            bytes[word * 4 + i] = (byte) Integer.parseInt(hex.substring(at, at + 2), 16);
+        }));
         boolean any = true;
         for (var b : bytes) any &= b == 0;
         if (any) return "*";

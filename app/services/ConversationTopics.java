@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * The topic headings of a conversation's outline (JF-691): a summary model reads each closed part of the conversation,
@@ -987,9 +988,8 @@ public final class ConversationTopics {
         else if (first) opening = "There is no last topic: these are the conversation's first exchanges, so they start a new topic.";
         else opening = "There is no last topic to continue: these exchanges start a new topic.";
         var text = new StringBuilder(opening);
-        for (int i = 0; i < exchanges.size(); i++) {
-            text.append("\n\nExchange ").append(i + 1).append('\n').append(exchanges.get(i));
-        }
+        IntStream.range(0, exchanges.size())
+                .forEach(i -> text.append("\n\nExchange ").append(i + 1).append('\n').append(exchanges.get(i)));
         return text.toString();
     }
 

@@ -255,12 +255,11 @@ public final class CompressionMetrics {
     private static EnumMap<Kind, Instant> oldestBefore(Instant hour) {
         var oldest = new EnumMap<Kind, Instant>(Kind.class);
         for (var kind : Kind.values()) {
-            for (var first : JPA.em().createQuery(OLDEST_OF_KIND, Instant.class)
+            JPA.em().createQuery(OLDEST_OF_KIND, Instant.class)
                     .setParameter("kind", kind)
                     .setMaxResults(1)
-                    .getResultList()) {
-                if (first.isBefore(hour)) oldest.put(kind, first);
-            }
+                    .getResultList().stream().filter(first -> first.isBefore(hour)).findFirst()
+                    .ifPresent(first -> oldest.put(kind, first));
         }
         return oldest;
     }

@@ -219,11 +219,9 @@ public final class AgentDeletionCascade {
     private static List<Path> workspacesOf(EntityManager em, List<Long> conversationIds) {
         var workspaces = new LinkedHashSet<Path>();
         for (var chunk : conversationIds.stream().gather(Gatherers.windowFixed(ID_CHUNK_SIZE)).toList()) {
-            for (var name : em.createQuery(
+            workspaces.addAll(em.createQuery(
                             "SELECT DISTINCT c.agent.name FROM Conversation c WHERE c.id IN :ids", String.class)
-                    .setParameter("ids", chunk).getResultList()) {
-                workspaces.add(BackgroundProcesses.workspaceOf(name));
-            }
+                    .setParameter("ids", chunk).getResultList().stream().map(BackgroundProcesses::workspaceOf).toList());
         }
         return List.copyOf(workspaces);
     }

@@ -21,6 +21,7 @@ import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * The Chat Performance dashboard's latency window (JF-1520). Over the 30-day default its read scanned every sample: on a
@@ -221,10 +222,8 @@ public final class LatencyRollups {
      * {@code after} fell into, and returns how many.
      */
     private static int rebuildLate(long after, long newest, Instant rolledUpTo) {
-        var days = new TreeMap<Instant, List<Instant>>();
-        for (var hour : Tx.inOwnTransaction(() -> lateHours(after, newest, rolledUpTo))) {
-            days.computeIfAbsent(hour.truncatedTo(ChronoUnit.DAYS), _ -> new ArrayList<>()).add(hour);
-        }
+        var days = Tx.inOwnTransaction(() -> lateHours(after, newest, rolledUpTo)).stream().collect(Collectors.groupingBy(
+                hour -> hour.truncatedTo(ChronoUnit.DAYS), TreeMap::new, Collectors.toUnmodifiableList()));
         // A day to a transaction, as a first run's rollup goes.
         for (var hours : days.values()) {
             Tx.inOwnTransaction(() -> {
@@ -239,14 +238,11 @@ public final class LatencyRollups {
     }
 
     private static Set<Instant> lateHours(long after, long newest, Instant rolledUpTo) {
-        var hours = new HashSet<Instant>();
-        for (var at : JPA.em().createQuery("SELECT m.createdAt FROM LatencyMetric m"
+        return JPA.em().createQuery("SELECT m.createdAt FROM LatencyMetric m"
                         + " WHERE m.id > :after AND m.id <= :newest AND m.createdAt < :rolledUpTo", Instant.class)
                 .setParameter("after", after).setParameter("newest", newest).setParameter("rolledUpTo", rolledUpTo)
-                .getResultList()) {
-            hours.add(at.truncatedTo(ChronoUnit.HOURS));
-        }
-        return hours;
+                .getResultList().stream().map(at -> at.truncatedTo(ChronoUnit.HOURS))
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     private static Map<String, Group> groups(List<Object[]> samples) {
