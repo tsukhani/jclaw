@@ -562,10 +562,15 @@ The command layer refuses:
 - **a Jira MCP move of a JF ticket to Done**: `jira_transition_issue`, and `jira_update_issue` through its
   `transition` or a `status` in its `fields` or `additional_fields`, which the MCP performs as a transition, may move
   one only to To Do (11), In Progress (21) or Review (41), by id or by name in any case; any other move is refused, so
-  a renumbered workflow fails closed. Done goes through `jira-release.mjs` (JF-504, JF-1581);
-- **`git branch -D` of a ticket's branch**, anywhere: `-D`, `--delete --force` (down to `--d` and `--forc`), or `-d`
-  with `-f`, in any order or cluster (JF-1581). `-d` refuses a branch whose commits `main` does not hold, so none are
-  lost when `main` has moved under the session; `-d`, and `-D` of any other branch, pass;
+  a renumbered workflow fails closed. The MCP parses `fields` with Python's `json`, which reads `NaN` and `Infinity`,
+  so a string that does not parse here as an object and mentions a status counts as an unknown move. Done goes through
+  `jira-release.mjs` (JF-504, JF-1581);
+- **a forced `git branch` that deletes or overwrites a ticket's branch**, anywhere: `-D`, `--delete --force` (down to
+  `--d` and `--forc`), or `-d` with `-f`, in any order or cluster; `-f` setting a ticket's branch (its first name, not
+  the start point); and `-M`, `-C`, or `--move` or `--copy` (down to `--mo` and `--cop`) with `--force`, whose
+  destination is one (JF-1581). A name a variable, a substitution or `xargs` supplies counts as a ticket's. `-d`
+  refuses a branch whose commits `main` does not hold, and `-m` and `-c` an existing destination, so none are lost when
+  `main` has moved under the session; those, and forced forms on any other branch, pass;
 - **stopping the instance**: the `jclaw.sh` subcommands the Policy block names, run directly or through the `jclaw`
   shim (`jclaw.cmd` on Windows), which reaches the test install too; `kill` aimed at the pid in `server.pid` or at
   ports 9000 or 9443; and `pkill` or `killall` that names `server.pid` or those ports, whose pattern matches `java` or,

@@ -86,9 +86,11 @@ export const REASONS = {
     + "delivered nothing, such as a duplicate or a won't-do, and takes it out of its sprint's count. Through the Jira "
     + "tools, jira_transition_issue or jira_update_issue's transition or a status in its fields, a JF ticket moves "
     + "only to To Do, In Progress or Review.",
-  branchForce: "git branch -D, or -d with --force, deletes a ticket's branch whether or not main holds its commits, so "
-    + "they are lost when another session has moved main (AGENTS.md Policy). Land the branch with ./jclaw.sh land "
-    + "<branch>, then delete it with git branch -d, which refuses a branch whose commits main does not hold. If -d "
+  branchForce: "git branch -D, or -d with --force, deletes a ticket's branch whether or not main holds its commits, "
+    + "and git branch -f, -M or -C onto a ticket's branch overwrites it, so its commits are lost when another session "
+    + "has moved main (AGENTS.md Policy). A name a variable, a substitution or xargs supplies counts as a ticket's. "
+    + "Land the branch with ./jclaw.sh land <branch>, then delete it with git branch -d, which refuses a branch whose "
+    + "commits main does not hold; rename or copy one with -m or -c, which refuse an existing destination. If -d "
     + "refuses, the work is not on main: land it, or ask the operator, who can delete it in their own terminal.",
 };
 
@@ -106,15 +108,24 @@ const JF_MOVES = new Set(["11", "21", "41", "to do", "in progress", "review"]);
 // a status key in its fields or additional_fields, as a transition too.
 const JIRA_MOVES = /jira_(?:transition|update)_issue$/;
 
-/** fields and additional_fields as the MCP reads them: a JSON object, or nothing, since it refuses anything else. */
-function jiraFields(arg) {
-  if (typeof arg !== "string") return arg !== null && typeof arg === "object" ? arg : {};
+const UNREAD = Symbol("unread fields");
+
+/**
+ * The status a fields or additional_fields argument sets, read as the MCP reads a JSON object. The MCP parses with
+ * Python's json, which takes NaN and Infinity where JSON.parse stops, so a string this cannot read as an object that
+ * mentions a status sets one it does not know.
+ */
+function jiraStatus(arg) {
+  if (arg !== null && typeof arg === "object") return arg.status;
+  if (typeof arg !== "string" || !arg.trim()) return undefined;
+  let parsed;
   try {
-    const parsed = JSON.parse(arg);
-    return parsed !== null && typeof parsed === "object" ? parsed : {};
+    parsed = JSON.parse(arg);
   } catch {
-    return {};
+    parsed = null;
   }
+  if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return parsed.status;
+  return /status/i.test(arg) ? UNREAD : undefined;
 }
 
 /** Every move a Jira call carries. A status object counts by its name and its id, since the MCP takes either. */
@@ -122,10 +133,12 @@ function jiraMoves(tool, input) {
   if (/jira_transition_issue$/.test(tool)) return [input.transition_id];
   const given = (v) => v !== undefined && v !== null && v !== "";
   const moves = given(input.transition) ? [input.transition] : [];
-  for (const { status } of [jiraFields(input.fields), jiraFields(input.additional_fields)]) {
-    if (!given(status)) continue;
-    const parts = typeof status === "object" ? [status.name, status.id].filter(given) : [status];
-    moves.push(...(parts.length ? parts : [undefined]));
+  for (const status of [jiraStatus(input.fields), jiraStatus(input.additional_fields)]) {
+    if (status === UNREAD) moves.push(undefined);
+    else if (given(status)) {
+      const parts = typeof status === "object" ? [status.name, status.id].filter(given) : [status];
+      moves.push(...(parts.length ? parts : [undefined]));
+    }
   }
   return moves;
 }
@@ -584,24 +597,32 @@ function mergesTicket(rest) {
   return false;
 }
 
-// -D is --delete --force. git reads options after the branch names too, takes --d for --delete and --forc for --force,
-// and stops on --f to --for, which are ambiguous with --format.
-function forceDeletesTicket(rest) {
-  let del = false;
-  let force = false;
+// -D is --delete --force, -M --move --force and -C --copy --force. git reads options after the branch names too, takes
+// --d, --mo, --cop and --forc for the long forms, and stops on an ambiguous prefix such as --m, --co or --f.
+const BRANCH_LONG = [["--delete", "--d", "d"], ["--move", "--mo", "m"], ["--copy", "--cop", "c"], ["--force", "--forc", "f"]];
+const BRANCH_SHORT = { D: "df", M: "mf", C: "cf", d: "d", m: "m", c: "c", f: "f" };
+
+/**
+ * Whether a forced git branch deletes or overwrites a ticket's branch: the names a delete takes, the branch -f sets
+ * (its first name, not the start point), or the destination of a move or copy (its last). A name the shell or xargs
+ * supplies is not known until it runs, so it counts as a ticket's.
+ */
+function forcesTicketBranch(rest, viaXargs) {
+  const flags = new Set();
   const names = [];
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === "--") { names.push(...rest.slice(i + 1)); break; }
-    if (abbreviates(a, "--delete", "--d")) del = true;
-    else if (abbreviates(a, "--force", "--forc")) force = true;
-    else if (/^-[A-Za-z]+$/.test(a)) {
-      if (a.includes("D")) del = force = true;
-      if (a.includes("d")) del = true;
-      if (a.includes("f")) force = true;
-    } else if (!a.startsWith("-")) names.push(a);
+    const long = BRANCH_LONG.find(([option, shortest]) => abbreviates(a, option, shortest));
+    if (long) flags.add(long[2]);
+    else if (/^-[A-Za-z]+$/.test(a)) for (const f of a.slice(1)) for (const g of BRANCH_SHORT[f] ?? "") flags.add(g);
+    else if (!a.startsWith("-")) names.push(a);
   }
-  return del && force && names.some((n) => TICKET_BRANCH.test(n));
+  if (!flags.has("f")) return false;
+  if (viaXargs) return true;
+  const moves = flags.has("m") || flags.has("c");
+  const targets = flags.has("d") ? names : moves ? names.slice(-1) : names.slice(0, 1);
+  return targets.some((n) => TICKET_BRANCH.test(n) || EXPANSION.test(n));
 }
 
 function gitRule(cmd, ctx, line) {
@@ -618,7 +639,7 @@ function gitRule(cmd, ctx, line) {
   // `git -C "$MAIN" merge` and `cd "$MAIN" && git merge` name their directory only when the shell runs them.
   const unresolved = !ctx.dirKnown || EXPANSION.test(dir ?? "");
   if (sub === "merge" && mergesTicket(rest) && (unresolved || ctx.state(where).sharedCheckout)) return deny("landing");
-  if (sub === "branch" && forceDeletesTicket(rest)) return deny("branchForce");
+  if (sub === "branch" && forcesTicketBranch(rest, cmd.viaXargs)) return deny("branchForce");
   return null;
 }
 

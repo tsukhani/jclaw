@@ -659,13 +659,28 @@ test("jira_update_issue moves a JF ticket only to To Do, In Progress or Review, 
     deepStrictEqual(update({ transition, fields: '{"summary": "x"}' }), null, String(transition));
   }
   for (const fields of ['{"summary": "x"}', '{"status": "Review"}', '{"status": {"name": "In Progress"}}',
-    '{"status": {"id": "41"}}', '{"status": null}', '{"status": ""}', "{not json", "", '["status"]']) {
+    '{"status": {"id": "41"}}', '{"status": null}', '{"status": ""}', "{not json", "", '["summary"]']) {
     deepStrictEqual(update({ fields }), null, fields);
   }
   deepStrictEqual(update({ comment: "x" }), null);
   deepStrictEqual(update({ additional_fields: '{"customfield_10014": "JF-171"}' }), null);
   for (const key of ["JLS-20", "JCLAW-1413"]) deepStrictEqual(update({ issue_key: key, transition: "Done" }), null, key);
   deepStrictEqual(update({ issue_key: " jf-504", fields: '{"status": "Done"}' }), refused("done"));
+});
+
+test("a fields string JSON.parse cannot read as an object, which Python's json may, refuses a JF move only when it mentions a status", () => {
+  const update = (tool_input) => hookVerdict({ tool_name: "mcp__jira-confluence__jira_update_issue",
+    tool_input: { issue_key: "JF-504", ...tool_input } }, ctx());
+  for (const fields of ['{"status": "Done", "x": NaN}', '{"status": "Review", "x": Infinity}', '{"Status": NaN}',
+    "{status: Done}", '["status"]', '"status"']) {
+    deepStrictEqual(update({ fields }), refused("done"), fields);
+    deepStrictEqual(update({ additional_fields: fields }), refused("done"), fields);
+  }
+  for (const fields of ['{"summary": NaN}', '{"customfield_10014": Infinity}', "{not json", "   ", "null"]) {
+    deepStrictEqual(update({ fields }), null, fields);
+    deepStrictEqual(update({ additional_fields: fields }), null, fields);
+  }
+  deepStrictEqual(update({ issue_key: "JLS-20", fields: '{"status": "Done", "x": NaN}' }), null);
 });
 
 test("Claude Code hands jira_update_issue to the guard, which refuses its Done, and a guard that fails on one refuses it", () => {
@@ -777,12 +792,55 @@ test("git branch -d of a ticket's branch, and -D of a branch that is no ticket's
   }
 });
 
+test("a forced git branch delete whose names the shell or xargs supplies is refused, and an unforced one is allowed", () => {
+  for (const command of ["git branch -D $B", 'git branch -D "$b"', "git branch -D ${BRANCH}",
+    'git branch -D $(git branch --list "story/*")', "git branch -D `git branch --list 'bug/*'`",
+    "for b in $(git branch --list 'story/*'); do git branch -D \"$b\"; done",
+    "git branch --list 'epic/*' | while read -r b; do git branch --delete --force \"$b\"; done",
+    "git branch --list 'epic/*' | xargs git branch -D", "git branch --list 'bug/*' | xargs -n1 git branch -D",
+    "git branch --list 'task/*' | xargs -I{} git branch -df {}"]) {
+    deepStrictEqual(commandVerdict(command, ctx(SHARED)), refused("branchForce"), command);
+  }
+  for (const command of ['git branch -d "$b"', "git branch -d $B", "for b in $(git branch --list 'story/*'); do git branch -d \"$b\"; done",
+    "git branch --list 'epic/*' | xargs git branch -d", 'git branch -m "$OLD" sonar-fixes']) {
+    deepStrictEqual(commandVerdict(command, ctx(SHARED)), null, command);
+  }
+});
+
+test("a forced git branch that overwrites a ticket's branch is refused: -f setting it, and -M or -C onto it", () => {
+  for (const command of ["git branch -f story/JF-1 main", "git branch -f story/JF-1", "git branch --force bug/JF-7 HEAD~1",
+    "git branch --forc epic/JF-1/story/JF-2 origin/main", "git branch story/JF-1 main -f", "git branch -f -- bug/JF-7 main",
+    'git branch -f "$b" main', "git branch -M old bug/JF-7", "git branch -M bug/JF-7", "git branch old bug/JF-7 -M",
+    "git branch -C old task/JF-1580", "git branch --move --force old bug/JF-7", "git branch --mo --forc old bug/JF-7",
+    "git branch -m -f old bug/JF-7", "git branch -mf old bug/JF-7", "git branch --copy --force old bug/JF-7",
+    "git branch --cop --forc old bug/JF-7", "git branch -cf old bug/JF-7", "echo bug/JF-7 | xargs git branch -f"]) {
+    for (const state of [SHARED, OWN_WORKTREE]) {
+      deepStrictEqual(commandVerdict(command, ctx(state)), refused("branchForce"), command);
+    }
+  }
+  strictEqual(REASONS.branchForce.includes("git branch -f, -M or -C"), true);
+});
+
+test("an unforced move or copy onto a ticket's branch, and a forced one onto any other branch, are allowed", () => {
+  for (const command of ["git branch -m old bug/JF-7", "git branch --move old bug/JF-7", "git branch -c old bug/JF-7",
+    "git branch --copy story/JF-1 story/JF-2", "git branch story/JF-1 main", "git branch -f sonar-fixes main",
+    "git branch -f sonar-fixes story/JF-1", "git branch --force quality-sweep bug/JF-7", "git branch -M bug/JF-7 renamed",
+    "git branch -C story/JF-1 backup", "git branch -M old agent/JF-7", "git branch -u origin/bug/JF-7 bug/JF-7",
+    "git branch --format='%(refname)' --list 'bug/*'"]) {
+    deepStrictEqual(commandVerdict(command, ctx(SHARED)), null, command);
+  }
+});
+
 test("the live hook refuses git branch -D of a ticket's branch and lets -d through", () => {
   const run = (command) => spawnSync("node", [GUARD, "hook"],
     { input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: ROOT }), encoding: "utf8" }).stdout;
   strictEqual(JSON.parse(run("git branch -D epic/JF-1/story/JF-2")).hookSpecificOutput.permissionDecisionReason,
     REASONS.branchForce);
   strictEqual(run("git branch -d epic/JF-1/story/JF-2"), "");
+  for (const command of ["git branch --list 'story/*' | xargs git branch -D", "git branch -f story/JF-1 main",
+    "git branch -M old bug/JF-7"]) {
+    strictEqual(JSON.parse(run(command)).hookSpecificOutput.permissionDecisionReason, REASONS.branchForce, command);
+  }
   const crashed = spawnSync("node", [GUARD, "hook"], { input: "{not json git branch -D bug/JF-7", encoding: "utf8" });
   strictEqual(JSON.parse(crashed.stdout).hookSpecificOutput.permissionDecision, "deny");
 });
