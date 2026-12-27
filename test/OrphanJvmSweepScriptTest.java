@@ -71,6 +71,14 @@ class OrphanJvmSweepScriptTest extends UnitTest {
     }
 
     @Test
+    void theServerNamedByItsRealFolderAloneIsTerminatedByAStopThroughALink() throws Exception {
+        var server = start(EXITS_ON_SIGTERM, "-Dapplication.path=" + checkout, "play.server.Server");
+
+        assertEquals(terminating(server), sweep(checkout, checkout + "/link"));
+        assertTrue(server.waitFor(Duration.ofSeconds(5)), "the server outlived the sweep");
+    }
+
+    @Test
     void theServerStartedThroughALinkIsTerminatedOnceTheLinkLeadsToAnotherInstall() throws Exception {
         var link = checkout + "/link";
         var other = checkout + "/next";

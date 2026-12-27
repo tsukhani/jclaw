@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 import play.Play;
 import play.test.UnitTest;
 
+import java.io.File;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -12,6 +13,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Runs the {@code jclaw} command {@code jclaw.sh shim} writes, from the deleted directory a shell is left in when an
@@ -55,6 +57,7 @@ class ShimScriptTest extends UnitTest {
         var root = tmp.toRealPath();
         var real = Files.createDirectory(root.resolve("real"));
         var link = Files.createSymbolicLink(root.resolve("link"), real);
+        var second = Files.createSymbolicLink(root.resolve("second"), real);
         var other = Files.createDirectory(root.resolve("other"));
         Files.copy(REPO.resolve("jclaw.sh"), real.resolve("jclaw.sh"));
 
@@ -63,7 +66,22 @@ class ShimScriptTest extends UnitTest {
         assertEquals(link, shimTarget(real, link), "JClaw calls the script by the real folder, and passes the name on");
         assertEquals(real, shimTarget(real, other), "a name that leads elsewhere is not this install's");
         assertEquals(real, shimTarget(real, root.resolve("gone")));
-        assertEquals(link, shimTarget(link, other), "the name the operator called it by comes first");
+        assertEquals(link, shimTarget(link, second), "the name the operator called it by comes first");
+    }
+
+    /** The jclaw command names the link, and JClaw calls the script by the real folder and passes that name on. */
+    @Test
+    void theScriptKnowsAJclawCommandThatNamesItsInstallByTheNameHandedOn() throws Exception {
+        var root = tmp.toRealPath();
+        var real = Files.createDirectory(root.resolve("real"));
+        var link = Files.createSymbolicLink(root.resolve("link"), real);
+        Files.copy(REPO.resolve("jclaw.sh"), real.resolve("jclaw.sh"));
+        assertEquals(link, shimTarget(link, null));
+
+        assertEquals("Usage: jclaw completion <bash|zsh|install|uninstall>", hint(real, link));
+        assertEquals("Usage: ./jclaw.sh completion <bash|zsh|install|uninstall>", hint(real, null));
+        assertEquals("free\n", shimIsFree(real, link));
+        assertEquals("taken\n", shimIsFree(real, null), "that command is another install's for all the script knows");
     }
 
     /** A bundle's launcher gives the JVM the folder it is called in, so a link changed later is no part of what the JVM uses. */
@@ -117,13 +135,45 @@ class ShimScriptTest extends UnitTest {
         var write = new ProcessBuilder("/bin/bash", dir.resolve("jclaw.sh").toString(), "shim").directory(tmp.toFile())
                 .redirectErrorStream(true);
         write.environment().put("JCLAW_BIN_DIR", bin.toString());
-        write.environment().remove("JCLAW_INSTALL_PATH");
-        if (handedOn != null) write.environment().put("JCLAW_INSTALL_PATH", handedOn.toString());
+        handOn(write, handedOn);
         var done = finish(write);
         assertEquals(0, done.exitCode, done.run.out());
         var exec = Files.readAllLines(bin.resolve("jclaw")).getLast();
         assertTrue(exec.startsWith("exec \"") && exec.endsWith("/jclaw.sh\" \"$@\""), exec);
         return Path.of(exec.substring("exec \"".length(), exec.length() - "/jclaw.sh\" \"$@\"".length()));
+    }
+
+    /** The first line of a command's help from the script in {@code dir}, with {@link #shimTarget}'s command on the path. */
+    private String hint(Path dir, @Nullable Path handedOn) throws Exception {
+        return withTheShimOnThePath(dir.resolve("jclaw.sh"), handedOn, "completion", "--help").lines().findFirst().orElseThrow();
+    }
+
+    /** What {@code shim_is_free}, which an upgrade asks before it writes the command anew, says in the script in {@code dir}. */
+    private String shimIsFree(Path dir, @Nullable Path handedOn) throws Exception {
+        var script = Files.readString(REPO.resolve("jclaw.sh"));
+        var name = Pattern.compile("(?ms)\\A.*?^export JCLAW_INSTALL_PATH=[^\\n]*\\n").matcher(script);
+        assertTrue(name.find(), "jclaw.sh no longer exports JCLAW_INSTALL_PATH");
+        var free = Pattern.compile("(?ms)^shim_is_free\\(\\) \\{\\n.*?^\\}\\n").matcher(script);
+        assertTrue(free.find(), "jclaw.sh no longer defines shim_is_free");
+        var asks = Files.writeString(dir.resolve("asks.sh"),
+                name.group() + free.group() + "if shim_is_free; then echo free; else echo taken; fi\n");
+        return withTheShimOnThePath(asks, handedOn);
+    }
+
+    private String withTheShimOnThePath(Path script, @Nullable Path handedOn, String... args) throws Exception {
+        var command = new ArrayList<>(List.of("/bin/bash", script.toString()));
+        command.addAll(List.of(args));
+        var run = new ProcessBuilder(command).directory(tmp.toFile()).redirectErrorStream(true);
+        run.environment().merge("PATH", tmp.resolve("bin").toString(), (path, bin) -> bin + File.pathSeparator + path);
+        handOn(run, handedOn);
+        var done = finish(run);
+        assertEquals(0, done.exitCode, done.run.out());
+        return done.run.out();
+    }
+
+    private static void handOn(ProcessBuilder script, @Nullable Path installName) {
+        script.environment().remove("JCLAW_INSTALL_PATH");
+        if (installName != null) script.environment().put("JCLAW_INSTALL_PATH", installName.toString());
     }
 
     private record Run(String out, String err) {}

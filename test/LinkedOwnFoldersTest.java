@@ -276,6 +276,20 @@ class LinkedOwnFoldersTest extends UnitTest {
         }
     }
 
+    /** An operator may keep {@code data} behind a link of its own, and name the backup folder by where that leads. */
+    @Test
+    void aBackupFolderNamedByTheRealPathOfASecretFolderIsReopened() throws IOException {
+        var data = real(Own.INSTALL).resolve("data");
+        var state = Files.move(data, root.resolve("real/state"));
+        Files.createSymbolicLink(data, state);
+        var inState = Files.createDirectory(state.resolve("backups"));
+        DatabaseService.backupsDirForTest = inState;
+
+        assertEquals(List.of(inState), mainFence().readable());
+        assertEquals(readOnlyAnyway(), mainFence().readOnly());
+        assertTrue(mainFence().hidden().contains(state), mainFence().hidden().toString());
+    }
+
     /** A command may have made that link, where the backup folder lies in a place it may change. */
     @Test
     void aBackupFolderNamedElsewhereOpensNoFolderInsideAHiddenOneItsLinkLeadsTo() throws IOException {
@@ -295,6 +309,24 @@ class LinkedOwnFoldersTest extends UnitTest {
                 real(Own.WORKSPACES).resolve("main"))) {
             DatabaseService.backupsDirForTest = folder;
             assertEquals(readOnlyAnyway(), mainFence().readOnly(), folder.toString());
+        }
+    }
+
+    /** Read-only, it would stop whatever else a command does in it. */
+    @Test
+    void aBackupFolderThatHoldsAFolderTheFenceCoversStaysWritable() throws IOException {
+        for (var own : List.of(Own.INSTALL, Own.FRAMEWORK, Own.KEPT)) {
+            var above = Files.createDirectory(root.resolve("above-" + own));
+            var moved = Files.move(real(own), above.resolve("folder"));
+            Files.delete(link(own));
+            Files.createSymbolicLink(link(own), moved);
+            DatabaseService.backupsDirForTest = real(Own.BACKUPS);
+            var elsewhere = mainFence();
+            assertEquals(real(Own.BACKUPS), elsewhere.readOnly().getLast());
+
+            DatabaseService.backupsDirForTest = above;
+            assertEquals(elsewhere.readOnly().subList(0, elsewhere.readOnly().size() - 1), mainFence().readOnly(), own + "");
+            assertEquals(elsewhere.hidden(), mainFence().hidden(), own + "");
         }
     }
 
@@ -444,7 +476,7 @@ class LinkedOwnFoldersTest extends UnitTest {
     }
 
     @Test
-    @EnabledOnOs(OS.LINUX)
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void commandsRunInAnInstallKeptBehindLinks() throws Exception {
         assumeWorkingSandbox();
         for (var fence : Fence.values()) {
@@ -456,24 +488,37 @@ class LinkedOwnFoldersTest extends UnitTest {
 
     /** Nothing is left there to hide, and an operator may have removed it on purpose. */
     @Test
-    @EnabledOnOs(OS.LINUX)
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void aHiddenFolderThatIsGoneStopsNoCommandAndIsHiddenAgainOnceItIsBack() throws Exception {
         assumeWorkingSandbox();
         var certs = real(Own.INSTALL).resolve("certs");
         for (var fence : Fence.values()) {
             assertEquals("exit 0", fenced(fence, "true"));
             Files.delete(certs);
-            Files.delete(real(Own.KEPT).resolve("kept.txt"));
-            Files.delete(real(Own.KEPT));
+            delete(real(Own.KEPT));
 
             assertEquals("started\nexit 0", fenced(fence, "echo started"), fence + "");
 
-            assertTrue(Files.isDirectory(real(Own.KEPT)), "JClaw makes a folder it writes secrets to itself");
             var key = Files.writeString(Files.createDirectory(certs).resolve("key.txt"), "secret\n");
-            var kept = Files.writeString(real(Own.KEPT).resolve("kept.txt"), "secret\n");
+            var kept = Files.writeString(Files.createDirectories(real(Own.KEPT)).resolve("kept.txt"), "secret\n");
             assertEquals("unread\nunread\nexit 0", fenced(fence, "cat %s 2>/dev/null || echo unread; cat %s 2>/dev/null || echo unread"
                     .formatted(key, kept)), fence + "");
             Files.delete(key);
+        }
+    }
+
+    /** A mount needs the folder there. On macOS a rule names the path, missing or not. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aFolderJClawKeepsSecretsInThatIsGoneIsMadeAgainBeforeACommandStarts() throws Exception {
+        assumeWorkingSandbox();
+        new OwnFoldersJob().doJob();
+        for (var fence : Fence.values()) {
+            delete(real(Own.KEPT));
+
+            assertEquals("exit 0", fenced(fence, "true"));
+
+            assertTrue(Files.isDirectory(real(Own.KEPT)), fence + "");
         }
     }
 

@@ -39,6 +39,7 @@ class MacFolderPlaceTest extends UnitTest {
 
     private static final String WORKSPACE_PATH_KEY = "jclaw.workspace.path";
     private static final String KEPT_PATH_KEY = "jclaw.skills.keptPath";
+    private static final String INSTALL_PATH_PROPERTY = "jclaw.install.path";
     private static final String KEY = "jf1574-key";
     /** One Unicode form of a name that has two, as {@link #DECOMPOSED} writes it in the other. */
     private static final String COMPOSED = "d\u00e9v";
@@ -112,6 +113,7 @@ class MacFolderPlaceTest extends UnitTest {
     void putBack() throws IOException {
         Play.applicationPath = checkout;
         Play.frameworkPath = play;
+        System.clearProperty(INSTALL_PATH_PROPERTY);
         Play.configuration.setProperty(WORKSPACE_PATH_KEY, savedWorkspaces);
         Play.configuration.setProperty(KEPT_PATH_KEY, savedKept);
         System.setProperty("user.home", savedHome);
@@ -694,6 +696,25 @@ class MacFolderPlaceTest extends UnitTest {
                 expected.add(fence + ", " + command + ": refused\n" + (fence == Fence.CODING_RUN ? "done\n" : "refused\n"));
                 seen.add(fence + ", " + command + ": " + fenced(fence, attempt(command))
                         + fenced(fence, attempt("touch '" + gradle.resolve("planted.jar") + "'")));
+            }
+        }
+        assertEquals(expected, seen);
+    }
+
+    /** {@code jclaw.sh} starts a bundle by its real folder and tells it the link, which JClaw's next start follows again. */
+    @Test
+    void aFencedCommandLeavesTheLinkTheOperatorStartsJClawBy() throws Exception {
+        var link = elsewhere.resolve("current");
+        System.setProperty(INSTALL_PATH_PROPERTY, link.toString());
+        var expected = new ArrayList<String>();
+        var seen = new ArrayList<String>();
+        for (var fence : Fence.values()) {
+            for (var command : replacing(link)) {
+                install();
+                Files.createSymbolicLink(link, jclaw);
+                expected.add(fence + ", " + command + ": refused\nleads to " + jclaw);
+                seen.add(fence + ", " + command + ": " + fenced(fence, attempt(command)) + "leads to "
+                        + (Files.isSymbolicLink(link) ? Files.readSymbolicLink(link) : null));
             }
         }
         assertEquals(expected, seen);

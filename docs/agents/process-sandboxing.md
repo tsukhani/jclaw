@@ -727,10 +727,11 @@ an operator's commands for a change of their own. So was holding the link in pla
 whole parent folder (the agent's decision of 2026-12-28, delegated by the operator).
 
 A hidden folder that was there at the start and is gone stops no command either: an operator may have removed it, and nothing
-is left there to hide. JClaw makes its own secret folders again before the command starts (`HarnessSandbox.ownSecretFolders`),
-and any other is hidden again once it is back. `LinkedOwnFoldersTest` runs the three fences in the real sandbox with every
-folder behind a link. Building a fence took as long as before: medians of 0.7 to 3.0 ms with the change and 1.3 to 2.4 ms
-without, 300 a round, in the dev image on a busy VM.
+is left there to hide. On Linux JClaw makes its own secret folders again before the command starts
+(`HarnessSandbox.ownSecretFolders`), since a mount needs the folder there. On both systems a folder is hidden again once it
+is back. `LinkedOwnFoldersTest` runs the three fences in the real sandbox with every folder behind a link. Building a fence
+took as long as before: medians of 0.7 to 3.0 ms with the change and 1.3 to 2.4 ms without, 300 a round, in the dev image on
+a busy VM.
 
 **A fenced command gets no mount namespace of its own (JF-1572).** A mount of the fence holds in the namespace bwrap
 made. So `MainFenceSignalFilter` refuses with EPERM a `clone` or `unshare` that asks for a mount namespace and a `setns`
