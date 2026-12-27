@@ -34,9 +34,11 @@ class ToolCallTailTest extends UnitTest {
                 + delta + "}]}\n\n";
     }
 
-    private static final String FINISH = "data: {\"id\":\"s\",\"object\":\"chat.completion.chunk\",\"model\":\"m\","
-            + "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],"
-            + "\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":5,\"total_tokens\":10}}\n\n";
+    private static final String FINISH = """
+            data: {"id":"s","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{},\
+            "finish_reason":"tool_calls"}],"usage":{"prompt_tokens":5,"completion_tokens":5,"total_tokens":10}}
+
+            """;
 
     /** Serve {@code parts} in order, sleeping {@code PAUSE_MS} wherever a part is null. */
     private OpenAiProvider streaming(String... parts) throws IOException {
@@ -118,8 +120,11 @@ class ToolCallTailTest extends UnitTest {
     void aReplyWithNoToolCallRecordsNoTail() throws Exception {
         var provider = streaming(
                 chunk("{\"content\":\"hello\"}"),
-                "data: {\"id\":\"s\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,"
-                        + "\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n");
+                """
+                data: {"id":"s","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{},\
+                "finish_reason":"stop"}]}
+
+                """);
 
         assertEquals(-1, recordedTail(provider));
     }

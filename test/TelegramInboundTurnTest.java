@@ -133,8 +133,11 @@ class TelegramInboundTurnTest extends UnitTest {
                     "text":"Build failed\\nsee the log"}}}
                 """);
 
-        assertEquals(new QuotedReply.Turn("[Quoting part of an earlier message from this bot]\n> Build failed\n\n"
-                + "[Ada (id 42)]: @jclaw_bot why?", true), turn);
+        assertEquals(new QuotedReply.Turn("""
+                [Quoting part of an earlier message from this bot]
+                > Build failed
+
+                [Ada (id 42)]: @jclaw_bot why?""", true), turn);
     }
 
     @Test
@@ -618,8 +621,11 @@ class TelegramInboundTurnTest extends UnitTest {
                     "text":"the build is green"}}}
                 """);
 
-        assertEquals(new QuotedReply.Turn("[Replying to a message from Bo]\n> the build is green\n\n"
-                + "[Ada (id 42)]: @jclaw_bot is this right?", true), turn);
+        assertEquals(new QuotedReply.Turn("""
+                [Replying to a message from Bo]
+                > the build is green
+
+                [Ada (id 42)]: @jclaw_bot is this right?""", true), turn);
     }
 
     @Test
@@ -646,8 +652,11 @@ class TelegramInboundTurnTest extends UnitTest {
                     "text":"the build is green"}}}
                 """);
 
-        assertEquals(new QuotedReply.Turn("[Replying to an earlier message]\n> the build is green\n\n"
-                + "[Ada (id 42)]: @jclaw_bot is this right?", true), turn);
+        assertEquals(new QuotedReply.Turn("""
+                [Replying to an earlier message]
+                > the build is green
+
+                [Ada (id 42)]: @jclaw_bot is this right?""", true), turn);
     }
 
     @Test
@@ -838,8 +847,12 @@ class TelegramInboundTurnTest extends UnitTest {
             TelegramForwardCoalesceBuffer.resetForTest();
         }
 
-        assertEquals(new QuotedReply.Turn("[Forwarded from Bo]\n> the build is green\n\n"
-                + "[Forwarded from the channel \"News\"]\n> deploy is at noon", true),
+        assertEquals(new QuotedReply.Turn("""
+                [Forwarded from Bo]
+                > the build is green
+
+                [Forwarded from the channel "News"]
+                > deploy is at noon""", true),
                 TelegramInboundTurn.turnText(merged.get()));
     }
 

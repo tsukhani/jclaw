@@ -58,10 +58,12 @@ class SkillCredentialsFenceTest extends TransactionalUnitTest {
 
     @Test
     void readingACredentialsFileIsRefusedInPlainWords() {
-        assertEquals("Error: 'skills/demo/credentials/key.json' holds a skill's credentials or what a skill saved for"
-                        + " its next run, which no agent tool opens.\n\nWhat to check: A skill's own scripts read these"
-                        + " files: run the skill's script instead of reading or sending the file. The operator manages a"
-                        + " skill's secrets and settings on the Skills page.",
+        assertEquals("""
+                Error: 'skills/demo/credentials/key.json' holds a skill's credentials or what a skill saved for its \
+                next run, which no agent tool opens.
+
+                What to check: A skill's own scripts read these files: run the skill's script instead of reading or \
+                sending the file. The operator manages a skill's secrets and settings on the Skills page.""",
                 file("{\"action\":\"readFile\",\"path\":\"" + KEY + "\"}"));
     }
 

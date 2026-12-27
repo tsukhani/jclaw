@@ -57,9 +57,11 @@ class EvalCaptureSteerTest extends FunctionalTest {
     private static final String ANSWER = "A leap year has 366 days. Now the conversion.";
     private static final String RESULT = "100 days after 2024-02-14 is 2024-05-24, and 09:00 that day in Singapore "
             + "is 21:00 on 2024-05-23 in New York.";
-    private static final String FRAMING = "The operator asked this while you were working. Answer it, then carry on "
-            + "with the task you were doing from where you left off, without restarting, changing or dropping it."
-            + "\n\nQuestion: ";
+    private static final String FRAMING = """
+            The operator asked this while you were working. Answer it, then carry on with the task you were doing \
+            from where you left off, without restarting, changing or dropping it.
+
+            Question:\s""";
     private static final Pattern QUEUED = Pattern.compile("Message queued for conversation (\\d+) ");
 
     private final List<String> script = new CopyOnWriteArrayList<>();

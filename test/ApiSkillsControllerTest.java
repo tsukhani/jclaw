@@ -1782,8 +1782,14 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 declaredLines("notes"));
     }
 
-    private static final String SECRETS_SECTION = "\n## Secrets\n\nThe operator adds these in this skill's Secrets panel on"
-            + " the agent that uses it. An agent cannot.\n\n```secrets\n";
+    private static final String SECRETS_SECTION = """
+
+            ## Secrets
+
+            The operator adds these in this skill's Secrets panel on the agent that uses it. An agent cannot.
+
+            ```secrets
+            """;
 
     /**
      * The library copy's SKILL.md after its front matter, which conformance and the version stamp rewrite; conformance

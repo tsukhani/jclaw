@@ -491,11 +491,15 @@ class RouteSpeculationTest extends TransactionalUnitTest {
             exchange.sendResponseHeaders(200, 0);
             var os = exchange.getResponseBody();
             try {
-                os.write(("data: {\"id\":\"s\",\"object\":\"chat.completion.chunk\",\"model\":\"x\",\"choices\":[{\"index\":0,"
-                        + "\"delta\":{\"content\":\"speculative text\"}}]}\n\n"
-                        + "data: {\"id\":\"s\",\"object\":\"chat.completion.chunk\",\"model\":\"x\",\"choices\":[{\"index\":0,"
-                        + "\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\","
-                        + "\"function\":{\"name\":\"datetime\",\"arguments\":\"{}\"}}]}}]}\n\n").getBytes(StandardCharsets.UTF_8));
+                os.write("""
+                        data: {"id":"s","object":"chat.completion.chunk","model":"x","choices":[{"index":0,\
+                        "delta":{"content":"speculative text"}}]}
+
+                        data: {"id":"s","object":"chat.completion.chunk","model":"x","choices":[{"index":0,\
+                        "delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"datetime",\
+                        "arguments":"{}"}}]}}]}
+
+                        """.getBytes(StandardCharsets.UTF_8));
                 os.flush();
                 for (int i = 0; i < 120; i++) {
                     sleep(50);

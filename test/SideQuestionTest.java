@@ -97,10 +97,15 @@ class SideQuestionTest extends UnitTest {
     /** What ContextWindowManager keeps of a window for the reply, out of one over 8,192 tokens. */
     private static final int REPLY_RESERVE = 4096;
     /** How the system prompt ends once the trim leaves out the two oldest messages of a request offering no tools. */
-    private static final String TWO_LEFT_OUT = "\n\n[2 earlier messages of this conversation are left out of this "
-            + "request to fit the model's context window. They are still stored.]";
-    private static final String CLIP_SUMMARY = "Video summary (duration 00:00:04, 2 frames sampled):\n"
-            + "[00:00:00] A test pattern\n[00:00:02] A test pattern";
+    private static final String TWO_LEFT_OUT = """
+
+
+            [2 earlier messages of this conversation are left out of this request to fit the model's context window. \
+            They are still stored.]""";
+    private static final String CLIP_SUMMARY = """
+            Video summary (duration 00:00:04, 2 frames sampled):
+            [00:00:00] A test pattern
+            [00:00:02] A test pattern""";
     /** The maxTokens HeldModel lists every model with, which a short prompt in its window leaves the reply. */
     private static final int MODEL_MAX_TOKENS = 4096;
     /** A row a window of 30,000 tokens cannot take beside the rest of the request. */

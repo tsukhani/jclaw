@@ -35,9 +35,11 @@ class ExecStopBackgroundTest extends TransactionalUnitTest {
     private static final String AGENT = "stop-agent";
     private static final String OTHER = "stop-other-agent";
 
-    private static final String NOT_RUNNING = "Error: No background process %d of this agent's is running.\n\n"
-            + "What to check: exec stops only a process this agent's own commands left running, by the pid their"
-            + " result named. ";
+    private static final String NOT_RUNNING = """
+            Error: No background process %d of this agent's is running.
+
+            What to check: exec stops only a process this agent's own commands left running, by the pid their result \
+            named.\s""";
     private static final String NONE_LEFT = "None is running now, so it may have exited already.";
 
     private ShellExecTool tool;
@@ -165,10 +167,13 @@ class ExecStopBackgroundTest extends TransactionalUnitTest {
         assertEquals(notANumber.formatted("\"abc\""), exec(agent, "{\"stop\": \"abc\"}"));
         assertEquals(notANumber.formatted(pid + ".5"), exec(agent, "{\"stop\": %d.5}".formatted(pid)));
         assertEquals(notANumber.formatted("[" + pid + "]"), exec(agent, "{\"stop\": [%d]}".formatted(pid)));
-        assertEquals("Error: 'stop' and 'command' cannot be sent in one call.\n\n"
-                        + "What to check: A call either runs a command or stops a background process. Nothing was run"
-                        + " and nothing was stopped.\n\n"
-                        + "How to retry: Send the stop on its own, then the command in a second call.",
+        assertEquals("""
+                Error: 'stop' and 'command' cannot be sent in one call.
+
+                What to check: A call either runs a command or stops a background process. Nothing was run and \
+                nothing was stopped.
+
+                How to retry: Send the stop on its own, then the command in a second call.""",
                 exec(agent, "{\"stop\": %d, \"command\": \"echo hi\"}".formatted(pid)));
         assertEquals(1, sleepers("sleep 4809").size(), "no refused call stopped it");
 

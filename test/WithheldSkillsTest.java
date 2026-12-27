@@ -47,8 +47,10 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 class WithheldSkillsTest extends TransactionalUnitTest {
 
-    private static final String LEAD = "\n## Skills Not Offered\n"
-            + "These installed skills are not offered until a value they need is set.";
+    private static final String LEAD = """
+
+            ## Skills Not Offered
+            These installed skills are not offered until a value they need is set.""";
     private static final String REPLY = """
             {"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],
              "usage":{"prompt_tokens":10,"completion_tokens":5}}""";
@@ -230,8 +232,10 @@ class WithheldSkillsTest extends TransactionalUnitTest {
     /** A holder switched on with its tools but withheld for a value of its own is not offered, so its sign-in cannot run. */
     @Test
     void aSignInHolderWithheldForAValueOfItsOwnIsNotOffered() throws Exception {
-        skill("backoffice", "", "BACKOFFICE_OTP=backoffice.example.com   # Its own second factor\nrenewed"
-                + " SESSION_KEY=backoffice.example.com   # The key\n");
+        skill("backoffice", "", """
+                BACKOFFICE_OTP=backoffice.example.com   # Its own second factor
+                renewed SESSION_KEY=backoffice.example.com   # The key
+                """);
         skill("reports", "", "SESSION_KEY=backoffice.example.com   # The session key\n");
         Tx.run(() -> {
             Agent owner = Agent.findById(agent.id);

@@ -415,10 +415,13 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
 
         var result = tool.execute(args.toString(), agent);
 
-        assertEquals("Error: `echo x > marker` did not run: every agent runs shell commands inside the OS sandbox, the"
-                        + " Main Agent's fenced from JClaw's own files, and this host cannot start one (test: no sandbox).\n\n"
-                        + "What to check: JClaw refuses the command rather than run it unconfined.\n\n"
-                        + "How to retry: Do not retry. Tell the operator that this host's sandbox is not working.",
+        assertEquals("""
+                Error: `echo x > marker` did not run: every agent runs shell commands inside the OS sandbox, the Main \
+                Agent's fenced from JClaw's own files, and this host cannot start one (test: no sandbox).
+
+                What to check: JClaw refuses the command rather than run it unconfined.
+
+                How to retry: Do not retry. Tell the operator that this host's sandbox is not working.""",
                 result);
         assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.shellSandboxUnavailable("echo x > marker",
                 "test: no sandbox")), result);

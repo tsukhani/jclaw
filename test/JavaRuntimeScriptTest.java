@@ -304,8 +304,10 @@ class JavaRuntimeScriptTest extends UnitTest {
         stage(home, TARBALL, "25.0.5", null, "Zulu", tarGz(unrunnable(NEW_TOP)));
         run(home, env, "apply_staged_jre");
         stage(home, TEMURIN_TARBALL, "25.0.5", null, "Temurin", tarGz(unrunnable(TEMURIN_TOP)));
-        assertEquals("==> Installing the downloaded Java runtime...\n    Java runtime: kept the host's Java 25.0.3: "
-                + "Temurin 25.0.5 cannot run on this system (Linux aarch64)\n", run(home, env, "apply_staged_jre"));
+        assertEquals("""
+                ==> Installing the downloaded Java runtime...
+                    Java runtime: kept the host's Java 25.0.3: Temurin 25.0.5 cannot run on this system (Linux aarch64)
+                """, run(home, env, "apply_staged_jre"));
         assertEquals("Zulu\nTemurin\n", Files.readString(unrunnableFile(home)), "each vendor once, on its own line");
     }
 

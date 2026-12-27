@@ -750,8 +750,11 @@ class ChromeControlToolTest extends TransactionalUnitTest {
                         run(helper(), "{\"action\":\"find\",\"tabId\":7,\"query\":\"email\"}")));
     }
 
-    private static final String FALLBACK_NOTE = "Note: the find model did not answer, so these are plain word "
-            + "matches and may miss what you meant. Try read, or a shorter query of words the page uses.\n\n";
+    private static final String FALLBACK_NOTE = """
+            Note: the find model did not answer, so these are plain word matches and may miss what you meant. Try \
+            read, or a shorter query of words the page uses.
+
+            """;
 
     private static void useAFindModelThatCannotAnswer() {
         ConfigService.set("provider.find-test.baseUrl", "http://127.0.0.1:1/v1");

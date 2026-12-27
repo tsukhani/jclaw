@@ -231,9 +231,12 @@ public final class McpElicitations {
             lines.add("- " + quoted(messageOf(form)) + described(form));
         }
         var why = unasked != null ? unasked.why : whyNoneShown(reasons);
-        return ("MCP server '%s' asked for input that JClaw did not put to the operator, because %s, so the call ended"
-                + " with nothing sent back. The server asked:\n%s\nYou can fill the values in as arguments and call"
-                + " again, ask in chat, or use another tool.").formatted(server, why, String.join("\n", lines));
+        return """
+                MCP server '%s' asked for input that JClaw did not put to the operator, because %s, so the call ended \
+                with nothing sent back. The server asked:
+                %s
+                You can fill the values in as arguments and call again, ask in chat, or use another tool."""
+                .formatted(server, why, String.join("\n", lines));
     }
 
     private static String whyNoneShown(List<@Nullable String> reasons) {

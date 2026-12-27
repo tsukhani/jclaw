@@ -106,17 +106,23 @@ public class JClawApiTool implements ToolRegistry.Tool {
      * Appended to a write's response cut at {@link #MAX_RESPONSE_CHARS}: shown, full length, dropped. The stored tool
      * message is the cut copy, so {@code ccr_retrieve} has nothing more to return, which a model expected it to (JF-145).
      */
-    private static final String TRUNCATED = "\n\n[Truncated: %d of %d characters shown, %d dropped. The dropped part was "
-            + "not kept, so ccr_retrieve cannot return it. Narrow the request instead: read one item through its own "
-            + "route, or pass a limit or a filter.]";
+    private static final String TRUNCATED = """
+
+
+            [Truncated: %d of %d characters shown, %d dropped. The dropped part was not kept, so ccr_retrieve cannot \
+            return it. Narrow the request instead: read one item through its own route, or pass a limit or a \
+            filter.]""";
     /**
      * Appended to a GET cut at {@link #MAX_RESPONSE_CHARS}: the range shown, the full length and the
      * {@code charOffset} that reads on. One item can be longer than the cap, and its own read is then the
      * narrowest request there is (JF-282).
      */
-    private static final String READ_ON = "\n\n[Truncated: characters %d to %d of %d shown. ccr_retrieve cannot return "
-            + "the rest; read on with charOffset=%d. For a list, narrow the request first: pass a limit or a filter, "
-            + "or read one item through its own route.]";
+    private static final String READ_ON = """
+
+
+            [Truncated: characters %d to %d of %d shown. ccr_retrieve cannot return the rest; read on with \
+            charOffset=%d. For a list, narrow the request first: pass a limit or a filter, or read one item through \
+            its own route.]""";
     /** Appended to the part a {@code charOffset} read that reaches the end of the response. */
     private static final String LAST_PART = "\n\n[Characters %d to %d of %d shown: the end of the response.]";
     private static final List<String> ALLOWED_METHODS =

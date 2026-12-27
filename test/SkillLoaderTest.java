@@ -387,8 +387,14 @@ class SkillLoaderTest extends UnitTest {
     @Test
     void compactEntriesKeepTheLocationWhenAsked() {
         var xml = SkillLoader.formatSkillsXml(List.of(new SkillInfo("bulky", "d".repeat(31_000), LOC)), true);
-        assertEquals("<available_skills>\n  <skill>\n    <name>bulky</name>\n    <icon>🎯</icon>\n"
-                + "    <location>SKILL.md</location>\n  </skill>\n</available_skills>", xml);
+        assertEquals("""
+                <available_skills>
+                  <skill>
+                    <name>bulky</name>
+                    <icon>🎯</icon>
+                    <location>SKILL.md</location>
+                  </skill>
+                </available_skills>""", xml);
     }
 
     @Test

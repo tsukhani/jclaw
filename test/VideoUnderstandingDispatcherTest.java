@@ -320,8 +320,10 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
     // --- a model without vision, such as a fallback (JF-838) ---
 
     private static final String QUESTION = "what happens in this video?";
-    private static final String SUMMARY = "Video summary (duration 00:00:04, 2 frames sampled):\n"
-            + "[00:00:00] A test pattern\n[00:00:02] A test pattern";
+    private static final String SUMMARY = """
+            Video summary (duration 00:00:04, 2 frames sampled):
+            [00:00:00] A test pattern
+            [00:00:02] A test pattern""";
     private static final String UNINTERPRETED = "[A video was attached but could not be interpreted. To handle videos, "
             + "pick a video- or image-capable model, set a dedicated video model in Settings → Video Interpretation, "
             + "or enable Image Captioning.]";
@@ -865,8 +867,12 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
     }
 
     /** A 4-second clip's summary as {@link #captioning} has the caption model and the agent's model answer. */
-    private static final String CAPTIONED_SUMMARY = "Video summary (duration 00:00:04, 2 frames sampled):\n"
-            + "[00:00:01] A test pattern\n[00:00:03] A test pattern\n\nOverview: A test pattern";
+    private static final String CAPTIONED_SUMMARY = """
+            Video summary (duration 00:00:04, 2 frames sampled):
+            [00:00:01] A test pattern
+            [00:00:03] A test pattern
+
+            Overview: A test pattern""";
 
     /** {@code agent} with these switches, saved. */
     private static Agent switched(Agent agent, boolean vision, boolean video, boolean interpretation) {
@@ -1002,10 +1008,12 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         return att;
     }
 
-    private static final String DESCRIBED = "[Video description (auto-generated): you cannot watch video directly, so a "
-            + "vision model analyzed the video the user attached and produced the description below. Treat it as your "
-            + "own observation of the video and answer the user from it — do not tell the user you cannot see or "
-            + "process videos.]\n\n";
+    private static final String DESCRIBED = """
+            [Video description (auto-generated): you cannot watch video directly, so a vision model analyzed the \
+            video the user attached and produced the description below. Treat it as your own observation of the video \
+            and answer the user from it — do not tell the user you cannot see or process videos.]
+
+            """;
     private static final String WATERFALL = "A waterfall cascades into a green pool.";
     private static final String INTERPRETED = DESCRIBED + WATERFALL;
     /** The dedicated model {@link #interpreting} sets, as a stored description records it. */

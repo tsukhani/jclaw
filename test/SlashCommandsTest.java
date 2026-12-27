@@ -676,10 +676,19 @@ class SlashCommandsTest extends TransactionalUnitTest {
         var result = Commands.executeInNewChat(Commands.Command.MODEL, agent, "peer-guest", null,
                 new Commands.Picks("openrouter", "gpt-5", null), false);
 
-        assertEquals(new Commands.Result(null, "Model: openrouter/gpt-5\n(Picked for this New conversation — agent "
-                + "default is openrouter/gpt-4.1)\nDisplay name: GPT-5\nProvider: openrouter\nContext window: 400K\n"
-                + "Max output: 128K\nThinking: not supported\nVision: not supported\nAudio: not supported\n"
-                + "Video: not supported\nTools: supported\nPricing (per 1M tokens): unknown", Commands.Command.MODEL), result);
+        assertEquals(new Commands.Result(null, """
+                Model: openrouter/gpt-5
+                (Picked for this New conversation — agent default is openrouter/gpt-4.1)
+                Display name: GPT-5
+                Provider: openrouter
+                Context window: 400K
+                Max output: 128K
+                Thinking: not supported
+                Vision: not supported
+                Audio: not supported
+                Video: not supported
+                Tools: supported
+                Pricing (per 1M tokens): unknown""", Commands.Command.MODEL), result);
     }
 
     @Test
@@ -1251,8 +1260,11 @@ class SlashCommandsTest extends TransactionalUnitTest {
         try {
             assertEquals("1 message is waiting:\n1. the customer's follow-up", Commands.execute(Commands.Command.QUEUE,
                     agent, "telegram", "4242", convo, null, false).responseText());
-            assertEquals("2 messages are waiting, in the order they will be answered. Messages one person sent in a row get a single reply:\n1. the customer's follow-up\n"
-                    + "2. the operator's note", Commands.execute(Commands.Command.QUEUE, agent, "web", "admin", convo,
+            assertEquals("""
+                    2 messages are waiting, in the order they will be answered. Messages one person sent in a row get \
+                    a single reply:
+                    1. the customer's follow-up
+                    2. the operator's note""", Commands.execute(Commands.Command.QUEUE, agent, "web", "admin", convo,
                     null, true).responseText());
 
             assertEquals("Dropped 1 waiting message.", Commands.execute(Commands.Command.QUEUE, agent, "telegram",
@@ -1490,8 +1502,11 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
         var result = Commands.execute(Commands.Command.COMPACT, agent, "web", "admin", convo, null, true);
 
-        assertEquals("> Compaction failed\n\nNo LLM provider is configured for this agent ('openrouter' is not set up), "
-                + "and it has no configured fallback. Add one in Settings.", result.responseText());
+        assertEquals("""
+                > Compaction failed
+
+                No LLM provider is configured for this agent ('openrouter' is not set up), and it has no configured \
+                fallback. Add one in Settings.""", result.responseText());
         assertFalse(result.saved(), "the conversation was deleted, so no row holds the reply");
     }
 

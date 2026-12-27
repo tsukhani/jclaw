@@ -177,8 +177,11 @@ class SecretPathBindingTest extends UnitTest {
 
     @Test
     void aPathBoundSecretNeverStandsInTheRequestsPath() throws Exception {
-        assertEquals("HTTP/1.1 403 Forbidden\nJClaw refused this request: secret PASSWORD is bound to a path, so it cannot"
-                + " stand in the request's path itself.\n", send("GET", "/v1/sessions/" + standIn("PASSWORD"), "", ""));
+        assertEquals("""
+                HTTP/1.1 403 Forbidden
+                JClaw refused this request: secret PASSWORD is bound to a path, so it cannot stand in the request's \
+                path itself.
+                """, send("GET", "/v1/sessions/" + standIn("PASSWORD"), "", ""));
         assertEquals(OK, send("GET", "/v1/keys/" + standIn("API_KEY"), "", ""), "a secret with no path may, as before");
         assertEquals("/v1/keys/" + KEY, stub.received.getFirst().target());
     }

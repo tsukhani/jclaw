@@ -228,8 +228,10 @@ class OntologySchemaTest extends UnitTest {
         var e = assertThrows(IllegalArgumentException.class, () -> OntologySchema.parse("version: [1\nfamilies: {"));
         assertTrue(e.getMessage().contains("not valid YAML"), e.getMessage());
 
-        var duplicated = seedText().replace("relations:\n", "relations:\n  uses: {kind: Association, standard: none, "
-                + "endpoints: [\"Person -> System\"]}\n");
+        var duplicated = seedText().replace("relations:\n", """
+                relations:
+                  uses: {kind: Association, standard: none, endpoints: ["Person -> System"]}
+                """);
         assertThrows(IllegalArgumentException.class, () -> OntologySchema.parse(duplicated));
     }
 
@@ -244,8 +246,10 @@ class OntologySchemaTest extends UnitTest {
     void diffNamesEachChangeOnOneSortedLine() throws IOException {
         var seed = seedText();
         var edited = seed
-                .replace("term_types:\n", "term_types:\n  Vehicle: {standard: \"schema:Vehicle\", match: exact, "
-                        + "covers: \"Car, bike, boat\"}\n")
+                .replace("term_types:\n", """
+                        term_types:
+                          Vehicle: {standard: "schema:Vehicle", match: exact, covers: "Car, bike, boat"}
+                        """)
                 .replace("\"System -> System\", \"Artifact -> Project\", \"Place -> Place\"]", "\"System -> System\"]")
                 .replace("\"schema:SoftwareApplication\"", "\"schema:Product\"");
         assertNotEquals(seed, edited);

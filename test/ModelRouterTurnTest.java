@@ -808,8 +808,10 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
     }
 
     private static final String CLIP_QUESTION = "What happens in this clip?";
-    private static final String CLIP_SUMMARY = "Video summary (duration 00:00:04, 2 frames sampled):\n"
-            + "[00:00:00] A test pattern\n[00:00:02] A test pattern";
+    private static final String CLIP_SUMMARY = """
+            Video summary (duration 00:00:04, 2 frames sampled):
+            [00:00:00] A test pattern
+            [00:00:02] A test pattern""";
 
     /**
      * An earlier exchange whose question carries a clip with its stored summary, as a summarized upload leaves it; the

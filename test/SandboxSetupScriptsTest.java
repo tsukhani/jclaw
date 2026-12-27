@@ -329,8 +329,11 @@ class SandboxSetupScriptsTest extends UnitTest {
 
         assertEquals(0, run.exit(), run.out());
         assertEquals("", Files.readString(calls));
-        assertEquals("==> Checking the agent sandbox\nwarning: bubblewrap is not installed, so every agent's shell command will be"
-                + " refused. Install it, then see INSTALL.md (The agent sandbox on Linux).\n", run.out());
+        assertEquals("""
+                ==> Checking the agent sandbox
+                warning: bubblewrap is not installed, so every agent's shell command will be refused. Install it, \
+                then see INSTALL.md (The agent sandbox on Linux).
+                """, run.out());
     }
 
     @Test
@@ -340,9 +343,13 @@ class SandboxSetupScriptsTest extends UnitTest {
         var run = nativeSetup(Map.of());
 
         assertEquals(0, run.exit(), run.out());
-        assertEquals("==> Checking the agent sandbox\nwarning: the agent sandbox cannot start, so every agent's shell command will be"
-                + " refused: bwrap: setting up uid map: Permission denied\n    this host restricts user namespaces: add the bwrap"
-                + " AppArmor profile (INSTALL.md, Ubuntu 23.10 and later)\n", run.out());
+        assertEquals("""
+                ==> Checking the agent sandbox
+                warning: the agent sandbox cannot start, so every agent's shell command will be refused: bwrap: \
+                setting up uid map: Permission denied
+                    this host restricts user namespaces: add the bwrap AppArmor profile (INSTALL.md, Ubuntu 23.10 and \
+                later)
+                """, run.out());
     }
 
     @Test

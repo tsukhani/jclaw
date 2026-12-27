@@ -276,8 +276,11 @@ class WhatsAppInboundTest extends UnitTest {
     void aVideoOverTheSizeLimitIsNamedAsTooLargeSoTheAgentDoesNotAskForItAgain() {
         var video = mediaMessage(WhatsAppInboundMessage.MessageType.VIDEO, WhatsAppInboundMessage.CHAT_DIRECT,
                 "our showroom", part("video/mp4", false));
-        assertEquals(new QuotedReply.Turn("our showroom\n\n[The video attached to this message is larger than the 20 MB"
-                + " JClaw accepts, so it is not included. Sending it again will not help.]", false),
+        assertEquals(new QuotedReply.Turn("""
+                our showroom
+
+                [The video attached to this message is larger than the 20 MB JClaw accepts, so it is not included. \
+                Sending it again will not help.]""", false),
                 WhatsAppInbound.turnText(BINDING, video, 1, 1, MediaAccess.ALL));
     }
 
@@ -399,16 +402,21 @@ class WhatsAppInboundTest extends UnitTest {
 
     @Test
     void aMissedDocumentForAnAgentWhoseOnlyFileToolIsExecGetsTheCannotNoteAsAGuestsTurnHasNoExec() {
-        assertEquals(new WhatsAppInbound.InboundTurn(new QuotedReply.Turn("please review\n\n[Attached file: terms.pdf"
-                        + " — you have no tool that can open files, so you cannot read it; tell the sender you cannot"
-                        + " open files rather than asking for it again]", false), List.of()),
+        assertEquals(new WhatsAppInbound.InboundTurn(new QuotedReply.Turn("""
+                please review
+
+                [Attached file: terms.pdf — you have no tool that can open files, so you cannot read it; tell the \
+                sender you cannot open files rather than asking for it again]""", false), List.of()),
                 missedDocumentFor(Map.of("filesystem", false, "documents", false, ToolRegistry.EXEC_TOOL, true)));
     }
 
     @Test
     void aMissedDocumentForAnAgentWithTheDocumentsToolKeepsTheMissedNote() {
-        assertEquals(new WhatsAppInbound.InboundTurn(new QuotedReply.Turn("please review\n\n[The document attached to"
-                        + " this message could not be downloaded, so it is not included.]", false), List.of()),
+        assertEquals(new WhatsAppInbound.InboundTurn(new QuotedReply.Turn("""
+                please review
+
+                [The document attached to this message could not be downloaded, so it is not included.]""",
+                false), List.of()),
                 missedDocumentFor(Map.of("filesystem", false, "documents", true, ToolRegistry.EXEC_TOOL, false)));
     }
 

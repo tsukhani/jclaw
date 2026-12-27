@@ -337,11 +337,21 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
             }
             assertEquals(List.of("SKILL.md", "references/LICENSE.md", "references/guide.md", "references/notes.md"), files);
             assertEquals(license, Files.readString(dir.resolve("references/LICENSE.md")));
-            assertEquals("\n# Billing\n\nRead [the notes](references/notes.md) and [the guide](references/guide.md).\n"
-                            + "\n## Secrets\n\nThe operator adds these in this skill's Secrets panel on the agent that uses it."
-                            + " An agent cannot.\n\n```secrets\n"
-                            + "STRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)\n"
-                            + "setting ACCOUNT_EMAIL=   # From credentials/config.json (account_email)\n```\n",
+            assertEquals("""
+
+                    # Billing
+
+                    Read [the notes](references/notes.md) and [the guide](references/guide.md).
+
+                    ## Secrets
+
+                    The operator adds these in this skill's Secrets panel on the agent that uses it. An agent cannot.
+
+                    ```secrets
+                    STRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)
+                    setting ACCOUNT_EMAIL=   # From credentials/config.json (account_email)
+                    ```
+                    """,
                     SkillLoader.splitFrontmatter(Files.readString(dir.resolve("SKILL.md"))).body());
             assertEquals(List.of("STRIPE_API_KEY"), SkillSecrets.declared(dir).stream().map(SkillSecrets.Declared::name).toList());
 

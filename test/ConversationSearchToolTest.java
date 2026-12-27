@@ -536,8 +536,11 @@ class ConversationSearchToolTest extends UnitTest {
         });
         LuceneIndexer.wipeForTest();
         var caller = Tx.run(() -> Agent.<Agent>findById((Long) seeded.getFirst()));
-        var rebuilding = "\n\nThe search index is still being rebuilt, so matches can be missing here. Search again later before "
-                + "you say that something does not exist.";
+        var rebuilding = """
+
+
+                The search index is still being rebuilt, so matches can be missing here. Search again later before \
+                you say that something does not exist.""";
         var during = new ArrayList<String>();
 
         SearchIndexRebuild.callWithBackfillPagesForTest(1, (scope, _) -> {

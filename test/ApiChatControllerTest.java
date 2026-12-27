@@ -2245,8 +2245,11 @@ class ApiChatControllerTest extends FunctionalTest {
             var answer = sentFromANewChat(model, chat, pickedBody(chat, "/think", model.provider,
                     HeldModel.THINKING_MODEL, "high"));
 
-            assertEquals(commandAnswer("Thinking: effort high\nLevels: low, high\n(Picked for this New conversation — "
-                    + "agent default is off)\nUse `/think off`, `/think <level>` or `/think reset`.", null), answer);
+            assertEquals(commandAnswer("""
+                    Thinking: effort high
+                    Levels: low, high
+                    (Picked for this New conversation — agent default is off)
+                    Use `/think off`, `/think <level>` or `/think reset`.""", null), answer);
         }
     }
 

@@ -381,8 +381,11 @@ class JevRunTest extends TransactionalUnitTest {
             assertTrue(bounded.frozen());
             assertTrue(elapsedMs < 10_000, "ended within the bound, took " + elapsedMs + " ms");
             // The loop starts 20 ms after the click, so the read that hangs may be the first or a later one.
-            assertTrue(outcome.format().startsWith("Error: the page stopped responding; the browser session was "
-                    + "closed\n\nActions executed before the error:\n1. CLICK Freeze"), outcome.format());
+            assertTrue(outcome.format().startsWith("""
+                    Error: the page stopped responding; the browser session was closed
+
+                    Actions executed before the error:
+                    1. CLICK Freeze"""), outcome.format());
             driver.process().onExit().get(10, TimeUnit.SECONDS);
             for (var process : chromium) process.onExit().get(10, TimeUnit.SECONDS);
         } finally {

@@ -45,8 +45,14 @@ import static services.SkillVaultConverter.SETTING;
 class SkillVaultConverterTest extends UnitTest {
 
     private static final String HEAD = "---\nname: probe\ndescription: d\n---\n# Probe\n";
-    private static final String SECTION = "\n## Secrets\n\nThe operator adds these in this skill's Secrets panel on the"
-            + " agent that uses it. An agent cannot.\n\n```secrets\n";
+    private static final String SECTION = """
+
+            ## Secrets
+
+            The operator adds these in this skill's Secrets panel on the agent that uses it. An agent cannot.
+
+            ```secrets
+            """;
     private static final String STRIPE_KEY = "sk_" + "live_51HxQk2eZvKYlo2C0aBcDeFgH";
 
     private Path root;
@@ -2229,10 +2235,13 @@ class SkillVaultConverterTest extends UnitTest {
                   </bean>
                 </beans>
                 """;
-        var strings = "<resources>\n  <string name=\"prompt_password\">Password</string>\n"
-                + "  <string name=\"invalid_password\">Password must be at least 8 characters</string>\n"
-                + "  <string name=\"google_maps_api_key\" templateMergeStrategy=\"preserve\" translatable=\"false\">%s"
-                + "</string>\n</resources>\n";
+        var strings = """
+                <resources>
+                  <string name="prompt_password">Password</string>
+                  <string name="invalid_password">Password must be at least 8 characters</string>
+                  <string name="google_maps_api_key" templateMergeStrategy="preserve" translatable="false">%s</string>
+                </resources>
+                """;
         var session = "<entries>\n  <entry key=\"token\">said</entry>\n  <entry key=\"token\">%s</entry>\n</entries>\n";
         var dir = skill("SKILL.md", HEAD,
                 "tools/form.xml", form,
@@ -2278,11 +2287,14 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aPrefixedKeyNamesAResourcesTextAsANameDoesSoAXamlLabelStays() throws Exception {
-        var strings = "<ResourceDictionary xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\""
-                + " xmlns:sys=\"clr-namespace:System;assembly=mscorlib\">\n"
-                + "  <sys:String x:Key=\"Password\">Mot de passe</sys:String>\n"
-                + "  <sys:String x:Key=\"ApiKey\">Cle API du compte</sys:String>\n"
-                + "  <sys:String x:Key=\"MapsApiKey\">%s</sys:String>\n</ResourceDictionary>\n";
+        var strings = """
+                <ResourceDictionary xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" \
+                xmlns:sys="clr-namespace:System;assembly=mscorlib">
+                  <sys:String x:Key="Password">Mot de passe</sys:String>
+                  <sys:String x:Key="ApiKey">Cle API du compte</sys:String>
+                  <sys:String x:Key="MapsApiKey">%s</sys:String>
+                </ResourceDictionary>
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/Strings.fr.xaml", strings.formatted("Tr0ub4dor3xaml"));
 
         var converted = SkillVaultConverter.convert(dir);
@@ -2520,14 +2532,16 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aNamespacedAttributeNamesAValueAsAPlainOneDoes() throws Exception {
-        var manifest = "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"com.example\">\n"
-                + "  <application android:label=\"@string/app_name\">\n"
-                + "    <meta-data android:name=\"com.example.API_KEY\" android:value=\"%s\"/>\n"
-                + "    <meta-data android:name=\"com.google.android.geo.API_KEY\""
-                + " android:value=\"@string/google_maps_key\"/>\n"
-                + "    <meta-data android:name=\"com.example.SECRET\" android:value=\"${EXAMPLE_SECRET}\"/>\n"
-                + "    <meta-data android:name=\"io.sentry.auth-token\" android:value=\"@android:string/untitled\"/>\n"
-                + "  </application>\n</manifest>\n";
+        var manifest = """
+                <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">
+                  <application android:label="@string/app_name">
+                    <meta-data android:name="com.example.API_KEY" android:value="%s"/>
+                    <meta-data android:name="com.google.android.geo.API_KEY" android:value="@string/google_maps_key"/>
+                    <meta-data android:name="com.example.SECRET" android:value="${EXAMPLE_SECRET}"/>
+                    <meta-data android:name="io.sentry.auth-token" android:value="@android:string/untitled"/>
+                  </application>
+                </manifest>
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/AndroidManifest.xml", manifest.formatted("Tr0ub4dor3and"));
 
         var converted = SkillVaultConverter.convert(dir);

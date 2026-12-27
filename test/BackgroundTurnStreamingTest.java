@@ -1189,9 +1189,13 @@ class BackgroundTurnStreamingTest extends UnitTest {
             out.flush();
             heard.await(60, TimeUnit.SECONDS);
             out.write(contentChunk(rest));
-            out.write(("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],"
-                    + "\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":4,\"total_tokens\":124}}\n\n"
-                    + "data: [DONE]\n\n").getBytes(StandardCharsets.UTF_8));
+            out.write("""
+                    data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,\
+                    "completion_tokens":4,"total_tokens":124}}
+
+                    data: [DONE]
+
+                    """.getBytes(StandardCharsets.UTF_8));
             out.flush();
             exchange.close();
         };
@@ -1206,10 +1210,13 @@ class BackgroundTurnStreamingTest extends UnitTest {
             SimulatedDelay.of(millis);
             var out = exchange.getResponseBody();
             out.write(contentChunk(content));
-            // Two SSE events whose \n\n separators are the wire format: escapes keep them visible, a text block would not.
-            out.write(("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],"
-                    + "\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":4,\"total_tokens\":124}}\n\n"
-                    + "data: [DONE]\n\n").getBytes(StandardCharsets.UTF_8));
+            out.write("""
+                    data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,\
+                    "completion_tokens":4,"total_tokens":124}}
+
+                    data: [DONE]
+
+                    """.getBytes(StandardCharsets.UTF_8));
             out.flush();
             exchange.close();
         };

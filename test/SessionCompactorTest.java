@@ -2588,9 +2588,20 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "web", "user1");
         var written = new AtomicInteger();
         SessionCompactor.Summarizer summarizer = msgs -> ((String) msgs.get(1).content()).startsWith("[Turns ")
-                ? "Here is the merge of the three summaries.\n\n### decisions:\n- Merged decisions\n\n"
-                        + "### **Open questions and errors**\nNone.\n\n### Next steps\n- Merged next step"
-                        + "\n\n### Replaced items\nNone."
+                ? """
+                        Here is the merge of the three summaries.
+
+                        ### decisions:
+                        - Merged decisions
+
+                        ### **Open questions and errors**
+                        None.
+
+                        ### Next steps
+                        - Merged next step
+
+                        ### Replaced items
+                        None."""
                 : sectioned(written.getAndIncrement());
 
         var events = EventLogger.captureForTest(() -> {
@@ -2795,8 +2806,13 @@ class SessionCompactorTest extends TransactionalUnitTest {
             for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
         });
 
-        assertEquals(mergeOf(2).replace("- Merged next step", "- Merged next step\n**Caveat**\n- Step 1, which the merge "
-                + "left out\n\n**Notes**\n- Keep the 19:00 slot."), storedSegments(conv.id).getLast().summary);
+        assertEquals(mergeOf(2).replace("- Merged next step", """
+                - Merged next step
+                **Caveat**
+                - Step 1, which the merge left out
+
+                **Notes**
+                - Keep the 19:00 slot."""), storedSegments(conv.id).getLast().summary);
         assertEquals(List.of(("Checking the merge of conversation %d's summaries left out what the reply was not asked "
                 + "for: a Replaced items section of 1 line").formatted(conv.id)), mergeLines(events));
     }
@@ -2996,8 +3012,15 @@ class SessionCompactorTest extends TransactionalUnitTest {
             "Next steps");
 
     /** What the merge stubs write: the three sections a merge leaves to the model, none of the facts. */
-    private static final String CONDENSED = "### Decisions\n- Merged decisions\n\n### Open questions and errors\n"
-            + "None.\n\n### Next steps\n- Merged next step";
+    private static final String CONDENSED = """
+            ### Decisions
+            - Merged decisions
+
+            ### Open questions and errors
+            None.
+
+            ### Next steps
+            - Merged next step""";
 
     /** The first segment's fact, with the identifiers a reworded fact would lose. */
     private static final String FACT = "Ticket JF-999 is at https://example.com/a?b=1&c=2, after commit 76781a2.";

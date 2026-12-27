@@ -188,8 +188,16 @@ class SkillVersionManagerTest extends UnitTest {
     void ensureVersionNeverLandsInsideABlockScalarDescription() {
         var input = "---\nname: x\ndescription: >-\n  line one\n  line two\nicon: z\n---\n# body";
         var result = callEnsureVersion(input, "1.2.3");
-        assertEquals("---\nname: x\ndescription: >-\n  line one line two\nmetadata:\n  jclaw-icon: z\n"
-                + "  version: \"1.2.3\"\n---\n# body", result);
+        assertEquals("""
+                ---
+                name: x
+                description: >-
+                  line one line two
+                metadata:
+                  jclaw-icon: z
+                  version: "1.2.3"
+                ---
+                # body""", result);
         assertEquals("line one line two", SkillLoader.parseSkillContent(result, null).description(),
                 "the stamped frontmatter must still parse its description");
     }

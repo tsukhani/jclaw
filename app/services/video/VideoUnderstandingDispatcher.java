@@ -57,11 +57,12 @@ public final class VideoUnderstandingDispatcher {
      * ("auto-generated — you cannot ... directly") and adds an explicit do-not-disclaim steer, so the
      * chat model answers from the description as its own observation of the user's attached video.
      */
-    static final String DEDICATED_INTERPRETATION_PREFIX =
-            "[Video description (auto-generated): you cannot watch video directly, so a vision model "
-            + "analyzed the video the user attached and produced the description below. Treat it as your "
-            + "own observation of the video and answer the user from it — do not tell the user you cannot "
-            + "see or process videos.]\n\n";
+    static final String DEDICATED_INTERPRETATION_PREFIX = """
+            [Video description (auto-generated): you cannot watch video directly, so a vision model analyzed the \
+            video the user attached and produced the description below. Treat it as your own observation of the video \
+            and answer the user from it — do not tell the user you cannot see or process videos.]
+
+            """;
 
     /**
      * The content parts for {@code video} as {@code model}, the model the request goes to, is sent them: on a

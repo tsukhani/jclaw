@@ -431,8 +431,11 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
                 provider, cb, "low", 0, new AtomicBoolean(false), trace, turnUsage,
                 collectedImages, "web", new ConversationSink(convo));
 
-        assertEquals("Partial here...\n\n*[Response was truncated before the next tool call could complete. "
-                + "Try breaking the task into smaller steps.]*", result);
+        assertEquals("""
+                Partial here...
+
+                *[Response was truncated before the next tool call could complete. Try breaking the task into smaller \
+                steps.]*""", result);
         assertEquals(2, streamingServer.getRequestCount(), "the continuation, then one resend");
         streamingServer.takeRequest();
         var resend = streamingServer.takeRequest().getBody().utf8();

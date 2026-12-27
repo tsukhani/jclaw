@@ -895,8 +895,10 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     }
 
     private static String shortenedLine(int length, String handle) {
-        return String.format(Locale.ROOT, "\n[message shortened: %,d characters, the middle left out; "
-                + "call ccr_retrieve(\"%s\") for the full text]\n", length, handle);
+        return String.format(Locale.ROOT, """
+
+                [message shortened: %,d characters, the middle left out; call ccr_retrieve("%s") for the full text]
+                """, length, handle);
     }
 
     private static String handleIn(String preview) {

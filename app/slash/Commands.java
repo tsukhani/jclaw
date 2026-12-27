@@ -1058,8 +1058,11 @@ public final class Commands {
                     .formatted(result.rowsLeft()));
         }
         if (result.rowsSkipped() > 0) {
-            text.append(("\n\n%d of the oldest messages could not be summarized and are left out: they hold no "
-                    + "message from you to end a summary on.").formatted(result.rowsSkipped()));
+            text.append("""
+
+
+                    %d of the oldest messages could not be summarized and are left out: they hold no message from you \
+                    to end a summary on.""".formatted(result.rowsSkipped()));
         }
         return text.toString();
     }

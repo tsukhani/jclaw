@@ -1216,8 +1216,12 @@ class ApiAgentsControllerTest extends FunctionalTest {
         var text = JsonParser.parseString(getContent(GET("/api/agents/" + id + "/prompt-text?channelType=web")))
                 .getAsJsonObject();
 
-        assertEquals("\n## Skills Not Offered\nThese installed skills are not offered until a value they need is set."
-                + " gamma-presenter needs GAMMA_API_KEY: add it in the skill's Secrets panel on the Skills page.\n",
+        assertEquals("""
+
+                ## Skills Not Offered
+                These installed skills are not offered until a value they need is set. gamma-presenter needs \
+                GAMMA_API_KEY: add it in the skill's Secrets panel on the Skills page.
+                """,
                 text.get("withheldSkills").getAsString());
         assertFalse(text.get("text").getAsString().contains("GAMMA_API_KEY"), "the system prompt never holds it");
     }

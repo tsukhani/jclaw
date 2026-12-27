@@ -141,8 +141,10 @@ class ToolImageTurnTest extends UnitTest {
     private static final String CAPTION = "A blue square in the corner of a red field.";
     private static final String PICTURE_CAPTION = "A red bicycle leaning on a brick wall";
     private static final String PRIMARY_DOWN = "The model is unavailable";
-    private static final String CLIP_SUMMARY = "Video summary (duration 00:00:04, 2 frames sampled):\n"
-            + "[00:00:00] A test pattern\n[00:00:02] A test pattern";
+    private static final String CLIP_SUMMARY = """
+            Video summary (duration 00:00:04, 2 frames sampled):
+            [00:00:00] A test pattern
+            [00:00:02] A test pattern""";
     private static final String AUDIO = ",\"supportsAudio\":true";
     private static final String VIDEO = ",\"supportsVideo\":true";
     /** Holds the system prompt and the turn's question, and not {@link #EARLIER_ANSWER} beside them. */
@@ -156,10 +158,12 @@ class ToolImageTurnTest extends UnitTest {
     private static final byte[] CLIP = {0, 0, 0, 24, 'f', 't', 'y', 'p'};
     private static final String VIDEO_MODEL = "jf1041/describer";
     private static final String WATERFALL = "A waterfall cascades into a green pool.";
-    private static final String DESCRIBED = "[Video description (auto-generated): you cannot watch video directly, so a "
-            + "vision model analyzed the video the user attached and produced the description below. Treat it as your "
-            + "own observation of the video and answer the user from it — do not tell the user you cannot see or "
-            + "process videos.]\n\n";
+    private static final String DESCRIBED = """
+            [Video description (auto-generated): you cannot watch video directly, so a vision model analyzed the \
+            video the user attached and produced the description below. Treat it as your own observation of the video \
+            and answer the user from it — do not tell the user you cannot see or process videos.]
+
+            """;
     private static final String TRANSCRIPT = "Meet me at the harbor at noon.";
 
     private interface Responder {

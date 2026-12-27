@@ -69,8 +69,12 @@ class PersonaFileApprovalsTest extends TransactionalUnitTest {
 
         var prompt = assemble(agent);
 
-        assertTrue(prompt.contains("\n[SOUL.md has changes that wait for the operator's approval; the approved version"
-                + " follows.]\n\nBe kind.\n"), prompt);
+        assertTrue(prompt.contains("""
+
+                [SOUL.md has changes that wait for the operator's approval; the approved version follows.]
+
+                Be kind.
+                """), prompt);
         assertFalse(prompt.contains("stranger"), prompt);
     }
 
@@ -85,8 +89,10 @@ class PersonaFileApprovalsTest extends TransactionalUnitTest {
 
         var prompt = assemble(agent);
 
-        assertTrue(prompt.contains("\n[IDENTITY.md has changes that wait for the operator's approval; until then it is"
-                + " left out.]\n"), prompt);
+        assertTrue(prompt.contains("""
+
+                [IDENTITY.md has changes that wait for the operator's approval; until then it is left out.]
+                """), prompt);
         assertFalse(prompt.contains("Mallory"), prompt);
     }
 

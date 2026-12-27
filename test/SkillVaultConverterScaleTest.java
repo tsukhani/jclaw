@@ -29,8 +29,14 @@ import static services.SkillVaultConverter.SECRET;
 class SkillVaultConverterScaleTest extends UnitTest {
 
     private static final String HEAD = "---\nname: probe\ndescription: d\n---\n# Probe\n";
-    private static final String SECTION = "\n## Secrets\n\nThe operator adds these in this skill's Secrets panel on the"
-            + " agent that uses it. An agent cannot.\n\n```secrets\n";
+    private static final String SECTION = """
+
+            ## Secrets
+
+            The operator adds these in this skill's Secrets panel on the agent that uses it. An agent cannot.
+
+            ```secrets
+            """;
     private static final String PEM = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----";
     private static final int VALUES = 30_000;
     private static final int FEWER = VALUES / 8;

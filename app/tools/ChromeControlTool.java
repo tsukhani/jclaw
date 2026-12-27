@@ -530,8 +530,11 @@ public class ChromeControlTool implements ToolRegistry.Tool {
         }, ARG_QUERY);
     }
 
-    private static final String MODEL_FAILED_NOTE = "Note: the find model did not answer, so these are plain word "
-            + "matches and may miss what you meant. Try read, or a shorter query of words the page uses.\n\n";
+    private static final String MODEL_FAILED_NOTE = """
+            Note: the find model did not answer, so these are plain word matches and may miss what you meant. Try \
+            read, or a shorter query of words the page uses.
+
+            """;
 
     /** The model's answer, or none: {@code modelFailed} says the model was asked and could not answer. */
     private record ModelFind(@Nullable String text, boolean modelFailed) {}

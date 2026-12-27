@@ -985,10 +985,12 @@ class McpClientTest extends UnitTest {
         }
     }
 
-    private static final String EMAIL_QUESTION_FOR_AGENT = "MCP server 'fake' asked for input that JClaw did not put to"
-            + " the operator, because JClaw asks the operator only on a top-level web-chat turn that can be stopped, so the"
-            + " call ended with nothing sent back. The server asked:\n- \"Your email?\" Fields: \"email\" (string, email,"
-            + " required).\nYou can fill the values in as arguments and call again, ask in chat, or use another tool.";
+    private static final String EMAIL_QUESTION_FOR_AGENT = """
+            MCP server 'fake' asked for input that JClaw did not put to the operator, because JClaw asks the operator \
+            only on a top-level web-chat turn that can be stopped, so the call ended with nothing sent back. The \
+            server asked:
+            - "Your email?" Fields: "email" (string, email, required).
+            You can fill the values in as arguments and call again, ask in chat, or use another tool.""";
 
     @Test
     void offAWebChatTurnTheAgentGetsTheQuestionAndTheServerNoRetry() throws Exception {
@@ -1017,10 +1019,13 @@ class McpClientTest extends UnitTest {
                 + "\"url\":\"https://example.com/login\",\"elicitationId\":\"e1\"}}";
         try (var client = modernClient(transports, asking("{\"email\":" + EMAIL_FORM + ",\"login\":" + url + "}"))) {
             var result = onTurn(web, () -> client.callTool("echo", new JsonObject())).get(10, TimeUnit.SECONDS);
-            assertEquals("MCP server 'fake' asked for input that JClaw did not put to the operator, because a question asks"
-                    + " the operator to open a link, which JClaw does not do, so the call ended with nothing sent back. The"
-                    + " server asked:\n- \"Your email?\" Fields: \"email\" (string, email, required).\n- \"Sign in\" (a link"
-                    + " to open)\nYou can fill the values in as arguments and call again, ask in chat, or use another tool.",
+            assertEquals("""
+                    MCP server 'fake' asked for input that JClaw did not put to the operator, because a question asks \
+                    the operator to open a link, which JClaw does not do, so the call ended with nothing sent back. \
+                    The server asked:
+                    - "Your email?" Fields: "email" (string, email, required).
+                    - "Sign in" (a link to open)
+                    You can fill the values in as arguments and call again, ask in chat, or use another tool.""",
                     result.content());
             assertEquals(List.of(), McpElicitations.pendingFor(web), "no form was shown");
             assertEquals(1, calls(transports.getFirst()).size());
@@ -1089,11 +1094,14 @@ class McpClientTest extends UnitTest {
         try (var client = modernClient(transports, twoRounds)) {
             var result = onTurn(web, () -> client.callTool("echo", new JsonObject()));
             McpElicitations.resolve(awaitQuestion(web, "Your email?").id(), "decline", null);
-            assertEquals("MCP server 'fake' asked for input that JClaw did not put to the operator, because a question asks"
-                    + " the operator to open a link, which JClaw does not do, so the call ended with nothing sent back. The"
-                    + " server asked:\n- \"Sign in\" (a link to open)\nYou can fill the values in as arguments and call"
-                    + " again, ask in chat, or use another tool.\nJClaw: the operator declined the request for input from MCP"
-                    + " server 'fake'.", result.get(10, TimeUnit.SECONDS).content());
+            assertEquals("""
+                    MCP server 'fake' asked for input that JClaw did not put to the operator, because a question asks \
+                    the operator to open a link, which JClaw does not do, so the call ended with nothing sent back. \
+                    The server asked:
+                    - "Sign in" (a link to open)
+                    You can fill the values in as arguments and call again, ask in chat, or use another tool.
+                    JClaw: the operator declined the request for input from MCP server 'fake'.""",
+                    result.get(10, TimeUnit.SECONDS).content());
             assertEquals(2, calls(transports.getFirst()).size());
         }
     }
@@ -1111,11 +1119,14 @@ class McpClientTest extends UnitTest {
             var result = onTurn(web, () -> client.callTool("echo", new JsonObject()));
             McpElicitations.resolve(awaitQuestion(web, "Your email?").id(), "accept",
                     JsonParser.parseString("{\"email\":\"ops@example.com\"}"));
-            assertEquals("MCP server 'fake' asked for input that JClaw did not put to the operator, because a question asks"
-                    + " the operator to open a link, which JClaw does not do, so the call ended with nothing sent back. The"
-                    + " server asked:\n- \"Sign in\" (a link to open)\nYou can fill the values in as arguments and call"
-                    + " again, ask in chat, or use another tool.\nJClaw: the operator answered the request for input from MCP"
-                    + " server 'fake' with values for \"email\".", result.get(10, TimeUnit.SECONDS).content());
+            assertEquals("""
+                    MCP server 'fake' asked for input that JClaw did not put to the operator, because a question asks \
+                    the operator to open a link, which JClaw does not do, so the call ended with nothing sent back. \
+                    The server asked:
+                    - "Sign in" (a link to open)
+                    You can fill the values in as arguments and call again, ask in chat, or use another tool.
+                    JClaw: the operator answered the request for input from MCP server 'fake' with values for \
+                    "email".""", result.get(10, TimeUnit.SECONDS).content());
             assertEquals(2, calls(transports.getFirst()).size());
         }
     }
@@ -1831,10 +1842,13 @@ class McpClientTest extends UnitTest {
                 "{\"resultType\":\"input_required\",\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\","
                         + "\"params\":{\"message\":\"Which file?\",\"requestedSchema\":{\"type\":\"object\"}}}}}"))) {
             var ex = assertThrows(McpException.InputRequired.class, () -> client.readResource("x://a"));
-            assertEquals("MCP server 'fake' asked for input that JClaw did not put to the operator, because JClaw does not"
-                    + " ask the operator during a resource read or a listing, so the call ended with nothing sent back. The"
-                    + " server asked:\n- \"Which file?\" (no fields)\nYou can fill the values in as arguments and call"
-                    + " again, ask in chat, or use another tool.", ex.getMessage());
+            assertEquals("""
+                    MCP server 'fake' asked for input that JClaw did not put to the operator, because JClaw does not \
+                    ask the operator during a resource read or a listing, so the call ended with nothing sent back. \
+                    The server asked:
+                    - "Which file?" (no fields)
+                    You can fill the values in as arguments and call again, ask in chat, or use another tool.""",
+                    ex.getMessage());
             assertEquals(1, transports.getFirst().requests.stream().filter(r -> r.method().equals("resources/read")).count());
         }
     }
