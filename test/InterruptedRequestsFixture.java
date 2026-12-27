@@ -15,8 +15,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
-import static org.awaitility.Awaitility.await;
-
 /** A web conversation's Interrupted list, as earlier stops filled it, and a database that refuses to shorten it. */
 public final class InterruptedRequestsFixture {
 
@@ -96,7 +94,7 @@ public final class InterruptedRequestsFixture {
     public record RowLock(Connection connection, long session) {
         /** Waits until a statement of another session waits on this lock, as H2 reports it; fails after 30 s. */
         public void awaitWaitedOn() {
-            await().atMost(Duration.ofSeconds(30)).until(() -> waiting() > 0);
+            AwaitFixture.await().atMost(Duration.ofSeconds(30)).until(() -> waiting() > 0);
         }
 
         private long waiting() throws SQLException {

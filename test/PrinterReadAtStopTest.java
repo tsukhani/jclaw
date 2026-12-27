@@ -86,7 +86,7 @@ class PrinterReadAtStopTest extends UnitTest {
                     }
                     var asking = Thread.ofVirtual().start(() -> ask(request, limitMs));
                     // OkHttp connects on a platform thread of its own, and only those are in getAllStackTraces.
-                    org.awaitility.Awaitility.await().atMost(20, TimeUnit.SECONDS).until(() -> questioned != null && Stream.concat(
+                    AwaitFixture.await().atMost(20, TimeUnit.SECONDS).until(() -> questioned != null && Stream.concat(
                             Stream.of(questioned.getStackTrace()),
                             Thread.getAllStackTraces().values().stream().flatMap(Stream::of))
                             .anyMatch(f -> f.getClassName().equals("sun.nio.ch.NioSocketImpl") && f.getMethodName().equals("park")

@@ -18,8 +18,6 @@ import services.Tx;
 import java.time.Duration;
 import java.util.List;
 
-import static org.awaitility.Awaitility.await;
-
 /** JCLAW-1298: a reply in the thread under a post JClaw delivered. */
 class SlackThreadReplyTest extends UnitTest {
 
@@ -198,7 +196,7 @@ class SlackThreadReplyTest extends UnitTest {
             try {
                 SlackInbound.dispatchEvent(binding, threadReply(dm, "why?"));
 
-                await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                AwaitFixture.await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                         assertTrue(slack.texts().contains(HeldModel.REPLY), "the turn never answered: " + slack.texts()));
                 Long conversationId = Tx.run(() -> {
                     Conversation found = Conversation.find("agent.id = ?1 AND channelType = ?2 AND peerId = ?3",
@@ -206,7 +204,7 @@ class SlackThreadReplyTest extends UnitTest {
                     return found == null ? null : found.id;
                 });
                 assertNotNull(conversationId, "the turn ran in the owner's DM conversation");
-                await().atMost(Duration.ofSeconds(30)).until(() -> !ConversationQueue.isBusy(conversationId));
+                AwaitFixture.await().atMost(Duration.ofSeconds(30)).until(() -> !ConversationQueue.isBusy(conversationId));
                 assertEquals(1, model.calls.get(), "the turn reached the model once");
                 assertEquals(Boolean.valueOf(storedReadOutsideContent(conversationId)),
                         markWhenCalled.of(conversationId), "the mark is in place before the model runs");

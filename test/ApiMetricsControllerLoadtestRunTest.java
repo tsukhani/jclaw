@@ -36,8 +36,6 @@ import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
-import static org.awaitility.Awaitility.await;
-
 /**
  * End-to-end success path of POST /api/metrics/loadtest in mock mode: the
  * controller enables the in-process mock provider, LoadTestRunner drives real
@@ -387,7 +385,7 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
 
         assertEquals(200, response.status.intValue(), getContent(response));
         // The run's own requests to the chat routes may still be closing their transactions.
-        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+        AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
                 assertEquals(before, pool.getActiveConnections(), "connections still checked out"));
     }
 

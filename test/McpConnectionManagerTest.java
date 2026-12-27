@@ -82,8 +82,6 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import static org.awaitility.Awaitility.await;
-
 /**
  * End-to-end test for {@link McpConnectionManager} with a real Node-based
  * MCP fixture server. Exercises the full chain: seed an mcp_server row →
@@ -1465,7 +1463,7 @@ class McpConnectionManagerTest extends UnitTest {
                 logged -> {
                     McpConnectionManager.connect(held.server());
                     letAnswer(held);
-                    await().atMost(Duration.ofSeconds(20)).until(() -> loggedConnected(logged, name));
+                    AwaitFixture.await().atMost(Duration.ofSeconds(20)).until(() -> loggedConnected(logged, name));
                 });
 
         assertEquals(List.of(connected), events.stream().map(EventLogger.Captured::message).toList());
@@ -1620,7 +1618,7 @@ class McpConnectionManagerTest extends UnitTest {
         try (var http = modernHttp(true, seen, (id, _) -> toolsListing(id, null, "a"), (id, _) -> sse(ackEvent(id)).build())) {
             name = connectHttp("reopen", http);
             awaitState(name, McpServer.Status.CONNECTED, 10);
-            await().atMost(Duration.ofSeconds(5)).until(() -> count(seen, "subscriptions/listen") >= 2);
+            AwaitFixture.await().atMost(Duration.ofSeconds(5)).until(() -> count(seen, "subscriptions/listen") >= 2);
             // A lower bound only: load can lengthen the wait, never shorten it.
             var gap = listenGapsMillis(seen).getFirst();
             assertTrue(gap >= 400, "the reopen came " + gap + " ms after the first listen, inside the 400 ms backoff");
@@ -1645,7 +1643,7 @@ class McpConnectionManagerTest extends UnitTest {
                 .throttleBody(ackEvent(id).length(), 50, TimeUnit.MILLISECONDS).build())) {
             name = connectHttp("hangup", http);
             awaitState(name, McpServer.Status.CONNECTED, 10);
-            await().atMost(Duration.ofSeconds(5)).until(() -> count(seen, "subscriptions/listen") >= 4);
+            AwaitFixture.await().atMost(Duration.ofSeconds(5)).until(() -> count(seen, "subscriptions/listen") >= 4);
             // Lower bounds only: load can lengthen a wait, never shorten it.
             var gaps = listenGapsMillis(seen).subList(0, 3);
             var backoffs = List.of(150L, 300L, 600L);
@@ -2688,7 +2686,7 @@ class McpConnectionManagerTest extends UnitTest {
                 e -> e.category().equals("MCP_CONNECT") && e.message().contains("'" + name + "'"),
                 logged -> {
                     letAnswer(held);
-                    await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+                    AwaitFixture.await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
                         assertEquals(List.of(false, true), alive(held), "the first connect's process, then the edit's");
                         assertTrue(loggedConnected(logged, name), "the edit's connect logged it connected");
                     });
@@ -2750,7 +2748,7 @@ class McpConnectionManagerTest extends UnitTest {
                 _ -> {
                     assertThrows(Exception.class, () -> McpConnectionManager.callTool(name, "die", new JsonObject()));
                     // The teardown logs the line, then sets lastError.
-                    await().atMost(Duration.ofSeconds(10))
+                    AwaitFixture.await().atMost(Duration.ofSeconds(10))
                             .untilAsserted(() -> assertEquals(reason, McpConnectionManager.lastError(name)));
                 });
 

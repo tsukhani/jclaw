@@ -4,7 +4,6 @@ import mcp.McpConnectionManager;
 import models.Agent;
 import models.McpServer;
 import models.Message;
-import org.awaitility.Awaitility;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -362,7 +361,7 @@ class McpConnectStopTest extends UnitTest {
         // Twenty-one lines: the twenty attempts and the turn-off, or, at any other limit, a line in their place.
         var lines = connectLines(server.name, live -> {
             McpConnectionManager.connect(server);
-            Awaitility.await().atMost(Duration.ofSeconds(30)).until(() -> live.size() >= 21);
+            AwaitFixture.await().atMost(Duration.ofSeconds(30)).until(() -> live.size() >= 21);
         });
 
         var attempt = "MCP server '" + server.name + "' connect attempt %d failed: " + LOGGED_ERROR;
@@ -386,7 +385,7 @@ class McpConnectStopTest extends UnitTest {
 
         var lines = connectLines(server.name, live -> alerts.addAll(alertsNaming(server.name, () -> {
             McpConnectionManager.connect(server);
-            Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> turnedOffLogged(live));
+            AwaitFixture.await().atMost(Duration.ofSeconds(20)).until(() -> turnedOffLogged(live));
         })));
 
         var masked = "stdio EOF (exit 1)\nrefused [redacted]";
@@ -410,7 +409,7 @@ class McpConnectStopTest extends UnitTest {
         // A cancelled future would end boot's wait for the other servers early.
         assertNull(future.get(10, TimeUnit.SECONDS), "resolved by the failure, not cancelled by the turn-off");
         assertTrue(McpConnectionManager.awaitFirstConnects(List.of(future), Duration.ofSeconds(1)));
-        Awaitility.await().atMost(Duration.ofSeconds(20))
+        AwaitFixture.await().atMost(Duration.ofSeconds(20))
                 .untilAsserted(() -> assertFalse(enabled(server), "control: JClaw turned the server off"));
     }
 

@@ -29,8 +29,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-import static org.awaitility.Awaitility.await;
-
 /**
  * JCLAW-165: a voice note appended to a conversation goes to the transcription engine on a thread of its own, its
  * pending transcript completes with the engine's text, and that text is saved on its attachment's row; an engine that
@@ -99,7 +97,7 @@ class AppendedVoiceNoteTranscriptTest extends UnitTest {
 
         var logged = EventLogger.captureMatchingForTest(e -> "transcription".equals(e.category()), _ -> {
             appendVoiceNote();
-            await().atMost(Duration.ofSeconds(10)).until(() -> transcript().isDone());
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> transcript().isDone());
         });
 
         assertEquals("", transcript().join());

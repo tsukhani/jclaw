@@ -41,8 +41,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-import static org.awaitility.Awaitility.await;
-
 /**
  * JF-715: each conversation row says how many questions wait on the operator in it, a coding run's request to edit
  * JClaw's own files or an MCP server's form alike, and when the soonest lapses, read from the server's state on every
@@ -197,7 +195,7 @@ class ApiConversationsWaitingTest extends FunctionalTest {
                 + " edit JClaw's own files, so no coding run started.", reply.get(10, TimeUnit.SECONDS));
         assertEquals("{\"action\":\"cancel\"}", answer.get(10, TimeUnit.SECONDS).response().toString());
         assertEquals(NONE, mark(listed(a)));
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(4, heard.size(), heard.toString()));
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(4, heard.size(), heard.toString()));
         assertEquals(List.of("codingrun.jclawedit 1 until 2026-12-21T09:05:00Z",
                 "mcp.elicitation 2 until 2026-12-21T09:05:00Z"), heard.subList(0, 2));
         // Stop closes each on a thread of its own, so the two closes and what each found come in no set order.
@@ -301,7 +299,7 @@ class ApiConversationsWaitingTest extends FunctionalTest {
     }
 
     private void awaitMark(long conversationId, String expected) {
-        await().pollInSameThread().atMost(Duration.ofSeconds(10))
+        AwaitFixture.await().atMost(Duration.ofSeconds(10))
                 .untilAsserted(() -> assertEquals(expected, mark(listed(conversationId))));
     }
 
@@ -348,6 +346,6 @@ class ApiConversationsWaitingTest extends FunctionalTest {
 
     /** The question events heard for {@code a}, in order; a close a timer or Stop makes goes out on a thread of its own. */
     private void awaitHeard(String... expected) {
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(List.of(expected), heard));
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(List.of(expected), heard));
     }
 }

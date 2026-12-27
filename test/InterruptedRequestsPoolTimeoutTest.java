@@ -14,12 +14,11 @@ import java.lang.reflect.InvocationTargetException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
-
-import static org.awaitility.Awaitility.await;
 
 /**
  * The stop's drop of the interrupted requests past twenty, when the pool has no connection to give it (JF-1382). The
@@ -63,7 +62,7 @@ public class InterruptedRequestsPoolTimeoutTest extends UnitTest {
         timeoutField.setLong(running, 250);
         try {
             // Every connection the pool can make is the test's, so none comes back to the drop while it waits.
-            await().until(() -> {
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> {
                 try {
                     held.add(pool.getConnection());
                 } catch (SQLException _) {

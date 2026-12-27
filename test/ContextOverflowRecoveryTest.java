@@ -79,8 +79,6 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
-import static org.awaitility.Awaitility.await;
-
 /**
  * A provider's refusal of a request longer than its context window: the fallback first, then one
  * trimmed retry per turn, then the context-window message — on the sync loop, the streaming
@@ -1401,7 +1399,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var builds = EventLogger.captureMatchingForTest(e -> e.message().startsWith("The request for " + fallbackName),
                 _ -> {
                     turn.set(stream(convo));
-                    await().atMost(Duration.ofSeconds(60)).until(() -> turn.get().terminated.getCount() == 0);
+                    AwaitFixture.await().atMost(Duration.ofSeconds(60)).until(() -> turn.get().terminated.getCount() == 0);
                 });
 
         var harness = turn.get();

@@ -93,7 +93,6 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -2551,7 +2550,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         args.addProperty("command", command);
         ShellExecTool.callWithSentinelGraceForTest(FIXTURE_GRACE, () -> Tx.run(() -> ToolContext.withScope(null, null,
                 () -> new ShellExecTool().execute(args.toString(), Agent.findByName(agent)))));
-        return await(command + " starting sleep " + seconds).atMost(Duration.ofSeconds(10))
+        return AwaitFixture.await().alias(command + " starting sleep " + seconds).atMost(Duration.ofSeconds(10))
                 .until(() -> ProcessHandle.allProcesses()
                         .filter(h -> h.info().command().map(c -> c.endsWith("/sleep")).orElse(false)
                                 && h.info().arguments().map(a -> List.of(a).equals(List.of(seconds))).orElse(false))
@@ -2562,7 +2561,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     /** Stops {@code process} and what it started, as the operator's Stop does, then waits for it to be gone. */
     private static void stopTheMainAgents(ProcessHandle process) {
         BackgroundProcesses.terminate(process);
-        await("pid " + process.pid() + " stopping").atMost(Duration.ofSeconds(10)).until(() -> !process.isAlive());
+        AwaitFixture.await().alias("pid " + process.pid() + " stopping").atMost(Duration.ofSeconds(10)).until(() -> !process.isAlive());
     }
 
     /** {@code response} as {@code "<status> <code> <message>"}, or its status and body where it carries no refusal. */

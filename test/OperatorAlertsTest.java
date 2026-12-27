@@ -51,8 +51,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
-import static org.awaitility.Awaitility.await;
-
 /**
  * JCLAW-1279: what reaches the operator's alert channel when unattended work fails, and what does
  * not. The breaker decisions are driven directly, each test on a breaker name of its own, so only
@@ -1909,7 +1907,7 @@ class OperatorAlertsTest extends UnitTest {
 
     /** The conversation's contents once one of its messages is {@code text}; the send delivers on a thread of its own. */
     private static List<String> contentsOnceItHolds(long conversationId, String text) {
-        return await().atMost(Duration.ofSeconds(10)).until(() -> contents(conversationId), held -> held.contains(text));
+        return AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> contents(conversationId), held -> held.contains(text));
     }
 
     @Test
