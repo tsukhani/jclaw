@@ -56,7 +56,9 @@ telemetry sites are the `McpConnectionManager` shape again: the three delegating
 appears on the two `buildTransport` methods, which
 are annotated `@MustBeClosed` *and* suppressed: the checker does not treat a `yield` from a
 switch block arm as a return position (a plain `->` arm it does), so the suppression silences
-the body while the contract still binds every caller.
+the body while the contract still binds every caller. A new suppression also needs its line in
+`archunit_store/gate-suppressions`, added only with the operator's yes: `GateSuppressionConformanceTest`
+fails one the store does not list (JF-1577).
 
 **To widen it.** `services.scanners.ScannerHttpClient.send` returns a fresh `okhttp3.Response`
 whose Javadoc already tells callers to close it in try-with-resources, and is the strongest

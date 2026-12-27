@@ -81,4 +81,6 @@ follow that shape. Prefer it — a `resolvedX()` throws where a suppression woul
 **Suppressions.** `@SuppressWarnings("NullAway")` with a one-line reason, and rare — one exists
 today (`SkillLoader.parseSkillFile`), recording an invariant the checker cannot follow: a path
 whose parent every caller guarantees. Note that NullAway does not analyse a suppressed method's
-body at all, so a nullness contract on one is unverified by construction.
+body at all, so a nullness contract on one is unverified by construction. A new suppression also needs its line in
+`archunit_store/gate-suppressions`, added only with the operator's yes: `GateSuppressionConformanceTest`
+fails one the store does not list (JF-1577).
