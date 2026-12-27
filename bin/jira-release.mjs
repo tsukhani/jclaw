@@ -2,7 +2,8 @@
 // Records a release in Jira for /deploy: the tickets a range of commits ships, the release as their Fix Version, and
 // Done for those still in Review (JF-462). Closes a ticket no commit names, with its reason, drops one that delivered
 // nothing out of what Jira counts as delivered (JF-555), audits which tickets are out of step with main (JF-504),
-// gives tickets their story points (JF-1415), and moves a ticket to To Do, In Progress or Review (JF-1582).
+// gives tickets their story points (JF-1415), moves a ticket to To Do, In Progress or Review (JF-1582), and lists the
+// checks the shipped tickets' landing comments leave unverified (JF-1583).
 // Contract and exit codes: bin/README.md.
 
 import { spawnSync } from "node:child_process";
@@ -27,6 +28,7 @@ const MOVES = new Map([["to do", "To Do"], ["11", "To Do"], ["in progress", "In 
 const DONE = new Set(["done", "31"]);
 const USAGE = "give tickets <from> <to>, record <vX.Y.Z> <YYYY-MM-DD> <description> [<key>…], done <vX.Y.Z> <key>…, "
   + "close <key> <reason>, drop <key> <reason>, move <key> <To Do|In Progress|Review>, audit [<from>], "
+  + "unverified <from> [<to>], "
   + "or estimate <key>=<points>… on 1, 2, 3, 5, 8 or 13";
 const PAGE = 100;
 
@@ -324,13 +326,124 @@ async function audit(call, { from, keys }) {
   return { code: 0, lines: [`Every ticket named since ${from} is in Review, and every ticket in Review is named since then.`] };
 }
 
+/** The headings the landing form in docs/agents/worktrees.md fixes, to the list each one's bullets go to. */
+const SECTIONS = new Map([["unverified", "checks"], ["settled", "settled"]]);
+const NONE = /^(?:none|nothing|n\/a)\.?$/i;
+const MENTION = /\bunverified\b|\bnot (?:yet |been )?(?:verified|run|tested|checked|confirmed)\b|\bstill open\b|\bto be confirmed\b/i;
+const plain = (text) => text.replace(/[*_+{}]/g, "").trim();
+
+/** A heading's rank and words: h1. to h6., or a line that is bold and nothing else, which ranks below them. */
+function headingOf(line) {
+  const h = /^\s*h([1-6])\.\s*(.*)$/i.exec(line);
+  const text = h ? h[2] : /^\s*\*(?!\s)([^*]+)\*\s*:?\s*$/.exec(line)?.[1];
+  return text === undefined ? null : { rank: h ? Number(h[1]) : 7, text, name: plain(text).replace(/[\s:.]+$/, "").toLowerCase() };
+}
+
+/**
+ * What a comment in wiki markup leaves unverified. checks and settled hold the items under those headings, each an
+ * array of its own text and its nested bullets'. A line there that is no bullet is an item too, so nothing written
+ * under the heading is dropped but a bare "None.". outside holds the lines elsewhere that say something was not
+ * verified. answered is whether the Unverified heading had anything under it, "None." included.
+ */
+export function unverifiedIn(body) {
+  const found = { checks: [], settled: [], outside: [], answered: false };
+  let section = null;
+  let rank = 0;
+  let item = null;
+  let fenced = false;
+  for (const line of body.split(/\r?\n/)) {
+    // A quoted block may show the form itself, so nothing in one is a heading or a bullet.
+    const quoted = fenced;
+    if ((line.match(/\{(?:noformat|code)(?::[^}]*)?\}/g)?.length ?? 0) % 2 === 1) fenced = !fenced;
+    const heading = quoted ? null : headingOf(line);
+    if (heading && (!section || heading.rank <= rank || SECTIONS.has(heading.name))) {
+      section = SECTIONS.get(heading.name) ?? null;
+      rank = heading.rank;
+      item = null;
+      if (section) continue;
+    }
+    if (!section) {
+      if (MENTION.test(line)) found.outside.push(line.trim());
+      continue;
+    }
+    const text = (heading?.text ?? line).trim();
+    if (text === "") {
+      if (!quoted) item = null;
+      continue;
+    }
+    const bullet = quoted ? null : /^([*#-]+)\s+(\S.*)$/.exec(text);
+    if (bullet && item && bullet[1].length > item.depth) {
+      item.lines.push(bullet[2]);
+    } else if (item && !bullet && !heading) {
+      item.lines[item.lines.length - 1] += ` ${text}`;
+    } else {
+      item = { depth: bullet ? bullet[1].length : 0, lines: [bullet ? bullet[2] : text] };
+      found[section].push(item);
+    }
+  }
+  found.answered = found.checks.length > 0;
+  for (const list of SECTIONS.values()) {
+    found[list] = found[list].map((i) => i.lines).filter((lines) => lines.length > 1 || !NONE.test(plain(lines[0])));
+  }
+  return found;
+}
+
+/** Up to 200 characters of a line, around its words that say something was not verified. */
+function aroundMention(line) {
+  const start = Math.max(0, line.search(MENTION) - 100);
+  const end = start + 200;
+  return `${start > 0 ? "…" : ""}${line.slice(start, end)}${end < line.length ? "…" : ""}`;
+}
+
+/**
+ * Lists what the range's tickets leave unverified, for /deploy's checklist, and changes nothing. It never judges a
+ * check settled, only prints the comment that says so, since that names the evidence to read and is not it (JF-462).
+ * A ticket whose comments carry no Unverified heading is named for an agent to read, so none passes unseen.
+ */
+async function unverified(call, { from, to, keys }) {
+  const open = [];
+  const clear = [];
+  const unread = [];
+  for (const key of keys) {
+    const issue = await call("GET", `/rest/api/2/issue/${key}?fields=status,issuelinks,comment`);
+    if (issue.status !== 200) return { code: 2, lines: [`Jira answered ${issue.status} for ${key}`] };
+    const { status, issuelinks = [], comment: { comments = [], total = 0 } = {} } = issue.json().fields ?? {};
+    const read = comments.map(({ id, body }) => ({ id, ...unverifiedIn(body) }));
+    const marks = status?.name === "Review" ? [] : [status?.name];
+    if (total > comments.length) marks.push(`Jira gave ${comments.length} of its ${total} comments`);
+    else if (comments.length === 0) marks.push("no comments");
+    const named = marks.length > 0 ? `${key} (${marks.join(", ")})` : key;
+    if (total > comments.length || !read.some((c) => c.answered)) {
+      unread.push(named);
+      continue;
+    }
+    // A later landing comment may repeat what is still open, word for word.
+    const checks = new Map(read.flatMap((c) => c.checks).map((lines) => [lines.join("\n"), lines]));
+    const notes = [
+      ...read.flatMap((c) => c.settled.map((lines) => `  Comment ${c.id} calls settled: ${lines.join(" ")}`)),
+      ...read.flatMap((c) => c.outside.map((line) => `  Comment ${c.id} says elsewhere: ${aroundMention(line)}`)),
+    ];
+    if (checks.size === 0 && notes.length === 0) {
+      clear.push(named);
+      continue;
+    }
+    const linked = issuelinks.map((l) => l.outwardIssue ?? l.inwardIssue).filter((i) => i && i.fields?.status?.name !== "Done");
+    open.push(named, ...[...checks.values()].flatMap(([head, ...nested]) => [`  * ${head}`, ...nested.map((n) => `    ** ${n}`)]),
+      ...notes, ...linked.map((i) => `  Open linked ticket: ${i.key} ${i.fields?.summary}`));
+  }
+  const lines = [`Read ${keys.length} ticket${keys.length === 1 ? "" : "s"} of ${from}..${to}.`, ...open];
+  if (clear.length > 0) lines.push(`Nothing left unverified: ${clear.join(", ")}`);
+  if (unread.length > 0) lines.push(`No Unverified heading, so read these yourself: ${unread.join(", ")}`);
+  return { code: 0, lines };
+}
+
 function subjectsOf(cwd, revisions) {
   const log = spawnSync("git", ["log", "--format=%s", ...revisions], { cwd, encoding: "utf8" });
   return log.status === 0 ? { subjects: log.stdout.split("\n") }
     : { error: `git log ${revisions.join(" ")} failed: ${log.stderr.trim()}` };
 }
 
-// What close, drop and audit read from git before Jira is asked: a refusal or a failure as a result, else what they need.
+// What close, drop, audit and unverified read from git before Jira is asked: a refusal or a failure as a result, else what they need.
 function fromGit(command, rest, cwd) {
   if (command === "close" || command === "drop") {
     // Branches and their remote copies, not the stash or other refs: a commit on a branch is work that ships.
@@ -347,13 +460,14 @@ function fromGit(command, rest, cwd) {
     if (tag.status !== 0) return { result: { code: 2, lines: [`no version tag to start from: ${tag.stderr.trim()}`] } };
     from = tag.stdout.trim();
   }
-  const log = subjectsOf(cwd, [`${from}..HEAD`]);
+  const to = rest[1] ?? "HEAD";
+  const log = subjectsOf(cwd, [`${from}..${to}`]);
   if (log.error) return { result: { code: 2, lines: [log.error] } };
-  return { range: { from, keys: ticketKeys(log.subjects) } };
+  return { range: { from, to, keys: ticketKeys(log.subjects) } };
 }
 
 /**
- * 0 when everything asked was done or audit found everything in step, 1 when close or drop refused, audit listed a
+ * 0 when everything asked was done or read, or audit found everything in step, 1 when close or drop refused, audit listed a
  * ticket or estimate left one as it was, 2 when an argument was malformed, move was asked for Done, or git or Jira
  * refused or could not be asked.
  */
@@ -371,6 +485,7 @@ export async function run(args, { configPath, cwd }) {
   const closeArgs = command === "close" && keyAndReason;
   const dropArgs = command === "drop" && keyAndReason;
   const auditArgs = command === "audit" && rest.length <= 1;
+  const unverifiedArgs = command === "unverified" && (rest.length === 1 || rest.length === 2);
   const pairs = rest.map((arg) => ESTIMATE.exec(arg)).map((m) => m && [m[1], Number(m[2])]);
   const estimateArgs = command === "estimate" && pairs.length > 0 && pairs.every((p) => p && SCALE.has(p[1]));
   // The words after the key are one status, so an unquoted In Progress reads as the quoted one.
@@ -382,10 +497,10 @@ export async function run(args, { configPath, cwd }) {
       + "drop <key> <reason> when it delivered nothing."] };
   }
   const target = MOVES.get(asked);
-  if (!recordArgs && !doneArgs && !closeArgs && !dropArgs && !auditArgs && !estimateArgs && !target) {
+  if (!recordArgs && !doneArgs && !closeArgs && !dropArgs && !auditArgs && !unverifiedArgs && !estimateArgs && !target) {
     return { code: 2, lines: [USAGE] };
   }
-  const { result, range } = closeArgs || dropArgs || auditArgs ? fromGit(command, rest, cwd) : {};
+  const { result, range } = closeArgs || dropArgs || auditArgs || unverifiedArgs ? fromGit(command, rest, cwd) : {};
   if (result) return result;
   let jira;
   try {
@@ -401,6 +516,7 @@ export async function run(args, { configPath, cwd }) {
     if (closeArgs) return await close(call, rest);
     if (estimateArgs) return await estimate(call, pairs);
     if (target) return await move(call, rest[0], target);
+    if (unverifiedArgs) return await unverified(call, range);
     return await (dropArgs ? drop(call, rest) : audit(call, range));
   } catch (error) {
     return { code: 2, lines: [`Jira could not be asked: ${error.message}`] };

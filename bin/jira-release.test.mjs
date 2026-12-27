@@ -10,12 +10,13 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { jiraFrom, ticketKeys } from "./jira-release.mjs";
+import { jiraFrom, ticketKeys, unverifiedIn } from "./jira-release.mjs";
 
 const SCRIPT = join(resolve(dirname(fileURLToPath(import.meta.url))), "jira-release.mjs");
 const TOKEN = "stand-in-token-123";
 const USAGE = "give tickets <from> <to>, record <vX.Y.Z> <YYYY-MM-DD> <description> [<key>…], done <vX.Y.Z> <key>…, "
   + "close <key> <reason>, drop <key> <reason>, move <key> <To Do|In Progress|Review>, audit [<from>], "
+  + "unverified <from> [<to>], "
   + "or estimate <key>=<points>… on 1, 2, 3, 5, 8 or 13\n";
 
 test("the keys are the JF tickets the subjects name, each once, in number order", () => {
@@ -180,7 +181,8 @@ test("a malformed argument or a config without the server answers 2 without aski
       ["record", "v1.0.21", "17-11-2026", "d"], ["record", "v1.0.21", "2026-11-17", " "], ["record", "v1.0.21", "2026-11-17"],
       [...RECORD, "jf-1"], ["tickets", "v1.0.20"], ["undo", "JF-1"], ["close"], ["close", "JF-1"], ["close", "JF-1", " "],
       ["close", "JCLAW-12", "a duplicate"], ["close", "JF-1", "a", "duplicate"], ["drop"], ["drop", "JF-1"],
-      ["drop", "JF-1", " "], ["drop", "JCLAW-12", "a duplicate"], ["drop", "JF-1", "a", "duplicate"], ["audit", "v1.0.20", "HEAD"]]) {
+      ["drop", "JF-1", " "], ["drop", "JCLAW-12", "a duplicate"], ["drop", "JF-1", "a", "duplicate"], ["audit", "v1.0.20", "HEAD"],
+      ["unverified"], ["unverified", "v1.0.20", "HEAD", "JF-1"]]) {
       deepStrictEqual(await cli(args, config), { code: 2, stdout: "", stderr: USAGE }, args.join(" "));
     }
     strictEqual(seen.length, 0);
@@ -780,3 +782,153 @@ test("move answers 2 for a key Jira does not know, a status it cannot read, and 
       deepStrictEqual(calls(seen), [`GET /rest/api/2/issue/JF-25${MOVE_READ}`]);
     });
   });
+
+const comment = (...lines) => lines.join("\n");
+const CHECKED = "{{land}} ran {{check}} and {{check-arch}}.";
+const nothing = { checks: [], settled: [], outside: [], answered: false };
+
+test("the landing form reads as no check for None. and as one check per bullet, whatever precedes the heading", () => {
+  deepStrictEqual(unverifiedIn(comment("h3. Landed on main: {{f5bbb7b88}}", "", "* *D1:* the step takes the newest jar.", "", CHECKED,
+    "", "h3. Unverified", "", "None.")), { ...nothing, answered: true });
+  deepStrictEqual(unverifiedIn(comment("h3. Landed on main: {{5e6c03ef9}}", "", "* *S2:* 19 descriptions rewritten.", "** nested",
+    "", CHECKED, "", "h3. Unverified", "", "* A new session's skill listing. No new session was opened.")),
+  { ...nothing, checks: [["A new session's skill listing. No new session was opened."]], answered: true });
+});
+
+test("the heading counts at any level, in bold, in any case and with a colon", () => {
+  for (const heading of ["h3. Unverified", "h1. Unverified", "h4. Unverified", "h3. UNVERIFIED", "h3. unverified:", "H3. Unverified",
+    "h3. *Unverified*", "h3. *Unverified:*", "*Unverified*", "*Unverified:*", "*unverified*:", " h3.  Unverified ", "h3. Unverified\r"]) {
+    deepStrictEqual(unverifiedIn(comment(CHECKED, heading, "* A real upgrade.", "* NixOS.")),
+      { ...nothing, checks: [["A real upgrade."], ["NixOS."]], answered: true }, heading);
+    deepStrictEqual(unverifiedIn(comment(heading, "None.")), { ...nothing, answered: true }, heading);
+  }
+});
+
+test("a comment that says so in any other way answers nothing, and the line that says it is kept", () => {
+  for (const line of ["h3. Not verified", "h3. Left unverified", "h3. Still not verified", "h3. Unverified on Linux", "*Unverified:* the NFS run.",
+    "* *Unverified:* the six live-browser classes.", "x86_64 Linux was not run.", "* The badge is not yet verified.", "It has not been tested.",
+    "The upgrade is still open.", "The time is to be confirmed."]) {
+    deepStrictEqual(unverifiedIn(comment("h3. Landed on main", line, "* NixOS.")), { ...nothing, outside: [line] }, line);
+  }
+  deepStrictEqual(unverifiedIn(comment("h3. Landed on main", "All 12 tests pass.")), nothing);
+  deepStrictEqual(unverifiedIn(""), nothing);
+});
+
+test("a heading with nothing under it answers nothing, and None. beside a check does not hide it", () => {
+  for (const body of ["h3. Unverified", "h3. Unverified\n\n", "h3. Unverified\n\nh3. Decisions\n* We kept the list."]) {
+    deepStrictEqual(unverifiedIn(body), nothing, body);
+  }
+  for (const none of ["None.", "none", "* None.", "_None._", "*None.*", "Nothing.", "N/A"]) {
+    deepStrictEqual(unverifiedIn(`h3. Unverified\n${none}`), { ...nothing, answered: true }, none);
+  }
+  deepStrictEqual(unverifiedIn(comment("h3. Unverified", "None on macOS.", "", "* NixOS.", "* None.")),
+    { ...nothing, checks: [["None on macOS."], ["NixOS."]], answered: true });
+});
+
+test("a wrapped line and a nested bullet stay with their check, and text that is no bullet is a check too", () => {
+  deepStrictEqual(unverifiedIn(comment("h3. Unverified", "* A kernel older than 5.8,", "Rocky Linux 8's own among them.", "** 4.18", "wrapped",
+    "*** 4.18.0", "** 5.4", "* NixOS.", "- A dash.", "# A number.")).checks,
+  [["A kernel older than 5.8, Rocky Linux 8's own among them.", "4.18 wrapped", "4.18.0", "5.4"], ["NixOS."], ["A dash."], ["A number."]]);
+  deepStrictEqual(unverifiedIn(comment("h3. Unverified", "The NFS run", "waits for a host.", "", "*On Linux:*", "* As root.",
+    "h4. On Windows", "* The folder check.")).checks,
+  [["The NFS run waits for a host."], ["On Linux:", "As root."], ["On Windows", "The folder check."]]);
+});
+
+test("the section ends at a heading of its own rank or above, and a bold one at the next bold line", () => {
+  for (const next of ["h3. Decisions", "h2. Decisions"]) {
+    deepStrictEqual(unverifiedIn(comment("h3. Unverified", "* NixOS.", next, "* We kept the list.")).checks, [["NixOS."]], next);
+  }
+  deepStrictEqual(unverifiedIn(comment("*Unverified*", "* NixOS.", "", "*Decisions:*", "* We kept the list.")).checks, [["NixOS."]]);
+});
+
+test("the heading twice in one comment gives the checks of both, and Settled is a list of its own", () => {
+  deepStrictEqual(unverifiedIn(comment("h3. Unverified", "* NixOS.", "h3. Decisions", "* We kept the list.", "h3. Unverified", "* A real upgrade.")),
+    { ...nothing, checks: [["NixOS."], ["A real upgrade."]], answered: true });
+  deepStrictEqual(unverifiedIn(comment("h3. Settled", "* NixOS: 12 tests passed, not run as root.")),
+    { ...nothing, settled: [["NixOS: 12 tests passed, not run as root."]] });
+});
+
+test("a quoted block is no heading and no bullet, so a comment that shows the form does not answer", () => {
+  for (const tag of ["{noformat}", "{code}", "{code:none}"]) {
+    const close = tag.replace(":none", "");
+    deepStrictEqual(unverifiedIn(comment("The form:", tag, "h3. Unverified", "", "None.", close)), { ...nothing, outside: ["h3. Unverified"] }, tag);
+    deepStrictEqual(unverifiedIn(comment("h3. Unverified", "* Run this:", tag, "* a", "", "h3. b", close, "* NixOS.")).checks,
+      [[`Run this: ${tag} * a h3. b ${close}`], ["NixOS."]], tag);
+  }
+  deepStrictEqual(unverifiedIn(comment("Ran {noformat}gradlew test --rerun{noformat}.", "h3. Unverified", "* NixOS.")).checks, [["NixOS."]]);
+});
+
+const UNVERIFIED_READ = "?fields=status,issuelinks,comment";
+const relates = (key, status, summary) => ({ type: { name: "Relates" }, outwardIssue: { key, fields: { summary, status: { name: status } } } });
+/** A Jira stub for unverified: each ticket's status, links and comment bodies, numbered from 101 in the order given. */
+const landedJira = (tickets) => (method, url) => {
+  const ticket = tickets[url.match(/JF-\d+/)[0]];
+  if (!ticket) return [404];
+  const { status = "Review", links = [], bodies = [], total = bodies.length } = ticket;
+  return [200, { fields: { status: { name: status }, issuelinks: links,
+    comment: { comments: bodies.map((body, i) => ({ id: String(101 + i), body })), total } } }];
+};
+
+test("unverified prints each check of the range's tickets with what else its comments and links say, and only reads", async () => {
+  const jira = landedJira({
+    "JF-20": { bodies: ["h3. Unverified\n* A real upgrade.\n** From v1.0.\n* NixOS.", "h3. Unverified\n* NixOS.\n* Windows.",
+      "h3. Settled\n* A real upgrade: the run saved in docs/spikes/live-checks/."],
+    links: [relates("JF-30", "To Do", "Run it on NixOS"), relates("JF-31", "Done", "An old one"),
+      { type: { name: "Blocks" }, inwardIssue: { key: "JF-32", fields: { summary: "A blocker", status: { name: "Review" } } } }] },
+    "JF-21": { bodies: [`Built.\n\nh3. Not verified\n* x86_64.`, "h3. Unverified\n\nNone."] },
+    "JF-22": { bodies: ["h3. Unverified\n\nNone."] },
+    "JF-23": { bodies: ["Landed. The live run was not done, and is unverified."] },
+    "JF-24": { status: "Done", bodies: ["Landed."] },
+    "JF-25": { status: "To Do" },
+    "JF-26": { bodies: ["h3. Unverified\n\nNone."], total: 2 },
+  });
+  await withJira(jira, async ({ config, seen }) => {
+    await inRepo(async ({ repo, commit, tag }) => {
+      commit("feat: the old release's work (JF-19)");
+      tag("v1.0.20");
+      commit("feat: a story (JF-20, JF-21)", "The body names JF-17, which is not shipped here.");
+      for (const n of [22, 23, 24, 25, 26]) commit(`fix: a fix (JF-${n})`);
+      tag("v1.0.21");
+      commit("fix: the next release's (JF-40)");
+      deepStrictEqual(await cli(["unverified", "v1.0.20", "v1.0.21"], config, repo), { code: 0, stderr: "", stdout: comment(
+        "Read 7 tickets of v1.0.20..v1.0.21.",
+        "JF-20", "  * A real upgrade.", "    ** From v1.0.", "  * NixOS.", "  * Windows.",
+        "  Comment 103 calls settled: A real upgrade: the run saved in docs/spikes/live-checks/.",
+        "  Open linked ticket: JF-30 Run it on NixOS", "  Open linked ticket: JF-32 A blocker",
+        "JF-21", "  Comment 101 says elsewhere: h3. Not verified",
+        "Nothing left unverified: JF-22",
+        "No Unverified heading, so read these yourself: JF-23, JF-24 (Done), JF-25 (To Do, no comments), "
+          + "JF-26 (Jira gave 1 of its 2 comments)", "") });
+      deepStrictEqual(calls(seen), [20, 21, 22, 23, 24, 25, 26].map((n) => `GET /rest/api/2/issue/JF-${n}${UNVERIFIED_READ}`));
+      strictEqual(seen.every((s) => s.auth === `Bearer ${TOKEN}`), true);
+    });
+  });
+});
+
+test("unverified reads up to HEAD when given no end, and clips a long line around the words it was kept for", async () => {
+  const long = `${"a".repeat(150)} not run ${"b".repeat(150)}`;
+  await withJira(landedJira({ "JF-40": { bodies: [`${long}\nh3. Unverified\nNone.`] } }), async ({ config }) => {
+    await inRepo(async ({ repo, commit, tag }) => {
+      tag("v1.0.21");
+      deepStrictEqual(await cli(["unverified", "v1.0.21"], config, repo), { code: 0, stderr: "", stdout: "Read 0 tickets of v1.0.21..HEAD.\n" });
+      commit("fix: the next release's (JF-40)");
+      deepStrictEqual(await cli(["unverified", "v1.0.21"], config, repo), { code: 0, stderr: "", stdout: comment(
+        "Read 1 ticket of v1.0.21..HEAD.", "JF-40", `  Comment 101 says elsewhere: …${"a".repeat(99)} not run ${"b".repeat(92)}…`, "") });
+    });
+  });
+});
+
+test("unverified answers 2 and prints no list when Jira refuses a ticket or git cannot read the range", async () => {
+  await withJira(landedJira({ "JF-20": { bodies: ["h3. Unverified\n* NixOS."] } }), async ({ config, seen }) => {
+    await inRepo(async ({ repo, commit, tag }) => {
+      tag("v1.0.20");
+      commit("feat: a story (JF-20, JF-404)");
+      deepStrictEqual(await cli(["unverified", "v1.0.20"], config, repo), { code: 2, stdout: "", stderr: "Jira answered 404 for JF-404\n" });
+      seen.length = 0;
+      const bad = await cli(["unverified", "v9.9.9", "HEAD"], config, repo);
+      strictEqual(bad.code, 2);
+      strictEqual(bad.stderr.startsWith("git log v9.9.9..HEAD failed: "), true, bad.stderr);
+      strictEqual(seen.length, 0);
+    });
+  });
+});

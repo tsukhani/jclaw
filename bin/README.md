@@ -39,7 +39,7 @@ trees. Nothing here ships in a `play dist` tarball.
 | `audit-args.test.mjs` | Tests of `/test-audit`'s planner (`.claude/audit/test-plan.mjs`) and of how the four audit workflows read their args: `node --test bin/audit-args.test.mjs` |
 | `session-tokens.mjs` | Where a Claude Code session's tokens went, read from its transcript, for `/agent-setup-audit` and `/session-retro` — see below |
 | `session-tokens.test.mjs` | Its tests: `node --test bin/session-tokens.test.mjs` |
-| `jira-release.mjs` | Records a release in Jira for `/deploy`: the tickets it ships, the release as their Fix Version, Done; closes a ticket no commit names, audits which are out of step, gives tickets their story points, and moves one to In Progress or Review — see below |
+| `jira-release.mjs` | Records a release in Jira for `/deploy`: the tickets it ships, the release as their Fix Version, Done; closes a ticket no commit names, audits which are out of step, gives tickets their story points, moves one to In Progress or Review, and lists the checks the shipped tickets leave unverified — see below |
 | `jira-release.test.mjs` | Its tests: `node --test bin/jira-release.test.mjs` |
 | `playwright-chromium.mjs` | Whether the Chromium build the Java Playwright pins is installed, for `./jclaw.sh test`'s live-browser gate — see below |
 | `playwright-chromium.test.mjs` | Its tests, the gate's lines among them: `node --test bin/playwright-chromium.test.mjs` |
@@ -595,6 +595,7 @@ node bin/jira-release.mjs done v1.0.21 JF-453 JF-462               # each in Rev
 node bin/jira-release.mjs close JF-411 "Research complete."         # work done with no commit: the reason, then Done
 node bin/jira-release.mjs drop JF-412 "Folded into JF-410."         # nothing delivered: close, then out of every count
 node bin/jira-release.mjs audit                                    # the tickets out of step since the last v* tag
+node bin/jira-release.mjs unverified v1.0.20 <REL>                 # the checks the range's tickets leave open; HEAD by default
 node bin/jira-release.mjs estimate JF-238=1 JF-245=5               # story points, on 1, 2, 3, 5, 8 or 13
 node bin/jira-release.mjs move JF-453 "In Progress"                # or Review, or To Do: one line, never Done
 ```
@@ -625,6 +626,17 @@ range's subjects name that is not in Review (To Do, In Progress, Done with no re
 Jira), and each JF ticket in Review the range does not name, whether a release already carries it or not. A Done
 ticket a release carries may be named again by a follow-up commit. `/release-check` runs it and reports what it lists.
 
+`unverified` lists what the tickets a range names leave unverified, for the one checklist ticket `/deploy` files per
+release (JF-1583), and changes nothing. It reads each ticket's comments for the `h3. Unverified` heading that
+[docs/agents/worktrees.md](../docs/agents/worktrees.md) fixes, at any level, in bold, in any case or with a colon, and
+prints each bullet once under its ticket, with its nested bullets. Text under the heading that is no bullet is printed
+too: only a bare `None.`, `Nothing.` or `N/A` means none is left. Below them come the bullets of a later `h3. Settled`,
+each line elsewhere in the comments that says something was not verified, and the ticket's linked tickets that are not
+Done. It never takes a check off its list because a comment calls it settled, since `/deploy` must read the evidence
+that comment names. The last line names the tickets no comment of which has that heading, or has it with nothing under
+it, and any whose comments Jira did not give in full: an agent reads those itself, so a forgotten heading hides nothing.
+A ticket not in Review carries its status.
+
 `estimate` gives each `<key>=<points>` ticket its story points, on the scale the project's estimates use (1, 2, 3, 5,
 8, 13), through the board's estimation endpoint: Story Points is on no edit screen, so the Jira connection's update
 cannot set it (JF-1415). It leaves an estimate already there, since re-estimating is the operator's call, and an epic,
@@ -639,11 +651,11 @@ tokens a move. It reads only the ticket's status, and it never takes one to Done
 
 It calls Jira's REST API with the `JIRA_URL` and `JIRA_PERSONAL_TOKEN` of the `jira-confluence` MCP server in
 `~/.claude.json` (`JCLAW_CLAUDE_JSON` names another file), so it holds no secret of its own, and it never prints the
-token. That server's own create-version call fails on this Jira. Exit 0 did everything asked, or found everything in
-step. Exit 1 is `close` or `drop` refusing, with Jira not asked, `audit` listing a ticket, or `estimate` leaving one
-as it was. Exit 2 means a malformed argument, a `move` to Done, a range or branches git cannot read, no `v*` tag for
-`audit` to start from, a config without the server, or a refusal from Jira, which stops the run after the lines for
-what it did.
+token. That server's own create-version call fails on this Jira. Exit 0 did everything asked, listed what is
+unverified, or found everything in step. Exit 1 is `close` or `drop` refusing, with Jira not asked, `audit` listing a
+ticket, or `estimate` leaving one as it was. Exit 2 means a malformed argument, a `move` to Done, a range or branches
+git cannot read, no `v*` tag for `audit` to start from, a config without the server, or a refusal from Jira, which
+stops the run after the lines for what it did, except that `unverified` then prints no list at all.
 
 ## policy-guard.mjs
 
