@@ -9,10 +9,12 @@ import java.text.BreakIterator;
 import java.text.StringCharacterIterator;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.IntStream;
 
 /**
  * One paragraph's styled text, with a font and an advance width for every character, broken into
@@ -449,15 +451,15 @@ final class InlineText {
         }
         var bidi = new Bidi(text.substring(s, e), rightToLeft ? Bidi.DIRECTION_RIGHT_TO_LEFT : Bidi.DIRECTION_LEFT_TO_RIGHT);
         var levels = new ArrayList<Byte>();
-        for (int r = 0; r < bidi.getRunCount(); r++) {
+        IntStream.range(0, bidi.getRunCount()).forEach(r -> {
             int before = pieces.size();
             int level = bidi.getRunLevel(r);
             split(s + bidi.getRunStart(r), s + bidi.getRunLimit(r), level % 2 == 1, pieces);
-            for (int k = before; k < pieces.size(); k++) levels.add((byte) level);
-        }
+            levels.addAll(Collections.nCopies(pieces.size() - before, (byte) level));
+        });
         var ordered = pieces.toArray();
         var levelArray = new byte[levels.size()];
-        for (int k = 0; k < levelArray.length; k++) levelArray[k] = levels.get(k);
+        IntStream.range(0, levelArray.length).forEach(k -> levelArray[k] = levels.get(k));
         Bidi.reorderVisually(levelArray, 0, ordered, 0, ordered.length);
         var visual = new ArrayList<Piece>(ordered.length);
         for (var o : ordered) visual.add((Piece) o);

@@ -6,6 +6,7 @@ import utils.SsrfGuard;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -70,12 +71,8 @@ public final class PrintTargetGuard {
         if (saved.matches(host, port)) {
             return Verdict.ALLOWED;
         }
-        for (var printer : discovered) {
-            if (host.equalsIgnoreCase(printer.host()) && port == printer.port()) {
-                return Verdict.ALLOWED;
-            }
-        }
-        return Verdict.UNVETTED;
+        return discovered.stream().anyMatch(printer -> host.equalsIgnoreCase(printer.host()) && port == printer.port())
+                ? Verdict.ALLOWED : Verdict.UNVETTED;
     }
 
     /**
@@ -107,14 +104,9 @@ public final class PrintTargetGuard {
 
     private static boolean resolvesIntoAForbiddenRange(String host) {
         try {
-            for (var addr : InetAddress.getAllByName(host)) {
-                if (SsrfGuard.isBlockedForProvider(addr)) {
-                    return true;
-                }
-            }
+            return Arrays.stream(InetAddress.getAllByName(host)).anyMatch(SsrfGuard::isBlockedForProvider);
         } catch (UnknownHostException _) {
-            // Not a refusal — see isForbiddenDestination.
+            return false; // Not a refusal — see isForbiddenDestination.
         }
-        return false;
     }
 }

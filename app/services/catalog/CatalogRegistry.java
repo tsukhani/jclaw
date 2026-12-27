@@ -37,11 +37,7 @@ public final class CatalogRegistry {
     /** Resolve a catalog by id, defaulting to the first (static) catalog when the
      *  id is null/unknown. */
     public static Catalog byId(@Nullable String id) {
-        if (id != null && !id.isBlank()) {
-            for (var c : CATALOGS) {
-                if (c.id().equals(id)) return c;
-            }
-        }
-        return CATALOGS.getFirst();
+        if (id == null || id.isBlank()) return CATALOGS.getFirst();
+        return CATALOGS.stream().filter(c -> c.id().equals(id)).findFirst().orElseGet(CATALOGS::getFirst);
     }
 }

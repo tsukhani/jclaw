@@ -116,10 +116,8 @@ public final class IppClient {
         // rather than from a fixed list of three: the options came from the
         // printer, so anything it announced must be sendable — otherwise choosing
         // a tray in Settings changes nothing, which is worse than not offering it.
-        var template = new ArrayList<Attribute<?>>();
-        for (var option : effectiveOptions(job, options).entrySet()) {
-            template.add(toJobAttribute(option.getKey(), option.getValue()));
-        }
+        var template = effectiveOptions(job, options).entrySet().stream()
+                .<Attribute<?>>map(option -> toJobAttribute(option.getKey(), option.getValue())).toList();
         if (!template.isEmpty()) {
             groups.add(AttributeGroup.groupOf(Tag.jobAttributes, template));
         }

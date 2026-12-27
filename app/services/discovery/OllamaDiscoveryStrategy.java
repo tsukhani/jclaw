@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 /**
  * Ollama Tier 1 path (JCLAW-118). Uses the richer {@code /api/tags} +
@@ -126,9 +127,8 @@ public final class OllamaDiscoveryStrategy implements DiscoveryStrategy {
             var futures = modelIds.stream()
                     .map(id -> executor.submit(() -> fetchShow(showUrl, apiKey, id)))
                     .toList();
-            for (int i = 0; i < futures.size(); i++) {
-                collectShowResult(futures.get(i), modelIds.get(i), results);
-            }
+            IntStream.range(0, futures.size())
+                    .forEach(i -> collectShowResult(futures.get(i), modelIds.get(i), results));
         }
         return results;
     }

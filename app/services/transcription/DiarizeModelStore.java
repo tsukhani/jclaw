@@ -10,6 +10,8 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Settings-facing status/provisioning for the on-device diarization weights:
@@ -71,14 +73,14 @@ public final class DiarizeModelStore extends ModelPrefetchStore<DiarizeModelStor
         var repos = new LinkedHashSet<String>();
         repos.add(PYANNOTE_REPO);
         repos.add(serRepo);
-        var out = new LinkedHashMap<String, Status>();
         var uv = UvProbe.current();
         if (!uv.available()) {
             var reason = "on-device diarization requires the 'uv' launcher on PATH: "
                     + uv.reason();
-            for (var r : repos) out.put(r, new Status(State.UNAVAILABLE, 0, null, reason));
-            return out;
+            return repos.stream().collect(Collectors.toMap(Function.identity(),
+                    _ -> new Status(State.UNAVAILABLE, 0, null, reason), (_, last) -> last, LinkedHashMap::new));
         }
+        var out = new LinkedHashMap<String, Status>();
         try {
             var body = new DiarizeSidecarClient().models(String.join(",", repos));
             var status = JsonParser.parseString(body).getAsJsonObject().getAsJsonObject("status");

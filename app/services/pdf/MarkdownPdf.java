@@ -54,6 +54,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Renders a flexmark document to PDF with PDFBox: headings, paragraphs with inline styles and links,
@@ -749,11 +750,9 @@ public final class MarkdownPdf {
     }
 
     private static List<List<CellLine>> rowLines(List<Cell> row, float[] widths) {
-        var lines = new ArrayList<List<CellLine>>();
-        for (int c = 0; c < widths.length; c++) {
-            lines.add(c < row.size() ? cellLines(row.get(c), widths[c] - 2 * CELL_PAD_X) : List.of());
-        }
-        return lines;
+        return IntStream.range(0, widths.length)
+                .mapToObj(c -> c < row.size() ? cellLines(row.get(c), widths[c] - 2 * CELL_PAD_X) : List.<CellLine>of())
+                .toList();
     }
 
     private static float rowHeight(List<List<CellLine>> lines) {
@@ -789,12 +788,12 @@ public final class MarkdownPdf {
         var natural = new float[columns];
         var minimum = new float[columns];
         for (var row : rows) {
-            for (int c = 0; c < row.size(); c++) {
+            IntStream.range(0, row.size()).forEach(c -> {
                 for (var part : row.get(c).parts()) {
                     natural[c] = Math.max(natural[c], width(part, false) + 2 * CELL_PAD_X);
                     minimum[c] = Math.max(minimum[c], width(part, true) + 2 * CELL_PAD_X);
                 }
-            }
+            });
         }
         float naturalSum = 0;
         float minimumSum = 0;
@@ -851,7 +850,7 @@ public final class MarkdownPdf {
         var out = new ArrayList<CellLine>();
         for (var part : cell.parts()) {
             if (part instanceof InlineText text) {
-                for (var line : text.lines(width)) out.add(new TextLine(text, line));
+                out.addAll(text.lines(width).stream().map(line -> new TextLine(text, line)).toList());
             } else if (part instanceof Picture picture) {
                 float scale = Math.clamp(Math.min(width / picture.width(),
                         (PdfCanvas.pageHeight() - 2 * CELL_PAD_Y) / picture.height()), 0f, 1f);

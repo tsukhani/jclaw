@@ -2,6 +2,7 @@ package services.scrape;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -279,9 +280,6 @@ public final class BlockClassifier {
     }
 
     private static boolean containsAny(String haystack, String[] needles) {
-        for (var n : needles) {
-            if (haystack.contains(n)) return true;
-        }
-        return false;
+        return Arrays.stream(needles).anyMatch(haystack::contains);
     }
 }

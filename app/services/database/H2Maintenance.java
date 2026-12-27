@@ -30,6 +30,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -561,8 +562,8 @@ public final class H2Maintenance {
 
     /** True when a {@code memory-graph/}-relative entry name could land outside the graph directory. */
     private static boolean unsafeGraphEntry(String relative) {
-        for (var segment : relative.split("/", -1)) {
-            if (segment.equals("..") || segment.contains("\\")) return true;
+        if (Arrays.stream(relative.split("/", -1)).anyMatch(segment -> segment.equals("..") || segment.contains("\\"))) {
+            return true;
         }
         try {
             if (relative.startsWith("/") || Path.of(relative).isAbsolute()) return true;
@@ -613,12 +614,7 @@ public final class H2Maintenance {
         if (!Files.isRegularFile(script)) {
             throw new IOException("Recover produced no " + script.getFileName());
         }
-        var produced = new ArrayList<String>();
-        for (var name : listNames(dataDir)) {
-            if (!before.contains(name)) {
-                produced.add(name);
-            }
-        }
+        var produced = listNames(dataDir).stream().filter(name -> !before.contains(name)).toList();
 
         var damaged = DATA_FILE + ".damaged-" + stamp;
         Files.move(dataFile, dataDir.resolve(damaged));
@@ -734,12 +730,8 @@ public final class H2Maintenance {
             var names = new TreeSet<String>(reference.keySet());
             names.addAll(createdTables.stream().filter(t -> !t.startsWith("INFORMATION_SCHEMA.")).toList());
             names.addAll(stagedByTable.keySet());
-            var out = new ArrayList<TableResult>();
-            for (var name : names) {
-                out.add(new TableResult(name, reference.get(name), stagedByTable.getOrDefault(name, 0L),
-                        restoredByTable.getOrDefault(name, 0L)));
-            }
-            return List.copyOf(out);
+            return names.stream().map(name -> new TableResult(name, reference.get(name),
+                    stagedByTable.getOrDefault(name, 0L), restoredByTable.getOrDefault(name, 0L))).toList();
         }
 
         long unrecoveredRows() {

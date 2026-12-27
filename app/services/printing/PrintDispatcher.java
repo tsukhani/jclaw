@@ -222,12 +222,10 @@ public final class PrintDispatcher {
         }
         // Options beyond the three JClaw interprets are equally lost on raw/LPD;
         // reporting only sides and color would understate what was dropped.
-        for (var e : options.entrySet()) {
-            if (!e.getKey().equals("sides") && !e.getKey().equals("print-color-mode")
-                    && !e.getKey().equals("media")) {
-                parts.add(e.getKey() + "=" + e.getValue());
-            }
-        }
+        parts.addAll(options.entrySet().stream()
+                .filter(e -> !e.getKey().equals("sides") && !e.getKey().equals("print-color-mode")
+                        && !e.getKey().equals("media"))
+                .map(e -> e.getKey() + "=" + e.getValue()).toList());
         return parts.isEmpty() ? null : String.join(", ", parts);
     }
 

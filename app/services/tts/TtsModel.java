@@ -1,6 +1,6 @@
 package services.tts;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -66,20 +66,13 @@ public enum TtsModel {
 
     public static Optional<TtsModel> byId(String id) {
         if (id == null) return Optional.empty();
-        for (var m : values()) {
-            if (m.id.equals(id)) return Optional.of(m);
-        }
-        return Optional.empty();
+        return Arrays.stream(values()).filter(m -> m.id.equals(id)).findFirst();
     }
 
     /** Models served by {@code engine}, in declaration order (the Settings
      *  dropdown order). The first entry is the engine's safe default. */
     public static List<TtsModel> forEngine(TtsEngine engine) {
-        var out = new ArrayList<TtsModel>();
-        for (var m : values()) {
-            if (m.engine == engine) out.add(m);
-        }
-        return out;
+        return Arrays.stream(values()).filter(m -> m.engine == engine).toList();
     }
 
     /** The default model for an engine when {@code tts.<engine>.model} is unset. */

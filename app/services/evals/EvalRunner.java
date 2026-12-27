@@ -5,7 +5,6 @@ import com.google.gson.JsonParseException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,10 +52,7 @@ public final class EvalRunner {
      * Capture, which does put a model behind each case, fans out in {@link EvalFanOut}.
      */
     public static EvalReport run(EvalSuite suite, Responder responder) {
-        var results = new ArrayList<EvalReport.CaseResult>(suite.cases().size());
-        for (var testCase : suite.cases()) {
-            results.add(score(testCase, responder));
-        }
+        var results = suite.cases().stream().map(testCase -> score(testCase, responder)).toList();
         return new EvalReport(suite.id(), suite.fingerprint(), results);
     }
 

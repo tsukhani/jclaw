@@ -212,9 +212,7 @@ public final class ScrapeJobService {
 
     private static List<Long> idsIn(ScrapeJob.State state) {
         List<ScrapeJob> jobs = ScrapeJob.find("state = ?1 ORDER BY id", state).fetch();
-        var ids = new ArrayList<Long>(jobs.size());
-        for (var job : jobs) ids.add(job.id);
-        return ids;
+        return jobs.stream().map(job -> job.id).toList();
     }
 
     private static boolean requeue(Long id) {

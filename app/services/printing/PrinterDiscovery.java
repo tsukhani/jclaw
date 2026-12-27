@@ -15,6 +15,7 @@ import java.net.Socket;
 import java.net.SocketException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -75,12 +76,8 @@ public final class PrinterDiscovery {
         // in parallel, instead of costing interfaces × types × timeout.
         // Wall clock is one timeout, not two: close() costs a further ~2s of its own
         // and is detached (see closeDetached), which is what keeps that true.
-        var tasks = new ArrayList<Callable<List<DiscoveredPrinter>>>();
-        for (var address : addresses) {
-            for (var protocol : PrintProtocol.values()) {
-                tasks.add(() -> browse(address, protocol, timeout));
-            }
-        }
+        var tasks = addresses.stream().flatMap(address -> Arrays.stream(PrintProtocol.values())
+                .<Callable<List<DiscoveredPrinter>>>map(protocol -> () -> browse(address, protocol, timeout))).toList();
 
         var found = new LinkedHashMap<String, DiscoveredPrinter>();
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {

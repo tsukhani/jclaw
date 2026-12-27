@@ -12,6 +12,7 @@ import utils.HttpKeys;
 import utils.SsrfGuard;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -166,10 +167,7 @@ public final class LeaderboardRanker {
     }
 
     private static boolean hasAnyPrefix(String s, String[] prefixes) {
-        for (var p : prefixes) {
-            if (s.startsWith(p)) return true;
-        }
-        return false;
+        return Arrays.stream(prefixes).anyMatch(s::startsWith);
     }
 
     static void applyRankings(List<Map<String, Object>> models, List<String> rankings) {

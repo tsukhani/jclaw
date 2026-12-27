@@ -4,6 +4,7 @@ import org.jspecify.annotations.Nullable;
 import services.ConfigService;
 
 import java.net.URI;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -52,10 +53,7 @@ public record OtelConfig(boolean enabled,
 
         static @Nullable Protocol parse(@Nullable String raw) {
             if (raw == null || raw.isBlank()) return HTTP_PROTOBUF;
-            for (var p : values()) {
-                if (p.wire.equalsIgnoreCase(raw.trim())) return p;
-            }
-            return null;
+            return Arrays.stream(values()).filter(p -> p.wire.equalsIgnoreCase(raw.trim())).findFirst().orElse(null);
         }
     }
 

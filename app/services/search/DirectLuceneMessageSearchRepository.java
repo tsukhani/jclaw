@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Lucene 10 backed implementation of {@link MessageSearchRepository}.
@@ -269,7 +270,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
             // q-search (agentKey == null) keeps every match.
             var sds = top.scoreDocs;
             var scores = new float[sds.length];
-            for (int i = 0; i < sds.length; i++) scores[i] = sds[i].score;
+            IntStream.range(0, sds.length).forEach(i -> scores[i] = sds[i].score);
             int keep = (agentKey != null) ? recallFloorCount(scores, recallMinScoreRatio()) : sds.length;
             for (int i = 0; i < keep; i++) {
                 var doc = storedFields.document(sds[i].doc);

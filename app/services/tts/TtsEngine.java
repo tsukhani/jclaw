@@ -2,6 +2,7 @@ package services.tts;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
 import java.util.Optional;
 
 /**
@@ -40,10 +41,7 @@ public enum TtsEngine {
 
     public static Optional<TtsEngine> byId(@Nullable String id) {
         if (id == null) return Optional.empty();
-        for (var e : values()) {
-            if (e.id.equals(id)) return Optional.of(e);
-        }
-        return Optional.empty();
+        return Arrays.stream(values()).filter(e -> e.id.equals(id)).findFirst();
     }
 
     /** Resolve a config value to an engine, falling back to {@link #DEFAULT}

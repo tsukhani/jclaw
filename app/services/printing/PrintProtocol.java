@@ -2,6 +2,8 @@ package services.printing;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
+
 /**
  * The wire protocols the printer tool speaks, in the order
  * {@link PrintDispatcher} tries them.
@@ -49,11 +51,6 @@ public enum PrintProtocol {
         if (name == null || name.isBlank()) {
             return null;
         }
-        for (var p : values()) {
-            if (p.name().equalsIgnoreCase(name.trim())) {
-                return p;
-            }
-        }
-        return null;
+        return Arrays.stream(values()).filter(p -> p.name().equalsIgnoreCase(name.trim())).findFirst().orElse(null);
     }
 }

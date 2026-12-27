@@ -21,9 +21,9 @@ import utils.SsrfGuard;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The operator's Ollama server as a decision provider (JCLAW-1336): its System One models answer
@@ -251,13 +252,12 @@ public final class OllamaDecision {
             return List.of();
         }
         List<String> loaded;
-        var decision = new HashSet<String>();
+        Set<String> decision;
         try {
             loaded = loadedModels(base, TAGS_TIMEOUT_SECONDS);
             if (loaded.isEmpty()) return List.of();
-            for (var name : decisionModels(JsonParser.parseString(get(base, "/api/tags", TAGS_TIMEOUT_SECONDS)))) {
-                decision.add(tagged(name));
-            }
+            decision = decisionModels(JsonParser.parseString(get(base, "/api/tags", TAGS_TIMEOUT_SECONDS))).stream()
+                    .map(OllamaDecision::tagged).collect(Collectors.toUnmodifiableSet());
         } catch (IOException | JsonParseException | IllegalArgumentException | IllegalStateException | ClassCastException e) {
             Logger.debug("[decision] reading Ollama's loaded models failed: %s", e.getClass().getSimpleName());
             return List.of();

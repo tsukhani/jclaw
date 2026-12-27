@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 /**
  * A {@link CatalogType#STATIC} catalog: a snapshot downloaded from an
@@ -241,9 +242,7 @@ public final class StaticDumpCatalog implements Catalog {
     private void index(List<CatalogSkill> skills) {
         if (!LuceneIndexer.isOpen()) return;
         LuceneIndexer.clear(scope);
-        for (int i = 0; i < skills.size(); i++) {
-            LuceneIndexer.upsert(scope, i, content(skills.get(i)));
-        }
+        IntStream.range(0, skills.size()).forEach(i -> LuceneIndexer.upsert(scope, i, content(skills.get(i))));
         LuceneIndexer.commit(scope);
     }
 

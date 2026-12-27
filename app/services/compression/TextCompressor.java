@@ -1,6 +1,7 @@
 package services.compression;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -77,10 +78,7 @@ public final class TextCompressor implements ContentCompressor {
     }
 
     private static String compressBlock(String block) {
-        var units = new ArrayList<String>();
-        for (var u : UNIT_SPLIT.split(block.strip())) {
-            if (!u.isBlank()) units.add(u.strip());
-        }
+        var units = Arrays.stream(UNIT_SPLIT.split(block.strip())).filter(u -> !u.isBlank()).map(String::strip).toList();
         if (units.isEmpty()) return block.strip();
 
         int words = WORD.split(block.strip()).length;

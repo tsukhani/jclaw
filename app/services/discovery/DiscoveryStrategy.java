@@ -70,9 +70,7 @@ public sealed interface DiscoveryStrategy
             };
         }
         var lower = providerName == null ? "" : providerName.toLowerCase();
-        for (var entry : RegistryHolder.BY_NAME_SUBSTRING.entrySet()) {
-            if (lower.contains(entry.getKey())) return entry.getValue();
-        }
-        return RegistryHolder.OPENAI_COMPAT;
+        return RegistryHolder.BY_NAME_SUBSTRING.entrySet().stream().filter(entry -> lower.contains(entry.getKey()))
+                .findFirst().map(Map.Entry::getValue).orElse(RegistryHolder.OPENAI_COMPAT);
     }
 }

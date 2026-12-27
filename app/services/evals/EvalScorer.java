@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Scores one agent response against an {@link EvalCase}'s checks (JCLAW-875).
@@ -388,9 +389,7 @@ public final class EvalScorer {
             var items = schema.getAsJsonObject(SchemaKeys.ITEMS);
             if (items != null) {
                 var arr = value.getAsJsonArray();
-                for (var i = 0; i < arr.size(); i++) {
-                    validate(arr.get(i), items, path + "[" + i + "]", failures);
-                }
+                IntStream.range(0, arr.size()).forEach(i -> validate(arr.get(i), items, path + "[" + i + "]", failures));
             }
         }
     }

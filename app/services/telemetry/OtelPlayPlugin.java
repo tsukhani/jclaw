@@ -108,13 +108,10 @@ public class OtelPlayPlugin extends PlayPlugin {
 
     private static @Nullable String routePattern(@Nullable String method, @Nullable String action) {
         if (method == null || action == null) return null;
-        return ROUTE_PATTERNS.computeIfAbsent(method + " " + action, _ -> {
-            for (var route : Router.routes) {
-                if (action.equals(route.action) && ("*".equals(route.method) || method.equalsIgnoreCase(route.method))) {
-                    return route.path;
-                }
-            }
-            return "";
-        }).transform(p -> p.isEmpty() ? null : p);
+        return ROUTE_PATTERNS.computeIfAbsent(method + " " + action, _ -> Router.routes.stream()
+                .filter(route -> action.equals(route.action)
+                        && ("*".equals(route.method) || method.equalsIgnoreCase(route.method)))
+                .findFirst().map(route -> route.path).orElse(""))
+                .transform(p -> p.isEmpty() ? null : p);
     }
 }

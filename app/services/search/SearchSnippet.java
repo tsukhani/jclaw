@@ -4,6 +4,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -62,9 +63,8 @@ public final class SearchSnippet {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        for (var word : NON_WORD.split(query)) {
-            if (!word.isEmpty()) needles.add(word.toLowerCase(Locale.ROOT));
-        }
+        needles.addAll(Arrays.stream(NON_WORD.split(query)).filter(word -> !word.isEmpty())
+                .map(word -> word.toLowerCase(Locale.ROOT)).toList());
         if (needles.isEmpty()) return null;
         var alternatives = needles.stream()
                 .limit(MAX_NEEDLES)

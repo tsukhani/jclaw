@@ -3,6 +3,7 @@ package services.evals;
 import com.google.gson.JsonObject;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -131,10 +132,7 @@ public record EvalCheck(Kind kind, List<String> args, @Nullable JsonObject schem
         }
 
         public static Optional<Kind> fromWire(String wire) {
-            for (var k : values()) {
-                if (k.wire().equals(wire)) return Optional.of(k);
-            }
-            return Optional.empty();
+            return Arrays.stream(values()).filter(k -> k.wire().equals(wire)).findFirst();
         }
     }
 

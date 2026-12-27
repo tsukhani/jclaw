@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -318,11 +319,7 @@ public final class ModelCatalogParser {
         for (var el : array) {
             if (!el.isJsonPrimitive()) continue;
             var val = el.getAsString();
-            for (var needle : needles) {
-                if (caseInsensitive ? needle.equalsIgnoreCase(val) : needle.equals(val)) {
-                    return true;
-                }
-            }
+            if (Arrays.stream(needles).anyMatch(caseInsensitive ? val::equalsIgnoreCase : val::equals)) return true;
         }
         return false;
     }

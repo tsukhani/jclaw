@@ -185,10 +185,8 @@ public final class FactoryStatus {
             if (cols[0].startsWith(SANDBOX_PREFIX) && cols[1].equals(RUNNING)) running.add(cols);
         }
         var stories = storiesOf(running.stream().map(c -> c[0]).toList());
-        var sandboxes = new ArrayList<SandboxView>();
-        for (var cols : running) {
-            sandboxes.add(new SandboxView(cols[0], stories.get(cols[0]), cols[2].replaceFirst("^Up ", "")));
-        }
+        var sandboxes = running.stream()
+                .map(cols -> new SandboxView(cols[0], stories.get(cols[0]), cols[2].replaceFirst("^Up ", ""))).toList();
         return new Probes(true, null, harness, new GatewayView(gateway), sandboxes);
     }
 

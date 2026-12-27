@@ -73,11 +73,7 @@ public final class MemoryEvalScorer {
 
     /** Distinct gold facts with at least one member present. Within a group, any member counts. */
     public static int groupsCovered(List<Long> retrieved, List<List<Long>> goldGroups) {
-        int covered = 0;
-        for (var group : goldGroups) {
-            if (group.stream().anyMatch(retrieved::contains)) covered++;
-        }
-        return covered;
+        return (int) goldGroups.stream().filter(group -> group.stream().anyMatch(retrieved::contains)).count();
     }
 
     /**

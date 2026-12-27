@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.stream.IntStream;
 
 /**
  * Sample evenly-spaced JPEG frames from a video attachment for the JCLAW-208
@@ -178,10 +179,10 @@ public final class FrameSampler {
      */
     static List<Frame> sampleFrames(Path videoFile, double duration, int frameCount) {
         var frames = new ArrayList<Frame>(frameCount);
-        for (int i = 0; i < frameCount; i++) {
+        IntStream.range(0, frameCount).forEach(i -> {
             double ts = timestamp(duration, i, frameCount);
             frames.add(new Frame(extractFrame(videoFile, ts), ts));
-        }
+        });
         return frames;
     }
 

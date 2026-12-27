@@ -144,26 +144,10 @@ app/services/TaskWriteService.java | TaskWriteService.unbuiltFieldError | match 
 app/services/ToolImageDeletion.java | ToolImageDeletion.byWorkspace | collect | 1
 app/services/UnreadableCredentials.java | UnreadableCredentials.list | collect | 3
 app/services/UsageTurns.java | UsageTurns.chat | collect | 1
-app/services/catalog/CatalogRegistry.java | CatalogRegistry.byId | match | 1
-app/services/catalog/StaticDumpCatalog.java | StaticDumpCatalog.index | index | 1
-app/services/compression/CodeCompressor.java | CodeCompressor.lineStarts | index | 1
-app/services/compression/TextCompressor.java | TextCompressor.compressBlock | collect | 1
-app/services/compression/TextCompressor.java | TextCompressor.jaccard | fold | 1
-app/services/compression/TextCompressor.java | TextCompressor.tokenize | collect | 1
-app/services/database/H2Maintenance.java | H2Maintenance.Rebuild.tableResults | collect | 1
-app/services/database/H2Maintenance.java | H2Maintenance.repair | collect | 1
-app/services/database/H2Maintenance.java | H2Maintenance.unsafeGraphEntry | match | 1
-app/services/decision/OllamaDecision.java | OllamaDecision.status | collect | 2
-app/services/decision/OllamaDecision.java | OllamaDecision.unloadUnused | collect | 2
-app/services/discovery/DiscoveryStrategy.java | DiscoveryStrategy.forProvider | match | 1
-app/services/discovery/LeaderboardRanker.java | LeaderboardRanker.hasAnyPrefix | match | 1
-app/services/discovery/ModelCatalogParser.java | ModelCatalogParser.arrayContainsAny | match | 1
-app/services/discovery/OllamaDiscoveryStrategy.java | OllamaDiscoveryStrategy.fanOutShow | index | 1
-app/services/evals/EvalCheck.java | EvalCheck.Kind.fromWire | match | 1
-app/services/evals/EvalRunner.java | EvalRunner.run | collect | 1
-app/services/evals/EvalScorer.java | EvalScorer.validate | index | 1
-app/services/evals/MemoryEvalScorer.java | MemoryEvalScorer.groupsCovered | fold | 1
-app/services/factory/FactoryStatus.java | FactoryStatus.probe | collect | 1
+app/services/compression/CodeCompressor.java | CodeCompressor.lineStarts | index | 1 | runs once per character of the code it compresses
+app/services/compression/TextCompressor.java | TextCompressor.jaccard | fold | 1 | runs once per word for every pair of sentences it compares
+app/services/compression/TextCompressor.java | TextCompressor.tokenize | collect | 1 | runs once per word of the text it compresses
+app/services/decision/OllamaDecision.java | OllamaDecision.status | collect | 2 | describe reads each model from Ollama
 app/services/grapheval/CandidateGenerator.java | CandidateGenerator.close | index | 1
 app/services/grapheval/CaseMeasurement.java | CaseMeasurement.measure | collect | 1
 app/services/grapheval/CertificationRun.java | CertificationRun.sheet | collect | 1
@@ -209,25 +193,11 @@ app/services/grapheval/StoredRun.java | StoredRun.failedDecisions | fold | 1
 app/services/grapheval/V2Scoring.java | V2Scoring.evaluation | collect | 1
 app/services/grapheval/V2Scoring.java | V2Scoring.tallies | index | 1
 app/services/grapheval/V2Scoring.java | V2Scoring.worst | collect | 1
-app/services/pdf/ArabicShaping.java | ArabicShaping.needed | match | 1
-app/services/pdf/FontLibrary.java | FontLibrary.covering | match | 1
-app/services/pdf/InlineText.java | InlineText.<init> | index | 1
-app/services/pdf/InlineText.java | InlineText.of | index | 1
-app/services/pdf/InlineText.java | InlineText.pieces | index | 3
-app/services/pdf/MarkdownPdf.java | MarkdownPdf.cellLines | collect | 1
-app/services/pdf/MarkdownPdf.java | MarkdownPdf.columnWidths | index | 1
-app/services/pdf/MarkdownPdf.java | MarkdownPdf.rowLines | index | 1
-app/services/printing/IppClient.java | IppClient.print | collect | 1
-app/services/printing/PrintDispatcher.java | PrintDispatcher.describeDropped | collect | 1
-app/services/printing/PrintProtocol.java | PrintProtocol.parse | match | 1
-app/services/printing/PrintTargetGuard.java | PrintTargetGuard.classify | match | 1
-app/services/printing/PrintTargetGuard.java | PrintTargetGuard.resolvesIntoAForbiddenRange | match | 1
-app/services/printing/PrinterDiscovery.java | PrinterDiscovery.discover | collect | 1
-app/services/printing/PwgRasterEncoder.java | PwgRasterEncoder.readLine | index | 1
-app/services/scrape/BlockClassifier.java | BlockClassifier.containsAny | match | 1
-app/services/scrape/ScrapeJobService.java | ScrapeJobService.idsIn | collect | 1
-app/services/search/DirectLuceneMessageSearchRepository.java | DirectLuceneMessageSearchRepository.collectScored | index | 1
-app/services/search/SearchSnippet.java | SearchSnippet.firstMatch | collect | 1
+app/services/pdf/ArabicShaping.java | ArabicShaping.needed | match | 1 | runs once per character of the text it draws
+app/services/pdf/FontLibrary.java | FontLibrary.covering | match | 1 | runs once per character the bundled font lacks, and covers opens a font file it has not read yet
+app/services/pdf/InlineText.java | InlineText.<init> | index | 1 | runs once per character of the text it draws
+app/services/pdf/InlineText.java | InlineText.of | index | 1 | runs once per character of the text it draws
+app/services/printing/PwgRasterEncoder.java | PwgRasterEncoder.readLine | index | 1 | runs once per pixel of a page
 app/services/secrets/CookieJar.java | CookieJar.names | collect | 1
 app/services/secrets/CookieJar.java | CookieJar.recorded | collect | 3
 app/services/secrets/CookieJar.java | CookieJar.refuseIfNoneSent | match | 1
@@ -247,15 +217,7 @@ app/services/secrets/SecretGrants.java | SecretGrants.jarsDeclaredWhere | collec
 app/services/secrets/SecretGrants.java | SecretGrants.random | index | 1
 app/services/secrets/SecretProxy.java | SecretProxy.Head.header | match | 1
 app/services/secrets/SecretProxy.java | SecretProxy.keepCookies | collect | 3
-app/services/telemetry/GenAiSpans.java | GenAiSpans.Call.carriesOutput | match | 1
-app/services/telemetry/OtelConfig.java | OtelConfig.Protocol.parse | match | 1
-app/services/telemetry/OtelPlayPlugin.java | OtelPlayPlugin.routePattern | match | 1
-app/services/transcription/AsrModel.java | AsrModel.byId | match | 1
-app/services/transcription/DiarizeModelStore.java | DiarizeModelStore.statusAll | collect | 1
-app/services/tts/TtsEngine.java | TtsEngine.byId | match | 1
-app/services/tts/TtsModel.java | TtsModel.byId | match | 1
-app/services/tts/TtsModel.java | TtsModel.forEngine | collect | 1
-app/services/video/FrameSampler.java | FrameSampler.sampleFrames | index | 1
+app/services/telemetry/GenAiSpans.java | GenAiSpans.Call.carriesOutput | match | 1 | runs once per chunk of a streamed reply
 app/tools/AcpEventMapper.java | AcpEventMapper.modelOption | match | 1
 app/tools/AgentSpawnTool.java | AgentSpawnTool.reachableFrom | collect | 1
 app/tools/CcrRetrieveTool.java | CcrRetrieveTool.nameOfCall | match | 1
