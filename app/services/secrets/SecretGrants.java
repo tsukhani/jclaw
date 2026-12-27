@@ -32,6 +32,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Which secrets a shell command gets, and the live grants the proxy redeems (JF-324). A command gets a secret of a
@@ -125,9 +127,8 @@ public final class SecretGrants {
         for (var skill : enabled) {
             var dir = skillsRoot.resolve(skill);
             if (!namesFolder(command, skill) && !where.startsWith(dir)) continue;
-            for (var declared : SkillSecrets.declared(dir)) {
-                if (declared.jar()) out.add(declared.name());
-            }
+            out.addAll(SkillSecrets.declared(dir).stream().filter(SkillSecrets.Declared::jar)
+                    .map(SkillSecrets.Declared::name).toList());
         }
         return out;
     }
@@ -311,13 +312,9 @@ public final class SecretGrants {
             var owner = Agent.findByName(ownerName);
             List<SkillSecrets.Usable> usable = owner == null ? List.of() : SkillSecrets.usable(owner);
             var enabled = SkillLoader.enabledSkillFolders(ownerName);
-            var out = new HashMap<Key, Now>();
-            for (var s : usable) {
-                if (enabled.contains(s.skill())) {
-                    out.put(new Key(s.skill(), s.name()), new Now(s.value(), Set.copyOf(s.hosts()), s.renewed(), s.jar()));
-                }
-            }
-            return out;
+            return usable.stream().filter(s -> enabled.contains(s.skill())).collect(Collectors.toMap(
+                    s -> new Key(s.skill(), s.name()),
+                    s -> new Now(s.value(), Set.copyOf(s.hosts()), s.renewed(), s.jar()), (_, last) -> last, HashMap::new));
         });
     }
 
@@ -383,10 +380,7 @@ public final class SecretGrants {
             }
             throw e;
         }
-        for (var jar : jars) {
-            if (SecretGrant.allowsHost(jar.hosts(), host, port)) return jar;
-        }
-        return null;
+        return jars.stream().filter(jar -> SecretGrant.allowsHost(jar.hosts(), host, port)).findFirst().orElse(null);
     }
 
     /**
@@ -596,7 +590,7 @@ public final class SecretGrants {
 
     private static String random(int letters) {
         var out = new StringBuilder(letters);
-        for (int i = 0; i < letters; i++) out.append(BASE32.charAt(RANDOM.nextInt(BASE32.length())));
+        IntStream.range(0, letters).forEach(_ -> out.append(BASE32.charAt(RANDOM.nextInt(BASE32.length()))));
         return out.toString();
     }
 }

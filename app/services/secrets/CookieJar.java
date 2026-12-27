@@ -15,12 +15,13 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * A skill's cookie jar (JF-376), as its secret stores it: the cookies the secrets proxy adds to a request to the jar's
@@ -493,8 +494,8 @@ public final class CookieJar {
      * unless its own expiry passed, which the expired list names, or it was such a copy.
      */
     public CookieJar recorded(CookieJar before, String id, List<String> hosts, Instant at) {
-        var was = new HashMap<Slot, Entry>();
-        for (var e : before.entries) was.put(e.slot(), e);
+        var was = before.entries.stream()
+                .collect(Collectors.toMap(Entry::slot, Function.identity(), (_, last) -> last, HashMap::new));
         Set<String> copiedBefore = names(before.entries, Entry::guessed);
         Set<String> copiedNow = names(entries, Entry::guessed);
         Set<String> ownNow = names(entries, e -> !e.guessed());
@@ -515,10 +516,8 @@ public final class CookieJar {
             else if (mark != null) changed++;
             marked.add(e.marked(mark));
         }
-        var now = new HashSet<Slot>();
-        for (var e : entries) now.add(e.slot());
-        var lapsed = new HashSet<Slot>();
-        for (var x : expired) lapsed.add(x.slot());
+        var now = entries.stream().map(Entry::slot).collect(Collectors.toUnmodifiableSet());
+        var lapsed = expired.stream().map(Expired::slot).collect(Collectors.toUnmodifiableSet());
         var removed = new ArrayList<Gone>();
         for (var e : before.entries) {
             if (now.contains(e.slot()) || lapsed.contains(e.slot())) continue;
@@ -530,11 +529,7 @@ public final class CookieJar {
     }
 
     private static Set<String> names(List<Entry> entries, Predicate<Entry> which) {
-        var out = new HashSet<String>();
-        for (var e : entries) {
-            if (which.test(e)) out.add(e.name());
-        }
-        return out;
+        return entries.stream().filter(which).map(Entry::name).collect(Collectors.toUnmodifiableSet());
     }
 
     /**
@@ -543,11 +538,7 @@ public final class CookieJar {
      */
     public void refuseIfNoneSent(List<String> hosts) {
         if (entries.isEmpty()) return;
-        for (var host : hosts) {
-            for (var e : entries) {
-                if (reaches(e, host)) return;
-            }
-        }
+        if (hosts.stream().anyMatch(host -> entries.stream().anyMatch(e -> reaches(e, host)))) return;
         var cover = cover();
         var to = listText(hosts);
         var need = listText(cover);

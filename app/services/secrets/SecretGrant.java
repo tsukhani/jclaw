@@ -20,6 +20,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The secrets one command run was given (JF-324): a placeholder for each, the proxy login that redeems them, and
@@ -67,10 +69,7 @@ public final class SecretGrant implements AutoCloseable {
     /** Whether {@code hosts}, as a secret stores them, name {@code host} on {@code port}, whatever path an entry names. */
     static boolean allowsHost(List<String> hosts, String host, int port) {
         var bare = host.toLowerCase(Locale.ROOT);
-        for (var entry : hosts) {
-            if (Entry.of(entry).names(bare, port)) return true;
-        }
-        return false;
+        return hosts.stream().anyMatch(entry -> Entry.of(entry).names(bare, port));
     }
 
     /** Whether {@code hosts} let a secret go to {@code where}: an entry with no path lets it go anywhere on its host. */
@@ -168,9 +167,8 @@ public final class SecretGrant implements AutoCloseable {
         this.token = token.getBytes(StandardCharsets.US_ASCII);
         this.ownerName = ownerName;
         this.forAgent = forAgent;
-        var map = new LinkedHashMap<String, Binding>();
-        for (var b : bindings) map.put(b.placeholder(), b);
-        this.state = State.of(map, List.of());
+        this.state = State.of(bindings.stream().collect(Collectors.toMap(Binding::placeholder, Function.identity(),
+                (_, last) -> last, LinkedHashMap::new)), List.of());
         this.jars = List.copyOf(jars);
         this.upstream = upstream;
         this.captureFaults = captureFaults;
@@ -235,10 +233,9 @@ public final class SecretGrant implements AutoCloseable {
     /** The binding this run holds for secret {@code name} of {@code skill}, with the value it sends now; null as above. */
     @Nullable Binding held(String skill, String name) {
         if (closed) return null;
-        for (var b : state.byPlaceholder().values()) {
-            if (b.skill().equals(skill) && b.name().equals(name) && !revoked.contains(b.placeholder())) return b;
-        }
-        return null;
+        return state.byPlaceholder().values().stream()
+                .filter(b -> b.skill().equals(skill) && b.name().equals(name) && !revoked.contains(b.placeholder()))
+                .findFirst().orElse(null);
     }
 
     /** Whether this run was given jar {@code name} of {@code skill} and no change has stopped it since. */
@@ -252,10 +249,8 @@ public final class SecretGrant implements AutoCloseable {
      */
     SkillSecrets.@Nullable Jar heldJar(String skill, String name) {
         if (closed) return null;
-        for (var jar : jars) {
-            if (jar.skill().equals(skill) && jar.name().equals(name)) return revokedJars.contains(jar) ? null : jar;
-        }
-        return null;
+        return jars.stream().filter(jar -> jar.skill().equals(skill) && jar.name().equals(name)).findFirst()
+                .filter(jar -> !revokedJars.contains(jar)).orElse(null);
     }
 
     /** The state for {@code byPlaceholder}, masking each value a renewal replaced and each jar value masked now. */
@@ -360,15 +355,9 @@ public final class SecretGrant implements AutoCloseable {
 
     /** The names of the secrets this run still holds, sorted, for the event that records what a command was given. */
     public List<String> names() {
-        var out = new ArrayList<String>();
-        for (var b : state.byPlaceholder().values()) {
-            if (!revoked.contains(b.placeholder())) out.add(b.name());
-        }
-        for (var jar : jars) {
-            if (!revokedJars.contains(jar)) out.add(jar.name());
-        }
-        out.sort(null);
-        return List.copyOf(out);
+        return Stream.concat(
+                state.byPlaceholder().values().stream().filter(b -> !revoked.contains(b.placeholder())).map(Binding::name),
+                jars.stream().filter(jar -> !revokedJars.contains(jar)).map(SkillSecrets.Jar::name)).sorted().toList();
     }
 
     /**
@@ -376,8 +365,8 @@ public final class SecretGrant implements AutoCloseable {
      * login, and the trust bundle, under the names curl, Python, Node and Git read.
      */
     public Map<String, String> environment() {
-        var env = new LinkedHashMap<String, String>();
-        for (var b : state.byPlaceholder().values()) env.put(b.name(), b.placeholder());
+        var env = state.byPlaceholder().values().stream().collect(Collectors.toMap(Binding::name, Binding::placeholder,
+                (_, last) -> last, LinkedHashMap::new));
         var proxy = "http://" + id + ":" + new String(token, StandardCharsets.US_ASCII) + "@127.0.0.1:"
                 + SecretProxy.ensure().port();
         env.put("HTTPS_PROXY", proxy);

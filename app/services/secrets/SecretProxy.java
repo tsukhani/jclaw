@@ -1,5 +1,6 @@
 package services.secrets;
 
+import okhttp3.Cookie;
 import okhttp3.Headers;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The loopback HTTPS proxy a command with skill secrets is pointed at (JF-324). Only a command holding a live grant's
@@ -341,16 +343,13 @@ public final class SecretProxy {
      */
     private static void keepCookies(SecretGrant grant, SkillSecrets.Jar jar, CookieJar held, HttpUrl url,
                                     Response response) {
-        var values = new LinkedHashSet<String>();
-        for (var cookie : held.values()) values.add(cookie.value());
+        var values = held.values().stream().map(CookieJar.Valued::value).collect(Collectors.toCollection(LinkedHashSet::new));
         var setCookies = response.headers("Set-Cookie");
-        for (var cookie : CookieJar.parsed(url, setCookies)) values.add(cookie.value());
+        values.addAll(CookieJar.parsed(url, setCookies).stream().map(Cookie::value).toList());
         if (!setCookies.isEmpty()) {
             try {
                 var stored = SecretGrants.absorb(grant, jar, url, setCookies);
-                if (stored != null) {
-                    for (var cookie : stored.values()) values.add(cookie.value());
-                }
+                if (stored != null) values.addAll(stored.values().stream().map(CookieJar.Valued::value).toList());
             } catch (RuntimeException e) {
                 EventLogger.warn(SkillSecrets.LOG_CATEGORY, grant.ownerName(), null, ("Secrets proxy: could not store"
                         + " the cookies %s sent in cookie jar %s of skill %s: %s").formatted(url.host(), jar.name(),
@@ -554,10 +553,7 @@ public final class SecretProxy {
     record Head(String method, String target, String version, List<String[]> headers) {
 
         @Nullable String header(String name) {
-            for (var h : headers) {
-                if (h[0].equalsIgnoreCase(name)) return h[1];
-            }
-            return null;
+            return headers.stream().filter(h -> h[0].equalsIgnoreCase(name)).findFirst().map(h -> h[1]).orElse(null);
         }
 
         static @Nullable Head read(InputStream in) throws IOException {

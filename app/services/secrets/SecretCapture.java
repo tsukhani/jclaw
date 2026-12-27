@@ -19,6 +19,7 @@ import java.io.InputStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
@@ -26,6 +27,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * What the secrets proxy takes from an answer that a renewed secret's capture rule matches (JF-374). The rule is the
@@ -190,11 +192,7 @@ final class SecretCapture {
     }
 
     private static List<String> headers(Sent sent, String name) {
-        var out = new ArrayList<String>();
-        for (var h : sent.headers()) {
-            if (h[0].equalsIgnoreCase(name)) out.add(h[1]);
-        }
-        return out;
+        return sent.headers().stream().filter(h -> h[0].equalsIgnoreCase(name)).map(h -> h[1]).toList();
     }
 
     private static @Nullable String token(String value) {
@@ -224,11 +222,8 @@ final class SecretCapture {
         if (body.length == 0) return List.of();
         var text = BodyFields.utf8(body);
         if (text == null || BodyFields.jsonFields(text) == null) return null;
-        var out = new ArrayList<@Nullable String>();
-        for (var field : BodyFields.rawJsonFields(text)) {
-            if (field.name().equals(name)) out.add(field.raw());
-        }
-        return out;
+        return BodyFields.rawJsonFields(text).stream().filter(field -> field.name().equals(name))
+                .<@Nullable String>map(BodyFields.RawField::raw).toList();
     }
 
     /**
@@ -254,19 +249,17 @@ final class SecretCapture {
      * not be read for one.
      */
     private static @Nullable Set<String> methods(Request request, Sent sent) {
-        var named = new ArrayList<@Nullable String>();
-        for (var header : METHOD_OVERRIDES) {
-            for (var value : request.headers(header)) named.addAll(List.of(value.split(",")));
-        }
+        var named = METHOD_OVERRIDES.stream().flatMap(header -> request.headers(header).stream())
+                .<@Nullable String>flatMap(value -> Arrays.stream(value.split(",")))
+                .collect(Collectors.toCollection(ArrayList::new));
         named.addAll(request.url().queryParameterValues(METHOD_PARAMETER));
         var fromBody = bodyMethods(sent);
         if (fromBody == null) return null;
         named.addAll(fromBody);
         var out = new HashSet<String>();
         out.add(effective(request.method()));
-        for (var method : named) {
-            if (method != null && METHOD.matcher(method.strip()).matches()) out.add(effective(method.strip()));
-        }
+        out.addAll(named.stream().filter(Objects::nonNull).map(String::strip)
+                .filter(method -> METHOD.matcher(method).matches()).map(SecretCapture::effective).toList());
         return out;
     }
 

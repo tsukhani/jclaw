@@ -154,25 +154,7 @@ app/services/pdf/FontLibrary.java | FontLibrary.covering | match | 1 | runs once
 app/services/pdf/InlineText.java | InlineText.<init> | index | 1 | runs once per character of the text it draws
 app/services/pdf/InlineText.java | InlineText.of | index | 1 | runs once per character of the text it draws
 app/services/printing/PwgRasterEncoder.java | PwgRasterEncoder.readLine | index | 1 | runs once per pixel of a page
-app/services/secrets/CookieJar.java | CookieJar.names | collect | 1
-app/services/secrets/CookieJar.java | CookieJar.recorded | collect | 3
-app/services/secrets/CookieJar.java | CookieJar.refuseIfNoneSent | match | 1
-app/services/secrets/PlaceholderRewriter.java | PlaceholderRewriter.json | index | 1
-app/services/secrets/SecretCapture.java | SecretCapture.headers | collect | 1
-app/services/secrets/SecretCapture.java | SecretCapture.jsonStrings | collect | 1
-app/services/secrets/SecretCapture.java | SecretCapture.methods | collect | 2
-app/services/secrets/SecretGrant.java | SecretGrant.<init> | collect | 1
-app/services/secrets/SecretGrant.java | SecretGrant.allowsHost | match | 1
-app/services/secrets/SecretGrant.java | SecretGrant.environment | collect | 1
-app/services/secrets/SecretGrant.java | SecretGrant.held | match | 1
-app/services/secrets/SecretGrant.java | SecretGrant.heldJar | match | 1
-app/services/secrets/SecretGrant.java | SecretGrant.names | collect | 2
-app/services/secrets/SecretGrants.java | SecretGrants.givenNow | collect | 1
-app/services/secrets/SecretGrants.java | SecretGrants.jarFor | match | 1
-app/services/secrets/SecretGrants.java | SecretGrants.jarsDeclaredWhere | collect | 1
-app/services/secrets/SecretGrants.java | SecretGrants.random | index | 1
-app/services/secrets/SecretProxy.java | SecretProxy.Head.header | match | 1
-app/services/secrets/SecretProxy.java | SecretProxy.keepCookies | collect | 3
+app/services/secrets/PlaceholderRewriter.java | PlaceholderRewriter.json | index | 1 | runs once per character of the value it writes
 app/services/telemetry/GenAiSpans.java | GenAiSpans.Call.carriesOutput | match | 1 | runs once per chunk of a streamed reply
 app/tools/AcpEventMapper.java | AcpEventMapper.modelOption | match | 1
 app/tools/AgentSpawnTool.java | AgentSpawnTool.reachableFrom | collect | 1
