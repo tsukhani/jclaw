@@ -23,7 +23,7 @@ class CompressionMetricsTest extends TransactionalUnitTest {
         CompressionMetrics.recordInflationGuard("1", "telegram", "gpt-4o", "TEXT", 300, 320);
 
         assertEquals(2L, CompressionMetric.count());
-        CompressionMetric json = CompressionMetric.<CompressionMetric>find("kind = ?1", Kind.COMPRESSION).first();
+        CompressionMetric json = CompressionMetric.find("kind = ?1", Kind.COMPRESSION).first();
         assertEquals("1", json.agentId);
         assertEquals("web", json.channel, "the conversation channel is recorded");
         assertEquals("web_fetch", json.toolName);

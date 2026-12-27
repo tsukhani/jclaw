@@ -50,7 +50,7 @@ class LatencyMetricsTest extends UnitTest {
         LatencyMetricRecorder.flush();
 
         List<LatencyMetric> rows = Tx.run(() ->
-                LatencyMetric.<LatencyMetric>find("channel = ?1", ch).fetch());
+                LatencyMetric.find("channel = ?1", ch).fetch());
         assertEquals(3, rows.size());
         var total = rows.stream().filter(r -> "total".equals(r.segment)).findFirst().orElseThrow();
         assertEquals("7", total.agentId);
@@ -125,7 +125,7 @@ class LatencyMetricsTest extends UnitTest {
         LatencyMetricRecorder.flush();
 
         List<LatencyMetric> rows = Tx.run(() ->
-                LatencyMetric.<LatencyMetric>find("channel = ?1", ch).fetch());
+                LatencyMetric.find("channel = ?1", ch).fetch());
         assertEquals(1, rows.size());
         assertEquals("42", rows.getFirst().agentId);
         assertEquals(200L, rows.getFirst().latencyMs);
@@ -202,7 +202,7 @@ class LatencyMetricsTest extends UnitTest {
     }
 
     private static List<Long> latenciesLeft(String channel) {
-        return Tx.run(() -> LatencyMetric.<LatencyMetric>find("channel = ?1", channel).fetch().stream()
+        return Tx.run(() -> LatencyMetric.find("channel = ?1", channel).fetch().stream()
                 .map(m -> ((LatencyMetric) m).latencyMs).sorted().toList());
     }
 }

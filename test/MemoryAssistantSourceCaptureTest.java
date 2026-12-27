@@ -112,7 +112,7 @@ class MemoryAssistantSourceCaptureTest extends TransactionalUnitTest {
 
         assertEquals(1L, Memory.count("agent.id = ?1", a.id),
                 "a fact the user stated was dropped because the assistant resolved its subject");
-        var kept = Memory.<Memory>find("agent.id = ?1", a.id).<Memory>first();
+        var kept = Memory.find("agent.id = ?1", a.id).<Memory>first();
         assertTrue(kept.text.contains("Arun"), "expected the resolved fact, got: " + kept.text);
     }
 }

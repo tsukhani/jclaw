@@ -60,7 +60,7 @@ class TxTest extends UnitTest {
 
         // Read back in a fresh transaction. Persistence only succeeds if the
         // first Tx.run actually committed.
-        List<EventLog> rows = Tx.run(() -> EventLog.<EventLog>find(
+        List<EventLog> rows = Tx.run(() -> EventLog.find(
                 "category = ?1", "tx-test").fetch());
         assertEquals(1, rows.size());
         assertEquals("persisted", rows.getFirst().message);

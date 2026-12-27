@@ -468,7 +468,7 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
     }
 
     private Memory onlyNewRow(String agent, Long... existing) {
-        var fresh = new ArrayList<Memory>(Memory.<Memory>find("agent.id = ?1 ORDER BY id", Long.valueOf(agent)).fetch());
+        var fresh = new ArrayList<Memory>(Memory.find("agent.id = ?1 ORDER BY id", Long.valueOf(agent)).fetch());
         fresh.removeIf(m -> List.of(existing).contains(m.id));
         assertEquals(1, fresh.size(), "exactly one row captured: " + fresh);
         return fresh.getFirst();

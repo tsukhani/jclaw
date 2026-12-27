@@ -531,7 +531,7 @@ class McpAllowlistTest extends UnitTest {
     private static final String SERVER = "jf906svc";
 
     private static List<String> grantsOf(Long agentId) {
-        return AgentSkillAllowedTool.<AgentSkillAllowedTool>find("agent.id = ?1 order by skillName, toolName", agentId)
+        return AgentSkillAllowedTool.find("agent.id = ?1 order by skillName, toolName", agentId)
                 .<AgentSkillAllowedTool>fetch().stream().map(row -> row.skillName + " " + row.toolName).toList();
     }
 

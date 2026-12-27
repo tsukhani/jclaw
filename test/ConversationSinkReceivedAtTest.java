@@ -77,6 +77,6 @@ class ConversationSinkReceivedAtTest extends UnitTest {
             var sink = ConversationSink.owningTurn(conversation, false, 0, null, pendingIds);
             sink.appendUserMessage("queued words", null);
         });
-        return Tx.run(() -> Message.<Message>find("conversation.id = ?1 AND role = 'user'", conversation.id).first());
+        return Tx.run(() -> Message.find("conversation.id = ?1 AND role = 'user'", conversation.id).first());
     }
 }

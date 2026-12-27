@@ -2397,7 +2397,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void thinkAndModelBothReportTheConversationsOverride() {
         seedProvider("openrouter", "gpt-4.1", THINKING_MODEL_JSON);
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
-        Commands.handle("/think low", agent, "web", "admin", convo).orElseThrow();
+        var _ = Commands.handle("/think low", agent, "web", "admin", convo).orElseThrow();
 
         var think = Commands.handle("/think", agent, "web", "admin", convo).orElseThrow().responseText();
         assertTrue(think.contains("effort low"), think);

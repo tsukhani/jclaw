@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -41,10 +42,11 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         return Long.MAX_VALUE - 1_000 - IDS.incrementAndGet();
     }
 
+    // Every callback captures owner, or the sets built for two owners would be equal records of shared lambdas.
     private static AgentRunner.StreamingCallbacks callbacks(Object owner) {
-        return new AgentRunner.StreamingCallbacks(_ -> owner.hashCode(), _ -> owner.hashCode(), _ -> owner.hashCode(),
-                _ -> owner.hashCode(), _ -> owner.hashCode(), _ -> owner.hashCode(), _ -> owner.hashCode(),
-                owner::hashCode);
+        return new AgentRunner.StreamingCallbacks(_ -> Objects.requireNonNull(owner), _ -> Objects.requireNonNull(owner),
+                _ -> Objects.requireNonNull(owner), _ -> Objects.requireNonNull(owner), _ -> Objects.requireNonNull(owner),
+                _ -> Objects.requireNonNull(owner), _ -> Objects.requireNonNull(owner), () -> Objects.requireNonNull(owner));
     }
 
     @Test

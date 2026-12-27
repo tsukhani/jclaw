@@ -50,7 +50,7 @@ class JobLifecycleTest extends TransactionalUnitTest {
         new jobs.EventLogCleanupJob().doJob();
 
         // After cleanup (default retention 30 days), only the recent row remains.
-        List<EventLog> remaining = services.Tx.run(() -> EventLog.<EventLog>find(
+        List<EventLog> remaining = services.Tx.run(() -> EventLog.find(
                 "category = ?1", "cleanup-test").fetch());
         assertEquals(1, remaining.size(),
                 "exactly one cleanup-test row must remain (the recent one)");
@@ -71,7 +71,7 @@ class JobLifecycleTest extends TransactionalUnitTest {
 
         new jobs.EventLogCleanupJob().doJob();
 
-        List<EventLog> remaining = services.Tx.run(() -> EventLog.<EventLog>find(
+        List<EventLog> remaining = services.Tx.run(() -> EventLog.find(
                 "category = ?1", "fresh-only").fetch());
         assertEquals(1, remaining.size(),
                 "a fresh row must survive a cleanup pass");

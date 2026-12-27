@@ -255,7 +255,7 @@ class AgentRunnerErrorEnvelopeTest extends TransactionalUnitTest {
 
         boolean isJson;
         try {
-            JsonParser.parseString(result.response()).getAsJsonObject();
+            var _ = JsonParser.parseString(result.response()).getAsJsonObject();
             isJson = true;
         } catch (Exception _) {
             isJson = false;

@@ -54,7 +54,7 @@ class MemoryToolTest extends TransactionalUnitTest {
     // --- JCLAW-529: universal retrieval keys ---
 
     private static models.Memory onlyMemory() {
-        var all = models.Memory.<models.Memory>find("order by id desc").<models.Memory>fetch();
+        var all = models.Memory.find("order by id desc").<models.Memory>fetch();
         return all.isEmpty() ? null : all.getFirst();
     }
 
@@ -208,8 +208,11 @@ class MemoryToolTest extends TransactionalUnitTest {
         var conv = conversationOn(channel);
         java.util.function.Supplier<String> body =
                 () -> agents.ToolContext.withConversation(conv.id, () -> call(ROUTER_STORE));
-        if (ownerInitiated == null) body.get();
-        else agents.DangerousActionGate.withOwnerInitiated(ownerInitiated, conv, body);
+        if (ownerInitiated == null) {
+            var _ = body.get();
+        } else {
+            agents.DangerousActionGate.withOwnerInitiated(ownerInitiated, conv, body);
+        }
         var m = onlyMemory();
         assertEquals(conv.id, m.sourceConversationId);
         return m;
@@ -408,7 +411,7 @@ class MemoryToolTest extends TransactionalUnitTest {
         assertEquals("Remembered [fact]: The user parks in bay four",
                 in(conv, "{\"action\":\"store\",\"text\":\"The user parks in bay four\",\"category\":\"core\"}"));
 
-        var rows = models.Memory.<models.Memory>find("order by id").<models.Memory>fetch();
+        var rows = models.Memory.find("order by id").<models.Memory>fetch();
         assertEquals(java.util.List.of("fact", "fact"), rows.stream().map(m -> m.category).toList());
         for (var m : rows) {
             assertEquals("whatsapp", m.sourceChannel);

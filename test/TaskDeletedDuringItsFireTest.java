@@ -748,7 +748,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
 
     /** The run of {@code taskId}, read apart from the caller's transaction, whose session must not hold it. */
     private static Long runOf(Long taskId) {
-        return Tx.inOwnTransaction(() -> TaskRun.<TaskRun>find("task.id = ?1", taskId).<TaskRun>first().id);
+        return Tx.inOwnTransaction(() -> TaskRun.find("task.id = ?1", taskId).<TaskRun>first().id);
     }
 
     private static @Nullable Object ownTaskDeleteAgent(Long runId) throws ReflectiveOperationException {
@@ -891,13 +891,13 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
     /** The fire's run, once its tool has started on the first picture. */
     private Long runOnceTheToolIsTakingAPicture(Long taskId) throws InterruptedException {
         assertTrue(snapping.await(WAIT_SECONDS, TimeUnit.SECONDS), "the fire never called its tool");
-        return Tx.run(() -> TaskRun.<TaskRun>find("task.id = ?1", taskId).<TaskRun>first().id);
+        return Tx.run(() -> TaskRun.find("task.id = ?1", taskId).<TaskRun>first().id);
     }
 
     /** The fire's run, once it has started its {@link #WAIT} tool. */
     private Long runOnceTheToolIsWaiting(Long taskId) throws InterruptedException {
         assertTrue(waiting.await(WAIT_SECONDS, TimeUnit.SECONDS), "the fire never called its tool");
-        return Tx.run(() -> TaskRun.<TaskRun>find("task.id = ?1", taskId).<TaskRun>first().id);
+        return Tx.run(() -> TaskRun.find("task.id = ?1", taskId).<TaskRun>first().id);
     }
 
     /** A RUNNING run of a new task of agent {@code agentId}, as a fire opens one. */

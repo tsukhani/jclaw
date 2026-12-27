@@ -248,7 +248,7 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         var json = invokeTool(childAgent.id,
                 "{\"target\":\"parent\",\"message\":\"{\\\"key\\\":\\\"value\\\"}\","
                         + "\"payloadType\":\"json\"}");
-        JsonParser.parseString(json).getAsJsonObject(); // smoke-check parses
+        var _ = JsonParser.parseString(json).getAsJsonObject(); // smoke-check parses
         var msgs = childMessagesFor(parentConv);
         assertEquals(1, msgs.size());
         assertTrue(msgs.get(0).metadata.contains("\"payloadType\":\"json\""),
@@ -589,7 +589,7 @@ class ConversationSendToolTest extends TransactionalUnitTest {
     }
 
     private static List<Message> childMessagesFor(Conversation conv) {
-        return Tx.run(() -> Message.<Message>find(
+        return Tx.run(() -> Message.find(
                 "conversation = ?1 ORDER BY id ASC", conv).fetch());
     }
 

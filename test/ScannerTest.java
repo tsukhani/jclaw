@@ -135,7 +135,6 @@ class ScannerTest extends UnitTest {
     void virusTotal_enabledRequiresKey() {
         ConfigService.set("scanner.virustotal.apiKey", "");
         ConfigService.clearCache();
-        VirusTotalScanner.class.getName(); // force load for static OneShotWarning
         assertFalse(new VirusTotalScanner().isEnabled(),
                 "scanner without API key must stay disabled");
     }

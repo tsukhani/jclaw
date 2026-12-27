@@ -252,7 +252,7 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
 
         JPA.em().clear();
         var convoId = convo.id;
-        java.util.List<Message> rows = Tx.run(() -> Message.<Message>find(
+        java.util.List<Message> rows = Tx.run(() -> Message.find(
                 "conversation = ?1 AND content LIKE ?2 ORDER BY id ASC",
                 Conversation.findById(convoId), "%the new user turn%").fetch());
         assertTrue(rows.size() >= 1,
@@ -261,7 +261,7 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
                 "the matching row must be the user input");
 
         // Assistant reply ("Round response.") must also exist for this turn.
-        java.util.List<Message> asstRows = Tx.run(() -> Message.<Message>find(
+        java.util.List<Message> asstRows = Tx.run(() -> Message.find(
                 "conversation = ?1 AND role = ?2 AND content = ?3",
                 Conversation.findById(convoId), MessageRole.ASSISTANT.value,
                 "Round response.").fetch());

@@ -277,7 +277,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         // Persisted Message row should also carry the flag so the chat UI can
         // surface the marker on /messages reload without re-introspecting
         // provider responses.
-        java.util.List<Message> rows = Message.<Message>find(
+        java.util.List<Message> rows = Message.find(
                 "conversation = ?1 AND role = ?2 ORDER BY id ASC",
                 convo, MessageRole.ASSISTANT.value).fetch();
         assertFalse(rows.isEmpty(), "Should have persisted at least one assistant message");

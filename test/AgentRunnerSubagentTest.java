@@ -383,7 +383,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
 
         // Verify the LAST row is the assistant reply and the announce is
         // unchanged (no duplicate).
-        java.util.List<Message> all = Tx.run(() -> Message.<Message>find(
+        java.util.List<Message> all = Tx.run(() -> Message.find(
                 "conversation = ?1 ORDER BY id ASC",
                 (Conversation) Conversation.findById(parentConv.id)).fetch());
         Message last = all.getLast();
@@ -563,7 +563,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
         AwaitFixture.awaitIdle(parentConv.id);
 
         JPA.em().clear();
-        java.util.List<Message> all = Tx.run(() -> Message.<Message>find(
+        java.util.List<Message> all = Tx.run(() -> Message.find(
                 "conversation = ?1 ORDER BY id ASC",
                 (Conversation) Conversation.findById(parentConv.id)).fetch());
 

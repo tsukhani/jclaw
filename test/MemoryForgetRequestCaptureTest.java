@@ -147,7 +147,7 @@ class MemoryForgetRequestCaptureTest extends TransactionalUnitTest {
         assertEquals(1L, Memory.count("agent.id = ?1", a.id),
                 "a new fact about the same subject must still be captured - the guard rejects "
                         + "the shape of a forget note, not the topic");
-        var kept = Memory.<Memory>find("agent.id = ?1", a.id).<Memory>first();
+        var kept = Memory.find("agent.id = ?1", a.id).<Memory>first();
         assertTrue(kept.text.contains("four"), "expected the new fact, got: " + kept.text);
     }
 
@@ -183,7 +183,7 @@ class MemoryForgetRequestCaptureTest extends TransactionalUnitTest {
 
         assertEquals(1L, Memory.count("agent.id = ?1", a.id),
                 "expected exactly the asserted fact to survive");
-        var kept = Memory.<Memory>find("agent.id = ?1", a.id).<Memory>first();
+        var kept = Memory.find("agent.id = ?1", a.id).<Memory>first();
         assertTrue(kept.text.contains("Vela"), "expected the stated fact, got: " + kept.text);
     }
 }
