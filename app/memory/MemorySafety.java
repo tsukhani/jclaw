@@ -459,10 +459,8 @@ public final class MemorySafety {
         if (text == null || text.isBlank()) return null;
         if (hasInvisibleChars(text)) return INVISIBLE_RULE;
         var folded = fold(text).text();
-        for (var rule : INJECTION_RULES) {
-            if (!matchesOf(rule, folded).isEmpty()) return rule.name();
-        }
-        return null;
+        return Arrays.stream(INJECTION_RULES).filter(rule -> !matchesOf(rule, folded).isEmpty())
+                .findFirst().map(InjectionRule::name).orElse(null);
     }
 
     /**
@@ -494,10 +492,8 @@ public final class MemorySafety {
     /** How to reword text so {@code rule} no longer matches, for the operator to read. */
     public static String rewordingHint(String rule) {
         if (INVISIBLE_RULE.equals(rule)) return INVISIBLE_HINT;
-        for (var candidate : INJECTION_RULES) {
-            if (candidate.name().equals(rule)) return candidate.hint();
-        }
-        throw new IllegalArgumentException("no injection rule is named " + rule);
+        return Arrays.stream(INJECTION_RULES).filter(candidate -> candidate.name().equals(rule)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("no injection rule is named " + rule)).hint();
     }
 
     private static final String REMOVAL_VERB =

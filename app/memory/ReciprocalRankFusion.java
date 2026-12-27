@@ -3,6 +3,7 @@ package memory;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Reciprocal Rank Fusion (JCLAW-555, shared with JCLAW-527): combines two or
@@ -47,9 +48,8 @@ public final class ReciprocalRankFusion {
         int safeK = Math.max(0, k);
         var scores = new HashMap<Long, Double>();
         for (var list : rankedLists) {
-            for (int i = 0; i < list.size(); i++) {
-                scores.merge(list.get(i), 1.0 / (safeK + i + 1), Double::sum);
-            }
+            IntStream.range(0, list.size())
+                    .forEach(i -> scores.merge(list.get(i), 1.0 / (safeK + i + 1), Double::sum));
         }
         if (scores.isEmpty()) return List.of();
         var fused = new ArrayList<>(scores.entrySet());
@@ -59,10 +59,6 @@ public final class ReciprocalRankFusion {
             return byScore != 0 ? byScore : Long.compare(a.getKey(), b.getKey());
         });
         double top = fused.getFirst().getValue();
-        var out = new ArrayList<Ranked>(fused.size());
-        for (var e : fused) {
-            out.add(new Ranked(e.getKey(), e.getValue() / top));
-        }
-        return out;
+        return fused.stream().map(e -> new Ranked(e.getKey(), e.getValue() / top)).toList();
     }
 }

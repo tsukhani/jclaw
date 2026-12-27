@@ -16,6 +16,7 @@ import java.io.StringReader;
 import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -24,6 +25,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * An agent's extraction runs (JCLAW-1371): one canonical JSON object per line in {@value #FILE_NAME} beside the
@@ -71,10 +74,8 @@ public final class RunLedger {
         }
 
         public static Outcome ofWire(String value) {
-            for (var o : values()) {
-                if (o.wire().equals(value)) return o;
-            }
-            throw new IllegalArgumentException("outcome '" + value + "' is not a known outcome");
+            return Arrays.stream(values()).filter(o -> o.wire().equals(value)).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("outcome '" + value + "' is not a known outcome"));
         }
     }
 
@@ -230,7 +231,8 @@ public final class RunLedger {
         if (o.has(KEY_PROBABILITIES)) {
             var p = object(o.get(KEY_PROBABILITIES), KEY_PROBABILITIES);
             if (p.isEmpty()) throw new IllegalArgumentException("'probabilities' is empty");
-            for (var e : p.entrySet()) probabilities.put(e.getKey(), number(p, e.getKey()).getAsDouble());
+            probabilities.putAll(p.keySet().stream().collect(
+                    Collectors.toUnmodifiableMap(Function.identity(), key -> number(p, key).getAsDouble())));
         }
         if (o.has(KEY_OPERATOR) && !bool(o, KEY_OPERATOR)) {
             throw new IllegalArgumentException("'operator' is written only as true");

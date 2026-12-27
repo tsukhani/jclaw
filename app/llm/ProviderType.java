@@ -36,10 +36,7 @@ public enum ProviderType {
     public static @Nullable ProviderType parse(@Nullable String value) {
         if (value == null) return null;
         var wanted = value.trim().toLowerCase(Locale.ROOT);
-        for (var type : values()) {
-            if (type.value.equals(wanted)) return type;
-        }
-        return null;
+        return Arrays.stream(values()).filter(type -> type.value.equals(wanted)).findFirst().orElse(null);
     }
 
     /** The values a type row may hold, as a refusal names them: {@code a, b or c}. */

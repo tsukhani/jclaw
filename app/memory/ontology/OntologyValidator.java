@@ -16,13 +16,13 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Checks a record set against an {@link OntologySchema} with no model, network or database
@@ -73,10 +73,8 @@ public final class OntologyValidator {
     private OntologyValidator() {}
 
     public static List<Violation> validate(OntologySchema schema, Collection<? extends OntologyRecord> records) {
-        var byId = new TreeMap<String, List<OntologyRecord>>();
-        for (var record : new LinkedHashSet<OntologyRecord>(records)) {
-            byId.computeIfAbsent(record.id(), _ -> new ArrayList<>()).add(record);
-        }
+        TreeMap<String, List<OntologyRecord>> byId = records.stream().distinct()
+                .collect(Collectors.groupingBy(OntologyRecord::id, TreeMap::new, Collectors.toUnmodifiableList()));
         var run = new Run(schema, byId);
         byId.forEach((id, shared) -> {
             if (shared.size() > 1) {
@@ -316,11 +314,10 @@ public final class OntologyValidator {
             var pairs = new ArrayList<List<String>>();
             for (var s : subjects) {
                 if (!(s instanceof Relation r) || !schema.relations().containsKey(r.type())) continue;
-                for (var from : byId.getOrDefault(r.from(), List.of())) {
-                    if (from instanceof Term t && schema.termTypes().containsKey(t.type())) {
-                        pairs.add(List.of(r.type(), t.type()));
-                    }
-                }
+                pairs.addAll(byId.getOrDefault(r.from(), List.of()).stream()
+                        .filter(Term.class::isInstance).map(Term.class::cast)
+                        .filter(from -> schema.termTypes().containsKey(from.type()))
+                        .map(from -> List.of(r.type(), from.type())).toList());
             }
             return pairs;
         }
@@ -407,11 +404,8 @@ public final class OntologyValidator {
 
         /** Declared term types among the resolved Terms; an undeclared one is reported on its own Term. */
         private TreeSet<String> declaredTypes(List<Term> terms) {
-            var types = new TreeSet<String>();
-            for (var term : terms) {
-                if (schema.termTypes().containsKey(term.type())) types.add(term.type());
-            }
-            return types;
+            return terms.stream().map(Term::type).filter(type -> schema.termTypes().containsKey(type))
+                    .collect(Collectors.toCollection(TreeSet::new));
         }
 
         private static boolean claimBearing(Evidence e) {

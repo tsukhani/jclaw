@@ -27,6 +27,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -126,10 +127,7 @@ public final class GraphCodec {
         }
 
         public static @Nullable Family ofFileName(String fileName) {
-            for (var f : values()) {
-                if (f.fileName.equals(fileName)) return f;
-            }
-            return null;
+            return Arrays.stream(values()).filter(f -> f.fileName.equals(fileName)).findFirst().orElse(null);
         }
     }
 
@@ -431,10 +429,10 @@ public final class GraphCodec {
         <E extends Enum<E>> @Nullable E optionalEnum(String key, Class<E> type) {
             if (!values.containsKey(key)) return null;
             var text = string(key);
-            for (var constant : type.getEnumConstants()) {
-                if (constant.name().toLowerCase(Locale.ROOT).equals(text)) return constant;
-            }
-            throw new IllegalArgumentException("'" + key + "' value '" + text + "' is not a known " + key);
+            return Arrays.stream(type.getEnumConstants())
+                    .filter(constant -> constant.name().toLowerCase(Locale.ROOT).equals(text)).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "'" + key + "' value '" + text + "' is not a known " + key));
         }
     }
 }

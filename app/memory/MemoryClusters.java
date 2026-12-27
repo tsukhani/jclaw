@@ -13,8 +13,11 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Widens a recall to whole linked clusters (GH-15): a routine and the addenda that extend it are
@@ -43,10 +46,11 @@ public final class MemoryClusters {
                                                        Set<String> excludeIds, @Nullable MemoryScope scope) {
         if (selected.isEmpty()) return selected;
         Long pk;
-        var byId = new LinkedHashMap<Long, MemoryStore.MemoryEntry>();
+        Map<Long, MemoryStore.MemoryEntry> byId;
         try {
             pk = Long.valueOf(agentId.strip());
-            for (var e : selected) byId.put(Long.valueOf(e.id()), e);
+            byId = selected.stream().collect(Collectors.toMap(e -> Long.valueOf(e.id()), Function.identity(),
+                    (_, last) -> last, LinkedHashMap::new));
         } catch (NumberFormatException _) {
             return selected;
         }
@@ -85,8 +89,7 @@ public final class MemoryClusters {
 
     /** The ranker-selected members, then the oldest others, up to {@code clusterMax}; {@code live} is in id order. */
     private static List<Memory> keep(List<Memory> live, Set<Long> selected, int clusterMax) {
-        var kept = new ArrayList<Memory>();
-        for (var m : live) if (selected.contains(m.id)) kept.add(m);
+        var kept = live.stream().filter(m -> selected.contains(m.id)).collect(Collectors.toCollection(ArrayList::new));
         for (var m : live) {
             if (kept.size() >= clusterMax) break;
             if (!selected.contains(m.id)) kept.add(m);

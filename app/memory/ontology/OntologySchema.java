@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -29,6 +30,7 @@ import java.util.TreeSet;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The parsed seed ontology document ({@code conf/ontology/seed-schema.yaml}): record families,
@@ -471,10 +473,8 @@ public record OntologySchema(
 
     /** Reports the first unknown key in sorted order, so the message does not depend on document order. */
     private static void knownKeys(Map<?, ?> entry, Set<String> known, String where) {
-        var unknown = new TreeSet<String>();
-        for (var key : entry.keySet()) {
-            if (!known.contains(String.valueOf(key))) unknown.add(String.valueOf(key));
-        }
+        var unknown = entry.keySet().stream().map(String::valueOf).filter(key -> !known.contains(key))
+                .collect(Collectors.toCollection(TreeSet::new));
         if (!unknown.isEmpty()) throw new IllegalArgumentException(where + ": unknown key '" + unknown.first() + "'");
     }
 
@@ -489,12 +489,10 @@ public record OntologySchema(
             changeIdentifier(changes, x.identifier(), y.identifier());
             return changes;
         }, f -> f.identifier().toString());
-        for (var reference : a.references) {
-            if (!b.references.contains(reference)) lines.add("- reference " + reference);
-        }
-        for (var reference : b.references) {
-            if (!a.references.contains(reference)) lines.add("+ reference " + reference);
-        }
+        lines.addAll(a.references.stream().filter(reference -> !b.references.contains(reference))
+                .map(reference -> "- reference " + reference).toList());
+        lines.addAll(b.references.stream().filter(reference -> !a.references.contains(reference))
+                .map(reference -> "+ reference " + reference).toList());
         diffMap(lines, "system_time", systemTimeEntries(a.systemTime), systemTimeEntries(b.systemTime),
                 OntologySchema::glossChanges, OntologySchema::glossSummary);
         diffDates(lines, a.dates, b.dates);
@@ -629,11 +627,7 @@ public record OntologySchema(
     }
 
     private static List<String> splitNames(String side) {
-        var names = new ArrayList<String>();
-        for (var name : side.split(",", -1)) {
-            if (!name.isBlank()) names.add(name.trim());
-        }
-        return names;
+        return Arrays.stream(side.split(",", -1)).filter(name -> !name.isBlank()).map(String::trim).toList();
     }
 
     private static void requireDeclared(Map<String, Family> families, String name, String reference) {

@@ -14,11 +14,14 @@ import services.decision.LayaDecision;
 import services.decision.OllamaDecision;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * The operator's routing policy (JCLAW-1222), read from the Config DB: an ordered model list per
@@ -79,10 +82,7 @@ public record RouterPolicy(Map<TaskClass, List<Candidate>> classes, double downs
 
         public static @Nullable Speculation fromId(@Nullable String id) {
             if (id == null) return null;
-            for (var s : values()) {
-                if (s.id().equals(id.trim())) return s;
-            }
-            return null;
+            return Arrays.stream(values()).filter(s -> s.id().equals(id.trim())).findFirst().orElse(null);
         }
     }
 
@@ -133,10 +133,8 @@ public record RouterPolicy(Map<TaskClass, List<Candidate>> classes, double downs
 
     /** The current policy. Reads go through {@link ConfigService}'s cache, so this is cheap per turn. */
     public static RouterPolicy load() {
-        var classes = new EnumMap<TaskClass, List<Candidate>>(TaskClass.class);
-        for (var c : TaskClass.values()) {
-            classes.put(c, parseLenient(ConfigService.get(modelsKey(c))));
-        }
+        var classes = Arrays.stream(TaskClass.values()).collect(Collectors.toMap(Function.identity(),
+                c -> parseLenient(ConfigService.get(modelsKey(c))), (_, last) -> last, () -> new EnumMap<>(TaskClass.class)));
         return new RouterPolicy(classes,
                 ConfigService.getDouble(DOWNSHIFT_AT, DEFAULT_DOWNSHIFT_AT),
                 ConfigService.getDouble(EXHAUSTED_AT, DEFAULT_EXHAUSTED_AT),
@@ -188,9 +186,7 @@ public record RouterPolicy(Map<TaskClass, List<Candidate>> classes, double downs
         if (key.equals(SPECULATE)) {
             return Speculation.fromId(value) != null ? null : SPECULATE + " must be prepaid, all or off.";
         }
-        for (var c : TaskClass.values()) {
-            if (key.equals(modelsKey(c))) return modelsRejection(key, value);
-        }
+        if (Arrays.stream(TaskClass.values()).anyMatch(c -> key.equals(modelsKey(c)))) return modelsRejection(key, value);
         return key + " is not a router setting. Use " + modelsKey(TaskClass.CHAT)
                 + " (or another task class: summarize, agentic, reasoning, coding), "
                 + DOWNSHIFT_AT + ", " + EXHAUSTED_AT + ", " + PREFER_PREPAID + ", " + SPECULATE + ", " + CLASSIFIER_PROVIDER

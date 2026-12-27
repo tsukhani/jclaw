@@ -22,6 +22,7 @@ import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -286,7 +287,7 @@ public final class TemporalExpressions {
     private static List<Hit> hits(String text, LocalDate anchor) {
         var literals = LiteralSpans.spans(text);
         var hits = new ArrayList<Hit>();
-        for (int p = 0; p < RULES.size(); p++) {
+        IntStream.range(0, RULES.size()).forEach(p -> {
             var rule = RULES.get(p);
             var m = rule.pattern().matcher(text);
             while (m.find()) {
@@ -296,7 +297,7 @@ public final class TemporalExpressions {
                     hits.add(new Hit(m.start(), m.end(), m.start(rule.group()), m.end(rule.group()), p, outcome));
                 }
             }
-        }
+        });
         return hits;
     }
 
@@ -701,9 +702,7 @@ public final class TemporalExpressions {
         var blanked = new StringBuilder(text);
         for (var ending : ENDING_PATTERNS) {
             var m = ending.matcher(blanked);
-            while (m.find()) {
-                for (int i = m.start(); i < m.end(); i++) blanked.setCharAt(i, ' ');
-            }
+            while (m.find()) blanked.replace(m.start(), m.end(), " ".repeat(m.end() - m.start()));
         }
         var perfectEnds = new HashSet<Integer>();
         var p = PERFECT_NEVER_PATTERN.matcher(blanked);
@@ -829,12 +828,10 @@ public final class TemporalExpressions {
 
     private static String normalizerCell(String probe, LocalDate anchor) {
         var result = find(probe, anchor);
-        var cells = new ArrayList<String>();
-        for (var d : result.found()) {
-            cells.add(d.readings().stream().map(EdtfInterval::toString).collect(Collectors.joining(","))
-                    + (d.duration() != null ? " " + d.duration() : ""));
-        }
-        for (var r : result.refused()) cells.add(r.reason().toString());
+        var cells = Stream.concat(
+                result.found().stream().map(d -> d.readings().stream().map(EdtfInterval::toString)
+                        .collect(Collectors.joining(",")) + (d.duration() != null ? " " + d.duration() : "")),
+                result.refused().stream().map(r -> r.reason().toString())).toList();
         return cells.isEmpty() ? "-" : String.join("; ", cells);
     }
 

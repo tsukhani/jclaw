@@ -52,6 +52,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Memory auto-capture (JCLAW-39). After a conversation turn completes, an
@@ -422,8 +424,7 @@ public final class MemoryAutoCapture {
      */
     public static SavedPromptText.@Nullable Saved savedPromptBehind(String userMessage) {
         List<Prompt> rows = Prompt.findAll();
-        var prompts = new ArrayList<SavedPromptText.Saved>(rows.size());
-        for (Prompt p : rows) prompts.add(new SavedPromptText.Saved(p.id, p.title, p.content));
+        var prompts = rows.stream().map(p -> new SavedPromptText.Saved(p.id, p.title, p.content)).toList();
         return SavedPromptText.sentFrom(userMessage, prompts).orElse(null);
     }
 
@@ -462,10 +463,9 @@ public final class MemoryAutoCapture {
                         + " AND (createdAt > ?5 OR (createdAt = ?5 AND id > ?6)) ORDER BY createdAt DESC, id DESC",
                 conversationId, MessageRole.USER.value, ConversationQueue.SteerForm.REDIRECT.messageKind,
                 ConversationQueue.SteerForm.ASK.messageKind, request.createdAt, request.id).fetch();
-        for (var m : steered) {
-            if (ConversationService.holdsSideAnswer(m.messageKind, m.metadata)) return new TurnRequest(request.id, sideActor(m));
-        }
-        return new TurnRequest(request.id, null);
+        return new TurnRequest(request.id, steered.stream()
+                .filter(m -> ConversationService.holdsSideAnswer(m.messageKind, m.metadata))
+                .findFirst().map(MemoryAutoCapture::sideActor).orElse(null));
     }
 
     private static String sideActor(Message row) {
@@ -490,10 +490,7 @@ public final class MemoryAutoCapture {
                         + " AND (messageKind IS NULL OR messageKind NOT IN (?3, ?4)) ORDER BY createdAt DESC, id DESC",
                 conversationId, MessageRole.USER.value, ConversationQueue.SteerForm.REDIRECT.messageKind,
                 ConversationQueue.SteerForm.ASK.messageKind).fetch(held.size() + 1);
-        for (var m : newest) {
-            if (!held.contains(m.id)) return m;
-        }
-        return null;
+        return newest.stream().filter(m -> !held.contains(m.id)).findFirst().orElse(null);
     }
 
     /**
@@ -667,13 +664,13 @@ public final class MemoryAutoCapture {
                     c.category(), c.importance(), c.retrievalKey())).toList();
             // The memory tool logs the stored, absolute text, so the raw relative probe above misses it.
             var survivors = new ArrayList<Candidate>();
-            for (int i = 0; i < rewritten.size(); i++) {
+            IntStream.range(0, rewritten.size()).forEach(i -> {
                 var c = rewritten.get(i);
                 if (c.text().equals(filtered.get(i).text())
                         || !MemoryForgetLog.recentlyForgotten(agentKey, c.text())) {
                     survivors.add(c);
                 }
-            }
+            });
             int forgotten = rewritten.size() - survivors.size();
             if (forgotten > 0) {
                 EventLogger.info(EVENT_CATEGORY, agentName, null,
@@ -1023,8 +1020,8 @@ public final class MemoryAutoCapture {
     /** The recent rows, then each candidate's search hits, without repeats. */
     private static List<Memory> consolidationPool(String agentKey, List<Candidate> candidates, List<Memory> recent,
                                                   int retrievalLimit, MemoryScope scope, IdFilter filter) {
-        var pool = new LinkedHashMap<Long, Memory>();
-        for (var m : recent) pool.put(m.id, m);
+        var pool = recent.stream()
+                .collect(Collectors.toMap(m -> m.id, Function.identity(), (_, last) -> last, LinkedHashMap::new));
         for (var c : candidates) {
             for (var hit : Memory.searchByTextScored(agentKey, c.text(), retrievalLimit, scope, filter)) {
                 pool.putIfAbsent(hit.memory().id, hit.memory());
@@ -1041,13 +1038,13 @@ public final class MemoryAutoCapture {
     private static List<Integer> related(MemorySimilarity.Tokens toks, List<MemorySimilarity.Tokens> poolTokens,
                                          Set<String> common, double minJaccard, double minShare, double dupThreshold) {
         var related = new ArrayList<Map.Entry<Integer, Double>>();
-        for (int i = 0; i < poolTokens.size(); i++) {
+        IntStream.range(0, poolTokens.size()).forEach(i -> {
             double j = jaccard(toks.raw(), poolTokens.get(i).raw());
             double share = candidateShare(toks.content(), poolTokens.get(i).content(), common);
             if ((j >= minJaccard || share >= minShare) && j < dupThreshold) {
                 related.add(Map.entry(i, Math.max(j, share)));
             }
-        }
+        });
         related.sort(Map.Entry.<Integer, Double>comparingByValue().reversed());
         return related.stream().map(Map.Entry::getKey).toList();
     }
@@ -1574,13 +1571,11 @@ public final class MemoryAutoCapture {
 
     private static String renderConsolidation(ConsolidationPlan plan) {
         var sb = new StringBuilder("NEW:\n");
-        for (int i = 0; i < plan.survivors().size(); i++) {
-            sb.append(i).append(": ").append(plan.survivors().get(i).text()).append('\n');
-        }
+        IntStream.range(0, plan.survivors().size())
+                .forEach(i -> sb.append(i).append(": ").append(plan.survivors().get(i).text()).append('\n'));
         sb.append("\nEXISTING:\n");
-        for (int i = 0; i < plan.shortlist().size(); i++) {
-            sb.append(i).append(": ").append(plan.shortlist().get(i).text()).append('\n');
-        }
+        IntStream.range(0, plan.shortlist().size())
+                .forEach(i -> sb.append(i).append(": ").append(plan.shortlist().get(i).text()).append('\n'));
         return sb.toString();
     }
 
@@ -1599,10 +1594,7 @@ public final class MemoryAutoCapture {
     }
 
     private static boolean isDuplicate(Set<String> toks, List<Set<String>> against, double threshold) {
-        for (var other : against) {
-            if (jaccard(toks, other) >= threshold) return true;
-        }
-        return false;
+        return against.stream().anyMatch(other -> jaccard(toks, other) >= threshold);
     }
 
     static Set<String> tokenize(String text) {

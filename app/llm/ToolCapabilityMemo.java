@@ -7,6 +7,7 @@ import services.ConfigService;
 import services.ProviderModelLists;
 import services.Tx;
 
+import java.util.Arrays;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -54,10 +55,7 @@ public final class ToolCapabilityMemo {
     public static boolean isToolsUnsupported(@Nullable String message) {
         if (message == null) return false;
         var lower = message.toLowerCase();
-        for (var sig : SIGNATURES) {
-            if (lower.contains(sig)) return true;
-        }
-        return false;
+        return Arrays.stream(SIGNATURES).anyMatch(lower::contains);
     }
 
     /** True when the throwable, or anything it wraps, carries a tools-unsupported error. */

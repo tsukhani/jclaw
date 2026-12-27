@@ -2,6 +2,7 @@ package llm.routing;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -17,10 +18,7 @@ public enum ReasoningEffort {
 
     public static @Nullable ReasoningEffort fromId(@Nullable String id) {
         if (id == null) return null;
-        for (var e : values()) {
-            if (e.id().equals(id)) return e;
-        }
-        return null;
+        return Arrays.stream(values()).filter(e -> e.id().equals(id)).findFirst().orElse(null);
     }
 
     /**

@@ -211,12 +211,11 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
     public static LlmProvider forConfig(ProviderConfig config, @Nullable ProviderType type) {
         if (type != null) return type.create(config);
         var lowerName = config.name().toLowerCase();
-        for (var entry : FactoryHolder.MAP.entrySet()) {
-            if (lowerName.contains(entry.getKey())) {
-                return entry.getValue().apply(config);
-            }
-        }
-        return new OpenAiProvider(config);
+        return FactoryHolder.MAP.entrySet().stream()
+                .filter(entry -> lowerName.contains(entry.getKey()))
+                .findFirst()
+                .map(entry -> entry.getValue().apply(config))
+                .orElseGet(() -> new OpenAiProvider(config));
     }
 
     // ─── Template methods (override in subclasses) ───────────────────────

@@ -11,6 +11,7 @@ import services.SessionCompactor;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-527: optional cross-encoder rerank over the fused recall shortlist.
@@ -138,9 +139,8 @@ public final class MemoryReranker {
 
     private static String render(String query, List<String> shortlist) {
         var sb = new StringBuilder("Query: ").append(query).append("\n\nSnippets:\n");
-        for (int i = 0; i < shortlist.size(); i++) {
-            sb.append(i).append(": ").append(shortlist.get(i)).append('\n');
-        }
+        IntStream.range(0, shortlist.size())
+                .forEach(i -> sb.append(i).append(": ").append(shortlist.get(i)).append('\n'));
         return sb.toString();
     }
 
@@ -166,15 +166,11 @@ public final class MemoryReranker {
         }
         if (seen.isEmpty()) return identityOrder(size);
         var out = new ArrayList<>(seen);
-        for (int i = 0; i < size; i++) {
-            if (!seen.contains(i)) out.add(i);
-        }
+        IntStream.range(0, size).filter(i -> !seen.contains(i)).forEach(out::add);
         return out;
     }
 
     private static List<Integer> identityOrder(int size) {
-        var out = new ArrayList<Integer>(size);
-        for (int i = 0; i < size; i++) out.add(i);
-        return out;
+        return IntStream.range(0, size).boxed().toList();
     }
 }

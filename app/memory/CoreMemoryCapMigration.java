@@ -14,9 +14,11 @@ import services.SessionCompactor;
 import services.Tx;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 /**
  * Recategorize core memories beyond the cap (JCLAW-981).
@@ -200,9 +202,8 @@ public final class CoreMemoryCapMigration {
             return List.of();
         }
         var numbered = new StringBuilder();
-        for (int i = 0; i < texts.size(); i++) {
-            numbered.append(i).append(": ").append(texts.get(i)).append('\n');
-        }
+        IntStream.range(0, texts.size())
+                .forEach(i -> numbered.append(i).append(": ").append(texts.get(i)).append('\n'));
         try {
             return parseAnswers(SessionCompactor.firstChoiceText(provider.chat(target.modelId(),
                     List.of(ChatMessage.system(INSTRUCTIONS), ChatMessage.user(numbered.toString())),
@@ -241,8 +242,7 @@ public final class CoreMemoryCapMigration {
      * coerced away here rather than trusted not to appear.
      */
     private static List<String> sanitize(List<String> answers, int size) {
-        var out = new ArrayList<String>(size);
-        for (int i = 0; i < size; i++) out.add(null);
+        var out = new ArrayList<String>(Collections.nCopies(size, null));
         for (int i = 0; i < Math.min(answers.size(), size); i++) {
             var raw = MemoryCategory.normalize(answers.get(i));
             if (raw == null) continue;

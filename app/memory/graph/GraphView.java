@@ -441,11 +441,8 @@ public final class GraphView {
     // ---- schema and records ----
 
     private List<Evidence> resolve(List<String> ids) {
-        var out = new ArrayList<Evidence>();
-        for (var id : new TreeSet<>(ids)) {
-            if (byId.get(id) instanceof Evidence e) out.add(e);
-        }
-        return out;
+        return new TreeSet<>(ids).stream().map(byId::get)
+                .filter(Evidence.class::isInstance).map(Evidence.class::cast).toList();
     }
 
     private @Nullable Term fromTerm(Relation relation) {

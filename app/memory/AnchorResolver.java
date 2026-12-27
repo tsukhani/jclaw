@@ -118,7 +118,7 @@ public final class AnchorResolver {
             }
             var predecessors = new ArrayList<Predecessor>();
             List<Memory> superseded = Memory.find("agent = ?1 AND supersededById = ?2", m.agent, m.id).fetch();
-            for (var s : superseded) predecessors.add(new MemoryPred(s.id, s.createdAt));
+            predecessors.addAll(superseded.stream().map(s -> new MemoryPred(s.id, s.createdAt)).toList());
             List<MemoryDerivation> inputs = MemoryDerivation.find("derivedMemory = ?1", m).fetch();
             for (var d : inputs) {
                 var input = input(d);

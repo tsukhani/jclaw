@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -186,10 +187,7 @@ public final class SubscriptionUsage {
         }
 
         public static @Nullable Range parse(@Nullable String param) {
-            for (var r : values()) {
-                if (r.param.equals(param)) return r;
-            }
-            return null;
+            return Arrays.stream(values()).filter(r -> r.param.equals(param)).findFirst().orElse(null);
         }
     }
 

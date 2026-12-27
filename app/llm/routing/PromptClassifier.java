@@ -3,6 +3,7 @@ package llm.routing;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -309,10 +310,7 @@ public final class PromptClassifier {
     }
 
     private static List<Pattern> phrases(String... phrases) {
-        var out = new ArrayList<Pattern>(phrases.length);
-        for (var phrase : phrases) {
-            out.add(Pattern.compile("(?<![\\w-])" + Pattern.quote(phrase) + "(?![\\w-])"));
-        }
-        return List.copyOf(out);
+        return Arrays.stream(phrases)
+                .map(phrase -> Pattern.compile("(?<![\\w-])" + Pattern.quote(phrase) + "(?![\\w-])")).toList();
     }
 }

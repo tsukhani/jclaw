@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JPA-backed memory store. Text search runs on the direct Lucene index for H2
@@ -474,9 +475,7 @@ public class JpaMemoryStore implements MemoryStore {
                 .setParameter(3, minCosine), 4, visible)
                 .setMaxResults(limit)
                 .getResultList());
-        var ids = new ArrayList<Long>(rows.size());
-        for (Object r : rows) ids.add(((Number) r).longValue());
-        return ids;
+        return rows.stream().map(r -> ((Number) r).longValue()).toList();
     }
 
     @Override
@@ -607,7 +606,7 @@ public class JpaMemoryStore implements MemoryStore {
     }
 
     private static Query bind(Query query, int first, Memory.Clause clause) {
-        for (int i = 0; i < clause.params().size(); i++) query.setParameter(first + i, clause.params().get(i));
+        IntStream.range(0, clause.params().size()).forEach(i -> query.setParameter(first + i, clause.params().get(i)));
         return query;
     }
 
@@ -1161,10 +1160,10 @@ public class JpaMemoryStore implements MemoryStore {
 
     private String toVectorLiteral(float[] embedding) {
         var sb = new StringBuilder("[");
-        for (int i = 0; i < embedding.length; i++) {
+        IntStream.range(0, embedding.length).forEach(i -> {
             if (i > 0) sb.append(",");
             sb.append(embedding[i]);
-        }
+        });
         sb.append("]");
         return sb.toString();
     }
@@ -1208,12 +1207,10 @@ public class JpaMemoryStore implements MemoryStore {
      */
     private List<MemoryEntry> toEntriesRankScored(List<Memory> ordered) {
         int n = ordered.size();
-        var out = new ArrayList<MemoryEntry>(n);
-        for (int i = 0; i < n; i++) {
+        return IntStream.range(0, n).mapToObj(i -> {
             double relevance = n <= 1 ? 1.0 : 1.0 - ((double) i / (n - 1));
-            out.add(toEntry(ordered.get(i), relevance));
-        }
-        return out;
+            return toEntry(ordered.get(i), relevance);
+        }).toList();
     }
 
     /** Parse an agent-id string to its PK, or null when null/non-numeric. */
