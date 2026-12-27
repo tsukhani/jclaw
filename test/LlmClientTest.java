@@ -14,6 +14,7 @@ import llm.LlmTypes.ToolDef;
 import llm.OpenAiProvider;
 import llm.OpenRouterProvider;
 import llm.ProviderRegistry;
+import llm.StreamAccumulator;
 import llm.ToolCallChunkMerger;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
@@ -166,7 +167,7 @@ class LlmClientTest extends UnitTest {
 
     @Test
     void streamAccumulatorStartsEmpty() {
-        var acc = new LlmProvider.StreamAccumulator();
+        var acc = new StreamAccumulator();
         assertFalse(acc.complete());
         assertEquals("", acc.content());
         assertTrue(acc.toolCalls().isEmpty());
@@ -175,7 +176,7 @@ class LlmClientTest extends UnitTest {
 
     @Test
     void streamAccumulatorReasoningDurationIsZeroWhenNoReasoning() {
-        var acc = new LlmProvider.StreamAccumulator();
+        var acc = new StreamAccumulator();
         assertEquals(0L, acc.reasoningDurationMs());
         assertEquals(0L, acc.reasoningStartNanos());
         assertEquals(0L, acc.reasoningEndNanos());
@@ -186,7 +187,7 @@ class LlmClientTest extends UnitTest {
         // Simulates JCLAW-70 timing capture: first reasoning chunk stamps the
         // start, the last chunk extends the end. Duration must be positive
         // and within a sane upper bound (the ~5ms delay plus scheduler noise).
-        var acc = new LlmProvider.StreamAccumulator();
+        var acc = new StreamAccumulator();
         acc.appendReasoningText("Thinking about sky...");
         // The accumulator stamps chunks with System.nanoTime, which no fake clock reaches.
         SimulatedDelay.of(5);
@@ -206,7 +207,7 @@ class LlmClientTest extends UnitTest {
 
     @Test
     void streamAccumulatorIgnoresNullReasoningText() {
-        var acc = new LlmProvider.StreamAccumulator();
+        var acc = new StreamAccumulator();
         acc.appendReasoningText(null);
         assertEquals(0L, acc.reasoningStartNanos());
         assertEquals(0L, acc.reasoningDurationMs());

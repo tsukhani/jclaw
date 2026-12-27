@@ -8,6 +8,8 @@ import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
+import llm.StreamAccumulator;
+import llm.TurnUsage;
 import llm.routing.RouteDecision;
 import llm.routing.RoutedTurn;
 import llm.routing.SubscriptionUsage;
@@ -957,7 +959,7 @@ final class StreamingAgentRunner {
     }
 
     /** A round 1 started on the previous turn's model while the router decided, with the inputs it was built on. */
-    private record Speculated(Round1Request request, LlmProvider.StreamAccumulator call,
+    private record Speculated(Round1Request request, StreamAccumulator call,
                               RouteSpeculation.ModelInputs inputs, long startedNanos) {
         long runningMs() {
             return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
@@ -966,7 +968,7 @@ final class StreamingAgentRunner {
 
     /** What a speculated turn hands {@link #streamLlmLoop}: the round 1 the route kept, or the call it discarded. */
     private record SpeculationOutcome(Long conversationId, @Nullable Speculated kept,
-                                      LlmProvider.TurnUsage.@Nullable DiscardedCall discarded) {}
+                                      TurnUsage.@Nullable DiscardedCall discarded) {}
 
     private static final ScopedValue<SpeculationOutcome> SPECULATION = ScopedValue.newInstance();
 
@@ -1016,7 +1018,7 @@ final class StreamingAgentRunner {
         RoutedTurn.callWith(route, conversation, () -> {
             var kept = speculated != null
                     && speculated.inputs().equals(RouteSpeculation.ModelInputs.of(agent, conversation)) ? speculated : null;
-            LlmProvider.TurnUsage.DiscardedCall discarded = null;
+            TurnUsage.DiscardedCall discarded = null;
             if (kept != null) {
                 trace.recordRouteSpeculation(true, kept.runningMs());
             } else if (speculated != null) {
@@ -1038,7 +1040,7 @@ final class StreamingAgentRunner {
         });
     }
 
-    private static LlmProvider.TurnUsage.DiscardedCall discard(Speculated started, RouteSpeculation.Held held,
+    private static TurnUsage.DiscardedCall discard(Speculated started, RouteSpeculation.Held held,
                                                                LatencyTrace trace) {
         var discarded = RouteSpeculation.discard(started.call(), held, started.inputs());
         trace.recordRouteSpeculation(false, started.runningMs());
@@ -1142,7 +1144,7 @@ final class StreamingAgentRunner {
         // folds its per-round usage into this object. buildUsageJson below
         // reads from this cumulative so stats pills reflect the whole turn,
         // not just round 1 (JCLAW-76).
-        var turnUsage = new LlmProvider.TurnUsage();
+        var turnUsage = new TurnUsage();
         var discarded = speculation != null ? speculation.discarded() : null;
         if (discarded != null) turnUsage.discarded(discarded);
         // JCLAW-108: route the actual LLM call through the effective modelId,
@@ -1285,9 +1287,9 @@ final class StreamingAgentRunner {
      * since JCLAW-300. It fails over only while the user cannot see the switch: on a breaker
      * refusal, or a failure before the call's first delta.
      */
-    private static LlmProvider.@Nullable StreamAccumulator streamFirstRoundWithRetry(
+    private static @Nullable StreamAccumulator streamFirstRoundWithRetry(
             ToolCallLoopRunner.StreamingTurnContext turn, List<ChatMessage> messages, @Nullable Integer maxTokens,
-            LlmProvider.@Nullable StreamAccumulator started) throws InterruptedException {
+            @Nullable StreamAccumulator started) throws InterruptedException {
         var fallback = turn.model().fallbackFor(messages, null, turn.tools(), true);
         var accumulator = started != null ? started : streamRound1Call(turn, messages, maxTokens, fallback);
         if (!awaitRound1(turn, accumulator)) return null;
@@ -1311,13 +1313,13 @@ final class StreamingAgentRunner {
         return accumulator;
     }
 
-    private static LlmProvider.StreamAccumulator streamRound1Call(ToolCallLoopRunner.StreamingTurnContext turn,
+    private static StreamAccumulator streamRound1Call(ToolCallLoopRunner.StreamingTurnContext turn,
                                                                   List<ChatMessage> messages, @Nullable Integer maxTokens,
                                                                   LlmProvider.@Nullable Fallback fallback) {
         return turn.model().stream(messages, turn.tools(), maxTokens, fallback, turn.cb(), turn.channelType());
     }
 
-    private static boolean awaitRound1(ToolCallLoopRunner.StreamingTurnContext turn, LlmProvider.StreamAccumulator call)
+    private static boolean awaitRound1(ToolCallLoopRunner.StreamingTurnContext turn, StreamAccumulator call)
             throws InterruptedException {
         return CancellationManager.awaitAccumulatorOrCancel(call, turn.isCancelled(), turn.agent(), turn.channelType(),
                 turn.cb());
@@ -1330,7 +1332,7 @@ final class StreamingAgentRunner {
      * refused, so the resend takes its place; when the trim has nothing to drop, no resend follows and the retry is made.
      */
     private static boolean smallerResendFollows(ToolCallLoopRunner.StreamingTurnContext turn, List<ChatMessage> messages,
-                                                LlmProvider.StreamAccumulator acc) {
+                                                StreamAccumulator acc) {
         var primary = turn.model().provider();
         var refusal = ContextWindowManager.refusalBy(primary, acc.error());
         // Round 1 carries no tool images, so the recovery's trim adds nothing to messages.
@@ -1350,7 +1352,7 @@ final class StreamingAgentRunner {
     private static StreamedMediaRetry.@Nullable Sent streamRound1(ToolCallLoopRunner.StreamingTurnContext turn,
                                                                   List<ChatMessage> firstMessages,
                                                                   @Nullable Integer firstMaxTokens,
-                                                                  LlmProvider.@Nullable StreamAccumulator started)
+                                                                  @Nullable StreamAccumulator started)
             throws InterruptedException {
         var model = turn.model();
         var messages = firstMessages;
@@ -1395,7 +1397,7 @@ final class StreamingAgentRunner {
      * Post round-1 processing: detect the empty-toolCalls truncation case, then drive
      * the tool-call loop if the model produced tool calls.
      */
-    private static StreamingPostAccumulator runPostAccumulatorToolLoop(LlmProvider.StreamAccumulator accumulator,
+    private static StreamingPostAccumulator runPostAccumulatorToolLoop(StreamAccumulator accumulator,
                                                                         ToolCallLoopRunner.StreamingTurnContext turn,
                                                                         List<ChatMessage> messages) {
         var content = accumulator.content();
@@ -1451,7 +1453,7 @@ final class StreamingAgentRunner {
      */
     @SuppressWarnings("java:S107") // Final persist receives every piece of turn state by design
     private static boolean finalizeStreamingTurn(String content, boolean replyTruncated,
-                                               LlmProvider.TurnUsage turnUsage,
+                                               TurnUsage turnUsage,
                                                TurnModel model, long streamStartMs,
                                                Agent agent, Conversation conversation,
                                                String channelType, LatencyTrace trace, AgentExecutionSink sink,

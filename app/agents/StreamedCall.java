@@ -3,6 +3,7 @@ package agents;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ToolDef;
+import llm.StreamAccumulator;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
@@ -58,7 +59,7 @@ final class StreamedCall {
      * until it settles, so the turn's stop ends it through the flag's cancel actions, as a read turn's await does.
      */
     @SuppressWarnings("java:S107") // chatStreamAccumulateWithFailover's call surface
-    static LlmProvider.StreamAccumulator start(LlmProvider primary, LlmProvider.@Nullable Fallback fallback,
+    static StreamAccumulator start(LlmProvider primary, LlmProvider.@Nullable Fallback fallback,
                                                String model, List<ChatMessage> messages,
                                                @Nullable List<ToolDef> tools, Consumer<String> onToken,
                                                Consumer<String> onReasoning, @Nullable Integer maxTokens,
@@ -77,7 +78,7 @@ final class StreamedCall {
      * fallback covers the primary; a read call makes one attempt either way.
      */
     @SuppressWarnings("java:S107") // start's call surface, the timeout rule in place of the fallback
-    static LlmProvider.StreamAccumulator startAlone(LlmProvider primary, boolean timeoutEndsCall,
+    static StreamAccumulator startAlone(LlmProvider primary, boolean timeoutEndsCall,
                                                     String model, List<ChatMessage> messages,
                                                     @Nullable List<ToolDef> tools, Consumer<String> onToken,
                                                     Consumer<String> onReasoning, @Nullable Integer maxTokens,
@@ -95,10 +96,10 @@ final class StreamedCall {
      * flag ends it through.
      */
     private interface UnreadCall {
-        LlmProvider.StreamAccumulator start(LlmProvider.@Nullable Watchers watchers, LlmProvider.CallStop stop);
+        StreamAccumulator start(LlmProvider.@Nullable Watchers watchers, LlmProvider.CallStop stop);
     }
 
-    private static LlmProvider.StreamAccumulator stoppable(UnreadCall call) {
+    private static StreamAccumulator stoppable(UnreadCall call) {
         var mode = MODE.get();
         var publishes = mode.publishes();
         var watchers = publishes == null ? null : publishes.watchCall();

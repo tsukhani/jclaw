@@ -269,7 +269,7 @@ class ArchitectureTest extends UnitTest {
     @Test
     void noAppCodeWaitsOnAModelCallWithATimeout() {
         ArchRule rule = noClasses()
-                .should().callMethodWhere(target(owner(assignableTo("llm.LlmStreamCarriers$StreamAccumulator")))
+                .should().callMethodWhere(target(owner(assignableTo("llm.StreamAccumulator")))
                         .and(target(name("awaitCompletion")))
                         .and(target(rawParameterTypes(long.class))))
                 .because("a timed park on many virtual threads is JDK-8373224: call awaitCompletion() and end the wait "

@@ -29,6 +29,7 @@ import llm.OpenAiProvider;
 import llm.ProviderRegistry;
 import llm.ReportedWindows;
 import llm.TokenUsageEstimator;
+import llm.TurnUsage;
 import llm.routing.SubscriptionUsage;
 import models.Agent;
 import models.Conversation;
@@ -2465,7 +2466,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var media = StreamedMediaRetry.class.getDeclaredConstructor(List.class, List.class, boolean.class,
                 boolean.class, MediaAccess.class);
         media.setAccessible(true);
-        var usage = new LlmProvider.TurnUsage();
+        var usage = new TurnUsage();
         var model = new TurnModel(convo.agent, convo, primary, null, new LlmProvider.Fallback(secondary, MODEL),
                 new ContextWindowManager.OverflowBudget(),
                 media.newInstance(List.of(), question.bearers(), false, true, MediaAccess.forTurn(convo.agent, List.of())),
@@ -2543,7 +2544,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var cb = new AgentRunner.StreamingCallbacks(
                 _ -> {}, _ -> {}, _ -> {}, statuses, _ -> {}, _ -> {}, _ -> {}, () -> {});
         var ctx = new ToolCallLoopRunner.StreamingTurnContext(agent, convo, convo.id, List.of(), primary, fallback,
-                cb, null, new AtomicBoolean(false), new LatencyTrace(), new LlmProvider.TurnUsage(),
+                cb, null, new AtomicBoolean(false), new LatencyTrace(), new TurnUsage(),
                 new ArrayList<>(), "web", new ConversationSink(convo));
         Method m = ToolCallLoopRunner.class.getDeclaredMethod("handleToolCallsStreaming",
                 ToolCallLoopRunner.StreamingTurnContext.class, List.class, List.class, String.class, int.class);

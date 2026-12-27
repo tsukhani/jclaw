@@ -1,11 +1,12 @@
 package agents;
 
 import io.opentelemetry.context.Context;
-import llm.LlmProvider;
 import llm.LlmResilience;
 import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
+import llm.StreamAccumulator;
 import llm.TokenUsageEstimator;
+import llm.TurnUsage;
 import llm.routing.ModelRouter;
 import llm.routing.RouteDecision;
 import llm.routing.RouteDecision.Target;
@@ -146,7 +147,7 @@ final class RouteSpeculation {
      * Ends {@code call} unread, its output dropped, and returns what it used: the provider's own counts when it had
      * finished, else the local tokenizer's, from the prompt sent and the text it had streamed.
      */
-    static LlmProvider.TurnUsage.DiscardedCall discard(LlmProvider.StreamAccumulator call, Held held,
+    static TurnUsage.DiscardedCall discard(StreamAccumulator call, Held held,
                                                        ModelInputs inputs) {
         held.discard();
         call.cancel();
@@ -158,14 +159,14 @@ final class RouteSpeculation {
         boolean finished = call.complete() && call.error() == null;
         var usage = finished ? call.usage() : null;
         if (usage != null) {
-            return new LlmProvider.TurnUsage.DiscardedCall(provider, modelId, usage.promptTokens(),
+            return new TurnUsage.DiscardedCall(provider, modelId, usage.promptTokens(),
                     usage.completionTokens(), true, usage.costUsd(), promptPrice, completionPrice);
         }
         var prompt = call.promptTokenEstimate();
         var completion = finished ? call.completionTokenEstimate() : null;
         int completionTokens = completion != null ? completion.tokens()
                 : TokenUsageEstimator.estimateCompletion(modelId, held.content(), List.of(), held.reasoning()).tokens();
-        return new LlmProvider.TurnUsage.DiscardedCall(provider, modelId, prompt != null ? prompt.promptTokens() : 0,
+        return new TurnUsage.DiscardedCall(provider, modelId, prompt != null ? prompt.promptTokens() : 0,
                 completionTokens, false, 0d, promptPrice, completionPrice);
     }
 

@@ -1,6 +1,6 @@
 package agents;
 
-import llm.LlmProvider;
+import llm.StreamAccumulator;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import services.EventLogger;
@@ -73,11 +73,11 @@ public final class CancellationManager {
      * Wait for an accumulator to settle. Returns {@code true} if it settled with the turn still live, {@code false} if
      * the turn was canceled by then (in which case the cancellation has already been logged via
      * {@link #checkCancelled}). The wait has no timeout, as many virtual threads must not park timed (JDK-8373224):
-     * {@link TurnCancellation#cancel} ends it by ending the call ({@link LlmProvider.StreamAccumulator#cancel}), and a
+     * {@link TurnCancellation#cancel} ends it by ending the call ({@link StreamAccumulator#cancel}), and a
      * flag set without it is seen once the call settles. A call no reader watches has settled already, its stop
      * having ended it ({@link StreamedCall}).
      */
-    static boolean awaitAccumulatorOrCancel(LlmProvider.StreamAccumulator accumulator, AtomicBoolean isCancelled,
+    static boolean awaitAccumulatorOrCancel(StreamAccumulator accumulator, AtomicBoolean isCancelled,
                                             Agent agent, @Nullable String channelType,
                                             AgentRunner.StreamingCallbacks cb)
             throws InterruptedException {

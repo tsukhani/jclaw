@@ -5,13 +5,14 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
-import llm.LlmProvider;
 import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.Usage;
 import llm.ProviderRegistry;
+import llm.StreamAccumulator;
 import llm.TokenUsageEstimator;
+import llm.TurnUsage;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -375,8 +376,8 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
 
     /** The reply after the seeded rows, its final call counted by the provider at {@code prompt} and {@code completion}, locally as {@link #ASKED}. */
     private static void anchoredReply(Conversation conv, Agent agent, int prompt, int completion) {
-        var turn = new LlmProvider.TurnUsage();
-        turn.addRound(LlmProvider.StreamAccumulator.builder()
+        var turn = new TurnUsage();
+        turn.addRound(StreamAccumulator.builder()
                 .usage(new Usage(prompt, completion, prompt + completion, 0, 0, 0))
                 .promptTokenEstimate(TokenUsageEstimator.estimateChatRequest(MODEL, ASKED, List.of())).build());
         var usage = UsageMetricsBuilder.buildUsageJson(turn, new ModelInfo(MODEL, MODEL, 2000, 1024, false),

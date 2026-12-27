@@ -3,6 +3,7 @@ package agents;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
+import llm.StreamAccumulator;
 import models.Agent;
 import models.Conversation;
 import org.jspecify.annotations.Nullable;
@@ -28,11 +29,11 @@ public final class StreamedMediaRetry {
     /** One streamed call on {@code messages}; null when the turn was canceled while waiting, its callbacks told. */
     @FunctionalInterface
     interface Call {
-        LlmProvider.@Nullable StreamAccumulator send(List<ChatMessage> messages) throws InterruptedException;
+        @Nullable StreamAccumulator send(List<ChatMessage> messages) throws InterruptedException;
     }
 
     /** A round's settled call, and the messages it sent, which the turn's later rounds build on. */
-    record Sent(LlmProvider.StreamAccumulator accumulator, List<ChatMessage> messages) {}
+    record Sent(StreamAccumulator accumulator, List<ChatMessage> messages) {}
 
     private final List<VisionAudioAssembler.AudioBearer> audioBearers;
     private final List<VisionAudioAssembler.ImageBearer> imageBearers;
@@ -152,7 +153,7 @@ public final class StreamedMediaRetry {
      * outcome, and a later round those it downgraded.
      */
     @Nullable Sent settle(Agent agent, Conversation conversation, LlmProvider provider, boolean firstRound,
-                          List<ChatMessage> messages, LlmProvider.StreamAccumulator first, Call resend)
+                          List<ChatMessage> messages, StreamAccumulator first, Call resend)
             throws InterruptedException {
         boolean audioBefore = audioDowngraded;
         boolean imagesBefore = imagesDowngraded;

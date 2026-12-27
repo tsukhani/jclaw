@@ -1,9 +1,9 @@
 import channels.SlackStreamingSink;
-import llm.LlmProvider;
 import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ProviderConfig;
 import llm.OpenAiProvider;
+import llm.StreamAccumulator;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import org.junit.jupiter.api.AfterEach;
@@ -179,13 +179,13 @@ class StreamCallbackIsolationTest extends UnitTest {
         return "data: " + json + "\n\n";
     }
 
-    private LlmProvider.StreamAccumulator streamed(String sse, Consumer<String> onToken, Consumer<String> onReasoning)
+    private StreamAccumulator streamed(String sse, Consumer<String> onToken, Consumer<String> onReasoning)
             throws Exception {
         return streamed("jf1270-" + UUID.randomUUID().toString().substring(0, 8), sse, onToken, onReasoning);
     }
 
     /** One streamed call to a provider of its own, so no test shares a breaker with another. */
-    private LlmProvider.StreamAccumulator streamed(String name, String sse, Consumer<String> onToken,
+    private StreamAccumulator streamed(String name, String sse, Consumer<String> onToken,
                                                   Consumer<String> onReasoning) throws Exception {
         try (var server = sseServer(sse)) {
             var acc = provider(name, server).chatStreamAccumulate("m", List.of(ChatMessage.user("hi")), null, onToken,

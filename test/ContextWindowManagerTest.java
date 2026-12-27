@@ -12,7 +12,9 @@ import llm.LlmTypes.ToolDef;
 import llm.LlmTypes.Usage;
 import llm.OpenAiProvider;
 import llm.ReportedWindows;
+import llm.StreamAccumulator;
 import llm.TokenUsageEstimator;
+import llm.TurnUsage;
 import models.Agent;
 import models.Conversation;
 import org.junit.jupiter.api.AfterEach;
@@ -615,9 +617,9 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
                     + (4_000 + i) + " balanced each month, with two late payments noted in the second month."));
         });
         // The provider counted the request this reply answered at 100 tokens.
-        var call = LlmProvider.StreamAccumulator.builder().usage(new Usage(100, 5, 105, 0, 0, 0))
+        var call = StreamAccumulator.builder().usage(new Usage(100, 5, 105, 0, 0, 0))
                 .promptTokenEstimate(TokenUsageEstimator.estimateChatRequest(MODEL, asked, List.of())).build();
-        var turn = new LlmProvider.TurnUsage();
+        var turn = new TurnUsage();
         turn.addRound(call);
         ConversationService.appendAssistantMessage(conv, "Done.", null,
                 UsageMetricsBuilder.buildUsageJson(turn, null, System.currentTimeMillis(), agent, conv), null);

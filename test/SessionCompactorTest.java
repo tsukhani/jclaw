@@ -16,7 +16,9 @@ import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.ToolDef;
 import llm.LlmTypes.Usage;
+import llm.StreamAccumulator;
 import llm.TokenUsageEstimator;
+import llm.TurnUsage;
 import models.Agent;
 import models.AgentToolConfig;
 import models.Conversation;
@@ -431,15 +433,15 @@ class SessionCompactorTest extends TransactionalUnitTest {
     void aFinalCallTheEstimatorDidNotMeasureFallsBackToTheUnscaledTriggerWithNothingFixed() {
         var mi = new ModelInfo("m", "M", 200_000, 8192, false);
         var turn = measuredTurn(800, 1_000, 20_000);
-        turn.addRound(LlmProvider.StreamAccumulator.builder().usage(new Usage(900, 10, 910, 0, 0, 0)).build());
+        turn.addRound(StreamAccumulator.builder().usage(new Usage(900, 10, 910, 0, 0, 0)).build());
 
         assertEquals(100_000, compactAtOf(turn, mi), "an earlier call's estimate is not the final call's");
     }
 
     /** One call the provider counted {@code providerPrompt} and the matched-encoding estimator {@code estimate}. */
-    private static LlmProvider.TurnUsage measuredTurn(int providerPrompt, int estimate, int fixed) {
-        var turn = new LlmProvider.TurnUsage();
-        turn.addRound(LlmProvider.StreamAccumulator.builder().usage(new Usage(providerPrompt, 10, providerPrompt + 10, 0, 0, 0))
+    private static TurnUsage measuredTurn(int providerPrompt, int estimate, int fixed) {
+        var turn = new TurnUsage();
+        turn.addRound(StreamAccumulator.builder().usage(new Usage(providerPrompt, 10, providerPrompt + 10, 0, 0, 0))
                 .promptTokenEstimate(new TokenUsageEstimator.ChatRequestTokens(estimate - 100, 100, estimate, "o200k_base",
                         true, fixed))
                 .build());
@@ -450,17 +452,17 @@ class SessionCompactorTest extends TransactionalUnitTest {
         return usageJsonOf(mi).get("compactAt").getAsInt();
     }
 
-    private static int compactAtOf(LlmProvider.TurnUsage turn, ModelInfo mi) {
+    private static int compactAtOf(TurnUsage turn, ModelInfo mi) {
         return usageJsonOf(turn, mi).get("compactAt").getAsInt();
     }
 
     private static JsonObject usageJsonOf(ModelInfo mi) {
-        var turn = new LlmProvider.TurnUsage();
-        turn.addRound(LlmProvider.StreamAccumulator.builder().usage(new Usage(100, 10, 110, 0, 0, 0)).build());
+        var turn = new TurnUsage();
+        turn.addRound(StreamAccumulator.builder().usage(new Usage(100, 10, 110, 0, 0, 0)).build());
         return usageJsonOf(turn, mi);
     }
 
-    private static JsonObject usageJsonOf(LlmProvider.TurnUsage turn, ModelInfo mi) {
+    private static JsonObject usageJsonOf(TurnUsage turn, ModelInfo mi) {
         return JsonParser.parseString(UsageMetricsBuilder.buildUsageJson(turn, mi, System.currentTimeMillis(), null, null))
                 .getAsJsonObject();
     }

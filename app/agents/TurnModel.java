@@ -7,6 +7,8 @@ import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ToolDef;
 import llm.ProviderRegistry;
 import llm.ReportedWindows;
+import llm.StreamAccumulator;
+import llm.TurnUsage;
 import llm.routing.RouteDecision.Target;
 import llm.routing.RoutedTurn;
 import models.Agent;
@@ -37,7 +39,7 @@ public final class TurnModel {
     private final Conversation conversation;
     private final LlmProvider.@Nullable Fallback fallback;
     private final @Nullable RequestSource source;
-    private final LlmProvider.@Nullable TurnUsage usage;
+    private final @Nullable TurnUsage usage;
     private final ContextWindowManager.OverflowBudget fallbackOverflow = new ContextWindowManager.OverflowBudget();
     @SuppressWarnings("java:S3077") // a record replaced whole at each call, whose lists nothing changes
     private volatile @Nullable Asked asked;
@@ -65,7 +67,7 @@ public final class TurnModel {
     public TurnModel(Agent agent, Conversation conversation, LlmProvider provider, @Nullable String thinkingMode,
                      LlmProvider.@Nullable Fallback fallback, ContextWindowManager.OverflowBudget overflow,
                      StreamedMediaRetry media, @Nullable RequestSource source, int opening,
-                     LlmProvider.@Nullable TurnUsage usage) {
+                     @Nullable TurnUsage usage) {
         this.agent = agent;
         this.conversation = conversation;
         this.provider = provider;
@@ -168,7 +170,7 @@ public final class TurnModel {
      * turn's ends at its first timeout while another model can take the turn, as a call with a fallback does.
      */
     @SuppressWarnings("java:S107") // StreamedCall.start's surface, less the model
-    LlmProvider.StreamAccumulator stream(List<ChatMessage> request, @Nullable List<ToolDef> offered,
+    StreamAccumulator stream(List<ChatMessage> request, @Nullable List<ToolDef> offered,
                                          @Nullable Integer maxTokens, LlmProvider.@Nullable Fallback failover,
                                          AgentRunner.StreamingCallbacks cb, @Nullable String channel) {
         return failover != null
@@ -187,7 +189,7 @@ public final class TurnModel {
      * Whether {@code call} failed with nothing shown and another model can take the turn. Any failure counts but a
      * cancel's, a timeout or a stalled stream included, as for a call that fails over by itself (JF-801).
      */
-    boolean handsOver(LlmProvider.StreamAccumulator call) {
+    boolean handsOver(StreamAccumulator call) {
         return call.error() != null && !call.canceled() && !call.deltaSent() && canPromote();
     }
 

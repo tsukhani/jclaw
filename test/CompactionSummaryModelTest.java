@@ -5,12 +5,13 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
-import llm.LlmProvider;
 import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.Usage;
 import llm.ProviderRegistry;
+import llm.StreamAccumulator;
 import llm.TokenUsageEstimator;
+import llm.TurnUsage;
 import llm.routing.ModelRouter;
 import llm.routing.RouteDecision;
 import llm.routing.RouteDecision.Target;
@@ -244,8 +245,8 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "web", "u-jf946-after");
         seed(conv, 25, i -> "turn " + i + bigText(200));
         commit();
-        var usage = new LlmProvider.TurnUsage();
-        usage.addRound(LlmProvider.StreamAccumulator.builder().usage(new Usage(6_000, 10, 6_010, 0, 0, 0)).build());
+        var usage = new TurnUsage();
+        usage.addRound(StreamAccumulator.builder().usage(new Usage(6_000, 10, 6_010, 0, 0, 0)).build());
         var decision = new RouteDecision(TaskClass.CODING, TaskClass.CODING.defaultEffort(), new Target(a, a + "-model"),
                 new Target(c, c + "-model"), List.of("test"), List.of(), false, false, false, null);
 

@@ -6,6 +6,7 @@ import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ToolDef;
 import llm.ProviderRegistry;
+import llm.TurnUsage;
 import llm.routing.ModelRouter;
 import llm.routing.RoutedTurn;
 import mcp.McpConnectionManager;
@@ -922,7 +923,7 @@ public class AgentRunner {
                         ModelResolver.effectiveModelId(agent, stubConv)));
 
         long loopStartNs = System.nanoTime();
-        var turnUsage = new LlmProvider.TurnUsage();
+        var turnUsage = new TurnUsage();
         turnUsage.recordedOn(primary.config().name(), Objects.requireNonNull(
                 ModelResolver.effectiveModelId(agent, stubConv), "agent has no model configured"));
         var outcome = LlmProvider.callCountingRounds(turnUsage, () -> ToolCallLoopRunner.callWithToolLoop(
@@ -1145,7 +1146,7 @@ public class AgentRunner {
 
         trace.mark(LatencyTrace.PROLOGUE_DONE);
         long loopStartNs = System.nanoTime();
-        var turnUsage = new LlmProvider.TurnUsage();
+        var turnUsage = new TurnUsage();
         turnUsage.recordedOn(prepared.primary().config().name(), Objects.requireNonNull(
                 ModelResolver.effectiveModelId(agent, conversation), "agent has no model configured"));
         var loopInput = prepared;

@@ -15,6 +15,7 @@ import llm.LlmProvider;
 import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
 import llm.ProviderRegistry;
+import llm.StreamAccumulator;
 import llm.routing.ModelRouter;
 import llm.routing.RouterPolicy;
 import llm.routing.SubscriptionUsage;
@@ -1967,7 +1968,7 @@ class StreamingTurnEngineTest extends UnitTest {
         var reshaping = new CountDownLatch(1);
         var reshaped = new CountDownLatch(1);
         var failingOver = new AtomicReference<Thread>();
-        var call = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var call = new AtomicReference<StreamAccumulator>();
         var fallback = new LlmProvider.Fallback(Objects.requireNonNull(ProviderRegistry.get(fallbackProvider)),
                 FALLBACK_MODEL).sending(messages -> {
                     failingOver.set(Thread.currentThread());
@@ -2347,12 +2348,12 @@ class StreamingTurnEngineTest extends UnitTest {
     private record Waited(boolean live, List<String> cancelLines) {}
 
     /** A call on {@link #MODEL} as a read turn makes it, with no fallback. */
-    private LlmProvider.StreamAccumulator readCall() {
+    private StreamAccumulator readCall() {
         return readCall(null);
     }
 
     /** A call on {@link #MODEL} as a read turn makes it, failing over to {@code fallback}. */
-    private LlmProvider.StreamAccumulator readCall(LlmProvider.@Nullable Fallback fallback) {
+    private StreamAccumulator readCall(LlmProvider.@Nullable Fallback fallback) {
         return LlmProvider.chatStreamAccumulateWithFailover(Objects.requireNonNull(ProviderRegistry.get(provider)),
                 fallback, MODEL, List.of(ChatMessage.user("Hi")), null, _ -> { }, _ -> { }, null, null, "web");
     }
@@ -2381,7 +2382,7 @@ class StreamingTurnEngineTest extends UnitTest {
      * virtual thread. With {@code whileParked}, that runs once the thread parks on the call with no timeout, and the
      * wait must end within {@code within} of it; without, the wait must end within {@code within} of its start.
      */
-    private static Waited waitOnTheCall(LlmProvider.StreamAccumulator call, AtomicBoolean flag, Agent agent,
+    private static Waited waitOnTheCall(StreamAccumulator call, AtomicBoolean flag, Agent agent,
                                         @Nullable WhileParked whileParked, Duration within) throws Exception {
         return madeAndWaitedOn(() -> call, flag, agent, whileParked == null ? null : waiting -> {
             assertEquals(Thread.State.WAITING, parkedOnItsCall(waiting), "the wait parks on its call with no timeout");
@@ -2394,11 +2395,11 @@ class StreamingTurnEngineTest extends UnitTest {
      * thread makes its call and waits on it. With {@code onceStarted}, that runs given the thread, and the thread must
      * end within {@code within} of it; without, within {@code within} of its start.
      */
-    private static Waited madeAndWaitedOn(Supplier<LlmProvider.StreamAccumulator> makeCall, AtomicBoolean flag,
+    private static Waited madeAndWaitedOn(Supplier<StreamAccumulator> makeCall, AtomicBoolean flag,
                                           Agent agent, @Nullable OnceStarted onceStarted, Duration within)
             throws Exception {
         var wait = CancellationManager.class.getDeclaredMethod("awaitAccumulatorOrCancel",
-                LlmProvider.StreamAccumulator.class, AtomicBoolean.class, Agent.class, String.class,
+                StreamAccumulator.class, AtomicBoolean.class, Agent.class, String.class,
                 AgentRunner.StreamingCallbacks.class);
         wait.setAccessible(true);
         var live = new AtomicReference<Boolean>();

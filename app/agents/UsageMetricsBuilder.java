@@ -4,10 +4,11 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
-import llm.LlmProvider;
 import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
+import llm.StreamAccumulator;
 import llm.TokenUsageEstimator;
+import llm.TurnUsage;
 import models.Agent;
 import models.Conversation;
 import org.jspecify.annotations.Nullable;
@@ -24,7 +25,7 @@ import static utils.GsonHolder.GSON;
 /**
  * Token-counting, reasoning-duration, and pricing-JSON assembly for one
  * agent turn. Extracted from {@link AgentRunner} as part of JCLAW-299;
- * pure functions on {@link LlmProvider.TurnUsage} plus a thin terminal
+ * pure functions on {@link TurnUsage} plus a thin terminal
  * callback emit, no behavior change.
  *
  * <p>The JCLAW-76 invariant is owned here: token counts are turn-level
@@ -68,13 +69,13 @@ public final class UsageMetricsBuilder {
      * since the UI's reasoning-count badge is gated on this value being
      * truthy.
      */
-    static int effectiveReasoningTokens(LlmProvider.TurnUsage.Sums sums) {
+    static int effectiveReasoningTokens(TurnUsage.Sums sums) {
         return reasoningTokens(sums.reasoningTokens(), sums.jtokkitReasoningTokens(), sums.reasoningDetected(),
                 sums.reasoningChars());
     }
 
     /** {@link #effectiveReasoningTokens} for the turn's final round alone, which the context meter reads. */
-    static int lastReasoningTokens(LlmProvider.TurnUsage turnUsage) {
+    static int lastReasoningTokens(TurnUsage turnUsage) {
         return reasoningTokens(turnUsage.lastReasoningTokens(), turnUsage.lastJtokkitReasoningTokens(),
                 turnUsage.anyReasoningDetected(), turnUsage.lastReasoningChars());
     }
@@ -103,7 +104,7 @@ public final class UsageMetricsBuilder {
      * Returns a compact JSON with just duration fields when no round
      * reported provider usage.
      */
-    public static String buildUsageJson(LlmProvider.TurnUsage turnUsage,
+    public static String buildUsageJson(TurnUsage turnUsage,
                                         @Nullable ModelInfo modelInfo, long streamStartMs, Agent agent,
                                         Conversation conversation) {
         return buildUsageJson(turnUsage, modelInfo, streamStartMs, agent, conversation, 0L);
@@ -118,7 +119,7 @@ public final class UsageMetricsBuilder {
      * excluding TTFT). 0 is treated as "unavailable" by readers and the
      * field is simply omitted.
      */
-    public static String buildUsageJson(LlmProvider.TurnUsage turnUsage,
+    public static String buildUsageJson(TurnUsage turnUsage,
                                         @Nullable ModelInfo modelInfo, long streamStartMs, Agent agent,
                                         Conversation conversation, long streamBodyMs) {
         return composeUsageJson(turnUsage, modelInfo, System.currentTimeMillis() - streamStartMs, agent, conversation,
@@ -126,12 +127,12 @@ public final class UsageMetricsBuilder {
     }
 
     /** The usage JSON for a turn that timed itself as {@code elapsed}: the sync turn, which has no stream to time. */
-    public static String buildUsageJson(LlmProvider.TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
+    public static String buildUsageJson(TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
                                         Duration elapsed, Agent agent, Conversation conversation) {
         return composeUsageJson(turnUsage, modelInfo, elapsed.toMillis(), agent, conversation, 0L);
     }
 
-    private static String composeUsageJson(LlmProvider.TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
+    private static String composeUsageJson(TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
                                            long durationMs, Agent agent, Conversation conversation,
                                            long streamBodyMs) {
         var reasoningMs = turnUsage.reasoningDurationMs(System.nanoTime());
@@ -168,7 +169,7 @@ public final class UsageMetricsBuilder {
      * The usage JSON of a call made outside a turn ({@code /btw}, JF-213), attributed to {@code provider}/{@code modelId},
      * the model that answered it, and priced on {@code modelInfo}: a turn's fields, less the conversation's own.
      */
-    public static String buildCallUsageJson(LlmProvider.TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
+    public static String buildCallUsageJson(TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
                                             Duration elapsed, String provider, String modelId) {
         var reasoningMs = turnUsage.reasoningDurationMs(System.nanoTime());
         if (!turnUsage.hasProviderUsage() && !turnUsage.hasJtokkitUsage()) {
@@ -181,7 +182,7 @@ public final class UsageMetricsBuilder {
         return gson.toJson(usageMap);
     }
 
-    private static JsonObject tokenUsage(LlmProvider.TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
+    private static JsonObject tokenUsage(TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
                                          long durationMs, long reasoningMs, long streamBodyMs) {
         var own = turnUsage.own();
         // The final call is the context the turn ran on, whoever answered it, so its source is any round's.
@@ -211,7 +212,7 @@ public final class UsageMetricsBuilder {
      * One model's part of a turn as its counts and cost: the reply's own at the top of the record, and a failover
      * part's inside it (JF-1251), so both are priced and matched to hosts alike.
      */
-    private static void addCounts(JsonObject json, LlmProvider.TurnUsage.Sums sums) {
+    private static void addCounts(JsonObject json, TurnUsage.Sums sums) {
         var fromProvider = sums.fromProvider();
         json.addProperty("prompt", fromProvider ? sums.promptTokens() : sums.jtokkitPromptTokens());
         json.addProperty("completion", fromProvider ? sums.completionTokens() : sums.jtokkitCompletionTokens());
@@ -234,7 +235,7 @@ public final class UsageMetricsBuilder {
      * JF-377: the call the turn started on the previous turn's model and then discarded, beside the reply's own counts
      * rather than in them, since those are priced at the answering model's rates.
      */
-    private static void addDiscardedCall(JsonObject usageMap, LlmProvider.TurnUsage.@Nullable DiscardedCall call) {
+    private static void addDiscardedCall(JsonObject usageMap, TurnUsage.@Nullable DiscardedCall call) {
         if (call == null) return;
         var json = new JsonObject();
         json.addProperty("provider", call.provider());
@@ -253,7 +254,7 @@ public final class UsageMetricsBuilder {
      * fallback's provider billed and reported, its model's list prices and the hosts its costs match, so that bill is
      * counted and priced under the provider that sent it.
      */
-    private static void addFailover(JsonObject usageMap, LlmProvider.TurnUsage.@Nullable FailoverPart part,
+    private static void addFailover(JsonObject usageMap, TurnUsage.@Nullable FailoverPart part,
                                     @Nullable Agent agent) {
         if (part == null) return;
         var json = new JsonObject();
@@ -271,7 +272,7 @@ public final class UsageMetricsBuilder {
      * usage so operators can compare the two. When the provider omits usage,
      * these fields also document where the primary token counts came from.
      */
-    private static void addJtokkitFields(JsonObject usageMap, LlmProvider.TurnUsage.Sums sums) {
+    private static void addJtokkitFields(JsonObject usageMap, TurnUsage.Sums sums) {
         if (!sums.jtokkitUsage()) return;
         usageMap.addProperty("jtokkitPrompt", sums.jtokkitPromptTokens());
         if (sums.jtokkitImageTokens() > 0) {
@@ -299,7 +300,7 @@ public final class UsageMetricsBuilder {
      * follows, and for the same reason: an emitted 0 cannot be told apart from a
      * measurement that really was zero.
      */
-    private static void addProviderMetrics(JsonObject usageMap, LlmProvider.TurnUsage.Sums sums) {
+    private static void addProviderMetrics(JsonObject usageMap, TurnUsage.Sums sums) {
         var metrics = sums.providerMetrics();
         if (metrics == null || metrics.isEmpty()) return;
         var obj = new JsonObject();
@@ -368,7 +369,7 @@ public final class UsageMetricsBuilder {
      * provider's hosts, with no fallback, since the whole list holds the other parts' hosts too.
      */
     private static void addServingHost(JsonObject json, @Nullable String provider, @Nullable String modelId,
-                                       LlmProvider.TurnUsage.Sums sums) {
+                                       TurnUsage.Sums sums) {
         var parts = sums.providerParts();
         if (!parts.isEmpty()) {
             var names = new JsonArray();
@@ -377,9 +378,9 @@ public final class UsageMetricsBuilder {
         }
         if (provider == null || modelId == null
                 || !(json.get("providerMetrics") instanceof JsonObject metrics)
-                || !(metrics.get(LlmProvider.TurnUsage.ProviderPart.UPSTREAM_PROMPT_COST)
+                || !(metrics.get(TurnUsage.ProviderPart.UPSTREAM_PROMPT_COST)
                         instanceof JsonPrimitive promptCost)
-                || !(metrics.get(LlmProvider.TurnUsage.ProviderPart.UPSTREAM_COMPLETION_COST)
+                || !(metrics.get(TurnUsage.ProviderPart.UPSTREAM_COMPLETION_COST)
                         instanceof JsonPrimitive replyCost)) {
             return;
         }
@@ -412,9 +413,9 @@ public final class UsageMetricsBuilder {
      * any part fits none, or names a provider the list lacks, so the turn keeps the listed price.
      */
     private static void addHostGroups(JsonObject usageMap, List<Host> hosts,
-                                      List<LlmProvider.TurnUsage.ProviderPart> parts) {
+                                      List<TurnUsage.ProviderPart> parts) {
         var groups = new JsonArray();
-        for (LlmProvider.TurnUsage.ProviderPart part : parts) {
+        for (TurnUsage.ProviderPart part : parts) {
             var matched = OpenRouterHosts.match(hostsOf(hosts, part),
                     Math.max(0, part.prompt() - part.cached() - part.cacheCreation()), part.cached(),
                     part.cacheCreation(), part.completion(), part.upstreamPromptCost(), part.upstreamCompletionCost());
@@ -432,7 +433,7 @@ public final class UsageMetricsBuilder {
         usageMap.add("hostGroups", groups);
     }
 
-    private static List<Host> hostsOf(List<Host> hosts, LlmProvider.TurnUsage.ProviderPart part) {
+    private static List<Host> hostsOf(List<Host> hosts, TurnUsage.ProviderPart part) {
         return hosts.stream().filter(host -> host.name().equalsIgnoreCase(part.provider())).toList();
     }
 
@@ -488,7 +489,7 @@ public final class UsageMetricsBuilder {
      * leaves the gate the adjusted estimate of the whole request, so the point is moved into the meter's raw estimate by
      * the safety multiplier. {@link Integer#MAX_VALUE} when no summary can fire.
      */
-    static int compactAt(LlmProvider.TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
+    static int compactAt(TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
                          @Nullable String providerName, @Nullable String modelId) {
         int point = SessionCompactor.compactionPoint(modelInfo, fixedTokens(turnUsage, providerName, modelId));
         var estimate = turnUsage.lastPromptEstimate();
@@ -499,14 +500,14 @@ public final class UsageMetricsBuilder {
     }
 
     /** The final call's system prompt, tools and reply primer as the compaction trigger counts them; 0 when unmeasured. */
-    static int fixedTokens(LlmProvider.TurnUsage turnUsage, @Nullable String providerName, @Nullable String modelId) {
+    static int fixedTokens(TurnUsage turnUsage, @Nullable String providerName, @Nullable String modelId) {
         var estimate = turnUsage.lastPromptEstimate();
         return estimate == null ? 0 : ContextWindowManager.adjustedMessageTokens(estimate.fixedTokens(),
                 estimate.modelMatched(), providerName, modelId);
     }
 
     /** The turn's last call, prompt and completion: about the size of the request the next turn starts from. */
-    static int lastRequestTokens(LlmProvider.TurnUsage turnUsage) {
+    static int lastRequestTokens(TurnUsage turnUsage) {
         return turnUsage.hasProviderUsage() ? turnUsage.lastPromptTokens() + turnUsage.lastCompletionTokens()
                 : turnUsage.lastJtokkitPromptTokens() + turnUsage.lastJtokkitCompletionTokens();
     }
@@ -515,7 +516,7 @@ public final class UsageMetricsBuilder {
      * Fold one round into the turn and send the context that call ran on as a {@code contextTokens}
      * status frame, so the chat's context meter moves each round instead of only when the turn ends.
      */
-    public static void addRoundAndReport(LlmProvider.TurnUsage turnUsage, LlmProvider.StreamAccumulator round,
+    public static void addRoundAndReport(TurnUsage turnUsage, StreamAccumulator round,
                                          AgentRunner.StreamingCallbacks cb) {
         turnUsage.addRound(round);
         int tokens = turnUsage.hasProviderUsage() ? turnUsage.lastPromptTokens() : turnUsage.lastJtokkitPromptTokens();
@@ -531,7 +532,7 @@ public final class UsageMetricsBuilder {
      * also persisted to the assistant message in the same code path.
      */
     static void emitUsageAndComplete(Agent agent, String channelType, String content,
-                                      LlmProvider.TurnUsage turnUsage,
+                                      TurnUsage turnUsage,
                                       long streamStartMs, String usageJson,
                                       AgentRunner.StreamingCallbacks cb) {
         var durationMs = System.currentTimeMillis() - streamStartMs;
@@ -548,7 +549,7 @@ public final class UsageMetricsBuilder {
      * Pulled out of {@link #emitUsageAndComplete} so the conditional appends to
      * {@code extras} live in their own method (S3776).
      */
-    private static String buildUsageLogLine(String content, LlmProvider.TurnUsage turnUsage, long durationMs) {
+    private static String buildUsageLogLine(String content, TurnUsage turnUsage, long durationMs) {
         var own = turnUsage.own();
         var prompt = own.fromProvider() ? own.promptTokens() : own.jtokkitPromptTokens();
         var completion = own.fromProvider() ? own.completionTokens() : own.jtokkitCompletionTokens();
@@ -565,7 +566,7 @@ public final class UsageMetricsBuilder {
      * rounds a fallback answered last (JF-1251). Returns the empty string when no
      * extras apply.
      */
-    private static String buildUsageLogExtras(LlmProvider.TurnUsage turnUsage) {
+    private static String buildUsageLogExtras(TurnUsage turnUsage) {
         var own = turnUsage.own();
         var reasoningCount = effectiveReasoningTokens(own);
         var extras = new StringBuilder();

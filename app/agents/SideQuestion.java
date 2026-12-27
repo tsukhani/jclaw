@@ -5,6 +5,7 @@ import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ChatResponse;
 import llm.ProviderRegistry;
+import llm.TurnUsage;
 import llm.routing.ModelRouter;
 import llm.routing.ReasoningEffort;
 import llm.routing.TaskClass;
@@ -140,7 +141,7 @@ public final class SideQuestion {
         var fitted = AgentPromptPreparer.withUploadsFor(trimmed, agent, model, access);
         var refusals = new StreamedMediaRetry(trimmed.audioBearers(), trimmed.imageBearers(), audio, vision, access);
 
-        var usage = new LlmProvider.TurnUsage();
+        var usage = new TurnUsage();
         var failedOver = new AtomicBoolean();
         long startNs = System.nanoTime();
         ChatResponse response;

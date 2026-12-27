@@ -13,6 +13,7 @@ import llm.LlmTypes.ProviderConfig;
 import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.ToolDef;
 import llm.OpenAiProvider;
+import llm.TurnUsage;
 import models.Agent;
 import models.Conversation;
 import models.MessageRole;
@@ -336,7 +337,7 @@ class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
         var cb = new AgentRunner.StreamingCallbacks(
                 _ -> {}, tokens::add, _ -> {}, _ -> {}, _ -> {}, _ -> {}, _ -> {}, () -> {});
         var ctx = new ToolCallLoopRunner.StreamingTurnContext(convo.agent, convo, convo.id, tools(), primary, null,
-                cb, null, cancelled, new LatencyTrace(), new LlmProvider.TurnUsage(), new ArrayList<>(), "web",
+                cb, null, cancelled, new LatencyTrace(), new TurnUsage(), new ArrayList<>(), "web",
                 new ConversationSink(convo));
         Method m = ToolCallLoopRunner.class.getDeclaredMethod("handleToolCallsStreaming",
                 ToolCallLoopRunner.StreamingTurnContext.class, List.class, List.class, String.class, int.class,

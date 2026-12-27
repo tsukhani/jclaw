@@ -28,7 +28,6 @@ import services.Tx;
 import utils.AppClock;
 
 import java.time.Clock;
-import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -108,8 +107,10 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     }
 
     private static boolean isWeekend(Instant day) {
-        var dow = day.atZone(ZoneOffset.UTC).getDayOfWeek();
-        return dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY;
+        return switch (day.atZone(ZoneOffset.UTC).getDayOfWeek()) {
+            case SATURDAY, SUNDAY -> true;
+            default -> false;
+        };
     }
 
     private Instant at(int hourUtc) {

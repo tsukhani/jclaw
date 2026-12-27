@@ -8,6 +8,8 @@ import llm.LlmTypes.ChatResponse;
 import llm.LlmTypes.ProviderContent;
 import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.ToolDef;
+import llm.StreamAccumulator;
+import llm.TurnUsage;
 import llm.routing.SubscriptionUsage;
 import models.Agent;
 import models.Conversation;
@@ -308,7 +310,7 @@ public final class ToolCallLoopRunner {
     }
 
     /** True when the streamed response stopped at the output limit while writing a tool call. */
-    static boolean isCutOffToolCall(LlmProvider.StreamAccumulator acc) {
+    static boolean isCutOffToolCall(StreamAccumulator acc) {
         return TruncationDiagnostics.isTruncationFinish(acc.finishReason()) && !acc.toolCalls().isEmpty();
     }
 
@@ -933,7 +935,7 @@ public final class ToolCallLoopRunner {
                                        @Nullable List<ToolDef> tools, TurnModel model,
                                        AgentRunner.StreamingCallbacks cb,
                                        AtomicBoolean isCancelled, LatencyTrace trace,
-                                       LlmProvider.TurnUsage turnUsage, List<String> collectedImages,
+                                       TurnUsage turnUsage, List<String> collectedImages,
                                        @Nullable String channelType, AgentExecutionSink sink,
                                        AtomicBoolean cutOffResent) {
 
@@ -944,7 +946,7 @@ public final class ToolCallLoopRunner {
                                     LlmProvider.@Nullable Fallback fallback,
                                     AgentRunner.StreamingCallbacks cb, @Nullable String thinkingMode,
                                     AtomicBoolean isCancelled, LatencyTrace trace,
-                                    LlmProvider.TurnUsage turnUsage, List<String> collectedImages,
+                                    TurnUsage turnUsage, List<String> collectedImages,
                                     @Nullable String channelType, AgentExecutionSink sink,
                                     ContextWindowManager.OverflowBudget overflow) {
             this(agent, conversation, conversationId, tools,
@@ -960,7 +962,7 @@ public final class ToolCallLoopRunner {
                                     LlmProvider.@Nullable Fallback fallback,
                                     AgentRunner.StreamingCallbacks cb, @Nullable String thinkingMode,
                                     AtomicBoolean isCancelled, LatencyTrace trace,
-                                    LlmProvider.TurnUsage turnUsage, List<String> collectedImages,
+                                    TurnUsage turnUsage, List<String> collectedImages,
                                     @Nullable String channelType, AgentExecutionSink sink) {
             this(agent, conversation, conversationId, tools, provider, fallback, cb, thinkingMode, isCancelled,
                     trace, turnUsage, collectedImages, channelType, sink, new ContextWindowManager.OverflowBudget());
@@ -1034,7 +1036,7 @@ public final class ToolCallLoopRunner {
         EventLogger.info("llm", ctx.agent().name, null,
                 "Streaming round %d: continuing LLM call after tool results".formatted(round + 1));
 
-        LlmProvider.StreamAccumulator accumulator = null;
+        StreamAccumulator accumulator = null;
         try {
             var sent = streamContinuationSettled(ctx, currentMessages, CheckListTool::staleNote);
             if (sent != null) sent = resendCutOffStream(ctx, sent, round);
@@ -1146,7 +1148,7 @@ public final class ToolCallLoopRunner {
      * each transport renders it for its own reader; any other failed call is returned to the caller, as is, neither
      * recovered nor counted, one that hands a routed turn to its next model.
      */
-    private static LlmProvider.@Nullable StreamAccumulator streamContinuation(StreamingTurnContext ctx,
+    private static @Nullable StreamAccumulator streamContinuation(StreamingTurnContext ctx,
                                                                                List<ChatMessage> messages,
                                                                                @Nullable String note)
             throws InterruptedException {
@@ -1168,11 +1170,11 @@ public final class ToolCallLoopRunner {
      * What {@code call}, a continuation that sent {@code view} and stays on the turn's model, came to: itself, or the
      * last call of its overflow recovery, counted into the turn's usage. Null when the turn was canceled while waiting.
      */
-    private static LlmProvider.@Nullable StreamAccumulator settledOnTurnsModel(StreamingTurnContext ctx,
+    private static @Nullable StreamAccumulator settledOnTurnsModel(StreamingTurnContext ctx,
                                                                                List<ChatMessage> view,
                                                                                @Nullable String note,
                                                                                LlmProvider.@Nullable Fallback fallback,
-                                                                               LlmProvider.StreamAccumulator call)
+                                                                               StreamAccumulator call)
             throws InterruptedException {
         var settled = call;
         if (overflowed(ctx.provider(), call)) {
@@ -1190,7 +1192,7 @@ public final class ToolCallLoopRunner {
     }
 
     /** {@code request} on the turn's model, its max_tokens sized to it, as the tool loop's growing history tightens it. */
-    private static LlmProvider.StreamAccumulator streamOnTurnsModel(StreamingTurnContext ctx, List<ChatMessage> request,
+    private static StreamAccumulator streamOnTurnsModel(StreamingTurnContext ctx, List<ChatMessage> request,
                                                                     LlmProvider.@Nullable Fallback fallback) {
         var maxTokens = ContextWindowManager.effectiveMaxTokens(ctx.agent(), ctx.conversation(), ctx.provider(), request,
                 ctx.tools());
@@ -1198,7 +1200,7 @@ public final class ToolCallLoopRunner {
     }
 
     /**
-     * The turn's one resend of a streamed call that {@link #isCutOffToolCall(LlmProvider.StreamAccumulator)
+     * The turn's one resend of a streamed call that {@link #isCutOffToolCall(StreamAccumulator)
      * stopped at the output limit while writing a tool call}: its messages followed by
      * {@link #CUT_OFF_NUDGE}, leaving them as they were. Returns {@code sent} unchanged when its call was
      * not cut off or the turn already resent once, else the resend, or null when the turn was canceled while
@@ -1219,7 +1221,7 @@ public final class ToolCallLoopRunner {
      * The context-length refusal that ended {@code acc} before it produced any output, else null.
      * Once output has reached the reader, a resend would repeat it.
      */
-    static LlmProvider.@Nullable LlmException refusedForLength(LlmProvider.StreamAccumulator acc) {
+    static LlmProvider.@Nullable LlmException refusedForLength(StreamAccumulator acc) {
         return acc.deltaSent() ? null : ContextWindowManager.contextWindowRefusal(acc.error());
     }
 
@@ -1227,7 +1229,7 @@ public final class ToolCallLoopRunner {
      * Whether {@code acc} ended, before any output reached the reader, in a failure the turn's one smaller resend to
      * {@code primary} answers ({@link #overflowed(LlmProvider, Throwable)}).
      */
-    static boolean overflowed(LlmProvider primary, LlmProvider.StreamAccumulator acc) {
+    static boolean overflowed(LlmProvider primary, StreamAccumulator acc) {
         return !acc.deltaSent() && overflowed(primary, acc.error());
     }
 
@@ -1242,7 +1244,7 @@ public final class ToolCallLoopRunner {
     }
 
     /**
-     * Recovery for a stream that {@link #overflowed(LlmProvider, LlmProvider.StreamAccumulator) overflowed}, whose call
+     * Recovery for a stream that {@link #overflowed(LlmProvider, StreamAccumulator) overflowed}, whose call
      * has already taken the primary's refusal to the fallback, when there is one. If that failover sent nothing, the
      * untrimmed list goes to the fallback first; then, while still refused, or when the fallback failed for another
      * reason before any output, the list trimmed to the turn's overflow budget, once per turn, goes to the primary and,
@@ -1250,10 +1252,10 @@ public final class ToolCallLoopRunner {
      * may be refused or failed still, {@code refused} itself when no call was made, as when the trim found nothing to
      * drop, or null when the turn was canceled while waiting.
      */
-    static LlmProvider.@Nullable StreamAccumulator recoverOverflowedStream(StreamingTurnContext ctx,
+    static @Nullable StreamAccumulator recoverOverflowedStream(StreamingTurnContext ctx,
                                                                          List<ChatMessage> sent,
                                                                          LlmProvider.@Nullable Fallback fallback,
-                                                                         LlmProvider.StreamAccumulator refused)
+                                                                         StreamAccumulator refused)
             throws InterruptedException {
         return recoverOverflowedStream(ctx, sent, null, fallback, refused);
     }
@@ -1264,11 +1266,11 @@ public final class ToolCallLoopRunner {
      * question in place of the real one. The trim counts the tool images, and the resend carries them as captions only
      * when the pictures do not fit.
      */
-    private static LlmProvider.@Nullable StreamAccumulator recoverOverflowedStream(StreamingTurnContext ctx,
+    private static @Nullable StreamAccumulator recoverOverflowedStream(StreamingTurnContext ctx,
                                                                                   List<ChatMessage> view,
                                                                                   @Nullable String note,
                                                                                   LlmProvider.@Nullable Fallback fallback,
-                                                                                  LlmProvider.StreamAccumulator refused)
+                                                                                  StreamAccumulator refused)
             throws InterruptedException {
         if (!overflowed(ctx.provider(), refused)) return refused;
         var overflow = ctx.model().overflow();
@@ -1308,10 +1310,10 @@ public final class ToolCallLoopRunner {
      * fallback's request could not be built ({@link LlmProvider.Fallback#requestInPlaceOf}). The request is built once
      * more here, so the fallback is asked only when the first build failed for a passing cause, such as a database error.
      */
-    private static LlmProvider.@Nullable StreamAccumulator onFallbackIfPrimaryRefused(StreamingTurnContext ctx,
+    private static @Nullable StreamAccumulator onFallbackIfPrimaryRefused(StreamingTurnContext ctx,
                                                                                      LlmProvider.@Nullable Fallback fallback,
                                                                                      List<ChatMessage> messages,
-                                                                                     LlmProvider.StreamAccumulator acc)
+                                                                                     StreamAccumulator acc)
             throws InterruptedException {
         var refusal = refusedForLength(acc);
         var failure = refusal != null ? refusal.failure() : null;
@@ -1330,7 +1332,7 @@ public final class ToolCallLoopRunner {
         return attempt;
     }
 
-    private static LlmProvider.StreamAccumulator streamOnFallback(StreamingTurnContext ctx, LlmProvider.Fallback fallback,
+    private static StreamAccumulator streamOnFallback(StreamingTurnContext ctx, LlmProvider.Fallback fallback,
                                                                   LlmProvider.Fallback.Request request,
                                                                   @Nullable List<ToolDef> tools) {
         return StreamedCall.start(fallback.provider(), null, fallback.modelId(), request.messages(), tools,
@@ -1345,7 +1347,7 @@ public final class ToolCallLoopRunner {
      * with non-empty {@code toolCalls} (the model ran out of output
      * budget mid-arguments-JSON) and the turn has already resent once.
      */
-    private static String handleTruncatedToolCallAccumulator(LlmProvider.StreamAccumulator accumulator,
+    private static String handleTruncatedToolCallAccumulator(StreamAccumulator accumulator,
                                                               Agent agent,
                                                               AgentRunner.StreamingCallbacks cb,
                                                               int round) {
@@ -1408,7 +1410,7 @@ public final class ToolCallLoopRunner {
      */
     private static LoopOutcome retryEmptyContinuation(StreamingTurnContext ctx, int round,
                                                       ArrayList<ChatMessage> currentMessages, String priorContent,
-                                                      LlmProvider.StreamAccumulator empty) {
+                                                      StreamAccumulator empty) {
         EventLogger.warn("llm", ctx.agent().name, null,
                 "Empty continuation after tool calls in round %d (%s) — retrying with synthesis nudge, reasoning off"
                         .formatted(round + 1, describeEmpty(empty)));
@@ -1456,7 +1458,7 @@ public final class ToolCallLoopRunner {
      * continuation, with a nudge that does not point at tool results.
      */
     static SynthesisRecovery recoverEmptyReply(StreamingTurnContext ctx, List<ChatMessage> messages,
-                                               LlmProvider.StreamAccumulator empty) {
+                                               StreamAccumulator empty) {
         EventLogger.warn("llm", ctx.agent().name, ctx.channelType(),
                 "Reply stopped with no content on the first call (%s) — retrying with reasoning off"
                         .formatted(describeEmpty(empty)));
@@ -1523,7 +1525,7 @@ public final class ToolCallLoopRunner {
         return SynthesisRecovery.EMPTY;
     }
 
-    private static LlmProvider.StreamAccumulator streamSynthesis(StreamingTurnContext ctx,
+    private static StreamAccumulator streamSynthesis(StreamingTurnContext ctx,
                                                                  LlmProvider.Fallback.Request request,
                                                                  @Nullable List<ToolDef> tools,
                                                                  boolean timeoutEndsCall) {
@@ -1581,7 +1583,7 @@ public final class ToolCallLoopRunner {
 
     /** What {@code call}, the second model's synthesis, came to, its usage counted; null when it did not answer. */
     private static @Nullable SynthesisRecovery settleSynthesis(StreamingTurnContext ctx,
-                                                               LlmProvider.StreamAccumulator call, LlmProvider on,
+                                                               StreamAccumulator call, LlmProvider on,
                                                                String priorContent, int round) {
         var cancelled = awaitOrCancel(ctx, call, priorContent, round);
         if (cancelled != null) return SynthesisRecovery.cancelledWith(cancelled);
@@ -1591,7 +1593,7 @@ public final class ToolCallLoopRunner {
         return null;
     }
 
-    private static void logUnanswered(StreamingTurnContext ctx, LlmProvider provider, LlmProvider.StreamAccumulator retry) {
+    private static void logUnanswered(StreamingTurnContext ctx, LlmProvider provider, StreamAccumulator retry) {
         var error = retry.error();
         EventLogger.warn("llm", ctx.agent().name, null, error != null
                 ? "Synthesis retry on %s failed: %s".formatted(provider.config().name(), error.getMessage())
@@ -1600,7 +1602,7 @@ public final class ToolCallLoopRunner {
     }
 
     /** Waits for {@code acc}; returns the canceled-turn reply when the operator stopped the turn, else null. */
-    private static @Nullable String awaitOrCancel(StreamingTurnContext ctx, LlmProvider.StreamAccumulator acc,
+    private static @Nullable String awaitOrCancel(StreamingTurnContext ctx, StreamAccumulator acc,
                                                   String priorContent, int round) {
         try {
             if (CancellationManager.awaitAccumulatorOrCancel(acc, ctx.isCancelled(), ctx.agent(), null, ctx.cb())) return null;
@@ -1610,7 +1612,7 @@ public final class ToolCallLoopRunner {
         return CancellationManager.cancelledReturn(priorContent, ctx.collectedImages(), ctx.channelType(), ctx.cb(), ctx.agent(), round);
     }
 
-    private static boolean hasContent(LlmProvider.StreamAccumulator acc) {
+    private static boolean hasContent(StreamAccumulator acc) {
         return acc.content() != null && !acc.content().isBlank();
     }
 
@@ -1621,7 +1623,7 @@ public final class ToolCallLoopRunner {
     }
 
     /** What the log needs to tell a reasoning-only stop from a parse failure from a silent model. */
-    private static String describeEmpty(LlmProvider.StreamAccumulator acc) {
+    private static String describeEmpty(StreamAccumulator acc) {
         var calls = acc.toolCalls();
         return "finish_reason=%s, reasoning_chars=%d, tool_call_fragments=%d".formatted(
                 acc.finishReason(), acc.reasoningChars(), calls == null ? 0 : calls.size());

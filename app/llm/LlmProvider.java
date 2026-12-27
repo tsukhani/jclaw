@@ -89,7 +89,7 @@ import java.util.regex.Pattern;
  * across 7 cloud runs, 0.85x local with NUM_PARALLEL=8). Validation for
  * the streaming SSE path lives in {@code test/ChatStreamSseTest}.
  */
-public abstract sealed class LlmProvider implements LlmStreamCarriers
+public abstract sealed class LlmProvider
         permits OpenAiProvider, OllamaProvider, OpenRouterProvider, TogetherAiProvider, AnthropicProvider {
 
     protected static final Gson gson = new GsonBuilder()

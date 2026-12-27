@@ -242,7 +242,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
 
     // Why: flush()/seal()/update() run on virtual threads (telegram-stream-flush
     // / telegram-typing); under JEP-444 a synchronized block pins the carrier,
-    // ReentrantLock parks cleanly. Mirrors LlmProvider.StreamAccumulator.reasoningLock.
+    // ReentrantLock parks cleanly. Mirrors StreamAccumulator.reasoningLock.
     private final ReentrantLock stateLock = new ReentrantLock();
 
     private final StringBuilder pending = new StringBuilder();

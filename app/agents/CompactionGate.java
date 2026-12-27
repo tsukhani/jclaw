@@ -7,6 +7,7 @@ import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ToolDef;
 import llm.TokenUsageEstimator;
+import llm.TurnUsage;
 import llm.routing.RoutedTurn;
 import models.Agent;
 import models.Conversation;
@@ -208,7 +209,7 @@ public final class CompactionGate {
      * pruned and compressed, so only the measurement decides. Nothing starts while a compaction of the conversation runs.
      */
     public static void afterReply(Agent agent, Conversation conversation, LlmProvider primary,
-                                  LlmProvider.TurnUsage turnUsage) {
+                                  TurnUsage turnUsage) {
         var conversationId = conversation.id;
         int lastRequestTokens = UsageMetricsBuilder.lastRequestTokens(turnUsage);
         if (conversationId == null || lastRequestTokens <= 0) return;

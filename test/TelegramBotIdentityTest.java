@@ -88,8 +88,6 @@ class TelegramBotIdentityTest extends FunctionalTest {
         return Tx.run(() -> TelegramBinding.<TelegramBinding>findById(bindingId).botUsername);
     }
 
-
-
     @Test
     void theFirstResolveKeepsTheUsernameOnTheTokensBindingForTheQueuePanel() {
         server.respondWith("getMe", 200, GET_ME_OK);

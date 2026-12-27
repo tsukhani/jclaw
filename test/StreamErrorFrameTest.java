@@ -1,9 +1,9 @@
-import llm.LlmProvider;
 import llm.LlmProvider.LlmException;
 import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ProviderConfig;
 import llm.OpenAiProvider;
+import llm.StreamAccumulator;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import org.junit.jupiter.api.AfterEach;
@@ -132,7 +132,7 @@ class StreamErrorFrameTest extends UnitTest {
     }
 
     /** One streamed call to a provider of its own, so no test shares a breaker with another. */
-    private LlmProvider.StreamAccumulator streamed(String sse) throws Exception {
+    private StreamAccumulator streamed(String sse) throws Exception {
         try (var server = new MockWebServer()) {
             server.start();
             server.enqueue(new MockResponse.Builder()

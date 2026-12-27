@@ -1,8 +1,8 @@
-import llm.LlmProvider;
 import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ProviderConfig;
 import llm.OpenAiProvider;
+import llm.StreamAccumulator;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import org.junit.jupiter.api.AfterEach;
@@ -230,18 +230,18 @@ class UnreadableStreamFrameTest extends UnitTest {
     }
 
     /** One streamed call to a provider of its own, so no test shares a breaker with another. */
-    private LlmProvider.StreamAccumulator streamed(String name, String sse) throws Exception {
+    private StreamAccumulator streamed(String name, String sse) throws Exception {
         return streamed(name, KEY, sse);
     }
 
-    private LlmProvider.StreamAccumulator streamed(String name, String key, String sse) throws Exception {
+    private StreamAccumulator streamed(String name, String key, String sse) throws Exception {
         try (var server = sseServer(sse)) {
             return awaited(provider(name, key, server).chatStreamAccumulate("m", List.of(ChatMessage.user("hi")),
                     null, _ -> { }, _ -> { }, null, null, "web"));
         }
     }
 
-    private static LlmProvider.StreamAccumulator awaited(LlmProvider.StreamAccumulator acc)
+    private static StreamAccumulator awaited(StreamAccumulator acc)
             throws InterruptedException {
         assertTrue(acc.awaitCompletion(10_000), "the stream settled");
         return acc;

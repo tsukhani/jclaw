@@ -4,12 +4,13 @@ import agents.PromptAnchor;
 import agents.UsageMetricsBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ToolDef;
 import llm.LlmTypes.Usage;
+import llm.StreamAccumulator;
 import llm.TokenUsageEstimator;
+import llm.TurnUsage;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -162,7 +163,7 @@ class PromptAnchorTest extends TransactionalUnitTest {
     @Test
     void aReplyTheLocalTokenizerCountedIsNoAnchor() {
         var convo = conversation(UNMATCHED);
-        var estimated = LlmProvider.StreamAccumulator.builder().promptTokenEstimate(estimate(UNMATCHED, history()))
+        var estimated = StreamAccumulator.builder().promptTokenEstimate(estimate(UNMATCHED, history()))
                 .completionTokenEstimate(new TokenUsageEstimator.TokenCount(12, "cl100k_base", false)).build();
         reply(convo, UNMATCHED, "Day one.", turnOf(estimated), T0);
 
@@ -173,7 +174,7 @@ class PromptAnchorTest extends TransactionalUnitTest {
     @Test
     void aReplyRecordedWithoutItsCallsEstimateIsNoAnchor() {
         var convo = conversation(MATCHED);
-        var unestimated = LlmProvider.StreamAccumulator.builder().usage(new Usage(900, 40, 940, 0, 0, 0)).build();
+        var unestimated = StreamAccumulator.builder().usage(new Usage(900, 40, 940, 0, 0, 0)).build();
         reply(convo, MATCHED, "Day one.", turnOf(unestimated), T0);
 
         assertFalse(usageOf(convo).has(PromptAnchor.ESTIMATE_FIELD));
@@ -440,7 +441,7 @@ class PromptAnchorTest extends TransactionalUnitTest {
     void aReplyTheProviderDidNotCountHasItsPointInTheMetersRawEstimate() {
         var convo = conversation(UNMATCHED);
         var call = estimate(UNMATCHED, history());
-        var estimated = LlmProvider.StreamAccumulator.builder().promptTokenEstimate(call)
+        var estimated = StreamAccumulator.builder().promptTokenEstimate(call)
                 .completionTokenEstimate(new TokenUsageEstimator.TokenCount(12, "cl100k_base", false)).build();
         reply(convo, UNMATCHED, "Day one.", turnOf(estimated), T0);
 
@@ -618,21 +619,21 @@ class PromptAnchorTest extends TransactionalUnitTest {
     }
 
     /** One final call the provider counted at {@code prompt} and {@code completion}, measured locally as {@code estimate}. */
-    private static LlmProvider.TurnUsage providerCall(int prompt, int completion,
+    private static TurnUsage providerCall(int prompt, int completion,
                                                       TokenUsageEstimator.ChatRequestTokens estimate) {
-        return turnOf(LlmProvider.StreamAccumulator.builder()
+        return turnOf(StreamAccumulator.builder()
                 .usage(new Usage(prompt, completion, prompt + completion, 0, 0, 0))
                 .promptTokenEstimate(estimate).build());
     }
 
-    private static LlmProvider.TurnUsage turnOf(LlmProvider.StreamAccumulator call) {
-        var turn = new LlmProvider.TurnUsage();
+    private static TurnUsage turnOf(StreamAccumulator call) {
+        var turn = new TurnUsage();
         turn.addRound(call);
         return turn;
     }
 
     /** The reply row a turn on {@code model} stores at {@code at}, with the usage record the runner builds for it. */
-    private Message reply(Conversation convo, String model, String content, LlmProvider.TurnUsage turn, Instant at) {
+    private Message reply(Conversation convo, String model, String content, TurnUsage turn, Instant at) {
         var usage = UsageMetricsBuilder.buildUsageJson(turn, new ModelInfo(model, model, 200_000, 8192, false),
                 System.currentTimeMillis(), convo.agent, convo);
         return AppClock.callWith(Clock.fixed(at, ZoneOffset.UTC),

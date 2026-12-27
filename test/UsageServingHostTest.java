@@ -1,9 +1,10 @@
 import agents.UsageMetricsBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import llm.LlmProvider;
 import llm.LlmTypes.ProviderMetrics;
 import llm.LlmTypes.Usage;
+import llm.StreamAccumulator;
+import llm.TurnUsage;
 import mockwebserver3.MockWebServer;
 import models.Agent;
 import models.Conversation;
@@ -347,9 +348,9 @@ class UsageServingHostTest extends UnitTest {
             var provider = OpenRouterHostsTest.configure(server);
             try {
                 OpenRouterHosts.fetch(provider, "vendor/model");
-                var turn = new LlmProvider.TurnUsage();
-                turn.addRound(LlmProvider.StreamAccumulator.builder().build());
-                turn.addRound(LlmProvider.StreamAccumulator.builder()
+                var turn = new TurnUsage();
+                turn.addRound(StreamAccumulator.builder().build());
+                turn.addRound(StreamAccumulator.builder()
                         .usage(round(48_700, 2, 0.011688, 0.00000192, "Together")).build());
 
                 var usage = JsonParser.parseString(UsageMetricsBuilder.buildCallUsageJson(turn, null,
@@ -418,11 +419,11 @@ class UsageServingHostTest extends UnitTest {
             var provider = OpenRouterHostsTest.configure(server);
             try {
                 OpenRouterHosts.fetch(provider, "vendor/model");
-                var turn = new LlmProvider.TurnUsage();
+                var turn = new TurnUsage();
                 turn.recordedOn("llama-cpp", "qwen4");
-                turn.addRound(LlmProvider.StreamAccumulator.builder().servedBy("llama-cpp", "qwen4")
+                turn.addRound(StreamAccumulator.builder().servedBy("llama-cpp", "qwen4")
                         .usage(new Usage(100, 5, 105, 0, 0, 0)).build());
-                turn.addRound(LlmProvider.StreamAccumulator.builder().servedBy(provider, "vendor/model")
+                turn.addRound(StreamAccumulator.builder().servedBy(provider, "vendor/model")
                         .usage(round(24_000, 1, 0.00576, 0.00000096, "together")).build());
                 var agent = new Agent();
                 agent.modelProvider = "llama-cpp";
@@ -493,8 +494,8 @@ class UsageServingHostTest extends UnitTest {
             var provider = OpenRouterHostsTest.configure(server);
             try {
                 OpenRouterHosts.fetch(provider, "vendor/model");
-                var turn = new LlmProvider.TurnUsage();
-                turn.addRound(LlmProvider.StreamAccumulator.builder()
+                var turn = new TurnUsage();
+                turn.addRound(StreamAccumulator.builder()
                         .usage(new Usage(48_700, 2, 48_702, 0, 0, 0, 0.011688)).build());
 
                 var usage = JsonParser.parseString(UsageMetricsBuilder.buildCallUsageJson(turn, null,
@@ -547,16 +548,16 @@ class UsageServingHostTest extends UnitTest {
     }
 
     private static JsonObject usage(String provider, Usage... rounds) {
-        var turn = new LlmProvider.TurnUsage();
-        for (var round : rounds) turn.addRound(LlmProvider.StreamAccumulator.builder().usage(round).build());
+        var turn = new TurnUsage();
+        for (var round : rounds) turn.addRound(StreamAccumulator.builder().usage(round).build());
         return JsonParser.parseString(UsageMetricsBuilder.buildCallUsageJson(turn, null, Duration.ofSeconds(2), provider,
                 "vendor/model")).getAsJsonObject();
     }
 
     private static JsonObject usage(String provider, int prompt, int cached, int completion, double promptCost,
                                     double completionCost) {
-        var turn = new LlmProvider.TurnUsage();
-        turn.addRound(LlmProvider.StreamAccumulator.builder().usage(new Usage(prompt, completion, prompt + completion, 0,
+        var turn = new TurnUsage();
+        turn.addRound(StreamAccumulator.builder().usage(new Usage(prompt, completion, prompt + completion, 0,
                 cached, 0, promptCost + completionCost, new ProviderMetrics(Map.of(
                         "cost_details.upstream_inference_prompt_cost", promptCost,
                         "cost_details.upstream_inference_completions_cost", completionCost)))).build());

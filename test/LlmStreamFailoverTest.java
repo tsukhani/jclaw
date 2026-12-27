@@ -7,6 +7,7 @@ import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ProviderConfig;
 import llm.OpenAiProvider;
+import llm.StreamAccumulator;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import org.jspecify.annotations.Nullable;
@@ -137,7 +138,7 @@ class LlmStreamFailoverTest extends UnitTest {
                 new MockResponse.Builder().code(500).body("upstream is unwell").build());
         var secondary = streamingProvider("jf801-broken-secondary", "from-secondary");
 
-        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var accumulator = new AtomicReference<StreamAccumulator>();
         var events = EventLogger.captureMatchingForTest(failoverFrom("jf801-broken-primary"),
                 _ -> accumulator.set(streamOrFail(primary, secondary)));
 
@@ -316,7 +317,7 @@ class LlmStreamFailoverTest extends UnitTest {
             return messages;
         });
 
-        LlmProvider.StreamAccumulator accumulator;
+        StreamAccumulator accumulator;
         try {
             accumulator = startedWithin(Duration.ofSeconds(1), primary, fallback);
             assertTrue(reshaping.await(10, TimeUnit.SECONDS), "the reshape began");
@@ -346,7 +347,7 @@ class LlmStreamFailoverTest extends UnitTest {
         var fallback = new LlmProvider.Fallback(secondary, "x-fallback")
                 .sending(_ -> Collections.singletonList((ChatMessage) null));
 
-        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var accumulator = new AtomicReference<StreamAccumulator>();
         var events = EventLogger.captureMatchingForTest(
                 event -> event.message().startsWith("Failing over to jf1022-broken-secondary "),
                 _ -> accumulator.set(streamViaOrFail(primary, fallback)));
@@ -371,7 +372,7 @@ class LlmStreamFailoverTest extends UnitTest {
             throw new LinkageError("no image codec");
         });
 
-        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var accumulator = new AtomicReference<StreamAccumulator>();
         var events = EventLogger.captureMatchingForTest(
                 event -> event.message().startsWith("Failing over to jf1022-error-secondary "),
                 _ -> accumulator.set(streamViaOrFail(primary, fallback)));
@@ -420,7 +421,7 @@ class LlmStreamFailoverTest extends UnitTest {
             throw new IllegalStateException("no captions");
         });
 
-        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var accumulator = new AtomicReference<StreamAccumulator>();
         var events = EventLogger.captureMatchingForTest(
                 event -> event.message().startsWith("The request for jf838-unbuilt-secondary "),
                 _ -> accumulator.set(streamViaOrFail(primary, fallback)));
@@ -442,7 +443,7 @@ class LlmStreamFailoverTest extends UnitTest {
             throw new IllegalStateException("no captions");
         });
 
-        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var accumulator = new AtomicReference<StreamAccumulator>();
         var events = EventLogger.captureMatchingForTest(
                 event -> event.message().startsWith("The request for jf838-unbuilt-open-secondary "),
                 _ -> accumulator.set(streamViaOrFail(primary, fallback)));
@@ -546,7 +547,7 @@ class LlmStreamFailoverTest extends UnitTest {
         var fallback = new LlmProvider.Fallback(secondary, "x-fallback")
                 .sending(_ -> Collections.singletonList((ChatMessage) null));
 
-        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var accumulator = new AtomicReference<StreamAccumulator>();
         var events = EventLogger.captureMatchingForTest(
                 event -> event.message().startsWith("Failing over to jf838-broken-secondary "),
                 _ -> accumulator.set(streamViaOrFail(primary, fallback)));
@@ -569,7 +570,7 @@ class LlmStreamFailoverTest extends UnitTest {
             throw new LinkageError("no image codec");
         });
 
-        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var accumulator = new AtomicReference<StreamAccumulator>();
         var events = EventLogger.captureMatchingForTest(
                 event -> event.message().startsWith("Failing over to jf1314-error-secondary "),
                 _ -> accumulator.set(streamViaOrFail(primary, fallback)));
@@ -594,12 +595,12 @@ class LlmStreamFailoverTest extends UnitTest {
         }
     }
 
-    private LlmProvider.StreamAccumulator stream(LlmProvider primary, @Nullable LlmProvider secondary)
+    private StreamAccumulator stream(LlmProvider primary, @Nullable LlmProvider secondary)
             throws InterruptedException {
         return streamVia(primary, secondary == null ? null : new LlmProvider.Fallback(secondary, "x-fallback"));
     }
 
-    private LlmProvider.StreamAccumulator streamVia(LlmProvider primary, LlmProvider.@Nullable Fallback fallback)
+    private StreamAccumulator streamVia(LlmProvider primary, LlmProvider.@Nullable Fallback fallback)
             throws InterruptedException {
         var accumulator = LlmProvider.chatStreamAccumulateWithFailover(
                 primary, fallback, "x", List.of(ChatMessage.user("hi")), null,
@@ -609,20 +610,20 @@ class LlmStreamFailoverTest extends UnitTest {
     }
 
     /** The call {@code chatStreamAccumulateWithFailover} starts, which must return within {@code within}. */
-    private static LlmProvider.StreamAccumulator startedWithin(Duration within, LlmProvider primary,
+    private static StreamAccumulator startedWithin(Duration within, LlmProvider primary,
                                                                LlmProvider.Fallback fallback) throws InterruptedException {
-        var started = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var started = new AtomicReference<StreamAccumulator>();
         var starting = Thread.ofVirtual().start(() -> started.set(LlmProvider.chatStreamAccumulateWithFailover(primary,
                 fallback, "x", List.of(ChatMessage.user("hi")), null, _ -> { }, _ -> { }, null, null, null)));
         assertTrue(starting.join(within), "the call returned while its fallback's request was still being built");
         return started.get();
     }
 
-    private LlmProvider.StreamAccumulator streamOrFail(LlmProvider primary, @Nullable LlmProvider secondary) {
+    private StreamAccumulator streamOrFail(LlmProvider primary, @Nullable LlmProvider secondary) {
         return streamViaOrFail(primary, secondary == null ? null : new LlmProvider.Fallback(secondary, "x-fallback"));
     }
 
-    private LlmProvider.StreamAccumulator streamViaOrFail(LlmProvider primary, LlmProvider.@Nullable Fallback fallback) {
+    private StreamAccumulator streamViaOrFail(LlmProvider primary, LlmProvider.@Nullable Fallback fallback) {
         try {
             return streamVia(primary, fallback);
         } catch (InterruptedException e) {

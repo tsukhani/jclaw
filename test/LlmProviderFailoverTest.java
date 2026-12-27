@@ -10,6 +10,7 @@ import llm.LlmTypes.ProviderConfig;
 import llm.OllamaProvider;
 import llm.OpenAiProvider;
 import llm.ReportedWindows;
+import llm.StreamAccumulator;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.QueueDispatcher;
@@ -755,7 +756,7 @@ class LlmProviderFailoverTest extends UnitTest {
                 return call(primary, fallback).error();
             }
 
-            private static LlmProvider.StreamAccumulator call(LlmProvider primary,
+            private static StreamAccumulator call(LlmProvider primary,
                                                               LlmProvider.@Nullable Fallback fallback) {
                 return LlmProvider.chatStreamAccumulateUnread(primary, fallback, "test-model", List.of(),
                         List.of(), _ -> { }, _ -> { }, null, null, "web", () -> false, new LlmProvider.CallStop(() -> false));

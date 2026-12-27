@@ -16,6 +16,7 @@ import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.ToolDef;
 import llm.OpenAiProvider;
 import llm.ProviderRegistry;
+import llm.TurnUsage;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import models.Agent;
@@ -261,7 +262,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
 
         var cb = recordingCallbacks();
         var trace = new LatencyTrace();
-        var turnUsage = new LlmProvider.TurnUsage();
+        var turnUsage = new TurnUsage();
         var collectedImages = new ArrayList<String>();
         var cancelled = new AtomicBoolean(true);
 
@@ -302,7 +303,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
 
         var cb = recordingCallbacks();
         var trace = new LatencyTrace();
-        var turnUsage = new LlmProvider.TurnUsage();
+        var turnUsage = new TurnUsage();
         var collectedImages = new ArrayList<String>();
 
         String result = invokeHandleToolCallsStreaming(agent, convo, convo.id,
@@ -347,7 +348,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
                     new ArrayList<>(List.of(ChatMessage.user("hi"))), List.of(),
                     List.of(toolCall("tc1", "noop_failover")), "",
                     primary, secondary, recordingCallbacks(), "low", 0, new AtomicBoolean(false),
-                    new LatencyTrace(), new LlmProvider.TurnUsage(), new ArrayList<>(), "web",
+                    new LatencyTrace(), new TurnUsage(), new ArrayList<>(), "web",
                     new ConversationSink(convo));
 
             assertTrue(result.contains("From the secondary."), "got: " + result);
@@ -379,7 +380,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
                             new ArrayList<>(List.of(ChatMessage.user("hi"))), List.of(),
                             List.of(toolCall("tc1", "noop_alone")), "",
                             primary, recordingCallbacks(), "low", 0, new AtomicBoolean(false),
-                            new LatencyTrace(), new LlmProvider.TurnUsage(), new ArrayList<>(), "web",
+                            new LatencyTrace(), new TurnUsage(), new ArrayList<>(), "web",
                             new ConversationSink(convo)));
 
             assertEquals("Circuit breaker for jclaw1184-alone was opened by the operator: not calling it until it "
@@ -421,7 +422,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
 
         var cb = recordingCallbacks();
         var trace = new LatencyTrace();
-        var turnUsage = new LlmProvider.TurnUsage();
+        var turnUsage = new TurnUsage();
         var collectedImages = new ArrayList<String>();
 
         String result = invokeHandleToolCallsStreaming(agent, convo, convo.id,
@@ -473,7 +474,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
 
         var cb = recordingCallbacks();
         var trace = new LatencyTrace();
-        var turnUsage = new LlmProvider.TurnUsage();
+        var turnUsage = new TurnUsage();
         var collectedImages = new ArrayList<String>();
 
         String result = invokeHandleToolCallsStreaming(agent, convo, convo.id,
@@ -514,7 +515,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
 
-        var turnUsage = new LlmProvider.TurnUsage();
+        var turnUsage = new TurnUsage();
         String result = invokeHandleToolCallsStreaming(agent, convo, convo.id,
                 new ArrayList<>(List.of(ChatMessage.user("hi"))), List.of(),
                 List.of(toolCall("tc1", "noop_stream")), "",
@@ -565,7 +566,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
                     new ArrayList<>(List.of(ChatMessage.user("hi"))), List.of(),
                     List.of(toolCall("tc1", "noop_stream")), "",
                     provider, secondary, recordingCallbacks(), "low", 0, new AtomicBoolean(false), new LatencyTrace(),
-                    new LlmProvider.TurnUsage(), new ArrayList<>(), "web", new ConversationSink(convo));
+                    new TurnUsage(), new ArrayList<>(), "web", new ConversationSink(convo));
 
             assertTrue(result.contains("Fallback wrote it."), "the fallback's content is the reply, got: " + result);
             assertEquals(2, streamingServer.getRequestCount(), "primary: continuation + reasoning-off retry");
@@ -603,7 +604,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
 
         var cb = recordingCallbacks();
         var trace = new LatencyTrace();
-        var turnUsage = new LlmProvider.TurnUsage();
+        var turnUsage = new TurnUsage();
         var collectedImages = new ArrayList<String>();
 
         String result = invokeHandleToolCallsStreaming(agent, convo, convo.id,
@@ -885,7 +886,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
                                                           String thinkingMode,
                                                           int round, AtomicBoolean isCancelled,
                                                           LatencyTrace trace,
-                                                          LlmProvider.TurnUsage turnUsage,
+                                                          TurnUsage turnUsage,
                                                           List<String> collectedImages,
                                                           String channelType,
                                                           AgentExecutionSink sink) throws Exception {
@@ -904,7 +905,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
                                                           String thinkingMode,
                                                           int round, AtomicBoolean isCancelled,
                                                           LatencyTrace trace,
-                                                          LlmProvider.TurnUsage turnUsage,
+                                                          TurnUsage turnUsage,
                                                           List<String> collectedImages,
                                                           String channelType,
                                                           AgentExecutionSink sink) throws Exception {
