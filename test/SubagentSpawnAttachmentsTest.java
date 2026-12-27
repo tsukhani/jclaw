@@ -423,6 +423,23 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
         assertRefused("pictures", "there is no such file in your workspace", FILE_TOOLS);
     }
 
+    /** A link put where the upload was would otherwise carry any file's bytes to the child's model. */
+    @Test
+    void anAttachmentWhoseFileIsAHardLinkOutOfTheWorkspaceIsRefused() throws Exception {
+        var upload = upload(chat, "square.png", png(64, 48));
+        var stored = "attachments/" + chat.id + "/" + upload.uuid + ".png";
+        var outside = Files.write(workspace().resolveSibling(parent.name + "-outside.png"), png(32, 32));
+        try {
+            Files.delete(workspace().resolve(stored));
+            Files.createLink(workspace().resolve(stored), outside);
+
+            assertRefused(upload.uuid, "reading it failed: Path '" + stored
+                    + "' is a hardlink (nlink=2); rejected to prevent cross-sandbox inode aliasing.", NO_FILE_TOOLS);
+        } finally {
+            Files.delete(outside);
+        }
+    }
+
     @Test
     void aPathOutOfTheWorkspaceIsRefused() throws Exception {
         var outside = Files.write(workspace().resolveSibling(parent.name + "-outside.png"), png(64, 48));

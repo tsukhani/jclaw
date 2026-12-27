@@ -16,7 +16,6 @@ import services.EventLogger;
 import services.OperatorAlerts;
 import services.Tx;
 
-import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -36,6 +35,7 @@ class SlackConnectionRetryTest extends FunctionalTest {
     private static final String OPEN = "apps.connections.open";
     private static final String OPENED = "{\"ok\":true,\"url\":\"ws://127.0.0.1:1/\"}";
 
+    private final HeldBotRetries retries = new HeldBotRetries();
     private SlackWebApiStandIn slack;
     private Object savedFirstWait;
     private String appToken;
@@ -53,6 +53,7 @@ class SlackConnectionRetryTest extends FunctionalTest {
 
     @AfterEach
     void teardown() throws Exception {
+        retries.release();
         SlackSocketModeRunner.stop();
         slack.close();
         if (savedFirstWait == null) Play.configuration.remove(FIRST_WAIT);
@@ -63,27 +64,30 @@ class SlackConnectionRetryTest extends FunctionalTest {
 
     @Test
     void aConnectionThatFailsAtBootIsOpenedLaterWithNoSaveAndNoRestart() {
+        retries.hold();
         var id = seed("slack-retry");
         failingWith("internal_error", 3);
 
         SlackSocketModeRunner.reconcile();
+        retries.fire();
+        retries.fire();
         assertEquals(Set.of(), SlackSocketModeRunner.activeBindingIds());
 
-        awaitActive(id);
+        retries.fire();
+        assertEquals(Set.of(id), SlackSocketModeRunner.activeBindingIds());
         assertEquals(4, opens());
     }
 
     @Test
     void aTokenSlackRefusesIsNotTriedAgainAndTheBindingSaysSo() {
+        retries.hold();
         var id = seed("slack-refused");
         failingWith("invalid_auth", Integer.MAX_VALUE);
 
-        var logged = EventLogger.captureForTest(() -> {
-            SlackSocketModeRunner.reconcile();
-            // Its retry, had it one, would come 50 ms later.
-            AwaitFixture.await().during(Duration.ofMillis(500)).until(() -> opens() == 1);
-        });
+        var logged = EventLogger.captureForTest(SlackSocketModeRunner::reconcile);
 
+        assertEquals(1, opens());
+        assertEquals(List.of(), retries.waits(), "a retry was asked for");
         var reason = "Failed to connect to the Socket Mode endpoint URL (error: invalid_auth)";
         assertEquals(List.of("Socket Mode connect failed for binding " + id + ": " + reason
                         + " [non-recoverable: JClaw does not try again; operator action required]"),
@@ -125,8 +129,8 @@ class SlackConnectionRetryTest extends FunctionalTest {
 
     @Test
     void aBindingTurnedOffWhileItWaitsIsNotConnected() {
+        retries.hold();
         var id = seed("slack-off");
-        firstWait(200);
         failingWith("internal_error", 1);
         SlackSocketModeRunner.reconcile();
 
@@ -136,20 +140,22 @@ class SlackConnectionRetryTest extends FunctionalTest {
             b.save();
         });
 
-        AwaitFixture.await().during(Duration.ofMillis(600)).until(() -> opens() == 1);
+        retries.fire();
+        assertEquals(1, opens());
         assertEquals(Set.of(), SlackSocketModeRunner.activeBindingIds());
     }
 
     @Test
     void aStopDuringAWaitStartsNothing() {
-        firstWait(200);
+        retries.hold();
         seed("slack-stop-wait");
         failingWith("internal_error", 1);
         SlackSocketModeRunner.reconcile();
 
         SlackSocketModeRunner.stop();
 
-        AwaitFixture.await().during(Duration.ofMillis(800)).until(() -> opens() == 1);
+        retries.fire();
+        assertEquals(1, opens());
         assertEquals(Set.of(), SlackSocketModeRunner.activeBindingIds());
     }
 
@@ -202,10 +208,6 @@ class SlackConnectionRetryTest extends FunctionalTest {
 
     private int opens() {
         return Collections.frequency(slack.methods(), OPEN);
-    }
-
-    private static void awaitActive(Long id) {
-        AwaitFixture.await().untilAsserted(() -> assertEquals(Set.of(id), SlackSocketModeRunner.activeBindingIds()));
     }
 
     private static List<OperatorAlerts.Sent> alertsSent(Runnable body) {

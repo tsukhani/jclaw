@@ -170,8 +170,8 @@ once its host check passes, an upload whose token has none logging `Slack's file
 hands each refusal to the suite's `SlackRefusalGuard`, which fails the test that made it (JF-1457).
 `WhatsAppMediaDownloader` and `WhatsAppCloudApiProbe` still call graph.facebook.com under them.
 `BotConnector.holdRetriesForTest` hands a test each retry of a Telegram or Slack bot with its wait, in place of the
-scheduler, so the test reads the waits and runs a retry itself (JF-1613; process-global, since a retry that fails asks
-for the next one on a thread of its own).
+scheduler, so the test reads the waits and runs a retry itself, through `HeldBotRetries` (JF-1613; process-global, since
+a retry that fails asks for the next one on a thread of its own).
 `WorkspaceFiles.failPersonaWritesForTest` makes the next persona files a workspace write reaches fail with an I/O
 error, so a test sees a create whose own write fails after its folder exists (JF-1216; a process-global setter, listed
 since no hook in `app/` calls it).
