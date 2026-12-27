@@ -8,6 +8,7 @@ import utils.AppClock;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Owns the "current date and time" block and splices it into the outgoing
@@ -88,7 +89,7 @@ public final class CurrentTimeInjector {
     private CurrentTimeInjector() {}
 
     private static final DateTimeFormatter FORMAT =
-            DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd HH:mm (xxx)");
+            DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd HH:mm (xxx)", Locale.ENGLISH);
 
     /** Section heading, shared with the tests that assert placement. */
     public static final String HEADING = "## Current Date and Time";

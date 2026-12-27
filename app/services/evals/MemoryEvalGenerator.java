@@ -23,6 +23,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -373,7 +374,7 @@ public final class MemoryEvalGenerator {
 
     /** Rendered into the temporal prompt so the model has a real span to phrase against. */
     private static final DateTimeFormatter SPAN_FORMAT =
-            DateTimeFormatter.ofPattern("d MMMM yyyy")
+            DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH)
                     .withZone(ZoneOffset.UTC);
 
     /**

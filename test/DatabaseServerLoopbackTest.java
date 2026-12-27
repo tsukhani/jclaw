@@ -98,15 +98,17 @@ class DatabaseServerLoopbackTest extends UnitTest {
     }
 
     /**
-     * Also pins jclaw.sh's {@code AWT_HEADLESS} ({@code HeadlessJvmTest}, JF-1095) and {@code NETTY_NATIVE_DIR}
-     * ({@code NativeLibraryFolderTest}, JF-1474) flags on the dev start.
+     * Also pins jclaw.sh's {@code AWT_HEADLESS} ({@code HeadlessJvmTest}, JF-1095), {@code NETTY_NATIVE_DIR}
+     * ({@code NativeLibraryFolderTest}, JF-1474) and {@code ROOT_LOCALE} ({@code DefaultLocaleTest}) flags on the dev start.
      */
     @Test
-    void theDevStartGivesTheJvmTheLoopbackHeadlessAndNativeFolderFlagsWithHttpsAndWithout() throws Exception {
-        assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, HeadlessJvmTest.FLAG, NativeLibraryFolderTest.FLAG,
-                NativeLibraryFolderTest.BROTLI_FLAG, NativeLibraryFolderTest.LIBRARY_PATH_FLAG), devStart(false));
-        assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, HeadlessJvmTest.FLAG, NativeLibraryFolderTest.FLAG,
-                NativeLibraryFolderTest.BROTLI_FLAG, NativeLibraryFolderTest.LIBRARY_PATH_FLAG, "-Dhttps.port=9443"), devStart(true));
+    void theDevStartGivesTheJvmTheLoopbackHeadlessNativeFolderAndLocaleFlagsWithHttpsAndWithout() throws Exception {
+        var flags = new ArrayList<>(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, HeadlessJvmTest.FLAG,
+                NativeLibraryFolderTest.FLAG, NativeLibraryFolderTest.BROTLI_FLAG, NativeLibraryFolderTest.LIBRARY_PATH_FLAG));
+        flags.addAll(DefaultLocaleTest.FLAGS);
+        assertEquals(flags, devStart(false));
+        flags.add("-Dhttps.port=9443");
+        assertEquals(flags, devStart(true));
     }
 
     @Test
@@ -236,7 +238,7 @@ class DatabaseServerLoopbackTest extends UnitTest {
         var harness = new StringBuilder("set -euo pipefail\nSCRIPT_DIR='" + home + "'\nIS_WINDOWS=0\nBACKEND_PORT="
                 + BACKEND_PORT + "\nBACKEND_ONLY=true\nINVOKE=./jclaw.sh\n");
         // Not asserted: a script without one must fail on the JVM's arguments, which name what is missing.
-        for (var setting : List.of("H2_BIND_LOOPBACK", "AWT_HEADLESS", "NETTY_NATIVE_DIR", "BROTLI_NATIVE_DIR", "NATIVE_LIBRARY_PATH")) {
+        for (var setting : List.of("H2_BIND_LOOPBACK", "AWT_HEADLESS", "NETTY_NATIVE_DIR", "BROTLI_NATIVE_DIR", "NATIVE_LIBRARY_PATH", "ROOT_LOCALE")) {
             var flag = Pattern.compile("(?m)^" + setting + "=.*$").matcher(source);
             if (flag.find()) harness.append(flag.group()).append('\n');
         }

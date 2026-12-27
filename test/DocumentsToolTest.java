@@ -3,6 +3,8 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
+import org.apache.poi.ss.usermodel.DateUtil;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +17,8 @@ import services.ConfigService;
 import services.OcrHealthProbe;
 import services.OcrInstallHint;
 import tools.DocumentsTool;
+import utils.TikaHolder;
+import utils.WebExtraction;
 
 import javax.imageio.ImageIO;
 
@@ -26,7 +30,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
 import java.util.Comparator;
+import java.util.List;
 
 /**
  * Covers the collision-avoidance helpers used by {@link DocumentsTool#writeDocument}.
@@ -97,6 +103,29 @@ class DocumentsToolTest extends TransactionalUnitTest {
 
         // Tika's text parser ends what it extracts with a newline of its own, as it does for a .txt.
         assertEquals(json + "\n", DocumentsTool.readDocument(file));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"xlsx", "xls"})
+    void aSpreadsheetsDatesReadWithTheirMonthsAndDaysInFullAsTheSheetShowsThem(String type) throws Exception {
+        var file = tmp.resolve("dates." + type);
+        var formats = List.of("dddd, mmmm d, yyyy", "[$-F800]dddd\\,\\ mmmm\\ dd\\,\\ yyyy", "mmmm yyyy", "d-mmm-yy", "h:mm AM/PM", "#,##0.00");
+        try (var book = WorkbookFactory.create(type.equals("xlsx")); var out = Files.newOutputStream(file)) {
+            var row = book.createSheet("Dates").createRow(0);
+            for (int i = 0; i < formats.size(); i++) {
+                var style = book.createCellStyle();
+                style.setDataFormat(book.createDataFormat().getFormat(formats.get(i)));
+                var cell = row.createCell(i);
+                cell.setCellValue(DateUtil.getExcelDate(LocalDateTime.of(2026, 12, 27, 15, 4)));
+                cell.setCellStyle(style);
+            }
+            book.write(out);
+        }
+
+        var read = "Dates\n\tSunday, December 27, 2026\tSunday, December 27, 2026\tDecember 2026\t27-Dec-26\t3:04 PM\t46,383.63";
+        assertEquals(read, DocumentsTool.readDocument(file).strip());
+        assertEquals(read, WebExtraction.extractWithTika(TikaHolder.TIKA, Files.readAllBytes(file), "",
+                "https://docs.example.com/dates." + type), "a fetched spreadsheet");
     }
 
     // ----- JCLAW-177: Tika TesseractOCRParser integration ---------------------

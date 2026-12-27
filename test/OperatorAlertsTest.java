@@ -40,7 +40,6 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -1954,8 +1953,7 @@ class OperatorAlertsTest extends UnitTest {
         task.name = "alerts-zone-" + System.nanoTime();
         task.timezone = "America/New_York";
         var next = Instant.parse("2026-12-25T14:00:00Z");
-        // The zone's short name follows the JVM's locale: EST under en-US, GMT-05:00 under en-MY.
-        var at = "2026-12-25 09:00 " + DateTimeFormatter.ofPattern("z").format(next.atZone(ZoneId.of(task.timezone)));
+        var at = "2026-12-25 09:00 EST";
 
         var sent = sentNaming(task.name, () -> {
             OperatorAlerts.onOccurrenceFailed(task, "helper", "retries exhausted", "read timed out", next);

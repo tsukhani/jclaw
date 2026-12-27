@@ -14,6 +14,7 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -27,7 +28,7 @@ import java.util.Objects;
 public class DateTimeTool implements ToolRegistry.Tool {
 
     private static final DateTimeFormatter DISPLAY_FMT =
-            DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy 'at' hh:mm a");
+            DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy 'at' hh:mm a", Locale.ENGLISH);
     private static final DateTimeFormatter TIME_ONLY_FMT =
             DateTimeFormatter.ofPattern("hh:mm a");
 

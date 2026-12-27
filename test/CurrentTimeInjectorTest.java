@@ -44,6 +44,18 @@ class CurrentTimeInjectorTest extends UnitTest {
     }
 
     @Test
+    void theClockNamesTheWeekdayInFull() {
+        ConfigService.set(TimezoneResolver.APP_CONFIG_KEY, "Asia/Kuala_Lumpur");
+        try {
+            AppClock.runWith(Clock.fixed(Instant.parse("2026-10-28T09:15:30Z"), ZoneOffset.UTC), () ->
+                    assertEquals("- Now: Wednesday, 2026-10-28 17:15 (+08:00)", CurrentTimeInjector.block().lines().toList().get(2)));
+        } finally {
+            ConfigService.delete(TimezoneResolver.APP_CONFIG_KEY);
+            ConfigService.clearCache();
+        }
+    }
+
+    @Test
     void appendsClockAsItsOwnTrailingMessage() {
         var out = CurrentTimeInjector.inject(List.of(
                 ChatMessage.system("static prefix"),

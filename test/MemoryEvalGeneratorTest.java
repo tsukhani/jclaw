@@ -9,7 +9,11 @@ import play.test.Fixtures;
 import services.evals.MemoryEvalGenerator;
 import services.evals.MemoryEvalGenerator.Clustering;
 import services.evals.MemoryEvalGenerator.QuestionWriter;
+import utils.AppClock;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -427,6 +431,23 @@ class MemoryEvalGeneratorTest extends TransactionalUnitTest {
 
         assertTrue(suite.cases().isEmpty());
         assertTrue(suite.corpusFingerprint().startsWith("0:"), suite.corpusFingerprint());
+    }
+
+    // --- generateTemporal ---
+
+    @Test
+    void aTemporalQuestionIsWrittenFromTheSpansDatesInFull() {
+        AppClock.runWith(Clock.fixed(Instant.parse("2026-01-31T12:00:00Z"), ZoneOffset.UTC),
+                () -> seed("The user commutes by bicycle"));
+        AppClock.runWith(Clock.fixed(Instant.parse("2026-02-01T12:00:00Z"), ZoneOffset.UTC),
+                () -> seed("Postgres is the production database"));
+        var seen = new ArrayList<String>();
+
+        MemoryEvalGenerator.generateTemporal(agent, "t1", 1, new Clustering("temporal", 7, 2, 5),
+                writerReturning("q?", seen));
+
+        assertEquals(List.of("DATES: 31 January 2026 to 1 February 2026\nFACTS:\n"
+                + "The user commutes by bicycle\nPostgres is the production database"), seen);
     }
 
     // --- writerFor ---

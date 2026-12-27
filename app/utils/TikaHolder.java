@@ -3,14 +3,22 @@ package utils;
 import org.apache.tika.Tika;
 import org.apache.tika.config.ServiceLoader;
 import org.apache.tika.detect.DefaultDetector;
+import org.apache.tika.exception.TikaException;
+import org.apache.tika.io.TikaInputStream;
+import org.apache.tika.metadata.Metadata;
 import org.apache.tika.mime.MediaTypeRegistry;
 import org.apache.tika.parser.AutoDetectParser;
 import org.apache.tika.parser.DefaultParser;
+import org.apache.tika.parser.ParseContext;
 import org.apache.tika.parser.Parser;
+import org.xml.sax.ContentHandler;
+import org.xml.sax.SAXException;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Stream;
 
 /**
@@ -45,13 +53,32 @@ public final class TikaHolder {
      */
     private static final List<String> STRUCTURE_LOSING_PARSERS = List.of("org.apache.tika.parser.json.JsonParser");
 
-    public static final AutoDetectParser PARSER = new AutoDetectParser(new DefaultParser(
+    public static final AutoDetectParser PARSER = new EnglishDatesParser(new DefaultParser(
             MediaTypeRegistry.getDefaultRegistry(), new ServiceLoader(), excludedParsers()));
 
     /** Built from PARSER — a bare {@code new Tika()} would walk the parser registry again. */
     public static final Tika TIKA = new Tika(new DefaultDetector(), PARSER);
 
     private TikaHolder() {}
+
+    /**
+     * Tika formats a spreadsheet's cells in the context's locale, or in the JVM's when it names none: under
+     * {@code Locale.ROOT} a cell the sheet shows as "December 2026" reads "Dec 2026". Here rather than in each context,
+     * because {@link Tika#parseToString} takes none.
+     */
+    private static final class EnglishDatesParser extends AutoDetectParser {
+
+        EnglishDatesParser(Parser parser) {
+            super(parser);
+        }
+
+        @Override
+        public void parse(TikaInputStream stream, ContentHandler handler, Metadata metadata, ParseContext context)
+                throws IOException, SAXException, TikaException {
+            if (context.get(Locale.class) == null) context.set(Locale.class, Locale.ENGLISH);
+            super.parse(stream, handler, metadata, context);
+        }
+    }
 
     @SuppressWarnings("unchecked")
     private static Collection<Class<? extends Parser>> excludedParsers() {

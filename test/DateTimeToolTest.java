@@ -136,9 +136,8 @@ class DateTimeToolTest extends TransactionalUnitTest {
                 {"action": "convert", "timestamp": "2026-04-13T09:00:00",
                  "fromTimezone": "America/New_York", "toTimezone": "Asia/Tokyo"}
                 """, agent);
-        assertTrue(result.contains("Converted:"));
-        assertTrue(result.contains("America/New_York"));
-        assertTrue(result.contains("Asia/Tokyo"));
+        assertEquals("Converted: Monday, April 13, 2026 at 09:00 AM (America/New_York) → "
+                + "Monday, April 13, 2026 at 10:00 PM (Asia/Tokyo)", result);
     }
 
     @Test
