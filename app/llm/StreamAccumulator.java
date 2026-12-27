@@ -24,6 +24,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * fixtures via {@link Builder}. No field is publicly mutable, so the former
  * S1104 smell is gone.
  */
+@SuppressWarnings("java:S3077") // what each volatile field holds is replaced whole, never changed in place
 public final class StreamAccumulator {
     private final AtomicBoolean readerFailed = new AtomicBoolean();
     volatile String content = "";
@@ -54,7 +55,6 @@ public final class StreamAccumulator {
             new ReentrantLock();
     volatile @Nullable Usage usage;
     /** The reply as its provider returned it, for a provider that needs it back unchanged (JF-1464); null else. */
-    @SuppressWarnings("java:S3077") // an immutable record replaced whole
     volatile @Nullable ProviderContent providerContent;
     /**
      * The provider and model the call was last sent to, which a failover moves to its fallback; null on a fixture
@@ -92,7 +92,6 @@ public final class StreamAccumulator {
     /** nanoTime the call ended, finished or failed; 0 while it runs. */
     volatile long completedNanos;
     private final CountDownLatch latch = new CountDownLatch(1);
-    @SuppressWarnings("java:S3077") // a Runnable swapped whole, never changed in place
     private volatile @Nullable Runnable cancel;
     private volatile boolean canceled;
 

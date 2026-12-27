@@ -62,7 +62,7 @@ final class PdfFonts {
     /** The face that draws the mark for a character no font has: the bundled font, or the standard font should
      *  that fail to load. */
     Face missingFace(Style style) {
-        var face = library.bundled().covers(MISSING_GLYPH) ? embed(library.bundled()) : null;
+        var face = FontLibrary.bundled().covers(MISSING_GLYPH) ? embed(FontLibrary.bundled()) : null;
         return face != null ? face : new Face(standard(style), false);
     }
 

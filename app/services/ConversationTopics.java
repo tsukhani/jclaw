@@ -148,7 +148,7 @@ public final class ConversationTopics {
 
     /** Markdown a model may wrap a heading in, and only that: a heading's own words keep their #, >, _ and *. */
     private static final Pattern LEAD = Pattern.compile("^[#>][#>\\s]*+");
-    private static final Pattern EMPHASIS = Pattern.compile("(\\*{1,3}|`+)(?=\\S)(.+?)(?<=\\S)\\1");
+    private static final Pattern EMPHASIS = Pattern.compile("(\\*{1,3}|(?<!`)`++)(?=\\S)(.+?)(?<=\\S)\\1");
     // Markdown reads an underscore as emphasis only outside a word, so web_search and snake_case keep theirs.
     private static final Pattern UNDERSCORES = Pattern.compile(
             "(?<![\\p{L}\\p{N}_])(_{1,3})(?=\\S)(.+?)(?<=\\S)\\1(?![\\p{L}\\p{N}_])");

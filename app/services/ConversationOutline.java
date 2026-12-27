@@ -56,7 +56,8 @@ public final class ConversationOutline {
     private static final Pattern IMAGE = Pattern.compile("!\\[([^\\]]*)]\\([^)]*\\)");
     private static final Pattern LINK = Pattern.compile("\\[([^\\]]+)]\\([^)]*\\)");
     private static final Pattern AUTOLINK = Pattern.compile("<(https?://[^>\\s]+)>");
-    private static final Pattern CODE_SPAN = Pattern.compile("(`+)(.+?)\\1");
+    // From a run's first backtick and with all of it, as Markdown reads one, so a run nothing closes is tried once.
+    private static final Pattern CODE_SPAN = Pattern.compile("(?<!`)(`++)(.+?)\\1");
     private static final Pattern STRONG = Pattern.compile("(\\*\\*|__|~~)(?=\\S)(.+?)(?<=\\S)\\1");
     // A lone * or _ only where it wraps words, so snake_case and 2*3 keep theirs.
     private static final Pattern EMPHASIS = Pattern.compile("(?<![\\w*])([*_])(?=\\S)(.+?)(?<=\\S)\\1(?![\\w*])");

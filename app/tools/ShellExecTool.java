@@ -1172,6 +1172,23 @@ public class ShellExecTool implements ToolRegistry.Tool {
             return false;
         }
 
+        /**
+         * Append {@code n} chars from {@code cbuf} to {@code out} respecting the
+         * {@code maxOutputBytes} cap. Returns the new truncated flag.
+         */
+        private static boolean appendBounded(StringBuilder out, char[] cbuf, int n,
+                                             int maxOutputBytes, boolean truncated) {
+            if (truncated) return true;
+            int remaining = maxOutputBytes - out.length();
+            if (remaining <= 0) return true;
+            if (n > remaining) {
+                out.append(cbuf, 0, remaining);
+                return true;
+            }
+            out.append(cbuf, 0, n);
+            return false;
+        }
+
         /** The file was emptied: read it again from the start. */
         private void restart() {
             position = 0;
@@ -1241,23 +1258,6 @@ public class ShellExecTool implements ToolRegistry.Tool {
             return blockRun + (TerminalImageRenderer.isBlockArtLine(lineBuf.toString()) ? 1 : 0)
                     >= TerminalImageRenderer.MIN_BLOCK_ART_LINES;
         }
-    }
-
-    /**
-     * Append {@code n} chars from {@code cbuf} to {@code out} respecting the
-     * {@code maxOutputBytes} cap. Returns the new truncated flag.
-     */
-    private static boolean appendBounded(StringBuilder out, char[] cbuf, int n,
-                                         int maxOutputBytes, boolean truncated) {
-        if (truncated) return true;
-        int remaining = maxOutputBytes - out.length();
-        if (remaining <= 0) return true;
-        if (n > remaining) {
-            out.append(cbuf, 0, remaining);
-            return true;
-        }
-        out.append(cbuf, 0, n);
-        return false;
     }
 
     /**

@@ -282,8 +282,7 @@ app/llm/LlmProvider.java | java:S1172 | LlmProvider.extractReasoningFromDelta | 
 app/llm/LlmProvider.java | java:S1172 | LlmProvider.extractReasoningTokens | 1
 app/llm/OkHttpLlmHttpDriver.java | java:S107 | OkHttpLlmHttpDriver.streamNdjson | 1
 app/llm/OkHttpLlmHttpDriver.java | java:S107 | OkHttpLlmHttpDriver.streamSse | 1
-app/llm/StreamAccumulator.java | java:S3077 | StreamAccumulator.cancel | 1
-app/llm/StreamAccumulator.java | java:S3077 | StreamAccumulator.providerContent | 1
+app/llm/StreamAccumulator.java | java:S3077 | StreamAccumulator | 1
 app/llm/routing/ModelRouter.java | java:S107 | ModelRouter.eligible | 1
 app/mcp/LoosenedServerPrograms.java | java:S4276 | LoosenedServerPrograms.shebang | 1
 app/mcp/McpClient.java | java:S3077 | McpClient.onToolsChanged | 1

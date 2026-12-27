@@ -27,6 +27,19 @@ class ConversationOutlineLineTest extends UnitTest {
     }
 
     @Test
+    void backticksNothingClosesAreKeptAsTyped() {
+        assertEquals("Open it with ``` and close it", ConversationOutline.line("Open it with ``` and close it"));
+        assertEquals("Quote a ` as is", ConversationOutline.line("Quote a `` ` `` as is"));
+    }
+
+    /** Trying each shorter run from each backtick took 4 s for a prompt this long. */
+    @Test
+    void aLongRunOfBackticksIsReadOnce() {
+        var typed = "`".repeat(200_000) + "x".repeat(200_000);
+        assertEquals("x" + typed.substring(0, 199) + "…", ConversationOutline.line("x" + typed));
+    }
+
+    @Test
     void underscoresAndStarsInsideWordsAreKept() {
         assertEquals("Set app_timezone to 2*3 hours", ConversationOutline.line("Set app_timezone to 2*3 hours"));
     }

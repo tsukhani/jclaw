@@ -265,7 +265,7 @@ public class SlackChannel implements Channel {
             EventLogger.error(CHANNEL, null, CHANNEL_NAME, "Slack send: no bot token");
             return false;
         }
-        return new SlackChannel(botToken, threadTs).trySend(botToken, channelId,
+        return trySend(botToken, channelId,
                 SlackMarkdownFormatter.format(text), threadTs) == SendResult.OK;
     }
 

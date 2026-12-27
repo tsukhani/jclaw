@@ -343,8 +343,9 @@ class JclawRepositorySandboxTest extends UnitTest {
     @Test
     void aDevelopersFenceIsNeverWrappedAsTheStrictOne() {
         var developer = HarnessSandbox.JclawEditFence.forDeveloper();
+        var command = List.of("/usr/bin/true");
         var thrown = assertThrows(IllegalArgumentException.class,
-                () -> HarnessSandbox.wrapJclawEdit(List.of("/usr/bin/true"), developer, List.of()));
+                () -> HarnessSandbox.wrapJclawEdit(command, developer, List.of()));
         assertEquals("a developer's fence starts behind wrapCodingRunFence", thrown.getMessage());
     }
 

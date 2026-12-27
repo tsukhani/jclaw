@@ -30,6 +30,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Scans global skills/ and workspace/{agent}/skills/ directories,
@@ -155,8 +156,6 @@ public class SkillLoader {
 
     private static final int MAX_SKILLS = 150;
     private static final int MAX_SKILLS_CHARS = 30_000;
-    private static final Pattern FRONTMATTER_PATTERN = Pattern.compile(
-            "^---\\s*\\n(.*?)\\n---", Pattern.DOTALL);
 
     private static final AtomicLong GENERATION = new AtomicLong();
     private static final int STALE_RETRIES = 3;
@@ -396,11 +395,8 @@ public class SkillLoader {
             var agent = Agent.findByName(agentName);
             if (agent == null) return;
 
-            var configs = AgentSkillConfig.findByAgent(agent);
-            var disabledSkills = new HashSet<String>();
-            for (var c : configs) {
-                if (!c.enabled) disabledSkills.add(c.skillName);
-            }
+            var disabledSkills = AgentSkillConfig.findByAgent(agent).stream()
+                    .filter(c -> !c.enabled).map(c -> c.skillName).collect(Collectors.toUnmodifiableSet());
             if (!disabledSkills.isEmpty()) {
                 allSkills.removeIf(s -> disabledSkills.contains(s.name()));
             }
@@ -652,16 +648,21 @@ public class SkillLoader {
 
     // --- Internal ---
 
+    /** The rest of the first line {@code key} starts, past an opening quote; {@link #extractYamlValue} cuts the closing one. */
+    private static Pattern valueLine(String key) {
+        return Pattern.compile("^" + key + ":\\s*+[\"']?+(.*+)", Pattern.MULTILINE);
+    }
+
     /** Matches a top-level {@code tools:} key in YAML frontmatter (inline or block form). */
     private static final Pattern TOOLS_KEY_PRESENT = Pattern.compile("(?m)^tools:");
 
     // Pre-compiled YAML extraction patterns — keys come from a closed set
-    private static final Pattern NAME_VALUE = Pattern.compile("^name:\\s*[\"']?(.*?)[\"']?\\s*$", Pattern.MULTILINE);
-    private static final Pattern DESCRIPTION_VALUE = Pattern.compile("^description:\\s*[\"']?(.*?)[\"']?\\s*$", Pattern.MULTILINE);
-    private static final Pattern TOOLS_VALUE = Pattern.compile("^tools:\\s*[\"']?(.*?)[\"']?\\s*$", Pattern.MULTILINE);
-    private static final Pattern VERSION_VALUE = Pattern.compile("^version:\\s*[\"']?(.*?)[\"']?\\s*$", Pattern.MULTILINE);
-    private static final Pattern AUTHOR_VALUE = Pattern.compile("^author:\\s*[\"']?(.*?)[\"']?\\s*$", Pattern.MULTILINE);
-    private static final Pattern ICON_VALUE = Pattern.compile("^icon:\\s*[\"']?(.*?)[\"']?\\s*$", Pattern.MULTILINE);
+    private static final Pattern NAME_VALUE = valueLine("name");
+    private static final Pattern DESCRIPTION_VALUE = valueLine("description");
+    private static final Pattern TOOLS_VALUE = valueLine("tools");
+    private static final Pattern VERSION_VALUE = valueLine("version");
+    private static final Pattern AUTHOR_VALUE = valueLine("author");
+    private static final Pattern ICON_VALUE = valueLine("icon");
     // S5998: possessive `++` prevents catastrophic backtracking on pathological YAML
     // input. Equivalent for any valid frontmatter; just refuses to backtrack.
     private static final Pattern NAME_MULTI = Pattern.compile("^name:\\s*[|>][-+]?\\s*\\n((?: {2}.*\\n?)++)", Pattern.MULTILINE);
@@ -699,7 +700,7 @@ public class SkillLoader {
      */
     public static @Nullable SkillInfo parseSkillContent(@Nullable String content, Path locationHint) {
         if (content == null) return null;
-        var matcher = FRONTMATTER_PATTERN.matcher(content);
+        var matcher = SkillFrontmatter.FENCED.matcher(content);
         if (!matcher.find()) return null;
         var frontmatter = matcher.group(1);
         var parsed = SkillFrontmatter.parse(frontmatter);
@@ -913,11 +914,12 @@ public class SkillLoader {
             case KEY_VERSION -> VERSION_VALUE;
             case KEY_AUTHOR -> AUTHOR_VALUE;
             case KEY_ICON -> ICON_VALUE;
-            default -> Pattern.compile("^" + Pattern.quote(key) + ":\\s*[\"']?(.*?)[\"']?\\s*$", Pattern.MULTILINE);
+            default -> valueLine(Pattern.quote(key));
         };
         var matcher = valuePattern.matcher(yaml);
         if (matcher.find()) {
             var value = matcher.group(1).strip();
+            if (value.endsWith("\"") || value.endsWith("'")) value = value.substring(0, value.length() - 1).strip();
             // A block-scalar header (`key: |`, `key: >-`) matches the scalar pattern and
             // captures the indicator itself, so returning here would yield ">-" as the
             // value and leave every *_MULTI pattern below unreachable.
