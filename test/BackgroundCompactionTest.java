@@ -363,17 +363,19 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
         seed(convo, 26, 400);
         commit();
         var ledger = ledgerJson(4_500);
-        ToolRegistry.publish(List.of(ledgerTool(ledger)));
+        var found = new CountDownLatch(1);
+        ToolRegistry.publish(List.of(ledgerToolHoldingTheCompaction(ledger, found)));
         int trigger = nextTurnTokens(agent, convo.id) + 3_500;
         ConfigService.set(SessionCompactor.TRIGGER_TOKENS_KEY, String.valueOf(trigger));
         reportedPrompt.set(trigger);
 
         run(agent, convo, "Next?");
-        var measured = awaitCompaction(convo.id);
+        var measuring = CompactionGate.runningForTest(convo.id);
+        found.countDown();
 
         assertEquals(2, turns.size(), "the ledger call, then the reply on its result");
-        assertNotNull(measured, "the reply came near the trigger, so the next request was measured");
-        assertEquals("not near the trigger", measured.skipReason());
+        assertNotNull(measuring, "the reply came near the trigger, so the next request was measured");
+        assertEquals("not near the trigger", measuring.get(30, TimeUnit.SECONDS).skipReason());
         assertEquals(0, summaries.size());
         assertEquals(0L, compactionCount(convo.id));
         var next = CompactionGate.nextTurnRequest(agent, convo.id);
@@ -586,11 +588,11 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
                 TokenUsageEstimator.estimateChatRequest(MODEL, turn.messages(), turn.tools()));
     }
 
-    private static SessionCompactor.CompactionResult awaitCompaction(Long conversationId) {
+    private static void awaitCompaction(Long conversationId) {
         var running = CompactionGate.runningForTest(conversationId);
-        if (running == null) return null;
+        if (running == null) return;
         try {
-            return running.get(30, TimeUnit.SECONDS);
+            running.get(30, TimeUnit.SECONDS);
         } catch (Exception e) {
             throw new AssertionError("the compaction did not end", e);
         }
@@ -720,6 +722,29 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
                 return Map.of("type", "object", "properties", Map.of());
             }
             @Override public String execute(String argsJson, Agent agent) { return result; }
+        };
+    }
+
+    /**
+     * {@link #ledgerTool}, whose definition a background compaction gets only once {@code found} opens: one that stores
+     * no summary waits for nothing else, so it could end before the test finds it running.
+     */
+    private static ToolRegistry.Tool ledgerToolHoldingTheCompaction(String result, CountDownLatch found) {
+        var ledger = ledgerTool(result);
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return ledger.name(); }
+            @Override public String description() { return ledger.description(); }
+            @Override public Map<String, Object> parameters() {
+                try {
+                    if ("compaction".equals(Thread.currentThread().getName()) && !found.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("the test never looked for the compaction");
+                    }
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                }
+                return ledger.parameters();
+            }
+            @Override public String execute(String argsJson, Agent agent) { return ledger.execute(argsJson, agent); }
         };
     }
 
