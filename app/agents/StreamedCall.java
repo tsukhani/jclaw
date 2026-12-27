@@ -102,7 +102,7 @@ final class StreamedCall {
         var mode = MODE.get();
         var publishes = mode.publishes();
         var watchers = publishes == null ? null : publishes.watchCall();
-        var stop = new LlmProvider.CallStop();
+        var stop = new LlmProvider.CallStop(mode.cancel()::get);
         try (var _ = TurnCancellation.register(mode.cancel(), stop::stop)) {
             return call.start(watchers, stop);
         }

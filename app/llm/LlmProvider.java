@@ -70,6 +70,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -1548,8 +1549,17 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      * failover follows it.
      */
     public static final class CallStop {
+        private final BooleanSupplier turnStopped;
         private volatile boolean stopped;
         private volatile @Nullable Runnable ending;
+
+        /**
+         * @param turnStopped whether the turn is stopped, which it is before {@link #stop}, run on a thread of its own,
+         *                    says so: a fallback asked in between would be a call the stop came ahead of (JF-1628)
+         */
+        public CallStop(BooleanSupplier turnStopped) {
+            this.turnStopped = turnStopped;
+        }
 
         public void stop() {
             stopped = true;
@@ -1558,14 +1568,14 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         }
 
         boolean stopped() {
-            return stopped;
+            return stopped || turnStopped.getAsBoolean();
         }
 
         // Each side writes its own field before it reads the other's, so a stop racing a new attempt or backoff still
         // ends it.
         private void during(Runnable end) {
             ending = end;
-            if (stopped) end.run();
+            if (stopped()) end.run();
         }
     }
 

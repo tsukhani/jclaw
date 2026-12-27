@@ -5,6 +5,7 @@ import agents.CurrentTimeInjector;
 import agents.RunCancelledException;
 import agents.ToolImages;
 import agents.ToolRegistry;
+import agents.TurnCancellation;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
 import agents.TurnRouting;
@@ -1670,6 +1671,18 @@ class ToolImageTurnTest extends UnitTest {
                 () -> assertTrue(engine.endsStopped(this, convo)));
 
         assertTrue(stopped.get(), "test precondition: the stop reached the running turn");
+    }
+
+    /** The action that ends a call in flight runs on a thread of its own, refused here and so as late as it can be (JF-1628). */
+    @Test
+    void aStopWhoseActionHasNotRunYetKeepsAnUnreadTurnsFallbackFromBeingAsked() {
+        var fallback = registered("-unasked", VISION);
+        var convo = seedConversation(provider, fallback);
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("Never sent."))));
+
+        assertNotAskedOnce(fallback, 1, () -> assertThrows(OutOfMemoryError.class,
+                () -> TurnCancellation.callWithThreadsRefusedForTest(() -> ConversationQueue.stop(convo.id))),
+                () -> assertTrue(Engine.UNREAD.endsStopped(this, convo)));
     }
 
     /** A streamed turn reads a kill at its next checkpoint, as it does one that comes while a call is in flight. */

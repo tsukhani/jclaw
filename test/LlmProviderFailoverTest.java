@@ -758,7 +758,7 @@ class LlmProviderFailoverTest extends UnitTest {
             private static LlmProvider.StreamAccumulator call(LlmProvider primary,
                                                               LlmProvider.@Nullable Fallback fallback) {
                 return LlmProvider.chatStreamAccumulateUnread(primary, fallback, "test-model", List.of(),
-                        List.of(), _ -> { }, _ -> { }, null, null, "web", () -> false, new LlmProvider.CallStop());
+                        List.of(), _ -> { }, _ -> { }, null, null, "web", () -> false, new LlmProvider.CallStop(() -> false));
             }
         };
 
