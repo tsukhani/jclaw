@@ -225,7 +225,7 @@ public class TokenizerCalibrationJob extends PeriodicJob {
         var sorted = new ArrayList<>(values);
         Collections.sort(sorted);
         // S2184: widen to long before the -1 so a near-Integer.MAX_VALUE count can't wrap; n is tiny in practice.
-        long ceil = (long) Math.ceil(0.95 * sorted.size());
+        var ceil = (long) Math.ceil(0.95 * sorted.size());
         int idx = Math.clamp(ceil - 1, 0, sorted.size() - 1);
         return sorted.get(idx);
     }

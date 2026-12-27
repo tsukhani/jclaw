@@ -165,7 +165,7 @@ class AdjudicationsTest extends UnitTest {
         var unmatched = new GateRecord("c900", "term:Kestrel:System", GraphEvalScorer.TERMS, false);
         records.add(unmatched);
         var empty = new Adjudications.Book(List.of(), GUIDE, SEED, 0.2, 0.2);
-        int sampled = (int) records.stream().filter(empty::sampled).count();
+        var sampled = (int) records.stream().filter(empty::sampled).count();
         var j = empty.judge(records);
         assertEquals(sampled + 1, j.unjudgedCount());
         assertEquals(Map.of("uses", sampled, GraphEvalScorer.TERMS, 1), j.unjudgedByGate());

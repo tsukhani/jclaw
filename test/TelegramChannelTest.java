@@ -925,7 +925,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     /** Concatenate every recorded sendMessage body so multi-chunk turns are easy to scan. */
     private String allSendMessageBodies() {
-        StringBuilder sb = new StringBuilder();
+        var sb = new StringBuilder();
         for (var r : mock.requests()) {
             if (r.method().equalsIgnoreCase("sendMessage")) sb.append(r.body()).append('\n');
         }
@@ -1168,7 +1168,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     /** Concatenate every recorded sendPoll body. */
     private String allSendPollBodies() {
-        StringBuilder sb = new StringBuilder();
+        var sb = new StringBuilder();
         for (var r : mock.requests()) {
             if (r.method().equalsIgnoreCase("sendPoll")) sb.append(r.body()).append('\n');
         }

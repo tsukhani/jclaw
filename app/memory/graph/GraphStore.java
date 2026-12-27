@@ -289,7 +289,7 @@ public final class GraphStore {
         var withdrawn = GraphWithdrawal.withdrawEvidence(records, evidenceIds);
         var wereEvidence = records.stream().filter(Evidence.class::isInstance).map(OntologyRecord::id)
                 .collect(Collectors.toSet());
-        int evidence = (int) withdrawn.removedIds().stream().filter(wereEvidence::contains).count();
+        var evidence = (int) withdrawn.removedIds().stream().filter(wereEvidence::contains).count();
         int other = withdrawn.removedIds().size() - evidence;
         targets.values().forEach(e -> ledger.put(e.runId(), e.withRetracted(true)));
         // A predecessor's lineage stamp names no run, only its successor's source, which a standing run may still hold.

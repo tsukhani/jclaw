@@ -308,8 +308,8 @@ class CompactionGateTest extends TransactionalUnitTest {
             var withoutIt = List.of(ChatMessage.system("SP"),
                     new ChatMessage("user", List.of(question), null, null, null));
             var text = TokenUsageEstimator.estimateChatRequest("test-model", withoutIt, List.of());
-            int adjusted = (int) Math.ceil(text.promptTokens() * 1.5);
-            int fixed = (int) Math.ceil(text.fixedTokens() * 1.5);
+            var adjusted = (int) Math.ceil(text.promptTokens() * 1.5);
+            var fixed = (int) Math.ceil(text.fixedTokens() * 1.5);
             var vision = new ModelInfo("test-model", "Test", 200_000, 8_192, false, true, false, false, true, -1, -1,
                     -1, -1, null, false);
             var blind = new ModelInfo("test-model", "Test", 200_000, 8_192, false);

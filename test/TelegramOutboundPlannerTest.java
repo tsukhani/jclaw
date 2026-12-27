@@ -417,7 +417,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
                 Here is the page. You can also reference the [screenshot](/api/agents/1/files/screenshot-1776748706808.png) directly.""";
         var segments = TelegramOutboundPlanner.plan(md, agent.name);
 
-        int fileCount = (int) segments.stream()
+        var fileCount = (int) segments.stream()
                 .filter(s -> s instanceof TelegramOutboundPlanner.FileSegment)
                 .count();
         assertEquals(2, fileCount,

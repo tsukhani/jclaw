@@ -62,7 +62,7 @@ class SubagentRegistryTest extends UnitTest {
             Agent child = AgentService.create("kill-completed-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(parent, "web", "u");
             var cc = ConversationService.create(child, "subagent", null);
-            SubagentRun run = new SubagentRun();
+            var run = new SubagentRun();
             run.parentAgent = parent;
             run.childAgent = child;
             run.parentConversation = pc;
@@ -89,7 +89,7 @@ class SubagentRegistryTest extends UnitTest {
             Agent child = AgentService.create("kill-running-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(parent, "web", "u");
             var cc = ConversationService.create(child, "subagent", null);
-            SubagentRun run = new SubagentRun();
+            var run = new SubagentRun();
             run.parentAgent = parent;
             run.childAgent = child;
             run.parentConversation = pc;

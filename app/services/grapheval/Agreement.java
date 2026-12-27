@@ -61,7 +61,7 @@ public final class Agreement {
 
     /** The blind subset's ids: ceil(15%) of the cases, by ascending SHA-256 of {@code "jclaw-1356:" + id}. */
     public static List<String> blindSelection(List<Case> cases) {
-        int count = (int) Math.ceil(cases.size() * BLIND_SHARE);
+        var count = (int) Math.ceil(cases.size() * BLIND_SHARE);
         return cases.stream().map(Case::id).sorted(Comparator.comparing(Agreement::hash)).limit(count).toList();
     }
 

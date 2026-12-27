@@ -337,7 +337,7 @@ class LlmProviderTest extends UnitTest {
         // OpenRouterProvider. The base class now scrubs it for all four.
         var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
         var systemText = "stable prefix\n" + marker + "\nvariable suffix";
-        List<LlmProvider> providers = List.of(openAi(), openRouter(), ollama(), togetherAi());
+        var providers = List.of(openAi(), openRouter(), ollama(), togetherAi());
 
         for (var p : providers) {
             var req = new ChatRequest("gpt-4o",
@@ -358,7 +358,7 @@ class LlmProviderTest extends UnitTest {
         // is exactly what this scrub exists to prevent, and handed the model a JClaw-looking
         // sentinel to quote back when asked about its instructions.
         var marker = SystemPromptAssembler.CACHE_BOUNDARY_MARKER;
-        List<LlmProvider> providers = List.of(openAi(), openRouter(), ollama(), togetherAi());
+        var providers = List.of(openAi(), openRouter(), ollama(), togetherAi());
 
         for (var p : providers) {
             var req = new ChatRequest("gpt-4o",

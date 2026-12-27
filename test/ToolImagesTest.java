@@ -1170,7 +1170,7 @@ class ToolImagesTest extends UnitTest {
         addRound(images, List.of(call("c1")), new ToolRegistry.ToolResult[] {result(shot)});
         var captionsAlready = images.weave(oneRoundView(), false);
         var lookalike = append(oneRoundView(), carrierOf(shot));
-        List<ChatMessage> empty = List.of();
+        var empty = List.<ChatMessage>of();
 
         assertSame(captionsAlready, ToolImages.withCaptions(captionsAlready));
         assertSame(lookalike, ToolImages.withCaptions(lookalike), "a carrier is the message weave built, not its parts");

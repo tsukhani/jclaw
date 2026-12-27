@@ -655,13 +655,13 @@ public class VoiceController extends WebSocketController {
             // Staged before the frame goes out: a staging failure should abort the
             // turn rather than announce an utterance that never reached the model.
             var staged = List.of(stageVoiceAudio(agent, wav));
-            Map<String, Object> heard = Map.of("type", TYPE_TRANSCRIPT, "turn", turnId, "text", VOICE_ATTACHMENT_LABEL);
+            var heard = Map.<String, Object>of("type", TYPE_TRANSCRIPT, "turn", turnId, "text", VOICE_ATTACHMENT_LABEL);
             sink.send(heard);
             return Optional.of(new TurnInput("", staged, heard));
         }
         var transcript = stt.transcribe(wav);
         if (cancel.get()) return Optional.empty();
-        Map<String, Object> heard = Map.of("type", TYPE_TRANSCRIPT, "turn", turnId, "text", transcript);
+        var heard = Map.<String, Object>of("type", TYPE_TRANSCRIPT, "turn", turnId, "text", transcript);
         sink.send(heard);
         if (transcript.isBlank()) {
             sink.send(Map.of("type", "turn_complete", "turn", turnId));

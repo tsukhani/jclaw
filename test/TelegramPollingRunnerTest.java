@@ -386,7 +386,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         // no agent/DB path runs; the runner's wrapper then records the offset.
         var consumer = fakeApp.consumerFor(token);
         assertNotNull(consumer, "runner should have registered a consumer for the token");
-        Update update = new Update();
+        var update = new Update();
         update.setUpdateId(4242);
         ((LongPollingSingleThreadUpdateConsumer) consumer).consume(update);
 

@@ -125,7 +125,7 @@ class SubagentOrphanRecoveryJobTest extends UnitTest {
             Agent child = AgentService.create("young-child", "openrouter", "gpt-4.1");
             Conversation pc = ConversationService.create(parent, "web", "u");
             Conversation cc = ConversationService.create(child, "subagent", null);
-            SubagentRun run = new SubagentRun();
+            var run = new SubagentRun();
             run.parentAgent = parent;
             run.childAgent = child;
             run.parentConversation = pc;
@@ -175,7 +175,7 @@ class SubagentOrphanRecoveryJobTest extends UnitTest {
                 row.enabled = true;
                 row.save();
             }
-            SubagentRun run = new SubagentRun();
+            var run = new SubagentRun();
             run.parentAgent = parent;
             run.childAgent = copy;
             run.parentConversation = ConversationService.create(parent, "web", "u");
@@ -207,7 +207,7 @@ class SubagentOrphanRecoveryJobTest extends UnitTest {
             Agent child = AgentService.create(name + "-child", "openrouter", "gpt-4.1");
             Conversation pc = ConversationService.create(parent, "web", "u");
             Conversation cc = ConversationService.create(child, "subagent", null);
-            SubagentRun run = new SubagentRun();
+            var run = new SubagentRun();
             run.parentAgent = parent;
             run.childAgent = child;
             run.parentConversation = pc;

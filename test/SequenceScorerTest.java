@@ -140,7 +140,7 @@ class SequenceScorerTest extends UnitTest {
 
     @Test
     void theLineageWalkReadsItsBoundsThroughTheSeam() {
-        GateBounds refuseAll = new GateBounds() {
+        var refuseAll = new GateBounds() {
             @Override
             public boolean passes(List<GateBounds.MemoryCounts> writing, double limit, double tail) {
                 return false;

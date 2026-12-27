@@ -135,7 +135,7 @@ class LatencyMetricsTest extends UnitTest {
     void aggregateRecomputesPercentilesPerSegment() {
         var totals = new ArrayList<Long>();
         for (long v = 1; v <= 100; v++) totals.add(v);
-        Map<String, Iterable<Long>> bySegment = Map.of("total", totals, "ttft", List.of(50L));
+        var bySegment = Map.of("total", totals, "ttft", List.of(50L));
 
         JsonObject json = LatencyStats.aggregate(bySegment);
 

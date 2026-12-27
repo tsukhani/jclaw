@@ -509,7 +509,7 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
                         List.of(AgentService.workspaceRoot().toAbsolutePath().toString()),
                         HarnessSandbox.SHELL_SANDBOX_KEY, HarnessSandbox.nativeToolTrustedOrigin());
                 var proc = FfmpegProcess.builder(argv).redirectErrorStream(true).start();
-                String output = new String(proc.getInputStream().readAllBytes());
+                var output = new String(proc.getInputStream().readAllBytes());
                 if (proc.waitFor() != 0) {
                     return "Error: could not extract a voice sample (%s).".formatted(
                             output.substring(Math.max(0, output.length() - FFMPEG_ERROR_TAIL_CHARS)));

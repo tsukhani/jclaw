@@ -333,7 +333,7 @@ class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
                                                            AtomicBoolean cancelled, int round, int maxRounds)
             throws Exception {
         var convo = conversation(primary);
-        AgentRunner.StreamingCallbacks cb = new AgentRunner.StreamingCallbacks(
+        var cb = new AgentRunner.StreamingCallbacks(
                 _ -> {}, tokens::append, _ -> {}, _ -> {}, _ -> {}, _ -> {}, _ -> {}, () -> {});
         var ctx = new ToolCallLoopRunner.StreamingTurnContext(convo.agent, convo, convo.id, tools(), primary, null,
                 cb, null, cancelled, new LatencyTrace(), new LlmProvider.TurnUsage(), new ArrayList<>(), "web",

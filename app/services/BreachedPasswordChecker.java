@@ -85,7 +85,7 @@ public final class BreachedPasswordChecker {
             String sha1 = sha1Hex(password);
             String prefix = sha1.substring(0, 5);
             String suffix = sha1.substring(5);
-            Request req = new Request.Builder()
+            var req = new Request.Builder()
                     .url(HIBP_RANGE_URL + prefix)
                     .header("Add-Padding", "true")
                     .header("User-Agent", "JClaw")

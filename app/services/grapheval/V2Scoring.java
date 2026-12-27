@@ -109,7 +109,7 @@ public final class V2Scoring {
             scored.put(c, out);
             return out;
         };
-        int failed = (int) runs.stream().flatMap(List::stream).flatMap(r -> r.decisions().stream())
+        var failed = (int) runs.stream().flatMap(List::stream).flatMap(r -> r.decisions().stream())
                 .filter(Decision::failed).count();
         Sequencer.Sequencing sequencing = null;
         Configuration reached = new Configuration(start, new TreeMap<>(), new TreeMap<>());

@@ -232,7 +232,7 @@ class HeldOutTest extends TransactionalUnitTest {
 
     @Test
     void aBadCoverageValueIsRefusedByPositionWithoutQuotingIt() throws Exception {
-        List<Consumer<JsonObject>> breaks = List.of(
+        var breaks = List.<Consumer<JsonObject>>of(
                 o -> o.add("notRepresentable", array("zeppelin")),
                 o -> o.add("numbers", array("quantity", "quantity")),
                 o -> o.addProperty("numbers", "zeppelin"),

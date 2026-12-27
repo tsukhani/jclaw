@@ -413,7 +413,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         var pixels = VisionAudioAssembler.userMessageFor(fresh, false, true);
         var captionsAlready = List.of(VisionAudioAssembler.userMessageFor(fresh, false, false));
         var lookalike = List.of(new ChatMessage(pixels.role(), pixels.content(), null, null, null));
-        List<ChatMessage> empty = List.of();
+        var empty = List.<ChatMessage>of();
 
         assertSame(captionsAlready, VisionAudioAssembler.forModel(captionsAlready, TEXT_ONLY));
         assertSame(lookalike, VisionAudioAssembler.forModel(lookalike, TEXT_ONLY),

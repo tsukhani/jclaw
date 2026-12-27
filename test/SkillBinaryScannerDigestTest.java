@@ -32,7 +32,7 @@ class SkillBinaryScannerDigestTest extends UnitTest {
                     MessageDigest.getInstance("SHA-256").digest(bytes));
 
             var captured = new AtomicReference<String>();
-            Scanner capturing = new Scanner() {
+            var capturing = new Scanner() {
                 @Override public String name() { return "capture"; }
                 @Override public boolean isEnabled() { return true; }
                 @Override public Verdict lookup(String sha256) {

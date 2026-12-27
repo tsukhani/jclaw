@@ -1262,14 +1262,14 @@ class ApiConversationsControllerTest extends FunctionalTest {
     void deleteMessageReturns400WhenMessageBelongsToDifferentConversation() {
         login();
         Long[] ids = Tx.run(() -> {
-            Agent agent = new Agent();
+            var agent = new Agent();
             agent.name = "delete-msg-mismatch";
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
             agent.save();
             var c1 = ConversationService.create(agent, "web", "u1");
             var c2 = ConversationService.create(agent, "web", "u2");
-            Message msg = new Message();
+            var msg = new Message();
             msg.conversation = c1;
             msg.role = "user";
             msg.content = "hi";
@@ -1285,13 +1285,13 @@ class ApiConversationsControllerTest extends FunctionalTest {
     void deleteMessageSucceedsForMatchingConversation() {
         login();
         Long[] ids = Tx.run(() -> {
-            Agent agent = new Agent();
+            var agent = new Agent();
             agent.name = "delete-msg-ok";
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
             agent.save();
             var c = ConversationService.create(agent, "web", "u1");
-            Message msg = new Message();
+            var msg = new Message();
             msg.conversation = c;
             msg.role = "user";
             msg.content = "delete me";
@@ -1373,7 +1373,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         var videoUuid = UUID.randomUUID().toString();
         var otherUuid = UUID.randomUUID().toString();
         var ids = Tx.run(() -> {
-            Agent agent = new Agent();
+            var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
@@ -1572,7 +1572,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     /** A conversation's id followed by the ids of its {@code count} messages, oldest first; every third has usage. */
     private static List<Long> seedMessages(String agentName, int count) {
         return Tx.run(() -> {
-            Agent agent = new Agent();
+            var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
@@ -1581,7 +1581,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
             var ids = new ArrayList<Long>();
             ids.add(conv.id);
             for (int i = 0; i < count; i++) {
-                Message m = new Message();
+                var m = new Message();
                 m.conversation = conv;
                 m.role = MessageRole.ASSISTANT.value;
                 m.content = "m" + i;
@@ -1640,13 +1640,13 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // as ["..."]) plus the "function is not an object" continue arm.
         login();
         var cid = Tx.run(() -> {
-            Agent agent = new Agent();
+            var agent = new Agent();
             agent.name = "tool-call-array-shape";
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
             agent.save();
             var conv = ConversationService.create(agent, "web", "u");
-            Message asst = new Message();
+            var asst = new Message();
             asst.conversation = conv;
             asst.role = MessageRole.ASSISTANT.value;
             // Two entries: one well-formed function object, one shape the
@@ -1672,13 +1672,13 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // without breaking the endpoint.
         login();
         var cid = Tx.run(() -> {
-            Agent agent = new Agent();
+            var agent = new Agent();
             agent.name = "tool-call-malformed";
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
             agent.save();
             var conv = ConversationService.create(agent, "web", "u");
-            Message asst = new Message();
+            var asst = new Message();
             asst.conversation = conv;
             asst.role = MessageRole.ASSISTANT.value;
             asst.toolCalls = "{not valid json";
@@ -1699,13 +1699,13 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // persisted value is a JSON primitive (number/bool/string).
         login();
         var cid = Tx.run(() -> {
-            Agent agent = new Agent();
+            var agent = new Agent();
             agent.name = "tool-call-primitive";
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
             agent.save();
             var conv = ConversationService.create(agent, "web", "u");
-            Message asst = new Message();
+            var asst = new Message();
             asst.conversation = conv;
             asst.role = MessageRole.ASSISTANT.value;
             asst.toolCalls = "42";  // JSON primitive — neither array nor object
@@ -1736,7 +1736,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // it's effectively an empty-filter delete (wipe everything).
         login();
         Tx.run(() -> {
-            Agent agent = new Agent();
+            var agent = new Agent();
             agent.name = "blank-fields-agent";
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
@@ -1760,7 +1760,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // the wipe.
         login();
         Long convoId = Tx.run(() -> {
-            Agent agent = new Agent();
+            var agent = new Agent();
             agent.name = "long-field-null";
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
@@ -1796,7 +1796,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
 
     private Long createConversationForOverride(String agentName) {
         return Tx.run(() -> {
-            Agent agent = new Agent();
+            var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";

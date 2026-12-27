@@ -376,7 +376,7 @@ public final class TelegramMarkdownFormatter {
          * span includes the surrounding delimiter pipes.
          */
         private static String collectInlineText(Node root) {
-            StringBuilder sb = new StringBuilder();
+            var sb = new StringBuilder();
             collectInlineTextInto(root, sb);
             return sb.toString().trim();
         }
@@ -478,7 +478,7 @@ public final class TelegramMarkdownFormatter {
 
         List<String> chunks = new ArrayList<>();
         List<String> blocks = splitBlocks(html);
-        StringBuilder current = new StringBuilder();
+        var current = new StringBuilder();
 
         for (String block : blocks) {
             if (block.isEmpty()) continue;
@@ -499,7 +499,7 @@ public final class TelegramMarkdownFormatter {
      */
     private static List<String> splitBlocks(String html) {
         List<String> blocks = new ArrayList<>();
-        StringBuilder block = new StringBuilder();
+        var block = new StringBuilder();
         int preDepth = 0;
         int i = 0;
         while (i < html.length()) {
@@ -600,7 +600,7 @@ public final class TelegramMarkdownFormatter {
     private static List<String> splitByLines(String block, int maxLen) {
         List<String> chunks = new ArrayList<>();
         String[] lines = block.split("\n", -1);
-        StringBuilder current = new StringBuilder();
+        var current = new StringBuilder();
         for (String line : lines) {
             appendLine(line, maxLen, current, chunks);
         }

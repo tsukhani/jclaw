@@ -2542,7 +2542,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
             throws Exception {
         var agent = persistAgent(primary.config().name(), null);
         var convo = conversation(agent, "web");
-        AgentRunner.StreamingCallbacks cb = new AgentRunner.StreamingCallbacks(
+        var cb = new AgentRunner.StreamingCallbacks(
                 _ -> {}, _ -> {}, _ -> {}, statuses, _ -> {}, _ -> {}, _ -> {}, () -> {});
         var ctx = new ToolCallLoopRunner.StreamingTurnContext(agent, convo, convo.id, List.of(), primary, fallback,
                 cb, null, new AtomicBoolean(false), new LatencyTrace(), new LlmProvider.TurnUsage(),

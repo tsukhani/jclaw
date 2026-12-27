@@ -1009,7 +1009,7 @@ public final class LoadTestRunner {
     private static long[] computeStats(List<Long> values) {
         if (values.isEmpty()) return new long[]{0L, 0L, 0L};
         var sorted = values.stream().sorted().toList();
-        long mean = (long) sorted.stream().mapToLong(Long::longValue).average().orElse(0);
+        var mean = (long) sorted.stream().mapToLong(Long::longValue).average().orElse(0);
         long p50 = sorted.get(Math.min(sorted.size() - 1, sorted.size() / 2));
         int p95Idx = Math.min(sorted.size() - 1, (int) Math.ceil(sorted.size() * 0.95) - 1);
         long p95 = sorted.get(Math.max(0, p95Idx));

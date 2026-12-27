@@ -159,7 +159,7 @@ class SkillBinaryScannerTest extends UnitTest {
         Files.createDirectories(tools);
         Files.write(tools.resolve("flagged.bin"), new byte[] {9, 8, 7, 6});
 
-        Scanner fakeScanner = new Scanner() {
+        var fakeScanner = new Scanner() {
             @Override public String name() { return "FakeScanner"; }
             @Override public boolean isEnabled() { return true; }
             @Override public Verdict lookup(String sha256) { return Verdict.malicious("Injected verdict"); }

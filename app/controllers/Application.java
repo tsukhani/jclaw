@@ -48,7 +48,7 @@ public class Application extends Controller {
         File nuxtRoot = Play.getFile("public/spa/_nuxt");
         try {
             if (path != null && !path.contains("..")) {
-                File asset = new File(nuxtRoot, path);
+                var asset = new File(nuxtRoot, path);
                 if (asset.exists() && asset.isFile()
                         && asset.getCanonicalPath().startsWith(nuxtRoot.getCanonicalPath() + File.separator)) {
                     response.setHeader(CACHE_CONTROL, nuxtCacheControl(path));
@@ -142,7 +142,7 @@ public class Application extends Controller {
 
         try {
             if (path != null && !path.contains("..")) {
-                File staticFile = new File(spaRoot, path);
+                var staticFile = new File(spaRoot, path);
                 if (staticFile.exists() && staticFile.isFile()
                         && staticFile.getCanonicalPath().startsWith(spaRoot.getCanonicalPath() + File.separator)) {
                     renderBinary(staticFile);
@@ -150,7 +150,7 @@ public class Application extends Controller {
             }
         } catch (IOException _) {}
 
-        File index = new File(spaRoot, INDEX_HTML);
+        var index = new File(spaRoot, INDEX_HTML);
         if (!index.exists()) {
             notFound("SPA not built. Run: cd frontend && pnpm generate, then copy .output/public/* to public/spa/");
         }

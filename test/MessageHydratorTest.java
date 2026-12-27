@@ -557,7 +557,7 @@ class MessageHydratorTest extends TransactionalUnitTest {
 
     @Test
     void contentAsStringFlattensVisionTextParts() {
-        List<Map<String, Object>> parts = List.of(
+        var parts = List.of(
                 Map.of("type", "text", "text", "describe "),
                 Map.of("type", "image_url",
                         "image_url", Map.of("url", "data:image/png;base64,AAAA")),

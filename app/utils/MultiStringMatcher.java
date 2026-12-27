@@ -273,7 +273,7 @@ public final class MultiStringMatcher<L> {
         var out = new StringBuilder(text.length());
         int at = 0;
         for (int k = 0; k < count; k++) {
-            int start = (int) (found[k] >>> 32);
+            var start = (int) (found[k] >>> 32);
             int end = Integer.MAX_VALUE - (int) found[k];
             if (start < at) continue;
             int s = stateAt[Arrays.binarySearch(ends, end)];

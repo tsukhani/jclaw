@@ -416,7 +416,7 @@ class SkillSecretsDeclarationTest extends UnitTest {
      */
     @Test
     void skillCreatorTellsAgentsToWriteTheBlockThePanelReadsAndDeclaresNothingItself() throws Exception {
-        Path skill = Path.of(Play.applicationPath.getAbsolutePath(), "skills", "skill-creator");
+        var skill = Path.of(Play.applicationPath.getAbsolutePath(), "skills", "skill-creator");
         assertTrue(Files.readString(skill.resolve("SKILL.md")).contains("`" + SkillSecrets.DECLARATION_BLOCK + "`"),
                 "SKILL.md names the block's language");
         assertTrue(Files.readString(skill.resolve("references/secrets.md")).contains("```" + SkillSecrets.DECLARATION_BLOCK + "\n"),

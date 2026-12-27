@@ -299,7 +299,7 @@ public final class LatencyStats {
             long prevLe = 0;
             double boundary = 1.0;
             while (prevLe < maxValue) {
-                long le = (long) Math.ceil(boundary);
+                var le = (long) Math.ceil(boundary);
                 if (le > prevLe) {
                     long bucketCount = hdr.getCountBetweenValues(prevLe + 1, le);
                     var b = new JsonObject();

@@ -376,7 +376,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         ConfigService.set(SessionCompactor.TRIGGER_TOKENS_KEY, "0");
         var mi = new ModelInfo("m", "M", 200_000, 8192, false);
         long fires = 200_000L - SessionCompactor.effectiveReserveTokens() + 1;
-        int opens = (int) (fires - fires / 10);
+        var opens = (int) (fires - fires / 10);
         assertTrue(SessionCompactor.nearCompaction(opens, 0, mi));
         assertFalse(SessionCompactor.nearCompaction(opens - 1, 0, mi));
         assertFalse(SessionCompactor.nearCompaction(Integer.MAX_VALUE - 1, 0, null));

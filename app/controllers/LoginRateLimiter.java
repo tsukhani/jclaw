@@ -68,7 +68,7 @@ public final class LoginRateLimiter {
         long windowMs = windowSeconds * 1000L;
         windows.compute(key, (_, existing) -> {
             if (existing == null || now - existing.windowStartMs.get() >= windowMs) {
-                Window fresh = new Window(now);
+                var fresh = new Window(now);
                 fresh.count.set(1);
                 return fresh;
             }

@@ -76,7 +76,7 @@ class TelegramCommandsHashStoreTest extends UnitTest {
 
     @Test
     void hashDiffersWhenDescriptionChanges() {
-        List<BotCommand> changed = List.of(cmd("new", "Start a new conversation"),
+        var changed = List.of(cmd("new", "Start a new conversation"),
                 cmd("reset", "Wipe the agent"),   // description changed
                 cmd("stop", "Stop the running task"));
         assertNotEquals(TelegramCommandsHashStore.hash(sampleList()),
@@ -85,7 +85,7 @@ class TelegramCommandsHashStoreTest extends UnitTest {
 
     @Test
     void hashDiffersWhenOrderChanges() {
-        List<BotCommand> reordered = List.of(cmd("reset", "Reset the agent"),
+        var reordered = List.of(cmd("reset", "Reset the agent"),
                 cmd("new", "Start a new conversation"),
                 cmd("stop", "Stop the running task"));
         assertNotEquals(TelegramCommandsHashStore.hash(sampleList()),
@@ -94,7 +94,7 @@ class TelegramCommandsHashStoreTest extends UnitTest {
 
     @Test
     void hashDiffersWhenCommandAddedOrRemoved() {
-        List<BotCommand> withExtra = List.of(cmd("new", "Start a new conversation"),
+        var withExtra = List.of(cmd("new", "Start a new conversation"),
                 cmd("reset", "Reset the agent"),
                 cmd("stop", "Stop the running task"),
                 cmd("help", "Show help"));
@@ -141,7 +141,7 @@ class TelegramCommandsHashStoreTest extends UnitTest {
     void changedListDoesNotSkip() {
         String token = "123456:tokenA";
         TelegramCommandsHashStore.persist(token, TelegramCommandsHashStore.hash(sampleList()));
-        List<BotCommand> changed = List.of(cmd("new", "Start a new conversation"),
+        var changed = List.of(cmd("new", "Start a new conversation"),
                 cmd("reset", "Reset the agent"),
                 cmd("stop", "Halt everything"));   // description changed
         assertFalse(TelegramCommandsHashStore.shouldSkip(token, changed),

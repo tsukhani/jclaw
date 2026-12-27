@@ -100,7 +100,7 @@ public final class LoggerLevelService {
      * Used purely as an autocomplete / typo-hint corpus in the UI.
      */
     public static List<String> knownLoggers() {
-        LoggerContext ctx = (LoggerContext) LogManager.getContext(false);
+        var ctx = (LoggerContext) LogManager.getContext(false);
         var names = new TreeSet<String>();
         for (var logger : ctx.getLoggers()) {
             addKnownName(names, logger.getName());
@@ -175,7 +175,7 @@ public final class LoggerLevelService {
 
     private static void captureRootBaseline() {
         if (baselineRootLevel == null) {
-            LoggerContext ctx = (LoggerContext) LogManager.getContext(false);
+            var ctx = (LoggerContext) LogManager.getContext(false);
             Level current = ctx.getConfiguration()
                     .getLoggerConfig(LogManager.ROOT_LOGGER_NAME).getLevel();
             baselineRootLevel = current != null ? current : Level.INFO;

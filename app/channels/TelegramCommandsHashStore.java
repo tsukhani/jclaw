@@ -81,7 +81,7 @@ public final class TelegramCommandsHashStore {
      * {@code ("a","bc")}). A {@code null} list yields the digest of the empty input.
      */
     public static String hash(List<BotCommand> commands) {
-        StringBuilder sb = new StringBuilder();
+        var sb = new StringBuilder();
         if (commands != null) {
             for (BotCommand c : commands) {
                 sb.append(c.getCommand() == null ? "" : c.getCommand());

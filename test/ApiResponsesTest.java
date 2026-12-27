@@ -51,7 +51,7 @@ class ApiResponsesTest extends UnitTest {
 
     @Test
     void errorRendersCanonicalEnvelopeAndSetsStatus() {
-        Http.Response response = new Http.Response();
+        var response = new Http.Response();
         Http.Response.current.set(response);
         try {
             RenderJson r = assertThrows(RenderJson.class,
@@ -69,7 +69,7 @@ class ApiResponsesTest extends UnitTest {
     /** JCLAW-1131: {@code template} is appended, so the three locked fields keep their position. */
     @Test
     void errorAppendsTheTemplatePartsAfterTheCanonicalFields() {
-        Http.Response response = new Http.Response();
+        var response = new Http.Response();
         Http.Response.current.set(response);
         try {
             RenderJson r = assertThrows(RenderJson.class,
@@ -78,7 +78,7 @@ class ApiResponsesTest extends UnitTest {
                             "{\"type\":\"error\",\"code\":\"not_found\",\"message\":\"no such thing\","),
                     r.getJson());
             @SuppressWarnings("unchecked")
-            Map<String, Object> parts = (Map<String, Object>) body(r).get("template");
+            var parts = (Map<String, Object>) body(r).get("template");
             var expected = ErrorTemplates.forCode(ApiResponses.NOT_FOUND);
             assertEquals(expected.whatBroke(), parts.get("whatBroke"));
             assertEquals(expected.whatToCheck(), parts.get("whatToCheck"));
@@ -90,7 +90,7 @@ class ApiResponsesTest extends UnitTest {
 
     @Test
     void aFailureWithNoRetryPathRendersAnExplicitNullRatherThanDroppingTheKey() {
-        Http.Response response = new Http.Response();
+        var response = new Http.Response();
         Http.Response.current.set(response);
         try {
             RenderJson r = assertThrows(RenderJson.class,
@@ -109,7 +109,7 @@ class ApiResponsesTest extends UnitTest {
 
     @Test
     void errorAndLogRendersCanonicalEnvelopeAndSetsStatus() {
-        Http.Response response = new Http.Response();
+        var response = new Http.Response();
         Http.Response.current.set(response);
         try {
             var boom = new RuntimeException("boom");

@@ -2237,7 +2237,7 @@ class McpConnectionManagerTest extends UnitTest {
             final var server = name;
             var refused = "MCP server '" + server + "' has no action named 'search_table'. Available actions: search."
                     + " Call mcp_" + server + " with {\"describe\": [\"<action>\"]} for an action's input schema if needed.";
-            Map<String, Function<Supplier<String>, String>> turns = Map.of(
+            var turns = Map.<String, Function<Supplier<String>, String>>of(
                     "telegram", body -> onConversation(telegram, body),
                     "task run", body -> ToolContext.withScope(null, 7L, body),
                     "session subagent", body -> onConversation(child, body),
@@ -2274,7 +2274,7 @@ class McpConnectionManagerTest extends UnitTest {
             assertTrue(McpConnectionManager.offersViewToolsEverywhere(name));
             var tool = new McpServerTool(name);
             final var server = name;
-            Map<String, Function<Supplier<String>, String>> turns = Map.of(
+            var turns = Map.<String, Function<Supplier<String>, String>>of(
                     "telegram", body -> onConversation(telegram, body),
                     "task run", body -> ToolContext.withScope(null, 7L, body),
                     "subagent", body -> asSubagentRun(() -> onConversation(telegram, body)));

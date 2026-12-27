@@ -717,7 +717,7 @@ class AgentServiceTest extends TransactionalUnitTest {
         // Main agent must stay enabled. Construct one in a disabled state
         // and verify sync flips it back.
         var main = Tx.run(() -> {
-            Agent a = new Agent();
+            var a = new Agent();
             a.name = Agent.MAIN_AGENT_NAME;
             a.modelProvider = "openrouter";
             a.modelId = "gpt-4.1";
@@ -739,7 +739,7 @@ class AgentServiceTest extends TransactionalUnitTest {
                 "definitely-no-provider", "any-model");
         // Force enabled true to set up the divergence.
         Tx.run(() -> {
-            Agent a = (Agent) Agent.findById(agent.id);
+            var a = (Agent) Agent.findById(agent.id);
             a.enabled = true;
             a.save();
             return null;
@@ -762,7 +762,7 @@ class AgentServiceTest extends TransactionalUnitTest {
         var agent = AgentService.create("svc-sync-enable", "openrouter", "sync-enable-model");
         // create() already enabled it — force disabled to set up the divergence.
         Tx.run(() -> {
-            Agent a = (Agent) Agent.findById(agent.id);
+            var a = (Agent) Agent.findById(agent.id);
             a.enabled = false;
             a.save();
             return null;
@@ -784,7 +784,7 @@ class AgentServiceTest extends TransactionalUnitTest {
 
         var agent = AgentService.create("svc-sync-fallback", "removed-provider", "removed-model");
         Tx.run(() -> {
-            Agent a = (Agent) Agent.findById(agent.id);
+            var a = (Agent) Agent.findById(agent.id);
             a.fallbackProvider = "openrouter";
             a.fallbackModelId = "sync-fallback-model";
             a.enabled = false;

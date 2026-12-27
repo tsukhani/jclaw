@@ -736,8 +736,8 @@ public final class ConversationTurnStream {
                 added = kept.bytes;
             }
             replayBytes += added;
-            long unused = frame.json().length - added;
-            if (unused > 0) REPLAY_HELD.addAndGet(-unused);
+            long unheld = frame.json().length - added;
+            if (unheld > 0) REPLAY_HELD.addAndGet(-unheld);
             // Under the per-conversation caps the newest frame always stays, and init is never in the replay to go.
             while (replay.size() > 1
                     && (replay.size() + (init == null ? 0 : 1) > MAX_REPLAY_FRAMES || replayBytes > MAX_REPLAY_BYTES)) {

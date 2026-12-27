@@ -337,8 +337,8 @@ public final class LoadTestHarness {
         long prevDeadline = -1;
         for (int f = 0; f < frames; f++) {
             // Even split, exact: consecutive boundaries sum to n with no remainder lost.
-            int from = (int) ((long) f * n / frames);
-            int to = (int) ((long) (f + 1) * n / frames);
+            var from = (int) ((long) f * n / frames);
+            var to = (int) ((long) (f + 1) * n / frames);
             var text = new StringBuilder();
             for (int t = from; t < to; t++) text.append(t == 0 ? "Hello" : " tok" + t);
             var content = text.toString();

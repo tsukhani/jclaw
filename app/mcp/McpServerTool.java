@@ -106,14 +106,14 @@ public final class McpServerTool implements ToolRegistry.Tool {
 
     @Override
     public Map<String, Object> parameters() {
-        Map<String, Object> tool = Map.of(
+        var tool = Map.of(
                 "type", "string",
                 FIELD_DESCRIPTION, "The action to execute. Omit to list the server's actions.");
-        Map<String, Object> args = Map.of(
+        var args = Map.of(
                 "type", "object",
                 FIELD_DESCRIPTION, "Arguments for the action, matching its input schema.",
                 "additionalProperties", true);
-        Map<String, Object> describe = Map.of(
+        var describe = Map.of(
                 "type", "array",
                 "items", Map.of("type", "string"),
                 FIELD_DESCRIPTION, "Action names whose input schemas to return, instead of executing one.");

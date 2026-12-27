@@ -411,7 +411,7 @@ class EntityResolverTest extends UnitTest {
         assertEquals(List.of(1L, 2L, 0L), EntityResolver.signalOrder(Arrays.asList(null, 0.9, 0.8)));
         assertEquals(List.of(0L, 1L, 2L), EntityResolver.signalOrder(Arrays.asList(0.5, 0.5, null)), "ties by position");
         seedOrgs();
-        SignalLookup missing = new SignalLookup() {
+        var missing = new SignalLookup() {
             @Override
             public Double vectorSimilarity(Term term) {
                 return term.name().equals("Alder Works") ? null : 0.5;

@@ -57,7 +57,7 @@ class AotCacheScriptTest extends UnitTest {
     @Test
     void theGateOpensOnlyOnJdksWithTheStaleJarFix() throws Exception {
         var home = gradleHome();
-        Map<String, Boolean> expected = Map.ofEntries(
+        var expected = Map.ofEntries(
                 Map.entry("25.0.2", false), Map.entry("25.0.3", false), Map.entry("25.0.4", true),
                 Map.entry("25.0.4.1", true), Map.entry("25.1.0", true), Map.entry("26", false),
                 Map.entry("26.0.1", false), Map.entry("26.0.2", true), Map.entry("27", true),

@@ -428,7 +428,7 @@ class PromptAnchorTest extends TransactionalUnitTest {
 
         int compactAt = usageOf(convo).get("compactAt").getAsInt();
 
-        int fixed = (int) Math.ceil(call.fixedTokens() * MULTIPLIER);
+        var fixed = (int) Math.ceil(call.fixedTokens() * MULTIPLIER);
         assertEquals(fixed, measure.fixedTokens(), "the gate's fixed part is the one the record took");
         // 200,000 window, half of what the fixed part leaves, beside the 150,000 cap.
         assertEquals(fixed + (200_000 - fixed) / 2, compactAt);
@@ -444,7 +444,7 @@ class PromptAnchorTest extends TransactionalUnitTest {
                 .completionTokenEstimate(new TokenUsageEstimator.TokenCount(12, "cl100k_base", false)).build();
         reply(convo, UNMATCHED, "Day one.", turnOf(estimated), T0);
 
-        int fixed = (int) Math.ceil(call.fixedTokens() * MULTIPLIER);
+        var fixed = (int) Math.ceil(call.fixedTokens() * MULTIPLIER);
         // The gate counts the adjusted estimate, 1.5 times the raw one the meter shows.
         assertEquals((int) Math.round((fixed + (200_000 - fixed) / 2) / MULTIPLIER),
                 usageOf(convo).get("compactAt").getAsInt());

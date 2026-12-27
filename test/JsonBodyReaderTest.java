@@ -28,7 +28,7 @@ class JsonBodyReaderTest extends UnitTest {
 
     @Test
     void objectValueYields400NotAServerError() {
-        Http.Response response = new Http.Response();
+        var response = new Http.Response();
         Http.Response.current.set(response);
         try {
             // {"name":{}} — the value is a JSON object, not a primitive.
@@ -43,7 +43,7 @@ class JsonBodyReaderTest extends UnitTest {
 
     @Test
     void arrayValueYields400() {
-        Http.Response response = new Http.Response();
+        var response = new Http.Response();
         Http.Response.current.set(response);
         try {
             assertThrows(RenderJson.class,
@@ -56,7 +56,7 @@ class JsonBodyReaderTest extends UnitTest {
 
     @Test
     void absentKeyYields400() {
-        Http.Response response = new Http.Response();
+        var response = new Http.Response();
         Http.Response.current.set(response);
         try {
             assertThrows(RenderJson.class,
@@ -69,7 +69,7 @@ class JsonBodyReaderTest extends UnitTest {
 
     @Test
     void nullValueYields400() {
-        Http.Response response = new Http.Response();
+        var response = new Http.Response();
         Http.Response.current.set(response);
         try {
             assertThrows(RenderJson.class,

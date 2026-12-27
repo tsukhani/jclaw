@@ -36,7 +36,7 @@ public final class TaskRunQueryService {
      */
     public static List<TaskRun> runsForTask(Task task, int offset, int limit) {
         @SuppressWarnings("unchecked")
-        List<TaskRun> rows = (List<TaskRun>) (List<?>) TaskRun.find(
+        var rows = (List<TaskRun>) (List<?>) TaskRun.find(
                 "task = ?1 ORDER BY startedAt DESC", task)
                 .from(offset)
                 .fetch(limit);
@@ -48,7 +48,7 @@ public final class TaskRunQueryService {
      */
     public static List<TaskRunMessage> messagesForRun(TaskRun run) {
         @SuppressWarnings("unchecked")
-        List<TaskRunMessage> rows = (List<TaskRunMessage>) (List<?>) TaskRunMessage.find(
+        var rows = (List<TaskRunMessage>) (List<?>) TaskRunMessage.find(
                 "taskRun = ?1 ORDER BY turnIndex ASC", run).fetch();
         return rows;
     }

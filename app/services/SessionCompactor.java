@@ -1828,7 +1828,7 @@ public final class SessionCompactor {
         int inWindow = tailStart(recent, held, floor, keep, 0, total > recent.size() ? 0 : 1);
         long tail = total - recent.size() + Math.max(0, inWindow);
         var oldest = ConversationService.loadOldestMessages(conv, (int) Math.min(total, limit + 1L));
-        int reach = (int) Math.min(limit, tail);
+        var reach = (int) Math.min(limit, tail);
         int fit = rowsWithin(oldest, callTokens);
         if (inWindow >= 0 && tail > 0 && tail <= Math.min(reach, fit)) {
             return planAt(oldest, reach, floor, false, true, 0, held);

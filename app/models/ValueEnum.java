@@ -27,7 +27,7 @@ public interface ValueEnum {
      * input rather than throwing.
      */
     static <E extends Enum<E> & ValueEnum> Map<String, E> indexOf(E[] constants) {
-        Map<String, E> index = HashMap.newHashMap(constants.length);
+        var index = HashMap.<String, E>newHashMap(constants.length);
         for (var c : constants) {
             index.put(c.wireValue(), c);
         }

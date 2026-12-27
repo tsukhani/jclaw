@@ -111,7 +111,7 @@ public final class CaseMeasurement {
         before.forEach((caseId, snapshot) -> {
             if (snapshot == null || !snapshot.equals(after.get(caseId))) changed.add(caseId);
         });
-        int deleted = (int) snapshot(memoryIds).values().stream().filter(s -> s == null).count();
+        var deleted = (int) snapshot(memoryIds).values().stream().filter(s -> s == null).count();
         return new MeasuredCases(measured, spotChecks, new MemoryIntegrity(before.size(),
                 before.size() - changed.size(), List.copyOf(changed), deleted));
     }

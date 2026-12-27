@@ -234,7 +234,7 @@ public final class MockTelegramServer implements AutoCloseable {
         public void handle(HttpExchange exchange) throws IOException {
             String path = exchange.getRequestURI().getPath();
             byte[] bodyBytes = exchange.getRequestBody().readAllBytes();
-            String body = new String(bodyBytes, StandardCharsets.UTF_8);
+            var body = new String(bodyBytes, StandardCharsets.UTF_8);
             String apiMethod = methodNameFromPath(path);
 
             var request = new RecordedRequest(apiMethod, path, body);

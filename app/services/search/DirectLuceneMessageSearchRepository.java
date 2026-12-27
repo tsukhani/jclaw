@@ -321,7 +321,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
      */
     public static int recallFloorCount(float[] scoresDesc, double ratio) {
         if (ratio <= 0.0 || scoresDesc.length == 0) return scoresDesc.length;
-        float floor = (float) (scoresDesc[0] * ratio);
+        var floor = (float) (scoresDesc[0] * ratio);
         int n = 0;
         for (float s : scoresDesc) {
             if (s >= floor) n++;

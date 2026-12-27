@@ -96,7 +96,7 @@ public final class LlmAudio {
             var argv = confined(List.of("ffmpeg", "-y", "-i", src.toString(),
                     "-ac", "1", "-b:a", "128k", tmp.toString()), src, tmp);
             var proc = FfmpegProcess.builder(argv).redirectErrorStream(true).start();
-            String output = new String(proc.getInputStream().readAllBytes());
+            var output = new String(proc.getInputStream().readAllBytes());
             int exit;
             try {
                 exit = proc.waitFor();

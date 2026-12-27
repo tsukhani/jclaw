@@ -611,7 +611,7 @@ public final class SubscriptionValue {
         own.stream().filter(p -> !p.at().isBefore(from)).forEach(acc::add);
         var calls = unrecorded.calls().stream().filter(p -> !p.at().isBefore(from)).toList();
         calls.forEach(acc::add);
-        int searches = (int) unrecorded.searches().stream().filter(at -> !at.isBefore(from)).count();
+        var searches = (int) unrecorded.searches().stream().filter(at -> !at.isBefore(from)).count();
         var value = acc.value + (perSearch != null ? searches * perSearch : 0);
         var since = plan.outOfTurnSince();
         return new AccountShare(from.toString(), value, acc.unpricedTokens, acc.turns, calls.size(), searches,

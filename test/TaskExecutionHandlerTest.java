@@ -702,7 +702,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
             finishers.add(Thread.ofVirtual().start(() -> {
                 try {
                     start.await();
-                    Task t = (Task) m.invoke(null, id);
+                    var t = (Task) m.invoke(null, id);
                     if (t != null && id == t.id) resolved.incrementAndGet();
                 } catch (Throwable ex) {
                     firstError.compareAndSet(null, ex);

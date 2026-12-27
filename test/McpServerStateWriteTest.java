@@ -897,7 +897,7 @@ class McpServerStateWriteTest extends FunctionalTest {
         factory.getCache().evictEntityData(McpServer.class, id);
         var loaded = new CompletableFuture<Map<String, Object>>();
         var resume = new CountDownLatch(1);
-        Interceptor holdAfterLoad = new Interceptor() {
+        var holdAfterLoad = new Interceptor() {
             @Override
             public boolean onLoad(Object entity, Object entityId, Object[] state, String[] names, Type[] types) {
                 if (entity instanceof McpServer && Long.valueOf(id).equals(entityId)) {

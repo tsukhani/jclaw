@@ -11,7 +11,7 @@ final class VideoTimecode {
     private VideoTimecode() {}
 
     static String format(double seconds) {
-        long total = (long) Math.floor(Math.max(0, seconds));
+        var total = (long) Math.floor(Math.max(0, seconds));
         long h = total / 3600;
         long m = (total % 3600) / 60;
         long s = total % 60;

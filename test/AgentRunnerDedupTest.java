@@ -67,7 +67,7 @@ class AgentRunnerDedupTest extends UnitTest {
     @Test
     void dedupsWhenUrlIsExactMatch() {
         // The LLM echoed the exact same markdown image tag — no prefix needed.
-        List<String> collected = List.of(
+        var collected = List.of(
                 "![Screenshot](/api/agents/1/files/screenshot-1000.png)");
         var content = "Here's the screenshot: ![Screenshot](/api/agents/1/files/screenshot-1000.png)";
         assertEquals("", MessageDeduplicator.buildImagePrefix(collected, content));
@@ -87,7 +87,7 @@ class AgentRunnerDedupTest extends UnitTest {
             "HtmlImgTagSingleQuotes   | <img alt='shot' src='./workspace/screenshot-1000.png'>"
     })
     void dedupsWhenLlmReembedsImage(String label, String content) {
-        List<String> collected = List.of(
+        var collected = List.of(
                 "![Screenshot](/api/agents/1/files/screenshot-1000.png)");
         assertEquals("", MessageDeduplicator.buildImagePrefix(collected, content),
                 label + " must suppress the prepend (dedup against the collected image)");
@@ -101,7 +101,7 @@ class AgentRunnerDedupTest extends UnitTest {
         // case suppressed the prepend under a filename-substring dedup, which
         // conflicted with the PlaywrightBrowserTool guidance that now asks the
         // LLM to include the screenshot URL as a plain link in its reply.
-        List<String> collected = List.of(
+        var collected = List.of(
                 "![Screenshot](/api/agents/1/files/screenshot-1000.png)");
         var content = "I saved the screenshot as screenshot-1000.png in your workspace.";
         var prefix = MessageDeduplicator.buildImagePrefix(collected, content);
@@ -113,7 +113,7 @@ class AgentRunnerDedupTest extends UnitTest {
     void prependsWhenUrlIsMentionedAsMarkdownLinkOnly() {
         // A markdown link (not an image embed) — same rule as plain text.
         // User sees both: the prepended inline image AND the LLM's clickable link.
-        List<String> collected = List.of(
+        var collected = List.of(
                 "![Screenshot](/api/agents/1/files/screenshot-1000.png)");
         var content = "Captured: [screenshot](/api/agents/1/files/screenshot-1000.png)";
         var prefix = MessageDeduplicator.buildImagePrefix(collected, content);
@@ -133,7 +133,7 @@ class AgentRunnerDedupTest extends UnitTest {
     void prependsWhenFilenameDiffers() {
         // LLM hallucinated a different filename — prepend the correct one so
         // the user still sees the image.
-        List<String> collected = List.of(
+        var collected = List.of(
                 "![Screenshot](/api/agents/1/files/screenshot-1000.png)");
         var content = "Here's the screenshot: ![Screenshot](/api/agents/1/files/screenshot-9999.png)";
         var prefix = MessageDeduplicator.buildImagePrefix(collected, content);
@@ -146,7 +146,7 @@ class AgentRunnerDedupTest extends UnitTest {
     @Test
     void prependsWhenContentIsEmpty() {
         // LLM returned no text at all — the image is the entire assistant message.
-        List<String> collected = List.of(
+        var collected = List.of(
                 "![Screenshot](/api/agents/1/files/screenshot-1000.png)");
         var prefix = MessageDeduplicator.buildImagePrefix(collected, "");
         assertTrue(prefix.contains("screenshot-1000.png"));
@@ -155,7 +155,7 @@ class AgentRunnerDedupTest extends UnitTest {
     @Test
     void prependsWhenContentIsNull() {
         // Defensive: null content must not throw and must produce the prefix.
-        List<String> collected = List.of(
+        var collected = List.of(
                 "![Screenshot](/api/agents/1/files/screenshot-1000.png)");
         var prefix = MessageDeduplicator.buildImagePrefix(collected, null);
         assertTrue(prefix.contains("screenshot-1000.png"));
@@ -171,7 +171,7 @@ class AgentRunnerDedupTest extends UnitTest {
     void prependsOnlyTheMissingImagesFromAMixedList() {
         // One image is referenced by the LLM (should be skipped) and another is not
         // (should be prepended).
-        List<String> collected = List.of(
+        var collected = List.of(
                 "![Screenshot](/api/agents/1/files/screenshot-A.png)",
                 "![QR](/api/agents/1/files/terminal-image-B.png)");
         var content = "Here's the screenshot: ![Screenshot](/api/agents/1/files/screenshot-A.png). "
@@ -189,7 +189,7 @@ class AgentRunnerDedupTest extends UnitTest {
     void buildDownloadSuffixAppendsDownloadLinkOnWeb() {
         // Web-channel turns get a markdown download link — the frontend
         // renders [text](url) as clickable against the same-origin API.
-        List<String> collected = List.of(
+        var collected = List.of(
                 "![Screenshot](/api/agents/1/files/screenshot-A.png)");
         var content = "Here's the homepage — it shows course categories.";
         var suffix = MessageDeduplicator.buildDownloadSuffix(collected, content, "web");
@@ -205,7 +205,7 @@ class AgentRunnerDedupTest extends UnitTest {
         // would render as plain text, confusing users whose real download
         // affordance is Telegram's native Save-Image on the uploaded photo.
         // Skip the suffix entirely on non-web channels.
-        List<String> collected = List.of(
+        var collected = List.of(
                 "![Screenshot](/api/agents/1/files/screenshot-A.png)");
         var content = "Here's the homepage — course catalog.";
         assertEquals("", MessageDeduplicator.buildDownloadSuffix(collected, content, "telegram"));
@@ -229,7 +229,7 @@ class AgentRunnerDedupTest extends UnitTest {
             "htmlAnchor   | <a href=\"/api/agents/1/files/screenshot-A.png\">here</a>"
     })
     void buildDownloadSuffixSkipsWhenLlmAlreadyReferencedFile(String label, String content) {
-        List<String> collected = List.of(
+        var collected = List.of(
                 "![Screenshot](/api/agents/1/files/screenshot-A.png)");
         var suffix = MessageDeduplicator.buildDownloadSuffix(collected, content, "web");
         assertEquals("", suffix,
@@ -238,7 +238,7 @@ class AgentRunnerDedupTest extends UnitTest {
 
     @Test
     void buildDownloadSuffixFallsBackToPlainDownloadWhenAltMissing() {
-        List<String> collected = List.of("![](/api/agents/1/files/screenshot-A.png)");
+        var collected = List.of("![](/api/agents/1/files/screenshot-A.png)");
         var content = "No image here in text.";
         var suffix = MessageDeduplicator.buildDownloadSuffix(collected, content, "web");
         assertTrue(suffix.contains("[download](/api/agents/1/files/screenshot-A.png)"),

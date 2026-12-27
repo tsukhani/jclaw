@@ -329,8 +329,8 @@ public final class ScrapeHarness {
             var challenge = r.challenge();
             if (challenge != null) byChallenge.merge(challenge, 1, Integer::sum);
         }
-        int ok = (int) results.stream().filter(Result::ok).count();
-        int prerender = (int) results.stream()
+        var ok = (int) results.stream().filter(Result::ok).count();
+        var prerender = (int) results.stream()
                 .filter(r -> !r.ok() && r.prerender()).count();
         double weighted = 0;
         boolean weightingAvailable = false;

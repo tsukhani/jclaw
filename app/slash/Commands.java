@@ -1669,7 +1669,7 @@ public final class Commands {
             return "unknown (model metadata incomplete)";
         }
         int cw = model.get().contextWindow();
-        int pct = (int) Math.round(prompt * 100.0 / cw);
+        var pct = (int) Math.round(prompt * 100.0 / cw);
         return "%d%% of %s tokens used".formatted(pct, formatTokenCapacity(cw));
     }
 
@@ -1957,7 +1957,7 @@ public final class Commands {
             sb.append("\n\n").append(formatHistoryMessage(msg));
         }
         if (hasMore) {
-            int total = (int) Message.count("conversation = ?1", childConv);
+            var total = (int) Message.count("conversation = ?1", childConv);
             int remaining = total - SUBAGENT_HISTORY_LIMIT;
             sb.append("\n\n(... ").append(remaining)
                     .append(" more messages — view full at /subagents → View transcript)");

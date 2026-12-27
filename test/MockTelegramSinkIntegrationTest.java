@@ -375,7 +375,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
         assertNotNull(TelegramStreamingSinkTestHooks.messageId(sink),
                 "first flush must set messageId from the mock placeholder response");
-        int placeholderCount = (int) server.countRequests("sendMessage");
+        var placeholderCount = (int) server.countRequests("sendMessage");
         assertTrue(placeholderCount >= 1, "placeholder sendMessage must have landed");
 
         // Seal with plain text well under the cap — editMessage path.
@@ -419,7 +419,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
         TelegramStreamingSinkTestHooks.flush(sink);
         assertNotNull(TelegramStreamingSinkTestHooks.messageId(sink));
 
-        int beforeSends = (int) server.countRequests("sendMessage");
+        var beforeSends = (int) server.countRequests("sendMessage");
 
         // Classified, so a sink that sent the operator's remedy would name the provider below.
         var failure = new LlmErrorTemplates.Failure(
