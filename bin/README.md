@@ -25,7 +25,7 @@ trees. Nothing here ships in a `play dist` tarball.
 | `candidate-job.test.mjs` | Its tests: `node --test bin/candidate-job.test.mjs` |
 | `candidate-rc.mjs` | The rc number `/release-check` names its next candidate branch with — see below |
 | `candidate-rc.test.mjs` | Its tests: `node --test bin/candidate-rc.test.mjs` |
-| `candidate-previous.mjs` | Whether a `/release-check` run is a second candidate, following its version's red one, and what it can take from it — see below |
+| `candidate-previous.mjs` | Whether a `/release-check` run is a second candidate, following its version's red one, and what it can take from it; and whether a candidate's Mac run passed, for `/deploy` — see below |
 | `candidate-previous.test.mjs` | Its tests, each fallback to the full path among them: `node --test bin/candidate-previous.test.mjs` |
 | `test-class-times.mjs` | How each backend test class's time in a release's candidate compares with earlier releases', for `/deploy`, and the slowest classes, for `/test-profile` — see below |
 | `test-class-times.test.mjs` | Its tests, against a stub Jenkins: `node --test bin/test-class-times.test.mjs` |
@@ -377,7 +377,8 @@ Exit 0 printed the number. Exit 2 means a malformed version, a config without th
 ## candidate-previous.mjs
 
 ```bash
-node bin/candidate-previous.mjs 1.1.20   # from the main checkout, before /release-check makes its release commit
+node bin/candidate-previous.mjs 1.1.20             # from the main checkout, before /release-check makes its release commit
+node bin/candidate-previous.mjs mac v1.1.20-rc.4   # there too: whether that candidate's Mac run passed
 ```
 
 A red candidate used to cost a whole `/release-check` again. The next candidate of the same version can start where
@@ -387,7 +388,7 @@ with the highest rc, by the name the build takes from its branch. Its release co
 out, which stays in this clone after `/release-check` step 14 deletes the branch. That commit's one parent is the
 candidate's base, and its body is the notes. The run is a second candidate when:
 
-- that build is finished and red;
+- that build is finished, and red or without a Mac run shown to have passed;
 - its release commit is `Release v<version>` over one parent;
 - `HEAD` contains the base;
 - no `v*` tag came after the base.
@@ -416,14 +417,23 @@ ticket of each change they list, tests and tooling included, so a commit changes
 - its subject has no conventional type, or one not listed here.
 
 A `sonar`-scoped commit, and a `refactor`, `test`, `style`, `docs`, `chore`, `ci` or `build` one, leaves them as they
-are. `mac full: <why>` replaces `mac narrow` unless the candidate's Mac run passed. Step 14 keeps that run's log as
-`logs/release-check-v<version>-rc.<N>.log`, and it passed when the log shows the live-browser tests on and
-`./jclaw.sh test`'s summary with no check FAILED.
+are. `mac full: <why>` replaces `mac narrow` unless the candidate's Mac run passed.
 
-Exit 1 prints `full: <why>`, the full path: no candidate of the version among those builds, one still building, a
-green one, one that recorded no commit, a release commit this clone lacks or of another shape, a base `HEAD` no longer
-contains, or a release tagged after the base. Exit 2 means a malformed version, a config without the jenkins server, a
-Jenkins that refused or is down, or a git that failed.
+A candidate is tested by its Jenkins build and by `/release-check`'s step 12 on this Mac, and is green only when both
+passed (JF-1597). Step 12 writes its log to `logs/release-check-v<version>-rc.<N>.log` in the main checkout. The run
+passed when that log holds `./jclaw.sh test`'s whole summary with no check FAILED, and shows the live-browser tests on
+unless the summary says the backend was SKIPPED, as it does for a release no backend input changed. A green build whose
+log is red, cut short or missing is followed as a red one: its notes were written and its secret scan passed before its
+branch was pushed, so they stand whatever the Mac run did, and only that run starts over.
+
+`mac <label>` answers that question for one candidate, from its log alone, for `/deploy`'s candidate preflight and
+`/release-check`'s step 15. It prints one line, the log's path and the verdict. Exit 0 means the run passed; exit 1 that
+it failed, did not finish, left the live-browser tests out or left no log; exit 2 a malformed label.
+
+Given a version, exit 1 prints `full: <why>`, the full path: no candidate of the version among those builds, one still
+building, a green one, one that recorded no commit, a release commit this clone lacks or of another shape, a base
+`HEAD` no longer contains, or a release tagged after the base. Exit 2 means a malformed version, a config without the
+jenkins server, a Jenkins that refused or is down, or a git that failed.
 
 ## test-class-times.mjs
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Whether a /release-check run is a second candidate: its version's last candidate went red, and main still holds that
-// candidate's base, so the run reuses its notes and scans and tests on the Mac only what came after (JF-1584).
+// candidate's base, so the run reuses its notes and scans and tests on the Mac only what came after (JF-1584). Asked
+// "mac <label>", whether that candidate's Mac run passed, which /deploy needs beside a green build.
 // Contract and exit codes: bin/README.md.
 
 import { execFileSync } from "node:child_process";
@@ -14,6 +15,7 @@ import { jenkinsAt, listBuilds } from "./jenkins-results.mjs";
 const JOB = "JClaw-candidate";
 const WINDOW = 30;
 const VERSION = /^\d+\.\d+\.\d+$/;
+const LABEL = /^v\d+\.\d+\.\d+-rc\.\d+$/;
 const SHA = /^[0-9a-f]{40}$/;
 const TICKET = /\b[A-Z][A-Z0-9]+-\d+\b/g;
 const SUBJECT = /^([a-z]+)(?:\(([^)]*)\))?!?: /;
@@ -37,13 +39,14 @@ export function lastCandidate(builds, version) {
   return last;
 }
 
-/** Why the last candidate sends this run down the full path, or null when it is red with a commit to start from. */
-export function fullPathReason(last, version) {
-  if (!last) return `no candidate of v${version} among the newest ${WINDOW} candidate builds`;
-  const label = `v${version}-rc.${last.rc}`;
-  if (last.build.building) return `${label} (#${last.build.number}) is still building`;
-  if (last.build.result === "SUCCESS") return `${label} (#${last.build.number}) is green, so this is no second candidate`;
-  if (!SHA.test(last.build.commit ?? "")) return `${label} (#${last.build.number}) records no release commit`;
+/**
+ * Why the last candidate sends this run down the full path, or null when it is red with a commit to start from. A green
+ * build is red all the same when {@code mac}, why its Mac run is not shown to have passed, is not null.
+ */
+export function fullPathReason(build, label, mac) {
+  if (build.building) return `${label} (#${build.number}) is still building`;
+  if (build.result === "SUCCESS" && !mac) return `${label} (#${build.number}) is green, so this is no second candidate`;
+  if (!SHA.test(build.commit ?? "")) return `${label} (#${build.number}) records no release commit`;
   return null;
 }
 
@@ -67,17 +70,23 @@ export function noteChange(commit, notes) {
 }
 
 /**
- * Why the last candidate's Mac run does not let this one narrow, or null when the kept log shows the run ended with the
- * live-browser tests on and nothing failed: a run cut short or red left classes untested on the Mac.
+ * Why a candidate's kept Mac log, or null for none, does not show that its Mac run passed, or null when it does: the
+ * run ended with nothing failed, and with the live-browser tests on unless it had no backend test to run.
  */
 export function macRunGap(log) {
   if (log === null) return "no log of its Mac run is kept";
-  if (!log.includes("running the live-browser tests too.")) return "its Mac run left the live-browser tests out";
-  const summary = log.search(/^ jclaw test summary$/m);
-  if (summary < 0) return "its Mac run did not finish";
-  if (/^ *[a-z]+ *: FAILED/m.test(log.slice(summary))) return "its Mac run failed";
-  return null;
+  const at = log.search(/^ jclaw test summary$/m);
+  const summary = at < 0 ? "" : log.slice(at);
+  if (/^ *[a-z]+ *: FAILED/m.test(summary)) return "its Mac run failed";
+  const backend = summary.match(/^ backend *: (PASSED|SKIPPED)[^]*^─+$/m)?.[1];
+  if (!backend) return "its Mac run did not finish";
+  if (backend === "SKIPPED" || log.includes("running the live-browser tests too.")) return null;
+  return "its Mac run left the live-browser tests out";
 }
+
+const macLog = (label) => join("logs", `release-check-${label}.log`);
+
+const macGapOf = (cwd, label) => macRunGap(readLog(join(cwd, macLog(label))));
 
 function git(cwd, args, { status = false } = {}) {
   try {
@@ -116,9 +125,11 @@ function readLog(path) {
  */
 export function secondCandidate(cwd, version, builds) {
   const last = lastCandidate(builds, version);
-  const reason = fullPathReason(last, version);
-  if (reason) return { full: reason };
+  if (!last) return { full: `no candidate of v${version} among the newest ${WINDOW} candidate builds` };
   const label = `v${version}-rc.${last.rc}`;
+  const mac = macGapOf(cwd, label);
+  const reason = fullPathReason(last.build, label, mac);
+  if (reason) return { full: reason };
   const release = last.build.commit;
   if (git(cwd, ["rev-parse", "--verify", "--quiet", `${release}^{commit}`], { status: true }) !== 0) {
     return { full: `${label}'s release commit ${release.slice(0, 12)} is not in this clone` };
@@ -136,7 +147,6 @@ export function secondCandidate(cwd, version, builds) {
   if (tags.length) return { full: `${tags.join(", ")} came after ${label}'s base ${base.slice(0, 12)}` };
   const notes = body.split("\n").filter((line) => !line.startsWith("Co-Authored-By: ")).join("\n");
   const fixes = fixCommits(cwd, base).map((commit) => ({ ...commit, change: noteChange(commit, notes) }));
-  const mac = macRunGap(readLog(join(cwd, "logs", `release-check-${label}.log`)));
   return { label, number: last.build.number, result: last.build.result, release, base, fixes, mac };
 }
 
@@ -152,8 +162,17 @@ export function recordLines(record) {
   return lines;
 }
 
+/** 0 when the candidate's kept log shows its Mac run passed, 1 with what it shows instead, 2 for no label. */
+function macVerdict(args, cwd) {
+  const [label] = args;
+  if (args.length !== 1 || !LABEL.test(label)) return { code: 2, err: "give the candidate's label, such as v1.1.20-rc.4" };
+  const gap = macGapOf(cwd, label);
+  return { code: gap ? 1 : 0, out: `${macLog(label)}: ${gap ?? "its Mac run passed"}` };
+}
+
 /** 0 with the record, 1 with why the run takes the full path, 2 when Jenkins or git could not be asked. */
 export async function run(args, { configPath, cwd }) {
+  if (args[0] === "mac") return macVerdict(args.slice(1), cwd);
   const [version] = args;
   if (args.length !== 1 || !VERSION.test(version)) return { code: 2, err: "give the release's version, such as 1.1.20" };
   const jenkins = jenkinsAt(configPath);

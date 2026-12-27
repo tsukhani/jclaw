@@ -26,6 +26,14 @@ const PASSED_LOG = [
   "",
 ].join("\n");
 
+const FAILED_LOG = PASSED_LOG.replace(" backend  : PASSED  (41 classes, 1210 tests, 212s)",
+  " backend  : FAILED  (40 classes passed / 1 failed, 212s)\n            log: logs/test-backend.log");
+
+// What ./jclaw.sh test prints for JCLAW_TEST_BACKEND=none, step 12's scope when no backend input changed.
+const NOTHING_TO_RUN_LOG = PASSED_LOG.replace("BrowserToolTest > opensAPage() PASSED",
+  "==> Backend tests skipped: the change reaches none.")
+  .replace(" backend  : PASSED  (41 classes, 1210 tests, 212s)", " backend  : SKIPPED (the change reaches no backend test)");
+
 const NOTES = "Release v1.0.1\n\n### Chat\n\n- **Replies stream.** They stream now. (JF-1)\n\n"
   + "Co-Authored-By: Someone <noreply@example.invalid>\n";
 
@@ -103,10 +111,34 @@ describe("a red candidate of the version, with fix commits after its base", () =
     { full: "no candidate of v1.0.1 among the newest 30 candidate builds" });
   });
 
-  test("a green last candidate is no second candidate, even after a red one of the same version", () => {
-    assert.deepEqual(secondCandidate(r.dir, "1.0.1", [build(6, "v1.0.1-rc.2", "SUCCESS", sha.release),
-      build(5, "v1.0.1-rc.1", "FAILURE", sha.release)]),
-    { full: "v1.0.1-rc.2 (#6) is green, so this is no second candidate" });
+  test("a last candidate green on Jenkins and on the Mac is no second candidate, even after a red one of the same version", () => {
+    for (const [rc, log] of [[2, PASSED_LOG], [3, NOTHING_TO_RUN_LOG]]) {
+      r.macLog(`v1.0.1-rc.${rc}`, log);
+      assert.deepEqual(secondCandidate(r.dir, "1.0.1", [build(6, `v1.0.1-rc.${rc}`, "SUCCESS", sha.release),
+        build(5, "v1.0.1-rc.1", "FAILURE", sha.release)]),
+      { full: `v1.0.1-rc.${rc} (#6) is green, so this is no second candidate` });
+    }
+  });
+
+  test("a green build whose kept Mac log is red, cut short or missing is followed as a red one is, with the Mac run in full", () => {
+    r.macLog("v1.0.1-rc.4", FAILED_LOG);
+    r.macLog("v1.0.1-rc.5", PASSED_LOG.slice(0, PASSED_LOG.indexOf(" jclaw test summary")));
+    for (const [rc, mac] of [[4, "its Mac run failed"], [5, "its Mac run did not finish"], [6, "no log of its Mac run is kept"]]) {
+      const record = secondCandidate(r.dir, "1.0.1", [build(8, `v1.0.1-rc.${rc}`, "SUCCESS", sha.release)]);
+      assert.deepEqual([record.full, record.label, record.result, record.base, record.fixes?.map((fix) => fix.sha), record.mac],
+        [undefined, `v1.0.1-rc.${rc}`, "SUCCESS", sha.base, [sha.fix], mac]);
+    }
+  });
+
+  test("a green build whose Mac run failed, with main still at its base, is followed with no fix to test", async () => {
+    const raw = [{ number: 9, displayName: "v1.0.1-rc.7", result: "SUCCESS", building: false, description: null,
+      actions: [{ lastBuiltRevision: { SHA1: r.release(sha.fix) } }] }];
+    r.macLog("v1.0.1-rc.7", FAILED_LOG);
+    await withJenkins({ "/job/JClaw-candidate/api/json": { builds: raw } }, async ({ config }) => {
+      assert.deepEqual(await run(["1.0.1"], { configPath: config, cwd: r.dir }), { code: 0, out: [
+        "previous v1.0.1-rc.7 #9 SUCCESS", `release ${raw[0].actions[0].lastBuiltRevision.SHA1}`, `base ${sha.fix}`, "fixes 0",
+        "notes reuse", "mac full: its Mac run failed"].join("\n") });
+    });
   });
 
   test("a candidate still building takes the full path", () => {
@@ -226,21 +258,60 @@ describe("the notes' rule", () => {
   });
 });
 
-describe("the last candidate's Mac run", () => {
-  test("a run that ended with the live-browser tests on and nothing failed lets the next one narrow", () => {
+describe("a candidate's Mac run", () => {
+  test("a run that ended with the live-browser tests on and nothing failed passed", () => {
     assert.equal(macRunGap(PASSED_LOG), null);
     assert.equal(macRunGap(PASSED_LOG.replace("opensAPage() PASSED", "opensAPage() FAILED")), null,
       "only the summary's verdict counts");
   });
 
-  test("a missing log, a run without the live-browser tests, one cut short or one that failed does not", () => {
+  test("a run with no backend test to run passed, whether or not the browser its tests need is installed", () => {
+    assert.equal(macRunGap(NOTHING_TO_RUN_LOG), null);
+    assert.equal(macRunGap(NOTHING_TO_RUN_LOG.replace("running the live-browser tests too.", "the live-browser tests stay skipped.")), null);
+  });
+
+  test("a missing log, a run without the live-browser tests, one cut short or one that failed did not", () => {
     assert.equal(macRunGap(null), "no log of its Mac run is kept");
     assert.equal(macRunGap(PASSED_LOG.replace("running the live-browser tests too.", "the live-browser tests stay skipped.")),
       "its Mac run left the live-browser tests out");
-    assert.equal(macRunGap(PASSED_LOG.slice(0, PASSED_LOG.indexOf(" jclaw test summary"))), "its Mac run did not finish");
-    assert.equal(macRunGap(PASSED_LOG.replace(" backend  : PASSED  (41 classes, 1210 tests, 212s)",
-      " backend  : FAILED  (40 classes passed / 1 failed, 212s)")), "its Mac run failed");
+    for (const end of [0, PASSED_LOG.indexOf(" jclaw test summary"), PASSED_LOG.indexOf(" backend  : "), PASSED_LOG.indexOf(" frontend : ")]) {
+      assert.equal(macRunGap(PASSED_LOG.slice(0, end)), "its Mac run did not finish", `cut at ${end}`);
+    }
+    assert.equal(macRunGap(FAILED_LOG), "its Mac run failed");
     assert.equal(macRunGap(PASSED_LOG.replace(" frontend : SKIPPED", " frontend : FAILED ")), "its Mac run failed");
+  });
+});
+
+describe("asked whether one candidate's Mac run passed, as /deploy asks", () => {
+  let r;
+  before(() => {
+    r = repo();
+    r.macLog("v1.0.1-rc.1", FAILED_LOG);
+    r.macLog("v1.0.1-rc.2", PASSED_LOG);
+    r.macLog("v1.0.1-rc.3", NOTHING_TO_RUN_LOG);
+    r.macLog("v1.0.1-rc.4", PASSED_LOG.slice(0, PASSED_LOG.indexOf(" jclaw test summary")));
+  });
+  after(() => rmSync(r.dir, { recursive: true, force: true }));
+  // No config: the question is answered from the log alone, with Jenkins out of reach too.
+  const ask = (...labels) => run(["mac", ...labels], { configPath: "/nonexistent", cwd: r.dir });
+
+  test("exits 0 for a run that passed or had nothing to run", async () => {
+    for (const rc of [2, 3]) {
+      assert.deepEqual(await ask(`v1.0.1-rc.${rc}`), { code: 0, out: `logs/release-check-v1.0.1-rc.${rc}.log: its Mac run passed` });
+    }
+  });
+
+  test("exits 1 naming why for a run that failed, was cut short or left no log", async () => {
+    for (const [rc, why] of [[1, "its Mac run failed"], [4, "its Mac run did not finish"], [5, "no log of its Mac run is kept"]]) {
+      assert.deepEqual(await ask(`v1.0.1-rc.${rc}`), { code: 1, out: `logs/release-check-v1.0.1-rc.${rc}.log: ${why}` });
+    }
+  });
+
+  test("exits 2 for anything but one candidate's label", async () => {
+    const refused = { code: 2, err: "give the candidate's label, such as v1.1.20-rc.4" };
+    for (const labels of [[], ["1.0.1"], ["v1.0.1"], ["v1.0.1-rc.2.log"], ["../v1.0.1-rc.2"], ["v1.0.1-rc.2", "v1.0.1-rc.3"]]) {
+      assert.deepEqual(await ask(...labels), refused, labels.join(" "));
+    }
   });
 });
 
