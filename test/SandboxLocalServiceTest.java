@@ -446,12 +446,13 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         var name = "jf302-" + UUID.randomUUID().toString().substring(0, 8);
         for (var shared : List.of(Path.of("/private/tmp", name), Path.of(System.getProperty("java.io.tmpdir"), name))) {
             scratch.add(shared);
-            var result = run(agent, String.join("\n",
-                    "echo a > '%1$s.txt' && mv '%1$s.txt' '%1$s.2' && rm '%1$s.2'; echo \"file=$?\"",
-                    "mkdir \"$TMPDIR/d\" && mv \"$TMPDIR/d\" \"$TMPDIR/d2\" && rmdir \"$TMPDIR/d2\"; echo \"own=$?\"",
-                    "mkdir d && mv d d2 && rmdir d2; echo \"workspace=$?\"",
-                    "mkdir '%1$s'; echo \"made=$?\"",
-                    "rmdir '%1$s' 2>/dev/null; echo \"removed=$?\"").formatted(shared));
+            var result = run(agent, """
+                    echo a > '%1$s.txt' && mv '%1$s.txt' '%1$s.2' && rm '%1$s.2'; echo "file=$?"
+                    mkdir "$TMPDIR/d" && mv "$TMPDIR/d" "$TMPDIR/d2" && rmdir "$TMPDIR/d2"; echo "own=$?"
+                    mkdir d && mv d d2 && rmdir d2; echo "workspace=$?"
+                    mkdir '%1$s'; echo "made=$?"
+                    rmdir '%1$s' 2>/dev/null; echo "removed=$?"\
+                    """.formatted(shared));
 
             assertEquals(List.of("file=0", "own=0", "workspace=0", "made=0", "removed=1"), lines(result), shared + ": " + result);
             assertTrue(Files.isDirectory(shared), shared.toString());

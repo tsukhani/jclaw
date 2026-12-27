@@ -741,8 +741,10 @@ class HarnessSandboxTest extends UnitTest {
                 "/private/t\"mp");
         assertTrue(profile.contains("(allow network-outbound (remote unix-socket (subpath \"/h/u/w\\\"s\")))\n"), profile);
         assertTrue(profile.contains("(allow network-outbound (remote unix-socket (subpath \"/private/t\\\"mp\")))\n"), profile);
-        assertTrue(profile.contains("(require-not (subpath \"/h/u/w\\\"s\")) (require-not (subpath \"/private/t\\\"mp\"))))\n"
-                + "(deny file-write-unlink (literal \"/private/t\\\"mp\"))\n"), profile);
+        assertTrue(profile.contains("""
+                (require-not (subpath "/h/u/w\\"s")) (require-not (subpath "/private/t\\"mp"))))
+                (deny file-write-unlink (literal "/private/t\\"mp"))
+                """), profile);
     }
 
     /** One temp folder per write root, in this user's temp folder, under a name short enough to leave a socket path room. */
@@ -1225,8 +1227,10 @@ class HarnessSandboxTest extends UnitTest {
                 List.of(Path.of("/private/tmp/launchd-1/Listeners")), PROFILE_FOLDERS, null, 4242L));
         var quoted = HarnessSandbox.keyConfinedMacosProfile(root, List.of(), "/h/u", hidden, false,
                 List.of(Path.of("/h/u/a\"b.sock")), PROFILE_FOLDERS, attach, 1L);
-        assertTrue(quoted.contains("(allow network-outbound (remote unix-socket (path-literal \"/h/u/a\\\"b.sock\")))\n"
-                + "(deny file-write-unlink (require-any (literal \"/h/u/a\\\"b.sock\") (literal \"/h/u\") (literal \"/h\")))\n"),
+        assertTrue(quoted.contains("""
+                (allow network-outbound (remote unix-socket (path-literal "/h/u/a\\"b.sock")))
+                (deny file-write-unlink (require-any (literal "/h/u/a\\"b.sock") (literal "/h/u") (literal "/h")))
+                """),
                 quoted);
     }
 

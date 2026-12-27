@@ -139,8 +139,11 @@ class ApiSkillRemovalTest extends FunctionalTest {
 
     /** The radarr family: radarr holds a key three skills read, a setting sonarr reads, and a secret no one else does. */
     private void radarrFamily() throws Exception {
-        skill("radarr", "RADARR_API_KEY=radarr.example.com   # API key\nRADARR_WEBHOOK=radarr.example.com   # webhook token\n"
-                + "setting TRANSMISSION_URL=http://nas.example.com:9091   # Transmission\n");
+        skill("radarr", """
+                RADARR_API_KEY=radarr.example.com   # API key
+                RADARR_WEBHOOK=radarr.example.com   # webhook token
+                setting TRANSMISSION_URL=http://nas.example.com:9091   # Transmission
+                """);
         skill("radarr-delete", "RADARR_API_KEY=radarr.example.com   # API key\n");
         skill("radarr-library", "RADARR_API_KEY=radarr.example.com   # API key\n");
         skill("sonarr", "setting TRANSMISSION_URL=http://nas.example.com:9091   # Transmission\n");

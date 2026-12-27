@@ -154,9 +154,13 @@ class ExecStopBackgroundTest extends TransactionalUnitTest {
     void stopTakesAWholeNumberAndNoCommand() {
         startInBackground(agent, "sleep 4809");
         long pid = awaitSleeper("sleep 4809").pid();
-        var notANumber = "Error: 'stop' must be the pid of a background process, as a whole number.\n\n"
-                + "What to check: The 'stop' argument was %s.\n\n"
-                + "How to retry: Re-send with 'stop' set to the pid an earlier result named, and no 'command'.";
+        var notANumber = """
+                Error: 'stop' must be the pid of a background process, as a whole number.
+
+                What to check: The 'stop' argument was %s.
+
+                How to retry: Re-send with 'stop' set to the pid an earlier result named, and no 'command'.\
+                """;
 
         assertEquals(notANumber.formatted("\"abc\""), exec(agent, "{\"stop\": \"abc\"}"));
         assertEquals(notANumber.formatted(pid + ".5"), exec(agent, "{\"stop\": %d.5}".formatted(pid)));
@@ -179,9 +183,13 @@ class ExecStopBackgroundTest extends TransactionalUnitTest {
     /** A call that names neither a command nor a process to stop is refused as it always was. */
     @Test
     void aCallWithNeitherACommandNorAStopIsRefused() {
-        var expected = "Error: command is required and must not be empty.\n\n"
-                + "What to check: The 'command' argument was absent, null or whitespace only.\n\n"
-                + "How to retry: Re-send the call with the shell command line in 'command'.";
+        var expected = """
+                Error: command is required and must not be empty.
+
+                What to check: The 'command' argument was absent, null or whitespace only.
+
+                How to retry: Re-send the call with the shell command line in 'command'.\
+                """;
         assertEquals(expected, exec(agent, "{}"));
         assertEquals(expected, exec(agent, "{\"why\": \"nothing\", \"stop\": null}"));
         assertEquals(expected, exec(agent, "{\"command\": null}"));

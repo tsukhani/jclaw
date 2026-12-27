@@ -259,8 +259,12 @@ class JavaRuntimeServiceTest extends UnitTest {
         var zulu = zuluHome("zulu", "25.0.5", "Zulu25.38+201-CA");
         var temurin = Files.createDirectories(tmp.resolve("temurin"));
         // The release file a Temurin JRE 25.0.5.1 ships, as downloaded from Adoptium on 2026-11-20.
-        Files.writeString(temurin.resolve("release"), "IMPLEMENTOR=\"Eclipse Adoptium\"\n"
-                + "IMPLEMENTOR_VERSION=\"Temurin-25.0.5.1+2\"\nJAVA_VERSION=\"25.0.5.1\"\nLIBC=\"default\"\n");
+        Files.writeString(temurin.resolve("release"), """
+                IMPLEMENTOR="Eclipse Adoptium"
+                IMPLEMENTOR_VERSION="Temurin-25.0.5.1+2"
+                JAVA_VERSION="25.0.5.1"
+                LIBC="default"
+                """);
 
         assertEquals(Vendor.ZULU, vendored(app, zulu, "Azul Systems, Inc.").distribution());
         assertEquals(Vendor.TEMURIN, vendored(app, temurin, "Eclipse Adoptium").distribution());

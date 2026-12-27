@@ -197,8 +197,18 @@ class SkillVersionManagerTest extends UnitTest {
     @Test
     void aRewriteThatOnlyChangesTheLayoutIsNotAMaterialChange() {
         var earlier = "---\nname: x\ndescription: d\nversion: 1.0.0\ntools: [exec]\nicon: z\n---\n# body\n";
-        var spec = "---\nname: x\ndescription: >-\n  d\nmetadata:\n  version: \"1.0.1\"\n  jclaw-icon: z\n"
-                + "  jclaw-tools: exec\n---\n# body\n";
+        var spec = """
+                ---
+                name: x
+                description: >-
+                  d
+                metadata:
+                  version: "1.0.1"
+                  jclaw-icon: z
+                  jclaw-tools: exec
+                ---
+                # body
+                """;
 
         assertFalse(SkillVersionManager.contentDiffersIgnoringVersion(earlier, spec));
         assertTrue(SkillVersionManager.contentDiffersIgnoringVersion(earlier, spec.replace("# body", "# changed")));
@@ -212,8 +222,20 @@ class SkillVersionManagerTest extends UnitTest {
 
         var stored = SkillVersionManager.finalizeSkillMdWrite(target, written);
 
-        assertEquals("---\nname: notes\ndescription: >-\n  Takes notes\nmetadata:\n  author: main\n  jclaw-icon: \"📝\"\n"
-                + "  jclaw-tools: filesystem\n  jclaw-commands: \"\"\n  version: \"1.0.0\"\n---\n# Notes\n", stored);
+        assertEquals("""
+                ---
+                name: notes
+                description: >-
+                  Takes notes
+                metadata:
+                  author: main
+                  jclaw-icon: "\ud83d\udcdd"
+                  jclaw-tools: filesystem
+                  jclaw-commands: ""
+                  version: "1.0.0"
+                ---
+                # Notes
+                """, stored);
         assertEquals(List.of(), SkillSpec.problems(stored, "notes"));
     }
 

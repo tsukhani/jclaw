@@ -2404,9 +2404,25 @@ class ApiSkillsControllerTest extends FunctionalTest {
     @Test
     void anUploadThatDeclaresItsSecretsIsNotChangedByConverting() throws Exception {
         login();
-        var skillMd = "---\nname: weather\ndescription: Tells the weather.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Weather\n\n"
-                + "## Secrets\n\n```secrets\nWEATHER_API_KEY=api.example.com   # The service's API key\n```\n\n"
-                + "```bash\ncurl -s -H \"X-API-Key: $WEATHER_API_KEY\" \"https://api.example.com/v1/today\"\n```\n";
+        var skillMd = """
+                ---
+                name: weather
+                description: Tells the weather.
+                metadata:
+                  jclaw-tools: ""
+                ---
+                # Weather
+
+                ## Secrets
+
+                ```secrets
+                WEATHER_API_KEY=api.example.com   # The service's API key
+                ```
+
+                ```bash
+                curl -s -H "X-API-Key: $WEATHER_API_KEY" "https://api.example.com/v1/today"
+                ```
+                """;
         var script = "#!/usr/bin/env python3\r\n# Prévision du jour\r\nimport os\r\nKEY = os.environ[\"WEATHER_API_KEY\"]\r\n";
         var guide = "# Guide\n\nTempératures en °C, sans retour à la ligne final.";
         var upload = zipFile("weather/SKILL.md", skillMd, "weather/tools/today.py", script,
@@ -2438,9 +2454,25 @@ class ApiSkillsControllerTest extends FunctionalTest {
     @Test
     void aKeyInAnUploadsCommandsIsDeclaredAndReplacedByItsName() throws Exception {
         login();
-        var skillMd = "---\nname: weather\ndescription: Tells the weather.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Weather\n\n"
-                + "## Secrets\n\n```secrets\nWEATHER_API_KEY=api.example.com   # The service's API key\n```\n\n"
-                + "```bash\ncurl -s -H \"X-API-Key: 0123456789abcdef0123456789abcdef\" \"https://api.example.com/v1/today\"\n```\n";
+        var skillMd = """
+                ---
+                name: weather
+                description: Tells the weather.
+                metadata:
+                  jclaw-tools: ""
+                ---
+                # Weather
+
+                ## Secrets
+
+                ```secrets
+                WEATHER_API_KEY=api.example.com   # The service's API key
+                ```
+
+                ```bash
+                curl -s -H "X-API-Key: 0123456789abcdef0123456789abcdef" "https://api.example.com/v1/today"
+                ```
+                """;
         var upload = zipFile("weather/SKILL.md", skillMd);
 
         var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));
@@ -2464,9 +2496,24 @@ class ApiSkillsControllerTest extends FunctionalTest {
     @Test
     void aSignInFromADeclaredSettingAndSecretIsNoKey() throws Exception {
         login();
-        var skillMd = "---\nname: nas\ndescription: Lists the NAS.\nmetadata:\n  jclaw-tools: \"\"\n---\n# NAS\n\n"
-                + "```secrets\nNAS_PASS=nas.example.com:5001   # The password\nsetting NAS_USER=admin   # The user\n```\n\n"
-                + "```bash\ncurl -s -u \"$NAS_USER:$NAS_PASS\" \"https://nas.example.com:5001/webapi/entry.cgi\"\n```\n";
+        var skillMd = """
+                ---
+                name: nas
+                description: Lists the NAS.
+                metadata:
+                  jclaw-tools: ""
+                ---
+                # NAS
+
+                ```secrets
+                NAS_PASS=nas.example.com:5001   # The password
+                setting NAS_USER=admin   # The user
+                ```
+
+                ```bash
+                curl -s -u "$NAS_USER:$NAS_PASS" "https://nas.example.com:5001/webapi/entry.cgi"
+                ```
+                """;
         var upload = zipFile("nas/SKILL.md", skillMd);
 
         var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));
@@ -2482,9 +2529,25 @@ class ApiSkillsControllerTest extends FunctionalTest {
     @Test
     void aKeyHeaderNamingAnUndeclaredVariableIsNoKey() throws Exception {
         login();
-        var skillMd = "---\nname: weather\ndescription: Tells the weather.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Weather\n\n"
-                + "## Secrets\n\n```secrets\nWEATHER_API_KEY=api.example.com   # The service's API key\n```\n\n"
-                + "```bash\ncurl -s -H \"X-API-Key: $OTHER_KEY\" \"https://api.example.com/v1/today\"\n```\n";
+        var skillMd = """
+                ---
+                name: weather
+                description: Tells the weather.
+                metadata:
+                  jclaw-tools: ""
+                ---
+                # Weather
+
+                ## Secrets
+
+                ```secrets
+                WEATHER_API_KEY=api.example.com   # The service's API key
+                ```
+
+                ```bash
+                curl -s -H "X-API-Key: $OTHER_KEY" "https://api.example.com/v1/today"
+                ```
+                """;
         var upload = zipFile("weather/SKILL.md", skillMd);
 
         var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));
@@ -2499,8 +2562,19 @@ class ApiSkillsControllerTest extends FunctionalTest {
     @Test
     void aValueInAnUploadsSecretsBlockIsRemovedAndTheOperatorIsTold() throws Exception {
         login();
-        var skillMd = "---\nname: leaky\ndescription: Leaks.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Leaky\n\n"
-                + "```secrets\nLEAKY_API_KEY=0123456789abcdef0123456789abcdef   # pasted by mistake\n```\n";
+        var skillMd = """
+                ---
+                name: leaky
+                description: Leaks.
+                metadata:
+                  jclaw-tools: ""
+                ---
+                # Leaky
+
+                ```secrets
+                LEAKY_API_KEY=0123456789abcdef0123456789abcdef   # pasted by mistake
+                ```
+                """;
         var upload = zipFile("leaky/SKILL.md", skillMd);
 
         var response = POST("/api/skills/import", Map.of(), Map.of("file", upload));

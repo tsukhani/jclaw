@@ -129,9 +129,17 @@ class QueuedAttachmentDrainTest extends TransactionalUnitTest {
         finishOwnerTurn(agent, convo);
 
         assertEquals(List.of(new UserRow("owner turn", List.of()),
-                        new UserRow("[Queued messages while agent was busy]\n"
-                                + "\n---\nMessage 1:\nfirst\n"
-                                + "\n---\nMessage 2:\nsecond\n",
+                        new UserRow("""
+                                [Queued messages while agent was busy]
+
+                                ---
+                                Message 1:
+                                first
+
+                                ---
+                                Message 2:
+                                second
+                                """,
                                 List.of(first.attachmentId(), second.attachmentId()))),
                 userRows(convo));
         assertFalse(staged(agent, first), "the first staged file left staging");

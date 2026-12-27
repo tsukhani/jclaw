@@ -654,9 +654,12 @@ class DangerousActionGateTest extends UnitTest {
         TelegramApprovalService.resolve(approvalId, TelegramApprovalCallback.Decision.DENY, TG_USER);
 
         assertEquals(Decision.ABORT, verdict.get(2, TimeUnit.SECONDS));
-        assertEquals("⚠ <b>Approval required</b>\nThe agent wants to run the <b>jclaw_api</b> action:\n"
-                + "<b>Call:</b> POST /api/mcp-servers\n"
-                + "<pre>{\"path\":\"/api/agents/&lt;7&gt;/%2e%2e/%2e%2e/mcp-servers\",\"method\":\"POST\"}</pre>",
+        assertEquals("""
+                \u26a0 <b>Approval required</b>
+                The agent wants to run the <b>jclaw_api</b> action:
+                <b>Call:</b> POST /api/mcp-servers
+                <pre>{"path":"/api/agents/&lt;7&gt;/%2e%2e/%2e%2e/mcp-servers","method":"POST"}</pre>\
+                """,
                 promptTextFor(approvalId));
     }
 

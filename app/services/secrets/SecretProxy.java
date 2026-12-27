@@ -155,8 +155,13 @@ public final class SecretProxy {
             int port = Integer.parseInt(authority.group(2));
             var grant = login(head.header("proxy-authorization"));
             if (grant == null) {
-                out.write(("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"jclaw\"\r\n"
-                        + "Content-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                out.write("""
+                        HTTP/1.1 407 Proxy Authentication Required\r
+                        Proxy-Authenticate: Basic realm="jclaw"\r
+                        Content-Length: 0\r
+                        Connection: close\r
+                        \r
+                        """.getBytes(StandardCharsets.US_ASCII));
                 out.flush();
                 return;
             }

@@ -359,9 +359,20 @@ class JclawEditSandboxTest extends UnitTest {
     private Path repositoryWithIgnoredPaths() throws Exception {
         var repo = Files.createDirectories(root.resolve("repo"));
         git(repo, "init", "-q");
-        Files.writeString(repo.resolve(".gitignore"), String.join("\n", "/data/", "/logs/", "/tmp/", "/build/",
-                "/.gradle/", "/public/spa/", "/test-result/", "/sidecar/*/.venv/", "*.pid", "frontend/.nuxt/",
-                "frontend/test-results", "/notes/", ""));
+        Files.writeString(repo.resolve(".gitignore"), """
+                /data/
+                /logs/
+                /tmp/
+                /build/
+                /.gradle/
+                /public/spa/
+                /test-result/
+                /sidecar/*/.venv/
+                *.pid
+                frontend/.nuxt/
+                frontend/test-results
+                /notes/\
+                """);
         for (var file : List.of("data/jclaw.mv.db", "logs/app.log", "tmp/javac/Planted.class", "build/x.class",
                 ".gradle/cache.bin", "public/spa/index.html", "test-result/run.log", "sidecar/asr/.venv/bin/python",
                 "server.pid", "frontend/.nuxt/eslint.config.mjs", "frontend/test-results/report.json", "notes/a.md",
@@ -652,8 +663,11 @@ class JclawEditSandboxTest extends UnitTest {
                 + "(allow network-outbound (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\")))\n"
                 + "(allow network-outbound (remote unix-socket (regex #\"^/nonexistent-jf339/var/folders/xy/abc/T/"
                 + attach + "/\\.java_pid[0-9]+$\")))\n"), codingRun);
-        assertTrue(codingRun.endsWith("(deny lsopen)\n(deny signal (require-not (target same-sandbox)))\n"
-                + "(deny network-outbound file-write* file-link (regex #\"/\\.java_pid4242$\"))\n"), codingRun);
+        assertTrue(codingRun.endsWith("""
+                (deny lsopen)
+                (deny signal (require-not (target same-sandbox)))
+                (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
+                """), codingRun);
         assertEquals(1, codingRun.split("\\(deny lsopen\\)", -1).length - 1, "LaunchServices is denied once: " + codingRun);
         assertTrue(codingRun.contains("(deny file-read* file-write* (subpath \"/nonexistent-jf339/srv/jclaw/workspace\"))\n"),
                 codingRun);

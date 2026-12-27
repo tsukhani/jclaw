@@ -127,9 +127,11 @@ class FirstStartSecretScriptTest extends UnitTest {
         var run = run(START, Map.of("STUB_SECRET", ""));
 
         assertEquals(1, run.exit(), run.out());
-        assertEquals("==> First run detected — no certs/.env and no PLAY_SECRET in env.\n"
-                + "~ PLAY_SECRET written to certs/.env\n"
-                + "Error: 'play secret' did not write a new PLAY_SECRET to certs/.env.\n", run.out());
+        assertEquals("""
+                ==> First run detected \u2014 no certs/.env and no PLAY_SECRET in env.
+                ~ PLAY_SECRET written to certs/.env
+                Error: 'play secret' did not write a new PLAY_SECRET to certs/.env.
+                """, run.out());
         assertFalse(Files.exists(env));
     }
 
@@ -276,8 +278,10 @@ class FirstStartSecretScriptTest extends UnitTest {
         var run = run("do_init_worktree\n", Map.of("STUB_SECRET", "must-not-appear"));
 
         assertEquals(0, run.exit(), run.out());
-        assertEquals("    certs/.env already exists — leaving secret untouched.\n"
-                + "    Rotate with: jclaw.sh secret\n", run.out());
+        assertEquals("""
+                    certs/.env already exists \u2014 leaving secret untouched.
+                    Rotate with: jclaw.sh secret
+                """, run.out());
         assertEquals(held, Files.readString(env));
         assertEquals("", Files.readString(calls));
     }

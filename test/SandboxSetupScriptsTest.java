@@ -150,8 +150,11 @@ class SandboxSetupScriptsTest extends UnitTest {
 
         assertFalse(Files.exists(profile));
         assertEquals("", Files.readString(calls));
-        assertEquals("    this host restricts user namespaces (Ubuntu 23.10 or later), so bwrap needs an AppArmor profile\n"
-                + "    not added. INSTALL.md (Ubuntu 23.10 and later) gives the two commands that add it.\nrefused\n", run.out());
+        assertEquals("""
+                    this host restricts user namespaces (Ubuntu 23.10 or later), so bwrap needs an AppArmor profile
+                    not added. INSTALL.md (Ubuntu 23.10 and later) gives the two commands that add it.
+                refused
+                """, run.out());
     }
 
     @Test
@@ -190,8 +193,15 @@ class SandboxSetupScriptsTest extends UnitTest {
 
     // ==================== the operator's compose file ====================
 
-    private static final String SHIPPED = "services:\n  jclaw:\n    restart: unless-stopped\n    security_opt:\n"
-            + "      - seccomp=./seccomp-bwrap.json\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n";
+    private static final String SHIPPED = """
+            services:
+              jclaw:
+                restart: unless-stopped
+                security_opt:
+                  - seccomp=./seccomp-bwrap.json
+                healthcheck:
+                  test: ["CMD", "true"]
+            """;
 
     @Test
     void theShippedComposeGainsItsAppArmorLineAndKeepsTheOldFile() throws Exception {
@@ -227,8 +237,13 @@ class SandboxSetupScriptsTest extends UnitTest {
         var run = docker("ensure_compose_apparmor || echo refused");
 
         assertEquals(custom, Files.readString(tmp.resolve("docker-compose.yml")));
-        assertEquals("warning: docker-compose.yml is not laid out as the shipped one, so it was left alone. Give the jclaw service:\n"
-                + "    security_opt:\n      - seccomp=./seccomp-bwrap.json\n      - apparmor=unconfined\nrefused\n", run.out());
+        assertEquals("""
+                warning: docker-compose.yml is not laid out as the shipped one, so it was left alone. Give the jclaw service:
+                    security_opt:
+                      - seccomp=./seccomp-bwrap.json
+                      - apparmor=unconfined
+                refused
+                """, run.out());
     }
 
     // ==================== the container check and the start ====================

@@ -142,13 +142,15 @@ class UnifiedPatchParserTest extends UnitTest {
     // identically to the LF form.
     @Test
     void crlfLineEndingsAreNormalized() {
-        var patch = "*** Begin Patch\r\n"
-                + "*** Update File: crlf.txt\r\n"
-                + " context\r\n"
-                + "-old\r\n"
-                + "+new\r\n"
-                + "*** End of File\r\n"
-                + "*** End Patch\r\n";
+        var patch = """
+                *** Begin Patch\r
+                *** Update File: crlf.txt\r
+                 context\r
+                -old\r
+                +new\r
+                *** End of File\r
+                *** End Patch\r
+                """;
         var ops = UnifiedPatchParser.parse(patch);
         var upd = assertInstanceOf(FileOp.Update.class, ops.get(0));
         var lines = upd.chunks().get(0).lines();

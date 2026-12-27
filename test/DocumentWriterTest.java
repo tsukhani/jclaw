@@ -423,8 +423,17 @@ class DocumentWriterTest extends UnitTest {
 
     @Test
     void aFragmentMatchesItsHeadingsGitHubSlugCountingRepeatsInOrder() throws IOException {
-        var pdf = renderPdf("[faq](#faq-whats-new-in-v2) [first](#notes) [second](#notes-1) [code](#the-exec_tool-flag)\n\n"
-                + "## FAQ: What's new in v2?\n\n## Notes\n\n## Notes\n\n## The `exec_tool` flag\n");
+        var pdf = renderPdf("""
+                [faq](#faq-whats-new-in-v2) [first](#notes) [second](#notes-1) [code](#the-exec_tool-flag)
+
+                ## FAQ: What's new in v2?
+
+                ## Notes
+
+                ## Notes
+
+                ## The `exec_tool` flag
+                """);
 
         assertEquals(List.of("1 FAQ: What's new in v2?", "1 Notes", "1 Notes", "1 The exec_tool flag"),
                 pdf.outline().stream().map(e -> e.replaceFirst(" p\\d+@\\d+$", "")).toList());

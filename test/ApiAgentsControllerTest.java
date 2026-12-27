@@ -1200,8 +1200,17 @@ class ApiAgentsControllerTest extends FunctionalTest {
         var id = createAgent(name);
         var dir = AgentService.workspacePath(name).resolve("skills/gamma-presenter");
         Files.createDirectories(dir);
-        Files.writeString(dir.resolve("SKILL.md"), "---\nname: gamma-presenter\ndescription: decks\n---\n"
-                + "# Gamma\n\n```secrets\nGAMMA_API_KEY=public-api.gamma.app   # The Gamma API key\n```\n");
+        Files.writeString(dir.resolve("SKILL.md"), """
+                ---
+                name: gamma-presenter
+                description: decks
+                ---
+                # Gamma
+
+                ```secrets
+                GAMMA_API_KEY=public-api.gamma.app   # The Gamma API key
+                ```
+                """);
         SkillLoader.clearCache();
 
         var text = JsonParser.parseString(getContent(GET("/api/agents/" + id + "/prompt-text?channelType=web")))

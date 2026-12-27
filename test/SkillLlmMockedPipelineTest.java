@@ -384,9 +384,16 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         var zip = stagedDir.resolve("claude-skill.zip");
         try (var out = new ZipOutputStream(Files.newOutputStream(zip))) {
             for (var entry : new String[][]{
-                    {"claude-built-probe/SKILL.md", "---\nname: claude-built-probe\n"
-                            + "description: Fills PDF forms. Use when the user has a PDF form.\n"
-                            + "license: Complete terms in LICENSE.txt\n---\n# PDF forms\n\nRun `python scripts/fill.py`.\n"},
+                    {"claude-built-probe/SKILL.md", """
+                            ---
+                            name: claude-built-probe
+                            description: Fills PDF forms. Use when the user has a PDF form.
+                            license: Complete terms in LICENSE.txt
+                            ---
+                            # PDF forms
+
+                            Run `python scripts/fill.py`.
+                            """},
                     {"claude-built-probe/LICENSE.txt", "Apache License, Version 2.0\n"},
                     {"claude-built-probe/scripts/requirements.txt", "pypdf==5.1.0\n"}}) {
                 out.putNextEntry(new ZipEntry(entry[0]));

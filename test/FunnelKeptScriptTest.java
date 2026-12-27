@@ -39,8 +39,10 @@ class FunnelKeptScriptTest extends UnitTest {
 
         var run = run("funnel_reset_kept", 0, true);
 
-        assertEquals("==> Switched the Tailscale Funnel off, as JClaw is not running\n"
-                + "note=[the Tailscale Funnel was switched off]\n", run.out());
+        assertEquals("""
+                ==> Switched the Tailscale Funnel off, as JClaw is not running
+                note=[the Tailscale Funnel was switched off]
+                """, run.out());
         assertEquals("tailscale funnel reset\n", run.calls());
         assertFalse(Files.exists(kept));
     }
@@ -76,9 +78,11 @@ class FunnelKeptScriptTest extends UnitTest {
 
         var run = run("funnel_reset_kept", 1, true);
 
-        assertEquals("Warning: JClaw is not running, but the Tailscale Funnel could not be switched off.\n"
-                + "         Run 'tailscale funnel reset' to stop publishing this machine.\n"
-                + "note=[the Tailscale Funnel could not be switched off]\n", run.out());
+        assertEquals("""
+                Warning: JClaw is not running, but the Tailscale Funnel could not be switched off.
+                         Run 'tailscale funnel reset' to stop publishing this machine.
+                note=[the Tailscale Funnel could not be switched off]
+                """, run.out());
         assertEquals("tailscale funnel reset\n", run.calls());
         assertTrue(Files.exists(kept), "kept, so the next stop or boot still knows the funnel is on");
     }
@@ -89,9 +93,11 @@ class FunnelKeptScriptTest extends UnitTest {
 
         var run = run("funnel_reset_kept", 0, false);
 
-        assertEquals("Warning: JClaw is not running, but the Tailscale Funnel could not be switched off.\n"
-                + "         Run 'tailscale funnel reset' to stop publishing this machine.\n"
-                + "note=[the Tailscale Funnel could not be switched off]\n", run.out());
+        assertEquals("""
+                Warning: JClaw is not running, but the Tailscale Funnel could not be switched off.
+                         Run 'tailscale funnel reset' to stop publishing this machine.
+                note=[the Tailscale Funnel could not be switched off]
+                """, run.out());
         assertTrue(Files.exists(kept));
     }
 

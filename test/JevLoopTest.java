@@ -377,8 +377,12 @@ class JevLoopTest extends UnitTest {
         assertTrue(frozenHook.get(), "the hook ran");
         assertTrue(page.frozen());
         assertTrue(elapsedMs < 5_000, "ended within the bound, took " + elapsedMs + " ms");
-        assertEquals("Error: the page stopped responding; the browser session was closed\n\n"
-                + "Actions executed before the error:\n1. CLICK Freeze\n", outcome.format());
+        assertEquals("""
+                Error: the page stopped responding; the browser session was closed
+
+                Actions executed before the error:
+                1. CLICK Freeze
+                """, outcome.format());
     }
 
     @Test
@@ -394,8 +398,12 @@ class JevLoopTest extends UnitTest {
         var outcome = run(jev(policy), new JevPage(site, JevPage.CALL_LIMIT, () -> {}), broken);
 
         assertEquals("error", outcome.status());
-        assertEquals("Error: the run failed unexpectedly (IllegalStateException)\n\n"
-                + "Actions executed before the error:\n1. CLICK Next\n", outcome.format());
+        assertEquals("""
+                Error: the run failed unexpectedly (IllegalStateException)
+
+                Actions executed before the error:
+                1. CLICK Next
+                """, outcome.format());
     }
 
     @Test
@@ -423,9 +431,12 @@ class JevLoopTest extends UnitTest {
         var outcome = run((_, _) -> new String[] {"DONE"});
 
         var result = outcome.format();
-        assertTrue(result.startsWith("Jev run: done after 1 decision.\nFinal page: Stays — https://stays.example/\n"
-                + "7 controls on the final page were not offered to Jev, which is shown at most 250.\n"
-                + "No actions executed.\n"), result);
+        assertTrue(result.startsWith("""
+                Jev run: done after 1 decision.
+                Final page: Stays \u2014 https://stays.example/
+                7 controls on the final page were not offered to Jev, which is shown at most 250.
+                No actions executed.
+                """), result);
         assertTrue(result.contains("DONE and BLOCKED are Jev's judgment, not a verified result"), result);
         assertTrue(result.contains("\nVisible text:\nFind a stay\n"), result);
         assertTrue(result.endsWith("\n[Truncated]"), result);

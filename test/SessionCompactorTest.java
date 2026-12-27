@@ -2612,9 +2612,20 @@ class SessionCompactorTest extends TransactionalUnitTest {
         SessionCompactor.Summarizer summarizer = msgs -> {
             if (((String) msgs.get(1).content()).startsWith("[Turns ")) {
                 merges.add(msgs);
-                return "### Decisions\n- Merged decisions\n### Venue\n- The gala moved to Pier 9.\n\n"
-                        + "### Open questions and errors\nNone.\n\n### Next steps\n- Merged next step\n### Caveats:\n"
-                        + "- Confirm the caterer.";
+                return """
+                        ### Decisions
+                        - Merged decisions
+                        ### Venue
+                        - The gala moved to Pier 9.
+
+                        ### Open questions and errors
+                        None.
+
+                        ### Next steps
+                        - Merged next step
+                        ### Caveats:
+                        - Confirm the caterer.\
+                        """;
             }
             return sectioned(written.getAndIncrement());
         };

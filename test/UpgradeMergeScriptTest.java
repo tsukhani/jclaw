@@ -92,8 +92,12 @@ class UpgradeMergeScriptTest extends UnitTest {
         var out = run(home, "rc=0; upgrade_swap_in '" + fresh + "' \"$SCRIPT_DIR.previous\" 2>/dev/null || rc=$?\n"
                 + "echo \"rc=$rc\"; " + listing(home, fresh));
 
-        assertEquals("rc=1\n.jclaw-manifest .play-version data jclaw.sh zz-locked \n"
-                + ".play-version CHANGELOG.md jclaw.sh release-files.tsv \nno previous\n", out);
+        assertEquals("""
+                rc=1
+                .jclaw-manifest .play-version data jclaw.sh zz-locked\s
+                .play-version CHANGELOG.md jclaw.sh release-files.tsv\s
+                no previous
+                """, out);
         assertEquals("the old script", read(home, "jclaw.sh"));
     }
 
@@ -106,8 +110,12 @@ class UpgradeMergeScriptTest extends UnitTest {
         var out = run(home, "rc=0; upgrade_swap_in '" + fresh + "' \"$SCRIPT_DIR.previous\" 2>/dev/null || rc=$?\n"
                 + "echo \"rc=$rc\"; upgrade_unswap \"$SCRIPT_DIR.previous\"; " + listing(home, fresh));
 
-        assertEquals("rc=2\n.jclaw-manifest .play-version data jclaw.sh \n"
-                + ".play-version CHANGELOG.md jclaw.sh release-files.tsv zz-locked \nno previous\n", out);
+        assertEquals("""
+                rc=2
+                .jclaw-manifest .play-version data jclaw.sh\s
+                .play-version CHANGELOG.md jclaw.sh release-files.tsv zz-locked\s
+                no previous
+                """, out);
         assertEquals("the old script", read(home, "jclaw.sh"));
     }
 

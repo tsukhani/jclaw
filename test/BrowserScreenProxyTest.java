@@ -343,8 +343,12 @@ class BrowserScreenProxyTest extends UnitTest {
             assertEquals(REP_OK, replyTo(client, byName(CMD_CONNECT, PUBLIC_HOST, PUBLIC_PORT)));
             assertEquals("pong", ping(client), "the tunnel starts after the proxy's header block, not inside it");
         }
-        assertEquals(List.of("CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\n"
-                + "Proxy-Authorization: Basic dXNlcjpwYXNz\r\n\r\n"), heads);
+        assertEquals(List.of("""
+                CONNECT 1.1.1.1:443 HTTP/1.1\r
+                Host: 1.1.1.1:443\r
+                Proxy-Authorization: Basic dXNlcjpwYXNz\r
+                \r
+                """), heads);
         assertEquals(List.of(), lines);
     }
 

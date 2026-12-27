@@ -87,13 +87,14 @@ class FactoryStatusTest extends UnitTest {
     @Test
     void onMacItReportsTheHarnessGatewayAndRunningSandboxes() {
         runner.replies.put("launchctl list com.jclaw.factory", ok(launchdList("\t\"PID\" = 4242;\n")));
-        runner.replies.put("docker ps", ok(String.join("\n",
-                "jclaw-factory-gateway\trunning\tUp 3 hours",
-                "sandcastle-a\trunning\tUp 12 minutes",
-                "sandcastle-b\trunning\tUp About a minute",
-                "sandcastle-c\texited\tExited (0) 2 hours ago",
-                "postgres\trunning\tUp 2 days",
-                "WARNING: a line docker printed on stderr")));
+        runner.replies.put("docker ps", ok("""
+                jclaw-factory-gateway\trunning\tUp 3 hours
+                sandcastle-a\trunning\tUp 12 minutes
+                sandcastle-b\trunning\tUp About a minute
+                sandcastle-c\texited\tExited (0) 2 hours ago
+                postgres\trunning\tUp 2 days
+                WARNING: a line docker printed on stderr\
+                """));
         var clone = "/Users/op/.jclaw-factory/jclaw";
         runner.replies.put("docker inspect", ok("/sandcastle-a\t" + clone + "/.sandcastle/worktrees/agent-JCLAW-7\t"
                 + clone + "/.git\n/sandcastle-b\t/tmp/plan\n"));

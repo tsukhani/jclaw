@@ -920,8 +920,10 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
      */
     @Test
     void switchingASkillOffStopsItAndItsSecretsAtOnceAndSwitchingItOnBringsThemBack() throws Exception {
-        declare("demo", "API_KEY=api.example.com   # The service's API key\n"
-                + "setting DEMO_URL=https://demo.example.com   # The demo address\n");
+        declare("demo", """
+                API_KEY=api.example.com   # The service's API key
+                setting DEMO_URL=https://demo.example.com   # The demo address
+                """);
         assertIsOk(put("API_KEY", "{\"value\":\"v\",\"hosts\":[\"api.example.com\"]}"));
         assertIsOk(putSetting("DEMO_URL", "{\"value\":\"https://demo.example.com\"}"));
         // Read once first, so a cached scan is what the switch has to replace.
@@ -1635,16 +1637,20 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
      */
     @Test
     void aSettingIsReadFromItsOwnLineAsAShellReadsItAndTheFileGoesOnceEachDeclaredNameInItIsStored() throws Exception {
-        declare("demo", "setting JIRA_URL=https://jira.example.com   # The Jira address\n"
-                + "setting SITE_URL=https://site.example.com   # The site\n"
-                + "setting SITE_PATH=/srv   # Optional. Where the site lives\n");
-        var id = keep("config.env", "# The Jira address\n"
-                + "JIRA_URL=https://first.example.org\n"
-                + "export JIRA_URL='https://jira.example.org/a#b'   # the current one\n"
-                + "JIRA_URL_OLD=https://old.example.org\n"
-                + "SITE_URL=\"https://site.example.org/a \\\"b\\\"\"  # quoted, with a comment after\n"
-                + "SITE_PATH=/srv/site   # unquoted, with a comment\n"
-                + "OTHER=1\n");
+        declare("demo", """
+                setting JIRA_URL=https://jira.example.com   # The Jira address
+                setting SITE_URL=https://site.example.com   # The site
+                setting SITE_PATH=/srv   # Optional. Where the site lives
+                """);
+        var id = keep("config.env", """
+                # The Jira address
+                JIRA_URL=https://first.example.org
+                export JIRA_URL='https://jira.example.org/a#b'   # the current one
+                JIRA_URL_OLD=https://old.example.org
+                SITE_URL="https://site.example.org/a \\"b\\""  # quoted, with a comment after
+                SITE_PATH=/srv/site   # unquoted, with a comment
+                OTHER=1
+                """);
 
         var jira = putSetting("JIRA_URL", "{" + keptJson(id) + "}");
         assertIsOk(jira);
@@ -1665,9 +1671,11 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     /** The matrix's multi-value secret: an env-style key file is never stored whole, and goes once it is used up. */
     @Test
     void anEnvStyleKeyFileGivesEachNameItsLineAndIsDeletedWhenItsLastDeclaredNameIsStored() throws Exception {
-        declare("demo", "NAS_PASS=nas.example.com   # The DSM password\n"
-                + "setting NAS_USER=admin   # The DSM user\n"
-                + "setting NAS_PORT=5001   # Optional. The DSM port\n");
+        declare("demo", """
+                NAS_PASS=nas.example.com   # The DSM password
+                setting NAS_USER=admin   # The DSM user
+                setting NAS_PORT=5001   # Optional. The DSM port
+                """);
         var bodies = new ArrayList<String>();
         var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
             try {
@@ -1974,8 +1982,12 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
 
     @Test
     void aValueOnlyAShellCouldReadIsRefusedAndTheFileKept() throws Exception {
-        var id = keep("credentials/key.env", "PRIVATE_KEY=\"-----BEGIN PRIVATE KEY-----\nMIIEvQ\n-----END PRIVATE KEY-----\"\n"
-                + "API_URL=https://$HOST/api\n");
+        var id = keep("credentials/key.env", """
+                PRIVATE_KEY="-----BEGIN PRIVATE KEY-----
+                MIIEvQ
+                -----END PRIVATE KEY-----"
+                API_URL=https://$HOST/api
+                """);
 
         assertEquals("400 invalid_request The kept file credentials/key.env gives PRIVATE_KEY a quoted value with no"
                 + " closing quote on its line, which JClaw does not read: type the value instead.",

@@ -57,8 +57,10 @@ class JavaRuntimeScriptTest extends UnitTest {
 
         var out = run(home, Map.of(), "use_bundled_jre; apply_staged_jre; echo \"JAVA_HOME=$JAVA_HOME\"; echo \"JAVA=$(command -v java)\"");
 
-        assertTrue(out.contains("==> Installing the downloaded Java runtime...\n"
-                + "    Java runtime: upgraded 25.0.4 → 25.0.5\n"), out);
+        assertTrue(out.contains("""
+                ==> Installing the downloaded Java runtime...
+                    Java runtime: upgraded 25.0.4 \u2192 25.0.5
+                """), out);
         assertEquals("upgraded 25.0.4 → 25.0.5", status(home));
         // pwd, as jclaw.sh resolves it: logical, so a symlinked temp directory keeps its name.
         var newHome = home.resolve("jre/" + NEW_TOP + HOME_IN_ARCHIVE);
@@ -117,16 +119,20 @@ class JavaRuntimeScriptTest extends UnitTest {
         var backTop = "zulu25.38.203-ca-jre25.0.5.1-macosx_aarch64";
         stage(home, backTop + ".tar.gz", "25.0.5.1", "25.38.203", "Zulu",
                 tarGz(runtime(backTop, "25.0.5.1", "Zulu25.38+203-CA", true)));
-        assertEquals("==> Installing the downloaded Java runtime...\n"
-                + "    Java runtime: switched Temurin 25.0.5.1 → Zulu 25.0.5.1\n", run(home, Map.of(), "apply_staged_jre"));
+        assertEquals("""
+                ==> Installing the downloaded Java runtime...
+                    Java runtime: switched Temurin 25.0.5.1 \u2192 Zulu 25.0.5.1
+                """, run(home, Map.of(), "apply_staged_jre"));
         assertEquals(List.of(backTop), listing(home.resolve("jre")));
         assertEquals(List.of(TEMURIN_TOP), listing(home.resolve("jre.previous")));
 
         // A patch from the vendor it runs reads as an upgrade, as before.
         var nextTop = "zulu25.40.1-ca-jre25.0.6-macosx_aarch64";
         stage(home, nextTop + ".tar.gz", "25.0.6", "25.40.1", "Zulu", tarGz(runtime(nextTop, "25.0.6", "Zulu25.40+1-CA", true)));
-        assertEquals("==> Installing the downloaded Java runtime...\n"
-                + "    Java runtime: upgraded 25.0.5.1 → 25.0.6\n", run(home, Map.of(), "apply_staged_jre"));
+        assertEquals("""
+                ==> Installing the downloaded Java runtime...
+                    Java runtime: upgraded 25.0.5.1 \u2192 25.0.6
+                """, run(home, Map.of(), "apply_staged_jre"));
         assertEquals("upgraded 25.0.5.1 → 25.0.6", status(home));
         assertEquals(List.of(nextTop), listing(home.resolve("jre")));
         assertEquals(List.of(backTop), listing(home.resolve("jre.previous")));
@@ -187,8 +193,10 @@ class JavaRuntimeScriptTest extends UnitTest {
         var onTemurin = run(home, Map.of("PATH", home.resolve("jre/" + TEMURIN_TOP + HOME_IN_ARCHIVE + "/bin")
                 + File.pathSeparator + System.getenv("PATH"), "JAVA_TOOL_OPTIONS", ""), "aot_fingerprint");
 
-        assertTrue(onZulu.startsWith("openjdk version \"25.0.5.1\" 2026-10-20 LTS\n"
-                + "OpenJDK Runtime Environment Zulu25.38+201-CA (build 25.0.5.1+8-LTS)\n"), onZulu);
+        assertTrue(onZulu.startsWith("""
+                openjdk version "25.0.5.1" 2026-10-20 LTS
+                OpenJDK Runtime Environment Zulu25.38+201-CA (build 25.0.5.1+8-LTS)
+                """), onZulu);
         // The same Java version and the same install: only the vendor's line tells the two apart, and it does.
         assertEquals(onZulu.replace("Zulu25.38+201-CA", "Temurin-25.0.5.1+2"), onTemurin);
     }

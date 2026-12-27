@@ -1884,13 +1884,33 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anXmlElementNamedForACredentialHoldsAValue() throws Exception {
-        var settings = "<settings>\n  <servers>\n    <server>\n      <id>releases</id>\n      <username>deploy</username>\n"
-                + "      <password>Tr0ub4dor3mvn</password>\n    </server>\n  </servers>\n</settings>\n";
-        var ldap = "<config xmlns:auth=\"urn:probe\">\n  <auth:bindPassword encrypted=\"false\">\n    %s\n"
-                + "  </auth:bindPassword>\n</config>\n";
-        var pom = "<project>\n  <properties>\n    <db.password>%s</db.password>\n"
-                + "    <signing.passphrase>${env.GPG_PASSPHRASE}</signing.passphrase>\n    <maxTokens>40961</maxTokens>\n"
-                + "  </properties>\n</project>\n";
+        var settings = """
+                <settings>
+                  <servers>
+                    <server>
+                      <id>releases</id>
+                      <username>deploy</username>
+                      <password>Tr0ub4dor3mvn</password>
+                    </server>
+                  </servers>
+                </settings>
+                """;
+        var ldap = """
+                <config xmlns:auth="urn:probe">
+                  <auth:bindPassword encrypted="false">
+                    %s
+                  </auth:bindPassword>
+                </config>
+                """;
+        var pom = """
+                <project>
+                  <properties>
+                    <db.password>%s</db.password>
+                    <signing.passphrase>${env.GPG_PASSPHRASE}</signing.passphrase>
+                    <maxTokens>40961</maxTokens>
+                  </properties>
+                </project>
+                """;
         var plist = "<dict>\n  <key>CFBundleName</key>\n  <string>Probe</string>\n</dict>\n";
         var server = "<Server>\n  <adminPassword>correcthorsebattery</adminPassword>\n</Server>\n";
         var dir = skill("SKILL.md", HEAD,
@@ -1929,13 +1949,21 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anXmlElementsWholeTextIsItsValueWhateverItsWords() throws Exception {
-        var pom = "<project>\n  <properties>\n    <db.password>%s</db.password>\n"
-                + "    <keystore.password><![CDATA[%s]]></keystore.password>\n"
-                + "    <signing.passphrase>\n      <![CDATA[ %s ]]>\n    </signing.passphrase>\n"
-                + "    <smtp.password>%s</smtp.password>\n"
-                + "    <proxy.password><![CDATA[<your proxy password>]]></proxy.password>\n"
-                + "    <passwordMaxAge>365</passwordMaxAge>\n    <passwordExpiryDays>180</passwordExpiryDays>\n"
-                + "  </properties>\n</project>\n";
+        var pom = """
+                <project>
+                  <properties>
+                    <db.password>%s</db.password>
+                    <keystore.password><![CDATA[%s]]></keystore.password>
+                    <signing.passphrase>
+                      <![CDATA[ %s ]]>
+                    </signing.passphrase>
+                    <smtp.password>%s</smtp.password>
+                    <proxy.password><![CDATA[<your proxy password>]]></proxy.password>
+                    <passwordMaxAge>365</passwordMaxAge>
+                    <passwordExpiryDays>180</passwordExpiryDays>
+                  </properties>
+                </project>
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/pom.xml",
                 pom.formatted("correct horse battery staple", "Tr0ub<4dor&3", "Tr0ub4dor3gpg", "ab>cd12"));
 
@@ -1958,9 +1986,12 @@ class SkillVaultConverterTest extends UnitTest {
                         "$SMTP_PASSWORD")), written(converted));
     }
 
-    private static final String PLIST_HEAD = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-            + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-            + "<plist version=\"1.0\">\n<dict>\n";
+    private static final String PLIST_HEAD = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+            """;
 
     /**
      * A property list's {@code <key>} names the value in the element after it, so a key named for a credential, as
@@ -2065,9 +2096,14 @@ class SkillVaultConverterTest extends UnitTest {
                 + "  <key>clientSecret</key>\n  <String>Tr0ub4dor3z</String>\n"
                 + "  <key>authToken</key>\n  <p:string>Tr0ub4dor3w</p:string>\n"
                 + "</dict>\n</plist>\n";
-        var params = "<params>\n  <param>\n    <key>password</key>\n"
-                + "    <description>The account's password, at least 12 characters</description>\n"
-                + "  </param>\n</params>\n";
+        var params = """
+                <params>
+                  <param>
+                    <key>password</key>
+                    <description>The account's password, at least 12 characters</description>
+                  </param>
+                </params>
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/Info.plist", plist, "tools/params.xml", params);
 
         var converted = SkillVaultConverter.convert(dir);
@@ -2089,21 +2125,40 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aValueAnAttributeNamesForACredentialIsReplacedInPlace() throws Exception {
-        var config = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<configuration>\n  <appSettings>\n"
-                + "    <add key=\"ApiBaseUrl\" value=\"https://api.example.com/v2\"/>\n"
-                + "    <add key=\"ApiKey\" value=\"%s\"/>\n  </appSettings>\n</configuration>\n";
-        var properties = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n"
-                + "<!DOCTYPE properties SYSTEM \"http://java.sun.com/dtd/properties.dtd\">\n<properties>\n"
-                + "<comment>probe</comment>\n<entry key=\"db.url\">jdbc:postgresql://db.internal:5432/app</entry>\n"
-                + "<entry key=\"db.password\">%s</entry>\n<entry key=\"mail.password\">${MAIL_PASSWORD}</entry>\n"
-                + "<entry key=\"passwordMaxAge\">90</entry>\n</properties>\n";
-        var beans = "<beans>\n  <bean id=\"dataSource\" class=\"com.zaxxer.hikari.HikariDataSource\">\n"
-                + "    <property name=\"username\" value=\"app\"/>\n"
-                + "    <property name=\"password\" value=\"%s\"/>\n"
-                + "    <property name=\"maxPoolSize\" value=\"10\"/>\n"
-                + "    <property name=\"passwordMaxAge\" value=\"90\"/>\n  </bean>\n"
-                + "  <bean id=\"mail\">\n    <property value='%s' name='smtpPassword'/>\n"
-                + "    <property name=\"apiToken\" value=\"${mail.token}\"/>\n  </bean>\n</beans>\n";
+        var config = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <configuration>
+                  <appSettings>
+                    <add key="ApiBaseUrl" value="https://api.example.com/v2"/>
+                    <add key="ApiKey" value="%s"/>
+                  </appSettings>
+                </configuration>
+                """;
+        var properties = """
+                <?xml version="1.0" encoding="UTF-8" standalone="no"?>
+                <!DOCTYPE properties SYSTEM "http://java.sun.com/dtd/properties.dtd">
+                <properties>
+                <comment>probe</comment>
+                <entry key="db.url">jdbc:postgresql://db.internal:5432/app</entry>
+                <entry key="db.password">%s</entry>
+                <entry key="mail.password">${MAIL_PASSWORD}</entry>
+                <entry key="passwordMaxAge">90</entry>
+                </properties>
+                """;
+        var beans = """
+                <beans>
+                  <bean id="dataSource" class="com.zaxxer.hikari.HikariDataSource">
+                    <property name="username" value="app"/>
+                    <property name="password" value="%s"/>
+                    <property name="maxPoolSize" value="10"/>
+                    <property name="passwordMaxAge" value="90"/>
+                  </bean>
+                  <bean id="mail">
+                    <property value='%s' name='smtpPassword'/>
+                    <property name="apiToken" value="${mail.token}"/>
+                  </bean>
+                </beans>
+                """;
         var dir = skill("SKILL.md", HEAD,
                 "tools/app.config", config.formatted("Tr0ub4dor3net"),
                 "tools/app.xml", properties.formatted("Tr0ub4dor3props"),
@@ -2141,17 +2196,39 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aNameAttributeNamesAPropertysTextAndAnyOtherElementsOnlyWhenItReadsAsAKey() throws Exception {
-        var form = "<form>\n  <field name=\"password\" value=\"\"/>\n  <property name=\"apiKey\"/>\n"
-                + "  <input name=\"secret\" value=\"  \"/>\n</form>\n";
-        var hibernate = "<hibernate-configuration>\n  <session-factory>\n"
-                + "    <property name=\"hibernate.connection.username\">app</property>\n"
-                + "    <property name=\"hibernate.connection.password\">%s</property>\n"
-                + "  </session-factory>\n</hibernate-configuration>\n";
-        var log4j = "<Configuration>\n  <Properties>\n    <Property name=\"smtpPassword\">%s</Property>\n"
-                + "  </Properties>\n</Configuration>\n";
-        var mail = "<beans>\n  <bean id=\"mailSender\">\n    <property name=\"javaMailProperties\">\n      <props>\n"
-                + "        <prop key=\"mail.smtp.password\">%s</prop>\n      </props>\n    </property>\n  </bean>\n"
-                + "</beans>\n";
+        var form = """
+                <form>
+                  <field name="password" value=""/>
+                  <property name="apiKey"/>
+                  <input name="secret" value="  "/>
+                </form>
+                """;
+        var hibernate = """
+                <hibernate-configuration>
+                  <session-factory>
+                    <property name="hibernate.connection.username">app</property>
+                    <property name="hibernate.connection.password">%s</property>
+                  </session-factory>
+                </hibernate-configuration>
+                """;
+        var log4j = """
+                <Configuration>
+                  <Properties>
+                    <Property name="smtpPassword">%s</Property>
+                  </Properties>
+                </Configuration>
+                """;
+        var mail = """
+                <beans>
+                  <bean id="mailSender">
+                    <property name="javaMailProperties">
+                      <props>
+                        <prop key="mail.smtp.password">%s</prop>
+                      </props>
+                    </property>
+                  </bean>
+                </beans>
+                """;
         var strings = "<resources>\n  <string name=\"prompt_password\">Password</string>\n"
                 + "  <string name=\"invalid_password\">Password must be at least 8 characters</string>\n"
                 + "  <string name=\"google_maps_api_key\" templateMergeStrategy=\"preserve\" translatable=\"false\">%s"
@@ -2226,10 +2303,21 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anAttributesValueReadsAsAnElementsTextInScriptsDocumentsAndTemplates() throws Exception {
-        var py = "def body(key):\n    return '<add key=\"ApiKey\" value=\"' + key + '\"/>'\n\n\n"
-                + "SPRING = '<property name=\"password\" value=\"%s\"/>'\n";
-        var doc = "# Config\n\n```xml\n<add key=\"ApiKey\" value=\"The key from the dashboard\"/>\n"
-                + "<add key=\"ApiKey\" value=\"%s\"/>\n```\n";
+        var py = """
+                def body(key):
+                    return '<add key="ApiKey" value="' + key + '"/>'
+
+
+                SPRING = '<property name="password" value="%s"/>'
+                """;
+        var doc = """
+                # Config
+
+                ```xml
+                <add key="ApiKey" value="The key from the dashboard"/>
+                <add key="ApiKey" value="%s"/>
+                ```
+                """;
         var template = "<beans>\n  <property name=\"password\" value=\"correct horse battery staple\"/>\n</beans>\n";
         var dir = skill("SKILL.md", HEAD,
                 "references/config.md", doc.formatted("Tr0ub4dor3doc"),
@@ -2261,8 +2349,12 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anXmlValuesFileWhoseAttributeNamesACredentialGoesToTheVaultWhole() throws Exception {
-        var settings = "<properties>\n<entry key=\"db.url\">jdbc:postgresql://db.internal:5432/app</entry>\n"
-                + "<entry key=\"db.poolSize\">10</entry>\n</properties>\n";
+        var settings = """
+                <properties>
+                <entry key="db.url">jdbc:postgresql://db.internal:5432/app</entry>
+                <entry key="db.poolSize">10</entry>
+                </properties>
+                """;
         var dir = skill("SKILL.md", HEAD,
                 "tools/config.xml", "<properties>\n<entry key=\"db.password\">Tr0ub4dor3cfg</entry>\n</properties>\n",
                 "tools/settings.xml", settings);
@@ -2285,10 +2377,20 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aGreaterThanSignInAQuotedAttributeStaysInsideTheStartTag() throws Exception {
-        var config = "<configuration>\n  <appSettings>\n    <add key=\"ApiKey\" value=\"%s\"/>\n  </appSettings>\n"
-                + "</configuration>\n";
-        var beans = "<beans>\n  <bean id=\"dataSource\">\n    <property name=\"password\" value=\"%s\"/>\n  </bean>\n"
-                + "</beans>\n";
+        var config = """
+                <configuration>
+                  <appSettings>
+                    <add key="ApiKey" value="%s"/>
+                  </appSettings>
+                </configuration>
+                """;
+        var beans = """
+                <beans>
+                  <bean id="dataSource">
+                    <property name="password" value="%s"/>
+                  </bean>
+                </beans>
+                """;
         var legacy = "<db>\n  <dbPassword realm=Bob's>%s</dbPassword>\n</db>\n";
         var server = "<server>\n  <smtpPassword hint=\"a>b\">%s</smtpPassword>\n</server>\n";
         var dir = skill("SKILL.md", HEAD,
@@ -2333,8 +2435,14 @@ class SkillVaultConverterTest extends UnitTest {
         var pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----";
         var documented = "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASD\n-----END PRIVATE KEY-----";
         var setup = "# Setup\n\n```xml\n<add key=\"ClientPrivateKey\" value=\"%s\"/>\n```\n";
-        var config = "<configuration>\n  <appSettings>\n    <add key=\"AnthropicApiKey\" value=\"%s\"/>\n"
-                + "    <add key=\"GithubToken\" value=\"%s\"/>\n  </appSettings>\n</configuration>\n";
+        var config = """
+                <configuration>
+                  <appSettings>
+                    <add key="AnthropicApiKey" value="%s"/>
+                    <add key="GithubToken" value="%s"/>
+                  </appSettings>
+                </configuration>
+                """;
         var beans = "<beans>\n  <bean id=\"client\">\n    <property name=\"apiKey\" value=\"%s\"/>\n  </bean>\n</beans>\n";
         var properties = "<properties>\n<entry key=\"deployToken\">%s</entry>\n</properties>\n";
         var page = "<form method=\"post\">\n  <input type=\"hidden\" name=\"bot_token\" value=\"%s\"/>\n</form>\n";
@@ -2381,9 +2489,16 @@ class SkillVaultConverterTest extends UnitTest {
     @Test
     void aCredentialElementWithNoTextNamesItsValueAttribute() throws Exception {
         var github = "gh" + "p_0123456789abcdefghijABCDEFGHIJ0123";
-        var log4net = "<log4net>\n  <appender name=\"SmtpAppender\" type=\"log4net.Appender.SmtpAppender\">\n"
-                + "    <username value=\"app\"/>\n    <password value=\"%s\"/>\n    <apiKey value=\"%s\"></apiKey>\n"
-                + "    <smtpPassword value=\"\"/>\n  </appender>\n</log4net>\n";
+        var log4net = """
+                <log4net>
+                  <appender name="SmtpAppender" type="log4net.Appender.SmtpAppender">
+                    <username value="app"/>
+                    <password value="%s"/>
+                    <apiKey value="%s"></apiKey>
+                    <smtpPassword value=""/>
+                  </appender>
+                </log4net>
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/log4net.config", log4net.formatted("Tr0ub4dor3l4n", github));
 
         var converted = SkillVaultConverter.convert(dir);
@@ -2434,13 +2549,18 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aFormControlsValueIsALabelUnlessItReadsAsAKey() throws Exception {
-        var page = "<html><body>\n<form action=\"/login\" method=\"post\">\n"
-                + "  <input type=\"password\" name=\"password\"/>\n"
-                + "  <input type=\"submit\" name=\"reset_password\" value=\"Reset\"/>\n"
-                + "  <button type=\"submit\" name=\"change_password\" value=\"Change\">Change password</button>\n"
-                + "  <input type=\"hidden\" name=\"api_token\" value=\"%s\"/>\n"
-                + "  <textarea name=\"api_key\">%s</textarea>\n"
-                + "  <textarea name=\"private_key\">Paste your key here</textarea>\n</form>\n</body></html>\n";
+        var page = """
+                <html><body>
+                <form action="/login" method="post">
+                  <input type="password" name="password"/>
+                  <input type="submit" name="reset_password" value="Reset"/>
+                  <button type="submit" name="change_password" value="Change">Change password</button>
+                  <input type="hidden" name="api_token" value="%s"/>
+                  <textarea name="api_key">%s</textarea>
+                  <textarea name="private_key">Paste your key here</textarea>
+                </form>
+                </body></html>
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/login.html", page.formatted("Tr0ub4dor3html", "Tr0ub4dor3ta"));
 
         var converted = SkillVaultConverter.convert(dir);
@@ -2467,11 +2587,19 @@ class SkillVaultConverterTest extends UnitTest {
         var config = "<appSettings>\n  <add key=\"ApiKey\" value=\"%s\"/>\n</appSettings>\n";
         var properties = "<properties>\n<entry key=\"db.password\">%s</entry>\n</properties>\n";
         var beans = "<beans>\n  <property name=\"password\" value=\"%s\"/>\n</beans>\n";
-        var hibernate = "<session-factory>\n  <property name=\"hibernate.connection.password\">%s</property>\n"
-                + "</session-factory>\n";
+        var hibernate = """
+                <session-factory>
+                  <property name="hibernate.connection.password">%s</property>
+                </session-factory>
+                """;
         var props = "<props>\n  <prop key=\"mail.smtp.password\">%s</prop>\n</props>\n";
-        var constructor = "<beans>\n  <bean id=\"keystore\">\n"
-                + "    <constructor-arg name=\"keystorePassword\" value=\"%s\"/>\n  </bean>\n</beans>\n";
+        var constructor = """
+                <beans>
+                  <bean id="keystore">
+                    <constructor-arg name="keystorePassword" value="%s"/>
+                  </bean>
+                </beans>
+                """;
         var log4j = "<appender name=\"jdbc\">\n  <param name=\"jdbcPassword\" value=\"%s\"/>\n</appender>\n";
         var bundle = "<properties>\n<entry key=\"error.password\">Mot de passe incorrect</entry>\n</properties>\n";
         var legacy = "<properties>\n<entry key=\"smtp.password\">correcthorsebatterystaple</entry>\n</properties>\n";
@@ -2525,14 +2653,21 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void jettysSetArgAndPutNameTheirTextAsAPropertyDoes() throws Exception {
-        var jetty = "<Configure id=\"Server\" class=\"org.eclipse.jetty.server.Server\">\n"
-                + "  <New id=\"sslContextFactory\" class=\"org.eclipse.jetty.util.ssl.SslContextFactory$Server\">\n"
-                + "    <Set name=\"KeyStorePath\">etc/keystore.p12</Set>\n"
-                + "    <Set name=\"KeyStorePassword\">%s</Set>\n  </New>\n"
-                + "  <New id=\"mail\" class=\"com.example.MailSender\">\n    <Arg name=\"user\">app</Arg>\n"
-                + "    <Arg name=\"password\">%s</Arg>\n  </New>\n"
-                + "  <New id=\"tokens\" class=\"java.util.HashMap\">\n    <Put name=\"apiToken\">%s</Put>\n  </New>\n"
-                + "</Configure>\n";
+        var jetty = """
+                <Configure id="Server" class="org.eclipse.jetty.server.Server">
+                  <New id="sslContextFactory" class="org.eclipse.jetty.util.ssl.SslContextFactory$Server">
+                    <Set name="KeyStorePath">etc/keystore.p12</Set>
+                    <Set name="KeyStorePassword">%s</Set>
+                  </New>
+                  <New id="mail" class="com.example.MailSender">
+                    <Arg name="user">app</Arg>
+                    <Arg name="password">%s</Arg>
+                  </New>
+                  <New id="tokens" class="java.util.HashMap">
+                    <Put name="apiToken">%s</Put>
+                  </New>
+                </Configure>
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/jetty-ssl.xml",
                 jetty.formatted("correct horse keystore", "correct-horse-mail", "correct horse token"));
 
@@ -2558,14 +2693,24 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anAttributeInEscapedQuotesNamesAValueAsAPlainOneDoes() throws Exception {
-        var java = "class Client {\n    static final String CONFIG = \"<add key=\\\"ApiKey\\\" value=\\\"%s\\\"/>\";\n"
-                + "    static final String CLIENT = \"<add key=\\\"ClientSecret\\\" value=\\\"%s\\\"/>\";\n\n"
-                + "    static String body(String key) {\n"
-                + "        return \"<add key=\\\"ApiKey\\\" value=\\\"\" + key + \"\\\"/>\";\n    }\n}\n";
-        var js = "const BEANS = '<property name=\\'password\\' value=\\'%s\\'/>';\n"
-                + "const DB = '<property name=\\'dbPassword\\' value=\\'%s\\'/>';\n";
-        var powershell = "$config = \"<add key=`\"ApiToken`\" value=`\"%s`\"/>\"\n"
-                + "$signing = \"<add key=`\"SigningSecret`\" value=`\"%s`\"/>\"\n";
+        var java = """
+                class Client {
+                    static final String CONFIG = "<add key=\\"ApiKey\\" value=\\"%s\\"/>";
+                    static final String CLIENT = "<add key=\\"ClientSecret\\" value=\\"%s\\"/>";
+
+                    static String body(String key) {
+                        return "<add key=\\"ApiKey\\" value=\\"" + key + "\\"/>";
+                    }
+                }
+                """;
+        var js = """
+                const BEANS = '<property name=\\'password\\' value=\\'%s\\'/>';
+                const DB = '<property name=\\'dbPassword\\' value=\\'%s\\'/>';
+                """;
+        var powershell = """
+                $config = "<add key=`"ApiToken`" value=`"%s`"/>"
+                $signing = "<add key=`"SigningSecret`" value=`"%s`"/>"
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/Client.java", java.formatted("Tr0ub4dor3java", "Tr0ub>4dor3j"),
                 "tools/beans.js", js.formatted("Tr0ub4dor3js", "Tr0ub>4dor3db"),
                 "tools/setup.ps1", powershell.formatted("Tr0ub4dor3ps", "Tr0ub>4dor3sg"));
@@ -2600,8 +2745,12 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anEscapeInsideAValueInEscapedQuotesIsPartOfTheValue() throws Exception {
-        var java = "class Client {\n    static final String CONFIG = \"<add key=\\\"ApiKey\\\" value=\\\"%s\\\"/>\";\n"
-                + "    static final String CLIENT = \"<add key=\\\"ClientSecret\\\" value=\\\"%s\\\"/>\";\n}\n";
+        var java = """
+                class Client {
+                    static final String CONFIG = "<add key=\\"ApiKey\\" value=\\"%s\\"/>";
+                    static final String CLIENT = "<add key=\\"ClientSecret\\" value=\\"%s\\"/>";
+                }
+                """;
         var js = "const BEANS = '<property name=\\'password\\' value=\\'%s\\'/>';\n";
         var powershell = "$config = \"<add key=`\"ApiToken`\" value=`\"%s`\"/>\"\n";
         var dir = skill("SKILL.md", HEAD,
@@ -2635,9 +2784,13 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aNameAttributeNamesAValueWhenTheKeyBesideItNamesNone() throws Exception {
-        var config = "<appSettings>\n  <add key=\"Label\" name=\"password\" value=\"%s\"/>\n"
-                + "  <add key=\"ApiKey\" name=\"Label\" value=\"%s\"/>\n"
-                + "  <add key=\"Title\" name=\"caption\" value=\"Tr0ub4dor3cap\"/>\n</appSettings>\n";
+        var config = """
+                <appSettings>
+                  <add key="Label" name="password" value="%s"/>
+                  <add key="ApiKey" name="Label" value="%s"/>
+                  <add key="Title" name="caption" value="Tr0ub4dor3cap"/>
+                </appSettings>
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/mixed.xml", config.formatted("Tr0ub4dor3mix", "Tr0ub4dor3key"));
 
         var converted = SkillVaultConverter.convert(dir);
@@ -2659,8 +2812,10 @@ class SkillVaultConverterTest extends UnitTest {
     @Test
     void anAttributeNamesAValueInAFileWithNoClosingTag() throws Exception {
         var config = "<add key=\"ApiKey\" value=\"%s\"/>\n";
-        var fragment = "<input type=\"hidden\" name=\"api_token\" value=\"%s\">\n"
-                + "<input type=\"submit\" name=\"reset_password\" value=\"Reset\">\n";
+        var fragment = """
+                <input type="hidden" name="api_token" value="%s">
+                <input type="submit" name="reset_password" value="Reset">
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/app.config", config.formatted("Tr0ub4dor3self"),
                 "tools/hidden.html", fragment.formatted("Tr0ub4dor3void"));
 
@@ -2719,10 +2874,24 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aScriptBuildingAnXmlElementKeepsTheCodeBetweenItsTags() throws Exception {
-        var py = "def body(pw):\n    return '<Password>' + pw + '</Password>'\n\n\n"
-                + "def envelope(pw):\n    xml = '<password>'\n    xml += pw\n    xml += '</password>'\n    return xml\n";
-        var java = "class Soap {\n    String body(String password) {\n"
-                + "        return \"<password>\" + password + \"</password>\";\n    }\n}\n";
+        var py = """
+                def body(pw):
+                    return '<Password>' + pw + '</Password>'
+
+
+                def envelope(pw):
+                    xml = '<password>'
+                    xml += pw
+                    xml += '</password>'
+                    return xml
+                """;
+        var java = """
+                class Soap {
+                    String body(String password) {
+                        return "<password>" + password + "</password>";
+                    }
+                }
+                """;
         var js = "const body = (token) => '<apiToken>'+token+'</apiToken>';\n";
         var php = "<?php\n$body = \"<password>\" . $pass . \"</password>\";\n";
         var login = "BODY = \"<password>%s</password>\"\n";
@@ -2755,9 +2924,18 @@ class SkillVaultConverterTest extends UnitTest {
     @Test
     void anElementsDescriptionInADocumentIsNoValue() throws Exception {
         var skillMd = HEAD + "\nSend `<apiKey>API key from the dashboard</apiKey>` with each request.\n";
-        var api = "# Login\n\n```xml\n<Login>\n  <username>The account's user name</username>\n"
-                + "  <password>The account's password</password>\n</Login>\n```\n\n"
-                + "It returns `<sessionToken>Token returned by Login</sessionToken>`.\n";
+        var api = """
+                # Login
+
+                ```xml
+                <Login>
+                  <username>The account's user name</username>
+                  <password>The account's password</password>
+                </Login>
+                ```
+
+                It returns `<sessionToken>Token returned by Login</sessionToken>`.
+                """;
         var sample = "# Sample\n\n```xml\n<password>%s</password>\n```\n";
         var dir = skill("SKILL.md", skillMd, "references/api.md", api,
                 "references/sample.md", sample.formatted("Tr0ub4dor3doc"));
@@ -2811,8 +2989,18 @@ class SkillVaultConverterTest extends UnitTest {
     @Test
     void anOptionFilesFlagsGoToTheVaultWholeWithAPasswordJclawCannotReplace() throws Exception {
         var hosts = "[db]\ndb_password = %s\nhosts =\n    alpha\n    beta\n";
-        var my = "[client]\nuser = ops\npassword = correct horse battery\n\n"
-                + "[mysqldump]\nquick\nquote-names\nmax_allowed_packet = 16M\n\n!includedir /etc/mysql/conf.d/\n";
+        var my = """
+                [client]
+                user = ops
+                password = correct horse battery
+
+                [mysqldump]
+                quick
+                quote-names
+                max_allowed_packet = 16M
+
+                !includedir /etc/mysql/conf.d/
+                """;
         var dump = "[client]\nuser = ops\npassword = correct horse staple\n\n[mysqldump]\n  quick\n";
         var indented = "  [client]\n  password = correct horse indented\n  [mysqldump]\n  quick\n";
         var backup = "[client]\npassword = %s\n\n[mysqldump]\nquick\n";
@@ -2853,8 +3041,18 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anInventorysHostsStayAndItsPasswordIsReplacedInPlace() throws Exception {
-        var inventory = "[all:vars]\nansible_user=deploy\nansible_password=%s\n\n[web]\nweb1.example.com\n"
-                + "web2.example.com\n\n[db]\ndb1.example.com\n";
+        var inventory = """
+                [all:vars]
+                ansible_user=deploy
+                ansible_password=%s
+
+                [web]
+                web1.example.com
+                web2.example.com
+
+                [db]
+                db1.example.com
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/inventory.ini", inventory.formatted("Tr0ub4dor3ans"));
 
         var converted = SkillVaultConverter.convert(dir);
@@ -2876,16 +3074,43 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anOpenSslConfigNamingItsKeyByAPathStays() throws Exception {
-        var ca = "[ ca ]\ndefault_ca = CA_default\n\n[ CA_default ]\ndir = /root/ca\ncerts = $dir/certs\n"
-                + "private_key = $dir/private/ca.key.pem\ncertificate = $dir/certs/ca.cert.pem\n\n[ req ]\n"
-                + "default_bits = 2048\ndistinguished_name = req_distinguished_name\n\n[ v3_ca ]\n"
-                + "subjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid:always,issuer\n"
-                + "basicConstraints = critical, CA:true\n";
-        var absolute = "[ CA_default ]\ndir = /root/ca\nprivate_key = /root/ca/private/ca.key.pem\n"
-                + "certificate = /root/ca/certs/ca.cert.pem\n";
-        var forms = "[ braces ]\nprivate_key = ${dir}/private/ca.key.pem\n[ env ]\nprivate_key = $ENV::HOME/ca/ca.key\n"
-                + "[ windows ]\nprivate_key = %CA_HOME%\\private\\ca.key.pem\n[ drive ]\nprivate_key = C:\\ca\\ca.pfx\n"
-                + "[ relative ]\nprivate_key = ./private/ca.p8\n";
+        var ca = """
+                [ ca ]
+                default_ca = CA_default
+
+                [ CA_default ]
+                dir = /root/ca
+                certs = $dir/certs
+                private_key = $dir/private/ca.key.pem
+                certificate = $dir/certs/ca.cert.pem
+
+                [ req ]
+                default_bits = 2048
+                distinguished_name = req_distinguished_name
+
+                [ v3_ca ]
+                subjectKeyIdentifier = hash
+                authorityKeyIdentifier = keyid:always,issuer
+                basicConstraints = critical, CA:true
+                """;
+        var absolute = """
+                [ CA_default ]
+                dir = /root/ca
+                private_key = /root/ca/private/ca.key.pem
+                certificate = /root/ca/certs/ca.cert.pem
+                """;
+        var forms = """
+                [ braces ]
+                private_key = ${dir}/private/ca.key.pem
+                [ env ]
+                private_key = $ENV::HOME/ca/ca.key
+                [ windows ]
+                private_key = %CA_HOME%\\private\\ca.key.pem
+                [ drive ]
+                private_key = C:\\ca\\ca.pfx
+                [ relative ]
+                private_key = ./private/ca.p8
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/absolute.cnf", absolute, "tools/forms.cnf", forms,
                 "tools/openssl.cnf", ca, "tools/req.cnf", "[ req ]\noutput_password = Tr0ub4dor3ssl\n");
 
@@ -2969,8 +3194,14 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aCommentInsideAnElementHidesNoValue() throws Exception {
-        var app = "<app>\n  <password><!-- prod --> %s</password>\n  <token>%s<!-- rotate --></token>\n"
-                + "  <secret><?vault keep?>%s</secret>\n  <apiKey>%s</apiKey>\n</app>\n";
+        var app = """
+                <app>
+                  <password><!-- prod --> %s</password>
+                  <token>%s<!-- rotate --></token>
+                  <secret><?vault keep?>%s</secret>
+                  <apiKey>%s</apiKey>
+                </app>
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/app.xml",
                 app.formatted("Tr0ub4dor3cm", "Tr0ub4dor3tk", "Tr0ub4dor3pi", "Tr0ub<!-- split -->4dor3ak"));
 
@@ -3067,10 +3298,13 @@ class SkillVaultConverterTest extends UnitTest {
     @Test
     void aCorpusWordOrAPagingCursorIsNoValue() throws Exception {
         var corpus = "<s>\n  <token>New York</token>\n  <token>don't</token>\n  <token>said</token>\n</s>\n";
-        var list = "<ListBucketResult>\n"
-                + "  <NextContinuationToken>1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=</NextContinuationToken>\n"
-                + "  <nextToken>AAMA-EFRSURBSGlqZ0Nz</nextToken>\n  <pageToken>CgwI4Kq7BhC4</pageToken>\n"
-                + "</ListBucketResult>\n";
+        var list = """
+                <ListBucketResult>
+                  <NextContinuationToken>1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=</NextContinuationToken>
+                  <nextToken>AAMA-EFRSURBSGlqZ0Nz</nextToken>
+                  <pageToken>CgwI4Kq7BhC4</pageToken>
+                </ListBucketResult>
+                """;
         var session = "<session>\n  <token>%s</token>\n</session>\n";
         var dir = skill("SKILL.md", HEAD, "tools/corpus.xml", corpus, "tools/fixtures/list.xml", list,
                 "tools/session.xml", session.formatted("Tr0ub4dor3ss"));
@@ -3092,8 +3326,13 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aCredentialsElementInsideAnothersTextIsPartOfItsValue() throws Exception {
-        var app = "<app>\n  <password><![CDATA[%s]]></password>\n  <secret>%s</secret>\n"
-                + "  <passphrase>${PW}<!-- <token>%s</token> --></passphrase>\n</app>\n";
+        var app = """
+                <app>
+                  <password><![CDATA[%s]]></password>
+                  <secret>%s</secret>
+                  <passphrase>${PW}<!-- <token>%s</token> --></passphrase>
+                </app>
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/app.xml",
                 app.formatted("<token>abc12345</token>", "Tr0ub<!-- <token>xyz12345</token> -->4dor3", "old98765"));
 
@@ -3137,8 +3376,13 @@ class SkillVaultConverterTest extends UnitTest {
     @Test
     void anElementsValueJclawCannotTellFromAnExpressionIsNamedInACheck() throws Exception {
         var pom = "<project>\n  <properties>\n    <db.password>Pa(ss)w0rd!</db.password>\n  </properties>\n</project>\n";
-        var csproj = "<Project>\n  <PropertyGroup>\n    <Password>$(DbPassword)</Password>\n  </PropertyGroup>\n"
-                + "</Project>\n";
+        var csproj = """
+                <Project>
+                  <PropertyGroup>
+                    <Password>$(DbPassword)</Password>
+                  </PropertyGroup>
+                </Project>
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/app.csproj", csproj, "tools/pom.xml", pom);
 
         var converted = SkillVaultConverter.convert(dir);
@@ -3158,8 +3402,13 @@ class SkillVaultConverterTest extends UnitTest {
     @Test
     void aFormatSpecifierIsNoValue() throws Exception {
         var php = "<?php\n$body = sprintf('<password>%1$s</password>', $pw);\n";
-        var java = "class Login {\n  String body(String t) {\n    return String.format(\"<token>%1$s</token>\", t);\n"
-                + "  }\n}\n";
+        var java = """
+                class Login {
+                  String body(String t) {
+                    return String.format("<token>%1$s</token>", t);
+                  }
+                }
+                """;
         var py = "PASSWORD = '%-12s'\nbody = '<secret>%.8s</secret>' % key\n";
         var dir = skill("SKILL.md", HEAD, "tools/Login.java", java, "tools/login.php", php, "tools/run.py", py);
 
@@ -3180,8 +3429,13 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anXmlTranslationsLabelStaysAndACheckNamesIt() throws Exception {
-        var labels = "<?xml version=\"1.0\"?>\n<labels>\n  <password>%s</password>\n  <title>Connexion</title>\n"
-                + "</labels>\n";
+        var labels = """
+                <?xml version="1.0"?>
+                <labels>
+                  <password>%s</password>
+                  <title>Connexion</title>
+                </labels>
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/app.xml", labels.formatted("Mot de passe"),
                 "tools/i18n/fr.xml", labels.formatted("Mot de passe"));
 
@@ -3227,9 +3481,17 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anInventoryHostLinesUnquotedCredentialIsReplacedInPlace() throws Exception {
-        var inventory = "[web]\nweb1.example.com ansible_host=10.0.0.5 ansible_password=%s ansible_port=2222\n"
-                + "web2.example.com\n\n[db]\n10.0.0.6:2222 ansible_user=dbadmin db_token=%s\n\n[web:vars]\n"
-                + "ansible_user=deploy\n";
+        var inventory = """
+                [web]
+                web1.example.com ansible_host=10.0.0.5 ansible_password=%s ansible_port=2222
+                web2.example.com
+
+                [db]
+                10.0.0.6:2222 ansible_user=dbadmin db_token=%s
+
+                [web:vars]
+                ansible_user=deploy
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/inventory.ini", inventory.formatted("Tr0ub4dor3web", "Tr0ub4dor3tok"));
 
         var converted = SkillVaultConverter.convert(dir);
@@ -3252,8 +3514,15 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anInventoryHostLinesQuotedCredentialOfSeveralWordsIsReplacedInPlace() throws Exception {
-        var inventory = "[web]\nweb1.example.com ansible_user=deploy ansible_become_password=\"%s\" ansible_port=2222\n"
-                + "web2.example.com ansible_password='%s'\nweb3.example.com\n\n[web:vars]\nansible_connection=ssh\n";
+        var inventory = """
+                [web]
+                web1.example.com ansible_user=deploy ansible_become_password="%s" ansible_port=2222
+                web2.example.com ansible_password='%s'
+                web3.example.com
+
+                [web:vars]
+                ansible_connection=ssh
+                """;
         var dir = skill("SKILL.md", HEAD,
                 "tools/inventory.ini", inventory.formatted("correct horse battery", "battery staple horse"));
 
@@ -3280,14 +3549,19 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anInventoryHostLinesVariablesHoldingNoCredentialLeaveItUnchanged() throws Exception {
-        var inventory = "[web]\nweb1.example.com ansible_host=10.0.0.5 ansible_port=2222 ansible_user=deploy\n"
-                + "web2.example.com ansible_ssh_private_key_file=~/.ssh/deploy.pem motd=\"welcome to web two\"\n"
-                + "web3.example.com ansible_ssh_private_key_file=~/.ssh/id_rsa\n"
-                + "web4.example.com ansible_ssh_private_key_file=/home/ops/.ssh/id_ed25519\n"
-                + "web5.example.com ansible_ssh_private_key_file=\"/home/me/my keys/deploy.pem\"\n"
-                + "web6.example.com password_policy=\"at least twelve chars\" vault_token_hint=\"ask the ops team\"\n"
-                + "10.0.0.7:2222 ansible_become_password=\"{{ vault_become_password }}\" # from the vault\n\n"
-                + "[db]\ndb1.example.com\n";
+        var inventory = """
+                [web]
+                web1.example.com ansible_host=10.0.0.5 ansible_port=2222 ansible_user=deploy
+                web2.example.com ansible_ssh_private_key_file=~/.ssh/deploy.pem motd="welcome to web two"
+                web3.example.com ansible_ssh_private_key_file=~/.ssh/id_rsa
+                web4.example.com ansible_ssh_private_key_file=/home/ops/.ssh/id_ed25519
+                web5.example.com ansible_ssh_private_key_file="/home/me/my keys/deploy.pem"
+                web6.example.com password_policy="at least twelve chars" vault_token_hint="ask the ops team"
+                10.0.0.7:2222 ansible_become_password="{{ vault_become_password }}" # from the vault
+
+                [db]
+                db1.example.com
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/inventory.ini", inventory);
 
         var converted = SkillVaultConverter.convert(dir);
@@ -3330,8 +3604,14 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anInventorysPasswordUnderAnsiblesPassNamesGoesToTheVaultAsAnsiblePasswordsDoes() throws Exception {
-        var inventory = "[web]\nweb1.example.com ansible_become_pass=%s ansible_port=2222\n"
-                + "web2.example.com ansible_sudo_pass=\"%s\"\n\n[all:vars]\nansible_ssh_pass=%s\n";
+        var inventory = """
+                [web]
+                web1.example.com ansible_become_pass=%s ansible_port=2222
+                web2.example.com ansible_sudo_pass="%s"
+
+                [all:vars]
+                ansible_ssh_pass=%s
+                """;
         var hosts = "[web]\nweb1.example.com ansible_become_pass=hunter\n";
         var dir = skill("SKILL.md", HEAD, "tools/hosts.ini", hosts,
                 "tools/inventory.ini", inventory.formatted("Tr0ub4dor3x", "correct horse battery", "Tr0ub4dor3y"));
@@ -3363,10 +3643,22 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anInventoryWithNoExtensionIsReadAsTheSameFileNamedInventoryIniIs() throws Exception {
-        var hosts = "[web]\nweb1.example.com ansible_password=\"correct horse battery\"\n\n"
-                + "[all:vars]\nansible_become_password=correct horse staple\n";
-        var inventory = "[all:vars]\nansible_user=deploy\nansible_password=%s\n\n[web]\nweb1.example.com\n"
-                + "web2.example.com ansible_port=2222\n";
+        var hosts = """
+                [web]
+                web1.example.com ansible_password="correct horse battery"
+
+                [all:vars]
+                ansible_become_password=correct horse staple
+                """;
+        var inventory = """
+                [all:vars]
+                ansible_user=deploy
+                ansible_password=%s
+
+                [web]
+                web1.example.com
+                web2.example.com ansible_port=2222
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/hosts", hosts,
                 "tools/inventory", inventory.formatted("Tr0ub4dor3ans"));
 
@@ -3415,8 +3707,16 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anInventorysHostsBeforeItsFirstGroupAreReadAsAGroupsHostsAre() throws Exception {
-        var ini = "mail.example.com\nweb1.example.com ansible_port=2222\n\n[web]\nweb2.example.com\n\n"
-                + "[all:vars]\nansible_become_password=correct horse staple\n";
+        var ini = """
+                mail.example.com
+                web1.example.com ansible_port=2222
+
+                [web]
+                web2.example.com
+
+                [all:vars]
+                ansible_become_password=correct horse staple
+                """;
         var hosts = "web1.example.com ansible_password=\"%s\"\nmail.example.com\n\n[db]\ndb1.example.com\n";
         var staging = "mail.example.com\n\n[web]\nweb1.example.com\n\n[web:vars]\nansible_password=correct horse battery\n";
         var dir = skill("SKILL.md", HEAD, "tools/hosts", hosts.formatted("correct horse battery"),
@@ -3498,9 +3798,16 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anInventorysRangedOrIndentedHostLineIsReadAsAPlainOneIs() throws Exception {
-        var inventory = "[web]\nweb[01:03].example.com ansible_password=\"%s\"\n"
-                + "  web9.example.com ansible_become_password=\"%s\" ansible_port=22\n  web10.example.com\n"
-                + "app[01:10:2].example.com\n\n[all:children]\nweb\n";
+        var inventory = """
+                [web]
+                web[01:03].example.com ansible_password="%s"
+                  web9.example.com ansible_become_password="%s" ansible_port=22
+                  web10.example.com
+                app[01:10:2].example.com
+
+                [all:children]
+                web
+                """;
         var hosts = "[db]\n  db-[a:f].example.com ansible_password=hunter ansible_port=22\n  db9.example.com\n";
         var dir = skill("SKILL.md", HEAD, "tools/hosts.ini", hosts,
                 "tools/inventory.ini", inventory.formatted("correct horse battery", "battery staple horse"));
@@ -3550,9 +3857,13 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anInventoryHostLinesPasswordHoldingAnEscapeOrInnerQuotesIsReplacedInPlace() throws Exception {
-        var inventory = "[web]\nweb1.example.com ansible_password=\"%s\" ansible_port=22\n"
-                + "web2.example.com ansible_become_password=%s\nweb3.example.com db_password=%s ansible_port=22\n"
-                + "web4.example.com\n";
+        var inventory = """
+                [web]
+                web1.example.com ansible_password="%s" ansible_port=22
+                web2.example.com ansible_become_password=%s
+                web3.example.com db_password=%s ansible_port=22
+                web4.example.com
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/inventory.ini",
                 inventory.formatted("correct \\\"horse\\\" battery", "correct\\ horse\\ staple", "pa\"ss wo\"rd"));
 
@@ -3580,10 +3891,21 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anXmlConfigGoesToTheVaultOnlyWhenItHoldsACredential() throws Exception {
-        var job = "<project>\n  <description>Nightly build</description>\n  <builders>\n    <hudson.tasks.Shell>\n"
-                + "      <command>make test</command>\n    </hudson.tasks.Shell>\n  </builders>\n</project>\n";
-        var prefs = "<PreferenceScreen xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
-                + "  <SwitchPreference android:key=\"sync\" android:title=\"Sync\"/>\n</PreferenceScreen>\n";
+        var job = """
+                <project>
+                  <description>Nightly build</description>
+                  <builders>
+                    <hudson.tasks.Shell>
+                      <command>make test</command>
+                    </hudson.tasks.Shell>
+                  </builders>
+                </project>
+                """;
+        var prefs = """
+                <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+                  <SwitchPreference android:key="sync" android:title="Sync"/>
+                </PreferenceScreen>
+                """;
         var dir = skill("SKILL.md", HEAD,
                 "tools/app/config.xml", "<config>\n  <password>correct horse battery</password>\n</config>\n",
                 "tools/job/config.xml", job,

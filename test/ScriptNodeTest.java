@@ -341,11 +341,12 @@ class ScriptNodeTest extends UnitTest {
 
     @Test
     void theScriptArrivesOnStdinNeverInTheArgumentsAndTheRestOfStdinIsItsOwn() throws Exception {
-        var script = String.join("\n",
-                "const marker = 'marker-5d1e';",
-                "console.log([...process.argv, ...process.execArgv].some(a => a.includes(marker)));",
-                "require('node:readline').createInterface({ input: process.stdin })",
-                "  .once('line', l => { console.log('next: ' + l); process.stdin.destroy(); });");
+        var script = """
+                const marker = 'marker-5d1e';
+                console.log([...process.argv, ...process.execArgv].some(a => a.includes(marker)));
+                require('node:readline').createInterface({ input: process.stdin })
+                  .once('line', l => { console.log('next: ' + l); process.stdin.destroy(); });\
+                """;
         var argv = ScriptNode.command(requireNode(), 256);
         var input = new ByteArrayOutputStream();
         input.write(ScriptNode.stdin(script));

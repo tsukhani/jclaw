@@ -55,10 +55,13 @@ class SavedPromptTextTest extends UnitTest {
 
     @Test
     void caseAndSpacingAreIgnored() {
-        var turn = "  TRANSCRIBE the following youtube video   and provide a structured summary with key takeaways.\n"
-                + "requirements:\n1. transcription: produce a clean, readable transcript with [02:15] markers every 2-3 minutes.\n"
-                + "2. summary (300-500 words):   summarize the main content in a structured format.\n"
-                + "3. key takeaways: provide 5-8 bullet points capturing the most important insights.";
+        var turn = """
+                  TRANSCRIBE the following youtube video   and provide a structured summary with key takeaways.
+                requirements:
+                1. transcription: produce a clean, readable transcript with [02:15] markers every 2-3 minutes.
+                2. summary (300-500 words):   summarize the main content in a structured format.
+                3. key takeaways: provide 5-8 bullet points capturing the most important insights.\
+                """;
 
         assertEquals(Optional.of(TRANSCRIBE), SavedPromptText.sentFrom(turn, List.of(TRANSCRIBE)));
     }
