@@ -880,6 +880,10 @@ dependencies {
         exclude(group = "org.slf4j", module = "slf4j-nop")
         exclude(group = "org.slf4j", module = "slf4j-simple")
     }
+    constraints {
+        // Cobalt's ez-vcard 0.12.1 asks for 2.3.32, which CVE-2026-84939 (template path traversal) affects.
+        implementation("org.freemarker:freemarker:2.3.35")
+    }
 }
 
 // ── Release hardening: strip debug info from the precompiled classes ──────────

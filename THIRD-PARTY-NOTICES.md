@@ -284,7 +284,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | org.commonmark:commonmark-ext-gfm-strikethrough | 0.33.0 | BSD-2-Clause | in the jar | https://github.com/commonmark/commonmark-java |
 | org.commonmark:commonmark-ext-gfm-tables | 0.33.0 | BSD-2-Clause | in the jar | https://github.com/commonmark/commonmark-java |
 | org.eclipse.angus:angus-activation | 2.0.3 | BSD-3-Clause | in the jar | https://github.com/eclipse-ee4j/angus-activation |
-| org.freemarker:freemarker | 2.3.32 | Apache-2.0 | in the jar | https://freemarker.apache.org/ |
+| org.freemarker:freemarker | 2.3.35 | Apache-2.0 | in the jar | https://freemarker.apache.org/ |
 | org.gagravarr:vorbis-java-core | 0.10 | Apache-2.0 | in the jar | https://github.com/Gagravarr/VorbisJava |
 | org.glassfish.jaxb:jaxb-core | 4.0.10 | BSD-3-Clause | in the jar | https://eclipse-ee4j.github.io/jaxb-ri/ |
 | org.glassfish.jaxb:jaxb-runtime | 4.0.10 | BSD-3-Clause | in the jar | https://eclipse-ee4j.github.io/jaxb-ri/ |
