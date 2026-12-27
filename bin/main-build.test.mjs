@@ -257,6 +257,24 @@ test("credentialsIn counts a private key's header only with key text after it, a
   deepStrictEqual(credentialsIn(log(`-${header}`, `-${body}`, `-${GITHUB_TOKEN}`, "+gone")), []);
 });
 
+test("credentialsIn leaves out a value the commit also removes from that file, and reports it anywhere else", () => {
+  const file = (path, ...lines) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, "@@ -1 +1 @@", ...lines];
+  const commit = (message, ...files) => ["\0abc1234", message, "", ...files.flat()].join("\n");
+  const before = `-assertEquals(true, found("${GITHUB_TOKEN}"));`;
+  const after = `+assertTrue(found("${GITHUB_TOKEN}"));`;
+  deepStrictEqual(credentialsIn(commit("test: x", file("a", before, after))), []);
+  deepStrictEqual(credentialsIn(commit("test: x", file("a", after, "@@ -9 +9 @@", before))), [], "moved up the file");
+  deepStrictEqual(credentialsIn(commit("test: x", file("a", before), file("b", after))), ["abc1234 b"]);
+  deepStrictEqual(credentialsIn(commit("test: x", file("a", after), file("b", before))), ["abc1234 a"]);
+  deepStrictEqual(credentialsIn(commit("test: x", file(GITHUB_TOKEN, after))), [`abc1234 ${GITHUB_TOKEN}`], "a header is not a removed line");
+  deepStrictEqual(credentialsIn(commit("test: x", file("a", `+++ ${GITHUB_TOKEN}`))), ["abc1234 a"], "an added line that reads as a header");
+  const another = "gh" + "p_" + "c3D4".repeat(9);
+  deepStrictEqual(credentialsIn(commit("test: x", file("a", before, `${after} // ${another}`))), ["abc1234 a"]);
+  deepStrictEqual(credentialsIn(commit(`test: ${GITHUB_TOKEN}`, file("a", before, after))), ["abc1234 its message"]);
+  const both = `${commit("feat: x", file("a", after))}\n${commit("test: y", file("a", before, after)).replace("abc1234", "def5678")}`;
+  deepStrictEqual(credentialsIn(both), ["abc1234 a"], "the commit that brought it is still named");
+});
+
 test("wait gives the verdict main's HEAD already has: 0 when green, 1 when red", async () => {
   await inRepo(async ({ cwd, commit }) => {
     const head = commit("feat: one");

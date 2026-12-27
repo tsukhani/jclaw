@@ -41,14 +41,15 @@ function git(cwd, ...args) {
 // The formats whose match is a credential wherever it sits: those /secret-scan's Phase 2 lists for GitHub's push
 // protection, and the AWS and Google keys and Telegram tokens of its battery. The rest of that scan needs a reader.
 const CREDENTIALS = [
-  /\bA(?:KIA|SIA)[0-9A-Z]{16}\b/, /\bAIza[0-9A-Za-z_-]{35}\b/, /\b\d{8,10}:[0-9A-Za-z_-]{35}\b/,
-  /\bsk_(?:live|test)_[0-9A-Za-z]{20,}/, /\bhooks\.slack\.com\/(?:services|workflows)\/[0-9A-Za-z]+\/[0-9A-Za-z]+\/[0-9A-Za-z]{16,}/,
-  /\bxox[abposr]-[0-9]{8,}-[0-9]{8,}-[0-9A-Za-z-]{20,}/, /\bgl(?:pat|oas|dt|rt|rtr|cbt|ft|imt|agent|soat|ffct)-[0-9A-Za-z_-]{20,}/,
-  /\bgh[pousr]_[0-9A-Za-z]{36}\b/, /\bgithub_pat_[0-9A-Za-z_]{82}\b/,
-  /\bsk-(?:proj-|svcacct-|admin-)?[0-9A-Za-z_-]{20,}T3BlbkFJ[0-9A-Za-z_-]{20,}/, /\bsk-ant-(?:api|admin)[0-9]{2}-[0-9A-Za-z_-]{80,}/,
-  /\bGOCSPX-[0-9A-Za-z_-]{28}\b/, /\b(?:AC|SK)[0-9a-f]{32}\b/, /\bSG\.[0-9A-Za-z_-]{22}\.[0-9A-Za-z_-]{43}\b/,
-  /\bnpm_[0-9A-Za-z]{36}\b/,
+  /\bA(?:KIA|SIA)[0-9A-Z]{16}\b/g, /\bAIza[0-9A-Za-z_-]{35}\b/g, /\b\d{8,10}:[0-9A-Za-z_-]{35}\b/g,
+  /\bsk_(?:live|test)_[0-9A-Za-z]{20,}/g, /\bhooks\.slack\.com\/(?:services|workflows)\/[0-9A-Za-z]+\/[0-9A-Za-z]+\/[0-9A-Za-z]{16,}/g,
+  /\bxox[abposr]-[0-9]{8,}-[0-9]{8,}-[0-9A-Za-z-]{20,}/g, /\bgl(?:pat|oas|dt|rt|rtr|cbt|ft|imt|agent|soat|ffct)-[0-9A-Za-z_-]{20,}/g,
+  /\bgh[pousr]_[0-9A-Za-z]{36}\b/g, /\bgithub_pat_[0-9A-Za-z_]{82}\b/g,
+  /\bsk-(?:proj-|svcacct-|admin-)?[0-9A-Za-z_-]{20,}T3BlbkFJ[0-9A-Za-z_-]{20,}/g, /\bsk-ant-(?:api|admin)[0-9]{2}-[0-9A-Za-z_-]{80,}/g,
+  /\bGOCSPX-[0-9A-Za-z_-]{28}\b/g, /\b(?:AC|SK)[0-9a-f]{32}\b/g, /\bSG\.[0-9A-Za-z_-]{22}\.[0-9A-Za-z_-]{43}\b/g,
+  /\bnpm_[0-9A-Za-z]{36}\b/g,
 ];
+const valuesIn = (line) => CREDENTIALS.flatMap((c) => [...line.matchAll(c)].map(([value]) => value));
 const KEY_HEADER = /-----BEGIN(?: [A-Z0-9]+)* PRIVATE KEY(?: BLOCK)?-----(.*)$/;
 const KEY_BODY = /[A-Za-z0-9+/=]{40,}/;
 // A PGP block may put a version line and a blank one between its header and its key.
@@ -57,23 +58,36 @@ const KEY_REACH = 4;
 /**
  * Where a `git log -p -U0` (each commit opened by a NUL, its short sha, then its message) adds a credential, as
  * `<sha> <path>` or `<sha> its message`, each once and never the value. A private key's header counts only with key
- * text after it, since tests hold bare ones.
+ * text after it, since tests hold bare ones. A value the commit also removes from that file is not added: its parent
+ * held it, so the commit that brought it is on origin already or is reported here (JF-1632).
  */
 export function credentialsIn(log) {
   const found = new Set();
   let sha = "";
   let path = null;
+  let inHunk = false;
   let keyLines = 0;
+  let added = new Set();
+  let removed = new Set();
+  const judge = () => {
+    if ([...added].some((value) => !removed.has(value))) found.add(`${sha} ${path ?? "its message"}`);
+    added = new Set();
+    removed = new Set();
+  };
   for (const line of log.split("\n")) {
-    if (line.startsWith("\0")) { sha = line.slice(1); path = null; keyLines = 0; continue; }
-    if (line.startsWith("diff --git ")) { path = ""; keyLines = 0; continue; }
-    if (path !== null && line.startsWith("+++ ")) { path = line.replace(/^\+\+\+ (?:b\/)?/, ""); continue; }
+    if (line.startsWith("\0")) { judge(); sha = line.slice(1); path = null; keyLines = 0; continue; }
+    if (line.startsWith("diff --git ")) { judge(); path = ""; inHunk = false; keyLines = 0; continue; }
+    if (path !== null && line.startsWith("@@ ")) inHunk = true;
+    if (path !== null && !inHunk && line.startsWith("+++ ")) { path = line.replace(/^\+\+\+ (?:b\/)?/, ""); continue; }
+    if (path !== null && inHunk && line.startsWith("-")) { for (const value of valuesIn(line)) removed.add(value); continue; }
     if (path !== null && !line.startsWith("+")) continue;
     const header = line.match(KEY_HEADER);
     const key = header ? KEY_BODY.test(header[1]) : keyLines > 0 && KEY_BODY.test(line);
     keyLines = header ? KEY_REACH : keyLines - 1;
-    if (key || CREDENTIALS.some((c) => c.test(line))) found.add(`${sha} ${path ?? "its message"}`);
+    if (key) found.add(`${sha} ${path ?? "its message"}`);
+    for (const value of valuesIn(line)) added.add(value);
   }
+  judge();
   return [...found];
 }
 

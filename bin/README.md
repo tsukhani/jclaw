@@ -401,8 +401,9 @@ once and never moved, so no push is forced, and the push that makes the next one
 layer passes that push only for a commit on `main`, from the main checkout, and its command layer refuses it typed by
 hand, because this script first reads the lines and messages of every commit `origin` lacks for credentials: private
 keys and the token formats that are findings wherever they sit (`/secret-scan`, Phase 2). A match stops the push and
-names the commit and the file, never the value. `/secret-scan` still reads the whole range at the release, for what
-needs judgment.
+names the commit and the file, never the value; a value the commit also removes from that file was there before and is
+left out, since the commit that brought it is on `origin` or is named itself (JF-1632). `/secret-scan` still reads the
+whole range at the release, for what needs judgment.
 
 **What a candidate is judged on does not change.** Sonar counts new code from the newest analysis of another version, so
 after a build of `main` a candidate would be judged only on what landed after it (measured on a scratch project,
