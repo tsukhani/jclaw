@@ -87,7 +87,7 @@ Present a **triage table** (rule/file, severity/probability/density, count, verd
 
 **Phase 5 — Report**
 
-12. Summarize: a table of rules with (fixed / marked-FP / accepted) issue counts, (fixed / safe / acknowledged) hotspot counts, and (remediated / accepted) duplicated-file counts + rationale, the worktree path (`../jclaw-sonar`) and branch (`sonar-fixes`), the commit hash(es), the test result, and the expected gate impact (which failing conditions the run should clear — including `new_duplicated_lines_density` if remediation touched new code). Leave the branch for the user to review; it lands on their word, as AGENTS.md Policy says (rebase onto `main`, then `git merge --ff-only` from the main checkout), since `/deploy` merges it only when `/deploy` itself ran this command.
+12. Summarize: a table of rules with (fixed / marked-FP / accepted) issue counts, (fixed / safe / acknowledged) hotspot counts, and (remediated / accepted) duplicated-file counts + rationale, the worktree path (`../jclaw-sonar`) and branch (`sonar-fixes`), the commit hash(es), the test result, and the expected gate impact (which failing conditions the run should clear — including `new_duplicated_lines_density` if remediation touched new code). Leave the branch for the user to review; it lands on their word, as AGENTS.md Policy says (rebase onto `main`, then `./jclaw.sh land sonar-fixes` from the main checkout), since `/deploy` merges it only when `/deploy` itself ran this command.
 
 ---
 
@@ -96,7 +96,7 @@ Present a **triage table** (rule/file, severity/probability/density, count, verd
 When `/deploy`'s candidate fails only on open Sonar issues, it runs this command on exactly those issues (its candidate preflight). Run that way, it asks nothing (the operator's instruction, 2026-11-19), and the triage table goes into `/deploy`'s report rather than to a confirmation:
 
 - Every verdict is applied as triaged. A FIX stays a FIX: never trade one for a mark because the mark is quicker or because rewriting the flagged line might reopen the issue. The known-FP list and the other FALSE_POSITIVE / ACCEPT verdicts are marked with their justification, as an inline comment where the code carries none.
-- The fixes are tested as Phase 4 says, plus the classes `/usr/bin/git grep -l '"<function>"' -- test` finds for each changed `jclaw.sh` function and each of its callers. They are committed signed, then landed as AGENTS.md lands any worktree: rebase onto `main`, `/usr/bin/git merge --ff-only sonar-fixes` from the main checkout, then remove the worktree and the branch. Never push: `/deploy` ships the fix with the release commit it makes next.
+- The fixes are tested as Phase 4 says, plus the classes `/usr/bin/git grep -l '"<function>"' -- test` finds for each changed `jclaw.sh` function and each of its callers. They are committed signed, then landed as AGENTS.md lands any worktree: rebase onto `main`, `./jclaw.sh land sonar-fixes` from the main checkout, then remove the worktree and the branch. Never push: `/deploy` ships the fix with the release commit it makes next.
 - A fix whose tests will not pass is not landed and not traded for a mark: say so, and `/deploy` stops.
 
 ---
