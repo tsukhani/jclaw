@@ -117,11 +117,14 @@ public final class AgentDeletionCascade {
 
         var em = JPA.em();
         // A subagent has no workspace of its own: its root's stays, and so does a link there.
-        var linked = agent.parentAgent == null && Files.isSymbolicLink(WorkspaceFiles.workspaceEntry(agent.name));
+        var ownEntry = agent.parentAgent == null ? WorkspaceFiles.workspaceEntry(agent.name) : null;
+        var linked = ownEntry != null && Files.isSymbolicLink(ownEntry);
         // Resolved now, while the rows still lead to each workspace and conversation (JCLAW-1574).
         var workspaces = commandFolders(names);
-        // What a link leads to may be where another agent's commands run too.
-        var ownsWorkspace = agent.parentAgent == null && !(linked && anotherWorksIn(workspaces, agent));
+        // What a link leads to may be where another agent's commands run too. Judged by the folders resolved above and not
+        // by linked, which was read before them: the entry may have become a link in between.
+        var ownsWorkspace = ownEntry != null
+                && (workspaces.equals(List.of(ownEntry)) || !anotherWorksIn(workspaces, agent));
         var subtreeIds = subtree.stream().map(a -> a.id).toList();
         var conversationIds = em.createQuery("SELECT c.id FROM Conversation c WHERE c.agent.id IN :ids", Long.class)
                 .setParameter("ids", subtreeIds)

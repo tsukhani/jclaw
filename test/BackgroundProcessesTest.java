@@ -65,7 +65,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         sleepers("sleep 4751", "sleep 4752", "sleep 4753", "sleep 4754", "sleep 4755", "sleep 4756", "sleep 4757",
                 "sleep 4758", "sleep 4759", "sleep 4760", "sleep 4761", "sleep 4762", "sleep 4763", "sleep 4764",
                 "sleep 4765", "sleep 4766", "sleep 4767", "sleep 4768", "sleep 4769", "sleep 4770", "sleep 4775",
-                "sleep 4776", "sleep 4777", "sleep 4778")
+                "sleep 4776", "sleep 4777", "sleep 4778", "sleep 4779", "sleep 4780")
                 .forEach(ProcessHandle::destroyForcibly);
         ConfigService.delete(BackgroundProcesses.LIFETIME_KEY);
         ShellSandboxDefaults.reset();
@@ -358,6 +358,21 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         }
     }
 
+    /** The other agent is the one that works behind a link, so this one's folder goes with every command in it. */
+    @Test
+    void deletingAnAgentAnotherIsLinkedToStopsEverythingLeftRunningInItsFolder() throws Exception {
+        var linked = AgentService.create(CALLEE, "openrouter", "gpt-4.1");
+        execIn(conversation(linked, null).id, "sleep 4779 & echo started");
+        execIn(null, "sleep 4780 & echo started");
+        for (var command : List.of("sleep 4779", "sleep 4780")) awaitListed(command);
+        linkWorkspaceTo(CALLEE, AgentService.workspacePath(AGENT));
+
+        AgentService.delete(agent);
+
+        awaitGone("sleep 4779");
+        awaitGone("sleep 4780");
+    }
+
     /** A subagent works in its root's workspace, where only what its own conversations started is its to stop. */
     @Test
     void deletingASubagentStopsWhatItLeftRunningAndNothingOfItsRoots() {
@@ -441,7 +456,11 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
 
     /** Puts a link to {@code folder} in place of the agent's workspace. */
     private void linkWorkspaceTo(Path folder) throws IOException {
-        var workspace = AgentService.workspacePath(AGENT);
+        linkWorkspaceTo(AGENT, folder);
+    }
+
+    private void linkWorkspaceTo(String name, Path folder) throws IOException {
+        var workspace = AgentService.workspacePath(name);
         deleteDir(workspace);
         Files.createSymbolicLink(workspace, folder);
     }
