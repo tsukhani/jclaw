@@ -345,7 +345,11 @@ public final class SubagentRegistry {
             }
         }
         var proc = HARNESS_PROCS.remove(runId);
-        if (proc == null) return;
+        if (proc != null) destroyTree(proc);
+    }
+
+    /** Force-terminates {@code proc} and all it started: under bwrap, the harness is itself a child of {@code proc}. */
+    public static void destroyTree(Process proc) {
         var descendants = proc.descendants().toList();
         // Through the handle: Process.destroyForcibly also closes the harness's stdin, which waits for a task still being
         // written, and that write ends only once every process holding the pipe is gone (JF-1612).

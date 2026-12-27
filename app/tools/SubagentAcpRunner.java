@@ -67,6 +67,8 @@ final class SubagentAcpRunner {
     private static final String ACP_EXIT_MSG = "ACP harness exited %d: %s";
     private static final Duration EXIT_AFTER_FAILED_WRITE = Duration.ofSeconds(2);
     private static final int ACP_MAX_OUTPUT_BYTES = 400_000;
+    private static final String ACP_OVERRUN_MSG =
+            "ACP harness printed more than %,d bytes and was killed.".formatted(ACP_MAX_OUTPUT_BYTES);
 
     // Recognized harness ids. "pi"/"claude" have dedicated streaming adapters;
     // the others are valid ids without a dedicated adapter yet and run via the
@@ -458,18 +460,18 @@ final class SubagentAcpRunner {
                 done = proc.waitFor(Duration.ofSeconds(ceiling));
             }
             if (!done) {
-                proc.destroyForcibly();
+                SubagentRegistry.destroyTree(proc);
                 throw new IllegalStateException("ACP harness exceeded the %ds ceiling and was killed.".formatted(ceiling));
             }
             return finishAcpRun(proc, out, err);
         } catch (InterruptedException e) {
             // proc is non-null here: InterruptedException only comes from waitFor(),
             // which runs after ProcessBuilder.start() above has already succeeded.
-            proc.destroyForcibly();
+            SubagentRegistry.destroyTree(proc);
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted awaiting the ACP harness.", e);
         } catch (IOException | ExecutionException | TimeoutException e) {
-            if (proc != null) proc.destroyForcibly();
+            if (proc != null) SubagentRegistry.destroyTree(proc);
             throw new IllegalStateException("ACP harness failed: " + e.getMessage(), e);
         } finally {
             SubagentHarnessPermissions.evictStdinLock(runId);
@@ -521,11 +523,11 @@ final class SubagentAcpRunner {
         } catch (InterruptedException e) {
             // proc is non-null here: InterruptedException only comes from waitFor(),
             // which runs after ProcessBuilder.start() above has already succeeded.
-            proc.destroyForcibly();
+            SubagentRegistry.destroyTree(proc);
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted awaiting the ACP harness.", e);
         } catch (IOException | ExecutionException | TimeoutException e) {
-            if (proc != null) proc.destroyForcibly();
+            if (proc != null) SubagentRegistry.destroyTree(proc);
             throw new IllegalStateException("ACP harness failed: " + e.getMessage(), e);
         } finally {
             SubagentRegistry.unregisterProcess(runId);
@@ -583,11 +585,11 @@ final class SubagentAcpRunner {
         } catch (InterruptedException e) {
             // proc is non-null here: InterruptedException only comes from waitFor(),
             // which runs after ProcessBuilder.start() above has already succeeded.
-            proc.destroyForcibly();
+            SubagentRegistry.destroyTree(proc);
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted awaiting the ACP harness.", e);
         } catch (IOException | ExecutionException | TimeoutException e) {
-            if (proc != null) proc.destroyForcibly();
+            if (proc != null) SubagentRegistry.destroyTree(proc);
             throw new IllegalStateException("ACP harness failed: " + e.getMessage(), e);
         } finally {
             SubagentHarnessPermissions.closeQuietly(stdin);
@@ -763,7 +765,14 @@ final class SubagentAcpRunner {
                                                       CompletableFuture<String> stderr)
             throws InterruptedException, ExecutionException, TimeoutException {
         int exit = proc.exitValue();
-        String out = stdout.get(10, TimeUnit.SECONDS);
+        String out;
+        try {
+            out = stdout.get(10, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+            // The exit code would only name JClaw's own kill.
+            if (e.getCause() instanceof IllegalStateException overrun) throw overrun;
+            throw e;
+        }
         if (exit != 0) {
             String err = stderr.get(10, TimeUnit.SECONDS);
             String detail;
@@ -794,7 +803,8 @@ final class SubagentAcpRunner {
      * may touch the DB via {@link #dispatchHarnessEvent}) once cumulative output
      * crosses {@link #ACP_MAX_OUTPUT_BYTES}. The reply prefers a {@code result}
      * event, else concatenated {@code token} text, else newline-joined {@code
-     * step} lines (the generic line-tail case).
+     * step} lines (the generic line-tail case). A run stopped at the cap completes
+     * the future with the failure {@link #finishAcpRun} throws.
      */
     private static CompletableFuture<String> streamStdout(Process proc, Long runId,
                                                           HarnessAdapter adapter,
@@ -819,8 +829,10 @@ final class SubagentAcpRunner {
                         acc.fold(ev);
                     }
                     if (bytes >= ACP_MAX_OUTPUT_BYTES) {
-                        proc.destroyForcibly();
-                        break;
+                        SubagentRegistry.destroyTree(proc);
+                        flushTokens(runId);
+                        f.completeExceptionally(new IllegalStateException(ACP_OVERRUN_MSG));
+                        return;
                     }
                 }
             } catch (IOException _) {

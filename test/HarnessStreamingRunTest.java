@@ -331,8 +331,26 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         var sleep = "sleep 300." + System.nanoTime();
         assertEquals("TIMEOUT: Subagent run exceeded its 1-second idle budget (no activity)",
                 outcomeOf(mode, sleep + "\ntrue\n", 1));
+        assertNoneRunning(sleep);
+    }
+
+    /** Its child holds the run's output open too, as the harness itself does under bwrap. */
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "rpc"})
+    void aHarnessThatPrintsPastTheOutputLimitIsStoppedWithWhatItStarted(String mode) throws Exception {
+        var sleep = "sleep 300." + System.nanoTime();
+        assertEquals("FAILED: ACP harness printed more than 400,000 bytes and was killed.", outcomeOf(mode, """
+                read -r task
+                yes "$(head -c 10000 /dev/zero | tr '\\0' x)" | head -n 45
+                %s
+                true
+                """.formatted(sleep)));
+        assertNoneRunning(sleep);
+    }
+
+    private static void assertNoneRunning(String command) {
         AwaitFixture.await().untilAsserted(() -> assertEquals(0, ProcessHandle.allProcesses()
-                .filter(p -> p.info().commandLine().orElse("").contains(sleep)).count(), "processes the run left behind"));
+                .filter(p -> p.info().commandLine().orElse("").contains(command)).count(), "processes the run left behind"));
     }
 
     /** The status, then the error or the reply, of a run given {@link #LONG_TASK} whose harness is a script of {@code body}. */
