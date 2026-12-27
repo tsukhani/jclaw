@@ -9,6 +9,8 @@ import services.ConfigService;
 import services.WorkspaceFiles;
 import services.database.DatabaseService;
 import tools.HarnessSandbox;
+import tools.HarnessSandbox.LockedPath;
+import tools.HarnessSandbox.ProgramLock;
 import utils.TestJvm;
 
 import java.io.File;
@@ -62,17 +64,21 @@ class MacFolderPlaceTest extends UnitTest {
         }
 
         List<String> wrap(List<String> argv) {
+            return wrap(argv, ProgramLock.NONE);
+        }
+
+        List<String> wrap(List<String> argv, ProgramLock lock) {
             var workspaces = WorkspaceFiles.workspaceRoot().toFile();
             return switch (this) {
-                case MAIN_AGENT -> HarnessSandbox.wrapMainFence(argv, workspaces, Map.of()).argv();
-                case CODING_RUN -> HarnessSandbox.wrapCodingRunFence(argv, workspaces, Map.of(),
-                        HarnessSandbox.ProgramLock.NONE).argv();
-                case MCP_SERVER -> HarnessSandbox.wrapMcpServer(argv, workspaces, List.of(), false, Map.of()).argv();
+                case MAIN_AGENT -> HarnessSandbox.wrapMainFence(argv, workspaces, Map.of(), lock).argv();
+                case CODING_RUN -> HarnessSandbox.wrapCodingRunFence(argv, workspaces, Map.of(), lock).argv();
+                case MCP_SERVER -> HarnessSandbox.wrapMcpServer(argv, workspaces, List.of(), false, Map.of(), lock).argv();
             };
         }
     }
 
     private File checkout;
+    private File play;
     private String savedWorkspaces;
     private String savedKept;
     private String savedHome;
@@ -91,6 +97,7 @@ class MacFolderPlaceTest extends UnitTest {
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
         assumeTrue(HarnessSandbox.availability().available(), "no working sandbox here");
         checkout = Play.applicationPath;
+        play = Play.frameworkPath;
         savedWorkspaces = Play.configuration.getProperty(WORKSPACE_PATH_KEY);
         savedKept = Play.configuration.getProperty(KEPT_PATH_KEY);
         savedHome = System.getProperty("user.home");
@@ -104,6 +111,7 @@ class MacFolderPlaceTest extends UnitTest {
     @AfterEach
     void putBack() throws IOException {
         Play.applicationPath = checkout;
+        Play.frameworkPath = play;
         Play.configuration.setProperty(WORKSPACE_PATH_KEY, savedWorkspaces);
         Play.configuration.setProperty(KEPT_PATH_KEY, savedKept);
         System.setProperty("user.home", savedHome);
@@ -238,9 +246,12 @@ class MacFolderPlaceTest extends UnitTest {
         assertEquals(expected, seen);
     }
 
-    /** The operator may keep a hidden folder anywhere, so the folders above it may be above nothing else the rules name. */
+    /**
+     * The operator may keep a hidden folder anywhere, and Play's framework too, so the folders above one may be above nothing
+     * else the rules name. A coding run's fence leaves the framework alone.
+     */
     @Test
-    void aFencedCommandMovesNoFolderAboveAHiddenOneThatLiesApartFromTheRest() throws Exception {
+    void aFencedCommandMovesNoFolderAboveAHiddenOrReadOnlyOneThatLiesApartFromTheRest() throws Exception {
         var moved = elsewhere.resolve("moved");
         var kept = elsewhere.resolve("backed-up/kept");
         var expected = new ArrayList<String>();
@@ -252,6 +263,12 @@ class MacFolderPlaceTest extends UnitTest {
             expected.add(fence + ", above the kept skill files: refused\n");
             seen.add(fence + ", above the kept skill files: " + fenced(fence, attempt(move(kept.getParent(), moved))
                     + read(moved.resolve("kept/key"))));
+
+            var framework = Files.createDirectories(elsewhere.resolve("programs/play"));
+            Play.frameworkPath = framework.toFile();
+            expected.add(fence + ", above the framework: " + (fence == Fence.CODING_RUN ? "done\n" : "refused\n"));
+            seen.add(fence + ", above the framework: " + fenced(fence, attempt(move(framework.getParent(), moved))));
+            deleteTree(moved);
 
             // With the workspaces folder out of the install, none of its folders is above the install's.
             workspaces = elsewhere.resolve("workspaces");
@@ -315,6 +332,10 @@ class MacFolderPlaceTest extends UnitTest {
                 expected.add(fence + ", " + folder + ": " + (may ? "done\n" : "refused\n"));
                 seen.add(fence + ", " + folder + ": " + mounted(fence.wrap(mountingOver(folder)), folder));
             }
+            // As where a server the operator let out of the fence keeps its program there.
+            var lock = new ProgramLock(List.of(new LockedPath(ordinary, LockedPath.Shape.PRESENT)), List.of(), false);
+            expected.add(fence + ", " + ordinary + ", locked: refused\n");
+            seen.add(fence + ", " + ordinary + ", locked: " + mounted(fence.wrap(mountingOver(ordinary), lock), ordinary));
         }
         assertEquals(expected, seen);
     }
@@ -330,25 +351,35 @@ class MacFolderPlaceTest extends UnitTest {
                 + image + "'");
         assertEquals(new CodingRunProbe.Outcome(0, ""), made);
         var other = projects.resolve("other");
+        var agents = Files.createDirectory(workspaces.resolve("agent/project"));
+        var scratch = Files.createDirectory(elsewhere.resolve("scratch"));
+        // Beside each, a second folder no image may cover: above JClaw for a fence, and else one the process writes in.
+        var shells = new LinkedHashMap<String, Sandboxed>();
+        for (var fence : Fence.values()) shells.put(fence.name(), new Sandboxed(script -> fenced(fence, script), projects));
+        shells.put("a confined run", new Sandboxed(script -> confined(other, script), other));
+        shells.put("a script", new Sandboxed(script -> scripts(scratch, script), scratch));
+        shells.put("a custom agent's command", new Sandboxed(this::customAgents, agents));
+        shells.put("the Main Agent's confined shell", new Sandboxed(this::mainAgentsConfined, agents));
+        shells.put("an approved edit", new Sandboxed(this::approvedEdit, jclaw.resolve("app")));
         var open = "/usr/bin/hdiutil attach -quiet -readonly -nobrowse '" + image + "'";
         var expected = new LinkedHashMap<String, String>();
         var seen = new LinkedHashMap<String, String>();
-        for (var fence : Fence.values()) {
-            expected.put(fence.name(), "refused\ndone\ndone\n");
-            seen.put(fence.name(), opened(fence.wrap(attempt(open + " -mountpoint '" + workspaces + "'") + attempt(open)
-                    + attempt("[ -d '" + volume + "' ]")), List.of(workspaces, volume)));
+        for (var shell : shells.entrySet()) {
+            var folder = shell.getValue().folder();
+            expected.put(shell.getKey(), "refused\nrefused\ndone\ndone\n");
+            seen.put(shell.getKey(), opened(shell.getValue().shell(), attempt(open + " -mountpoint '" + workspaces + "'")
+                    + attempt(open + " -mountpoint '" + folder + "'") + attempt(open) + attempt("[ -d '" + volume + "' ]"),
+                    List.of(workspaces, folder, volume)));
         }
-        expected.put("a confined run", "refused\nrefused\ndone\ndone\n");
-        seen.put("a confined run", opened(HarnessSandbox.wrap(List.of("/bin/sh", "-c", attempt(open + " -mountpoint '" + workspaces
-                + "'") + attempt(open + " -mountpoint '" + other + "'") + attempt(open) + attempt("[ -d '" + volume + "' ]")),
-                other.toFile(), CodingRunProbe.CLAUDE, HarnessSandbox.ACP_SANDBOX_KEY, false), List.of(workspaces, other, volume)));
         assertEquals(expected, seen);
     }
 
-    /** What {@code argv} printed. An image it left open at one of {@code places} is closed afterwards. */
-    private String opened(List<String> argv, List<Path> places) throws Exception {
+    private record Sandboxed(Shell shell, Path folder) {}
+
+    /** What {@code script} printed in {@code shell}. An image it left open at one of {@code places} is closed afterwards. */
+    private String opened(Shell shell, String script, List<Path> places) throws Exception {
         try {
-            return CodingRunProbe.start(argv, own).output();
+            return shell.run(script);
         } finally {
             for (var place : places) CodingRunProbe.unconfined(own, "/usr/bin/hdiutil detach -quiet -force '" + place + "'");
         }
@@ -468,9 +499,9 @@ class MacFolderPlaceTest extends UnitTest {
     }
 
     /**
-     * The target of the operator's link may go into a folder and out of it again, and may name another link by its path in the
-     * data volume, which is not the one Seatbelt matches. With another in the place of either, the link leads elsewhere, and
-     * the next command's rules would hide what is there.
+     * The target of the operator's link may go into a folder and out of it again, and may name that folder, or another link, by
+     * its path in the data volume, which is not the one Seatbelt matches. With another in the place of either, the link leads
+     * elsewhere, and the next command's rules would hide what is there.
      */
     @Test
     void whatTheOperatorsLinkPassesThroughStaysToo() throws Exception {
@@ -480,9 +511,11 @@ class MacFolderPlaceTest extends UnitTest {
         var decoy = elsewhere.resolve("decoy");
         var moved = elsewhere.resolve("moved");
         var commands = new LinkedHashMap<Path, List<String>>();
-        commands.put(Path.of(passed + "/deep/../../workspace"), List.of(move(passed, moved),
-                "(" + move(passed, moved) + " && ln -s '" + decoy + "' '" + passed + "')", swap(passed, decoy),
-                "rmdir '" + passed.resolve("deep") + "'", move(passed.resolve("deep"), moved), move(store, moved)));
+        for (var root : List.of("", "/System/Volumes/Data")) {
+            commands.put(Path.of(root + passed + "/deep/../../workspace"), List.of(move(passed, moved),
+                    "(" + move(passed, moved) + " && ln -s '" + decoy + "' '" + passed + "')", swap(passed, decoy),
+                    "rmdir '" + passed.resolve("deep") + "'", move(passed.resolve("deep"), moved), move(store, moved)));
+        }
         commands.put(Path.of("/System/Volumes/Data" + second), Stream.concat(replacing(second).stream(),
                 Stream.of(swap(second, decoy), move(second.getParent(), moved))).toList());
         var expected = new ArrayList<String>();
@@ -515,7 +548,7 @@ class MacFolderPlaceTest extends UnitTest {
         Files.createDirectory(elsewhere.resolve("workspace"));
         Files.delete(link);
         Files.createSymbolicLink(link, target);
-        assertEquals(real, link.toRealPath());
+        assertTrue(Files.isSameFile(real, link), target + " leads elsewhere");
         return real;
     }
 
@@ -696,6 +729,11 @@ class MacFolderPlaceTest extends UnitTest {
 
         assertEquals("refused\ndone\ndone\n", mainAgentsConfined(attempt(move(agent.resolve("kept"), agent.resolve("moved")))
                 + read(agent.resolve("moved/backups/copy")) + everydayWorkIn(agent.resolve("kept")) + everydayWorkIn(agent)));
+    }
+
+    private String scripts(Path scratch, String script) throws Exception {
+        return CodingRunProbe.start(HarnessSandbox.wrapScript(List.of("/bin/sh", "-c", script), scratch,
+                elsewhere.resolve("interpreter")), own).output();
     }
 
     @Test

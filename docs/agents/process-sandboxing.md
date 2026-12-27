@@ -157,13 +157,15 @@ follows the operator's ruling on a home secret above. `CodingRunFolderLinkTest` 
 
 **A folder inside one of the program folders is refused too (JF-1574).** This is the operator's ruling of 2026-12-27, since
 JClaw runs its program outside any sandbox; JF-1545 had refused only what a link leads there. The folder is judged by its
-real path and as it is written, so a link in `app/` does not help wherever it leads. What the workspaces folder holds is
-allowed, since that folder lies in JClaw's own on an ordinary install: each agent's coding folder, a subagent's run in its
-parent's workspace, and a link from there to a project elsewhere. Where the workspaces folder itself is or holds a program
-folder, it allows nothing in that one. The reason says to point `acp.workdir` at another folder or to clear it. A hidden
-folder outside the program folders, as a backup folder kept elsewhere is, still gives a run a folder written below it. A
-test that starts a confined run in the checkout therefore points `jclaw.workspace.path` or `Play.applicationPath` at a
-stand-in.
+real path and as it is written, so a link in `app/` does not help, whether it leads to a project elsewhere or to an agent's
+own folder. One that leads to the workspaces folder itself, or to a folder that holds it, does: the path as written then
+goes through the workspaces folder too, and the run works in the same folder as by its usual name. What the workspaces
+folder holds is allowed, since that folder lies in JClaw's own on an ordinary install: each agent's coding folder, a
+subagent's run in its parent's workspace, and a link from there to a project elsewhere. Where the workspaces folder itself
+is or holds a program folder, it allows nothing in that one. The reason says to point `acp.workdir` at another folder or to
+clear it. A hidden folder outside the program folders, as a backup folder kept elsewhere is, still gives a run a folder
+written below it. A test that starts a confined run in the checkout therefore points `jclaw.workspace.path` or
+`Play.applicationPath` at a stand-in.
 
 **A refused run leaves no folder behind.** `CodingRunFolders.open` follows the links on the way to a run's folder once, has
 `HarnessSandbox.refuseBeforeFolderIsMade` judge a confined run at that path (where the folder and the harness's state lead,

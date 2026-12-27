@@ -495,7 +495,7 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
 
     /** The run is refused its folder by the path it was given too: a link there leads elsewhere only for now. */
     @Test
-    void aFolderWrittenInsideJClawsProgramIsRefusedWhereverALinkThereLeads() throws Exception {
+    void aFolderWrittenInsideJClawsProgramIsRefusedUnlessItsPathGoesThroughTheWorkspacesFolder() throws Exception {
         var workspaces = jclaw.resolve("workspace");
         Play.configuration.setProperty(WORKSPACE_PATH_KEY, workspaces.toString());
         var project = Files.createDirectories(workspaces.resolve("agent/coding/project"));
@@ -506,6 +506,14 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
             assertRefusedInTheProgram(install.resolve("bin").resolve(link.getFileName()),
                     jclaw + " (links on the way: " + install + ", " + link + ")");
         }
+        var agent = Files.createSymbolicLink(jclaw.resolve("bin/agent"), workspaces.resolve("agent"));
+        assertRefusedInTheProgram(agent.resolve("coding/project"), jclaw + " (links on the way: " + agent + ")");
+
+        assumeASandbox();
+        holdingAHarness(project);
+        assertWorks(Files.createSymbolicLink(jclaw.resolve("bin/workspaces"), workspaces).resolve("agent/coding"), "project", project);
+        Files.delete(project.resolve("new.txt"));
+        assertWorks(Files.createSymbolicLink(jclaw.resolve("bin/install"), jclaw).resolve("workspace/agent/coding"), "project", project);
     }
 
     /** What lies in the workspaces folder is the agents' own only where that folder holds none of JClaw's program. */
