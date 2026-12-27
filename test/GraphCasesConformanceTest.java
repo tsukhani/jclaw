@@ -428,7 +428,8 @@ class GraphCasesConformanceTest extends UnitTest {
         var id = named.get("id").getAsString();
         named.addProperty("text", "Avery" + named.get("text").getAsString().substring(OWNER.length()));
         entity(named, 0).addProperty("mention", "Avery");
-        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.parse(root.toString(), SCHEMA));
+        var edited = root.toString();
+        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.parse(edited, SCHEMA));
         assertTrue(e.getMessage().startsWith("case " + id + ": "), e.getMessage());
         assertTrue(e.getMessage().contains("'Avery'"), e.getMessage());
 
@@ -471,7 +472,8 @@ class GraphCasesConformanceTest extends UnitTest {
             }
         }
         assertNotNull(id, "harborlight recurs");
-        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.parse(root.toString(), SCHEMA));
+        var edited = root.toString();
+        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.parse(edited, SCHEMA));
         assertTrue(e.getMessage().startsWith("case " + id + ": "), e.getMessage());
         assertTrue(e.getMessage().contains("'harborlight' is typed Project here and Organization elsewhere"),
                 e.getMessage());
@@ -517,7 +519,8 @@ class GraphCasesConformanceTest extends UnitTest {
         var cases = root.getAsJsonArray("cases");
         var id = cases.get(0).getAsJsonObject().get("id").getAsString();
         cases.get(1).getAsJsonObject().addProperty("id", id);
-        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.parse(root.toString(), SCHEMA));
+        var edited = root.toString();
+        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.parse(edited, SCHEMA));
         assertEquals("case " + id + ": duplicate id", e.getMessage());
     }
 
@@ -562,7 +565,8 @@ class GraphCasesConformanceTest extends UnitTest {
     private static void assertRootRefused(Consumer<JsonObject> edit, String expected) throws Exception {
         var root = JsonParser.parseString(tracked()).getAsJsonObject();
         edit.accept(root);
-        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.parse(root.toString(), SCHEMA));
+        var edited = root.toString();
+        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.parse(edited, SCHEMA));
         assertEquals(expected, e.getMessage());
     }
 
@@ -693,8 +697,9 @@ class GraphCasesConformanceTest extends UnitTest {
         };
         var c = parsed("c132", aboutOwner);
         assertNull(guestViolation(c), "a guest-about-owner case may name the operator");
-        var e = assertThrows(IllegalArgumentException.class, () -> parseEdited("c132", aboutOwner.andThen(o -> relation(o,
-                o.getAsJsonArray("relations").size() - 1).addProperty("status", "holds"))));
+        var asserted = aboutOwner.andThen(o -> relation(o, o.getAsJsonArray("relations").size() - 1)
+                .addProperty("status", "holds"));
+        var e = assertThrows(IllegalArgumentException.class, () -> parseEdited("c132", asserted));
         assertTrue(e.getMessage().contains("must be unasserted"), e.getMessage());
         var plain = new Case(c.id(), List.of(GraphCases.GUEST), c.text(), c.entities(), c.relations(), c.negatives());
         assertEquals(c.id() + ": a guest case has no operator", guestViolation(plain), "a plain guest case still may not");
@@ -706,7 +711,8 @@ class GraphCasesConformanceTest extends UnitTest {
         var first = root.getAsJsonArray("cases").get(0).getAsJsonObject();
         assertEquals("c001", first.get("id").getAsString(), "the edits assume the first committed case");
         edit.accept(first);
-        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.parse(root.toString(), SCHEMA));
+        var edited = root.toString();
+        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.parse(edited, SCHEMA));
         assertTrue(e.getMessage().startsWith("case c001: "), e.getMessage());
         assertTrue(e.getMessage().contains(expected), e.getMessage());
     }

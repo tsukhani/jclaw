@@ -561,9 +561,12 @@ class LlmActionableErrorTest extends UnitTest {
 
     private static LlmException failureUnder(Interceptor transport) {
         var client = new OkHttpClient.Builder().addInterceptor(transport).build();
-        return HttpFactories.callWith(client, () -> assertThrows(LlmException.class,
-                () -> provider().chat(PINNED_MODEL, List.of(ChatMessage.user("hi")),
-                        List.of(), 16, null, "test")));
+        var messages = List.of(ChatMessage.user("hi"));
+        return HttpFactories.callWith(client, () -> {
+            var provider = provider();
+            return assertThrows(LlmException.class,
+                    () -> provider.chat(PINNED_MODEL, messages, List.of(), 16, null, "test"));
+        });
     }
 
     private static Failure remedyOf(Attempted attempted) {

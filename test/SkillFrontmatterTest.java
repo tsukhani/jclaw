@@ -188,7 +188,8 @@ class SkillFrontmatterTest extends UnitTest {
     void aListEntryThatIsNotOneWordIsRefused() {
         var frontmatter = SkillFrontmatter.empty();
 
-        var e = assertThrows(IllegalArgumentException.class, () -> frontmatter.setCommands(List.of("wacli", "x bash")));
+        var commands = List.of("wacli", "x bash");
+        var e = assertThrows(IllegalArgumentException.class, () -> frontmatter.setCommands(commands));
         assertEquals("jclaw-commands entry is not a single word: \"x bash\"", e.getMessage());
     }
 

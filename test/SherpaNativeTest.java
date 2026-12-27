@@ -141,8 +141,9 @@ class SherpaNativeTest extends UnitTest {
     void aChecksumMismatchInstallsNothing() throws IOException {
         var jar = jar(Map.of("sherpa-onnx/native/linux-x64/libsherpa-onnx-jni.so", "jni"));
         var wrong = new Build("linux-x64", URL, "0".repeat(64));
+        var client = serving(200, jar);
 
-        var e = assertThrows(UncheckedIOException.class, () -> HttpFactories.callWith(serving(200, jar), () -> download(wrong)));
+        var e = assertThrows(UncheckedIOException.class, () -> HttpFactories.callWith(client, () -> download(wrong)));
 
         assertTrue(e.getMessage().contains("checksum mismatch for " + URL), e.getMessage());
         assertEquals(List.of(), tree());
@@ -194,14 +195,16 @@ class SherpaNativeTest extends UnitTest {
 
     @Test
     void anHttpErrorOrAJarWithoutTheJniLibraryInstallsNothing() throws IOException {
+        var notFound = serving(404, new byte[0]);
         var http = assertThrows(UncheckedIOException.class,
-                () -> HttpFactories.callWith(serving(404, new byte[0]), () -> download(new Build("linux-x64", URL, "0".repeat(64)))));
+                () -> HttpFactories.callWith(notFound, () -> download(new Build("linux-x64", URL, "0".repeat(64)))));
         assertTrue(http.getMessage().contains("HTTP 404 fetching " + URL), http.getMessage());
         assertEquals(List.of(), tree());
 
         var noJni = jar(Map.of("sherpa-onnx/native/linux-x64/libonnxruntime.so", "onnxruntime"));
+        var servingNoJni = serving(200, noJni);
         var missing = assertThrows(UncheckedIOException.class,
-                () -> HttpFactories.callWith(serving(200, noJni), () -> download(new Build("linux-x64", URL, sha256(noJni)))));
+                () -> HttpFactories.callWith(servingNoJni, () -> download(new Build("linux-x64", URL, sha256(noJni)))));
         assertTrue(missing.getMessage().contains("sherpa-onnx/native/linux-x64/libsherpa-onnx-jni.so not found"), missing.getMessage());
         assertEquals(List.of(), tree());
     }

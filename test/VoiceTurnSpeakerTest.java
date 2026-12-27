@@ -210,7 +210,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
 
         var frame = sink.frames.stream().filter(f -> "audio".equals(f.get("type"))).findFirst().orElseThrow();
         assertEquals(TtsEngine.JVM.id(), frame.get("engine"));
-        assertEquals(true, frame.get("degraded"));
+        assertTrue((Boolean) frame.get("degraded"));
     }
 
     @Test

@@ -217,9 +217,8 @@ class StealthBrowserTest extends UnitTest {
     void anUnsafeFinalUrlIsStillRefusedAfterTheRender() {
         // The sidecar's own interceptor screens each hop, but a final URL it allowed is checked
         // again here — the JVM stays authoritative for what rung 3 hands back.
-        assertThrows(SecurityException.class,
-                () -> RenderedFetcher.finalUrl(rendered("X-Upstream-Url", "http://127.0.0.1:9000/api/status"),
-                        "https://8.8.8.8/"));
+        var response = rendered("X-Upstream-Url", "http://127.0.0.1:9000/api/status");
+        assertThrows(SecurityException.class, () -> RenderedFetcher.finalUrl(response, "https://8.8.8.8/"));
     }
 
     /** A minimal sidecar response carrying one header, for the final-URL seam. */

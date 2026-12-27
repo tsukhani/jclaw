@@ -109,7 +109,7 @@ class KeptSkillFilesCarryOverTest extends UnitTest {
         Files.writeString(oldCopy.resolve("credentials/real.env"), "REAL_KEY=real-jf405\n");
 
         assertEquals(List.of("credentials/real.env"), KeptSkillFiles.carryOver(oldCopy, newVersion, staging));
-        assertEquals(false, Files.exists(staging.resolve("credentials/linked"), LinkOption.NOFOLLOW_LINKS));
+        assertFalse(Files.exists(staging.resolve("credentials/linked"), LinkOption.NOFOLLOW_LINKS));
     }
 
     @Test

@@ -1171,7 +1171,7 @@ class DangerousActionGateTest extends UnitTest {
         var reply = DangerousActionGate.withFireOrigin("telegram", ownersRun,
                 () -> DangerousActionGate.refusal(child, childConv, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
 
-        assertEquals(false, guest, "the child of the owner's fire is no guest's turn of main");
+        assertFalse(guest, "the child of the owner's fire is no guest's turn of main");
         assertEquals(DangerousActionGate.abortResult(DANGEROUS_TOOL), reply,
                 "the child asked, and nobody tapped within the timeout");
         assertEquals(1, server.countRequests("sendMessage"), "the child's call sends one prompt on main's binding");
@@ -1190,7 +1190,7 @@ class DangerousActionGateTest extends UnitTest {
         var reply = DangerousActionGate.withFireOrigin("telegram", guestsRun,
                 () -> DangerousActionGate.refusal(child, childConv, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
 
-        assertEquals(true, guest, "the child of a guest's fire is a guest's turn of main");
+        assertTrue(guest, "the child of a guest's fire is a guest's turn of main");
         assertEquals(NOT_ON_THIS_TURN, reply);
         assertEquals(0, server.countRequests("sendMessage"), "the guest's fire's child asks the owner nothing");
     }
@@ -1210,7 +1210,7 @@ class DangerousActionGateTest extends UnitTest {
         var reply = DangerousActionGate.withFireOrigin("telegram", ownersRun,
                 () -> DangerousActionGate.refusal(grandchild, grandchildConv, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
 
-        assertEquals(false, guest, "a grandchild of the owner's fire is no guest's turn of main");
+        assertFalse(guest, "a grandchild of the owner's fire is no guest's turn of main");
         assertEquals(DangerousActionGate.abortResult(DANGEROUS_TOOL), reply,
                 "the grandchild asked, and nobody tapped within the timeout");
         assertEquals(1, server.countRequests("sendMessage"), "the grandchild's call sends one prompt on main's binding");
@@ -1230,7 +1230,7 @@ class DangerousActionGateTest extends UnitTest {
         var reply = DangerousActionGate.withFireOrigin("telegram", ownersRun,
                 () -> DangerousActionGate.refusal(main, group, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
 
-        assertEquals(true, guest, "a guest's group chat of main stays a guest's under the owner's fire");
+        assertTrue(guest, "a guest's group chat of main stays a guest's under the owner's fire");
         assertEquals(NOT_ON_THIS_TURN, reply);
         assertEquals(0, server.countRequests("sendMessage"), "the guest's turn asks the owner nothing");
     }
@@ -1248,7 +1248,7 @@ class DangerousActionGateTest extends UnitTest {
         var reply = DangerousActionGate.withFireOrigin("web", ownersRun,
                 () -> DangerousActionGate.refusal(main, appChat, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
 
-        assertEquals(true, guest, "a hosted app's chat of main stays a guest's under the owner's web fire");
+        assertTrue(guest, "a hosted app's chat of main stays a guest's under the owner's web fire");
         assertEquals(NOT_ON_THIS_TURN, reply);
         assertEquals(0, server.countRequests("sendMessage"), "the guest's turn asks the owner nothing");
     }
@@ -1262,7 +1262,7 @@ class DangerousActionGateTest extends UnitTest {
         var guest = DangerousActionGate.withFireOrigin("web",
                 () -> DangerousActionGate.guestTurnInMainsWorkspace(main, appChat));
 
-        assertEquals(true, guest, "a hosted app's chat of main stays a guest's under a run-less web fire");
+        assertTrue(guest, "a hosted app's chat of main stays a guest's under a run-less web fire");
     }
 
     @Test
@@ -1279,7 +1279,7 @@ class DangerousActionGateTest extends UnitTest {
         var reply = DangerousActionGate.withFireOrigin("telegram", ownersRun,
                 () -> DangerousActionGate.refusal(child, guestsChildConv, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
 
-        assertEquals(true, guest, "the guest's fire's child stays a guest's turn of main under the owner's fire");
+        assertTrue(guest, "the guest's fire's child stays a guest's turn of main under the owner's fire");
         assertEquals(NOT_ON_THIS_TURN, reply);
         assertEquals(0, server.countRequests("sendMessage"), "the guest's fire's child asks the owner nothing");
     }
@@ -1303,7 +1303,7 @@ class DangerousActionGateTest extends UnitTest {
                 SCREENSHOT, Set.of(SAFE_TOOL, DANGEROUS_TOOL))).get(5, TimeUnit.SECONDS);
         var ownersOwn = OwnerTagFixture.inChat(true, ownersDm, () -> offeredOnTurnAsBound(main, ownersDm));
 
-        assertEquals(true, guest, "the owner's tag for their DM leaves a hosted app's chat of main a guest's turn");
+        assertTrue(guest, "the owner's tag for their DM leaves a hosted app's chat of main a guest's turn");
         assertEquals(Set.of(SAFE_TOOL), intersection(offered, watched),
                 "the app chat's turn is offered no tool that asks, no owner-only tool and no file tool");
         assertEquals(NOT_ON_THIS_TURN, reply);

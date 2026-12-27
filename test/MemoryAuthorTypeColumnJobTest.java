@@ -27,12 +27,9 @@ class MemoryAuthorTypeColumnJobTest extends UnitTest {
                 s.execute("CREATE TABLE memory (id BIGINT PRIMARY KEY, "
                         + "author_type ENUM('HUMAN_TURN','AGENT_SYNTHESIZED','CONSOLIDATION_DERIVED'))");
                 insert(s, 1, "HUMAN_TURN");
-                try {
-                    insert(s, 2, "GUEST_TURN");
-                    fail("the ENUM fixture must reject GUEST_TURN, or this test proves nothing");
-                } catch (SQLException _) {
-                    // the production failure, reproduced
-                }
+                // The production failure, reproduced.
+                assertThrows(SQLException.class, () -> insert(s, 2, "GUEST_TURN"),
+                        "the ENUM fixture must reject GUEST_TURN, or this test proves nothing");
             }
 
             assertTrue(MemoryAuthorTypeColumnJob.widen(conn));

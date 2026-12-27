@@ -726,9 +726,9 @@ class BackgroundTurnStreamingTest extends UnitTest {
         var convo = seedConversation("web");
         seedRequest(convo, ANNOUNCE);
 
-        var thrown = assertThrows(RunCancelledException.class, () -> SubagentRegistry.runAs(
-                new SubagentRegistry.RunScope(-1L, new AtomicBoolean(true)),
-                () -> AgentRunner.runYieldResume(convo.agent, convo)));
+        var killed = new SubagentRegistry.RunScope(-1L, new AtomicBoolean(true));
+        var thrown = assertThrows(RunCancelledException.class,
+                () -> SubagentRegistry.runAs(killed, () -> AgentRunner.runYieldResume(convo.agent, convo)));
 
         assertEquals("Subagent run -1 canceled by operator", thrown.getMessage());
         assertEquals(0, bodies.size());

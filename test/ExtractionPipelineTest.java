@@ -1312,7 +1312,8 @@ class ExtractionPipelineTest extends UnitTest {
                 "every option, lexically sorted");
         assertEquals(0.9, harborlight.probabilities().get("Organization"), 1e-9);
         assertEquals(0.1 / (options.size() - 1), harborlight.probabilities().get("Person"), 1e-9);
-        assertThrows(UnsupportedOperationException.class, () -> harborlight.probabilities().put("Person", 1.0));
+        var probabilities = harborlight.probabilities();
+        assertThrows(UnsupportedOperationException.class, () -> probabilities.put("Person", 1.0));
 
         var operator = run.decisions().getFirst();
         assertTrue(operator.operator());

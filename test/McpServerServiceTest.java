@@ -82,18 +82,17 @@ class McpServerServiceTest extends TransactionalUnitTest {
     }
 
     @AfterEach
-    void releaseSandbox() {
-        ShellSandboxDefaults.reset();
-    }
-
-    @AfterEach
     void tearDown() throws Exception {
-        McpConnectionManager.shutdown();
-        EventLogger.clear();
-        McpConnectionManager.setBackoff(1_000, 30_000);
-        McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofMinutes(2));
-        if (fixturePath != null) Files.deleteIfExists(fixturePath);
-        ToolRegistryFixture.release();
+        try {
+            McpConnectionManager.shutdown();
+            EventLogger.clear();
+            McpConnectionManager.setBackoff(1_000, 30_000);
+            McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofMinutes(2));
+            if (fixturePath != null) Files.deleteIfExists(fixturePath);
+            ToolRegistryFixture.release();
+        } finally {
+            ShellSandboxDefaults.reset();
+        }
     }
 
     @Test

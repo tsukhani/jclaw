@@ -180,8 +180,8 @@ class UpgradeServiceTest extends UnitTest {
             throw new IllegalStateException("no such file: jclaw.sh");
         };
 
-        var thrown = assertThrows(IllegalStateException.class,
-                () -> UpgradeService.handOff(UpgradeService.plan("1.0.40")));
+        var plan = UpgradeService.plan("1.0.40");
+        var thrown = assertThrows(IllegalStateException.class, () -> UpgradeService.handOff(plan));
 
         assertEquals("no such file: jclaw.sh", thrown.getMessage());
         assertEquals(List.of(), SystemEvents.allForTest(), "JClaw stays up, so no boot reports it");
@@ -189,8 +189,8 @@ class UpgradeServiceTest extends UnitTest {
 
     @Test
     void anUpgradeHandOffWithoutTheStubIsRefusedInTestModeAndRecordsNothing() {
-        var thrown = assertThrows(IllegalStateException.class,
-                () -> UpgradeService.handOff(UpgradeService.plan("1.0.40")));
+        var plan = UpgradeService.plan("1.0.40");
+        var thrown = assertThrows(IllegalStateException.class, () -> UpgradeService.handOff(plan));
 
         assertEquals("Refusing to spawn the upgrade helper in test mode without spawnerForTest", thrown.getMessage());
         assertEquals(List.of(), SystemEvents.allForTest());

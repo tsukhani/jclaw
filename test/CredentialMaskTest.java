@@ -171,7 +171,7 @@ class CredentialMaskTest extends UnitTest {
         var refused = ToolErrorTemplates.render(ToolErrorTemplates.fsMaskInWrite("'config.env'"));
         ToolRegistryFixture.withTools(List.of(new FileSystemTools()), () -> {
             var read = ToolRegistry.execute("filesystem", "{\"action\":\"readFile\",\"path\":\"config.env\"}", agent);
-            assertEquals(true, read.contains("API_KEY=[masked: DEMO_API_KEY]"), read);
+            assertTrue(read.contains("API_KEY=[masked: DEMO_API_KEY]"), read);
 
             var writeBack = new JsonObject();
             writeBack.addProperty("action", "writeFile");
@@ -197,7 +197,7 @@ class CredentialMaskTest extends UnitTest {
 
             var edit = "{\"action\":\"editFile\",\"path\":\"config.env\",\"edits\":[{\"oldText\":\"MODE=fast\","
                     + "\"newText\":\"MODE=slow\"}]}";
-            assertEquals(false, ToolRegistry.execute("filesystem", edit, agent).startsWith(refused));
+            assertFalse(ToolRegistry.execute("filesystem", edit, agent).startsWith(refused));
             assertEquals("API_KEY=" + SECRET + "\nMODE=slow\n", Files.readString(file), "the edit kept the key");
         });
     }
@@ -262,12 +262,12 @@ class CredentialMaskTest extends UnitTest {
         try {
             ToolRegistryFixture.withTools(List.of(new FileSystemTools(), new ShellExecTool(), echo, thrower), () -> {
                 var read = ToolRegistry.execute("filesystem", "{\"action\":\"readFile\",\"path\":\"leak.txt\"}", agent);
-                assertEquals(true, read.contains("copied token [masked: DEMO_API_KEY] and key [masked: " + providerKey + "]"), read);
-                assertEquals(false, read.contains(SECRET), read);
+                assertTrue(read.contains("copied token [masked: DEMO_API_KEY] and key [masked: " + providerKey + "]"), read);
+                assertFalse(read.contains(SECRET), read);
 
                 var shell = ToolRegistry.execute("exec", "{\"command\":\"cat leak.txt\"}", agent);
-                assertEquals(true, shell.contains("copied token [masked: DEMO_API_KEY] and key [masked: " + providerKey + "]"), shell);
-                assertEquals(false, shell.contains(SECRET), shell);
+                assertTrue(shell.contains("copied token [masked: DEMO_API_KEY] and key [masked: " + providerKey + "]"), shell);
+                assertFalse(shell.contains(SECRET), shell);
 
                 var rich = ToolRegistry.executeRich("jf361_echo", "{}", agent, null);
                 assertEquals("page says [masked: DEMO_API_KEY]", rich.text());

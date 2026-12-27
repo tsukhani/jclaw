@@ -375,11 +375,8 @@ class DoomedTransactionPluginTest extends FunctionalTest {
     }
 
     private static void doomWithACaughtDatabaseError() {
-        try {
-            JPA.em().createNativeQuery("SELECT * FROM jf1084_no_such_table").getResultList();
-            fail("control: the query must fail inside the database");
-        } catch (PersistenceException _) {
-            // Caught and carried on from, as the code this guards against does.
-        }
+        var query = JPA.em().createNativeQuery("SELECT * FROM jf1084_no_such_table");
+        // Caught and carried on from, as the code this guards against does.
+        assertThrows(PersistenceException.class, query::getResultList, "control: the query must fail inside the database");
     }
 }

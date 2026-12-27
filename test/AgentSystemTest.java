@@ -168,13 +168,13 @@ class AgentSystemTest extends TransactionalUnitTest {
     }
 
     @Test
-    void mainAgentWorkspaceSeedFillsMissingFiles() {
+    void mainAgentWorkspaceSeedFillsMissingFiles() throws IOException {
         // createWorkspace must still populate any file that's missing on disk,
         // so a file accidentally deleted post-boot gets recreated with the
         // Java-literal fallback on the next seed pass.
         AgentService.create("main", "openrouter", "gpt-4.1");
         var bootstrap = AgentService.workspacePath("main").resolve("BOOTSTRAP.md");
-        try { Files.deleteIfExists(bootstrap); } catch (IOException e) { fail(e); }
+        Files.deleteIfExists(bootstrap);
         assertFalse(Files.exists(bootstrap), "precondition: BOOTSTRAP.md is absent");
 
         AgentService.createWorkspace("main");
@@ -190,22 +190,20 @@ class AgentSystemTest extends TransactionalUnitTest {
     // --- SkillLoader tests ---
 
     @Test
-    void loadSkillsFromFilesystem() {
+    void loadSkillsFromFilesystem() throws IOException {
         AgentService.create("skill-agent", "openrouter", "gpt-4.1");
 
         // Create a skill file in the agent's workspace
         var skillDir = AgentService.workspacePath("skill-agent").resolve("skills").resolve("coding");
-        try {
-            Files.createDirectories(skillDir);
-            Files.writeString(skillDir.resolve("SKILL.md"), """
-                    ---
-                    name: coding
-                    description: Help with writing and reviewing code
-                    ---
-                    # Coding Skill
-                    Follow best practices when writing code.
-                    """);
-        } catch (IOException e) { fail(e); }
+        Files.createDirectories(skillDir);
+        Files.writeString(skillDir.resolve("SKILL.md"), """
+                ---
+                name: coding
+                description: Help with writing and reviewing code
+                ---
+                # Coding Skill
+                Follow best practices when writing code.
+                """);
 
         SkillLoader.clearCache();
         var skills = SkillLoader.loadSkills("skill-agent");
@@ -257,21 +255,19 @@ class AgentSystemTest extends TransactionalUnitTest {
     }
 
     @Test
-    void formatSkillsXmlContainsSkillData() {
+    void formatSkillsXmlContainsSkillData() throws IOException {
         AgentService.create("xml-agent", "openrouter", "gpt-4.1");
 
         // Create a skill file in the agent's workspace
         var skillDir = AgentService.workspacePath("xml-agent").resolve("skills").resolve("research");
-        try {
-            Files.createDirectories(skillDir);
-            Files.writeString(skillDir.resolve("SKILL.md"), """
-                    ---
-                    name: research
-                    description: Deep web research with citations
-                    ---
-                    Research instructions here.
-                    """);
-        } catch (IOException e) { fail(e); }
+        Files.createDirectories(skillDir);
+        Files.writeString(skillDir.resolve("SKILL.md"), """
+                ---
+                name: research
+                description: Deep web research with citations
+                ---
+                Research instructions here.
+                """);
 
         SkillLoader.clearCache();
         var skills = SkillLoader.loadSkills("xml-agent");

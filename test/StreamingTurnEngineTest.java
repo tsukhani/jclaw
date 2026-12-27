@@ -227,8 +227,9 @@ class StreamingTurnEngineTest extends UnitTest {
         var cb = new AgentRunner.StreamingCallbacks(_ -> { throw new StackOverflowError(); }, _ -> { }, _ -> { },
                 _ -> { }, _ -> { }, _ -> { }, told::set, () -> { });
 
+        var acquire = acquire();
         var thrown = assertThrows(StackOverflowError.class, () -> AgentRunner.runStreamingOnCallerThread(convo.agent,
-                convo, "Hi", null, acquire(), cb, false, null));
+                convo, "Hi", null, acquire, cb, false, null));
 
         assertEquals("java.lang.StackOverflowError", told.get().getMessage());
         assertSame(thrown, told.get().getCause());

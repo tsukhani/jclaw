@@ -267,7 +267,8 @@ class McpStdioTransportTest extends UnitTest {
         try (var transport = newTransport();
              var client = new McpClient("fixture", transport, "0", Duration.ofSeconds(10), Duration.ofMillis(300))) {
             client.connect();
-            var ex = assertThrows(McpException.class, () -> client.callTool("hang", new JsonObject()));
+            var noArgs = new JsonObject();
+            var ex = assertThrows(McpException.class, () -> client.callTool("hang", noArgs));
             assertTrue(ex.getMessage().contains("timed out"), ex.getMessage());
             // The fixture reports the cancellations it received; the stdio pipe keeps them in order.
             var seen = JsonParser.parseString(client.callTool("cancelled", new JsonObject()).content()).getAsJsonArray();

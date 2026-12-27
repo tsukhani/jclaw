@@ -113,13 +113,12 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     }
 
     @AfterEach
-    void releaseSandbox() {
-        ShellSandboxDefaults.reset();
-    }
-
-    @AfterEach
     void tearDown() {
-        McpConnectionManager.shutdown();
+        try {
+            McpConnectionManager.shutdown();
+        } finally {
+            ShellSandboxDefaults.reset();
+        }
     }
 
     // ==================== auth ====================

@@ -115,17 +115,16 @@ class McpTaskActionFenceTest extends TransactionalUnitTest {
     }
 
     @AfterEach
-    void releaseSandbox() {
-        ShellSandboxDefaults.reset();
-    }
-
-    @AfterEach
     void tearDown() {
-        McpConnectionManager.shutdown();
-        CircuitBreakers.remove("mcp:" + SERVER);
-        McpConnectionManager.setBackoff(1_000, 30_000);
-        McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofMinutes(2));
-        ToolRegistryFixture.release();
+        try {
+            McpConnectionManager.shutdown();
+            CircuitBreakers.remove("mcp:" + SERVER);
+            McpConnectionManager.setBackoff(1_000, 30_000);
+            McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofMinutes(2));
+            ToolRegistryFixture.release();
+        } finally {
+            ShellSandboxDefaults.reset();
+        }
     }
 
     private static final String NARROWED = "[\"" + HANDLE + "/search_messages\",\"" + HANDLE + "/label_message\"]";

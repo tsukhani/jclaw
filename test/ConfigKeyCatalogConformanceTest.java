@@ -561,7 +561,7 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
         var template = VUE_SCRIPT.matcher(src).replaceAll("").replaceAll("<!--[\\s\\S]*?-->", "");
         var expression = VUE_EXPRESSION.matcher(template);
         while (expression.find()) {
-            scripts.append(expression.group(1) != null ? expression.group(1) : expression.group(2)).append('\n');
+            scripts.append(expression.group(expression.group(1) == null ? 2 : 1)).append('\n');
         }
         return lex(path, "", scripts.toString(), true);
     }

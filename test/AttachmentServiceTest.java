@@ -243,7 +243,8 @@ class AttachmentServiceTest extends TransactionalUnitTest {
         // As save() marks it, or the fork writes no change of it; save() itself would flush at once.
         conversation.willBeSaved = true;
 
-        assertThrows(RollbackException.class, () -> JPA.em().getTransaction().commit());
+        var transaction = JPA.em().getTransaction();
+        assertThrows(RollbackException.class, transaction::commit);
         JPA.em().clear();
         JPA.em().getTransaction().begin();
 

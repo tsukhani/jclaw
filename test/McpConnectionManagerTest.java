@@ -164,21 +164,20 @@ class McpConnectionManagerTest extends UnitTest {
     }
 
     @AfterEach
-    void releaseSandbox() {
-        ShellSandboxDefaults.reset();
-    }
-
-    @AfterEach
     void tearDown() throws Exception {
-        McpConnectionManager.shutdown();
-        EventLogger.clear();
-        // Restore the production backoff + first-attempt-timeout numbers so
-        // any later test isn't perturbed (JCLAW-288 added the timeout knob).
-        McpConnectionManager.setBackoff(1_000, 30_000);
-        McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofMinutes(2));
-        if (fixturePath != null) Files.deleteIfExists(fixturePath);
-        // Re-run native tool registration so the next test sees the canonical set.
-        ToolRegistryFixture.release();
+        try {
+            McpConnectionManager.shutdown();
+            EventLogger.clear();
+            // Restore the production backoff + first-attempt-timeout numbers so
+            // any later test isn't perturbed (JCLAW-288 added the timeout knob).
+            McpConnectionManager.setBackoff(1_000, 30_000);
+            McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofMinutes(2));
+            if (fixturePath != null) Files.deleteIfExists(fixturePath);
+            // Re-run native tool registration so the next test sees the canonical set.
+            ToolRegistryFixture.release();
+        } finally {
+            ShellSandboxDefaults.reset();
+        }
     }
 
     // ==================== shutdown ====================
@@ -1442,12 +1441,8 @@ class McpConnectionManagerTest extends UnitTest {
         AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> ProcessHandle.current().descendants()
                 .anyMatch(p -> p.info().commandLine().orElse("").contains(path.toString())));
         McpConnectionManager.stop("await-cancel");
-        try {
-            future.get(2, TimeUnit.SECONDS);
-            fail("future must complete with cancellation, not normally");
-        } catch (CancellationException _) {
-            // good
-        }
+        assertThrows(CancellationException.class, () -> future.get(2, TimeUnit.SECONDS),
+                "future must complete with cancellation, not normally");
     }
 
     @Test

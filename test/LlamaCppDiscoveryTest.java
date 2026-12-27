@@ -93,8 +93,8 @@ class LlamaCppDiscoveryTest extends UnitTest {
             var model = models.getFirst();
             assertEquals("qwen4-35b-a3b", model.get("id"));
             assertEquals(List.of("low", "high", "xhigh"), model.get("thinkingLevels"));
-            assertEquals(true, model.get("supportsThinking"));
-            assertEquals(true, model.get("thinkingDetectedFromProvider"),
+            assertTrue((Boolean) model.get("supportsThinking"));
+            assertTrue((Boolean) model.get("thinkingDetectedFromProvider"),
                     "the server said so, so adding the model saves thinking on");
         }
     }
@@ -277,8 +277,8 @@ class LlamaCppDiscoveryTest extends UnitTest {
                 if ("smollm2".equals(model.get("id"))) {
                     assertTrue(before.contains(model), "a model whose /props names no levels is stored as before: " + model);
                 } else {
-                    assertEquals(true, model.get("supportsThinking"));
-                    assertEquals(true, model.get("thinkingDetectedFromProvider"));
+                    assertTrue((Boolean) model.get("supportsThinking"));
+                    assertTrue((Boolean) model.get("thinkingDetectedFromProvider"));
                 }
             }
             assertEquals(List.of(), log.loads());

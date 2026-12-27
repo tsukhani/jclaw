@@ -60,7 +60,7 @@ class CertifierTest extends UnitTest {
     /** A grid passing every threshold at or above {@code lowest} and failing on the bound below it. */
     private static List<Point> passingDownTo(double lowest) {
         return GraphEvalScorer.THRESHOLDS.stream()
-                .map(t -> t >= lowest - 1e-9 ? point(t, 200, 0, 0.9) : point(t, 200, 40, 0.9)).toList();
+                .map(t -> point(t, 200, t >= lowest - 1e-9 ? 0 : 40, 0.9)).toList();
     }
 
     private static Walk walkDownTo(double lowest) {
@@ -107,7 +107,7 @@ class CertifierTest extends UnitTest {
     @Test
     void theWalkStopsAtTheFirstFailure() {
         var grid = GraphEvalScorer.THRESHOLDS.stream()
-                .map(t -> Math.abs(t - 0.70) < 1e-9 ? point(t, 200, 40, 0.9) : point(t, 200, 0, 0.9)).toList();
+                .map(t -> point(t, 200, Math.abs(t - 0.70) < 1e-9 ? 40 : 0, 0.9)).toList();
         var walk = Certifier.walk(grid, 0.5);
         assertEquals(0.75, walk.threshold());
         assertNull(walk.failure());
@@ -722,15 +722,15 @@ class CertifierTest extends UnitTest {
         assertEquals(List.of(new Sequencer.Needed(0, 130, 130), new Sequencer.Needed(1, 176, 176),
                 new Sequencer.Needed(2, 215, 215), new Sequencer.Needed(3, 251, 251),
                 new Sequencer.Needed(5, 317, 317)), terms.needed());
-        assertEquals(true, terms.reachable());
+        assertTrue(terms.reachable());
 
         var uses = requirement(s, "uses");
         assertEquals(130, uses.goldMemories());
-        assertEquals(true, uses.reachable(), "130 memories with gold reach the zero-wrong minimum");
+        assertTrue(uses.reachable(), "130 memories with gold reach the zero-wrong minimum");
         var kindOf = requirement(s, "kind_of");
         assertEquals(Sequencer.ON, gate(s, "kind_of").state());
         assertEquals(129, kindOf.goldMemories());
-        assertEquals(false, kindOf.reachable(), "129 do not");
+        assertFalse(kindOf.reachable(), "129 do not");
 
         var written = requirement(s, Sequencer.G_WRITTEN);
         assertEquals(CertificationSplit.SET_HELDOUT, written.set());
@@ -802,7 +802,7 @@ class CertifierTest extends UnitTest {
                 Sequencer.G_TRAP);
         assertEquals(order, c.requirements().stream().map(Sequencer.Requirement::name).toList());
         assertEquals(0, requirement(c, "a").writtenRecords(), "a cases run reads no live counts");
-        assertEquals(false, requirement(c, "a").reachable());
+        assertFalse(requirement(c, "a").reachable());
         assertEquals(100, requirement(c, Sequencer.G_TRAP).writtenRecords());
         assertEquals(0, requirement(c, Sequencer.G_WRITTEN).writtenRecords());
 
@@ -818,10 +818,10 @@ class CertifierTest extends UnitTest {
         assertEquals(400, a.writtenRecords());
         assertEquals(200, a.writingMemories());
         assertEquals(200, a.goldMemories());
-        assertEquals(true, a.reachable());
+        assertTrue(a.reachable());
         var b = requirement(h, "b");
         assertEquals(150, b.writingMemories());
-        assertEquals(true, b.reachable());
+        assertTrue(b.reachable());
         var all = new TreeMap<String, Double>();
         all.put("a", START);
         all.put("b", START);

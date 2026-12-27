@@ -175,7 +175,7 @@ class ScriptNodeTest extends UnitTest {
         assertTrue(during.get().active(), "Settings shows the download in flight");
         assertEquals(STEP, during.get().step());
         assertEquals(0, during.get().percent());
-        assertEquals(false, browserSetupDuring.get(), "the browser's setup, which installs Chromium, never began");
+        assertFalse(browserSetupDuring.get(), "the browser's setup, which installs Chromium, never began");
         var after = BrowserSetup.snapshot(progress);
         assertFalse(after.active());
         assertNull(after.step());

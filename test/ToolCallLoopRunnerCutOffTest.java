@@ -458,8 +458,8 @@ class ToolCallLoopRunnerCutOffTest extends TransactionalUnitTest {
 
     /** ToolRegistry's answer to arguments it cannot parse, with Gson's own parse error. */
     private static String malformedArgumentsResult() {
-        var parseError = assertThrows(JsonSyntaxException.class, () -> JsonParser.parseString(cutOffArguments()))
-                .getMessage();
+        var arguments = cutOffArguments();
+        var parseError = assertThrows(JsonSyntaxException.class, () -> JsonParser.parseString(arguments)).getMessage();
         return ("Error: Tool 'filesystem' received malformed arguments (likely truncated by the model's output "
                 + "token limit). Try breaking the task into smaller steps — for example, write large files in "
                 + "multiple smaller operations instead of one big call. Parse error: %s").formatted(parseError);

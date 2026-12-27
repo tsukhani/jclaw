@@ -97,6 +97,8 @@ class MainOnlyRoutesTest extends FunctionalTest {
     // class's rows reach an assertion.
     @BeforeEach
     void seed() {
+        // The restart route is in the table: a refusal that regressed must not reboot the suite's own JVM.
+        RestartService.spawnerForTest = plan -> fail("a refused caller reached the restart helper: " + plan.command());
         AuthFixture.seedAdminPassword("changeme");
         var name = "jf292-custom-" + UUID.randomUUID().toString().substring(0, 8);
         customAgentId = Tx.run(() -> {
@@ -111,18 +113,8 @@ class MainOnlyRoutesTest extends FunctionalTest {
     }
 
     @AfterEach
-    void dropCookieJar() {
+    void dropTheCookieJarAndTheRestartHelper() {
         clearCookies();
-    }
-
-    @BeforeEach
-    void stubTheRestartHelper() {
-        // The restart route is in the table: a refusal that regressed must not reboot the suite's own JVM.
-        RestartService.spawnerForTest = plan -> fail("a refused caller reached the restart helper: " + plan.command());
-    }
-
-    @AfterEach
-    void clearTheRestartHelper() {
         RestartService.spawnerForTest = null;
         RestartService.resetHandOffForTest();
     }

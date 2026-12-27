@@ -152,8 +152,11 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
     @Test
     void aToolCallReplyIsRetriedOnceWithoutToolsAndItsToolNeverRuns() throws Exception {
         var summaryCalls = new AtomicInteger();
-        startProviderBy(request -> !isSummary(request) ? text("Reply.")
-                : summaryCalls.incrementAndGet() == 1 ? toolCall() : text(SummaryFixture.asSummaryInJson("SUMMARY-AFTER-RETRY")));
+        startProviderBy(request -> {
+            if (!isSummary(request)) return text("Reply.");
+            return summaryCalls.incrementAndGet() == 1 ? toolCall()
+                    : text(SummaryFixture.asSummaryInJson("SUMMARY-AFTER-RETRY"));
+        });
         var agent = createAgent();
         var convo = ConversationService.create(agent, "web", "u-jf154-retry");
         seed(convo, 24, 32_000);

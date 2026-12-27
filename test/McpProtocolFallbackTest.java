@@ -142,20 +142,19 @@ class McpProtocolFallbackTest extends UnitTest {
     }
 
     @AfterEach
-    void releaseSandbox() {
-        ShellSandboxDefaults.reset();
-    }
-
-    @AfterEach
     void tearDown() throws Exception {
-        McpConnectionManager.failProtocolSwitchWritesForTest(false);
-        McpConnectionManager.failAllowlistSyncsForTest(false);
-        McpConnectionManager.shutdown();
-        EventLogger.clear();
-        McpConnectionManager.setBackoff(1_000, 30_000);
-        McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofMinutes(2));
-        for (var p : temps) Files.deleteIfExists(p);
-        ToolRegistryFixture.release();
+        try {
+            McpConnectionManager.failProtocolSwitchWritesForTest(false);
+            McpConnectionManager.failAllowlistSyncsForTest(false);
+            McpConnectionManager.shutdown();
+            EventLogger.clear();
+            McpConnectionManager.setBackoff(1_000, 30_000);
+            McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofMinutes(2));
+            for (var p : temps) Files.deleteIfExists(p);
+            ToolRegistryFixture.release();
+        } finally {
+            ShellSandboxDefaults.reset();
+        }
     }
 
     // ==================== the setting ====================
@@ -266,9 +265,10 @@ class McpProtocolFallbackTest extends UnitTest {
 
         var events = new AtomicReference<List<EventLogger.Captured>>();
         var thrown = new AtomicReference<McpException>();
+        var noArgs = new JsonObject();
         var alerts = OperatorAlerts.captureMcpAlertsForTest(() -> events.set(protocolEvents("mismatch", () ->
                 thrown.set(assertThrows(McpException.class,
-                        () -> McpConnectionManager.callTool("mismatch", "mismatch", new JsonObject()))))));
+                        () -> McpConnectionManager.callTool("mismatch", "mismatch", noArgs))))));
 
         assertTrue(thrown.get().getMessage().contains("try it again"), thrown.get().getMessage());
         assertTrue(thrown.get().getMessage().contains("switched it to the Handshake protocol"), thrown.get().getMessage());
@@ -287,10 +287,10 @@ class McpProtocolFallbackTest extends UnitTest {
         await(() -> "2026-07-28".equals(column(server.id, "protocolVersion")),
                 "precondition: the connect stored its version");
 
+        var noArgs = new JsonObject();
         var before = realNow();
         var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
-            assertThrows(McpException.class,
-                    () -> McpConnectionManager.callTool("rolledback", "mismatch", new JsonObject()));
+            assertThrows(McpException.class, () -> McpConnectionManager.callTool("rolledback", "mismatch", noArgs));
             throw new IllegalStateException("the caller's transaction rolls back");
         }));
         var after = realNow();
@@ -312,11 +312,12 @@ class McpProtocolFallbackTest extends UnitTest {
         var t0 = Instant.parse("2026-01-02T03:04:05Z");
         var clock = Clock.fixed(t0, ZoneOffset.UTC);
 
+        var noArgs = new JsonObject();
         AppClock.runWith(clock, () -> assertThrows(McpException.class,
-                () -> McpConnectionManager.callTool("plain", "mismatch", new JsonObject())));
+                () -> McpConnectionManager.callTool("plain", "mismatch", noArgs)));
         var before = realNow();
         AppClock.runWith(clock, () -> Tx.run(() -> assertThrows(McpException.class,
-                () -> McpConnectionManager.callTool("held", "mismatch", new JsonObject()))));
+                () -> McpConnectionManager.callTool("held", "mismatch", noArgs))));
         var after = realNow();
 
         assertEquals("HANDSHAKE", column(plain.id, "protocol"));
@@ -354,8 +355,8 @@ class McpProtocolFallbackTest extends UnitTest {
             logged = EventLogger.captureMatchingForTest(
                     e -> e.category().equals("MCP_TOOL_REGISTER") && e.message().contains("'" + name + "'"),
                     _ -> Tx.run(() -> {
-                        assertThrows(McpException.class,
-                                () -> McpConnectionManager.callTool(name, "mismatch", new JsonObject()));
+                        var noArgs = new JsonObject();
+                        assertThrows(McpException.class, () -> McpConnectionManager.callTool(name, "mismatch", noArgs));
                         ConfigService.set(callersKey, "kept");
                     }));
         } finally {
@@ -388,8 +389,9 @@ class McpProtocolFallbackTest extends UnitTest {
             alerts = OperatorAlerts.captureMcpAlertsForTest(() -> logged.set(EventLogger.captureMatchingForTest(
                     e -> e.category().equals("MCP_CONNECT") && e.message().contains("'" + name + "'"),
                     _ -> {
+                        var noArgs = new JsonObject();
                         Runnable call = () -> thrown.set(assertThrows(McpException.class,
-                                () -> McpConnectionManager.callTool(name, "mismatch", new JsonObject())));
+                                () -> McpConnectionManager.callTool(name, "mismatch", noArgs)));
                         if (inCallersTransaction) Tx.run(call);
                         else call.run();
                     })));
@@ -423,8 +425,9 @@ class McpProtocolFallbackTest extends UnitTest {
         var messages = new CopyOnWriteArrayList<String>();
         var calls = new ArrayList<Thread>();
         for (var i = 0; i < 2; i++) {
+            var noArgs = new JsonObject();
             calls.add(Thread.ofVirtual().start(() -> messages.add(assertThrows(McpException.class,
-                    () -> McpConnectionManager.callTool("replaced", "mismatch-pair", new JsonObject())).getMessage())));
+                    () -> McpConnectionManager.callTool("replaced", "mismatch-pair", noArgs)).getMessage())));
         }
         for (var t : calls) t.join(TimeUnit.SECONDS.toMillis(20));
 
@@ -453,8 +456,9 @@ class McpProtocolFallbackTest extends UnitTest {
         var answer = new AtomicReference<String>();
         var lines = new AtomicReference<List<String>>();
         var alerts = OperatorAlerts.captureMcpAlertsForTest(() -> lines.set(serverLines(name, () -> {
+            var noArgs = new JsonObject();
             var call = CompletableFuture.supplyAsync(() -> assertThrows(McpException.class,
-                            () -> McpConnectionManager.callTool(name, "mismatch", new JsonObject())).getMessage(),
+                            () -> McpConnectionManager.callTool(name, "mismatch", noArgs)).getMessage(),
                     task -> Thread.ofVirtual().start(task));
             await(() -> processes().size() == 2 && processes().getLast().methods().getFirst().equals("initialize"),
                     "the refused call opened its handshake");
@@ -565,7 +569,8 @@ class McpProtocolFallbackTest extends UnitTest {
         McpConnectionManager.connect(server);
         awaitState("needs", McpServer.Status.CONNECTED);
 
-        var ex = assertThrows(McpException.class, () -> McpConnectionManager.callTool("needs", "needs", new JsonObject()));
+        var noArgs = new JsonObject();
+        var ex = assertThrows(McpException.class, () -> McpConnectionManager.callTool("needs", "needs", noArgs));
 
         assertTrue(ex.getMessage().contains("elicitation"), ex.getMessage());
         assertEquals("modern:echo", McpConnectionManager.callTool("needs", "echo", new JsonObject()).content());
@@ -630,13 +635,14 @@ class McpProtocolFallbackTest extends UnitTest {
             assertEquals("modern", McpConnectionManager.callTool("rollback", "t", new JsonObject()).content());
 
             // A 400 carrying a standard code answers that one request.
-            var bad = assertThrows(McpException.class, () -> McpConnectionManager.callTool("rollback", "bad", new JsonObject()));
+            var noArgs = new JsonObject();
+            var bad = assertThrows(McpException.class, () -> McpConnectionManager.callTool("rollback", "bad", noArgs));
             assertEquals(-32602, bad.code());
             assertEquals("modern", McpConnectionManager.callTool("rollback", "t", new JsonObject()).content());
             assertFalse(methods.contains("initialize"));
 
             modernOn.set(false);
-            assertThrows(McpException.class, () -> McpConnectionManager.callTool("rollback", "t", new JsonObject()));
+            assertThrows(McpException.class, () -> McpConnectionManager.callTool("rollback", "t", noArgs));
             await(() -> methods.contains("initialize")
                     && McpConnectionManager.status("rollback") == McpServer.Status.CONNECTED, "the era is detected again");
             assertEquals("handshake", McpConnectionManager.callTool("rollback", "t", new JsonObject()).content());

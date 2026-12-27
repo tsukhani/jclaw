@@ -361,7 +361,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
 
     @Test
     void aFireThatOpensItsRunWhileItsAgentIsBeingDeletedStopsAtItsNextCheckOnceTheDeleteCommits() {
-        script = n -> n == 1 ? toolCall(n, WAIT, "{}") : toolCall(n, SNAP, "{}");
+        script = n -> toolCall(n, n == 1 ? WAIT : SNAP, "{}");
         var task = task();
         var workspace = AgentService.workspacePath(agent.name);
         var opened = new AtomicReference<@Nullable OpenedFire>();
@@ -387,7 +387,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
 
     @Test
     void aFireThatOpensItsRunWhileItsTaskIsBeingDeletedStopsAtItsNextCheckOnceTheDeleteCommits() {
-        script = n -> n == 1 ? toolCall(n, WAIT, "{}") : toolCall(n, SNAP, "{}");
+        script = n -> toolCall(n, n == 1 ? WAIT : SNAP, "{}");
         var task = task();
         var opened = new AtomicReference<@Nullable OpenedFire>();
         // The delete takes its schedule away between deleting the task's runs and the task.
@@ -474,7 +474,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         }
 
         // A read before the fire can be found and canceled would miss a delete that commits between the two.
-        assertEquals(true, inFlight.get(), "the run was read before the fire was registered");
+        assertTrue(inFlight.get(), "the run was read before the fire was registered");
         assertEquals(List.of(), requests);
         assertEquals(1, logged.size(), logged.toString());
         assertEquals("WARN", logged.getFirst().level());
@@ -586,7 +586,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
 
     @Test
     void anAgentsDeleteThatCannotReadWhichFiresLostTheirRunStillCancelsItsAgentsAndRemovesTheWorkspace() {
-        script = n -> n == 1 ? toolCall(n, WAIT, "{}") : toolCall(n, SNAP, "{}");
+        script = n -> toolCall(n, n == 1 ? WAIT : SNAP, "{}");
         var child = subagent();
         var other = otherAgent();
         var childsRun = runningRunOf(child.id);
@@ -625,7 +625,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
 
     @Test
     void aTasksDeleteThatCannotReadWhichFiresLostTheirRunStillCancelsItsOwnAndNoOtherTasks() {
-        script = n -> n == 1 ? toolCall(n, WAIT, "{}") : toolCall(n, SNAP, "{}");
+        script = n -> toolCall(n, n == 1 ? WAIT : SNAP, "{}");
         var otherTasksRun = runningRunOf(agent.id);
         var task = task();
         var fire = fire(task);

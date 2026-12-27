@@ -169,7 +169,7 @@ class AnthropicMessagesWireTest extends UnitTest {
                  {"type":"text","text":"Let me check."},
                  {"type":"tool_use","id":"toolu_1","name":"lookup","input":{"q":"x"}}]"""),
                 json(acc.providerContent().blocks()));
-        assertEquals(true, json(bodies.getFirst()).getAsJsonObject().get("stream").getAsBoolean());
+        assertTrue(json(bodies.getFirst()).getAsJsonObject().get("stream").getAsBoolean());
     }
 
     @Test

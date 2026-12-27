@@ -676,7 +676,7 @@ class BackgroundCompletionTest extends UnitTest {
             try {
                 AppClock.runWith(Clock.fixed(takenAt, ZoneOffset.UTC), () -> Tx.run(() -> {
                     try {
-                        assertEquals(true, take.invoke(null, chat.conversationId(), notice), "the notice was held");
+                        assertTrue((Boolean) take.invoke(null, chat.conversationId(), notice), "the notice was held");
                         moved.countDown();
                         assertTrue(commit.await(30, TimeUnit.SECONDS), "the test lets the take commit");
                     } catch (ReflectiveOperationException | InterruptedException e) {
@@ -760,7 +760,7 @@ class BackgroundCompletionTest extends UnitTest {
             return reads.get();
         }));
 
-        assertEquals(true, taken.get(), "the woken turn has the notice to read");
+        assertTrue(taken.get(), "the woken turn has the notice to read");
         assertEquals(2, reads.get(), "the plan reading while the take ended reads again");
         assertEquals(Set.of(), BackgroundCompletion.untaken(chat.conversationId()), "no longer held");
         assertFalse(BackgroundCompletion.withdraw(chat.conversationId(), notice), "nothing is left to withdraw");

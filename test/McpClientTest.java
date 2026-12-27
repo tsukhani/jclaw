@@ -155,9 +155,10 @@ class McpClientTest extends UnitTest {
         try (var client = new McpClient("test", transport, "0.0.1", Duration.ofSeconds(30), Duration.ofMillis(300))) {
             completeHandshake(client);
 
+            var noArgs = new JsonObject();
             // The server never answers the call.
             var t0 = System.nanoTime();
-            var ex = assertThrows(McpException.class, () -> client.callTool("echo", new JsonObject()));
+            var ex = assertThrows(McpException.class, () -> client.callTool("echo", noArgs));
             var elapsedMs = (System.nanoTime() - t0) / 1_000_000;
 
             assertTrue(ex.getMessage().contains("timed out after PT0.3S"), ex.getMessage());
@@ -631,8 +632,9 @@ class McpClientTest extends UnitTest {
     @Test
     void aHandshakeServerRefusedWithMinus32022NamesTheSettingToChange() {
         var transports = new CopyOnWriteArrayList<ScriptedTransport>();
-        var ex = assertThrows(McpException.class, () -> McpEraDetection.open("fake", McpServer.Protocol.HANDSHAKE,
-                false, clients(transports, () -> modernOnly((_, r) -> ok(r, "{}")), Duration.ofSeconds(5))));
+        var clients = clients(transports, () -> modernOnly((_, r) -> ok(r, "{}")), Duration.ofSeconds(5));
+        var ex = assertThrows(McpException.class,
+                () -> McpEraDetection.open("fake", McpServer.Protocol.HANDSHAKE, false, clients));
         assertEquals(-32022, ex.code());
         assertTrue(ex.getMessage().contains("now needs MCP v2"), ex.getMessage());
         assertTrue(ex.getMessage().contains("Set its Protocol to Automatic"), ex.getMessage());
@@ -642,8 +644,9 @@ class McpClientTest extends UnitTest {
     @Test
     void aHandshakeServerFailingWithAnotherCodeKeepsItsOwnError() {
         var transports = new CopyOnWriteArrayList<ScriptedTransport>();
-        var ex = assertThrows(McpException.class, () -> McpEraDetection.open("fake", McpServer.Protocol.HANDSHAKE,
-                false, clients(transports, () -> (_, r) -> err(r, -32603, "boom", null), Duration.ofSeconds(5))));
+        var clients = clients(transports, () -> (_, r) -> err(r, -32603, "boom", null), Duration.ofSeconds(5));
+        var ex = assertThrows(McpException.class,
+                () -> McpEraDetection.open("fake", McpServer.Protocol.HANDSHAKE, false, clients));
         assertEquals(-32603, ex.code());
         assertEquals("[code=-32603] initialize failed: boom", ex.getMessage());
         assertTrue(transports.getFirst().closed, "the failed connection is closed");
@@ -653,8 +656,9 @@ class McpClientTest extends UnitTest {
     void aServerSharingNoVersionFailsNamingItsVersionsWhenTheHandshakeIsRefusedToo() {
         Script none = (_, r) -> err(r, -32022, "Unsupported protocol version", "{\"supported\":[\"2025-11-25\"]}");
         var transports = new CopyOnWriteArrayList<ScriptedTransport>();
-        var ex = assertThrows(McpException.class, () -> McpEraDetection.open("fake", McpServer.Protocol.AUTOMATIC,
-                false, clients(transports, () -> none, Duration.ofSeconds(5))));
+        var clients = clients(transports, () -> none, Duration.ofSeconds(5));
+        var ex = assertThrows(McpException.class,
+                () -> McpEraDetection.open("fake", McpServer.Protocol.AUTOMATIC, false, clients));
         assertEquals(2, transports.size(), "the handshake must be tried on a fresh connection");
         assertTrue(ex.getMessage().contains("offers MCP v1 (2025-11-25)"), ex.getMessage());
     }
@@ -714,7 +718,7 @@ class McpClientTest extends UnitTest {
                 "{\"protocolVersion\":null,\"capabilities\":{}}",
                 "{\"protocolVersion\":{\"v\":\"2025-03-26\"},\"capabilities\":{}}");
         assertAll(results.stream().map(result -> (Executable) () -> {
-            Script server = (_, r) -> r.method().equals("initialize") ? ok(r, result) : ok(r, TOOLS);
+            Script server = (_, r) -> ok(r, r.method().equals("initialize") ? result : TOOLS);
             var transports = new CopyOnWriteArrayList<ScriptedTransport>();
             var opened = McpEraDetection.open("fake", McpServer.Protocol.HANDSHAKE, false,
                     clients(transports, () -> server, Duration.ofSeconds(5)));
@@ -736,7 +740,8 @@ class McpClientTest extends UnitTest {
     private McpException callFails(String result) throws Exception {
         var transports = new CopyOnWriteArrayList<ScriptedTransport>();
         try (var client = modernClient(transports, (_, r) -> ok(r, result))) {
-            var ex = assertThrows(McpException.class, () -> client.callTool("echo", new JsonObject()));
+            var noArgs = new JsonObject();
+            var ex = assertThrows(McpException.class, () -> client.callTool("echo", noArgs));
             assertEquals(McpClient.State.READY, client.state(), "a refused result fails the call, not the connection");
             assertEquals(1, transports.getFirst().methods.stream().filter("tools/call"::equals).count(), result);
             return ex;
@@ -800,7 +805,8 @@ class McpClientTest extends UnitTest {
         var transports = new CopyOnWriteArrayList<ScriptedTransport>();
         try (var client = modernClient(transports,
                 (_, r) -> ok(r, "{\"resultType\":\"input_required\",\"requestState\":\"again\"}"))) {
-            var ex = assertThrows(McpException.class, () -> client.callTool("echo", new JsonObject()));
+            var noArgs = new JsonObject();
+            var ex = assertThrows(McpException.class, () -> client.callTool("echo", noArgs));
             assertTrue(ex.getMessage().contains("after " + McpClient.MAX_INPUT_RETRIES + " retries"), ex.getMessage());
             var calls = transports.getFirst().requests.stream().filter(r -> r.method().equals("tools/call")).toList();
             assertEquals(McpClient.MAX_INPUT_RETRIES + 1, calls.size());
@@ -1349,8 +1355,8 @@ class McpClientTest extends UnitTest {
     void anIntegerOutsideTheSafeRangeFailsTheCallNamingItAndSendsNothing() throws Exception {
         var transports = new CopyOnWriteArrayList<ScriptedTransport>();
         try (var client = specAnnotated(transports)) {
-            var ex = assertThrows(McpException.class, () -> client.callTool("big",
-                    JsonParser.parseString("{\"n\":9007199254740992}").getAsJsonObject()));
+            var tooBig = JsonParser.parseString("{\"n\":9007199254740992}").getAsJsonObject();
+            var ex = assertThrows(McpException.class, () -> client.callTool("big", tooBig));
             assertTrue(ex.getMessage().contains("argument 'n' is outside the integer range"), ex.getMessage());
             assertFalse(transports.getFirst().methods.contains("tools/call"), transports.getFirst().methods.toString());
             client.callTool("big", JsonParser.parseString("{\"n\":9007199254740991}").getAsJsonObject());
@@ -1380,7 +1386,8 @@ class McpClientTest extends UnitTest {
         try (var client = new McpClient("fake", t, "0", Duration.ofSeconds(5), Duration.ofMillis(200),
                 McpClient.Opening.PROBE)) {
             client.connect();
-            var ex = assertThrows(McpException.class, () -> client.callTool("slow", new JsonObject()));
+            var noArgs = new JsonObject();
+            var ex = assertThrows(McpException.class, () -> client.callTool("slow", noArgs));
             assertTrue(ex.getMessage().contains("timed out"), ex.getMessage());
             assertEquals(List.of(t.requests.getLast().id()), t.cancelled);
             assertEquals(McpClient.State.READY, client.state());
@@ -1410,7 +1417,8 @@ class McpClientTest extends UnitTest {
         var opened = McpEraDetection.open("fake", McpServer.Protocol.AUTOMATIC, false, clients(transports,
                 () -> modernOnly((_, r) -> err(r, code, "refused", data)), Duration.ofSeconds(5)));
         try (var client = opened.client()) {
-            var ex = assertThrows(McpException.class, () -> client.callTool("echo", new JsonObject()));
+            var noArgs = new JsonObject();
+            var ex = assertThrows(McpException.class, () -> client.callTool("echo", noArgs));
             assertEquals(needsHandshake, ex instanceof McpException.NeedsHandshake, code + " " + data + ": " + ex);
             assertEquals(McpClient.State.READY, client.state(), "the connection stands");
             return ex;
@@ -1685,9 +1693,9 @@ class McpClientTest extends UnitTest {
     void everyTemplatePageIsListedAndAServerWithoutTemplatesListsNone() throws Exception {
         Script twoPages = (_, r) -> switch (r.method()) {
             case "resources/list" -> ok(r, "{\"resources\":[{\"uri\":\"x://a\"}]}");
-            case "resources/templates/list" -> param(r, "cursor").isEmpty()
-                    ? ok(r, "{\"resourceTemplates\":[{\"uriTemplate\":\"x://{a}\",\"description\":\"A\"}],\"nextCursor\":\"2\"}")
-                    : ok(r, "{\"resourceTemplates\":[{\"uriTemplate\":\"x://{b}\"},{\"name\":\"no template\"}]}");
+            case "resources/templates/list" -> ok(r, param(r, "cursor").isEmpty()
+                    ? "{\"resourceTemplates\":[{\"uriTemplate\":\"x://{a}\",\"description\":\"A\"}],\"nextCursor\":\"2\"}"
+                    : "{\"resourceTemplates\":[{\"uriTemplate\":\"x://{b}\"},{\"name\":\"no template\"}]}");
             default -> ok(r, "{}");
         };
         try (var client = resourceClient(true, new CopyOnWriteArrayList<>(), twoPages)) {
@@ -1856,8 +1864,7 @@ class McpClientTest extends UnitTest {
     @Test
     void aModernReadNamesItsUriInMcpNameAndAHandshakeReadSendsNoNameHeader() throws Exception {
         var transports = new CopyOnWriteArrayList<ScriptedTransport>();
-        Script answers = (_, r) -> r.method().equals("resources/read")
-                ? ok(r, "{\"contents\":[]}") : ok(r, "{\"resources\":[]}");
+        Script answers = (_, r) -> ok(r, r.method().equals("resources/read") ? "{\"contents\":[]}" : "{\"resources\":[]}");
         try (var client = resourceClient(true, transports, answers)) {
             var t = transports.getFirst();
             client.readResource("serpapi://engines/google_flights");

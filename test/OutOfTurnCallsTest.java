@@ -112,8 +112,9 @@ class OutOfTurnCallsTest extends UnitTest {
     void aChatCallTheProviderRefusesRecordsNothing() {
         var name = name();
 
-        assertThrows(RuntimeException.class, () -> HttpFactories.callWith(
-                answering(400, "{\"error\":{\"message\":\"bad request\"}}", "application/json"),
+        var refusing = answering(400, "{\"error\":{\"message\":\"bad request\"}}", "application/json");
+
+        assertThrows(RuntimeException.class, () -> HttpFactories.callWith(refusing,
                 () -> provider(name).chat("kimi-k3.1-pro", HI, null, null, null, null)));
 
         assertEquals(List.of(), recorded(name));

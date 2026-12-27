@@ -59,8 +59,8 @@ class ScrapeJobRequestTest extends UnitTest {
         assertEquals(pages, request.maxPages());
         assertEquals(600, request.maxMinutes());
 
-        var error = assertThrows(IllegalArgumentException.class, () -> ScrapeJobRequest.forOperator(
-                args("{\"url\": \"https://site.test/\", \"maxPages\": 0}")));
+        var noPages = args("{\"url\": \"https://site.test/\", \"maxPages\": 0}");
+        var error = assertThrows(IllegalArgumentException.class, () -> ScrapeJobRequest.forOperator(noPages));
         assertEquals("maxPages must be at least 1", error.getMessage());
     }
 
@@ -131,12 +131,14 @@ class ScrapeJobRequestTest extends UnitTest {
     }
 
     private static void assertMessage(String expected, String json) {
-        var error = assertThrows(IllegalArgumentException.class, () -> ScrapeJobRequest.forOperator(args(json)));
+        var args = args(json);
+        var error = assertThrows(IllegalArgumentException.class, () -> ScrapeJobRequest.forOperator(args));
         assertEquals(expected, error.getMessage());
     }
 
     private static void assertMessageStarts(String prefix, String json) {
-        var error = assertThrows(IllegalArgumentException.class, () -> ScrapeJobRequest.forOperator(args(json)));
+        var args = args(json);
+        var error = assertThrows(IllegalArgumentException.class, () -> ScrapeJobRequest.forOperator(args));
         assertTrue(error.getMessage().startsWith(prefix), error.getMessage());
     }
 }

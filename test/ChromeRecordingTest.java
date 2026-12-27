@@ -74,8 +74,8 @@ class ChromeRecordingTest extends TransactionalUnitTest {
     private static ChromeBridgeFixture.Fake plainExtension() {
         try {
             var gif = png(24, 16, 0x336699);
-            return extension(msg -> msg.get("format").getAsString().equals("webp")
-                    ? shot(AnimatedImagesTest.A, ALLOWED) : shot(gif, ALLOWED));
+            return extension(msg -> shot(
+                    msg.get("format").getAsString().equals("webp") ? AnimatedImagesTest.A : gif, ALLOWED));
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

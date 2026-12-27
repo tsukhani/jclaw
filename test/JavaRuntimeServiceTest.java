@@ -377,8 +377,9 @@ class JavaRuntimeServiceTest extends UnitTest {
         // An answer, so it is kept like a release rather than asked again at every look.
         assertEquals(new Answer(null, why), HttpFactories.callWith(client, () -> lookup.answer(false, adoptium)));
         assertEquals(1, calls.get());
+        var refusal = new Answer(null, why);
         var e = assertThrows(IllegalStateException.class,
-                () -> JavaRuntimeService.stageable(windows, new Answer(null, why), null, false));
+                () -> JavaRuntimeService.stageable(windows, refusal, null, false));
         assertEquals(why, e.getMessage());
         assertEquals(List.of(new Switch(Vendor.TEMURIN, null, why)),
                 HttpFactories.callWith(client, () -> JavaRuntimeService.switches(windows, true)));
@@ -475,8 +476,10 @@ class JavaRuntimeServiceTest extends UnitTest {
                 switches(client, nix));
         assertEquals(List.of("api.adoptium.net"), asked, "a vendor that cannot run here is never asked for a Java");
         assertEquals(new Answer(null, zulu), HttpFactories.callWith(client, () -> JavaRuntimeService.offer(nix, null, false)));
-        var e = assertThrows(IllegalStateException.class, () -> JavaRuntimeService.requestStage(nix,
-                JavaRuntimeService.offer(nix, Vendor.ZULU, false), new Download(), (r, _, _) -> fail("staged " + r)));
+        var offered = JavaRuntimeService.offer(nix, Vendor.ZULU, false);
+        var idle = new Download();
+        var e = assertThrows(IllegalStateException.class,
+                () -> JavaRuntimeService.requestStage(nix, offered, idle, (r, _, _) -> fail("staged " + r)));
         assertEquals(zulu, e.getMessage());
         assertEquals(List.of("api.adoptium.net"), asked);
 
@@ -1054,8 +1057,9 @@ class JavaRuntimeServiceTest extends UnitTest {
 
         assertEquals("25.0.5", started.version());
         assertTrue(progress.active(), "the request reads as in flight before the download thread runs");
+        var newer = release("25.0.5");
         var again = assertThrows(IllegalStateException.class,
-                () -> JavaRuntimeService.requestStage(env, release("25.0.5"), progress, (_, _, _) -> { }));
+                () -> JavaRuntimeService.requestStage(env, newer, progress, (_, _, _) -> { }));
         assertEquals("A newer Java is already downloading.", again.getMessage());
 
         release.countDown();
@@ -1094,11 +1098,14 @@ class JavaRuntimeServiceTest extends UnitTest {
 
         var running = new Download();
         running.begin();
+        var newer = release("25.0.5");
         var busy = assertThrows(IllegalStateException.class,
-                () -> JavaRuntimeService.stageNow(env, release("25.0.5"), running, counting));
+                () -> JavaRuntimeService.stageNow(env, newer, running, counting));
         assertEquals("A newer Java is already downloading.", busy.getMessage());
+        var same = release("25.0.4");
+        var idle = new Download();
         var current = assertThrows(IllegalStateException.class,
-                () -> JavaRuntimeService.stageNow(env, release("25.0.4"), new Download(), counting));
+                () -> JavaRuntimeService.stageNow(env, same, idle, counting));
         assertEquals("Java 25.0.4 is up to date.", current.getMessage());
         assertEquals(0, calls.get());
 

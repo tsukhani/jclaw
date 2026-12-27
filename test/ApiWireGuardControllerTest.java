@@ -98,7 +98,7 @@ class ApiWireGuardControllerTest extends FunctionalTest {
 
         var body = postWireGuard("{\"enabled\":true,\"publicBaseUrl\":\"" + URL + "/\"}");
 
-        assertEquals(true, body.get("enabled").getAsBoolean());
+        assertTrue(body.get("enabled").getAsBoolean());
         assertEquals(URL, body.get("publicBaseUrl").getAsString());
         assertEquals("answering", body.get("state").getAsString());
         assertTrue(body.get("reason").isJsonNull());
@@ -117,7 +117,7 @@ class ApiWireGuardControllerTest extends FunctionalTest {
 
         var body = postWireGuard("{\"enabled\":true,\"publicBaseUrl\":\"" + URL + "\"}");
 
-        assertEquals(true, body.get("enabled").getAsBoolean());
+        assertTrue(body.get("enabled").getAsBoolean());
         assertEquals("not_answering", body.get("state").getAsString());
         assertEquals("The address did not answer: Connection refused", body.get("reason").getAsString());
     }

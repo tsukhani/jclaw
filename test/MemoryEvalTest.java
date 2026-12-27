@@ -84,8 +84,9 @@ class MemoryEvalTest extends UnitTest {
 
     @Test
     void mismatchedRetrievalCountIsRejectedRatherThanScoredWrong() {
-        assertThrows(IllegalArgumentException.class,
-                () -> MemoryEvalScorer.score(suite(c("a", 1L), c("b", 2L)), List.of(List.of(1L))));
+        var twoCases = suite(c("a", 1L), c("b", 2L));
+        var oneRetrieval = List.of(List.of(1L));
+        assertThrows(IllegalArgumentException.class, () -> MemoryEvalScorer.score(twoCases, oneRetrieval));
     }
 
     // --- coverage (JCLAW-529: what recall structurally cannot see) ---

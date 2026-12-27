@@ -1069,9 +1069,10 @@ class SubscriptionUsageTest extends UnitTest {
 
     @Test
     void aMomentThatCannotBeKeptStandsUntilARestartAndIsLogged() {
-        ConfigService.failWritesForTest(chargedFromKey());
+        var chargedFromKey = chargedFromKey();
+        ConfigService.failWritesForTest(chargedFromKey);
         try {
-            var unwritable = assertThrows(PersistenceException.class, () -> ConfigService.set(chargedFromKey(), "{}"));
+            var unwritable = assertThrows(PersistenceException.class, () -> ConfigService.set(chargedFromKey, "{}"));
             var events = EventLogger.captureForTest(
                     () -> readRouterAt(READ_AT, routed(PERIOD_BALANCE, LATE_START, new CopyOnWriteArrayList<>())));
 
@@ -1089,9 +1090,10 @@ class SubscriptionUsageTest extends UnitTest {
     @Test
     void aMomentThatCannotBeKeptLeavesTheCallersTransactionToCommit() {
         var callers = "su-test.caller." + provider;
-        ConfigService.failWritesForTest(chargedFromKey());
+        var chargedFromKey = chargedFromKey();
+        ConfigService.failWritesForTest(chargedFromKey);
         try {
-            var unwritable = assertThrows(PersistenceException.class, () -> ConfigService.set(chargedFromKey(), "{}"));
+            var unwritable = assertThrows(PersistenceException.class, () -> ConfigService.set(chargedFromKey, "{}"));
             var events = EventLogger.captureForTest(() -> Tx.run(() -> {
                 callersRow(callers).save();
                 readRouterAt(READ_AT, routed(PERIOD_BALANCE, LATE_START, new CopyOnWriteArrayList<>()));

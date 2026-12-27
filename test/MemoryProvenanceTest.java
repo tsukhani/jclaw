@@ -77,10 +77,12 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
 
     @Test
     void theDerivedFlagAndTheAuthorTypeMustAgree() {
+        var derivedFrom = List.of(1L);
         assertThrows(IllegalArgumentException.class, () -> new MemoryProvenance(null, null,
-                MemoryProvenance.OPERATOR_ACTOR, MemoryAuthorType.HUMAN_TURN, List.of(1L)));
+                MemoryProvenance.OPERATOR_ACTOR, MemoryAuthorType.HUMAN_TURN, derivedFrom));
+        var process = MemoryProvenance.process("x");
         assertThrows(IllegalArgumentException.class, () -> new MemoryProvenance(null, null,
-                MemoryProvenance.process("x"), MemoryAuthorType.CONSOLIDATION_DERIVED, List.of()));
+                process, MemoryAuthorType.CONSOLIDATION_DERIVED, List.of()));
         assertEquals("extractor/m1", MemoryProvenance.extractor("m1").actor());
         assertEquals("process:nightly", MemoryProvenance.process("nightly"));
     }

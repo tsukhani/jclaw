@@ -166,7 +166,7 @@ class SearchIndexRebuildTest extends UnitTest {
             Server.httpsPort = https;
         }
 
-        assertEquals(true, boundAtFirstPage.get());
+        assertTrue(boundAtFirstPage.get());
         assertEquals(ids, found("bindtoken"));
     }
 

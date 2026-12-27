@@ -138,9 +138,7 @@ class MemoryDecayTest extends TransactionalUnitTest {
 
     @Test
     void touchAccessedWithNoIdsIsANoOp() {
-        Memory.touchAccessed(List.of());
-        Memory.touchAccessed(null);
-        // reaching here without an exception is the assertion
-        assertTrue(true);
+        assertDoesNotThrow(() -> Memory.touchAccessed(List.of()));
+        assertDoesNotThrow(() -> Memory.touchAccessed(null));
     }
 }

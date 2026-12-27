@@ -61,8 +61,8 @@ class AnthropicDiscoveryStrategyTest extends UnitTest {
             var query = exchange.getRequestURI().getQuery();
             queries.add(query);
             versions.add(exchange.getRequestHeaders().getFirst("anthropic-version"));
-            var body = (status != 200 ? "{\"error\":\"" + KEY + "\"}" : query.contains("after_id") ? PAGE_TWO : PAGE_ONE)
-                    .getBytes(StandardCharsets.UTF_8);
+            var page = query.contains("after_id") ? PAGE_TWO : PAGE_ONE;
+            var body = (status == 200 ? page : "{\"error\":\"" + KEY + "\"}").getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(status, body.length);
             try (var os = exchange.getResponseBody()) {

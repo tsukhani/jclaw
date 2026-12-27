@@ -148,7 +148,8 @@ class VirtualThreadsTest extends UnitTest {
             throw new IllegalArgumentException("slack refused the token");
         };
 
-        var thrown = assertThrows(IllegalStateException.class, () -> VirtualThreads.runAll("test-two", List.of(telegram, slack)));
+        var tasks = List.of(telegram, slack);
+        var thrown = assertThrows(IllegalStateException.class, () -> VirtualThreads.runAll("test-two", tasks));
 
         assertEquals("telegram is down", thrown.getMessage());
         assertEquals(List.of("slack refused the token"),
@@ -161,7 +162,8 @@ class VirtualThreadsTest extends UnitTest {
             throw new LinkageError("class failed to load");
         };
 
-        var thrown = assertThrows(LinkageError.class, () -> VirtualThreads.runAll("test-error", List.of(broken)));
+        var tasks = List.of(broken);
+        var thrown = assertThrows(LinkageError.class, () -> VirtualThreads.runAll("test-error", tasks));
 
         assertEquals("class failed to load", thrown.getMessage());
     }

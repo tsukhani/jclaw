@@ -784,8 +784,8 @@ class WhatsAppInboundTest extends UnitTest {
         withDisabledCloudBinding(binding -> {
             var id = WhatsAppAcceptedMessageTest.overlongId("wamid.dispatch-");
 
-            var thrown = assertThrows(PersistenceException.class,
-                    () -> dispatched(binding, cloudDm(id, "15550008888")));
+            var message = cloudDm(id, "15550008888");
+            var thrown = assertThrows(PersistenceException.class, () -> dispatched(binding, message));
 
             assertEquals(WhatsAppAcceptedMessageTest.VALUE_TOO_LONG, WhatsAppAcceptedMessageTest.sqlState(thrown),
                     () -> "the database's own failure, not a doomed Tx.run: " + thrown);

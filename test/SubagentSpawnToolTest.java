@@ -805,9 +805,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         var calls = new AtomicInteger(0);
         startLlmServer(exchange -> {
             int n = calls.incrementAndGet();
-            String body = n == 1
-                    ? simpleResponse("Canned summary of parent turns.")
-                    : simpleResponse("BATCH_CHILD_OK");
+            String body = simpleResponse(n == 1 ? "Canned summary of parent turns." : "BATCH_CHILD_OK");
             LlmReplyFixture.send(exchange, body);
         });
         configureProvider();
@@ -2341,9 +2339,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         var calls = new AtomicInteger(0);
         startLlmServer(exchange -> {
             int n = calls.incrementAndGet();
-            String body = n == 1
-                    ? simpleResponse("Canned summary of parent turns.")
-                    : simpleResponse("Subagent reply: inherited.");
+            String body = simpleResponse(n == 1 ? "Canned summary of parent turns." : "Subagent reply: inherited.");
             LlmReplyFixture.send(exchange, body);
         });
         configureProvider();

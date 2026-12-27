@@ -118,8 +118,9 @@ class EvalFanOutTest extends UnitTest {
             for (int run = 0; run < 100; run++) {
                 var calls = new AtomicInteger();
                 var boom = new IllegalStateException("boom");
+                var cases = cases(3);
                 var thrown = assertThrows(IllegalStateException.class, () ->
-                        EvalFanOut.mapCasesBounded(cases(3), 1, testCase -> {
+                        EvalFanOut.mapCasesBounded(cases, 1, testCase -> {
                             // Whichever case the scheduler lets into the one slot first throws.
                             if (calls.incrementAndGet() == 1) throw boom;
                             return testCase.id();

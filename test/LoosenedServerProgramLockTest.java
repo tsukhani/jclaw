@@ -1331,8 +1331,9 @@ class LoosenedServerProgramLockTest extends UnitTest {
 
         assertEquals(ToolErrorTemplates.FS_PATH_REFUSED, errorCode(main(), action("writeFile",
                 workspace.relativize(written).toString(), "planted")));
-        var refused = assertThrows(IllegalArgumentException.class, () -> GeneratedMediaFile.write(Agent.MAIN_AGENT_NAME,
-                image, "planted".getBytes(StandardCharsets.UTF_8)));
+        var planted = "planted".getBytes(StandardCharsets.UTF_8);
+        var refused = assertThrows(IllegalArgumentException.class,
+                () -> GeneratedMediaFile.write(Agent.MAIN_AGENT_NAME, image, planted));
         assertEquals("could not write '" + image + "': " + SandboxHiddenRoots.canonical(partial) + ": another name shares this file (a hard link), so"
                 + " writing it would change that file too", refused.getMessage());
 

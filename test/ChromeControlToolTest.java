@@ -783,7 +783,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         ChromeBridgeFixture.with(fake, () -> {
             var reply = run(helper(), "{\"action\":\"find\",\"tabId\":7,\"query\":\"price\"}");
             assertTrue(reply.startsWith("Error: "), reply);
-            assertEquals(false, reply.contains("find model"), reply);
+            assertFalse(reply.contains("find model"), reply);
         });
     }
 

@@ -44,8 +44,8 @@ class ModelDiscoveryModelShapeTest extends UnitTest {
         var model = ModelCatalogParser.parseLmStudioNativeResponse(json).getFirst();
         assertEquals(EXPECTED_KEYS, model.keySet());
         // The previously-dropped video keys are present and default to false.
-        assertEquals(false, model.get("supportsVideo"));
-        assertEquals(false, model.get("videoDetectedFromProvider"));
+        assertFalse((Boolean) model.get("supportsVideo"));
+        assertFalse((Boolean) model.get("videoDetectedFromProvider"));
     }
 
     @Test
@@ -55,8 +55,8 @@ class ModelDiscoveryModelShapeTest extends UnitTest {
                 """).getAsJsonObject();
         var model = ModelCatalogParser.parseOllamaShow("glm-5", json);
         assertEquals(EXPECTED_KEYS, model.keySet());
-        assertEquals(false, model.get("supportsVideo"));
-        assertEquals(false, model.get("videoDetectedFromProvider"));
+        assertFalse((Boolean) model.get("supportsVideo"));
+        assertFalse((Boolean) model.get("videoDetectedFromProvider"));
     }
 
     // ── JCLAW-1074: tool-calling capability ──────────────────────────────
@@ -69,8 +69,8 @@ class ModelDiscoveryModelShapeTest extends UnitTest {
                 {"model_info":{"llama.context_length":131072},"capabilities":["completion"]}
                 """).getAsJsonObject();
         var model = ModelCatalogParser.parseOllamaShow("dolphin3:8b", json);
-        assertEquals(false, model.get("supportsTools"));
-        assertEquals(true, model.get("toolsDetectedFromProvider"),
+        assertFalse((Boolean) model.get("supportsTools"));
+        assertTrue((Boolean) model.get("toolsDetectedFromProvider"),
                 "a capability list that omits tools is an authoritative no");
     }
 
@@ -80,8 +80,8 @@ class ModelDiscoveryModelShapeTest extends UnitTest {
                 {"model_info":{"qwen3.context_length":40960},"capabilities":["completion","tools"]}
                 """).getAsJsonObject();
         var model = ModelCatalogParser.parseOllamaShow("qwen3:8b", json);
-        assertEquals(true, model.get("supportsTools"));
-        assertEquals(true, model.get("toolsDetectedFromProvider"));
+        assertTrue((Boolean) model.get("supportsTools"));
+        assertTrue((Boolean) model.get("toolsDetectedFromProvider"));
     }
 
     @Test
@@ -93,8 +93,8 @@ class ModelDiscoveryModelShapeTest extends UnitTest {
                 {"data":[{"id":"some-cloud-model"}]}
                 """).getAsJsonObject();
         var model = ModelCatalogParser.parseModels(json).getFirst();
-        assertEquals(true, model.get("supportsTools"));
-        assertEquals(false, model.get("toolsDetectedFromProvider"),
+        assertTrue((Boolean) model.get("supportsTools"));
+        assertFalse((Boolean) model.get("toolsDetectedFromProvider"),
                 "defaulted, not reported — the UI must not lock this one");
     }
 }

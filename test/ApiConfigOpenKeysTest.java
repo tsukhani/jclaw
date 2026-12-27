@@ -437,11 +437,12 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
         store(FIND_PROVIDER, "jf1002-old");
         store(FIND_MODEL, "never-listed");
 
+        var body = "{\"%s\":null,\"%s\":\"%s\",\"%s\":\"plain/m1:cloud\"}"
+                .formatted(MULTIPLIER + "unmatched", FIND_PROVIDER, provider, FIND_MODEL);
         ConfigService.failWritesForTest(FIND_MODEL);
         try {
             assertEquals(List.of(), configEvents(() -> {
-                var failure = assertThrows(RuntimeException.class, () -> patch("{\"%s\":null,\"%s\":\"%s\",\"%s\":\"plain/m1:cloud\"}"
-                        .formatted(MULTIPLIER + "unmatched", FIND_PROVIDER, provider, FIND_MODEL)));
+                var failure = assertThrows(RuntimeException.class, () -> patch(body));
                 assertTrue(Stream.iterate((Throwable) failure, Objects::nonNull, Throwable::getCause)
                         .anyMatch(cause -> Objects.toString(cause.getMessage()).contains("CONFIG_UNWRITABLE_IN_TEST")), failure::toString);
             }));

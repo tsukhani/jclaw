@@ -96,8 +96,8 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
     void rejectsNonVideoAttachment() {
         var agent = agent("vis");
         var att = imageAttachment(agent);
-        assertThrows(VideoAdapterException.class,
-                () -> VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent));
+        var model = listed(agent);
+        assertThrows(VideoAdapterException.class, () -> VideoUnderstandingDispatcher.dispatch(att, model, agent));
     }
 
     // --- dispatch end-to-end (ffmpeg, no network for native-video / multi-image) ---

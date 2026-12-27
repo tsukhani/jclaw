@@ -86,22 +86,21 @@ class ApiSystemControllerTest extends FunctionalTest {
     }
 
     @AfterEach
-    void clearRestartStatus() throws IOException {
-        Files.deleteIfExists(RestartService.statusFile());
-        Files.deleteIfExists(SystemEvents.file());
-    }
-
-    @AfterEach
-    void clearSeam() {
-        SystemEventDelivery.forgetPublishedForTest();
-        RestartService.spawnerForTest = null;
-        RestartService.resetHandOffForTest();
-        UpgradeService.spawnerForTest = null;
-        UpgradeService.latestVersionForTest = null;
-        UpgradeService.latestNotesForTest = null;
-        JavaRuntimeService.setLatestForTest(null);
-        JavaRuntimeService.setEnvironmentForTest(null);
-        JavaRuntimeService.setStagerForTest(null);
+    void clearRestartStatusAndSeams() throws IOException {
+        try {
+            Files.deleteIfExists(RestartService.statusFile());
+            Files.deleteIfExists(SystemEvents.file());
+        } finally {
+            SystemEventDelivery.forgetPublishedForTest();
+            RestartService.spawnerForTest = null;
+            RestartService.resetHandOffForTest();
+            UpgradeService.spawnerForTest = null;
+            UpgradeService.latestVersionForTest = null;
+            UpgradeService.latestNotesForTest = null;
+            JavaRuntimeService.setLatestForTest(null);
+            JavaRuntimeService.setEnvironmentForTest(null);
+            JavaRuntimeService.setStagerForTest(null);
+        }
     }
 
     private void login() {

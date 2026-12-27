@@ -59,6 +59,6 @@ class ChromeFinderTest extends UnitTest {
     @Test
     void thePromptCarriesTheRequestAndTheListing() {
         var prompt = ChromeFinder.prompt("Checkout", "my email", LISTING);
-        assertEquals(true, prompt.startsWith("Web page: Checkout\nRequest: my email\n\nElements:\ne1 a Home"));
+        assertTrue(prompt.startsWith("Web page: Checkout\nRequest: my email\n\nElements:\ne1 a Home"));
     }
 }

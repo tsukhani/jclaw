@@ -58,12 +58,11 @@ class ApiTokenLegacyColumnsJobTest extends UnitTest {
 
             // RED without the migration: this is the production failure, reproduced.
             try (Statement s = conn.createStatement()) {
-                insertAsTheEntityWould(s);
-                fail("expected the insert to fail on the legacy schema — if it succeeds the fixture "
-                        + "no longer reproduces the bug and this test proves nothing");
-            } catch (SQLException expected) {
-                assertTrue(expected.getMessage().toUpperCase().contains("DISPLAY_PREFIX"),
-                        "expected the NOT NULL violation this migration exists for, got: " + expected.getMessage());
+                var refused = assertThrows(SQLException.class, () -> insertAsTheEntityWould(s),
+                        "expected the insert to fail on the legacy schema — if it succeeds the fixture "
+                                + "no longer reproduces the bug and this test proves nothing");
+                assertTrue(refused.getMessage().toUpperCase().contains("DISPLAY_PREFIX"),
+                        "expected the NOT NULL violation this migration exists for, got: " + refused.getMessage());
             }
 
             assertEquals(3, ApiTokenLegacyColumnsJob.relaxAbandonedColumns(conn),

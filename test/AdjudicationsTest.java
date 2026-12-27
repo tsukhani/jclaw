@@ -60,8 +60,8 @@ class AdjudicationsTest extends UnitTest {
                 "only a model's verdict",
                 "\"side\": \"agreed\", \"verdict\": \"wrong\", \"adjudicator\": \"operator\", \"weight\": 1",
                 "unknown key 'weight'").entrySet()) {
-            var e = assertThrows(IllegalArgumentException.class,
-                    () -> Adjudications.parse("[{" + base + ", " + bad.getKey() + "}]"));
+            var json = "[{" + base + ", " + bad.getKey() + "}]";
+            var e = assertThrows(IllegalArgumentException.class, () -> Adjudications.parse(json));
             assertTrue(e.getMessage().contains(bad.getValue()), e.getMessage());
         }
         assertEquals(1, Adjudications.parse("[{" + base

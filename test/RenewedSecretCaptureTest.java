@@ -467,7 +467,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             assertEquals(List.of("BACKOFFICE_PASSWORD"), grant.names());
             assertEquals("201 {\"session\":\"" + KEY + "\",\"user\":\"admin\"}", signIn(grant));
         }
-        assertEquals(null, stored());
+        assertNull(stored());
     }
 
     /** The operator may still enter the value; a capture later replaces it, and the operator's is masked as the old one. */
@@ -490,7 +490,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         assertNotEquals(setAt, retyped.get("setAt").getAsString());
         assertTrue(retyped.get("renewedAt").isJsonNull(), "a typed value is the operator's, not a renewed one");
         assertIsOk(DELETE("/api/agents/" + agentId + "/skills/backoffice/secrets/" + NAME));
-        assertEquals(null, stored());
+        assertNull(stored());
     }
 
     /** A HEAD reaches the route of a GET, and a method-override header the route of the method it names. */
@@ -1058,7 +1058,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         assertEquals("400 " + PASSWORD_NAME + " is sent only to " + bound() + ", none of the hosts " + NAME
                         + "'s sign-in goes to, so the rule could never take a value: give the two secrets a host in common.",
                 refusal(put(NAME, "{\"hosts\":[\"backoffice.example.com\"],\"capture\":" + SIGN_IN_RULE + "}")));
-        assertEquals(null, stored());
+        assertNull(stored());
         assertIsOk(put(NAME, "{\"hosts\":[\"backoffice.example.com\",\"" + bound() + "\"],\"capture\":" + SIGN_IN_RULE
                 + "}"));
         assertEquals("", stored(), "one host in common is enough");

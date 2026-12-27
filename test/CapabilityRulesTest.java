@@ -931,8 +931,8 @@ class CapabilityRulesTest extends UnitTest {
         var listed = List.of(probeSites().getFirst(), GONE_SITE);
         var store = storeAt(folder, PROBE_RULE.getDescription(), listed, false);
 
-        var error = assertThrows(AssertionError.class,
-                () -> FreezingArchRule.freeze(PROBE_RULE).persistIn(store).check(APP_CLASSES));
+        var frozen = FreezingArchRule.freeze(PROBE_RULE).persistIn(store);
+        var error = assertThrows(AssertionError.class, () -> frozen.check(APP_CLASSES));
 
         assertEquals("these sites listed in " + folder + "/probe no longer match the rule: delete each line "
                 + "from that file by hand. Store updates stay off in conf/archunit.properties, so the allowlist "
@@ -944,8 +944,8 @@ class CapabilityRulesTest extends UnitTest {
     void aFrozenRuleWhoseTextChangedFailsNamingTheRegenerationRun(@TempDir Path folder) throws IOException {
         var store = storeAt(folder, "an earlier description of the rule", probeSites(), false);
 
-        var error = assertThrows(AssertionError.class,
-                () -> FreezingArchRule.freeze(PROBE_RULE).persistIn(store).check(APP_CLASSES));
+        var frozen = FreezingArchRule.freeze(PROBE_RULE).persistIn(store);
+        var error = assertThrows(AssertionError.class, () -> frozen.check(APP_CLASSES));
 
         assertEquals(folder + "/stored.rules has no key for this rule, so its description changed: the "
                 + "because-text is part of the key. Regenerate the store deliberately: set "

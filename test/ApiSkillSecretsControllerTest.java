@@ -1370,8 +1370,8 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         assertIsOk(deleteDemo());
 
         assertEquals(0L, (long) Tx.run(() -> SkillSetting.count("agent.id = ?1", agentId)));
-        assertEquals(false, Files.exists(state));
-        assertEquals(true, Files.isDirectory(AgentService.workspacePath(agentName).resolve("skill-state/other")),
+        assertFalse(Files.exists(state));
+        assertTrue(Files.isDirectory(AgentService.workspacePath(agentName).resolve("skill-state/other")),
                 "another skill's saved state stays");
     }
 

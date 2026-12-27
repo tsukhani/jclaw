@@ -62,11 +62,7 @@ class NoFollowWriteTest extends UnitTest {
 
         assertThrows(IOException.class, () -> NoFollowWrite.writeString(link, "planted()\n"));
         assertThrows(IOException.class, () -> NoFollowWrite.append(link, "planted()\n"));
-        assertThrows(IOException.class, () -> {
-            try (var _ = NoFollowWrite.newOutputStream(link)) {
-                fail("opened a stream through the link");
-            }
-        });
+        assertThrows(IOException.class, () -> NoFollowWrite.newOutputStream(link), "opened a stream through the link");
 
         assertEquals("serve()\n", Files.readString(program));
         assertEquals(program, Files.readSymbolicLink(link));

@@ -148,12 +148,12 @@ class McpParamHeadersTest extends UnitTest {
             assertEquals(Map.of("Mcp-Param-I", ok), McpParamHeaders.headersFor(schema, args("{\"o\":{\"i\":" + ok + "}}")), ok);
         }
         for (var bad : new String[] {"9007199254740992", "-9007199254740992", "1e999999999"}) {
-            var ex = assertThrows(McpException.class,
-                    () -> McpParamHeaders.headersFor(schema, args("{\"o\":{\"i\":" + bad + "}}")), bad);
+            var beyond = args("{\"o\":{\"i\":" + bad + "}}");
+            var ex = assertThrows(McpException.class, () -> McpParamHeaders.headersFor(schema, beyond), bad);
             assertTrue(ex.getMessage().contains("argument 'o.i' is outside the integer range"), ex.getMessage());
         }
-        var fraction = assertThrows(McpException.class,
-                () -> McpParamHeaders.headersFor(schema, args("{\"o\":{\"i\":3.5}}")));
+        var fractional = args("{\"o\":{\"i\":3.5}}");
+        var fraction = assertThrows(McpException.class, () -> McpParamHeaders.headersFor(schema, fractional));
         assertTrue(fraction.getMessage().contains("argument 'o.i' must be an integer"), fraction.getMessage());
     }
 
@@ -179,7 +179,8 @@ class McpParamHeadersTest extends UnitTest {
     @Test
     void anObjectWhereTheHeaderNeedsAPrimitiveFailsTheCallNamingTheArgument() {
         var schema = schema("{\"a\":{\"type\":\"string\",\"x-mcp-header\":\"A\"}}");
-        var ex = assertThrows(McpException.class, () -> McpParamHeaders.headersFor(schema, args("{\"a\":{\"x\":1}}")));
+        var object = args("{\"a\":{\"x\":1}}");
+        var ex = assertThrows(McpException.class, () -> McpParamHeaders.headersFor(schema, object));
         assertTrue(ex.getMessage().contains("argument 'a' must be a string, integer or boolean"), ex.getMessage());
     }
 }

@@ -389,9 +389,10 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void aRefusedCallEndsTheSpanWithTheErrorType() {
         var p = provider("https://refused.example.test/v1");
+        var messages = List.of(ChatMessage.user("hi"));
         var spans = HttpFactories.callWith(canned(400, "{\"error\":{\"message\":\"bad request\"}}"),
-                () -> OtelRuntime.captureForTest(() -> assertThrows(RuntimeException.class, () ->
-                        p.chat("gpt-x", List.of(ChatMessage.user("hi")), null, null, null, "web"))));
+                () -> OtelRuntime.captureForTest(() -> assertThrows(RuntimeException.class,
+                        () -> p.chat("gpt-x", messages, null, null, null, "web"))));
         var chat = one(spans, "chat gpt-x");
         assertEquals(StatusCode.ERROR, chat.getStatus().getStatusCode());
         assertNotNull(chat.getAttributes().get(ErrorAttributes.ERROR_TYPE));

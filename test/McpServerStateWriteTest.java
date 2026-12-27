@@ -167,7 +167,7 @@ class McpServerStateWriteTest extends FunctionalTest {
                 .setParameter("id", id)
                 .executeUpdate()));
 
-        assertEquals(true, loaded.get("enabled"), "control: the held read loaded the row the update replaced");
+        assertTrue((Boolean) loaded.get("enabled"), "control: the held read loaded the row the update replaced");
         assertTrue(reload(id).enabled, "the held read cached the row from before the update. This pins Hibernate, not"
                 + " JClaw: red after a Hibernate upgrade means the premise the race tests stand on changed, not that JClaw"
                 + " regressed");

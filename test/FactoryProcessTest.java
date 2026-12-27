@@ -141,12 +141,12 @@ class FactoryProcessTest extends UnitTest {
 
     @Test
     void inTestModeTheFactoryCommandsAreRefusedWithoutARunner() {
+        var timeout = Duration.ofSeconds(5);
         for (var command : List.of(List.of("docker", "ps"), List.of("/checkout/.sandcastle/install-agent.sh", "--remove"))) {
-            var e = assertThrows(IllegalStateException.class, () -> FactoryProcess.run(command, Duration.ofSeconds(5)),
-                    command::toString);
+            var e = assertThrows(IllegalStateException.class, () -> FactoryProcess.run(command, timeout), command::toString);
             assertTrue(e.getMessage().contains("refused in test mode"), e.getMessage());
         }
-        assertEquals(0, FactoryProcess.run(List.of("true"), Duration.ofSeconds(5)).exitCode());
+        assertEquals(0, FactoryProcess.run(List.of("true"), timeout).exitCode());
     }
 
     @Test
@@ -195,8 +195,10 @@ class FactoryProcessTest extends UnitTest {
 
     @Test
     void inTestModeStreamingTheInstallerIsRefusedWithoutARunner() {
-        var e = assertThrows(IllegalStateException.class, () -> FactoryProcess.runStreaming(
-                List.of("/checkout/.sandcastle/install-agent.sh"), Duration.ofSeconds(5), (_, _, _) -> { }));
+        var command = List.of("/checkout/.sandcastle/install-agent.sh");
+        var timeout = Duration.ofSeconds(5);
+        var e = assertThrows(IllegalStateException.class,
+                () -> FactoryProcess.runStreaming(command, timeout, (_, _, _) -> { }));
         assertTrue(e.getMessage().contains("refused in test mode"), e.getMessage());
     }
 

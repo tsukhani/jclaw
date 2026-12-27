@@ -53,13 +53,9 @@ class ApiConversationOutlineTest extends FunctionalTest {
     }
 
     @AfterEach
-    void dropCookieJar() {
+    void dropTheCookieJarAndForgetTheOutlines() throws Exception {
         clearCookies();
-    }
-
-    // A read that shows the outline marks the conversation shown and may start a summary, kept in ConversationTopics.
-    @AfterEach
-    void forgetTheOutlines() throws Exception {
+        // A read that shows the outline marks the conversation shown and may start a summary, kept in ConversationTopics.
         for (var id : conversations) {
             awaitSummary(id);
             ConversationTopics.forget(id);

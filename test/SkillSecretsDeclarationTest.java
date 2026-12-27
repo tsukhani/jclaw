@@ -38,15 +38,15 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 """);
         assertEquals(List.of("api.example.com/v1/sessions/current", "api.example.com:8443/v1/sessions/"),
                 declared.getFirst().exampleHosts());
-        assertEquals(false, found("BACKOFFICE_PASSWORD=api.example.com/v1/sessions/current\n"));
+        assertFalse(found("BACKOFFICE_PASSWORD=api.example.com/v1/sessions/current\n"));
     }
 
     @Test
     void anExampleHostWithNoDotHoldsMoreUnlessItIsLocalhostAndEachExampleIsJudged() {
-        assertEquals(true, found("API_KEY=apiserver\n"));
-        assertEquals(false, found("API_KEY=localhost:8080, api.example.com\n"));
-        assertEquals(true, found("API_KEY=api.example.com, apiserver\n"));
-        assertEquals(true, found("renewed S_KEY=apiserver from POST /v1/sessions json session\n"));
+        assertTrue(found("API_KEY=apiserver\n"));
+        assertFalse(found("API_KEY=localhost:8080, api.example.com\n"));
+        assertTrue(found("API_KEY=api.example.com, apiserver\n"));
+        assertTrue(found("renewed S_KEY=apiserver from POST /v1/sessions json session\n"));
     }
 
     @Test
@@ -115,7 +115,7 @@ class SkillSecretsDeclarationTest extends UnitTest {
 
     @Test
     void aBlockThatOnlyDeclaresHoldsNothingElse() {
-        assertEquals(false, found("""
+        assertFalse(found("""
                 # Each line names one secret and an example host. No value goes here.
 
                 GAMMA_API_KEY=public-api.gamma.app          # A Gamma API key (starts with sk-gamma-), from Settings
@@ -128,11 +128,11 @@ class SkillSecretsDeclarationTest extends UnitTest {
 
     @Test
     void aKeyWrittenWhereTheHostBelongsIsFound() {
-        assertEquals(true, found("SONARR_API_KEY=0123456789abcdef0123456789abcdef   # pasted by mistake\n"));
-        assertEquals(true, found("OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789\n"));
-        assertEquals(true, found("NAS_PASS=https://admin:hunter2hunter2@nas.example.com   # a sign-in in the address\n"));
-        assertEquals(true, found("NAS_PASS=a1b2c3d4e5f6a7b8c9d0e1f2a3b4.example.com   # a key dressed as a host\n"));
-        assertEquals(false, found("NAS_PASS=nas01.backup-site-number-two.example.com   # a long but plain host\n"));
+        assertTrue(found("SONARR_API_KEY=0123456789abcdef0123456789abcdef   # pasted by mistake\n"));
+        assertTrue(found("OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789\n"));
+        assertTrue(found("NAS_PASS=https://admin:hunter2hunter2@nas.example.com   # a sign-in in the address\n"));
+        assertTrue(found("NAS_PASS=a1b2c3d4e5f6a7b8c9d0e1f2a3b4.example.com   # a key dressed as a host\n"));
+        assertFalse(found("NAS_PASS=nas01.backup-site-number-two.example.com   # a long but plain host\n"));
     }
 
     /** What promotion writes back is exactly what the parser reads: names, hosts and descriptions, nothing else. */
@@ -172,23 +172,23 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 API_KEY=api.example.com
                 ```""", block);
         assertEquals(declared, SkillSecrets.declaredIn(block + "\n"));
-        assertEquals(false, found("jar OREILLY_COOKIES=learning.oreilly.com   # Sign-in cookies\n"));
+        assertFalse(found("jar OREILLY_COOKIES=learning.oreilly.com   # Sign-in cookies\n"));
     }
 
     @Test
     void aKeyInACommentOrOnALineThatDeclaresNothingIsFound() {
-        assertEquals(true, found("GITHUB_KEY=api.github.com   # for example ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789\n"));
-        assertEquals(true, found("# the old key was sk-live-4f3c2a1b9e8d7c6b5a4f3c2a\nAPI_KEY=api.example.com\n"));
-        assertEquals(true, found("password: hunter2hunter2\n"));
-        assertEquals(true, found("# password: hunter2hunter2\nAPI_KEY=api.example.com\n"), "a comment is judged whole");
-        assertEquals(true, found("API_KEY=api.example.com   # password: hunter2hunter2\n"), "so is a description");
+        assertTrue(found("GITHUB_KEY=api.github.com   # for example ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789\n"));
+        assertTrue(found("# the old key was sk-live-4f3c2a1b9e8d7c6b5a4f3c2a\nAPI_KEY=api.example.com\n"));
+        assertTrue(found("password: hunter2hunter2\n"));
+        assertTrue(found("# password: hunter2hunter2\nAPI_KEY=api.example.com\n"), "a comment is judged whole");
+        assertTrue(found("API_KEY=api.example.com   # password: hunter2hunter2\n"), "so is a description");
     }
 
     @Test
     void aKeyWrittenAsTheNameIsFound() {
-        assertEquals(true, found("AKIAIOSFODNN7EXAMPLE=api.example.com   # an AWS key id is a valid name\n"));
-        assertEquals(true, found("K9F3A7B2C8D1E6F0A4B5C3D2E1F0=api.example.com\n"));
-        assertEquals(false, found("A_VERY_LONG_BUT_PLAIN_SECRET_NAME_FOR_THE_SERVICE=api.example.com\n"));
+        assertTrue(found("AKIAIOSFODNN7EXAMPLE=api.example.com   # an AWS key id is a valid name\n"));
+        assertTrue(found("K9F3A7B2C8D1E6F0A4B5C3D2E1F0=api.example.com\n"));
+        assertFalse(found("A_VERY_LONG_BUT_PLAIN_SECRET_NAME_FOR_THE_SERVICE=api.example.com\n"));
     }
 
     /** JF-357: a setting line declares a value that is not secret; it is no secret, and its example is free text. */
@@ -208,7 +208,7 @@ class SkillSecretsDeclarationTest extends UnitTest {
                         "https://sonarr.example.com:8989/sonarr", false),
                 new SkillSecrets.DeclaredSetting("SONARR_USER", "Optional. The sign-in user", "admin", true)),
                 SkillSecrets.settingsIn(skillMd));
-        assertEquals(false, found(SkillSecrets.splitDeclaration(skillMd).block()));
+        assertFalse(found(SkillSecrets.splitDeclaration(skillMd).block()));
     }
 
     /** The keyword is written by whoever writes SKILL.md: a name that reads as a password is a secret regardless. */
@@ -233,9 +233,9 @@ class SkillSecretsDeclarationTest extends UnitTest {
 
     @Test
     void aKeyWrittenAsASettingsExampleIsFound() {
-        assertEquals(true, found("setting SITE_URL=https://example.com/?apikey=0123456789abcdef0123456789abcdef\n"));
-        assertEquals(true, found("setting APP_ID=a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6\n"));
-        assertEquals(true, found("setting SITE_URL=https://example.com   # password: hunter2hunter2\n"));
+        assertTrue(found("setting SITE_URL=https://example.com/?apikey=0123456789abcdef0123456789abcdef\n"));
+        assertTrue(found("setting APP_ID=a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6\n"));
+        assertTrue(found("setting SITE_URL=https://example.com   # password: hunter2hunter2\n"));
     }
 
     @Test
@@ -302,7 +302,7 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 new SkillSecrets.Declared("COOKIE_RULE", "A cookie", List.of("api.example.com"), false, true,
                         null, "POST /v1/x header Set-Cookie using COOKIE_RULE in basic")),
                 SkillSecrets.declaredIn(skillMd));
-        assertEquals(false, found(SkillSecrets.splitDeclaration(skillMd).block()));
+        assertFalse(found(SkillSecrets.splitDeclaration(skillMd).block()));
     }
 
     private static SkillSecrets.Capture.Place place(SkillSecrets.Capture.Place.Kind kind, String name) {
@@ -320,9 +320,9 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 """;
         var declared = SkillSecrets.declaredIn(skillMd);
         assertEquals(List.of("api.from.example.com", "fromage.example.com"), declared.getFirst().exampleHosts());
-        assertEquals(null, declared.getFirst().suggested());
-        assertEquals(false, declared.get(1).renewed());
-        assertEquals(null, declared.get(1).suggested());
+        assertNull(declared.getFirst().suggested());
+        assertFalse(declared.get(1).renewed());
+        assertNull(declared.get(1).suggested());
     }
 
     /** A suggested rule's {@code using} and {@code in} are read in any case, and a left-out kind means {@code json}. */
@@ -375,15 +375,15 @@ class SkillSecretsDeclarationTest extends UnitTest {
 
     @Test
     void aKeyWrittenIntoASuggestedRuleIsFound() {
-        assertEquals(true, found("renewed S_KEY=api.example.com from POST /v1/x json a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6\n"));
-        assertEquals(true, found("renewed S_KEY=api.example.com from POST /v1/sk-proj-abcdefghijklmnopqrstuvwxyz0123456789 json s\n"));
-        assertEquals(true, found("renewed S_KEY=a1b2c3d4e5f6a7b8c9d0e1f2a3b4.example.com from POST /v1/x json s\n"),
+        assertTrue(found("renewed S_KEY=api.example.com from POST /v1/x json a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6\n"));
+        assertTrue(found("renewed S_KEY=api.example.com from POST /v1/sk-proj-abcdefghijklmnopqrstuvwxyz0123456789 json s\n"));
+        assertTrue(found("renewed S_KEY=a1b2c3d4e5f6a7b8c9d0e1f2a3b4.example.com from POST /v1/x json s\n"),
                 "the hosts before the rule are judged as any secret's");
-        assertEquals(true, found("renewed S_KEY=api.example.com from POST /v1/x json s using S_KEY in header"
+        assertTrue(found("renewed S_KEY=api.example.com from POST /v1/x json s using S_KEY in header"
                 + " a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6\n"), "the credential's place is judged as the rest of the rule");
-        assertEquals(false, found("renewed S_KEY=api.example.com from POST /v1/sessions/current header X-Session using"
+        assertFalse(found("renewed S_KEY=api.example.com from POST /v1/sessions/current header X-Session using"
                 + " BACKOFFICE_PASSWORD in json password\n"));
-        assertEquals(false, found("renewed S_KEY=api.example.com from POST /v1/sessions/current json session using"
+        assertFalse(found("renewed S_KEY=api.example.com from POST /v1/sessions/current json session using"
                 + " S_KEY in header api-key\n"));
     }
 

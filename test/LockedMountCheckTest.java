@@ -133,9 +133,10 @@ class LockedMountCheckTest extends UnitTest {
         assertEquals("/usr/bin/awk", awkFrom(List.of(nowhere.getFirst(), "/usr/bin"), s(root)));
         assertEquals("/usr/bin/awk", awkFrom(nowhere, s(root) + ":bin::/usr/bin"));
         assertTrue(Files.isExecutable(own), "the one passed over runs");
+        var ownPath = s(root);
         assertEquals("the sandbox needs awk, and this host has none in " + nowhere.getFirst() + " or " + nowhere.getLast()
                         + ", nor on JClaw's PATH where JClaw's user could not replace it",
-                assertThrows(SandboxUnavailableException.class, () -> awkFrom(nowhere, s(root))).getMessage());
+                assertThrows(SandboxUnavailableException.class, () -> awkFrom(nowhere, ownPath)).getMessage());
         assertThrows(SandboxUnavailableException.class, () -> awkFrom(nowhere, ""));
     }
 
@@ -193,11 +194,12 @@ class LockedMountCheckTest extends UnitTest {
         var ws = Files.createDirectories(dark.resolve("ws"));
         var mounts = List.of("bwrap", "--ro-bind", "/", "/", "--bind", s(ws), s(ws));
         var host = "29 1 8:1 / / rw - ext4 /dev/sda1 rw\n30 29 0:44 / " + asTheTableWrites(root) + " rw - TYPE server:/x rw\n";
+        var onNfs = host.replace("TYPE", "nfs4");
         Files.setPosixFilePermissions(dark, PosixFilePermissions.fromString("-wx------"));
         try {
             assumeFalse(Files.isReadable(dark), "a process that reads any folder, as root does, lists this one");
             var refusal = assertThrows(SandboxUnavailableException.class,
-                    () -> LockedMountCheck.ahead(mounts, ProgramLock.NONE, List.of(), host.replace("TYPE", "nfs4")));
+                    () -> LockedMountCheck.ahead(mounts, ProgramLock.NONE, List.of(), onNfs));
             assertEquals("the sandbox cannot tell what is in a folder on the way to " + ws + ", on NFS: JClaw may not list it."
                     + " Make it readable to JClaw's user (chmod u+r)", refusal.getMessage());
             assertEquals("", ids(LockedMountCheck.ahead(mounts, ProgramLock.NONE, List.of(), host.replace("TYPE", "ext4"))));
@@ -351,11 +353,12 @@ class LockedMountCheckTest extends UnitTest {
         var dark = root.resolve("dark");
         var pinned = Files.createDirectories(dark.resolve("pinned"));
         var lock = new ProgramLock(List.of(), List.of(pinned), false);
+        var mounts = List.of("bwrap", "--dev-bind", "/", "/", "--bind", s(pinned), s(pinned));
         Files.setPosixFilePermissions(dark, PosixFilePermissions.fromString("-wx------"));
         try {
             assumeFalse(Files.isReadable(dark), "a process that reads any folder, as root does, lists this one");
-            var refusal = assertThrows(SandboxUnavailableException.class, () -> LockedMountCheck.ahead(
-                    List.of("bwrap", "--dev-bind", "/", "/", "--bind", s(pinned), s(pinned)), lock, List.of()));
+            var refusal = assertThrows(SandboxUnavailableException.class,
+                    () -> LockedMountCheck.ahead(mounts, lock, List.of()));
             assertEquals("the sandbox cannot protect what is in " + dark + " for an MCP server that runs with fewer limits:"
                     + " JClaw may not list that folder. Make it readable to JClaw's user (chmod u+r)", refusal.getMessage());
         } finally {

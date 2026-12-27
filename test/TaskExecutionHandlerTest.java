@@ -405,12 +405,9 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         // matches nothing — what a concurrent revive causes by bumping the version.
         var ops = new ThrowingStopExecutionOperations(
                 new Execution(Instant.now(), instance(task.id)));
-        try {
-            handler.complete(ExecutionComplete.success(
-                    ops.execution(), Instant.now().minusSeconds(1), Instant.now()), ops);
-        } catch (RuntimeException ex) {
-            fail("completion handler must absorb a failing stop(); threw " + ex);
-        }
+        assertDoesNotThrow(() -> handler.complete(ExecutionComplete.success(
+                ops.execution(), Instant.now().minusSeconds(1), Instant.now()), ops),
+                "completion handler must absorb a failing stop()");
 
         assertEquals(1, stub.schedules.size(),
                 "a failing stop() must not skip the re-schedule — that silently ends the recurrence");
@@ -775,12 +772,8 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         var complete = ExecutionComplete.success(
                 ops.execution(), Instant.now().minusSeconds(1), Instant.now());
 
-        // Should NOT throw — handler swallows and logs.
-        try {
-            handler.complete(complete, ops);
-        } catch (Exception ex) {
-            fail("CRON completion handler must swallow scheduler exceptions; threw " + ex);
-        }
+        assertDoesNotThrow(() -> handler.complete(complete, ops),
+                "CRON completion handler must swallow scheduler exceptions");
         assertTrue(ops.stopped,
                 "current row must still be stopped even when next-schedule fails");
     }

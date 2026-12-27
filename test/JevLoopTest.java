@@ -286,8 +286,8 @@ class JevLoopTest extends UnitTest {
     void aRefusedClickIsRecordedAndCountsTowardTheStall() {
         site.button("Noop", () -> {});
         site.button("Find stays", () -> {}).covered = true;
-        Policy policy = (_, state) -> state.getAsJsonArray("recent_actions").isEmpty()
-                ? click(state, "Noop") : click(state, "Find stays");
+        Policy policy = (_, state) ->
+                click(state, state.getAsJsonArray("recent_actions").isEmpty() ? "Noop" : "Find stays");
 
         var outcome = run(policy);
 

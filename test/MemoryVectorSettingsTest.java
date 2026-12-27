@@ -66,7 +66,7 @@ class MemoryVectorSettingsTest extends UnitTest {
         ConfigService.set(MemoryVectorSettings.KEY_MODEL, "some-embed-model");
         ConfigService.set(MemoryVectorSettings.KEY_DIMENSIONS, "768");
 
-        assertEquals(true, MemoryVectorSettings.enabled());
+        assertTrue(MemoryVectorSettings.enabled());
         assertEquals("lm-studio", MemoryVectorSettings.provider());
         assertEquals("some-embed-model", MemoryVectorSettings.model());
         assertEquals(768, MemoryVectorSettings.dimensions());

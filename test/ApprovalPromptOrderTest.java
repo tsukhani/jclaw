@@ -172,7 +172,8 @@ class ApprovalPromptOrderTest extends UnitTest {
             assertEquals(EXPIRED, telegram.ask(CHAT_A, List.of("F part 1 of 3", "F part 2 of 3", "F part 3 of 3")));
             assertEquals(EXPIRED, telegram.ask(CHAT_A, List.of("O part 1 of 2", "o".repeat(4097))));
             // A part that is null throws from inside the send, before anything is sent.
-            assertThrows(NullPointerException.class, () -> telegram.ask(CHAT_A, Arrays.asList("T part 1 of 2", null)));
+            var withANullPart = Arrays.asList("T part 1 of 2", null);
+            assertThrows(NullPointerException.class, () -> telegram.ask(CHAT_A, withANullPart));
 
             // Asked from another thread: this one could walk back in through a lock it still held.
             var later = new Asker(AT_ONCE, () -> telegram.ask(CHAT_A, List.of("L part 1 of 2", "L part 2 of 2")));
@@ -190,7 +191,8 @@ class ApprovalPromptOrderTest extends UnitTest {
 
             assertEquals(EXPIRED, slack.ask(CHANNEL_A, List.of("F part 1 of 3", "F part 2 of 3", "F part 3 of 3")));
             assertEquals(EXPIRED, slack.ask(CHANNEL_A, List.of("O part 1 of 2", "o".repeat(3001))));
-            assertThrows(IllegalStateException.class, () -> slack.ask(CHANNEL_A, List.of("T part 1 of 2", "T part 2 of 2")));
+            var brokenParts = List.of("T part 1 of 2", "T part 2 of 2");
+            assertThrows(IllegalStateException.class, () -> slack.ask(CHANNEL_A, brokenParts));
 
             // Asked from another thread: this one could walk back in through a lock it still held.
             var later = new Asker(AT_ONCE, () -> slack.ask(CHANNEL_A, List.of("L part 1 of 2", "L part 2 of 2")));

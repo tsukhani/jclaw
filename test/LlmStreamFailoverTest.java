@@ -404,9 +404,9 @@ class LlmStreamFailoverTest extends UnitTest {
             }
         };
 
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback");
         assertSame(thrown, assertThrows(LinkageError.class, () -> LlmProvider.chatStreamAccumulateWithFailover(primary,
-                new LlmProvider.Fallback(secondary, "x-fallback"), "x", unreadable, null, _ -> { }, _ -> { }, null, null,
-                null)));
+                fallback, "x", unreadable, null, _ -> { }, _ -> { }, null, null, null)));
         assertEquals(0, server(primary).getRequestCount());
         assertEquals(0, server(secondary).getRequestCount());
     }

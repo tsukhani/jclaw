@@ -100,12 +100,8 @@ class TxTest extends UnitTest {
         // JPA leaves a transaction it reports NoResultException in to commit, unlike a database error.
         var events = EventLogger.captureForTest(() -> assertEquals("saved", Tx.run(() -> {
             eventRow("tx-test.not-doomed").save();
-            try {
-                JPA.em().createQuery("select e from EventLog e where e.id = -1", EventLog.class).getSingleResult();
-                fail("control: no row has id -1");
-            } catch (NoResultException _) {
-                // carried on from
-            }
+            var query = JPA.em().createQuery("select e from EventLog e where e.id = -1", EventLog.class);
+            assertThrows(NoResultException.class, query::getSingleResult, "control: no row has id -1");
             return "saved";
         })));
 
@@ -197,12 +193,10 @@ class TxTest extends UnitTest {
     @Test
     void aFailedWriteAloneThrowsAsAnAttemptToSave() {
         var thrown = assertThrows(RollbackException.class, () -> Tx.run(() -> {
-            try {
-                JPA.em().createNativeQuery("INSERT INTO tx_test_no_such_table VALUES (1)").executeUpdate();
-                fail("control: the insert must fail inside the database");
-            } catch (PersistenceException _) {
-                // Caught and carried on from, as an optional write's site does.
-            }
+            var insert = JPA.em().createNativeQuery("INSERT INTO tx_test_no_such_table VALUES (1)");
+            // Caught and carried on from, as an optional write's site does.
+            assertThrows(PersistenceException.class, insert::executeUpdate,
+                    "control: the insert must fail inside the database");
             return "reported as saved";
         }));
 
@@ -469,12 +463,9 @@ class TxTest extends UnitTest {
     }
 
     private static void doomWithACaughtDatabaseError() {
-        try {
-            JPA.em().createNativeQuery("SELECT * FROM tx_test_no_such_table").getResultList();
-            fail("control: the query must fail inside the database");
-        } catch (PersistenceException _) {
-            // Caught and carried on from, as the code the guard is for does.
-        }
+        var query = JPA.em().createNativeQuery("SELECT * FROM tx_test_no_such_table");
+        // Caught and carried on from, as the code the guard is for does.
+        assertThrows(PersistenceException.class, query::getResultList, "control: the query must fail inside the database");
     }
 
     private static EventLog eventRow(String category) {
@@ -633,8 +624,8 @@ class TxTest extends UnitTest {
         } finally {
             if (em.isOpen()) em.close();
         }
-        assertEquals(true, connectedBefore.get(), "precondition: the write holds a connection");
-        assertEquals(false, connectedDuring.get(), "the after-commit action ran with the connection still checked out");
+        assertTrue(connectedBefore.get(), "precondition: the write holds a connection");
+        assertFalse(connectedDuring.get(), "the after-commit action ran with the connection still checked out");
     }
 
     /**
@@ -662,8 +653,8 @@ class TxTest extends UnitTest {
         probe.start();
         probe.join();
         assertNull(failure.get());
-        assertEquals(true, connectedBefore.get(), "precondition: the write holds a connection");
-        assertEquals(false, connectedDuring.get(), "the after-commit action ran with the connection still checked out");
+        assertTrue(connectedBefore.get(), "precondition: the write holds a connection");
+        assertFalse(connectedDuring.get(), "the after-commit action ran with the connection still checked out");
     }
 
     private static boolean physicallyConnected(Session session) {

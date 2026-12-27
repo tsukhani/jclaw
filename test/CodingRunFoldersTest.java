@@ -359,7 +359,8 @@ class CodingRunFoldersTest extends UnitTest {
         var refusal = new IllegalStateException("refused");
         var seen = new ArrayList<Path>();
 
-        var thrown = assertThrows(IllegalStateException.class, () -> openJudged(parent.resolve("not/yet"), null, dir -> {
+        var missing = parent.resolve("not/yet");
+        var thrown = assertThrows(IllegalStateException.class, () -> openJudged(missing, null, dir -> {
             seen.add(dir);
             throw refusal;
         }));

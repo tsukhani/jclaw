@@ -1877,8 +1877,9 @@ class TelegramChannelTest extends TransactionalUnitTest {
         var zero = assertThrows(IllegalArgumentException.class,
                 () -> TelegramChannel.callWithBackgroundCopyWaitForTest(Duration.ZERO, () -> true));
         assertEquals("wait must be positive: PT0S", zero.getMessage());
+        var belowZero = Duration.ofMillis(-1);
         var negative = assertThrows(IllegalArgumentException.class,
-                () -> TelegramChannel.callWithBackgroundCopyWaitForTest(Duration.ofMillis(-1), () -> true));
+                () -> TelegramChannel.callWithBackgroundCopyWaitForTest(belowZero, () -> true));
         assertEquals("wait must be positive: PT-0.001S", negative.getMessage());
     }
 

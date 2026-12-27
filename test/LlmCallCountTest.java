@@ -223,7 +223,7 @@ class LlmCallCountTest extends UnitTest {
     }
 
     @Test
-    void aWorkerThreadNotHandedTheTurnSeesNothing() {
+    void aWorkerThreadNotHandedTheTurnSeesNothing() throws InterruptedException {
         var channel = "llm-calls-noinherit-" + uniqueSuffix();
         var trace = startedTrace(channel);
         var sawTurn = new AtomicBoolean(true);
@@ -235,9 +235,6 @@ class LlmCallCountTest extends UnitTest {
             // ParallelToolExecutor has to hand the binding over explicitly.
             var worker = Thread.ofVirtual().start(() -> sawTurn.set(LatencyTrace.current() != null));
             worker.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            fail("worker join interrupted: " + e);
         }
         trace.end();
 

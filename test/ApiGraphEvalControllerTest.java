@@ -283,8 +283,9 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
     @Test
     void secondLabelsThatPredateV3AreNo400ButBadAdjudicationsStillAre() throws Exception {
         var second = Play.applicationPath.toPath().resolve(GraphCases.SECOND_LABELS_PATH);
-        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.load(second, OntologySchema.seed()));
-        var loaded = GraphCases.loadSecondLabels(second, OntologySchema.seed());
+        var schema = OntologySchema.seed();
+        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.load(second, schema));
+        var loaded = GraphCases.loadSecondLabels(second, schema);
         assertEquals(List.of(), loaded.cases());
         assertEquals(Agreement.Result.PREDATES_V3 + e.getMessage(), loaded.reason());
         var absent = GraphCases.loadSecondLabels(second.resolveSibling("no-such-second-labels.json"),

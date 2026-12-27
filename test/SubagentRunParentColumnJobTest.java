@@ -28,10 +28,9 @@ class SubagentRunParentColumnJobTest extends UnitTest {
                         + "parent_conversation_id BIGINT NOT NULL)");
             }
             try (Statement s = conn.createStatement()) {
-                s.execute(TASK_STARTED_INSERT);
-                fail("the older schema must refuse a run with no parent conversation, or this fixture proves nothing");
-            } catch (SQLException expected) {
-                assertTrue(expected.getMessage().toUpperCase().contains("PARENT_CONVERSATION_ID"), expected.getMessage());
+                var refused = assertThrows(SQLException.class, () -> s.execute(TASK_STARTED_INSERT),
+                        "the older schema must refuse a run with no parent conversation, or this fixture proves nothing");
+                assertTrue(refused.getMessage().toUpperCase().contains("PARENT_CONVERSATION_ID"), refused.getMessage());
             }
 
             assertTrue(SubagentRunParentColumnJob.relax(conn), "the column should have been relaxed");

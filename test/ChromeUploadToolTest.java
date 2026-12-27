@@ -47,8 +47,8 @@ class ChromeUploadToolTest extends TransactionalUnitTest {
     }
 
     private ChromeBridgeFixture.Fake onAllowedTab() {
-        return new ChromeBridgeFixture.Fake(msg -> msg.get("action").getAsString().equals("tab_info")
-                ? ok("{\"url\":\"https://example.com/\"}") : ok("{\"done\":\"uploaded\"}"));
+        return new ChromeBridgeFixture.Fake(msg -> ok(msg.get("action").getAsString().equals("tab_info")
+                ? "{\"url\":\"https://example.com/\"}" : "{\"done\":\"uploaded\"}"));
     }
 
     private String run(String path) {

@@ -59,7 +59,8 @@ class WhatsAppAcceptedMessageTest extends UnitTest {
 
     @Test
     void aClaimThatFailsForAnotherReasonThrowsItAndIsNotADuplicate() {
-        var thrown = assertThrows(PersistenceException.class, () -> claim(overlongId("wamid.claim-")));
+        var id = overlongId("wamid.claim-");
+        var thrown = assertThrows(PersistenceException.class, () -> claim(id));
 
         assertEquals(VALUE_TOO_LONG, sqlState(thrown),
                 () -> "the database's own failure, not a doomed Tx.run: " + thrown);

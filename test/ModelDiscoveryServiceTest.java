@@ -682,12 +682,12 @@ class ModelDiscoveryServiceTest extends UnitTest {
         assertEquals("kimi-k2.5", model.get("id"));
         assertEquals("kimi-k2.5", model.get("name"));
         assertEquals(262144, model.get("contextWindow"));
-        assertEquals(true, model.get("supportsThinking"));
-        assertEquals(true, model.get("thinkingDetectedFromProvider"));
-        assertEquals(true, model.get("supportsVision"));
-        assertEquals(true, model.get("visionDetectedFromProvider"));
-        assertEquals(false, model.get("supportsAudio"));
-        assertEquals(true, model.get("audioDetectedFromProvider"));
+        assertTrue((Boolean) model.get("supportsThinking"));
+        assertTrue((Boolean) model.get("thinkingDetectedFromProvider"));
+        assertTrue((Boolean) model.get("supportsVision"));
+        assertTrue((Boolean) model.get("visionDetectedFromProvider"));
+        assertFalse((Boolean) model.get("supportsAudio"));
+        assertTrue((Boolean) model.get("audioDetectedFromProvider"));
     }
 
     @Test
@@ -699,8 +699,8 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 """).getAsJsonObject();
         var model = ModelCatalogParser.parseOllamaShow("mystery-model", json);
         assertEquals(32768, model.get("contextWindow"));
-        assertEquals(false, model.get("supportsThinking"));
-        assertEquals(false, model.get("thinkingDetectedFromProvider"));
+        assertFalse((Boolean) model.get("supportsThinking"));
+        assertFalse((Boolean) model.get("thinkingDetectedFromProvider"));
     }
 
     @Test
@@ -799,8 +799,8 @@ class ModelDiscoveryServiceTest extends UnitTest {
 
         assertEquals(1, models.size());
         var m = models.getFirst();
-        assertEquals(true, m.get("supportsVision"));
-        assertEquals(true, m.get("visionDetectedFromProvider"));
+        assertTrue((Boolean) m.get("supportsVision"));
+        assertTrue((Boolean) m.get("visionDetectedFromProvider"));
         assertEquals(131072, m.get("contextWindow"));
     }
 
@@ -818,10 +818,10 @@ class ModelDiscoveryServiceTest extends UnitTest {
 
         assertEquals(1, models.size());
         var m = models.getFirst();
-        assertEquals(false, m.get("supportsThinking"));
-        assertEquals(false, m.get("thinkingDetectedFromProvider"));
-        assertEquals(false, m.get("supportsAudio"));
-        assertEquals(false, m.get("audioDetectedFromProvider"));
+        assertFalse((Boolean) m.get("supportsThinking"));
+        assertFalse((Boolean) m.get("thinkingDetectedFromProvider"));
+        assertFalse((Boolean) m.get("supportsAudio"));
+        assertFalse((Boolean) m.get("audioDetectedFromProvider"));
     }
 
     @Test
@@ -1026,7 +1026,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
             assertEquals(1, ok.models().size());
             assertEquals("glm-5", ok.models().getFirst().get("id"));
             assertEquals(131072, ok.models().getFirst().get("contextWindow"));
-            assertEquals(true, ok.models().getFirst().get("supportsThinking"));
+            assertTrue((Boolean) ok.models().getFirst().get("supportsThinking"));
         }
     }
 
@@ -1306,7 +1306,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 {"data":[{"id":"x",
                           "pricing":{"prompt":"0","completion":"0"}}]}
                 """).getAsJsonObject();
-        assertEquals(true, ModelCatalogParser.parseModels(json).getFirst().get("isFree"));
+        assertTrue((Boolean) ModelCatalogParser.parseModels(json).getFirst().get("isFree"));
     }
 
     @Test
@@ -1315,7 +1315,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                 {"data":[{"id":"x",
                           "pricing":{"prompt":"0.000001","completion":"0"}}]}
                 """).getAsJsonObject();
-        assertEquals(false, ModelCatalogParser.parseModels(json).getFirst().get("isFree"));
+        assertFalse((Boolean) ModelCatalogParser.parseModels(json).getFirst().get("isFree"));
     }
 
     @Test
@@ -1325,7 +1325,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                           "pricing":{"prompt":"NaN","completion":"0"}}]}
                 """).getAsJsonObject();
         // NumberFormatException short-circuits to false in inferIsFree.
-        assertEquals(false, ModelCatalogParser.parseModels(json).getFirst().get("isFree"));
+        assertFalse((Boolean) ModelCatalogParser.parseModels(json).getFirst().get("isFree"));
     }
 
     @Test
@@ -1348,7 +1348,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
         var json = JsonParser.parseString("""
                 [{"id":"free/model","pricing":{"input":0,"output":0}}]
                 """);
-        assertEquals(true, ModelCatalogParser.parseModels(json).getFirst().get("isFree"));
+        assertTrue((Boolean) ModelCatalogParser.parseModels(json).getFirst().get("isFree"));
     }
 
     @Test

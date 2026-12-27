@@ -247,7 +247,8 @@ class EntityResolverTest extends UnitTest {
         assertNotEquals(owner, run(new Mention("The user", "Person", true, 3, MemoryAuthorType.GUEST_TURN, AT, ANCHOR,
                 "x"), lin).termId(), "a guest's operator is not the owner");
         var before = graph;
-        assertThrows(IllegalArgumentException.class, () -> EntityResolver.merge(AGENT, before, g.termId(), owner));
+        var guestTerm = g.termId();
+        assertThrows(IllegalArgumentException.class, () -> EntityResolver.merge(AGENT, before, guestTerm, owner));
     }
 
     // ---- fuzzy ----

@@ -151,8 +151,9 @@ class JevClientTest extends UnitTest {
             "[\"a\"]"
     })
     void aMalformedAnswerIsRefused(String raw) {
-        var e = assertThrows(JevException.class,
-                () -> JevApi.validateChoice(JsonParser.parseString(raw), Set.of("a", "b")));
+        var answer = JsonParser.parseString(raw);
+        var options = Set.of("a", "b");
+        var e = assertThrows(JevException.class, () -> JevApi.validateChoice(answer, options));
         assertEquals("Invalid Jev response", e.getMessage(), raw);
     }
 
@@ -178,7 +179,8 @@ class JevClientTest extends UnitTest {
             "{\"type\":\"noul\",\"noul\":NaN}", "{\"type\":\"noul\",\"noul\":\"0.5\"}",
             "{\"type\":\"noul\"}", "[0.5]"})
     void aNoulOutsideTheUnitIntervalOrMissingIsRefused(String raw) {
-        var e = assertThrows(JevException.class, () -> JevApi.validateNoul(JsonParser.parseString(raw)));
+        var answer = JsonParser.parseString(raw);
+        var e = assertThrows(JevException.class, () -> JevApi.validateNoul(answer));
         assertEquals("Invalid Jev response", e.getMessage(), raw);
         assertThrows(JevException.class, () -> JevApi.validateNoul(null));
     }
@@ -356,10 +358,11 @@ class JevClientTest extends UnitTest {
         assertEquals(3, requests.size(), "500 is not retried");
         assertEquals(CircuitBreaker.State.OPEN, JevApi.breaker().state());
 
-        var e = assertThrows(JevException.class, () -> withJev(typeIntoSearch(), this::decide));
+        var working = typeIntoSearch();
+        var e = assertThrows(JevException.class, () -> withJev(working, this::decide));
         assertEquals("JEV's circuit breaker is open: not calling TypeSafe until it recovers; no action executed",
                 e.getMessage());
-        var verdict = withJev(typeIntoSearch(), () -> JevRouterClassifier.classify("Explain this", "ts-test-key", 0.5, 8));
+        var verdict = withJev(working, () -> JevRouterClassifier.classify("Explain this", "ts-test-key", 0.5, 8));
         assertEquals("JEV breaker open", verdict.reason());
         assertEquals(3, requests.size(), "neither consumer sends while the breaker is open");
     }
@@ -368,14 +371,16 @@ class JevClientTest extends UnitTest {
     void anOutageTheRouterFoundStopsTheBrowserSending() {
         IntStream.range(0, 3).forEach(_ -> withJev((chain, _, _) -> reply(chain, 503, "{}"),
                 () -> JevRouterClassifier.classify("Explain this", "ts-test-key", 0.5, 8)));
-        assertThrows(JevException.class, () -> withJev(typeIntoSearch(), this::decide));
+        var working = typeIntoSearch();
+        assertThrows(JevException.class, () -> withJev(working, this::decide));
         assertEquals(3, requests.size(), "the browser shares the router's breaker");
     }
 
     @Test
     void anIsolatedBreakerSendsNothingAndSaysTheOperatorIsolatedIt() {
         JevApi.breaker().trip();
-        var e = assertThrows(JevException.class, () -> withJev(typeIntoSearch(), this::decide));
+        var working = typeIntoSearch();
+        var e = assertThrows(JevException.class, () -> withJev(working, this::decide));
         assertTrue(requests.isEmpty());
         assertEquals("JEV was isolated by the operator: not calling TypeSafe until the cooldown ends or it is "
                 + "restored; no action executed", e.getMessage());

@@ -151,12 +151,10 @@ class SecretProxyTest extends UnitTest {
                     + " whose command has ended.\n", text(response));
         }
         grant.close();
-        try (var response = client.newCall(new Request.Builder().url(url(SecretProxyFixture.BOUND, "/echo"))
-                .header("X-Api-Key", placeholder).build()).execute()) {
-            fail("a closed grant's login opened a tunnel: " + response.code());
-        } catch (IOException e) {
-            assertEquals("Failed to authenticate with proxy", e.getMessage());
-        }
+        var afterClose = client.newCall(new Request.Builder().url(url(SecretProxyFixture.BOUND, "/echo"))
+                .header("X-Api-Key", placeholder).build());
+        var refused = assertThrows(IOException.class, afterClose::execute, "a closed grant's login opened a tunnel");
+        assertEquals("Failed to authenticate with proxy", refused.getMessage());
         assertEquals(List.of(), stub.received);
     }
 

@@ -264,22 +264,20 @@ class IntegrationTest extends TransactionalUnitTest {
     // --- Skill loading in prompt assembly ---
 
     @Test
-    void skillsLoadedDuringPromptAssembly() {
+    void skillsLoadedDuringPromptAssembly() throws IOException {
         var agent = AgentService.create("skill-agent", "openrouter", "gpt-4.1");
 
         // Create a skill file in the agent's workspace
         var skillDir = AgentService.workspacePath("skill-agent").resolve("skills").resolve("coding");
-        try {
-            Files.createDirectories(skillDir);
-            Files.writeString(skillDir.resolve("SKILL.md"), """
-                    ---
-                    name: coding
-                    description: Help with code review and writing
-                    ---
-                    # Coding Skill
-                    Review code carefully.
-                    """);
-        } catch (IOException e) { fail(e); }
+        Files.createDirectories(skillDir);
+        Files.writeString(skillDir.resolve("SKILL.md"), """
+                ---
+                name: coding
+                description: Help with code review and writing
+                ---
+                # Coding Skill
+                Review code carefully.
+                """);
 
         SkillLoader.clearCache();
         var assembled = SystemPromptAssembler.assemble(agent, "review my code");

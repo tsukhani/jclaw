@@ -257,7 +257,7 @@ class ApiToolsControllerTest extends FunctionalTest {
         Tx.run(() -> AgentToolConfig.delete("agent.id = ?1", id));
         ToolRegistry.clearDisabledToolsCache();
 
-        assertEquals(false, enabledInList(id, "jclaw_api"), "listed, and off until the operator switches it on");
+        assertFalse(enabledInList(id, "jclaw_api"), "listed, and off until the operator switches it on");
         assertTrue(disabledFor(id).contains("jclaw_api"));
     }
 
@@ -270,12 +270,12 @@ class ApiToolsControllerTest extends FunctionalTest {
         var granted = PUT("/api/agents/" + id + "/tools/jclaw_api", "application/json", "{\"enabled\":true}");
         assertEquals(200, granted.status.intValue());
         assertEquals(json("{\"name\":\"jclaw_api\",\"enabled\":true,\"status\":\"ok\"}"), json(getContent(granted)));
-        assertEquals(true, enabledInList(id, "jclaw_api"));
+        assertTrue(enabledInList(id, "jclaw_api"));
         assertFalse(disabledFor(id).contains("jclaw_api"), "on with the grant");
 
         var revoked = PUT("/api/agents/" + id + "/tools/jclaw_api", "application/json", "{\"enabled\":false}");
         assertEquals(200, revoked.status.intValue());
-        assertEquals(false, enabledInList(id, "jclaw_api"));
+        assertFalse(enabledInList(id, "jclaw_api"));
         assertTrue(disabledFor(id).contains("jclaw_api"), "off again once the operator switches it off");
     }
 
@@ -308,8 +308,8 @@ class ApiToolsControllerTest extends FunctionalTest {
             Tx.run(() -> grant(Agent.findById(id), "datetime"));
             ToolRegistry.clearDisabledToolsCache();
             assertEquals(Set.of("datetime"), offeredTo(id), "a grant row of its own gives it datetime and not jclaw_api");
-            assertEquals(true, disabledFor(id).contains("jclaw_api"));
-            assertEquals(false, enabledInList(id, "jclaw_api"));
+            assertTrue(disabledFor(id).contains("jclaw_api"));
+            assertFalse(enabledInList(id, "jclaw_api"));
 
             // Calibration grants what a suite names, and reads back the same.
             var suite = new EvalSuite("eval-jclaw-api-fixture", "fixture", List.of("jclaw_api", "datetime"),
@@ -321,7 +321,7 @@ class ApiToolsControllerTest extends FunctionalTest {
             });
             assertEquals(List.of("datetime=true", "jclaw_api=true"), toolRows(id), "premise: calibration stored both grants");
             assertEquals(Set.of("datetime"), offeredTo(id));
-            assertEquals(false, enabledInList(id, "jclaw_api"));
+            assertFalse(enabledInList(id, "jclaw_api"));
         } finally {
             // The rows are this test's; the agent stays as the code provisioned it.
             Tx.run(() -> AgentToolConfig.delete("agent.id = ?1", id));
@@ -370,12 +370,12 @@ class ApiToolsControllerTest extends FunctionalTest {
         var id = createAgent("tools-agent-spawn-optin");
 
         for (var tool : List.of("agent_spawn", "exec")) {
-            assertEquals(false, enabledInList(id, tool), tool + " is off by default, and still listed so it can be switched on");
+            assertFalse(enabledInList(id, tool), tool + " is off by default, and still listed so it can be switched on");
 
             assertIsOk(PUT("/api/agents/" + id + "/tools/" + tool, "application/json", "{\"enabled\":true}"));
-            assertEquals(true, enabledInList(id, tool), "the operator's grant turns " + tool + " on");
+            assertTrue(enabledInList(id, tool), "the operator's grant turns " + tool + " on");
         }
-        assertEquals(true, enabledInList(id, "web_fetch"), "control: an ordinary tool is still on by default");
+        assertTrue(enabledInList(id, "web_fetch"), "control: an ordinary tool is still on by default");
     }
 
     @Test

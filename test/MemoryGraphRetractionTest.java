@@ -203,9 +203,10 @@ class MemoryGraphRetractionTest extends UnitTest {
         var files = files(A);
         var run = "run@eeeeeeeeeeee";
 
-        var refused = assertThrows(GraphRefusedException.class, () -> store.recordRun(A, entry(A, run, "memory:5"),
-                put(ev(A, "eE", "memory:5", run),
-                        new Term(meta(A, "Q"), "Organization", "Dangling", List.of(), List.of("e-missing")))));
+        var entry = entry(A, run, "memory:5");
+        var dangling = put(ev(A, "eE", "memory:5", run),
+                new Term(meta(A, "Q"), "Organization", "Dangling", List.of(), List.of("e-missing")));
+        var refused = assertThrows(GraphRefusedException.class, () -> store.recordRun(A, entry, dangling));
 
         assertFalse(refused instanceof RunRetractedException, refused.getMessage());
         assertFalse(refused.violations().isEmpty());
@@ -220,8 +221,9 @@ class MemoryGraphRetractionTest extends UnitTest {
         store.retract(A, Set.of(RUN_A));
         var files = files(A);
 
-        var again = assertThrows(RunRetractedException.class, () -> store.recordRun(A, entry(A, RUN_A, "memory:1"),
-                put(ev(A, "eA", "memory:1", RUN_A))));
+        var entry = entry(A, RUN_A, "memory:1");
+        var evidence = put(ev(A, "eA", "memory:1", RUN_A));
+        var again = assertThrows(RunRetractedException.class, () -> store.recordRun(A, entry, evidence));
         assertTrue(again.getMessage().contains("run retracted") && again.getMessage().contains(RUN_A),
                 again.getMessage());
         assertEquals(RUN_A, again.runId());
@@ -231,7 +233,8 @@ class MemoryGraphRetractionTest extends UnitTest {
         assertEquals(files, files(A));
 
         var stray = ev(A, "eStray", "memory:1", RUN_A);
-        assertThrows(RunRetractedException.class, () -> store.update(A, put(stray)));
+        var addStray = put(stray);
+        assertThrows(RunRetractedException.class, () -> store.update(A, addStray));
         var all = new ArrayList<>(store.read(A));
         all.add(stray);
         assertThrows(RunRetractedException.class, () -> store.write(A, all));

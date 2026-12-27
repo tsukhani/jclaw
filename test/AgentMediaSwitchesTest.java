@@ -196,7 +196,8 @@ class AgentMediaSwitchesTest extends UnitTest {
 
     @Test
     void whetherAFileOpensIsAskedOfTheTurnNotOfTheAgent() {
-        assertThrows(IllegalArgumentException.class, () -> MediaAccess.canTake(agent("eyes", true), Kind.FILE));
+        var eyes = agent("eyes", true);
+        assertThrows(IllegalArgumentException.class, () -> MediaAccess.canTake(eyes, Kind.FILE));
     }
 
     @Test

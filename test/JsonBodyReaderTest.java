@@ -29,11 +29,11 @@ class JsonBodyReaderTest extends UnitTest {
     @Test
     void objectValueYields400NotAServerError() {
         var response = new Http.Response();
+        // The value is a JSON object, not a primitive.
+        var body = obj("{\"name\":{}}");
         Http.Response.current.set(response);
         try {
-            // {"name":{}} — the value is a JSON object, not a primitive.
-            RenderJson r = assertThrows(RenderJson.class,
-                    () -> JsonBodyReader.requiredOr400(obj("{\"name\":{}}"), "name"));
+            RenderJson r = assertThrows(RenderJson.class, () -> JsonBodyReader.requiredOr400(body, "name"));
             assertNotNull(r.getJson());
             assertEquals(400, response.status);
         } finally {
@@ -44,10 +44,10 @@ class JsonBodyReaderTest extends UnitTest {
     @Test
     void arrayValueYields400() {
         var response = new Http.Response();
+        var body = obj("{\"name\":[1,2]}");
         Http.Response.current.set(response);
         try {
-            assertThrows(RenderJson.class,
-                    () -> JsonBodyReader.requiredOr400(obj("{\"name\":[1,2]}"), "name"));
+            assertThrows(RenderJson.class, () -> JsonBodyReader.requiredOr400(body, "name"));
             assertEquals(400, response.status);
         } finally {
             Http.Response.current.remove();
@@ -57,10 +57,10 @@ class JsonBodyReaderTest extends UnitTest {
     @Test
     void absentKeyYields400() {
         var response = new Http.Response();
+        var body = obj("{\"other\":\"x\"}");
         Http.Response.current.set(response);
         try {
-            assertThrows(RenderJson.class,
-                    () -> JsonBodyReader.requiredOr400(obj("{\"other\":\"x\"}"), "name"));
+            assertThrows(RenderJson.class, () -> JsonBodyReader.requiredOr400(body, "name"));
             assertEquals(400, response.status);
         } finally {
             Http.Response.current.remove();
@@ -70,10 +70,10 @@ class JsonBodyReaderTest extends UnitTest {
     @Test
     void nullValueYields400() {
         var response = new Http.Response();
+        var body = obj("{\"name\":null}");
         Http.Response.current.set(response);
         try {
-            assertThrows(RenderJson.class,
-                    () -> JsonBodyReader.requiredOr400(obj("{\"name\":null}"), "name"));
+            assertThrows(RenderJson.class, () -> JsonBodyReader.requiredOr400(body, "name"));
             assertEquals(400, response.status);
         } finally {
             Http.Response.current.remove();

@@ -179,19 +179,23 @@ class MemoryGraphStoreTest extends UnitTest {
     @Test
     void decodingRefusesAMissingOrUnknownKeyNamingTheLine() {
         var line = GraphCodec.encode(new Evidence(meta("e1"), "memory:1", null));
+        var missingKey = line.replace(",\"subjectId\":null", "");
         var missing = assertThrows(IllegalArgumentException.class, () -> GraphCodec.decode(
-                GraphCodec.Family.EVIDENCE, line.replace(",\"subjectId\":null", ""), "7/evidence.jsonl", 3));
+                GraphCodec.Family.EVIDENCE, missingKey, "7/evidence.jsonl", 3));
         assertTrue(missing.getMessage().startsWith("7/evidence.jsonl:3: missing key 'subjectId'"), missing.getMessage());
+        var unknownKey = line.replace("}", ",\"extra\":1}");
         var unknown = assertThrows(IllegalArgumentException.class, () -> GraphCodec.decode(
-                GraphCodec.Family.EVIDENCE, line.replace("}", ",\"extra\":1}"), "7/evidence.jsonl", 4));
+                GraphCodec.Family.EVIDENCE, unknownKey, "7/evidence.jsonl", 4));
         assertTrue(unknown.getMessage().startsWith("7/evidence.jsonl:4: unknown key 'extra'"), unknown.getMessage());
+        var nullRunId = line.replace("}", ",\"runId\":null}");
         var explicitNull = assertThrows(IllegalArgumentException.class, () -> GraphCodec.decode(
-                GraphCodec.Family.EVIDENCE, line.replace("}", ",\"runId\":null}"), "7/evidence.jsonl", 5));
+                GraphCodec.Family.EVIDENCE, nullRunId, "7/evidence.jsonl", 5));
         assertTrue(explicitNull.getMessage().startsWith(
                 "7/evidence.jsonl:5: 'runId' is optional and must be omitted rather than null"), explicitNull.getMessage());
         var termLine = GraphCodec.encode(new Term(meta("t1"), "Topic", "Gardening", List.of(), List.of("e1")));
+        var noAliases = termLine.replace("}", ",\"aliases\":[]}");
         var explicitEmpty = assertThrows(IllegalArgumentException.class, () -> GraphCodec.decode(
-                GraphCodec.Family.TERM, termLine.replace("}", ",\"aliases\":[]}"), "7/term.jsonl", 6));
+                GraphCodec.Family.TERM, noAliases, "7/term.jsonl", 6));
         assertTrue(explicitEmpty.getMessage().startsWith(
                 "7/term.jsonl:6: 'aliases' is optional and must be omitted rather than empty"), explicitEmpty.getMessage());
     }
@@ -269,8 +273,9 @@ class MemoryGraphStoreTest extends UnitTest {
         for (var extra : List.of("\"valid\":\"2019-13\"", "\"status\":\"Holds\"", "\"anchor\":\"2026-02-30\"",
                 "\"recordedAt\":\"yesterday\"", "\"authorType\":\"HUMAN_TURN\"", "\"confidence\":\"high\"")) {
             var n = lineNo++;
+            var malformed = line.replace("}", "," + extra + "}");
             var e = assertThrows(IllegalArgumentException.class, () -> GraphCodec.decode(
-                    GraphCodec.Family.EVIDENCE, line.replace("}", "," + extra + "}"), "7/evidence.jsonl", n), extra);
+                    GraphCodec.Family.EVIDENCE, malformed, "7/evidence.jsonl", n), extra);
             assertTrue(e.getMessage().startsWith("7/evidence.jsonl:" + n + ": "), e.getMessage());
         }
     }

@@ -94,7 +94,8 @@ class CredentialCipherTest extends UnitTest {
         for (var damaged : new String[] {tampered, tooShort, "enc:v1:", "enc:v1:not base64!", stored.substring(0, 20)}) {
             assertEquals(Source.UNREADABLE, ONE.open(FIELD, damaged).source(), damaged);
         }
-        assertThrows(IllegalStateException.class, () -> ONE.open(FIELD, tampered).resolvedPlaintext());
+        var opened = ONE.open(FIELD, tampered);
+        assertThrows(IllegalStateException.class, opened::resolvedPlaintext);
     }
 
     @Test

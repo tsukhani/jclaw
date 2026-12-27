@@ -1030,7 +1030,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
             requests.add(msgs);
             if (requests.size() <= 2) throw new IllegalStateException("provider down");
-            return requests.size() == 3 ? asSummary("HALF SUMMARY") : asSummary("HALF SUMMARY, checked");
+            return asSummary(requests.size() == 3 ? "HALF SUMMARY" : "HALF SUMMARY, checked");
         });
 
         assertTrue(result.compacted(), "reason=" + result.skipReason());
@@ -1650,7 +1650,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         take.setAccessible(true);
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> {
-            assertEquals(true, take.invoke(null, conv.id, notice.get().id), "test precondition: the notice was held");
+            assertTrue((Boolean) take.invoke(null, conv.id, notice.get().id), "test precondition: the notice was held");
             return asSummary("summary without the notice");
         });
 
@@ -1713,7 +1713,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
                 return asSummary("summary without the notice");
             })));
 
-            assertEquals(true, taken.get(), "test precondition: the notice was held when the plan read its rows");
+            assertTrue(taken.get(), "test precondition: the notice was held when the plan read its rows");
             assertTrue(result.compacted(), result.skipReason());
             assertTakenNoticeReadOnceLast(conv, rows, seen);
         } finally {
@@ -3578,7 +3578,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
             requests.add(msgs);
-            return requests.size() == 1 ? asSummary("UNCHECKED SUMMARY") : asSummary("CHECKED SUMMARY, with what it missed");
+            return asSummary(requests.size() == 1 ? "UNCHECKED SUMMARY" : "CHECKED SUMMARY, with what it missed");
         });
 
         assertTrue(result.compacted(), "reason=" + result.skipReason());
@@ -3608,7 +3608,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
             requests.add(msgs);
-            return requests.size() == 1 ? asSummary("UNCHECKED SUMMARY") : asSummary("CHECKED SUMMARY");
+            return asSummary(requests.size() == 1 ? "UNCHECKED SUMMARY" : "CHECKED SUMMARY");
         });
 
         assertTrue(result.compacted(), "reason=" + result.skipReason());
@@ -3636,7 +3636,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
         var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
             requests.add(msgs);
-            return requests.size() == 1 ? asSummary("UNCHECKED SUMMARY") : asSummary("CHECKED SUMMARY");
+            return asSummary(requests.size() == 1 ? "UNCHECKED SUMMARY" : "CHECKED SUMMARY");
         });
 
         assertTrue(result.compacted(), "reason=" + result.skipReason());
@@ -3737,7 +3737,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
                     new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
                         requests.add(msgs);
                         toolLists.add(defs);
-                        return reply(requests.size() == 1 ? asSummary("UNCHECKED SUMMARY") : asSummary("CHECKED SUMMARY"));
+                        return reply(asSummary(requests.size() == 1 ? "UNCHECKED SUMMARY" : "CHECKED SUMMARY"));
                     }, false, null, Integer.MAX_VALUE, max);
 
             assertTrue(result.compacted(), "reason=" + result.skipReason());

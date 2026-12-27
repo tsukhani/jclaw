@@ -59,8 +59,9 @@ class RestartServiceTest extends UnitTest {
         RestartService.spawnerForTest = _ -> { };
         at(HANDED_OFF, () -> RestartService.requestRestart("main", 7L));
 
+        var insideTheHold = HANDED_OFF.plusSeconds(1);
         assertThrows(IllegalStateException.class,
-                () -> at(HANDED_OFF.plusSeconds(1), () -> RestartService.requestRestart("main", 42L)));
+                () -> at(insideTheHold, () -> RestartService.requestRestart("main", 42L)));
 
         assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, "main", 7L, null)), described(SystemEvents.allForTest()));
     }
@@ -136,8 +137,9 @@ class RestartServiceTest extends UnitTest {
         RestartService.spawnerForTest = _ -> { };
         at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
 
+        var insideTheHold = HANDED_OFF.plusSeconds(1);
         assertThrows(IllegalStateException.class,
-                () -> at(HANDED_OFF.plusSeconds(1), () -> RestartService.requestRestart("main", 42L)));
+                () -> at(insideTheHold, () -> RestartService.requestRestart("main", 42L)));
 
         assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, null, null, null)), described(SystemEvents.allForTest()),
                 "the restart under way was the operator's");
@@ -158,8 +160,9 @@ class RestartServiceTest extends UnitTest {
         RestartService.spawnerForTest = captured::add;
 
         at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
+        var insideTheHold = HANDED_OFF.plus(HOLD).minusSeconds(1);
         var refused = assertThrows(IllegalStateException.class,
-                () -> at(HANDED_OFF.plus(HOLD).minusSeconds(1), () -> RestartService.requestRestart("main", null)));
+                () -> at(insideTheHold, () -> RestartService.requestRestart("main", null)));
 
         assertEquals("A restart is already under way: JClaw is about to stop.", refused.getMessage());
         assertEquals(1, captured.size());

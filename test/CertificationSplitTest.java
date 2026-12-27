@@ -110,12 +110,14 @@ class CertificationSplitTest extends UnitTest {
                 SCHEMA);
         assertEquals(List.of("c003", "c014"), split.ids());
         assertEquals(List.of("uses", "works_at"), split.relationOrder());
+        var unknownCase = List.of("nope");
         assertThrows(IllegalArgumentException.class, () -> CertificationSplit.freeze(root, "cert-x", source, 1, null,
-                List.of("nope"), 0.95, null, SCHEMA));
+                unknownCase, 0.95, null, SCHEMA));
         assertThrows(IllegalArgumentException.class, () -> CertificationSplit.freeze(root, "cert-y", source, 1, 0.3,
                 null, 0.93, null, SCHEMA));
+        var unknownRelation = List.of("knows_nothing");
         assertThrows(IllegalArgumentException.class, () -> CertificationSplit.freeze(root, "cert-z", source, 1, 0.3,
-                null, 0.95, List.of("knows_nothing"), SCHEMA));
+                null, 0.95, unknownRelation, SCHEMA));
     }
 
     @Test

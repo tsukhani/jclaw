@@ -1966,8 +1966,9 @@ class ApiSideIncludeTest extends FunctionalTest {
         var gate = holdRow(parent.id);
         var stall = new Semaphore(0);
         var include = Thread.ofPlatform().start(stall::acquireUninterruptibly);
+        var wait = Duration.ofMillis(100);
         try {
-            var failure = assertThrows(AssertionError.class, () -> releaseRow(gate, include, Duration.ofMillis(100)));
+            var failure = assertThrows(AssertionError.class, () -> releaseRow(gate, include, wait));
             assertEquals("the Include never ended ==> expected: <true> but was: <false>", failure.getMessage());
             assertEquals(1L, triggers("JF692_ROW_GATE"));
         } finally {
@@ -1985,8 +1986,9 @@ class ApiSideIncludeTest extends FunctionalTest {
             var gate = holdRead("jf983_unread", 0);
             var stall = new Semaphore(0);
             var reader = Thread.ofPlatform().start(stall::acquireUninterruptibly);
+            var wait = Duration.ofMillis(100);
             try {
-                var failure = assertThrows(AssertionError.class, () -> releaseRead(gate, reader, Duration.ofMillis(100)));
+                var failure = assertThrows(AssertionError.class, () -> releaseRead(gate, reader, wait));
                 assertEquals("the read never ended ==> expected: <true> but was: <false>", failure.getMessage());
                 assertEquals(1L, triggers("JF955_READ_GATE"));
             } finally {

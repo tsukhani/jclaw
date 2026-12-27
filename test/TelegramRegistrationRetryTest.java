@@ -538,7 +538,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
         try (var race = new WebhookRace("835:tokHookLate", false)) {
             race.save(TO_WEBHOOKS);
             var answered = new CountDownLatch(1);
-            race.telegram.holdNext("setWebhook", answered);
+            race.mockTelegram.holdNext("setWebhook", answered);
             race.release();
             race.awaitCalls(race.set(BASE), DELETE, race.set(BASE));
 
@@ -581,7 +581,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
                             + ": unable to create native thread"),
                     logged.stream().map(EventLogger.Captured::message).toList());
 
-            TelegramChannel.installForTest("838:tokHookBroken", race.telegram.telegramUrl());
+            TelegramChannel.installForTest("838:tokHookBroken", race.mockTelegram.telegramUrl());
             race.save(TO_POLLING);
             awaitActive(race.id);
             race.awaitCalls(race.set(BASE), DELETE, DELETE);
@@ -886,7 +886,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
      * answer is held; otherwise the call itself is.
      */
     private final class WebhookRace implements AutoCloseable {
-        final MockTelegramServer telegram = new MockTelegramServer();
+        final MockTelegramServer mockTelegram = new MockTelegramServer();
         final List<String> calls = new CopyOnWriteArrayList<>();
         final Long id;
         private final String token;
@@ -894,12 +894,12 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
 
         WebhookRace(String token, boolean actsFirst) throws Exception {
             this.token = token;
-            telegram.beforeAnswering(request -> {
+            mockTelegram.beforeAnswering(request -> {
                 if (request.method().equalsIgnoreCase(DELETE)) calls.add(DELETE);
                 if (request.method().equalsIgnoreCase("setWebhook")) calls.add("setWebhook " + webhookUrl(request.body()));
             });
-            telegram.start();
-            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            mockTelegram.start();
+            TelegramChannel.installForTest(token, mockTelegram.telegramUrl());
             var arrived = new CountDownLatch(1);
             installSdk(call -> {
                 if (call == 1) return 503;
@@ -944,7 +944,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
             release();
             TelegramPollingRunner.stop();
             TelegramChannel.clearForTest(token);
-            telegram.close();
+            mockTelegram.close();
         }
     }
 

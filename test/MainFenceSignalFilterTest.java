@@ -89,7 +89,7 @@ class MainFenceSignalFilterTest extends UnitTest {
             switch (op) {
                 case 0x20 -> accumulator = data.getInt(k);
                 case 0x15 -> pc += accumulator == k ? jt : jf;
-                case 0x45 -> pc += (accumulator & k) != 0 ? jt : jf;
+                case 0x45 -> pc += (accumulator & k) == 0 ? jf : jt;
                 case 0x06 -> {
                     if (k == 0x00050001) return REFUSED;
                     if (k == 0x00050026) return UNKNOWN;

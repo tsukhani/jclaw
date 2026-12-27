@@ -69,8 +69,11 @@ class LlmExceptionClassificationTest extends UnitTest {
 
     private static LlmException failureUnder(Interceptor transport) {
         var client = new OkHttpClient.Builder().addInterceptor(transport).build();
-        return HttpFactories.callWith(client, () -> assertThrows(LlmException.class, () ->
-                provider().chat("m", List.of(ChatMessage.user("hi")), List.of(), 16, null, "test")));
+        var messages = List.of(ChatMessage.user("hi"));
+        return HttpFactories.callWith(client, () -> {
+            var provider = provider();
+            return assertThrows(LlmException.class, () -> provider.chat("m", messages, List.of(), 16, null, "test"));
+        });
     }
 
     private record Attempted(LlmException failure, int attempts) {}

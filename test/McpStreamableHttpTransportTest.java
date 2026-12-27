@@ -502,7 +502,8 @@ class McpStreamableHttpTransportTest extends UnitTest {
             });
             assertTrue(slowArrived.await(3, TimeUnit.SECONDS), "the slow call must be in flight");
 
-            var ex = assertThrows(McpException.class, () -> client.callTool("bad", new JsonObject()));
+            var noArgs = new JsonObject();
+            var ex = assertThrows(McpException.class, () -> client.callTool("bad", noArgs));
             assertEquals(-32602, ex.code());
             assertEquals(McpClient.State.READY, client.state());
 
@@ -533,7 +534,8 @@ class McpStreamableHttpTransportTest extends UnitTest {
         try (var transport = newTransport();
              var client = new McpClient("test", transport, "0", Duration.ofSeconds(5), Duration.ofMillis(300))) {
             client.connect();
-            var ex = assertThrows(McpException.class, () -> client.callTool("hang", new JsonObject()));
+            var noArgs = new JsonObject();
+            var ex = assertThrows(McpException.class, () -> client.callTool("hang", noArgs));
             assertTrue(ex.getMessage().contains("timed out"), ex.getMessage());
             // The server is still holding the request, so only the cancel can have ended the call.
             AwaitFixture.await().untilAsserted(() -> assertEquals(0, transport.inFlightCalls()));
@@ -600,7 +602,8 @@ class McpStreamableHttpTransportTest extends UnitTest {
         serveMcp(null, (_, id) -> json(404, rpcError(id, -32601, "null")).build());
         try (var client = newClient()) {
             client.connect();
-            var ex = assertThrows(McpException.class, () -> client.callTool("t", new JsonObject()));
+            var noArgs = new JsonObject();
+            var ex = assertThrows(McpException.class, () -> client.callTool("t", noArgs));
             assertEquals(-32601, ex.code());
             assertEquals(McpClient.State.READY, client.state());
         }
@@ -613,7 +616,8 @@ class McpStreamableHttpTransportTest extends UnitTest {
                 : json(200, result(id, "{\"content\":[]}")).build());
         try (var client = newClient()) {
             client.connect();
-            var ex = assertThrows(McpException.class, () -> client.callTool("bad", new JsonObject()));
+            var noArgs = new JsonObject();
+            var ex = assertThrows(McpException.class, () -> client.callTool("bad", noArgs));
             assertEquals(-32603, ex.code());
             assertEquals(McpClient.State.READY, client.state());
             assertNull(client.lastError());

@@ -881,7 +881,7 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
             assertEquals(CertificationSplit.SET_HELDOUT, terms.set());
             assertEquals(Sequencer.BASE_GATE_TAIL, terms.tail());
             assertEquals(0, terms.writingMemories(), "a cases split holds no live Term data");
-            assertEquals(false, terms.reachable());
+            assertFalse(terms.reachable());
             assertTrue(model.unjudgedByGate().values().stream().mapToInt(Integer::intValue).sum() > 0);
             assertEquals(1356, model.agreedSample().seed());
             assertEquals(0.2, model.agreedSample().share());
@@ -910,8 +910,9 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
                         null, null, ""));
             }
 
-            var reuse = assertThrows(IllegalArgumentException.class, () -> CertificationRun.admit(request(root, split,
-                    source, sequences, both(cases, sequences, new ArrayList<>()), 1, splitCases, List.of())));
+            var again = request(root, split, source, sequences, both(cases, sequences, new ArrayList<>()), 1, splitCases,
+                    List.of());
+            var reuse = assertThrows(IllegalArgumentException.class, () -> CertificationRun.admit(again));
             assertTrue(reuse.getMessage().contains(SplitUses.FILE), reuse.getMessage());
 
             assertTrue(listed.contains("c015 \"term:Larchmere House:Organization\""), listed.toString());
@@ -1001,13 +1002,13 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
             var drift = assertThrows(IllegalArgumentException.class, () -> CertificationRun.rescore(root, split,
                     drifted, SCHEMA, "tev1", sequences, 0.2, List.of(), null, List.of()));
             assertEquals("case c002 changed since split 'cert-v' was frozen", drift.getMessage());
-            var refused = assertThrows(IllegalArgumentException.class, () -> CertificationRun.admit(
-                    request(root, split, drifted, sequences, golden, 1, List.of(), List.of())));
+            var onDrifted = request(root, split, drifted, sequences, golden, 1, List.of(), List.of());
+            var refused = assertThrows(IllegalArgumentException.class, () -> CertificationRun.admit(onDrifted));
             assertEquals(drift.getMessage(), refused.getMessage());
             var reordered = new CertificationSplit.Source("cases", source.items(), source.cases(),
                     "sequences@000000000000", source.guide(), source.schema());
-            var seq = assertThrows(IllegalArgumentException.class, () -> CertificationRun.admit(
-                    request(root, split, reordered, sequences, golden, 1, List.of(), List.of())));
+            var onReordered = request(root, split, reordered, sequences, golden, 1, List.of(), List.of());
+            var seq = assertThrows(IllegalArgumentException.class, () -> CertificationRun.admit(onReordered));
             assertTrue(seq.getMessage().startsWith("sequences changed"), seq.getMessage());
         } finally {
             delete(root);
@@ -1043,16 +1044,16 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
             assertTrue(once.spotCheck().differing() > 0, once.spotCheck().toString());
             assertEquals(Sequencer.NEEDS_SECOND_RUN, once.verdict().reasons().getFirst());
             assertEquals(SplitUses.NEEDS_SECOND_RUN, SplitUses.latest(root, "cert-s", "tev1", DIGEST).state());
-            assertThrows(IllegalArgumentException.class, () -> CertificationRun.admit(request(root, split, source,
-                    sequences, golden, 1, List.of(), List.of())));
+            var anotherSingleRun = request(root, split, source, sequences, golden, 1, List.of(), List.of());
+            assertThrows(IllegalArgumentException.class, () -> CertificationRun.admit(anotherSingleRun));
 
             var twice = CertificationRun.certify(request(root, split, source, sequences, golden, 2, List.of(),
                     List.of()), EvalProgress.none()).models().getFirst();
             assertEquals(2, twice.runs());
             assertNull(twice.spotCheck());
             assertEquals(SplitUses.USED, SplitUses.latest(root, "cert-s", "tev1", DIGEST).state());
-            assertThrows(IllegalArgumentException.class, () -> CertificationRun.admit(request(root, split, source,
-                    sequences, golden, 2, List.of(), List.of())));
+            var anotherTwoRuns = request(root, split, source, sequences, golden, 2, List.of(), List.of());
+            assertThrows(IllegalArgumentException.class, () -> CertificationRun.admit(anotherTwoRuns));
         } finally {
             delete(root);
         }

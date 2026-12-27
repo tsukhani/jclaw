@@ -19,6 +19,7 @@ import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -598,7 +599,7 @@ class AgentServiceTest extends TransactionalUnitTest {
     // =====================
 
     @Test
-    void createWorkspaceDoesNotOverwriteExistingFiles() {
+    void createWorkspaceDoesNotOverwriteExistingFiles() throws IOException {
         var dir = AgentService.workspacePath("svc-create-no-overwrite");
         // First create — seeds a default AGENT.md.
         AgentService.createWorkspace("svc-create-no-overwrite");
@@ -606,42 +607,26 @@ class AgentServiceTest extends TransactionalUnitTest {
         // Mutate AGENT.md, then call createWorkspace again — the mutation
         // must survive (overwrite=false in createWorkspace).
         var agentMd = dir.resolve("AGENT.md");
-        try {
-            Files.writeString(agentMd, "# user-edited content\n");
-        } catch (Exception e) {
-            fail("setup write failed: " + e.getMessage());
-        }
+        Files.writeString(agentMd, "# user-edited content\n");
         AgentService.createWorkspace("svc-create-no-overwrite");
-        try {
-            assertEquals("# user-edited content\n", Files.readString(agentMd),
-                    "createWorkspace must NOT clobber existing files");
-        } catch (Exception e) {
-            fail("verification read failed: " + e.getMessage());
-        }
+        assertEquals("# user-edited content\n", Files.readString(agentMd),
+                "createWorkspace must NOT clobber existing files");
     }
 
     @Test
-    void resetWorkspaceOverwritesExistingFiles() {
+    void resetWorkspaceOverwritesExistingFiles() throws IOException {
         var dir = AgentService.workspacePath("svc-reset-overwrite");
         AgentService.createWorkspace("svc-reset-overwrite");
 
         var agentMd = dir.resolve("AGENT.md");
-        try {
-            Files.writeString(agentMd, "# user-edited content\n");
-        } catch (Exception e) {
-            fail("setup write failed: " + e.getMessage());
-        }
+        Files.writeString(agentMd, "# user-edited content\n");
 
         AgentService.resetWorkspace("svc-reset-overwrite");
-        try {
-            var after = Files.readString(agentMd);
-            assertNotEquals("# user-edited content\n", after,
-                    "resetWorkspace must clobber existing files");
-            assertTrue(after.contains("Agent Instructions") || after.contains("helpful AI assistant"),
-                    "resetWorkspace must restore the template: " + after);
-        } catch (Exception e) {
-            fail("verification read failed: " + e.getMessage());
-        }
+        var after = Files.readString(agentMd);
+        assertNotEquals("# user-edited content\n", after,
+                "resetWorkspace must clobber existing files");
+        assertTrue(after.contains("Agent Instructions") || after.contains("helpful AI assistant"),
+                "resetWorkspace must restore the template: " + after);
     }
 
     // =====================

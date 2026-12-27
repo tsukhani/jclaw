@@ -62,7 +62,7 @@ class AgentCreateWorkspaceRollbackTest extends UnitTest {
 
         assertEquals(databaseFailure, thrown.getMessage());
         assertNull(Tx.run(() -> Agent.findByName(name)));
-        assertEquals(false, Files.exists(dir));
+        assertFalse(Files.exists(dir));
     }
 
     @Test
@@ -77,7 +77,7 @@ class AgentCreateWorkspaceRollbackTest extends UnitTest {
 
         assertEquals(databaseFailure, thrown.getMessage());
         assertNull(Tx.run(() -> Agent.findByName(name)));
-        assertEquals(false, Files.exists(dir));
+        assertFalse(Files.exists(dir));
     }
 
     @Test
@@ -98,7 +98,7 @@ class AgentCreateWorkspaceRollbackTest extends UnitTest {
         assertEquals(List.of(new EventLogger.Captured("ERROR", "agent", null, null, expected, null)),
                 events.stream().filter(event -> "ERROR".equals(event.level())).toList());
         assertNull(Tx.run(() -> Agent.findByName(name)));
-        assertEquals(false, Files.exists(dir));
+        assertFalse(Files.exists(dir));
     }
 
     /** A child's workspace is its parent's, so a child created with one finds that folder already there. */
@@ -118,7 +118,7 @@ class AgentCreateWorkspaceRollbackTest extends UnitTest {
         assertEquals(databaseFailure, thrown.getMessage());
         assertNull(Tx.run(() -> Agent.findByName(childName)));
         assertEquals(before, contents(parentDir));
-        assertEquals(false, Files.exists(track(AgentService.workspaceRoot().resolve(childName))));
+        assertFalse(Files.exists(track(AgentService.workspaceRoot().resolve(childName))));
     }
 
     @Test
@@ -184,7 +184,7 @@ class AgentCreateWorkspaceRollbackTest extends UnitTest {
             var logged = new EventLogger.Captured("ERROR", "agent", null, null,
                     "Failed to create workspace for agent main: " + dir, null);
             assertEquals(List.of(logged), events);
-            assertEquals(false, Files.exists(dir));
+            assertFalse(Files.exists(dir));
 
             // Fixtures.deleteDatabase left no main row, so boot's step creates main, as on a fresh install, and then
             // fills its workspace in: two writes, each logging the same error.
@@ -197,7 +197,7 @@ class AgentCreateWorkspaceRollbackTest extends UnitTest {
             assertNotNull(Tx.run(() -> Agent.findByName(Agent.MAIN_AGENT_NAME)));
             assertEquals(List.of(logged, logged),
                     bootEvents.stream().filter(event -> "ERROR".equals(event.level())).toList());
-            assertEquals(false, Files.exists(dir));
+            assertFalse(Files.exists(dir));
         } finally {
             Play.configuration.setProperty(WORKSPACE_PATH_KEY, savedRoot);
             Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwx------"));

@@ -50,13 +50,18 @@ class TelegramBotIdentityTest extends FunctionalTest {
         TelegramBotIdentityTestHooks.clear(FAIL_TOKEN);
     }
 
+    /** Each test binds the same tokens, which a binding holds uniquely; the agents, uniquely named, may stay. */
     @AfterEach
     void teardown() {
-        if (server != null) server.close();
-        TelegramChannel.clearForTest(OK_TOKEN);
-        TelegramChannel.clearForTest(FAIL_TOKEN);
-        TelegramBotIdentityTestHooks.clear(OK_TOKEN);
-        TelegramBotIdentityTestHooks.clear(FAIL_TOKEN);
+        try {
+            Tx.run(() -> seededAgents.forEach(id -> TelegramBinding.delete("agent.id = ?1", id)));
+        } finally {
+            if (server != null) server.close();
+            TelegramChannel.clearForTest(OK_TOKEN);
+            TelegramChannel.clearForTest(FAIL_TOKEN);
+            TelegramBotIdentityTestHooks.clear(OK_TOKEN);
+            TelegramBotIdentityTestHooks.clear(FAIL_TOKEN);
+        }
     }
 
     private final List<Long> seededAgents = new ArrayList<>();
@@ -83,11 +88,7 @@ class TelegramBotIdentityTest extends FunctionalTest {
         return Tx.run(() -> TelegramBinding.<TelegramBinding>findById(bindingId).botUsername);
     }
 
-    /** Each test binds the same tokens, which a binding holds uniquely; the agents, uniquely named, may stay. */
-    @AfterEach
-    void forgetSeeded() {
-        Tx.run(() -> seededAgents.forEach(id -> TelegramBinding.delete("agent.id = ?1", id)));
-    }
+
 
     @Test
     void theFirstResolveKeepsTheUsernameOnTheTokensBindingForTheQueuePanel() {

@@ -127,7 +127,7 @@ class BindingCredentialEncryptionTest extends UnitTest {
             b.save();
             return b.id;
         });
-        var bystander = Tx.run(BindingCredentialEncryptionTest.this::agent);
+        var bystander = Tx.run(this::agent);
 
         assertEquals(telegram.id, Tx.run(() -> TelegramBinding.findByBotToken(telegramToken).id));
         assertEquals(telegram.agent.id,
@@ -163,7 +163,7 @@ class BindingCredentialEncryptionTest extends UnitTest {
             b.save();
             return b.id;
         });
-        var bystander = Tx.run(BindingCredentialEncryptionTest.this::agent);
+        var bystander = Tx.run(this::agent);
         var ids = Map.of("slack_binding", slack, "telegram_binding", telegram.id, "whatsapp_binding", whatsapp);
         var plaintext = new EnumMap<BindingCredential, String>(BindingCredential.class);
         plaintext.put(BindingCredential.SLACK_BOT_TOKEN, slackToken);

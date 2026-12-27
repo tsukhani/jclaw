@@ -164,7 +164,7 @@ class TailscaleFunnelTest extends UnitTest {
 
     @Test
     void aFoundProgramIsKeptAndNotSearchedForAgain() {
-        var fake = new FakeRunner(cmd -> cmd.contains("which") ? ok("/usr/local/bin/tailscale") : ok(RUNNING_STATUS));
+        var fake = new FakeRunner(cmd -> ok(cmd.contains("which") ? "/usr/local/bin/tailscale" : RUNNING_STATUS));
         var macApp = tmp.resolve("missing");
 
         TailscaleFunnel.status(fake, macApp);
@@ -267,9 +267,7 @@ class TailscaleFunnelTest extends UnitTest {
             if (cmd.contains("which")) return ok("/usr/bin/tailscale");
             if (cmd.contains("status")) {
                 statusChecks[0]++;
-                return statusChecks[0] >= 2
-                        ? ok("https://host.tailnet.ts.net (Funnel on)")
-                        : ok("No serve config");
+                return ok(statusChecks[0] >= 2 ? "https://host.tailnet.ts.net (Funnel on)" : "No serve config");
             }
             return ok("");  // funnel --bg exits 0
         });
@@ -428,7 +426,7 @@ class TailscaleFunnelTest extends UnitTest {
 
     @Test
     void noEnableRunsOnceAStopHasBegun() {
-        var fake = new FakeRunner(cmd -> cmd.contains("which") ? ok("/usr/bin/tailscale") : ok(SERVING_STATUS));
+        var fake = new FakeRunner(cmd -> ok(cmd.contains("which") ? "/usr/bin/tailscale" : SERVING_STATUS));
         plainStop(fake);
 
         assertFalse(TailscaleFunnel.enable(9000, fake, 1, 0));
@@ -445,7 +443,7 @@ class TailscaleFunnelTest extends UnitTest {
     }
 
     private static FakeRunner serving() {
-        return new FakeRunner(cmd -> cmd.contains("which") ? ok("/usr/bin/tailscale") : ok(SERVING_STATUS));
+        return new FakeRunner(cmd -> ok(cmd.contains("which") ? "/usr/bin/tailscale" : SERVING_STATUS));
     }
 
     private static List<String> logged(List<EventLogger.Captured> events) {

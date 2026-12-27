@@ -114,7 +114,8 @@ class HeldOutTest extends TransactionalUnitTest {
 
         operator.addProperty("type", "Spaceship");
         Files.writeString(file, root.toString());
-        var e = assertThrows(IllegalArgumentException.class, () -> HeldOut.load(file, OntologySchema.seed()));
+        var schema = OntologySchema.seed();
+        var e = assertThrows(IllegalArgumentException.class, () -> HeldOut.load(file, schema));
         assertTrue(e.getMessage().startsWith("case h0: "), e.getMessage());
         assertFalse(e.getMessage().contains("notebook"), "a refusal never quotes the memory");
 
@@ -125,7 +126,7 @@ class HeldOutTest extends TransactionalUnitTest {
         unquoted.addProperty("type", "Project");
         first.getAsJsonArray("entities").add(unquoted);
         Files.writeString(file, root.toString());
-        e = assertThrows(IllegalArgumentException.class, () -> HeldOut.load(file, OntologySchema.seed()));
+        e = assertThrows(IllegalArgumentException.class, () -> HeldOut.load(file, schema));
         assertEquals("case h0: labels break the v3 rules in evals/graph/README.md", e.getMessage());
         assertFalse(e.getMessage().contains("Quillfeather"), "a refusal never quotes a span");
     }
@@ -144,13 +145,14 @@ class HeldOutTest extends TransactionalUnitTest {
         cases.get(1).getAsJsonObject().getAsJsonArray("entities").add(operator);
         var labeled = cases.get(1).getAsJsonObject().deepCopy();
         var expected = "case h1: sampled before v3 (no capturedAt or authorType); move the file aside and resample";
+        var schema = OntologySchema.seed();
         for (Consumer<JsonObject> breakIt : List.<Consumer<JsonObject>>of(
                 o -> o.remove("capturedAt"), o -> o.remove("authorType"), o -> o.addProperty("authorType", "robot_turn"))) {
             var broken = labeled.deepCopy();
             breakIt.accept(broken);
             cases.set(1, broken);
             Files.writeString(file, root.toString());
-            var e = assertThrows(IllegalArgumentException.class, () -> HeldOut.load(file, OntologySchema.seed()));
+            var e = assertThrows(IllegalArgumentException.class, () -> HeldOut.load(file, schema));
             assertEquals(expected, e.getMessage());
         }
         cases.set(1, labeled);
@@ -243,6 +245,7 @@ class HeldOutTest extends TransactionalUnitTest {
                 },
                 o -> o.addProperty("backReference", "zeppelin"),
                 o -> o.addProperty("backReference", "yes"));
+        var schema = OntologySchema.seed();
         for (var breakIt : breaks) {
             var file = labeledWith(o -> {
                 o.add("notRepresentable", array());
@@ -250,7 +253,7 @@ class HeldOutTest extends TransactionalUnitTest {
                 o.addProperty("backReference", false);
                 breakIt.accept(o);
             });
-            var e = assertThrows(IllegalArgumentException.class, () -> HeldOut.load(file, OntologySchema.seed()));
+            var e = assertThrows(IllegalArgumentException.class, () -> HeldOut.load(file, schema));
             assertTrue(e.getMessage().startsWith("case h0: "), e.getMessage());
             assertFalse(e.getMessage().contains("zeppelin") || e.getMessage().contains("yes"),
                     "a refusal never quotes the value: " + e.getMessage());
@@ -264,7 +267,8 @@ class HeldOutTest extends TransactionalUnitTest {
                 + " \"tags\": [\"plain\"], \"text\": \"Avery Lin keeps a ledger.\", \"entities\": [{\"id\": \"operator\","
                 + " \"mention\": \"Avery Lin\", \"type\": \"Person\"}], \"relations\": [], \"negatives\": [],"
                 + " \"numbers\": []}]}";
-        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.parse(json, OntologySchema.seed()));
+        var schema = OntologySchema.seed();
+        var e = assertThrows(IllegalArgumentException.class, () -> GraphCases.parse(json, schema));
         assertEquals("case c1: unknown key 'numbers'", e.getMessage());
     }
 }

@@ -585,8 +585,9 @@ class JevRunTest extends TransactionalUnitTest {
             // The glm-5.3-flash shape JCLAW-1275 was filed for: leaked reasoning, a stray </think>, then the object.
             assertEquals("Lisbon", HttpFactories.callWith(llm("The field is the destination.</think>{\"text\": \"Lisbon\"}",
                     new ArrayList<>()), () -> helper.text(new JsonObject())));
-            var e = assertThrows(JevException.class, () -> HttpFactories.callWith(
-                    llm("{\"text\": \"Lisbon\"} and then some", new ArrayList<>()), () -> helper.text(new JsonObject())));
+            var trailing = llm("{\"text\": \"Lisbon\"} and then some", new ArrayList<>());
+            var e = assertThrows(JevException.class,
+                    () -> HttpFactories.callWith(trailing, () -> helper.text(new JsonObject())));
             assertEquals("Text helper returned no valid field value; nothing typed", e.getMessage());
         }
     }
@@ -595,9 +596,9 @@ class JevRunTest extends TransactionalUnitTest {
     void aReplyCutOffBeforeItsObjectClosesSaysItWasTruncated() {
         try (var fixture = new ModelFixture()) {
             var helper = JevRun.agentModel(fixture.agent);
-            var e = assertThrows(JevException.class, () -> HttpFactories.callWith(
-                    llm("The field is the destination, so {\"text\": \"Lis", "length", new ArrayList<>()),
-                    () -> helper.text(new JsonObject())));
+            var cutOff = llm("The field is the destination, so {\"text\": \"Lis", "length", new ArrayList<>());
+            var e = assertThrows(JevException.class,
+                    () -> HttpFactories.callWith(cutOff, () -> helper.text(new JsonObject())));
             assertEquals("Text helper's reply was truncated at its 1024-token limit before giving a value; nothing typed",
                     e.getMessage());
         }
@@ -607,9 +608,9 @@ class JevRunTest extends TransactionalUnitTest {
     void aCompleteNullValueKeepsItsOwnMessageEvenWhenTheReplyHitTheCap() {
         try (var fixture = new ModelFixture()) {
             var helper = JevRun.agentModel(fixture.agent);
-            var e = assertThrows(JevException.class, () -> HttpFactories.callWith(
-                    llm("{\"text\": null}", "length", new ArrayList<>()),
-                    () -> helper.text(new JsonObject())));
+            var nullValue = llm("{\"text\": null}", "length", new ArrayList<>());
+            var e = assertThrows(JevException.class,
+                    () -> HttpFactories.callWith(nullValue, () -> helper.text(new JsonObject())));
             assertEquals("The goal gives no value for this field; nothing typed. Put every value to enter in the goal",
                     e.getMessage(), "the object is complete, so the goal-lacks-it guidance must survive");
         }
@@ -708,7 +709,8 @@ class JevRunTest extends TransactionalUnitTest {
 
     @Test
     void aValueLongerThanTwoThousandCharactersTypesNothing() {
-        assertThrows(JevException.class, () -> JevRun.parseText("{\"text\": \"" + "x".repeat(2001) + "\"}"));
+        var tooLong = "{\"text\": \"" + "x".repeat(2001) + "\"}";
+        assertThrows(JevException.class, () -> JevRun.parseText(tooLong));
         assertEquals(2000, JevRun.parseText("{\"text\": \"" + "x".repeat(2000) + "\"}").length());
     }
 }

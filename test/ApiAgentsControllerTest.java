@@ -569,7 +569,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
             assertEquals(executionFailure(databaseFailure), JsonParser.parseString(response.body()));
             assertNull(Tx.run(() -> Agent.findByName(name)));
             // The create wrote its workspace before the grants failed.
-            assertEquals(false, Files.exists(dir));
+            assertFalse(Files.exists(dir));
         } finally {
             McpAllowlist.failNewAgentGrantsForTest(0);
             deleteTree(dir);
@@ -625,7 +625,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
         assertEquals(executionFailure("Failed to create workspace for agent %s: %s".formatted(name, dir)),
                 JsonParser.parseString(response.body()));
         assertNull(Tx.run(() -> Agent.findByName(name)));
-        assertEquals(false, Files.exists(dir));
+        assertFalse(Files.exists(dir));
     }
 
     /**
