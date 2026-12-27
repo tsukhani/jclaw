@@ -358,7 +358,7 @@ class CodingRunWorkspaceLinkTest extends TransactionalUnitTest {
                 holdingAHarness(files);
                 var way = holdingAHarness(files.resolve("way"));
                 Files.writeString(way.resolve("harness.sh"),
-                        "cat > /dev/null\nrm current && ln -s '%s' current && echo replaced\n".formatted(workspaceOf(name)));
+                        "cat > /dev/null\nrm current && ln -s '" + workspaceOf(name) + "' current && echo replaced\n");
                 link(way.resolve("current"), theirs);
                 link(workspaceOf(OTHER), way.resolve("current"));
 

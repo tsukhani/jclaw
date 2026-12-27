@@ -489,10 +489,10 @@ class LinkedWorkspaceShellTest extends TransactionalUnitTest {
     @Test
     void theOtherAgentsWorkspaceIsNamedForAFolderThatHoldsALinkOnTheWayThereOrItsPlaceNotMadeYet() throws IOException {
         var own = WorkspaceFiles.workspacePathAsNamed(custom.name);
-        var made = holdingAKey(workspaces.resolve("homes/main"));
+        var existing = holdingAKey(workspaces.resolve("homes/main"));
         for (var way : List.of(holdingAKey(workspaces.resolve("files/way")), folderIn("tmp/test-linked-workspace"))) {
             linkWorkspace(main(), way.resolve("current"));
-            for (var theirs : List.of(made, workspaces.resolve("homes/group/main"))) {
+            for (var theirs : List.of(existing, workspaces.resolve("homes/group/main"))) {
                 Files.deleteIfExists(way.resolve("current"));
                 Files.createSymbolicLink(way.resolve("current"), theirs);
                 var mains = new WorkspaceFiles.AgentWorkspace(Agent.MAIN_AGENT_NAME, theirs);
