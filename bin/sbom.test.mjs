@@ -167,9 +167,10 @@ test("Package writes the list before it sums the files, and a jar it lacks fails
   };
   const write = at("sh 'node bin/sbom.mjs write dist/jclaw-sbom.cdx.json'");
   const check = at("sh 'node bin/sbom.mjs check dist/jclaw-sbom.cdx.json dist/jclaw-bundle.zip dist/jclaw.zip || true'");
-  const sums = at("shasum -a 256 jclaw.zip jclaw-bundle.zip jclaw-sbom.cdx.json > PACKAGE_SUMS");
-  deepStrictEqual([write, check, sums].toSorted((a, b) => a - b), [write, check, sums]);
-  match(stage, /archiveArtifacts artifacts: '[^']*dist\/jclaw-sbom\.cdx\.json/);
+  const html = at("sh 'node bin/bom-page.mjs dist/jclaw-sbom.cdx.json dist/jclaw-sbom.html'");
+  const sums = at("shasum -a 256 jclaw.zip jclaw-bundle.zip jclaw-?bom.* > PACKAGE_SUMS");
+  deepStrictEqual([write, check, html, sums].toSorted((a, b) => a - b), [write, check, html, sums]);
+  match(stage, /archiveArtifacts artifacts: '[^']*dist\/jclaw-\?bom\.\*/);
 });
 
 test("anything else is a usage error", () => {

@@ -90,6 +90,26 @@ function downloads(shipped) {
   ];
 }
 
+/** What opens a list of the release `build` describes, `kind` telling its serial number from another list's. */
+export function head(build, kind) {
+  const id = createHash("sha256").update(`${kind} ${build.version} ${build.commit}`).digest("hex");
+  return {
+    $schema: "http://cyclonedx.org/schema/bom-1.6.schema.json",
+    bomFormat: "CycloneDX",
+    specVersion: "1.6",
+    serialNumber: `urn:uuid:${id.slice(0, 8)}-${id.slice(8, 12)}-5${id.slice(13, 16)}-a${id.slice(17, 20)}-${id.slice(20, 32)}`,
+    version: 1,
+    metadata: {
+      timestamp: build.time,
+      tools: { components: [{ type: "application", name: `jclaw bin/${kind}.mjs` }] },
+      component: { type: "application", "bom-ref": "jclaw", name: "JClaw", version: build.version,
+        purl: `pkg:github/tsukhani/jclaw@v${build.version}`, licenses: licensesOf(["MIT"]),
+        externalReferences: [{ type: "vcs", url: JCLAW }] },
+      properties: [{ name: "jclaw:commit", value: build.commit }],
+    },
+  };
+}
+
 /** The SBOM of the release `build` describes: its version, commit, commit time and the Node.js Playwright's driver carries. */
 export function sbom(shipped, inventory, build) {
   const jars = shipped.jars.map(jarComponent);
@@ -138,22 +158,10 @@ export function sbom(shipped, inventory, build) {
       for (const ref of (versions ?? "").split(", ").map((v) => purl("pypi", [name ?? ""], v))) if (listed.has(ref)) link(ref, refs(binaries));
     }
   }
-  const id = createHash("sha256").update(`${build.version} ${build.commit}`).digest("hex");
+  const front = head(build, "sbom");
+  front.metadata.properties.push({ name: "jclaw:sidecarPackagesResolved", value: inventory.sources.sidecars.resolved });
   return {
-    $schema: "http://cyclonedx.org/schema/bom-1.6.schema.json",
-    bomFormat: "CycloneDX",
-    specVersion: "1.6",
-    serialNumber: `urn:uuid:${id.slice(0, 8)}-${id.slice(8, 12)}-5${id.slice(13, 16)}-a${id.slice(17, 20)}-${id.slice(20, 32)}`,
-    version: 1,
-    metadata: {
-      timestamp: build.time,
-      tools: { components: [{ type: "application", name: "jclaw bin/sbom.mjs" }] },
-      component: { type: "application", "bom-ref": "jclaw", name: "JClaw", version: build.version,
-        purl: `pkg:github/tsukhani/jclaw@v${build.version}`, licenses: licensesOf(["MIT"]),
-        externalReferences: [{ type: "vcs", url: JCLAW }] },
-      properties: [{ name: "jclaw:commit", value: build.commit },
-        { name: "jclaw:sidecarPackagesResolved", value: inventory.sources.sidecars.resolved }],
-    },
+    ...front,
     components,
     dependencies: [...edges].map(([ref, on]) => ({ ref, dependsOn: [...on].sort() })),
     compositions: [{ aggregate: "incomplete", dependencies: ["jclaw"] },

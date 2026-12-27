@@ -697,8 +697,17 @@ pipeline {
                 // reads, and fails nothing.
                 sh 'node bin/sbom.mjs write dist/jclaw-sbom.cdx.json'
                 sh 'node bin/sbom.mjs check dist/jclaw-sbom.cdx.json dist/jclaw-bundle.zip dist/jclaw.zip || true'
-                sh '( cd dist && shasum -a 256 jclaw.zip jclaw-bundle.zip jclaw-sbom.cdx.json > PACKAGE_SUMS )'
-                archiveArtifacts artifacts: 'dist/jclaw.zip, dist/jclaw-bundle.zip, dist/jclaw-sbom.cdx.json, dist/PACKAGE_SUMS', fingerprint: true
+                sh 'node bin/bom-page.mjs dist/jclaw-sbom.cdx.json dist/jclaw-sbom.html'
+                // The cryptography list needs a scanner's image from the network, so a build that cannot make it says
+                // so on a `CBOM not made` line and ships without it, never with an earlier build's (JF-1623).
+                sh '''
+                    rm -f dist/jclaw-cbom.*
+                    if node bin/cbom.mjs write dist/jclaw-bundle.zip dist/jclaw-sbom.cdx.json dist/jclaw-cbom.cdx.json; then
+                        node bin/bom-page.mjs dist/jclaw-cbom.cdx.json dist/jclaw-cbom.html
+                    fi
+                '''
+                sh '( cd dist && shasum -a 256 jclaw.zip jclaw-bundle.zip jclaw-?bom.* > PACKAGE_SUMS )'
+                archiveArtifacts artifacts: 'dist/jclaw.zip, dist/jclaw-bundle.zip, dist/jclaw-?bom.*, dist/PACKAGE_SUMS', fingerprint: true
             }
         }
 
@@ -873,14 +882,14 @@ pipeline {
                     env.CANDIDATE_BUILD = candidateBuild
                     sh '''
                         src="$JENKINS_HOME/jobs/$CANDIDATE_JOB/builds/$CANDIDATE_BUILD/archive/dist"
-                        for f in jclaw.zip jclaw-bundle.zip jclaw-sbom.cdx.json PACKAGE_SUMS CANDIDATE_IMAGE; do
+                        for f in jclaw.zip jclaw-bundle.zip jclaw-sbom.cdx.json jclaw-sbom.html PACKAGE_SUMS CANDIDATE_IMAGE; do
                             if [ ! -f "$src/$f" ]; then
                                 echo "Candidate build $CANDIDATE_JOB #$CANDIDATE_BUILD has no $f, so there is no tested $f to publish." >&2
                                 exit 1
                             fi
                         done
                         rm -rf dist && mkdir dist
-                        cp "$src/jclaw.zip" "$src/jclaw-bundle.zip" "$src/jclaw-sbom.cdx.json" "$src/PACKAGE_SUMS" "$src/CANDIDATE_IMAGE" dist/
+                        cp "$src/jclaw.zip" "$src/jclaw-bundle.zip" "$src"/jclaw-?bom.* "$src/PACKAGE_SUMS" "$src/CANDIDATE_IMAGE" dist/
                         if ! ( cd dist && shasum -a 256 -c PACKAGE_SUMS ); then
                             echo "The file marked FAILED above is not the one candidate build $CANDIDATE_JOB #$CANDIDATE_BUILD tested." >&2
                             exit 1
@@ -934,7 +943,7 @@ pipeline {
                     // docker-pull-verified.sh is install-docker.sh under its name before
                     // JF-413, so a command written before the rename still works.
                     sh 'cp install.sh install.ps1 install-docker.sh release-signing.pub dist/ && cp install-docker.sh dist/docker-pull-verified.sh'
-                    sh '( cd dist && shasum -a 256 jclaw.zip jclaw-bundle.zip jclaw-sbom.cdx.json install.sh install.ps1 install-docker.sh docker-pull-verified.sh release-signing.pub > SHA256SUMS )'
+                    sh '( cd dist && shasum -a 256 jclaw.zip jclaw-bundle.zip jclaw-?bom.* install.sh install.ps1 install-docker.sh docker-pull-verified.sh release-signing.pub > SHA256SUMS )'
                     withCredentials([file(credentialsId: 'jclaw-release-signing-key', variable: 'SIGNING_KEY')]) {
                         sh 'bin/sign-release.sh dist/SHA256SUMS'
                     }
@@ -954,7 +963,7 @@ pipeline {
                             fi
 
                             gh release create ${version} dist/jclaw.zip dist/jclaw-bundle.zip dist/SHA256SUMS dist/SHA256SUMS.sig \
-                                dist/jclaw-sbom.cdx.json dist/install.sh dist/install.ps1 dist/install-docker.sh dist/docker-pull-verified.sh dist/release-signing.pub \
+                                dist/jclaw-?bom.* dist/install.sh dist/install.ps1 dist/install-docker.sh dist/docker-pull-verified.sh dist/release-signing.pub \
                                 --repo tsukhani/jclaw --verify-tag \
                                 --title "JClaw ${version}" \
                                 \$NOTES_ARG
@@ -1074,7 +1083,7 @@ pipeline {
                         '''
 
                         // The release is the zips' home now, so the candidate's staging copies go, each once the
-                        // release lists it. The build keeps its log, test results, component list, PACKAGE_SUMS and CANDIDATE_IMAGE
+                        // release lists it. The build keeps its log, test results, lists, PACKAGE_SUMS and CANDIDATE_IMAGE
                         // as the record of what tested the release, until the job's retention takes it. A RELEASE
                         // build of this version run again refuses at the Release stage's check, before touching
                         // the published release (JF-465).

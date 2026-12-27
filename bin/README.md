@@ -55,6 +55,10 @@ trees. Nothing here ships in a `play dist` tarball.
 | `third-party-outside-bundle.test.mjs` | Its tests, the committed inventory's checks among them: `node --test bin/third-party-outside-bundle.test.mjs` |
 | `sbom.mjs` | Writes the release's component list, a CycloneDX SBOM, and names each jar of a zip it lacks, for the Package stage — see below |
 | `sbom.test.mjs` | Its tests, the Package stage's lines among them: `node --test bin/sbom.test.mjs` |
+| `cbom.mjs` | Writes the release's cryptography list, a CycloneDX CBOM, for the Package stage — see below |
+| `cbom.test.mjs` | Its tests, the Package stage's step among them: `node --test bin/cbom.test.mjs` |
+| `bom-page.mjs` | Shows either list as one web page that loads nothing — see `cbom.mjs` below |
+| `bom-page.test.mjs` | Its tests: `node --test bin/bom-page.test.mjs` |
 | `transcription-smoke.mjs` | Transcribes a speech clip with the transcription worker, provisioned as a sidecar provisions it, for the candidate pipeline — see below |
 | `transcription-smoke.test.mjs`, `fixtures/speech-smoke.wav` | Its tests, against a stand-in worker, and the clip the pipeline transcribes: `node --test bin/transcription-smoke.test.mjs` |
 | `eslint.config.mjs` | ESLint's recommended rules for these scripts, which `./jclaw.sh check` runs; it loads ESLint from `frontend/`'s dependencies |
@@ -1085,6 +1089,38 @@ by file name and skips `precompiled/classes.jar`, JClaw's own classes.
 
 Exit 0 wrote the list, or `check` found every jar in it; exit 1 `check` named one it lacks; exit 2 the arguments are
 wrong. An input that is missing or changed shape throws, which also exits 1.
+
+## cbom.mjs
+
+```bash
+# after sbom.mjs write; needs Docker, and the network once, for the scanner's image (740 MB)
+node bin/cbom.mjs write dist/jclaw-bundle.zip dist/jclaw-sbom.cdx.json dist/jclaw-cbom.cdx.json
+node bin/bom-page.mjs dist/jclaw-cbom.cdx.json dist/jclaw-cbom.html
+```
+
+`write` lists the cryptography a release uses (JF-1623), in about 36 seconds on a quiet Mac, from four sources:
+
+- `cbomkit-action`, an open-source scanner, reads the files of `app/` that use cryptography. It treats a folder as a
+  project only when it holds `src`, and otherwise exits 0 having read nothing, so `write` lays the files out that way
+  and fails on an empty result.
+- The calls it has no rule for, such as `KDF.getInstance` and `JcaContentSignerBuilder`, come from the source text, by
+  the `UNSCANNED` table.
+- The session cookie's signature and nginx's TLS versions come from `conf/`.
+- The bundled libraries that do cryptography are those whose classes name the JDK's or Bouncy Castle's types for it.
+
+Each asset has the places that use it and three properties: `jclaw:quantumVulnerable`, `jclaw:quantumReason` and
+`jclaw:foundBy`. Algorithms carry their NIST security category where one is known.
+
+- An AES key size is the class's own `KEY_BYTES`, since the scanner assumes 128 bits where a cipher's name gives none.
+- The scanner's keys, salts and IVs are left out: it called a key pair a secret key and gave an app secret a made-up
+  size.
+- The sidecars' Python and the Play framework's own source are not scanned.
+
+`CBOM lacks <file>:<line> <call>` names a call that neither the scanner nor the table knows: add it to `UNSCANNED`.
+Move the scanner by changing `SCANNER`'s digest, then compare the new list with the last release's.
+
+Exit 0 wrote the list, with or without such lines; exit 1 printed `CBOM not made:` and the reason, and wrote none;
+exit 2 the arguments are wrong. `bom-page.mjs` takes either list and tells them apart by their content.
 
 ## secret-scan-range.mjs
 

@@ -93,14 +93,14 @@ class ReleaseSigningConformanceTest extends UnitTest {
     }
 
     @Test
-    void theReleaseStagePublishesTheComponentListUnderTheSignedSums() throws IOException {
+    void theReleaseStagePublishesTheListsUnderTheSignedSums() throws IOException {
         var jenkinsfile = read("Jenkinsfile");
-        assertTrue(Pattern.compile("shasum -a 256 [^\\n]*jclaw-sbom\\.cdx\\.json[^\\n]*> SHA256SUMS").matcher(jenkinsfile).find(),
-                "SHA256SUMS no longer lists jclaw-sbom.cdx.json, so its signature does not cover the component list: "
-                        + "name it in the Release stage's shasum line (JF-1199)");
-        assertTrue(Pattern.compile("gh release create (?:[^\\n]*\\\\\\n)*[^\\n]*dist/jclaw-sbom\\.cdx\\.json").matcher(jenkinsfile).find(),
-                "the Release stage no longer attaches the component list: list dist/jclaw-sbom.cdx.json in its "
-                        + "`gh release create` (JF-1199)");
+        assertTrue(Pattern.compile("shasum -a 256 [^\\n]*jclaw-\\?bom\\.\\*[^\\n]*> SHA256SUMS").matcher(jenkinsfile).find(),
+                "SHA256SUMS no longer lists jclaw-?bom.*, so its signature does not cover the component and cryptography "
+                        + "lists: name them in the Release stage's shasum line (JF-1199, JF-1623)");
+        assertTrue(Pattern.compile("gh release create (?:[^\\n]*\\\\\\n)*[^\\n]*dist/jclaw-\\?bom\\.\\*").matcher(jenkinsfile).find(),
+                "the Release stage no longer attaches the component and cryptography lists: list dist/jclaw-?bom.* in its "
+                        + "`gh release create` (JF-1199, JF-1623)");
     }
 
     @Test
