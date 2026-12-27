@@ -49,7 +49,7 @@ S3414 | every test sits in test/, where Play and the build look for it
 # JF-1633 ran them once more, on the last Sonar that has them, over the tree of 2026-12-28: no real fault in app/, and
 # not a word on test/, where they missed three folder listings left open
 S2259 S2637 | removed; NullAway covers app/ but for the entities in models, and neither rule ever read test/
-S2095 | removed; MustBeClosed covers JClaw's own AutoCloseable classes and StreamResourceLeak what Files.list, walk, find, lines and newDirectoryStream open; nothing covers the JDK's or a library's others
+S2095 | removed; MustBeClosed covers JClaw's own AutoCloseable classes, StreamResourceLeak folder listings and Files.lines, and ResourceOpenConformanceTest the files, sockets and database connections app/ opens by a name it lists; nothing covers thread pools or HTTP responses
 S3958 | removed; Error Prone's ReturnValueIgnored and UnusedVariable, both errors, report the three cases JF-1633 tried
 S3065 | removed; S6885, which is on, reports the same Math.min and Math.max pairs
 S2189 | removed; InfiniteRecursion and LoopConditionChecker cover part, and the first run of an endless loop shows it

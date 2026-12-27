@@ -28,9 +28,16 @@ to completion rather than returning a live stream handle, so neither returns any
 could leak.
 
 **What `Files` opens.** `StreamResourceLeak` fails both compiles too, on a `Files.list`, `walk`, `find`, `lines` or
-`newDirectoryStream` outside a try-with-resources, the part of Sonar's removed S2095 a check exists for (JF-1633).
-Nothing reports an unclosed reader, input stream, statement or executor. Three sites are suppressed, as they return
-the folder open for the caller to close: `ToolImages.openAbove`, and `CodingRunFolders.opened` and `openedAbove`.
+`newDirectoryStream` outside a try-with-resources, the part of Sonar's removed S2095 a ready-made check covers (JF-1633).
+Three sites are suppressed, as they return the folder open for the caller to close: `ToolImages.openAbove`, and
+`CodingRunFolders.opened` and `openedAbove`.
+
+**Files, sockets and database connections.** `ResourceOpenConformanceTest` fails anything in `app/` that opens one
+outside the header of a `try` (JF-1643). It knows the openers by name (`new FileInputStream`, `new Socket`,
+`newInputStream`, `getConnection`, `prepareStatement` and the others it lists), since it reads the source with no types.
+A place that closes what it opens another way, such as one that returns it open, is listed there with how, and a new
+entry needs the operator's yes. Nothing reports a thread pool never shut down, an HTTP response never closed, an
+accepted socket, an opener of another name, or any of these in `test/`.
 
 **Locks.** `LockReleaseConformanceTest` fails a `lock()` or `lockInterruptibly()` in `app/` whose next statement is not a
 `try` with an unconditional `unlock()` of the same lock in its `finally`. A method that releases one another way, such
