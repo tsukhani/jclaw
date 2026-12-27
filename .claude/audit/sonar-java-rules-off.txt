@@ -3,6 +3,12 @@
 # bin/sonar-java-rules.mjs, which /sonar-audit runs, reports a rule that is off and not here, as one a Sonar upgrade
 # brings is, and one listed here that is on. One reason a line: rule keys, then " | ", then the reason.
 
+# Approved, and on as soon as JF-1567 and JF-1574 land: the hits left are in files their branches change (JF-1436)
+S8786 S9342 S9391 | waiting for JF-1567 and JF-1574; delete this line when the rules go on
+
+# The operator's own decision
+S5778 | turned off on 2026-10-13, after 45 accepted issues and no fix; JF-1436 fixed its hits in test/ but one, and asks whether it goes back on
+
 # Measured over app/ and test/ in December 2026
 S1449 | the default locale is pinned to Locale.ROOT at boot (JF-1434), so no call names one for its own sake (the operator's ruling, JF-1331)
 S3437 | it would make the database fields transient, so they would no longer be saved
