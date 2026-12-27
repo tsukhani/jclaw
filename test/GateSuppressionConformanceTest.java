@@ -54,7 +54,8 @@ import java.util.stream.Stream;
  * The cheap way past a gate that fails the compile or the release is to suppress it (JF-1577). So every
  * {@code @SuppressWarnings} name in {@code app/} and {@code test/} that can silence one, and every comment that turns
  * Sonar off for its line, is listed in {@code archunit_store/gate-suppressions}: a new one fails until the code is
- * fixed or the operator agrees to its line. Every name counts but javac's lints the build does not fail on and the
+ * fixed or its line is added, with the operator's yes for an Error Prone check or a gated javac lint, or as a verdict
+ * {@code /sonar}'s rules allow for a Sonar rule, which {@code /deploy} applies without asking. Every name counts but javac's lints the build does not fail on and the
  * IDE's {@code unused}, so an Error Prone check, built in or added later, needs no edit here. Lines name the member,
  * not a line number, so an edit above a site leaves the store alone. The vendored {@code app/com/aspose/} is not
  * JClaw code.
@@ -92,8 +93,10 @@ class GateSuppressionConformanceTest extends UnitTest {
                         + " in this member, " + stored.getOrDefault(e.getKey(), 0) + " listed)"))
                 .toList();
         assertEquals(List.of(), unlisted, "these suppress a check a gate runs, and " + STORE.getFileName()
-                + " does not list them. Fix the code the check reports instead; if it must stay suppressed, ask the"
-                + " operator before adding its line to the store. A name in <> is one this test cannot read: write"
+                + " does not list them. Fix the code the check reports instead. If it must stay suppressed, add its"
+                + " line in the same commit: for an Error Prone check or a gated javac lint only once the operator"
+                + " agrees, for a Sonar rule only as a verdict /sonar's rules allow. A name in <> is one this test"
+                + " cannot read: write"
                 + " it as a string literal");
     }
 
