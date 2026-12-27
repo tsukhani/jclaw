@@ -200,7 +200,7 @@ class BranchingIdiomGateConformanceTest extends UnitTest {
     }
 
     /** What lies between the brace that opens right after {@code from} and the brace that closes it, or null. */
-    private static String braceBody(String text, int from) {
+    static String braceBody(String text, int from) {
         int open = text.length() - text.substring(from).stripLeading().length();
         if (open == text.length() || text.charAt(open) != '{') {
             return null;
