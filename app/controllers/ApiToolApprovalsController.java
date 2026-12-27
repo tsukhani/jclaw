@@ -64,9 +64,7 @@ public class ApiToolApprovalsController extends Controller {
     public static void listForAgent(Long id) {
         var views = Tx.run(() -> {
             requireAgent(id);
-            var out = new ArrayList<GrantView>();
-            for (var g : ToolApprovalGrant.findByAgent(id)) out.add(new GrantView(g.id, g.toolName));
-            return out;
+            return ToolApprovalGrant.findByAgent(id).stream().map(g -> new GrantView(g.id, g.toolName)).toList();
         });
         renderJSON(gson.toJson(views));
     }

@@ -405,11 +405,10 @@ public class ApiMetricsController extends Controller {
         if (own != null) query.setParameter("agentId", own);
         var events = query.getResultList();
 
-        var rows = new ArrayList<CompressionRow>(Math.min(events.size(), size));
-        for (var m : events.subList(0, Math.min(events.size(), size))) {
-            rows.add(new CompressionRow(m.id, m.createdAt.toString(), m.agentId, m.channel, m.contentType,
-                    m.algorithm, m.tokensBefore, m.tokensAfter, m.kind.name(), m.ccrHit, m.toolName, m.resultHash));
-        }
+        var rows = events.stream().limit(size)
+                .map(m -> new CompressionRow(m.id, m.createdAt.toString(), m.agentId, m.channel, m.contentType,
+                        m.algorithm, m.tokensBefore, m.tokensAfter, m.kind.name(), m.ccrHit, m.toolName, m.resultHash))
+                .toList();
         Long nextBefore = events.size() > size ? events.get(size - 1).id : null;
         renderJSON(GSON.toJson(new CompressionRowsPage(since.toString(), rows, nextBefore)));
     }
@@ -749,10 +748,10 @@ public class ApiMetricsController extends Controller {
                 .toList());
         // They belong to no agent, so an agent's view leaves them out (JF-1439).
         if (agentId == null && (channelType == null || OutOfTurnCalls.CHANNEL.equals(channelType))) {
-            for (var c : OutOfTurnCalls.costRows(since)) {
-                rows.add(new CostRow(c.at().toString(), OUTSIDE_TURN_AGENT_ID, OutOfTurnCalls.CHANNEL, c.usageJson(),
-                        c.provider()));
-            }
+            rows.addAll(OutOfTurnCalls.costRows(since).stream()
+                    .map(c -> new CostRow(c.at().toString(), OUTSIDE_TURN_AGENT_ID, OutOfTurnCalls.CHANNEL, c.usageJson(),
+                            c.provider()))
+                    .toList());
         }
         var fleetWide = agentId == null && channelType == null;
         var subscriptions = List.<SubscriptionValue.ProviderValue>of();

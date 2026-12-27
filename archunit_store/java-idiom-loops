@@ -16,29 +16,8 @@ app/agents/ToolResultPruner.java | ToolResultPruner.skillResults | collect | 1 |
 app/agents/VisionAudioAssembler.java | VisionAudioAssembler.dispatchVideoParts | collect | 1 | videoParts reads the database, calls the video or caption model and logs
 app/channels/TelegramMarkdownFormatter.java | TelegramMarkdownFormatter.escapeAttr | index | 1 | runs once per character of the text it escapes
 app/channels/TelegramMarkdownFormatter.java | TelegramMarkdownFormatter.escapeHtml | index | 1 | runs once per character of the text it escapes
-app/controllers/ApiAttachmentsController.java | ApiAttachmentsController.asciiSafeFilename | index | 1
-app/controllers/ApiConversationsController.java | ApiConversationsController.ListScope.bind | index | 1
-app/controllers/ApiConversationsController.java | ApiConversationsController.agentPage | index | 2
-app/controllers/ApiConversationsController.java | ApiConversationsController.attachmentsForMessages | collect | 1
-app/controllers/ApiConversationsController.java | ApiConversationsController.listConversationGroups | index | 1
-app/controllers/ApiMemoryController.java | ApiMemoryController.ProvenanceBatch.load | collect | 2
-app/controllers/ApiMemoryController.java | ApiMemoryController.recall | collect | 1
-app/controllers/ApiMetricsController.java | ApiMetricsController.compressionRows | collect | 1
-app/controllers/ApiMetricsController.java | ApiMetricsController.cost | collect | 1
-app/controllers/ApiProcessesController.java | ApiProcessesController.agentsInScope | collect | 1
-app/controllers/ApiProvidersController.java | ApiProvidersController.newProviderModality | match | 1
-app/controllers/ApiProvidersController.java | ApiProvidersController.newProviderRows | collect | 1
-app/controllers/ApiRouterController.java | ApiRouterController.status | collect | 1
-app/controllers/ApiSkillSecretsController.java | ApiSkillSecretsController.jar | match | 1
-app/controllers/ApiSkillSecretsController.java | ApiSkillSecretsController.list | collect | 2
-app/controllers/ApiSkillSecretsController.java | ApiSkillSecretsController.view | collect | 1
-app/controllers/ApiSkillsController.java | ApiSkillsController.installedSkillsOf | collect | 1
-app/controllers/ApiSubagentRunsController.java | ApiSubagentRunsController.collectModesForRuns | collect | 1
-app/controllers/ApiSubagentRunsController.java | ApiSubagentRunsController.findMatchingRunIds | index | 1
-app/controllers/ApiToolApprovalsController.java | ApiToolApprovalsController.listForAgent | collect | 1
-app/controllers/ApiTtsController.java | ApiTtsController.jvmEntry | collect | 1
-app/controllers/ApiTtsController.java | ApiTtsController.sidecarEntry | collect | 1
-app/controllers/PagedJpqlQuery.java | PagedJpqlQuery.bind | index | 1
+app/controllers/ApiAttachmentsController.java | ApiAttachmentsController.asciiSafeFilename | index | 1 | runs once per character of the filename
+app/controllers/ApiProvidersController.java | ApiProvidersController.newProviderRows | collect | 1 | adds to a map that already holds rows and whose order the card shows, so a stream would build a second ordered map to copy in
 app/jobs/TokenizerCalibrationJob.java | TokenizerCalibrationJob.applyCalibrations | fold | 1 | maybeUpdateMultiplier writes the configuration and logs
 app/llm/ImageTokens.java | ImageTokens.Chars.read | index | 1 | runs once per character of an image encoded as base64
 app/mcp/LoosenedServerPrograms.java | LoosenedServerPrograms.shells | collect | 3

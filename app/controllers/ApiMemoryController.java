@@ -48,6 +48,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -581,8 +582,7 @@ public class ApiMemoryController extends Controller {
         var ids = result.candidates().stream().map(c -> Long.parseLong(c.entry().id())).toList();
         List<Memory> rows = ids.isEmpty() ? List.of() : Memory.find("id IN (?1)", ids).fetch();
         var batch = ProvenanceBatch.load(rows);
-        var byId = new HashMap<Long, Memory>();
-        for (Memory m : rows) byId.put(m.id, m);
+        var byId = rows.stream().collect(Collectors.toMap(m -> m.id, Function.identity(), (_, last) -> last, HashMap::new));
         var candidates = result.candidates().stream()
                 .map(c -> {
                     long id = Long.parseLong(c.entry().id());
@@ -801,22 +801,16 @@ public class ApiMemoryController extends Controller {
                                    Map<Long, List<MemoryDerivation>> derivations, int firmThreshold) {
 
         static ProvenanceBatch load(Collection<Memory> rows) {
-            var verifications = new HashMap<Long, List<MemoryVerification>>();
-            var derivations = new HashMap<Long, List<MemoryDerivation>>();
             var ids = rows.stream().map(m -> m.id).toList();
-            if (!ids.isEmpty()) {
-                List<MemoryVerification> vs =
-                        MemoryVerification.find("memory.id IN (?1) ORDER BY id", ids).fetch();
-                for (MemoryVerification v : vs) {
-                    verifications.computeIfAbsent(v.memory.id, _ -> new ArrayList<>()).add(v);
-                }
-                List<MemoryDerivation> ds =
-                        MemoryDerivation.find("derivedMemory.id IN (?1) ORDER BY id", ids).fetch();
-                for (MemoryDerivation d : ds) {
-                    derivations.computeIfAbsent(d.derivedMemory.id, _ -> new ArrayList<>()).add(d);
-                }
-            }
-            return new ProvenanceBatch(verifications, derivations, MemoryTrust.firmThreshold());
+            if (ids.isEmpty()) return new ProvenanceBatch(Map.of(), Map.of(), MemoryTrust.firmThreshold());
+            List<MemoryVerification> vs =
+                    MemoryVerification.find("memory.id IN (?1) ORDER BY id", ids).fetch();
+            List<MemoryDerivation> ds =
+                    MemoryDerivation.find("derivedMemory.id IN (?1) ORDER BY id", ids).fetch();
+            return new ProvenanceBatch(
+                    vs.stream().collect(Collectors.groupingBy(v -> v.memory.id, Collectors.toUnmodifiableList())),
+                    ds.stream().collect(Collectors.groupingBy(d -> d.derivedMemory.id, Collectors.toUnmodifiableList())),
+                    MemoryTrust.firmThreshold());
         }
 
         ProvenanceView provenance(Memory m) {

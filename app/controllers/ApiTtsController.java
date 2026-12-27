@@ -114,13 +114,12 @@ public class ApiTtsController extends Controller {
         } else {
             status = "needs 'uv' on PATH: " + uv.reason();
         }
-        var models = new ArrayList<TtsModelEntry>();
-        for (var m : TtsModel.forEngine(TtsEngine.SIDECAR)) {
-            // Sidecar weights live in the sidecar's HF cache, pulled on first use —
-            // not disk-tracked here, so "present" tracks whether the sidecar is up.
-            models.add(new TtsModelEntry(m.id(), m.displayName(), m.approxSizeMb(), running, false,
-                    TtsVoiceCatalog.voicesFor(m.id()), m.supportsCloning()));
-        }
+        // Sidecar weights live in the sidecar's HF cache, pulled on first use —
+        // not disk-tracked here, so "present" tracks whether the sidecar is up.
+        var models = TtsModel.forEngine(TtsEngine.SIDECAR).stream()
+                .map(m -> new TtsModelEntry(m.id(), m.displayName(), m.approxSizeMb(), running, false,
+                        TtsVoiceCatalog.voicesFor(m.id()), m.supportsCloning()))
+                .toList();
         return new TtsEngineEntry(TtsEngine.SIDECAR.id(), TtsEngine.SIDECAR.displayName(),
                 uv.available(), status, TtsRouter.modelFor(TtsEngine.SIDECAR), models);
     }
@@ -136,14 +135,13 @@ public class ApiTtsController extends Controller {
         } else {
             status = "model downloads on first use";
         }
-        var models = new ArrayList<TtsModelEntry>();
-        for (var m : TtsModel.forEngine(TtsEngine.JVM)) {
-            // JVM models never clone — sherpa-onnx selects a speaker by index, and
-            // the two shipped voices are single-speaker or named.
-            models.add(new TtsModelEntry(m.id(), m.displayName(), m.approxSizeMb(),
-                    TtsJvmEngine.isModelPresent(m.id()), TtsJvmEngine.isDownloading(m.id()),
-                    TtsVoiceCatalog.voicesFor(m.id()), m.supportsCloning()));
-        }
+        // JVM models never clone — sherpa-onnx selects a speaker by index, and
+        // the two shipped voices are single-speaker or named.
+        var models = TtsModel.forEngine(TtsEngine.JVM).stream()
+                .map(m -> new TtsModelEntry(m.id(), m.displayName(), m.approxSizeMb(),
+                        TtsJvmEngine.isModelPresent(m.id()), TtsJvmEngine.isDownloading(m.id()),
+                        TtsVoiceCatalog.voicesFor(m.id()), m.supportsCloning()))
+                .toList();
         // The JVM engine is always "available" — its native lib is bundled by the
         // build; only the weights need provisioning (present/downloading above).
         return new TtsEngineEntry(TtsEngine.JVM.id(), TtsEngine.JVM.displayName(),

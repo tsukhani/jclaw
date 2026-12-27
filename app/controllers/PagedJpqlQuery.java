@@ -8,6 +8,7 @@ import utils.JpqlFilter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-722: shared assembly for the paginated JPQL list endpoints. Mirrors the
@@ -135,9 +136,7 @@ public final class PagedJpqlQuery<T> {
     }
 
     private void bind(Query q) {
-        for (int i = 0; i < positional.size(); i++) {
-            q.setParameter(i + 1, positional.get(i));
-        }
+        IntStream.range(0, positional.size()).forEach(i -> q.setParameter(i + 1, positional.get(i)));
         named.forEach(q::setParameter);
     }
 

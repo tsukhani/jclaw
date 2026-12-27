@@ -120,9 +120,8 @@ public class ApiRouterController extends Controller {
             policy.classes().getOrDefault(taskClass, List.of()).forEach(c -> listed.add(c.provider()));
         }
         var names = new LinkedHashSet<>(listed);
-        for (var provider : ProviderRegistry.listAll()) {
-            if (SubscriptionUsage.hasUsageSource(provider.config())) names.add(provider.config().name());
-        }
+        names.addAll(ProviderRegistry.listAll().stream().filter(provider -> SubscriptionUsage.hasUsageSource(provider.config()))
+                .map(provider -> provider.config().name()).toList());
         var providers = new ArrayList<ProviderUsage>();
         for (var name : names) {
             var provider = ProviderRegistry.get(name);

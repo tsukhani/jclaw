@@ -40,6 +40,7 @@ import utils.Strings;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -410,9 +411,7 @@ public class ApiProvidersController extends Controller {
 
     private static String newProviderModality(String given) {
         var wanted = given.toUpperCase(Locale.ROOT).replace('-', '_');
-        for (var modality : PaymentModality.values()) {
-            if (modality.name().equals(wanted)) return modality.name();
-        }
+        if (Arrays.stream(PaymentModality.values()).anyMatch(modality -> modality.name().equals(wanted))) return wanted;
         ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Field 'paymentModality' must be PER_TOKEN or SUBSCRIPTION");
         throw ApiResponses.unreachable();
     }

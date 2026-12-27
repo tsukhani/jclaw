@@ -33,7 +33,10 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Gatherers;
+import java.util.stream.IntStream;
 
 import static controllers.AgentAccess.Level.OWN_ONLY;
 import static utils.GsonHolder.GSON;
@@ -487,9 +490,7 @@ public class ApiSubagentRunsController extends Controller {
                 : "SELECT r.id FROM SubagentRun r WHERE " + where;
         var jpaQ = JPA.em().createQuery(jpql, Long.class);
         var params = filter.paramList();
-        for (int i = 0; i < params.size(); i++) {
-            jpaQ.setParameter(i + 1, params.get(i));
-        }
+        IntStream.range(0, params.size()).forEach(i -> jpaQ.setParameter(i + 1, params.get(i)));
         if (ftsRunIds != null) jpaQ.setParameter("fts", ftsRunIds);
         return jpaQ.getResultList();
     }
@@ -507,8 +508,7 @@ public class ApiSubagentRunsController extends Controller {
      */
     private static int deleteRunsByIdChunked(List<Long> ids) {
         int deleted = 0;
-        for (int i = 0; i < ids.size(); i += DELETE_CHUNK) {
-            var chunk = ids.subList(i, Math.min(i + DELETE_CHUNK, ids.size()));
+        for (var chunk : ids.stream().gather(Gatherers.windowFixed(DELETE_CHUNK)).toList()) {
             var runs = JPA.em()
                     .createQuery("SELECT r FROM SubagentRun r " + RUN_FETCH + " WHERE r.id IN :ids", SubagentRun.class)
                     .setParameter("ids", chunk)
@@ -652,10 +652,7 @@ public class ApiSubagentRunsController extends Controller {
 
     private static Map<Long, String> collectModesForRuns(List<SubagentRun> runs) {
         if (runs.isEmpty()) return Map.of();
-        var ids = new ArrayList<Long>(runs.size());
-        for (var r : runs) {
-            if (r.id != null) ids.add(r.id);
-        }
+        var ids = runs.stream().map(r -> r.id).filter(Objects::nonNull).toList();
         if (ids.isEmpty()) return Map.of();
 
         // JCLAW-400: bound the SUBAGENT_SPAWN scan to this page's run-ids

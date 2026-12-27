@@ -12,7 +12,6 @@ import services.BackgroundProcesses;
 import services.Tx;
 import utils.ApiResponses;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import static controllers.AgentAccess.Level.OWN_ONLY;
@@ -55,9 +54,8 @@ public class ApiProcessesController extends Controller {
         }
         // A subagent works in its root agent's workspace, so the root agents cover every workspace.
         return Tx.run(() -> {
-            var roots = new ArrayList<Agent>();
-            for (Object agent : Agent.find("parentAgent is null order by id").fetch()) roots.add((Agent) agent);
-            return roots;
+            List<?> roots = Agent.find("parentAgent is null order by id").fetch();
+            return roots.stream().map(Agent.class::cast).toList();
         });
     }
 }

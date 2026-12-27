@@ -145,8 +145,7 @@ public class ApiSkillSecretsController extends Controller {
     public static void list(Long id, String name) {
         var owner = requireOwner(id);
         var dir = requireSkill(owner, name);
-        var views = new ArrayList<SecretView>();
-        for (var listing : SkillSecrets.list(owner, name)) views.add(view(listing));
+        var views = SkillSecrets.list(owner, name).stream().map(ApiSkillSecretsController::view).toList();
         var provided = SkillSecrets.provided(owner);
         var expected = new ArrayList<ExpectedView>();
         for (var d : SkillSecrets.declared(dir)) {
@@ -161,11 +160,10 @@ public class ApiSkillSecretsController extends Controller {
         for (var listing : SkillSettings.list(owner, name)) {
             settings.add(new SettingView(listing.name(), listing.value(), listing.setAt().toString()));
         }
-        var expectedSettings = new ArrayList<ExpectedSettingView>();
-        for (var d : SkillSecrets.declaredSettings(dir)) {
-            expectedSettings.add(new ExpectedSettingView(d.name(), d.description(), d.example(), d.optional(),
-                    provided.to(name, d.name()), provided.holder(d.name())));
-        }
+        var expectedSettings = SkillSecrets.declaredSettings(dir).stream()
+                .map(d -> new ExpectedSettingView(d.name(), d.description(), d.example(), d.optional(),
+                        provided.to(name, d.name()), provided.holder(d.name())))
+                .toList();
         renderJSON(GSON.toJson(new SecretsResponse(views, expected, settings, expectedSettings, provided.missing(dir))));
     }
 
@@ -290,8 +288,8 @@ public class ApiSkillSecretsController extends Controller {
             }
             var update = contents.lastUpdate();
             if (update != null) {
-                var removed = new ArrayList<GoneView>();
-                for (var g : update.removed()) removed.add(new GoneView(g.name(), g.domain(), g.hostOnly(), g.path()));
+                var removed = update.removed().stream()
+                        .map(g -> new GoneView(g.name(), g.domain(), g.hostOnly(), g.path())).toList();
                 lastUpdate = new UpdateView(update.at().toString(), update.hosts(), update.changed(), update.added(),
                         removed);
             }
@@ -319,10 +317,8 @@ public class ApiSkillSecretsController extends Controller {
             return element.getAsBoolean();
         }
         if (SkillSecrets.exists(owner, skill, secret)) return null;
-        for (var d : SkillSecrets.declared(dir)) {
-            if (d.name().equals(secret)) return d.jar();
-        }
-        return null;
+        return SkillSecrets.declared(dir).stream().filter(d -> d.name().equals(secret)).findFirst()
+                .map(SkillSecrets.Declared::jar).orElse(null);
     }
 
     /** The rule {@code element} sends, or null for a JSON null; the store refuses one it cannot match. */

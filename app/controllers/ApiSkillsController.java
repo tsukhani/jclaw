@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static controllers.AgentAccess.Level.OPEN;
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -610,8 +611,8 @@ public class ApiSkillsController extends Controller {
         // is listed the skill is not runnable.
         var owner = WorkspaceFiles.workspaceOwner(agent);
         var provided = SkillSecrets.provided(owner);
-        var withheld = new HashSet<String>();
-        for (var w : SkillLoader.withheldSkills(owner.name)) withheld.add(w.folder());
+        var withheld = SkillLoader.withheldSkills(owner.name).stream().map(SkillLoader.WithheldSkill::folder)
+                .collect(Collectors.toUnmodifiableSet());
         return skills.stream().<Map<String, Object>>map(s -> {
             var map = skillToMap(s, false);
             map.put(KEY_ENABLED, configMap.getOrDefault(s.name(), true));

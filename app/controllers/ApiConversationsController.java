@@ -71,6 +71,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
 import static controllers.AgentAccess.Level.OWN_ONLY;
@@ -382,7 +384,7 @@ public class ApiConversationsController extends Controller {
         conversations.forEach(c -> byId.put(c.id, c));
         var rows = HashMap.<Long, Map<String, Object>>newHashMap(conversations.size());
         var rendered = rowsOf(conversations);
-        for (int i = 0; i < conversations.size(); i++) rows.put(conversations.get(i).id, rendered.get(i));
+        IntStream.range(0, conversations.size()).forEach(i -> rows.put(conversations.get(i).id, rendered.get(i)));
         var groups = ConversationLinks.assemble(kept, byId).stream()
                 .map(g -> new GroupView(g.oldest().preview == null ? "" : g.oldest().preview, g.members().size(),
                         g.lastActivity().toString(), g.members().stream().map(c -> rows.get(c.id)).toList()))
@@ -481,7 +483,7 @@ public class ApiConversationsController extends Controller {
     private record ListScope(String where, List<Object> positional, Map<String, Object> named) {
 
         <Q extends Query> Q bind(Q query) {
-            for (int i = 0; i < positional.size(); i++) query.setParameter(i + 1, positional.get(i));
+            IntStream.range(0, positional.size()).forEach(i -> query.setParameter(i + 1, positional.get(i)));
             named.forEach(query::setParameter);
             return query;
         }
@@ -742,10 +744,10 @@ public class ApiConversationsController extends Controller {
         int n = rows.size();
         var json = new String[n];
         var cut = new boolean[n];
-        for (int i = 0; i < n; i++) {
+        IntStream.range(0, n).forEach(i -> {
             cut[i] = cutForAgent(rows.get(i));
             json[i] = gson.toJson(rows.get(i));
-        }
+        });
         // The brackets, then each row and the comma before it. The first row always goes, so a page always moves on.
         int chars = 2;
         int kept = 0;
@@ -756,10 +758,7 @@ public class ApiConversationsController extends Controller {
             kept++;
         }
         int from = keepNewest ? n - kept : 0;
-        var cutIds = new ArrayList<Long>();
-        for (int i = from; i < from + kept; i++) {
-            if (cut[i]) cutIds.add((Long) rows.get(i).get("id"));
-        }
+        var cutIds = IntStream.range(from, from + kept).filter(i -> cut[i]).mapToObj(i -> (Long) rows.get(i).get("id")).toList();
         return new AgentPage(List.of(json).subList(from, from + kept), cutIds,
                 kept > 0 ? (Long) rows.get(from).get("id") : null,
                 kept > 0 ? (Long) rows.get(from + kept - 1).get("id") : null,
@@ -1071,11 +1070,7 @@ public class ApiConversationsController extends Controller {
                 MessageAttachment.class)
                 .setParameter("ids", msgIds)
                 .getResultList();
-        var grouped = new HashMap<Long, List<MessageAttachment>>();
-        for (var a : rows) {
-            grouped.computeIfAbsent(a.message.id, _ -> new ArrayList<>()).add(a);
-        }
-        return grouped;
+        return rows.stream().collect(Collectors.groupingBy(a -> a.message.id, Collectors.toUnmodifiableList()));
     }
 
     private static HashMap<String, Object> messageToMap(Message m, List<MessageAttachment> attachments) {
