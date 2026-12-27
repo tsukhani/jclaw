@@ -230,14 +230,14 @@ Only the rows the user named. Work in `../jclaw-wcag`; never edit the primary tr
    lsof -nP -t -iTCP:3100 -sTCP:LISTEN | xargs -r kill
    ```
    Verify :3100 is free and :9000 still answers.
-6. **Commit in the worktree**, one commit for the batch (or one per area if the batch is large). The GitHub mirror is public, so the body is a published artifact: state what changed, the measured before/after, and what was deliberately left. Never push, and never merge on your own: the branch lands on the user's word, as AGENTS.md Policy says (rebase onto `main`, then `./jclaw.sh land wcag-fixes` from the main checkout); `/deploy` never merges it.
+6. **Commit in the worktree**, one commit for the batch (or one per area if the batch is large). The GitHub mirror is public, so the body is a published artifact: state what changed, the measured before/after, and what was deliberately left. Never push, and never merge on your own: the branch lands on the user's word (rebase onto `main`, then `./jclaw.sh land wcag-fixes` from the main checkout); `/deploy` never merges it.
 7. Report the worktree path (`../jclaw-wcag`), branch (`wcag-fixes`), commit hashes, the gate result, and the rows still open. Leave the worktree for the user to review. Once their merge has landed and `main` contains the branch tip, remove the worktree and the branch in the same turn without asking: `/usr/bin/git worktree remove ../jclaw-wcag` (never `--force`, so uncommitted work stops it) and `/usr/bin/git branch -d wcag-fixes` (never `-D`). Before an unmerged worktree goes, ask.
 
 ---
 
 ## Hard rules
 - **Read-only until approval.** The audit proposes; the user disposes. No edits — not even "obvious" ones — before they name rows.
-- **Work in `../jclaw-wcag` only.** Never edit the primary working tree. Never `git push` or merge.
+- **Work in `../jclaw-wcag` only.** Never edit the primary working tree. Never `git push`, and land only on the user's word, as Phase 4 step 6 says.
 - **Install and prepare the worktree's frontend before trusting any gate.** Missing `node_modules`/`.nuxt` produces a false RED that looks exactly like a real one.
 - **Measure, don't infer.** Tailwind v4 emits oklch, so hex equivalents are approximations; every number in the report and the commit body is pixel-readback or a validated computation, and the two must be reconciled when they disagree.
 - **Run axe and your own sweep.** Either alone has missed real, visible failures in this app.

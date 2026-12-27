@@ -87,7 +87,7 @@ Present a **triage table** (rule/file, severity/probability/density, count, verd
 
 **Phase 5 — Report**
 
-12. Summarize: a table of rules with (fixed / marked-FP / accepted) issue counts, (fixed / safe / acknowledged) hotspot counts, and (remediated / accepted) duplicated-file counts + rationale, the worktree path (`../jclaw-sonar`) and branch (`sonar-fixes`), the commit hash(es), the test result, and the expected gate impact (which failing conditions the run should clear — including `new_duplicated_lines_density` if remediation touched new code). Leave the branch for the user to review; it lands on their word, as AGENTS.md Policy says (rebase onto `main`, then `./jclaw.sh land sonar-fixes` from the main checkout), since `/deploy` merges it only when `/deploy` itself ran this command.
+12. Summarize: a table of rules with (fixed / marked-FP / accepted) issue counts, (fixed / safe / acknowledged) hotspot counts, and (remediated / accepted) duplicated-file counts + rationale, the worktree path (`../jclaw-sonar`) and branch (`sonar-fixes`), the commit hash(es), the test result, and the expected gate impact (which failing conditions the run should clear — including `new_duplicated_lines_density` if remediation touched new code). Leave the branch for the user to review; it lands on their word (rebase onto `main`, then `./jclaw.sh land sonar-fixes` from the main checkout), since `/deploy` merges it only when `/deploy` itself ran this command.
 
 ---
 
@@ -112,7 +112,7 @@ When `/deploy`'s candidate fails only on open Sonar issues, it runs this command
 **Hard rules**
 - Triage BEFORE mutating — no bulk status changes or code edits without the per-rule verdict and a quick confirmation, except when `/deploy` runs this command (see Run by /deploy), where the verdicts are applied as triaged.
 - Fixes live in the `../jclaw-sonar` worktree only; never edit the primary working tree.
-- Never `git push`. Never merge on your own, either — landing is the user's call, done as AGENTS.md Policy says — except when `/deploy` runs this command, which lands its fixes on `main` by fast-forward.
+- Never `git push`. Never merge on your own, either: landing is the user's call, except when `/deploy` runs this command, which lands its fixes on `main` by fast-forward.
 - Every FALSE_POSITIVE / ACCEPT / SAFE / ACKNOWLEDGED carries a justification; never silently suppress.
 - Mark a hotspot FIXED only after its code fix actually lands and tests pass — never pre-emptively.
 - Duplication >60% is a *consideration gate*, not an auto-fix mandate — REMEDIATE only when a clean, non-coupling shared abstraction genuinely exists; otherwise ACCEPT (the wrong abstraction is worse than the duplication) and document why. Any remediation must be behavior-preserving and leave tests green.

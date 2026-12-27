@@ -4,7 +4,7 @@
 # stay fast (< 5 s typical) so rapid commits aren't disrupted.
 #
 # Enable once per clone:  git config core.hooksPath .githooks
-# Bypass for a single commit (use sparingly):  git commit --no-verify ...
+# Bypass for a single commit (humans only: the guard refuses an agent):  git commit --no-verify ...
 #
 # What runs: eslint --fix on staged *.{ts,js,vue,mjs}, stylelint --fix on
 # staged *.{css,vue}. Both fixers re-stage their own output, so formatting

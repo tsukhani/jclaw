@@ -11,7 +11,7 @@
 # clone and is automatically scoped per worktree.
 #
 # Enable once per clone:  git config core.hooksPath .githooks
-# Bypass for a single push (use sparingly):  JCLAW_SKIP_TESTS=1 git push ...
+# Bypass for a single push (humans only: the guard refuses an agent):  JCLAW_SKIP_TESTS=1 git push ...
 
 set -euo pipefail
 
@@ -262,6 +262,6 @@ if (cd "$repo_root" && unset $(git rev-parse --local-env-vars) \
     exit 0
 else
     echo "[jclaw pre-push] Tests FAILED — push aborted." >&2
-    echo "[jclaw pre-push] To push anyway: JCLAW_SKIP_TESTS=1 git push ..." >&2
+    echo "[jclaw pre-push] To push anyway (humans only: the guard refuses an agent): JCLAW_SKIP_TESTS=1 git push ..." >&2
     exit 1
 fi
