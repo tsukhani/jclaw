@@ -36,6 +36,8 @@ trees. Nothing here ships in a `play dist` tarball.
 | `jenkins-stub.mjs` | The local Jenkins those scripts' tests read instead of the real one |
 | `test-profile.mjs` | Where named or slow test classes spend their CPU, from async-profiler in one test JVM, for `/test-profile` — see below |
 | `test-profile.test.mjs` | Its tests, its refusals among them: `node --test bin/test-profile.test.mjs` |
+| `other-test-runs.mjs` | The warning the Gradle test task prints when it starts beside another checkout's full suite or a pre-push hook, which it names; it reads `ps` once (about 0.1 s) and never waits, stops anything or fails |
+| `other-test-runs.test.mjs` | Its tests: `node --test bin/other-test-runs.test.mjs` |
 | `audit-args.test.mjs` | Tests of `/test-audit`'s planner (`.claude/audit/test-plan.mjs`) and of how the four audit workflows read their args: `node --test bin/audit-args.test.mjs` |
 | `session-tokens.mjs` | Where a Claude Code session's tokens went, read from its transcript, for `/agent-setup-audit` and `/session-retro` — see below |
 | `session-tokens.test.mjs` | Its tests: `node --test bin/session-tokens.test.mjs` |

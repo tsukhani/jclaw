@@ -2,9 +2,11 @@ import net.ltgt.gradle.errorprone.CheckSeverity
 import net.ltgt.gradle.errorprone.errorprone
 import org.gradle.api.artifacts.dsl.LockMode
 import org.gradle.process.CommandLineArgumentProvider
+import java.io.IOException
 import java.lang.management.ManagementFactory
 import java.time.Instant
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 plugins {
     id("org.playframework.play1")
@@ -223,7 +225,29 @@ class ClassPlacement(private val file: File) : TestListener {
     }
 }
 
+/**
+ * JF-1593: warns when a full suite in another checkout or a pre-push hook is already running, since the two starve each
+ * other. Only a warning: whatever the helper finds, and if it cannot run or takes over 2 s, the tests go on.
+ */
+class OtherRunsWarning(private val root: File) : Action<Task> {
+    override fun execute(task: Task) {
+        try {
+            val helper = ProcessBuilder("node", "bin/other-test-runs.mjs", root.path).directory(root)
+                .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            if (!helper.waitFor(2, TimeUnit.SECONDS)) {
+                helper.destroy()
+                return
+            }
+            val warning = helper.inputStream.bufferedReader().readText().trim()
+            if (warning.isNotEmpty()) task.logger.warn(warning)
+        } catch (_: IOException) {
+            // No node on the PATH.
+        }
+    }
+}
+
 tasks.named<Test>("test") {
+    doFirst(OtherRunsWarning(layout.projectDirectory.asFile))
     // An environment variable is no input of the task, so a run that only turned the
     // live-browser classes on or off would be skipped as up to date.
     inputs.property("JCLAW_PLAYWRIGHT_TEST", providers.environmentVariable("JCLAW_PLAYWRIGHT_TEST").orElse(""))
