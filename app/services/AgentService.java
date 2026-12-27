@@ -244,7 +244,7 @@ public final class AgentService {
         var oldName = agent.name;
         boolean nameChanged = !oldName.equals(name);
         boolean rootAgent = agent.parentAgent == null;
-        Path workspaceSrc = (nameChanged && rootAgent) ? WorkspaceFiles.workspacePath(oldName) : null;
+        Path workspaceSrc = (nameChanged && rootAgent) ? WorkspaceFiles.workspaceEntry(oldName) : null;
 
         agent.name = name;
         agent.modelProvider = modelProvider;
@@ -263,7 +263,7 @@ public final class AgentService {
             // Moved last: a failure throws, rolling back the rename + config re-key
             // (same request transaction) rather than leaving a stranded directory.
             if (rootAgent) {
-                WorkspaceFiles.moveWorkspaceDirectory(workspaceSrc, WorkspaceFiles.workspacePath(name));
+                WorkspaceFiles.moveWorkspaceDirectory(workspaceSrc, WorkspaceFiles.workspaceEntry(name));
             }
         }
         return agent;

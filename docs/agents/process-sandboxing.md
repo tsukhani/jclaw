@@ -292,6 +292,12 @@ a hidden folder works, one in a home folder reached through a link too, and so d
 workspace: a hidden folder that holds both, as the workspaces folder does for a custom agent, already held the workspace as
 written.
 
+**A rename and a delete act on the agent's own entry in the workspaces folder (JF-1609)**, its folder or the link there
+(`WorkspaceFiles.workspaceEntry`). A link goes alone, wherever it leads, nowhere included. A renamed one leads where it did.
+What a deleted one led to stays as it is, the files the agent's own conversations and tasks saved there included, and the
+log names that folder. Of the commands running in it, a delete stops all where no other agent works there, and else only
+those the agent's own conversations started.
+
 **Another agent's workspace is where that agent works (JF-1569).** The operator ruled on 2026-12-27 that no agent works in
 another's through a link, so two agents can no longer share a workspace that way.
 `HarnessSandbox.otherAgentsWorkspace` takes the folders from the agents' rows (`WorkspaceFiles.workspacesOfOthers`):

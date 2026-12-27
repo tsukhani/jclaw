@@ -21,11 +21,14 @@ import org.hibernate.query.NativeQuery;
 import play.db.jpa.JPA;
 import services.search.LuceneIndexer;
 import services.secrets.SecretGrants;
+import tools.HarnessSandbox;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -72,7 +75,7 @@ public final class AgentDeletionCascade {
      * <p>What lives outside the FK graph is cleaned up by an explicit walk over the
      * subtree, since {@code ON DELETE CASCADE} governs only rows in FK-linked tables:
      * <ul>
-     *   <li>the on-disk workspace directory of each agent, once the delete commits;</li>
+     *   <li>the on-disk workspace directory of each agent, once the delete commits; where it is a link, the link alone;</li>
      *   <li>{@code agent.{name}.*} config rows (keyed by a string LIKE, not an FK);</li>
      *   <li>Lucene index docs for each agent's memories — an external store the DB
      *       cascade of the memory rows themselves cannot reach, so deletion is
@@ -86,8 +89,11 @@ public final class AgentDeletionCascade {
      *   <li>Hibernate's second-level cache of the rows the cascade deletes ({@link #CASCADE_CACHED_TYPES});</li>
      *   <li>the tool images of each conversation and task run the delete takes;</li>
      *   <li>the attachments of each conversation the delete takes whose files are in a workspace that stays;</li>
+     *   <li>neither the images nor the attachments of the agent's own conversations where its workspace is a link: they
+     *       are in the folder it leads to, which stays as it is, like everything else there;</li>
      *   <li>the subtree's task fires running on this JVM, asked to cancel once the delete commits;</li>
-     *   <li>the commands the subtree's conversations and root workspaces left running;</li>
+     *   <li>the commands the subtree's conversations and root workspaces left running, by conversation alone where a link
+     *       leads the workspace to another agent's;</li>
      *   <li>the running commands' secret grants, checked once the delete commits;</li>
      *   <li>the {@link ConversationTurnStream} state, its turn and open streams, the {@link SideThreads} thread, why
      *       a {@link SideConversations side conversation} failed, what {@link ConversationTopics} keeps of its outline
@@ -110,10 +116,12 @@ public final class AgentDeletionCascade {
         var names = subtree.stream().map(a -> a.name).toList();
 
         var em = JPA.em();
+        // A subagent has no workspace of its own: its root's stays, and so does a link there.
+        var linked = agent.parentAgent == null && Files.isSymbolicLink(WorkspaceFiles.workspaceEntry(agent.name));
         // Resolved now, while the rows still lead to each workspace and conversation (JCLAW-1574).
-        var workspaces = names.stream().map(BackgroundProcesses::workspaceOf).distinct().toList();
-        var rootWorkspaces = subtree.stream().filter(a -> a.parentAgent == null)
-                .map(a -> BackgroundProcesses.workspaceOf(a.name)).toList();
+        var workspaces = commandFolders(names);
+        // What a link leads to may be where another agent's commands run too.
+        var ownsWorkspace = agent.parentAgent == null && !(linked && anotherWorksIn(workspaces, agent));
         var subtreeIds = subtree.stream().map(a -> a.id).toList();
         var conversationIds = em.createQuery("SELECT c.id FROM Conversation c WHERE c.agent.id IN :ids", Long.class)
                 .setParameter("ids", subtreeIds)
@@ -123,12 +131,14 @@ public final class AgentDeletionCascade {
         var handOffIds = deletedConversationIds.stream().filter(id -> !ownConversations.contains(id)).toList();
         var handOffWorkspaces = workspacesOf(em, handOffIds);
         // Every conversation the delete takes, not only those whose workspace goes below: a hand-off child's images
-        // are in its own agent's workspace, which stays.
-        ToolImageDeletion.deleteAfterCommit(deletedConversationIds);
+        // are in its own agent's workspace, which stays. What this agent's own left behind a link stays too.
+        ToolImageDeletion.deleteAfterCommit(linked ? handOffIds : deletedConversationIds);
         // A subagent's attachments are in its root's workspace, a hand-off's in its own agent's: neither goes below.
         deleteAttachmentsAfterCommit(em, agent.parentAgent == null ? handOffIds : deletedConversationIds);
         // Only a root's workspace is removed below: a subagent's task runs saved theirs in its root's, which stays.
-        ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.agent.id IN :ids", q -> q.setParameter("ids", subtreeIds));
+        if (!linked) {
+            ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.agent.id IN :ids", q -> q.setParameter("ids", subtreeIds));
+        }
         TaskWriteService.cancelFiresAfterCommit(() -> TaskRunRegistry.runsOfAgents(subtreeIds));
         // Out-of-band cleanup, per subtree node — the cascade only governs rows
         // in FK-linked tables, never the filesystem, string-keyed config, or the
@@ -171,10 +181,10 @@ public final class AgentDeletionCascade {
         // A reader that loaded one of these rows before the commit may have cached it again.
         Tx.afterCommit(() -> evictCascaded(cache, subtreeIds));
 
-        // What the subtree's commands left running goes with it: by conversation where it shares a root's
-        // workspace, and everything in a root's own workspace, which goes with its files once this commits.
+        // What the subtree's commands left running goes with it: by conversation where it shares a workspace,
+        // and everything in a root's own, the only one its subagents work in too.
         BackgroundProcesses.stopForConversations(workspaces, conversationIds);
-        rootWorkspaces.forEach(BackgroundProcesses::stopAll);
+        if (ownsWorkspace) workspaces.forEach(BackgroundProcesses::stopAll);
         // A hand-off child's agent survives the delete, so a rollback must leave its commands running.
         Tx.afterCommit(() -> BackgroundProcesses.stopForConversations(handOffWorkspaces, handOffIds));
         Tx.afterCommit(() -> deletedConversationIds.forEach(ConversationTurnStream::forget));
@@ -186,9 +196,9 @@ public final class AgentDeletionCascade {
 
         for (var name : names) {
             // Resolved with the rows gone, so a subagent's name leads to a folder of that name, never to its root's.
-            var folder = WorkspaceFiles.workspacePath(name);
+            var entry = WorkspaceFiles.workspaceEntry(name);
             Tx.afterCommit(() -> {
-                WorkspaceFiles.deleteWorkspaceDirectory(name, folder);
+                WorkspaceFiles.deleteWorkspaceDirectory(name, entry);
                 EventLogger.info(LOG_CATEGORY, name, null, "Agent deleted");
             });
         }
@@ -217,13 +227,32 @@ public final class AgentDeletionCascade {
 
     /** The workspaces the agents owning {@code conversationIds} run their commands in. */
     private static List<Path> workspacesOf(EntityManager em, List<Long> conversationIds) {
-        var workspaces = new LinkedHashSet<Path>();
+        var names = new LinkedHashSet<String>();
         for (var chunk : conversationIds.stream().gather(Gatherers.windowFixed(ID_CHUNK_SIZE)).toList()) {
-            workspaces.addAll(em.createQuery(
+            names.addAll(em.createQuery(
                             "SELECT DISTINCT c.agent.name FROM Conversation c WHERE c.id IN :ids", String.class)
-                    .setParameter("ids", chunk).getResultList().stream().map(BackgroundProcesses::workspaceOf).toList());
+                    .setParameter("ids", chunk).getResultList());
         }
-        return List.copyOf(workspaces);
+        return commandFolders(names);
+    }
+
+    /** Whether an agent other than {@code agent} works in one of {@code folders}. */
+    private static boolean anotherWorksIn(List<Path> folders, Agent agent) {
+        var own = WorkspaceFiles.workspacePathAsNamed(agent.name);
+        return folders.stream().anyMatch(folder -> HarnessSandbox.otherAgentsWorkspace(folder, own) != null);
+    }
+
+    /** The workspaces the agents {@code names} run their commands in, each once. */
+    private static List<Path> commandFolders(Collection<String> names) {
+        var folders = new LinkedHashSet<Path>();
+        for (var name : names) {
+            try {
+                folders.add(BackgroundProcesses.workspaceOf(name));
+            } catch (SecurityException _) {
+                // A link that leads nowhere or out of the workspaces folder: no command runs there.
+            }
+        }
+        return List.copyOf(folders);
     }
 
     private static void deleteAttachmentsAfterCommit(EntityManager em, List<Long> conversationIds) {

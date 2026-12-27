@@ -1267,38 +1267,79 @@ public final class WorkspaceFiles {
     }
 
     /**
-     * JCLAW-533: move a root agent's workspace directory on rename so its skills
+     * What a rename of {@code agentName} moves and its delete removes: its folder in the workspaces folder or, where a
+     * link is there, the link, never what that leads to (JF-1609). It need not exist.
+     *
+     * @throws SecurityException when the name leads out of the workspaces folder, or to that folder itself
+     */
+    static Path workspaceEntry(String agentName) {
+        var root = SandboxHiddenRoots.canonical(workspaceRoot());
+        var named = workspacePathAsNamed(agentName).normalize();
+        var folder = named.getParent();
+        var entry = folder == null ? named : SandboxHiddenRoots.canonical(folder).resolve(named.getFileName());
+        // macOS opens a folder in any letter case: what is moved, locked and counted goes by the name on the disk.
+        if (!Files.isSymbolicLink(entry)) entry = SandboxHiddenRoots.canonical(entry);
+        if (!entry.startsWith(root) || entry.equals(root)) {
+            throw new SecurityException("Agent name '" + agentName + "' resolves outside the workspace root");
+        }
+        return entry;
+    }
+
+    /**
+     * JCLAW-533: move a root agent's workspace, a {@link #workspaceEntry}, on rename so its skills
      * and workspace files (SOUL/IDENTITY/USER/BOOTSTRAP/AGENT.md) follow the
      * agent. Throws on failure so the caller's transaction rolls the rename back
-     * rather than leaving the entity renamed with a stranded directory. Freeing
+     * rather than leaving the entity renamed with a stranded directory, and moves it
+     * back when that transaction rolls back later. Freeing
      * the old name also closes the reuse-leak: a new agent taking it later
      * materializes a fresh, empty workspace via {@link #createWorkspace}.
      */
     static void moveWorkspaceDirectory(@Nullable Path src, Path dest) {
+        // No link followed: one that leads nowhere is still the agent's to move, or still in the way.
+        if (src == null || !Files.exists(src, LinkOption.NOFOLLOW_LINKS)) return;   // workspace never materialized
+        if (Files.exists(dest, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("workspace target already exists: " + dest);
+        }
         try {
-            if (src == null || !Files.exists(src)) return;   // workspace never materialized
-            if (Files.exists(dest)) {
-                throw new IllegalStateException("workspace target already exists: " + dest);
-            }
-            Files.createDirectories(dest.getParent());
-            Files.move(src, dest);
-            folderCounts.forget(src);
-            folderCounts.forget(dest);
-            EventLogger.info(LOG_CATEGORY, "Moved agent workspace %s -> %s"
-                    .formatted(src.getFileName(), dest.getFileName()));
+            moveEntry(src, dest);
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to move agent workspace on rename: " + e.getMessage(), e);
+        }
+        Tx.afterCompletion(committed -> {
+            if (!Boolean.TRUE.equals(committed)) moveBack(dest, src);
+        });
+        EventLogger.info(LOG_CATEGORY, "Moved agent workspace %s -> %s".formatted(src.getFileName(), dest.getFileName()));
+    }
+
+    /** Moves a link itself, not what it leads to; a relative one leads where it did, since both names are in one folder. */
+    private static void moveEntry(Path from, Path to) throws IOException {
+        Files.createDirectories(to.getParent());
+        Files.move(from, to);
+        folderCounts.forget(from);
+        folderCounts.forget(to);
+    }
+
+    // Runs inside the rollback's completion, where a throw would replace the caller's error with its own.
+    private static void moveBack(Path moved, Path src) {
+        try {
+            moveEntry(moved, src);
+        } catch (IOException | RuntimeException e) {
+            EventLogger.error(LOG_CATEGORY, "A rename was rolled back, and the agent's workspace could not be moved back from %s to %s: %s"
+                    .formatted(moved, src, e.getMessage()));
         }
     }
 
     /**
-     * Remove {@code dir}, the workspace of deleted agent {@code agentName}, best-effort: a failure is logged, not
-     * thrown. Called once the delete has committed, which frees the name: an agent that has it again by now keeps the
-     * folder, whose files it already uses. One whose create commits only after that check can lose files it wrote.
+     * Remove {@code entry}, the {@link #workspaceEntry} of deleted agent {@code agentName}, best-effort: a failure is
+     * logged, not thrown. A folder goes with its files, and a link alone. Called once the delete has committed, which
+     * frees the name: an agent that has it again by now keeps the folder, whose files it already uses. One whose create
+     * commits only after that check can lose files it wrote.
      */
-    static void deleteWorkspaceDirectory(String agentName, Path dir) {
-        if (!Files.exists(dir)) return;
-        ToolImages.removeBetweenWrites(dir, () -> deleteUnlessTakenAgain(agentName, dir));
+    static void deleteWorkspaceDirectory(String agentName, Path entry) {
+        if (!Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) return;
+        // The path an image's write locks, which has every link followed.
+        var written = resolveContained(workspaceRoot(), agentName);
+        ToolImages.removeBetweenWrites(written == null ? entry : written, () -> deleteUnlessTakenAgain(agentName, entry));
     }
 
     /**
@@ -1309,7 +1350,7 @@ public final class WorkspaceFiles {
         nameChecksFailForTest = fail;
     }
 
-    private static void deleteUnlessTakenAgain(String agentName, Path dir) {
+    private static void deleteUnlessTakenAgain(String agentName, Path entry) {
         try {
             var namesakes = Tx.inOwnTransaction(() -> {
                 if (nameChecksFailForTest) throw new IllegalStateException("the name was not looked up (test)");
@@ -1320,12 +1361,19 @@ public final class WorkspaceFiles {
                         .formatted(agentName));
                 return;
             }
-            deleteRecursively(dir);
+            var link = Files.isSymbolicLink(entry);
+            var ledTo = link ? SandboxHiddenRoots.resolved(entry) : null;
+            deleteRecursively(entry);
+            if (link) {
+                EventLogger.info(LOG_CATEGORY, "Removed %s, the link that was the workspace of deleted agent %s. %s"
+                        .formatted(entry, agentName, ledTo == null ? "It led nowhere"
+                                : "The folder it led to, %s, was left as it is".formatted(ledTo)));
+            }
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(LOG_CATEGORY, "Failed to remove workspace for deleted agent %s: %s"
                     .formatted(agentName, e.getMessage()));
         } finally {
-            folderCounts.forget(dir);
+            folderCounts.forget(entry);
         }
     }
 }

@@ -54,8 +54,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         // shell.sandbox is process-global and read on every exec.
         ShellSandboxDefaults.resetUnconfined();
         Fixtures.deleteDatabase();
-        deleteDir(AgentService.workspacePath(AGENT));
-        deleteDir(AgentService.workspacePath(CALLEE));
+        cleanup();
         tool = new ShellExecTool();
         agent = AgentService.create(AGENT, "openrouter", "gpt-4.1");
         ConfigService.set("shell.allowlist", "echo,sleep,sh,python3");
@@ -65,7 +64,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     void teardown() {
         sleepers("sleep 4751", "sleep 4752", "sleep 4753", "sleep 4754", "sleep 4755", "sleep 4756", "sleep 4757",
                 "sleep 4758", "sleep 4759", "sleep 4760", "sleep 4761", "sleep 4762", "sleep 4763", "sleep 4764",
-                "sleep 4765", "sleep 4766")
+                "sleep 4765", "sleep 4766", "sleep 4767", "sleep 4768", "sleep 4769", "sleep 4770", "sleep 4771")
                 .forEach(ProcessHandle::destroyForcibly);
         ConfigService.delete(BackgroundProcesses.LIFETIME_KEY);
         ShellSandboxDefaults.reset();
@@ -73,8 +72,12 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
 
     @AfterAll
     static void cleanup() {
-        deleteDir(AgentService.workspacePath(AGENT));
-        deleteDir(AgentService.workspacePath(CALLEE));
+        for (var name : List.of(AGENT, CALLEE)) {
+            var workspace = AgentService.workspaceRoot().resolve(name);
+            // A link a test put there goes alone: what it leads to is another folder's to delete.
+            if (Files.isSymbolicLink(workspace)) assertDoesNotThrow(() -> Files.delete(workspace));
+            else deleteDir(workspace);
+        }
     }
 
     @Test
@@ -317,6 +320,43 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         assertEquals(1, sleepers("sleep 4766").size(), "the hand-off child is still there, so its process keeps running");
     }
 
+    /** Without a conversation in its name, an output file there does not tell whose command holds it. */
+    @Test
+    void deletingAnAgentLinkedToAnothersWorkspaceStopsOnlyWhatItsOwnConversationsLeftRunningThere() throws Exception {
+        var callee = AgentService.create(CALLEE, "openrouter", "gpt-4.1");
+        var own = conversation(agent, null);
+        execIn(callee, own.id, "sleep 4767 & echo started");
+        execIn(callee, conversation(callee, null).id, "sleep 4768 & echo started");
+        execIn(callee, null, "sleep 4769 & echo started");
+        for (var command : List.of("sleep 4767", "sleep 4768", "sleep 4769")) awaitListed(callee, command);
+        linkWorkspaceTo(AgentService.workspacePath(CALLEE));
+
+        AgentService.delete(agent);
+
+        awaitGone("sleep 4767");
+        assertEquals(1, sleepers("sleep 4768").size(), "the other agent's conversation's process keeps running");
+        assertEquals(1, sleepers("sleep 4769").size(), "so does its process outside a conversation");
+    }
+
+    @Test
+    void deletingAnAgentLinkedToAnOrdinaryFolderStopsWhatItsCommandsLeftRunningThere() throws Exception {
+        var folder = Files.createDirectories(AgentService.workspaceRoot().toRealPath().resolve("bg-process-folder"));
+        try {
+            linkWorkspaceTo(folder);
+            execIn(1L, "sleep 4770 & echo started");
+            execIn(null, "sleep 4771 & echo started");
+            awaitListed("sleep 4770");
+            awaitListed("sleep 4771");
+
+            AgentService.delete(agent);
+
+            awaitGone("sleep 4770");
+            awaitGone("sleep 4771");
+        } finally {
+            deleteDir(folder);
+        }
+    }
+
     @Test
     void linksPlantedInTheOutputFolderAreNeverFollowed() throws Exception {
         var dir = AgentService.workspacePath(AGENT).resolve(".exec");
@@ -375,6 +415,13 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
                         + " 00:00000000 00000000   501        0 555 1");
         assertEquals(Map.of("444", "[0:0:0:0:0:0:0:1]:9000", "555", "*:80"),
                 BackgroundProcesses.listeningSockets(v6));
+    }
+
+    /** Puts a link to {@code folder} in place of the agent's workspace. */
+    private void linkWorkspaceTo(Path folder) throws IOException {
+        var workspace = AgentService.workspacePath(AGENT);
+        deleteDir(workspace);
+        Files.createSymbolicLink(workspace, folder);
     }
 
     private String execIn(Long conversationId, String command) {
