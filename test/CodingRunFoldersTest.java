@@ -265,7 +265,7 @@ class CodingRunFoldersTest extends UnitTest {
         }
     }
 
-    /** {@code open} with a judge, by reflection: {@code land.mjs red} compiles this class over the code before JF-1545. */
+    /** {@code open} with a judge, by reflection, so this class also compiles over the code before JF-1545 and fails there. */
     private static CodingRunFolders.Folder openJudged(Path parent, String name, Consumer<Path> judge) throws Exception {
         try {
             return (CodingRunFolders.Folder) CodingRunFolders.class.getMethod("open", Path.class, String.class, String.class, Consumer.class)
