@@ -73,7 +73,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
 
         // User message should still be persisted
         var messages = ConversationService.loadRecentMessages(convo);
-        assertTrue(messages.size() >= 1, "User message should be persisted even on provider error");
+        assertFalse(messages.isEmpty(), "User message should be persisted even on provider error");
     }
 
     @Test

@@ -786,16 +786,15 @@ class CookieJarProxyTest extends FunctionalTest {
     }
 
     @Test
-    @SuppressWarnings("MustBeClosed") // closed by the store hook, once, as a stopped command's grant is
     void aCommandClosedWhileItsCookieIsStoredLeavesNoUpdateOpenAndTheNextCommandStartsAnother() throws Exception {
         storeJar();
         var stopping = new AtomicReference<SecretGrant>();
-        // The command stops after the proxy found it held the jar and before the store joined its update.
-        var grant = running("bash skills/books/fetch.sh", () -> { }, () -> {
+        // The command stops after the proxy found it held the jar and before the store joined its update. The block closes
+        // the grant again, only after the checks: a second close would end the update the first one left open.
+        try (var grant = running("bash skills/books/fetch.sh", () -> { }, () -> {
             var closing = stopping.get();
             if (closing != null) closing.close();
-        });
-        try {
+        })) {
             stopping.set(grant);
             setCookie(grant, SecretProxyFixture.BOUND, "fresh=fake-fresh-jf376; Path=/");
             assertEquals("{\"hosts\":[\"" + bound() + "\"],\"changed\":0,\"added\":1,\"removed\":[]}",
@@ -808,9 +807,6 @@ class CookieJarProxyTest extends FunctionalTest {
             assertEquals("[" + cookie("fresh", "/", "null") + "," + cookie("late", "/", "\"added\"") + ","
                     + cookie("pref", "/library/", "null") + "," + cookie("sess", "/", "null") + "]",
                     listed().get("cookies").toString());
-        } finally {
-            // Only after the checks: a second close would end the update the first one left open.
-            grant.close();
         }
     }
 

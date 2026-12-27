@@ -435,7 +435,6 @@ app/utils/TaskScope.java | java:S2142 | TaskScope.close | 1
 test/ApiSkillSecretsControllerTest.java | MustBeClosed | ApiSkillSecretsControllerTest.running | 1
 test/ApiToolsControllerTest.java | MustBeClosed | ApiToolsControllerTest.commandGrant | 1
 test/ChannelTurnStopTest.java | java:S107 | ChannelTurnStopTest.startVoiceTurn | 1
-test/CookieJarProxyTest.java | MustBeClosed | CookieJarProxyTest.aCommandClosedWhileItsCookieIsStoredLeavesNoUpdateOpenAndTheNextCommandStartsAnother | 1
 test/CookieJarProxyTest.java | MustBeClosed | CookieJarProxyTest.running | 1
 test/CookieJarProxyTest.java | MustBeClosed | CookieJarProxyTest.runningIn | 1
 test/McpClientTest.java | MustBeClosed | McpClientTest.clients | 1

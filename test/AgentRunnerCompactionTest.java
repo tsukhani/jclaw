@@ -271,7 +271,7 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
         List<Message> rows = Tx.run(() -> Message.find(
                 "conversation = ?1 AND content LIKE ?2 ORDER BY id ASC",
                 Conversation.findById(convoId), "%the new user turn%").fetch());
-        assertTrue(rows.size() >= 1,
+        assertFalse(rows.isEmpty(),
                 "new user turn must be persisted even when compaction fires this turn");
         assertEquals(MessageRole.USER.value, rows.getFirst().role,
                 "the matching row must be the user input");
