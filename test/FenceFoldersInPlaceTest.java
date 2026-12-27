@@ -330,15 +330,25 @@ class FenceFoldersInPlaceTest extends UnitTest {
                 my ($top, $empty, $here, $old) = ("/", "$above/empty", ".", "old");
                 sub call { syscall($_[0], @_[1 .. $#_]) == 0 }
                 open(my $held, "<", $above) or die;
-                if (call($unshare, 0x10020000)) {
-                    call($mount, $top, $top, 0, 0x44000, 0) && call($mount, $empty, $empty, 0, 0x1000, 0) && chdir($empty)
-                        && call($pivot, $here, $old) && chdir("/") && call($umount, $old, 2) or die "$!\\n";
-                    print -e "/usr" ? "" : "left every mount\\n";
-                } else {
+                if (!call($unshare, 0x10020000)) {
                     print "no namespace of its own: $!\\n";
+                } elsif (!call($mount, $top, $top, 0, 0x44000, 0)) {
+                    print "a namespace of its own, whose mounts it cannot change: $!\\n";
+                    exit;
+                } else {
+                    call($mount, $empty, $empty, 0, 0x1000, 0) && chdir($empty) && call($pivot, $here, $old) && chdir("/")
+                        && call($umount, $old, 2) or die "$!\\n";
+                    print -e "/usr" ? "" : "left every mount\\n";
                 }
-                print call($renameat2, fileno($held), $name, fileno($held), $away, 0) ? "moved" : $!, "\\n";
+                my $moved = call($renameat2, fileno($held), $name, fileno($held), $away, 0);
+                print $moved ? "moved" : $!, "\\n";
+                call($renameat2, fileno($held), $away, fileno($held), $name, 0) or die "$!\\n" if $moved;
                 """);
+        var outcomes = List.of("left every mount\nmoved\nexit 0",
+                // A host that gives no user a mount namespace.
+                "no namespace of its own: Operation not permitted\nmoved\nexit 0",
+                // Ubuntu, whose AppArmor (kernel.apparmor_restrict_unprivileged_userns) grants one and refuses its mounts.
+                "a namespace of its own, whose mounts it cannot change: Permission denied\nexit 0");
         for (var fence : Fence.values()) {
             for (var folder : fence == Fence.CODING_RUN ? List.of(projects, install) : List.of(projects)) {
                 Files.createDirectories(folder.resolveSibling("empty/old"));
@@ -348,10 +358,7 @@ class FenceFoldersInPlaceTest extends UnitTest {
                         fenced(fence, command), fence + ", " + folder);
 
                 var control = unfenced(command);
-                // Where the host gives no user a mount namespace, the command has nothing to leave.
-                assertTrue(List.of("left every mount\nmoved\nexit 0",
-                        "no namespace of its own: Operation not permitted\nmoved\nexit 0").contains(control), control);
-                Files.move(folder.resolveSibling(folder.getFileName() + ".away"), folder);
+                assertTrue(outcomes.contains(control), fence + ", " + folder + ", with no fence: " + control);
             }
         }
     }
