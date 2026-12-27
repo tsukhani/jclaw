@@ -71,8 +71,8 @@ public final class TaskWriteService {
      */
     public static @Nullable String unbuiltFieldError(JsonObject body) {
         return UNBUILT_KEYS.stream().filter(key -> body.has(key) && !body.get(key).isJsonNull()).findFirst()
-                .map(key -> ("'%s' is not available yet: nothing reads it when the task fires, "
-                        + "so it would be stored and ignored. Omit it.").formatted(key)).orElse(null);
+                .map(("'%s' is not available yet: nothing reads it when the task fires, "
+                        + "so it would be stored and ignored. Omit it.")::formatted).orElse(null);
     }
 
     /**
