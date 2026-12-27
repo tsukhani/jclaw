@@ -555,6 +555,10 @@ The command layer refuses:
 - **a whole-tree add or commit in the shared main checkout**: `git add` with `-A`, `-u` or `--no-ignore-removal` and
   no path, or a path of `.`, `:/` or `*`; `git commit -a` or `--all`, or a whole-tree path. A worktree of one's own
   is left alone;
+- **a `git merge` of a ticket's branch** (`epic/<EPIC>/<type>/<KEY>` or `<type>/<KEY>`, for `story`, `bug` and `task`,
+  with or without `refs/heads/`) in the shared main checkout, or in a directory a variable or an unresolved `cd` names:
+  `./jclaw.sh land <branch>` lands one once `check` and `check-arch` pass on its tip (JF-1580). A merge of any other
+  branch, such as `sonar-fixes` or the factory's `agent/<KEY>`, and a merge in a worktree of one's own pass;
 - **a Jira MCP move of a JF ticket to Done**: the transition tool moves one only to To Do (11), In Progress (21) or
   Review (41), and refuses any other id, so a renumbered workflow fails closed. Done goes through `jira-release.mjs`
   (JF-504);
@@ -602,7 +606,9 @@ not an agent that writes a refused command into a script and runs it, though the
 unless it skips hooks. Not checked: a `sed` into a skill, Codex's `apply_patch` edits, `kill $(pgrep …)`, `kill` of
 pid -1 (every process), a `jclaw.sh` a shell runs after options of its own (`bash -x jclaw.sh stop`) or through
 `source`, a `pkill` option after the pattern, which GNU's option ordering accepts on Linux, and a path to the fork
-that a program builds while it runs or reads from a file. Nor, on the operator's word (JF-1382), the ways into the fork
+that a program builds while it runs or reads from a file. Nor, by the operator's bar for the landing rule (JF-1580),
+a ticket's branch landed other than by `git merge` of its name: by its commit id, through `pull`, `rebase` or
+`reset`, or from inside a script. Nor, on the operator's word (JF-1382), the ways into the fork
 that only a deliberate writer takes: `env` options in a cluster (`-iS`) or a shortened `--split-string`; git steered
 through `HOME`, `XDG_CONFIG_HOME`, `GIT_PROXY_COMMAND`, `LESSOPEN` or a file the line `source`s; and an interpreter
 the guard does not list, such as `tclsh` or `Rscript`, or a program `awk -f` or `sed -f` reads. If the guard itself

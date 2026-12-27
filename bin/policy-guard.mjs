@@ -38,7 +38,7 @@ const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "whi
 // ends the command string.
 const SPACE = String.raw`(?:[ \t]|\\t)+`;
 const WORD = String.raw`(?:[^\s|;&\\"]|\\[^nt])+`;
-const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|play1|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|--stop|jira_transition_issue`
+const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|\bmerge\b(?!-)|play1|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|--stop|jira_transition_issue`
   + String.raw`|(?:(?<![\w.-])|(?<=\\[nt]))jclaw(?:\\?["'])?(?:${SPACE}${WORD})*?${SPACE}(?:\\?["'])?`
   + `(?:${[...STOPS].join("|")})\\b`, "i");
 
@@ -64,6 +64,9 @@ export const REASONS = {
   stageAll: "Other sessions share the main checkout, so an add or a commit of the whole tree takes in their uncommitted "
     + "work and the commit ships it (AGENTS.md Policy): stage the files you changed by name. In a worktree of your own, "
     + "the whole tree is yours.",
+  landing: "A ticket's branch lands through ./jclaw.sh land <branch>, run from the main checkout (AGENTS.md Policy): it "
+    + "runs ./jclaw.sh check and check-arch on the branch's tip in its worktree, then fast-forwards main itself. A git "
+    + "merge of a ticket's branch in the main checkout, or in a directory the guard cannot resolve, lands it unchecked.",
   stop: "This stops the JClaw instance, which may be serving live work (AGENTS.md Policy): ask the operator in chat, and "
     + `once they approve, rerun the same command prefixed with ${APPROVAL}=1.`,
   gradleStop: "gradle --stop, or a kill that reaches a Gradle daemon, is not scoped to this checkout: the daemons serve "
@@ -85,6 +88,10 @@ export const REASONS = {
 };
 
 const deny = (rule, reason = REASONS[rule]) => ({ rule, reason });
+
+// A ticket's branch as AGENTS.md's Policy names it. The factory's agent/<KEY> and a command's worktree branch, such as
+// sonar-fixes, are no ticket's.
+const TICKET_BRANCH = /^(?:refs\/heads\/|heads\/)?(?:epic\/[A-Z]+-\d+\/)?(?:story|bug|task)\/[A-Z]+-\d+$/;
 
 // JF's workflow ids for To Do, In Progress and Review. Done, and any id this does not know, is refused, so a renumbered
 // workflow fails closed.
@@ -536,6 +543,14 @@ function gitReadsOnly(args, line) {
   return FORK_GIT_READS.has(sub) || (sub === "worktree" && rest[0] === "list");
 }
 
+function mergesTicket(rest) {
+  for (let i = 0; i < rest.length; i++) {
+    if (VALUE_OPTS.merge.has(rest[i])) i++;
+    else if (TICKET_BRANCH.test(rest[i])) return true;
+  }
+  return false;
+}
+
 function gitRule(cmd, ctx, line) {
   const { dir, config, sub, rest } = gitArgs(cmd.words.slice(1));
   if (config.some((c) => /^core\.hookspath=/i.test(c))) return deny("hooksPath");
@@ -547,6 +562,9 @@ function gitRule(cmd, ctx, line) {
   if (sub === "config" && setsHooksPath(rest)) return deny("hooksPath");
   const wholeTree = (sub === "add" && addsWholeTree(rest)) || (sub === "commit" && commitsWholeTree(rest));
   if (wholeTree && ctx.state(where).sharedCheckout) return deny("stageAll");
+  // `git -C "$MAIN" merge` and `cd "$MAIN" && git merge` name their directory only when the shell runs them.
+  const unresolved = !ctx.dirKnown || EXPANSION.test(dir ?? "");
+  if (sub === "merge" && mergesTicket(rest) && (unresolved || ctx.state(where).sharedCheckout)) return deny("landing");
   return null;
 }
 
@@ -910,7 +928,7 @@ export function commandVerdict(line, ctx) {
       else cmdDir = resolve(dir, cmd.chdir);
       dirs.push(cmdDir);
     }
-    const v = commandRule(cmd, { ...ctx, dir: cmdDir }, line);
+    const v = commandRule(cmd, { ...ctx, dir: cmdDir, dirKnown: cmdDirKnown }, line);
     if (v) return v;
     steps.push({ cmd, dir: cmdDir, dirKnown: cmdDirKnown });
   }

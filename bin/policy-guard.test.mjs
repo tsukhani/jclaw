@@ -650,12 +650,54 @@ test("in the shared checkout, staging named files or hunks is allowed", () => {
   for (const command of STAGES_NAMED) deepStrictEqual(commandVerdict(command, ctx(SHARED)), null, command);
 });
 
-test("in the shared checkout, a ticket's branch is fast-forwarded onto main and the guard, a hook or the Jenkinsfile edited", () => {
-  for (const command of ["git merge --ff-only bug/JF-7", "git merge --ff-only epic/JF-198/story/JF-354",
-    "echo x > .githooks/pre-push", "sed -i '' s/a/b/ bin/policy-guard.mjs"]) {
+test("in the shared checkout, the guard, a hook or the Jenkinsfile is edited unrefused", () => {
+  for (const command of ["echo x > .githooks/pre-push", "sed -i '' s/a/b/ bin/policy-guard.mjs"]) {
     deepStrictEqual(commandVerdict(command, ctx(SHARED)), null, command);
   }
   deepStrictEqual(hookVerdict({ tool_name: "Edit", tool_input: { file_path: "/repo/Jenkinsfile" } }, ctx(SHARED)), null);
+});
+
+const MERGES_TICKET = ["git merge --ff-only bug/JF-7", "git merge --ff-only epic/JF-198/story/JF-354",
+  "/usr/bin/git merge --ff-only task/JF-1580", "git merge bug/JF-7", 'git merge --no-ff -m "land it" story/JF-9',
+  "git merge --ff-only refs/heads/bug/JF-7", "git merge --ff-only heads/epic/JF-1429/task/JF-1580",
+  "git -C /repo merge --ff-only bug/JF-7", "cd /repo && git merge --ff-only bug/JF-7", "rtk git merge --ff-only bug/JF-7"];
+
+test("in the shared checkout, a git merge of a ticket's branch is refused and points to ./jclaw.sh land", () => {
+  for (const command of MERGES_TICKET) deepStrictEqual(commandVerdict(command, ctx(SHARED)), refused("landing"), command);
+  strictEqual(REASONS.landing.includes("./jclaw.sh land <branch>"), true);
+});
+
+test("in the shared checkout, a merge of a branch that is no ticket's, and ./jclaw.sh land, are allowed", () => {
+  for (const command of ["git merge --ff-only sonar-fixes", "git merge --ff-only quality-sweep", "git merge wcag-fixes",
+    "git merge --ff-only agent/JF-7", "git merge --ff-only origin/renovate/pnpm-11.x", "git merge --ff-only epic/JF-198",
+    `git merge --ff-only ${SHA}`, "git merge -m bug/JF-7 sonar-fixes", "git merge --abort",
+    "git merge-base --is-ancestor main bug/JF-7", "./jclaw.sh land bug/JF-7", "./jclaw.sh land epic/JF-198/story/JF-354",
+    "cd /repo && ./jclaw.sh land task/JF-1580 > /tmp/land.log 2>&1"]) {
+    deepStrictEqual(commandVerdict(command, ctx(SHARED)), null, command);
+  }
+});
+
+test("in a worktree of the session's own, a merge of a ticket's branch is allowed, unless its directory is a variable", () => {
+  for (const command of MERGES_TICKET) deepStrictEqual(commandVerdict(command, ctx(OWN_WORKTREE)), null, command);
+  for (const command of ['git -C "$MAIN" merge --ff-only bug/JF-7', 'cd "$MAIN" && git merge --ff-only bug/JF-7',
+    "cd - && git merge --ff-only epic/JF-198/story/JF-354"]) {
+    deepStrictEqual(commandVerdict(command, ctx(OWN_WORKTREE)), refused("landing"), command);
+  }
+  deepStrictEqual(commandVerdict('git -C "$WT" merge --ff-only sonar-fixes', ctx(OWN_WORKTREE)), null);
+});
+
+test("the live hook refuses a merge of a ticket's branch in this repository's main checkout, and not in a worktree", () => {
+  const merge = (cwd) => hookVerdict({ tool_name: "Bash", tool_input: { command: "git merge --ff-only bug/JF-7" }, cwd });
+  const common = spawnSync("git", ["-C", ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    { encoding: "utf8" }).stdout.trim();
+  deepStrictEqual(merge(dirname(common)), refused("landing"));
+  const scratch = mkdtempSync(join(tmpdir(), "policy-guard-merge-"));
+  try {
+    spawnSync("git", ["init", "-q", scratch]);
+    deepStrictEqual(merge(scratch), null);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 test("in a worktree of the session's own, an add or a commit of the whole tree is allowed", () => {
@@ -766,10 +808,10 @@ test("a hook input the guard cannot read is refused only when it mentions what t
   strictEqual(JSON.parse(run("{not json git push").stdout).hookSpecificOutput.permissionDecision, "deny");
   strictEqual(run("{not json ls").stdout, "");
   for (const command of ["jclaw restart", "~/.local/bin/jclaw --dev stop", "bash ~/.local/bin/jclaw stop", "pkill java",
-    "./gradlew --stop"]) {
+    "./gradlew --stop", "git merge --ff-only bug/JF-7"]) {
     strictEqual(JSON.parse(run(`{not json ${command}`).stdout).hookSpecificOutput.permissionDecision, "deny", command);
   }
-  for (const command of ["jclaw status", "ls ~/.jclaw/jclaw", "cd ~/Programming/jclaw && ls"]) {
+  for (const command of ["jclaw status", "ls ~/.jclaw/jclaw", "cd ~/Programming/jclaw && ls", "git merge-base main HEAD"]) {
     strictEqual(run(`{not json ${command}`).stdout, "", command);
   }
 });
