@@ -9,11 +9,11 @@ import services.scrape.ScrapeReason;
 import services.scrape.ScrapeRung;
 import tools.scrape.RenderedFetcher;
 import tools.scrape.ScrapeLadder;
+import tools.scrape.ScrapeProxy;
 import utils.WebExtraction;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Optional;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -309,7 +309,7 @@ class ScrapeLadderTest extends UnitTest {
         // headers when that test was written, so a "ja" crawl escalated to the browser
         // silently returned English. These pin the plumbing rather than the value.
         assertNotNull(assertDoesNotThrow(() -> ScrapeLadder.class
-                .getDeclaredMethod("attempt", ScrapeRung.class, String.class, String.class, Optional.class)),
+                .getDeclaredMethod("attempt", ScrapeRung.class, String.class, String.class, ScrapeProxy.class)),
                 "the ladder must carry a language into each rung it attempts");
         assertNotNull(assertDoesNotThrow(() -> RenderedFetcher.class
                 .getMethod("fetch", String.class, String.class)),

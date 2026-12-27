@@ -2333,7 +2333,7 @@ class StreamingTurnEngineTest extends UnitTest {
 
     private static boolean onItsCall(Thread thread) {
         return Arrays.stream(thread.getStackTrace()).anyMatch(f -> f.getMethodName().equals("awaitCompletion")
-                && f.getClassName().endsWith("$StreamAccumulator"));
+                && f.getClassName().equals(StreamAccumulator.class.getName()));
     }
 
     /** The ownership a drain hands the turn of {@code text}, queued behind a turn that held {@code convo}. */
