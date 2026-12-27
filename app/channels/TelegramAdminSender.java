@@ -19,7 +19,6 @@ import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException;
 import services.EventLogger;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -199,10 +198,7 @@ final class TelegramAdminSender {
                             .formatted(options == null ? 0 : options.size()));
             return false;
         }
-        var pollOptions = new ArrayList<InputPollOption>(options.size());
-        for (var opt : options) {
-            pollOptions.add(InputPollOption.builder().text(opt).build());
-        }
+        var pollOptions = options.stream().<InputPollOption>map(opt -> InputPollOption.builder().text(opt).build()).toList();
         var builder = SendPoll.builder()
                 .chatId(chatId)
                 .question(question)

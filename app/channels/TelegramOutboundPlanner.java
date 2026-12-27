@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Gatherers;
 
 /**
  * Segments an outbound agent response into ordered text + file chunks so the
@@ -266,9 +267,7 @@ public final class TelegramOutboundPlanner {
      * album caption (Telegram surfaces the first item's caption as the album's).
      */
     private static void emitGroups(List<Segment> out, List<FileSegment> run) {
-        for (int start = 0; start < run.size(); start += MEDIA_GROUP_MAX) {
-            int end = Math.min(start + MEDIA_GROUP_MAX, run.size());
-            var chunk = List.copyOf(run.subList(start, end));
+        for (var chunk : run.stream().gather(Gatherers.windowFixed(MEDIA_GROUP_MAX)).toList()) {
             // A lone tail (e.g. the 11th of 11 photos) isn't a valid media group —
             // Telegram requires 2-10. Emit it as a single send rather than a 1-item
             // MediaGroupSegment that sendMediaGroup would reject and fall back from.
@@ -451,10 +450,7 @@ public final class TelegramOutboundPlanner {
     private static boolean hasExtensionIn(String filename, List<String> exts) {
         if (filename == null) return false;
         var lower = filename.toLowerCase(Locale.ROOT);
-        for (String ext : exts) {
-            if (lower.endsWith(ext)) return true;
-        }
-        return false;
+        return exts.stream().anyMatch(lower::endsWith);
     }
 
     /**

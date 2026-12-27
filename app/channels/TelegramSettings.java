@@ -2,6 +2,7 @@ package channels;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -53,11 +54,7 @@ public final class TelegramSettings {
     }
 
     private static @Nullable String oneOf(String key, String v, String... allowed) {
-        for (var a : allowed) {
-            if (a.equalsIgnoreCase(v)) {
-                return null;
-            }
-        }
+        if (Arrays.stream(allowed).anyMatch(a -> a.equalsIgnoreCase(v))) return null;
         return "%s must be one of %s.".formatted(key, String.join(", ", allowed));
     }
 

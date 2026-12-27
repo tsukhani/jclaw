@@ -204,12 +204,8 @@ public final class SlackWebApi {
      *  cognitive-complexity bound (Sonar S3776). */
     private static @Nullable ChannelInfo matchByName(List<Conversation> channels, String name) {
         if (channels == null) return null;
-        for (var ch : channels) {
-            if (name.equalsIgnoreCase(ch.getName())) {
-                return new ChannelInfo(ch.getId(), ch.isMember());
-            }
-        }
-        return null;
+        return channels.stream().filter(ch -> name.equalsIgnoreCase(ch.getName())).findFirst()
+                .map(ch -> new ChannelInfo(ch.getId(), ch.isMember())).orElse(null);
     }
 
     // ── JCLAW-458: bind-time delivery-scope check ──

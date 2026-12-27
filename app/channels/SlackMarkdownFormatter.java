@@ -31,6 +31,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Markdown → Slack mrkdwn converter (JCLAW-341). Slack's message formatting is
@@ -200,13 +201,13 @@ public final class SlackMarkdownFormatter {
             }
             if (cells.isEmpty()) return;
             out.append("• ");
-            for (int i = 0; i < cells.size(); i++) {
+            IntStream.range(0, cells.size()).forEach(i -> {
                 if (i > 0) out.append(" — ");
                 if (i < headers.size() && !headers.get(i).isBlank()) {
                     out.append('*').append(headers.get(i)).append("*: ");
                 }
                 emitChildren(cells.get(i));
-            }
+            });
             out.append('\n');
         }
 

@@ -401,10 +401,7 @@ public final class TelegramInboundParser {
     private static boolean entitiesAddressBot(@Nullable String body, List<MessageEntity> entities,
                                               @Nullable String botUsername, @Nullable Long botUserId) {
         if (body == null || entities == null) return false;
-        for (var entity : entities) {
-            if (entityAddressesBot(body, entity, botUsername, botUserId)) return true;
-        }
-        return false;
+        return entities.stream().anyMatch(entity -> entityAddressesBot(body, entity, botUsername, botUserId));
     }
 
     private static boolean entityAddressesBot(String body, MessageEntity entity,

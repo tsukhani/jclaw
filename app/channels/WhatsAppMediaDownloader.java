@@ -316,11 +316,7 @@ public final class WhatsAppMediaDownloader {
     public static boolean isCdnHost(String host) {
         if (host == null) return false;
         var h = host.toLowerCase(Locale.ROOT);
-        if (CDN_HOSTS.contains(h)) return true;
-        for (var suffix : CDN_HOST_SUFFIXES) {
-            if (h.endsWith(suffix)) return true;
-        }
-        return false;
+        return CDN_HOSTS.contains(h) || CDN_HOST_SUFFIXES.stream().anyMatch(h::endsWith);
     }
 
     private static String stripParams(String contentType) {
@@ -365,8 +361,8 @@ public final class WhatsAppMediaDownloader {
 
         var parts = msg.media();
         int limit = Math.min(parts.size(), MAX_INBOUND_FILES);
-        for (int i = 0; i < limit; i++) {
-            tally.add(cobaltPart(session, parts.get(i), agentName));
+        for (var part : parts.subList(0, limit)) {
+            tally.add(cobaltPart(session, part, agentName));
         }
     }
 

@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Transport-agnostic Telegram helpers shared by the two inbound dispatch sites —
@@ -114,15 +115,12 @@ public final class TelegramReactionNotifier {
 
     private static LinkedHashSet<String> emojiSet(
             List<ReactionType> reactions) {
-        var out = new LinkedHashSet<String>();
-        if (reactions == null) return out;
-        for (var r : reactions) {
-            if (r instanceof ReactionTypeEmoji emoji
-                    && emoji.getEmoji() != null && !emoji.getEmoji().isBlank()) {
-                out.add(emoji.getEmoji());
-            }
-        }
-        return out;
+        if (reactions == null) return new LinkedHashSet<>();
+        return reactions.stream()
+                .filter(ReactionTypeEmoji.class::isInstance).map(ReactionTypeEmoji.class::cast)
+                .map(ReactionTypeEmoji::getEmoji)
+                .filter(emoji -> emoji != null && !emoji.isBlank())
+                .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     private static String displayLabel(User u) {

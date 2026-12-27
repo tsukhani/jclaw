@@ -104,11 +104,7 @@ public final class SlackFileUploader {
             String host = URI.create(url).getHost();
             if (host == null) return false;
             String h = host.toLowerCase(Locale.ROOT);
-            if (h.equals("slack.com")) return true;
-            for (var s : SLACK_HOST_SUFFIXES) {
-                if (h.endsWith(s)) return true;
-            }
-            return false;
+            return h.equals("slack.com") || SLACK_HOST_SUFFIXES.stream().anyMatch(h::endsWith);
         } catch (Exception _) {
             return false;
         }

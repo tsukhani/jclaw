@@ -4,6 +4,7 @@ import org.jspecify.annotations.Nullable;
 import services.EventLogger;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -121,9 +122,7 @@ final class ApprovalRegistry<D, O> {
         this.channelName = channelName;
         this.toOutcome = toOutcome;
         this.isDenied = isDenied;
-        for (int i = 0; i < SEND_STRIPES; i++) {
-            sendLocks[i] = new ReentrantLock();
-        }
+        Arrays.setAll(sendLocks, _ -> new ReentrantLock());
     }
 
     /**

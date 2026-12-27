@@ -9,9 +9,9 @@ import services.ModelOverrideResolver;
 import services.Tx;
 import slash.Commands;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.stream.Stream;
 
 /**
  * Entry point for Telegram {@code callback_query} updates from the
@@ -156,9 +156,7 @@ public final class TelegramCallbackDispatcher {
     /** One call for the whole prompt, so a refusal cannot leave some of its messages behind with no answer. */
     private static boolean deletePrivatePrompt(String botToken, InboundCallback cb, List<String> earlierMessageIds) {
         if (!"private".equals(cb.chatType()) || cb.chatId() == null || cb.messageId() == null) return false;
-        var prompt = new ArrayList<Integer>();
-        for (var id : earlierMessageIds) prompt.add(Integer.valueOf(id));
-        prompt.add(cb.messageId());
+        var prompt = Stream.concat(earlierMessageIds.stream().map(Integer::valueOf), Stream.of(cb.messageId())).toList();
         return TelegramChannel.deleteMessages(botToken, cb.chatId(), prompt);
     }
 

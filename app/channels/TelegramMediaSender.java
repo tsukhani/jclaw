@@ -19,8 +19,8 @@ import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import services.EventLogger;
 
 import java.io.File;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Native file-upload send path for a single bound Telegram bot token
@@ -303,15 +303,13 @@ final class TelegramMediaSender {
      *  items carry none. */
     private List<InputMedia> buildMediaGroupItems(List<TelegramOutboundPlanner.FileSegment> items,
                                                  @Nullable String caption) {
-        var medias = new ArrayList<InputMedia>(items.size());
-        for (int i = 0; i < items.size(); i++) {
+        return IntStream.range(0, items.size()).mapToObj(i -> {
             var fs = items.get(i);
             var file = fs.file();
             var name = fs.displayName() != null ? fs.displayName() : file.getName();
             String itemCaption = i == 0 && caption != null && !caption.isBlank() ? caption : null;
-            medias.add(buildInputMedia(fs.kind(), file, name, itemCaption));
-        }
-        return medias;
+            return buildInputMedia(fs.kind(), file, name, itemCaption);
+        }).toList();
     }
 
     /**

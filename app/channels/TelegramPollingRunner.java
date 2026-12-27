@@ -445,13 +445,8 @@ public final class TelegramPollingRunner {
         try {
             // Snapshot (id, token) pairs into a plain list inside the tx so no
             // JPA-managed entity escapes to the off-request probe thread.
-            targets = Tx.run(() -> {
-                var out = new ArrayList<TokenTarget>();
-                for (var b : TelegramBinding.findAllEnabledByTransport(ChannelTransport.POLLING)) {
-                    out.add(new TokenTarget(b.id, b.botToken));
-                }
-                return out;
-            });
+            targets = Tx.run(() -> TelegramBinding.findAllEnabledByTransport(ChannelTransport.POLLING).stream()
+                    .map(b -> new TokenTarget(b.id, b.botToken)).toList());
         } catch (Exception e) {
             EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
                     "Token health probe could not load bindings: %s".formatted(e.getMessage()));

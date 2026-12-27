@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Markdown → Telegram-safe HTML converter (JCLAW-91). Telegram's Bot API supports
@@ -322,13 +323,13 @@ public final class TelegramMarkdownFormatter {
             }
             if (cells.isEmpty()) return;
             out.append("• ");
-            for (int i = 0; i < cells.size(); i++) {
+            IntStream.range(0, cells.size()).forEach(i -> {
                 if (i > 0) out.append(" — ");
                 if (i < headerLabels.size() && !headerLabels.get(i).isBlank()) {
                     out.append("<b>").append(escapeHtml(headerLabels.get(i))).append("</b>: ");
                 }
                 emitChildren(cells.get(i));
-            }
+            });
             out.append("\n");
         }
 
@@ -345,10 +346,8 @@ public final class TelegramMarkdownFormatter {
         private static final int HEADER_REPEAT_BUDGET_CHARS = 1000;
 
         private static boolean repeatHeaderPerRow(List<String> headerLabels, int rows) {
-            int perRow = 0;
-            for (var label : headerLabels) {
-                if (!label.isBlank()) perRow += label.length() + LABEL_WRAPPER_CHARS;
-            }
+            int perRow = headerLabels.stream().filter(label -> !label.isBlank())
+                    .mapToInt(label -> label.length() + LABEL_WRAPPER_CHARS).sum();
             return (long) rows * perRow <= HEADER_REPEAT_BUDGET_CHARS;
         }
 
@@ -567,12 +566,7 @@ public final class TelegramMarkdownFormatter {
                 // Pathological maxLen; just fall through to line split without wrapping.
                 return splitByLines(block, maxLen);
             }
-            List<String> pieces = splitByLines(inner, innerMax);
-            List<String> wrapped = new ArrayList<>(pieces.size());
-            for (String p : pieces) {
-                wrapped.add(openTag + p + PRE_CODE_CLOSE);
-            }
-            return wrapped;
+            return splitByLines(inner, innerMax).stream().map(p -> openTag + p + PRE_CODE_CLOSE).toList();
         }
         return splitByLines(block, maxLen);
     }

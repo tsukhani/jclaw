@@ -16,6 +16,7 @@ import services.Tx;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
  * Telegram-specific entry points for the {@code /model} selector
@@ -170,12 +171,10 @@ public final class TelegramModelSelector {
      * screen.
      */
     public static List<ProviderChoice> userVisibleProviders() {
-        var choices = new ArrayList<ProviderChoice>();
-        for (var p : ProviderRegistry.listAll()) {
-            if (!isProviderDisabled(p.config().name())) {
-                choices.add(new ProviderChoice(p.config().name(), p.config().models()));
-            }
-        }
+        var choices = ProviderRegistry.listAll().stream()
+                .filter(p -> !isProviderDisabled(p.config().name()))
+                .map(p -> new ProviderChoice(p.config().name(), p.config().models()))
+                .collect(Collectors.toCollection(ArrayList::new));
         // JCLAW-1222: the model router is picked like any provider, with its one virtual model.
         var router = ModelRouter.findModel(ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
         router.ifPresent(model -> choices.add(new ProviderChoice(ModelRouter.PROVIDER, List.of(model))));

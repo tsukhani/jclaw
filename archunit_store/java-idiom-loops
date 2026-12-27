@@ -14,27 +14,8 @@ app/agents/SideConversations.java | SideConversations.parentsOf | collect | 1 | 
 app/agents/SideConversations.java | SideConversations.releaseUnheldAfterRestart | fold | 1 | recheck updates the database, publishes and logs
 app/agents/ToolResultPruner.java | ToolResultPruner.skillResults | collect | 1 | a call stored without arguments maps to null, which toMap refuses, and the outer loop reads the map as it fills
 app/agents/VisionAudioAssembler.java | VisionAudioAssembler.dispatchVideoParts | collect | 1 | videoParts reads the database, calls the video or caption model and logs
-app/channels/ApprovalRegistry.java | ApprovalRegistry.<init> | index | 1
-app/channels/SlackFileUploader.java | SlackFileUploader.isSlackHost | match | 1
-app/channels/SlackMarkdownFormatter.java | SlackMarkdownFormatter.Emitter.emitTableBodyRow | index | 1
-app/channels/SlackWebApi.java | SlackWebApi.matchByName | match | 1
-app/channels/TelegramAdminSender.java | TelegramAdminSender.sendPoll | collect | 1
-app/channels/TelegramCallbackDispatcher.java | TelegramCallbackDispatcher.deletePrivatePrompt | collect | 1
-app/channels/TelegramInboundParser.java | TelegramInboundParser.entitiesAddressBot | match | 1
-app/channels/TelegramMarkdownFormatter.java | TelegramMarkdownFormatter.Emitter.emitTableBodyRow | index | 1
-app/channels/TelegramMarkdownFormatter.java | TelegramMarkdownFormatter.Emitter.repeatHeaderPerRow | fold | 1
-app/channels/TelegramMarkdownFormatter.java | TelegramMarkdownFormatter.escapeAttr | index | 1
-app/channels/TelegramMarkdownFormatter.java | TelegramMarkdownFormatter.escapeHtml | index | 1
-app/channels/TelegramMarkdownFormatter.java | TelegramMarkdownFormatter.splitOversizedBlock | collect | 1
-app/channels/TelegramMediaSender.java | TelegramMediaSender.buildMediaGroupItems | index | 1
-app/channels/TelegramModelSelector.java | TelegramModelSelector.userVisibleProviders | collect | 1
-app/channels/TelegramOutboundPlanner.java | TelegramOutboundPlanner.hasExtensionIn | match | 1
-app/channels/TelegramPollingRunner.java | TelegramPollingRunner.probeTokenHealth | collect | 1
-app/channels/TelegramReactionNotifier.java | TelegramReactionNotifier.emojiSet | collect | 1
-app/channels/TelegramSettings.java | TelegramSettings.oneOf | match | 1
-app/channels/WhatsAppMarkdownFormatter.java | WhatsAppMarkdownFormatter.Emitter.emitTableBodyRow | index | 1
-app/channels/WhatsAppMediaDownloader.java | WhatsAppMediaDownloader.downloadCobalt | index | 1
-app/channels/WhatsAppMediaDownloader.java | WhatsAppMediaDownloader.isCdnHost | match | 1
+app/channels/TelegramMarkdownFormatter.java | TelegramMarkdownFormatter.escapeAttr | index | 1 | runs once per character of the text it escapes
+app/channels/TelegramMarkdownFormatter.java | TelegramMarkdownFormatter.escapeHtml | index | 1 | runs once per character of the text it escapes
 app/controllers/ApiAttachmentsController.java | ApiAttachmentsController.asciiSafeFilename | index | 1
 app/controllers/ApiConversationsController.java | ApiConversationsController.ListScope.bind | index | 1
 app/controllers/ApiConversationsController.java | ApiConversationsController.agentPage | index | 2
