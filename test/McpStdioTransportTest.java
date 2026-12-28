@@ -438,10 +438,7 @@ class McpStdioTransportTest extends UnitTest {
         return params;
     }
 
-    /**
-     * The stack of transport {@code name}'s reader, empty when no such thread runs. The reader is a virtual thread, which
-     * {@code Thread.getAllStackTraces} leaves out and a thread dump lists.
-     */
+    /** The stack of transport {@code name}'s reader, empty when no such thread runs. */
     private static List<String> readerStack(String name) throws IOException {
         var dir = Files.createTempDirectory("mcp-threads-");
         var dump = dir.resolve("threads.json");

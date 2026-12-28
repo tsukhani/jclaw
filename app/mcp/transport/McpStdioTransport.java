@@ -39,7 +39,7 @@ import java.util.stream.Stream;
  * at DEBUG so they're visible on demand without drowning the application log
  * (many servers print multi-line boot banners on every connect).
  *
- * <p><b>Threading.</b> Two virtual threads per connection: one reads stdout
+ * <p><b>Threading.</b> Two platform threads per connection: one reads stdout
  * and dispatches every received line as a {@link JsonRpc.Message}; one drains
  * stderr to the log and keeps its last lines, masked, for the error a closed
  * stdout or a failed write to an exited server reports. {@link #send} is guarded
@@ -285,7 +285,7 @@ public final class McpStdioTransport implements McpTransport {
         // allOf builds a new future, so the timeout below never completes p.onExit() itself.
         var settled = p == null ? CompletableFuture.allOf(stderrDrained)
                 : CompletableFuture.allOf(stderrDrained, p.onExit());
-        // The delay runs on CompletableFuture's platform-thread delayer, so this virtual thread parks untimed
+        // The delay runs on CompletableFuture's platform-thread delayer, so a virtual-thread sender parks untimed
         // (JDK-8373224).
         settled.completeOnTimeout(null, EOF_SETTLE_MILLIS, TimeUnit.MILLISECONDS).exceptionally(_ -> null).join();
     }
