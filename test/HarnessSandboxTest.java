@@ -1923,7 +1923,7 @@ class HarnessSandboxTest extends UnitTest {
      * otherwise be readable to it. Any other missing root is skipped.
      */
     @Test
-    void linuxCreatesAMissingBackupDirectoryAndHidesIt() throws Exception {
+    void linuxCreatesAMissingBackupDirectoryAndHidesIt() {
         var root = SandboxHiddenRoots.canonical(session).resolve("jclaw");
         var backups = root.resolve("backups");
         assertFalse(Files.exists(backups));

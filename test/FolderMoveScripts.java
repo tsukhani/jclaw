@@ -122,7 +122,7 @@ public final class FolderMoveScripts {
     private FolderMoveScripts() {}
 
     private static String entered(String answer) {
-        return "its kind not named: %1$s\nnamed a mount namespace: %1$s\nexit 0".formatted(answer);
+        return "its kind not named: " + answer + "\nnamed a mount namespace: " + answer + "\nexit 0";
     }
 
     /** Has {@code open_tree} make a mount namespace, then asks {@code setns} for it both ways. */
