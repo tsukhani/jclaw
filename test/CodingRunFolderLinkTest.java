@@ -17,6 +17,7 @@ import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
+import services.JavaRuntimeService;
 import services.SubagentRegistry;
 import services.Tx;
 import services.WorkspaceFiles;
@@ -95,6 +96,7 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         Play.frameworkPath = play;
         Play.configuration.setProperty(WORKSPACE_PATH_KEY, savedWorkspaces);
         DatabaseService.backupsDirForTest = null;
+        JavaRuntimeService.setEnvironmentForTest(null);
         System.setProperty("user.home", userHome);
         AcpCapabilityCatalog.clearLaunchCommandsForTest();
         for (var key : List.of(HarnessSandbox.ACP_SANDBOX_KEY, SubagentSpawnTool.ACP_WORKDIR_KEY)) ConfigService.set(key, "");
@@ -337,9 +339,7 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         var framework = Play.frameworkPath.toPath().toRealPath();
         var gradle = Files.createDirectories(home.resolve(".gradle/caches")).getParent();
         var java = Path.of(System.getProperty("java.home")).toRealPath();
-        // Beside JClaw's folder, as the installers put them.
-        var ownJava = Files.createDirectories(base.resolve("jre/bin")).getParent();
-        var stagedJava = Files.createDirectory(base.resolve("jre.staged"));
+        Files.createDirectories(jclaw.resolve("jre/bin"));
         assertLinkRefused(jclaw, jclaw);
         assertLinkRefused(jclaw.resolve("bin"), jclaw);
         assertLinkRefused(base, jclaw);
@@ -349,21 +349,23 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         assertLinkRefused(gradle.resolve("caches"), gradle);
         assertLinkRefused(java, java);
         assertLinkRefused(java.resolve("bin"), java);
-        assertLinkRefused(ownJava, ownJava);
-        assertLinkRefused(ownJava.resolve("bin"), ownJava);
-        assertLinkRefused(stagedJava, stagedJava);
+        assertLinkRefused(jclaw.resolve("jre/bin"), jclaw);
     }
 
+    /** A release up to v1.1.22 kept it there, and a start that cannot copy it into the install runs on it once more. */
     @Test
-    void aConfinedRunInAFolderBesideJClawsOwnThatItsNextStartTakesItsJavaFromIsRefused() throws Exception {
+    void aJreFolderBesideJClawIsRefusedWhileItsJavaRunsFromThereAndIsAnyProjectOtherwise() throws Exception {
         assumeASandbox();
+        var jre = holdingAHarness(base.resolve("jre"));
+        assertWorks(base, "jre", jre);
+
+        JavaRuntimeService.setEnvironmentForTest(new JavaRuntimeService.Environment(jclaw,
+                Files.createDirectories(jre.resolve("zulu/Contents/Home")), "25.0.5", null, "", "", false));
+        assertRefusedMakingNothingIn(base, inFolder("jre"), isJClawsOwn(jre, "is", jre));
+
         var up = Files.createSymbolicLink(base.resolve("up"), base);
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, up.toString());
-
-        for (var folder : List.of("jre", "jre.staged")) {
-            assertRefusedMakingNothingIn(base, inFolder(folder),
-                    changesTheProgram(up.resolve(folder), base.resolve(folder), base.resolve(folder)));
-        }
+        assertRefusedMakingNothingIn(base, inFolder("jre"), changesTheProgram(up.resolve("jre"), jre, jre));
     }
 
     /** Of a folder that is not there yet, only its name can tell. */
@@ -373,11 +375,9 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         assumeASandbox();
         assumeTrue(Files.exists(base.resolve("JCLAW")), "this volume tells letter cases apart");
         System.setProperty("user.home", home.toString());
-        for (var spelled : List.of("JRE", "Jre.Staged", "jre.\u017ftaged")) {
-            var program = base.resolve(spelled.equals("JRE") ? "jre" : "jre.staged");
-            assertRefusedInAnotherSpelling(base, spelled, program);
+        for (var spelled : List.of(".GRADLE", ".Gradle")) {
+            assertRefusedInAnotherSpelling(home, spelled, home.resolve(".gradle"));
         }
-        assertRefusedInAnotherSpelling(home, ".GRADLE", home.resolve(".gradle"));
     }
 
     private void assertRefusedInAnotherSpelling(Path parent, String spelled, Path program) throws Exception {
@@ -416,7 +416,6 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         assertOwnRefused(framework, "is", framework);
         assertOwnRefused(gradle, "is", gradle);
         assertOwnRefused(java, "is", java);
-        assertOwnRefused(base.resolve("jre"), "is", base.resolve("jre"));
         assertOwnRefused(jclaw.resolve("data"), "is", jclaw.resolve("data"));
         assertOwnRefused(jclaw.resolve(".git"), "is", jclaw.resolve(".git"));
         assertOwnRefused(backups, "is", backups);
@@ -484,13 +483,12 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         Play.frameworkPath = framework.toFile();
         var java = Path.of(System.getProperty("java.home")).toRealPath();
 
-        for (var name : List.of("bin", "bin/not-made-yet", "app/controllers", "notes", "workspace-old", "data/kept", ".git/hooks")) {
+        for (var name : List.of("bin", "bin/not-made-yet", "app/controllers", "notes", "workspace-old", "data/kept", ".git/hooks", "jre", "jre/bin")) {
             assertRefusedInTheProgram(jclaw.resolve(name), jclaw.toString());
         }
         assertRefusedInTheProgram(framework.resolve("framework"), framework.toString());
         assertRefusedInTheProgram(home.resolve(".gradle/caches"), home.resolve(".gradle").toString());
         assertRefusedInTheProgram(java.resolve("bin"), java.toString());
-        assertRefusedInTheProgram(base.resolve("jre/bin"), base.resolve("jre").toString());
     }
 
     /** The run is refused its folder by the path it was given too: a link there leads elsewhere only for now. */
@@ -557,7 +555,6 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
 
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, base.toString());
         assertRefusedMakingNothingIn(jclaw, inFolder("jclaw"), isJClawsOwn(jclaw, "is", jclaw));
-        assertRefusedMakingNothingIn(base, inFolder("jre"), isJClawsOwn(base.resolve("jre"), "is", base.resolve("jre")));
         assertWorks(base, "ordinary", ordinary);
     }
 

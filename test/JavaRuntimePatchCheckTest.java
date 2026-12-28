@@ -99,17 +99,17 @@ class JavaRuntimePatchCheckTest extends UnitTest {
 
         check(env, azul, new Download());
 
-        assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), ARCHIVE, "25.38.201", Vendor.ZULU), JavaRuntimeService.staged(tmp));
-        assertEquals("a Zulu JRE", Files.readString(tmp.resolve("jre.staged/" + ARCHIVE)));
+        assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), ARCHIVE, "25.38.201", Vendor.ZULU), JavaRuntimeService.staged(data()));
+        assertEquals("a Zulu JRE", Files.readString(data().resolve("jre.staged/" + ARCHIVE)));
         assertEquals(List.of("Java runtime | Java 25.0.5.1, a security and bug-fix release, is downloaded and installs "
                 + "the next time JClaw restarts. Restart from Settings > Maintenance > Java runtime when it suits you."
                 + LINK), notices());
         assertEquals(List.of(ARCHIVE), JavaRuntimePatchCheck.handled(env.app()));
         assertEquals(List.of(CATALOG_PATH, CDN_PATH), requests);
         // All it leaves: no restart is asked for, and nothing beside the install changes.
-        assertEquals(List.of("jclaw", "jre", "jre.staged"), listing(tmp));
-        assertEquals(List.of("conf", "data"), listing(env.app()));
-        assertEquals(List.of("java-runtime.notified"), listing(env.app().resolve("data")));
+        assertEquals(List.of("jclaw"), listing(tmp));
+        assertEquals(List.of("conf", "data", "jre"), listing(env.app()));
+        assertEquals(List.of("java-runtime.notified", "jre.staged"), listing(data()));
 
         check(env, azul, new Download());
 
@@ -129,7 +129,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         assertEquals(List.of("Java runtime | Java 25.0.5.1, a security and bug-fix release, is available. Download it "
                 + "from Settings > Maintenance > Java runtime; it installs the next time JClaw restarts." + LINK), notices());
         assertEquals(List.of(CATALOG_PATH, CATALOG_PATH), requests);
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
     }
 
     @Test
@@ -138,7 +138,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
 
         check(builtIn("25.0.4"), azul(catalog(true, sha(JRE)), 200), new Download());
 
-        assertEquals(VERSION, JavaRuntimeService.staged(tmp).version());
+        assertEquals(VERSION, JavaRuntimeService.staged(data()).version());
     }
 
     @Test
@@ -154,7 +154,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
                 + "JClaw runs on, Java 25.0.4 at " + javaHome + ". Update that Java the way you installed it." + LINK),
                 notices());
         assertEquals(List.of(CATALOG_PATH, CATALOG_PATH), requests);
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
     }
 
     @Test
@@ -172,7 +172,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         assertEquals(List.of(), requests);
         assertEquals(List.of(), notices());
         assertEquals(List.of(), JavaRuntimePatchCheck.handled(checkout.app()));
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
     }
 
     @Test
@@ -185,13 +185,13 @@ class JavaRuntimePatchCheckTest extends UnitTest {
 
         assertEquals(List.of("INFO Downloading Zulu 25.0.5.1 for the next start to install",
                 "WARN Java runtime download failed: HTTP 503 fetching https://" + CDN_PATH), runtimeEvents(events));
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
         assertEquals(List.of(), notices());
         assertEquals(List.of(), JavaRuntimePatchCheck.handled(env.app()));
 
         check(env, azul(catalog(true, sha(JRE)), 200), new Download());
 
-        assertEquals(VERSION, JavaRuntimeService.staged(tmp).version());
+        assertEquals(VERSION, JavaRuntimeService.staged(data()).version());
         assertEquals(1, notices().size());
     }
 
@@ -206,13 +206,13 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         assertEquals(List.of("INFO Downloading Zulu 25.0.5.1 for the next start to install",
                 "WARN Java runtime download failed: checksum mismatch: Azul's catalog gives " + AZUL_SHA
                         + ", the download is " + sha(JRE)), runtimeEvents(events));
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
         assertEquals(List.of(), notices());
         assertEquals(List.of(), JavaRuntimePatchCheck.handled(env.app()));
 
         check(env, azul(catalog(true, sha(JRE)), 200), new Download());
 
-        assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), ARCHIVE, "25.38.201", Vendor.ZULU), JavaRuntimeService.staged(tmp));
+        assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), ARCHIVE, "25.38.201", Vendor.ZULU), JavaRuntimeService.staged(data()));
     }
 
     @Test
@@ -234,7 +234,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         assertEquals(List.of(CATALOG_PATH, CATALOG_PATH), requests);
         assertEquals(List.of(), notices());
         assertEquals(List.of(), JavaRuntimePatchCheck.handled(env.app()));
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
     }
 
     @Test
@@ -253,7 +253,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         check(env, azul, new Download());
 
         assertEquals(List.of(CATALOG_PATH, CATALOG_PATH), requests);
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
         assertEquals(List.of(ARCHIVE), JavaRuntimePatchCheck.handled(env.app()));
     }
 
@@ -265,7 +265,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
 
         check(env, azul(catalog(true, sha(JRE)), 200), new Download());
 
-        assertEquals(VERSION, JavaRuntimeService.staged(tmp).version());
+        assertEquals(VERSION, JavaRuntimeService.staged(data()).version());
         assertEquals(List.of(OLDER, ARCHIVE), JavaRuntimePatchCheck.handled(env.app()));
     }
 
@@ -298,25 +298,26 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         Tx.run(() -> AgentService.create(recipient, "openrouter", "gpt-4.1"));
         check(env, azul, new Download());
 
-        assertEquals(VERSION, JavaRuntimeService.staged(tmp).version());
+        assertEquals(VERSION, JavaRuntimeService.staged(data()).version());
         assertEquals(1, notices().size());
     }
 
     @Test
-    void aHomeThatIsNotWritableIsLoggedAndTriedAgainAtTheNextRun() throws IOException {
+    void anInstallThatIsNotWritableIsLoggedAndTriedAgainAtTheNextRun() throws IOException {
         Assumptions.assumeFalse("root".equals(System.getProperty("user.name")), "root writes past any permission");
         var env = builtIn("25.0.4");
+        Files.createDirectories(data());
         var azul = azul(catalog(true, sha(JRE)), 200);
-        Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("r-xr-xr-x"));
+        Files.setPosixFilePermissions(env.app(), PosixFilePermissions.fromString("r-xr-xr-x"));
         List<EventLogger.Captured> events;
         try {
             events = EventLogger.captureForTest(() -> check(env, azul, new Download()));
         } finally {
-            Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rwxr-xr-x"));
+            Files.setPosixFilePermissions(env.app(), PosixFilePermissions.fromString("rwxr-xr-x"));
         }
 
-        assertEquals(List.of("WARN Java 25.0.5.1 was not downloaded on its own: " + tmp + " is not writable, so a new "
-                + "Java cannot be staged beside " + tmp.resolve("jre") + "."), runtimeEvents(events));
+        assertEquals(List.of("WARN Java 25.0.5.1 was not downloaded on its own: " + env.app() + " is not writable, so a new "
+                + "Java cannot be installed at " + env.app().resolve("jre") + "."), runtimeEvents(events));
         assertEquals(List.of(CATALOG_PATH), requests);
         assertEquals(List.of(), notices());
         assertEquals(List.of(), JavaRuntimePatchCheck.handled(env.app()));
@@ -330,7 +331,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
 
         check(env, azul(respun(catalog(true, sha(JRE))), 200), new Download());
 
-        assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), RESPIN, "25.38.203", Vendor.ZULU), JavaRuntimeService.staged(tmp));
+        assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), RESPIN, "25.38.203", Vendor.ZULU), JavaRuntimeService.staged(data()));
         assertEquals(List.of(CATALOG_PATH, CDN_PATH, CATALOG_PATH, "cdn.azul.com/zulu/bin/" + RESPIN), requests);
         assertEquals(2, notices().size());
         assertEquals(List.of(ARCHIVE, RESPIN), JavaRuntimePatchCheck.handled(env.app()));
@@ -343,7 +344,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
 
         check(env, azul(respun(catalog(true, sha(JRE))), 200), new Download());
 
-        assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), RESPIN, "25.38.203", Vendor.ZULU), JavaRuntimeService.staged(tmp));
+        assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), RESPIN, "25.38.203", Vendor.ZULU), JavaRuntimeService.staged(data()));
         assertEquals(List.of("Java runtime | Zulu 25.38.203, a security and bug-fix release, is downloaded and installs "
                 + "the next time JClaw restarts. Restart from Settings > Maintenance > Java runtime when it suits you."
                 + LINK), notices());
@@ -357,7 +358,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         check(builtIn(VERSION, "Zulu25.38+204-CA"), azul(respun(catalog(true, sha(JRE))), 200), new Download());
 
         assertEquals(List.of(CATALOG_PATH, CATALOG_PATH), requests);
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
         assertEquals(List.of(), notices());
         assertEquals(List.of(), JavaRuntimePatchCheck.handled(tmp.resolve("jclaw")));
     }
@@ -371,7 +372,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         check(env, azul(catalog(true, sha(JRE)), 200), new Download());
 
         assertEquals(List.of(CATALOG_PATH), requests);
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
         assertEquals(List.of(), notices());
         assertEquals(List.of(ARCHIVE), JavaRuntimePatchCheck.handled(env.app()));
     }
@@ -387,7 +388,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
 
         assertEquals(List.of(), notices());
         assertEquals(List.of(CATALOG_PATH, CATALOG_PATH), requests);
-        assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), ARCHIVE), JavaRuntimeService.staged(tmp));
+        assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), ARCHIVE), JavaRuntimeService.staged(data()));
         assertEquals(List.of(ARCHIVE), JavaRuntimePatchCheck.handled(env.app()));
     }
 
@@ -400,8 +401,8 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         check(env, azul, new Download());
         check(env, azul, new Download());
 
-        assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), ARCHIVE, "25.38.201", Vendor.ZULU), JavaRuntimeService.staged(tmp));
-        assertEquals(List.of("manifest", ARCHIVE), listing(tmp.resolve("jre.staged")));
+        assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), ARCHIVE, "25.38.201", Vendor.ZULU), JavaRuntimeService.staged(data()));
+        assertEquals(List.of("manifest", ARCHIVE), listing(data().resolve("jre.staged")));
         assertEquals(List.of("Java runtime | Java 25.0.5.1, a security and bug-fix release, is downloaded in place of "
                 + "Java 25.0.5 and installs the next time JClaw restarts. Restart from Settings > Maintenance > Java "
                 + "runtime when it suits you." + LINK), notices());
@@ -423,7 +424,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
                 + "the Java 25.0.5 waiting for the next restart. To install it instead, cancel Java 25.0.5 in Settings "
                 + "> Maintenance > Java runtime and download it there." + LINK), notices());
         assertEquals(List.of(CATALOG_PATH, CATALOG_PATH), requests);
-        assertEquals(new JavaRuntimeService.Staged("25.0.5", sha(JRE), OLDER), JavaRuntimeService.staged(tmp));
+        assertEquals(new JavaRuntimeService.Staged("25.0.5", sha(JRE), OLDER), JavaRuntimeService.staged(data()));
         assertEquals(List.of(ARCHIVE), JavaRuntimePatchCheck.handled(env.app()));
     }
 
@@ -434,9 +435,9 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         check(env, adoptium(temurinCatalog(sha(JRE))), new Download());
 
         assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), TEMURIN_ARCHIVE, null, Vendor.TEMURIN),
-                JavaRuntimeService.staged(tmp));
+                JavaRuntimeService.staged(data()));
         assertEquals("version=" + VERSION + "\nsha256=" + sha(JRE) + "\narchive=" + TEMURIN_ARCHIVE + "\nvendor=Temurin\n",
-                Files.readString(tmp.resolve("jre.staged/manifest")));
+                Files.readString(data().resolve("jre.staged/manifest")));
         assertEquals(List.of("Java runtime | Java 25.0.5.1 is downloaded and installs the next time JClaw restarts. "
                 + "Restart from Settings > Maintenance > Java runtime when it suits you." + TEMURIN_LINK), notices());
         assertEquals(List.of(ADOPTIUM_PATH, TEMURIN_DOWNLOAD_PATH), requests);
@@ -453,7 +454,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         assertEquals(List.of("INFO Downloading Temurin 25.0.5.1 for the next start to install",
                 "WARN Java runtime download failed: checksum mismatch: Adoptium's catalog gives " + TEMURIN_SHA
                         + ", the download is " + sha(JRE)), runtimeEvents(events));
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
         assertEquals(List.of(), notices());
         assertEquals(List.of(), JavaRuntimePatchCheck.handled(env.app()));
     }
@@ -468,7 +469,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         assertEquals(List.of("Java runtime | Java 25.0.5.1 is available for the Java JClaw runs on, Java 25.0.4 at "
                 + javaHome + ". Update that Java the way you installed it." + TEMURIN_LINK), notices());
         assertEquals(List.of(ADOPTIUM_PATH), requests);
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
     }
 
     @Test
@@ -479,7 +480,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         check(env, azul(catalog(true, sha(JRE)), 200), new Download());
 
         assertEquals(new JavaRuntimeService.Staged(VERSION, sha(JRE), TEMURIN_ARCHIVE, null, Vendor.TEMURIN),
-                JavaRuntimeService.staged(tmp));
+                JavaRuntimeService.staged(data()));
         assertEquals(List.of(CATALOG_PATH), requests);
         assertEquals(List.of(), notices());
         assertEquals(List.of(), JavaRuntimePatchCheck.handled(env.app()));
@@ -529,7 +530,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
                 + CDN_PATH + ".", now), JavaRuntimePatchCheck.lastFailure(env.app()));
         assertEquals(List.of(CATALOG_PATH, CDN_PATH, CATALOG_PATH, CDN_PATH, CATALOG_PATH, CDN_PATH), requests);
         assertEquals(List.of(), JavaRuntimePatchCheck.handled(env.app()));
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
     }
 
     @Test
@@ -548,7 +549,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
                 + "download came from objects.githubusercontent.com, and JClaw downloads Temurin only from "
                 + "github.com/adoptium or release-assets.githubusercontent.com. JClaw tries again at each daily check, "
                 + "or try it now from Settings > Maintenance > Java runtime." + TEMURIN_LINK), notices());
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(data().resolve("jre.staged")));
         assertEquals(List.of(), JavaRuntimePatchCheck.handled(env.app()));
     }
 
@@ -598,7 +599,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         check(env, azul(catalog(true, sha(JRE)), 200), new Download());
 
         assertNull(JavaRuntimePatchCheck.lastFailure(env.app()));
-        assertEquals(List.of("java-runtime.notified"), listing(env.app().resolve("data")));
+        assertEquals(List.of("java-runtime.notified", "jre.staged"), listing(env.app().resolve("data")));
 
         assertTrue(JavaRuntimePatchCheck.cancel(env, new Download()));
         check(env, azul(respun(catalog(true, sha(JRE))), 503), new Download());
@@ -743,6 +744,11 @@ class JavaRuntimePatchCheckTest extends UnitTest {
 
     // --- helpers ---
 
+    /** The install's {@code data/}, which a download waits in. */
+    private Path data() {
+        return tmp.resolve("jclaw/data");
+    }
+
     /** A finished download in {@code jre.staged/}, as the Settings button leaves it. */
     private void stageByHand(String version, String archive) throws IOException {
         stageByHand(version, archive, null);
@@ -750,7 +756,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
 
     /** As {@link #stageByHand(String, String)}, the manifest naming {@code vendor} unless it is null. */
     private void stageByHand(String version, String archive, @Nullable String vendor) throws IOException {
-        var dir = Files.createDirectories(tmp.resolve("jre.staged"));
+        var dir = Files.createDirectories(data().resolve("jre.staged"));
         Files.write(dir.resolve(archive), JRE);
         Files.writeString(dir.resolve("manifest"), "version=" + version + "\nsha256=" + sha(JRE) + "\narchive="
                 + archive + "\n" + (vendor == null ? "" : "vendor=" + vendor + "\n"));
@@ -811,21 +817,21 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         return new OkHttpClient.Builder().addInterceptor(down).build();
     }
 
-    /** {@code <tmp>/jclaw} on {@code <tmp>/jre}, the installer's layout, running {@code version}. */
+    /** {@code <tmp>/jclaw} on the Java in its {@code jre/}, the installer's layout, running {@code version}. */
     private Environment builtIn(String version) throws IOException {
         return builtIn(version, null);
     }
 
     /** As {@link #builtIn(String)}, the JVM reporting {@code vendorVersion} as its {@code java.vendor.version}. */
     private Environment builtIn(String version, @Nullable String vendorVersion) throws IOException {
-        var javaHome = Files.createDirectories(tmp.resolve("jre/zulu25-linux_x64"));
+        var javaHome = Files.createDirectories(tmp.resolve("jclaw/jre/zulu25-linux_x64"));
         Files.writeString(javaHome.resolve("release"), "JAVA_VERSION=\"" + version + "\"\nLIBC=\"default\"\n");
         return new Environment(app(), javaHome, version, "Azul Systems, Inc.", vendorVersion, "Linux", "amd64", false);
     }
 
-    /** {@code <tmp>/jclaw} on a Temurin JRE at {@code <tmp>/jre}, as a switch from Settings leaves it. */
+    /** {@code <tmp>/jclaw} on a Temurin JRE in its {@code jre/}, as a switch from Settings leaves it. */
     private Environment temurinBuiltIn(String version) throws IOException {
-        var javaHome = Files.createDirectories(tmp.resolve("jre/jdk-" + version + "+8-jre"));
+        var javaHome = Files.createDirectories(tmp.resolve("jclaw/jre/jdk-" + version + "+8-jre"));
         Files.writeString(javaHome.resolve("release"), "IMPLEMENTOR=\"Eclipse Adoptium\"\nJAVA_VERSION=\"" + version
                 + "\"\nLIBC=\"default\"\n");
         return new Environment(app(), javaHome, version, "Eclipse Adoptium", "Temurin-" + version + "+8", "Linux", "amd64",

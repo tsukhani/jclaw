@@ -4,7 +4,7 @@
 #   curl -fsSL https://github.com/tsukhani/jclaw/releases/latest/download/install.sh | sh
 #
 # Downloads the self-contained jclaw-bundle.zip from GitHub Releases, installs the
-# Java runtime it needs — a self-contained Zulu JRE 25 in ~/.jclaw/jre, which JClaw
+# Java runtime it needs — a self-contained Zulu JRE 25 in ~/.jclaw/jclaw/jre, which JClaw
 # keeps patched, unless you ask for your own Java 25+ — extracts the bundle to ~/.jclaw,
 # installs a `jclaw` command with bash/zsh tab-completion, and starts JClaw on
 # http://localhost:9000.
@@ -57,7 +57,7 @@ JCLAW_BUNDLE_URL="${JCLAW_BUNDLE_URL:-}"    # override bundle source (URL or fil
 JCLAW_FORCE_REINSTALL="${JCLAW_FORCE_REINSTALL:-}"  # wipe and reinstall instead of upgrading in place
 
 APP_DIR="$JCLAW_HOME/jclaw"     # bundle zip extracts under a jclaw/ prefix
-JRE_DIR="$JCLAW_HOME/jre"       # the self-contained Zulu JRE JClaw runs on and keeps patched
+JRE_DIR="$JCLAW_HOME/jre"       # the self-contained Zulu JRE JClaw runs on and keeps patched; place_jre moves it
 ASSET="jclaw-bundle.zip"
 MIN_JAVA=25
 # The module JClaw starts java with: jvm.memory in the bundle's conf/application.conf, not here yet when Java is checked.
@@ -263,10 +263,12 @@ detect_os() {
 check_java() {
     HOST_JAVA=''
     JRE_UNRUNNABLE=''
+    JRE_PROVISIONED=''
     _host_java_home=${JAVA_HOME:-}
     # jclaw.sh starts on $JRE_DIR whatever PATH holds, so an upgrade keeps that JRE: replacing it would delete
     # files the running JClaw has open, and on Windows stops at its locked jvm.dll (JF-559).
     if upgrading; then
+        place_jre
         _jbin=$(managed_java)
         if [ -n "$_jbin" ] && java_ok "$_jbin"; then
             use_jre "$_jbin"
@@ -310,6 +312,7 @@ check_java() {
             [ -n "$HOST_JAVA" ] || die "$_why — please report this."
             # jclaw.sh starts on any Java at $JRE_DIR, so a broken one cannot stay there.
             rm -rf "$JRE_DIR"
+            JRE_PROVISIONED=''
             PATH=$_host_path
             if [ -n "${_host_java_home:-}" ]; then JAVA_HOME=$_host_java_home; else unset JAVA_HOME; fi
             warn "$_why, so JClaw runs on $HOST_JAVA. Please report this."
@@ -331,6 +334,37 @@ record_unrunnable_jre() {
     [ -n "${JRE_UNRUNNABLE:-}" ] || return 0
     { mkdir -p "$APP_DIR/data" && printf '%s\n' "$JRE_UNRUNNABLE" >"$APP_DIR/data/java-runtime.unrunnable"; } 2>/dev/null \
         || warn "couldn't write $APP_DIR/data/java-runtime.unrunnable, so Settings may offer a switch to $JRE_UNRUNNABLE."
+}
+
+# Whether the installed jclaw.sh starts on the Java inside the install, which no agent's command can change (JF-1641).
+# Releases up to v1.1.22 start on the one beside it.
+java_goes_inside() {
+    grep -q '^jre_parent()' "$APP_DIR/jclaw.sh" 2>/dev/null
+}
+
+# Points $JRE_DIR at the Java of the install being upgraded.
+place_jre() {
+    if java_goes_inside; then
+        # "beside" where a start could not copy in the one an earlier release left there, and runs on it still.
+        [ ! -d "$APP_DIR/jre" ] && [ "$(cat "$APP_DIR/.jclaw-java" 2>/dev/null)" = beside ] || JRE_DIR="$APP_DIR/jre"
+    elif [ "$JCLAW_VERSION" = latest ] && [ ! -e "$JCLAW_HOME/jre" ]; then
+        # JClaw may be running, so inside at once: this run's PATH serves the earlier release's upgrade, and the new one
+        # finds it there.
+        JRE_DIR="$APP_DIR/jre"
+    fi
+}
+
+# Once a new install's bundle is in $APP_DIR: brings in the JRE this run downloaded, and has the first start take in no
+# other from beside the install. Where the JRE cannot move, "beside" has that start copy it in.
+settle_jre() {
+    java_goes_inside || return 0
+    if [ -n "$JRE_PROVISIONED" ]; then
+        mv "$JRE_DIR" "$APP_DIR/jre" || { printf 'beside\n' >"$APP_DIR/.jclaw-java"; return 0; }
+        JRE_DIR="$APP_DIR/jre"
+        PATH=$_host_path
+        use_jre "$(managed_java)"
+    fi
+    printf 'inside\n' >"$APP_DIR/.jclaw-java"
 }
 
 # An existing install is upgraded in place, by its own jclaw.sh, rather than replaced.
@@ -365,9 +399,10 @@ want_jre() {
     # then make the prompt's redirect fail under `set -e`. In a subshell, because dash
     # exits outright when a redirection fails on `:`, a special builtin.
     if ( : >>"$TTY" ) 2>/dev/null; then
+        if upgrading; then _into=$JRE_DIR; else _into="$APP_DIR/jre"; fi
         printf '\n%s%s%s\n' "$YELLOW" "$REASON" "$RESET" >>"$TTY"
         printf 'Download a self-contained Zulu JRE %s (~50 MB) into %s? [Y/n] ' \
-            "$MIN_JAVA" "$JRE_DIR" >>"$TTY"
+            "$MIN_JAVA" "$_into" >>"$TTY"
         ans=''
         read ans <"$TTY" 2>/dev/null || ans=''
         case "$ans" in [Nn]*) return 1 ;; *) return 0 ;; esac
@@ -418,6 +453,7 @@ provision_jre() {
     _jbin=$(managed_java)
     [ -n "$_jbin" ] || die "unpacked the JRE but found no bin/java under $JRE_DIR."
     use_jre "$_jbin"
+    JRE_PROVISIONED=1
     substep "installed → ${DIM}$JAVA_HOME${RESET}"
 }
 
@@ -721,6 +757,7 @@ extract "$ZIP" "$JCLAW_HOME"
 [ -d "$APP_DIR" ] || die "extract did not produce $APP_DIR — the archive layout may have changed."
 chmod +x "$APP_DIR/jclaw.sh" "$APP_DIR/play" "$APP_DIR/gradlew" 2>/dev/null || true
 write_manifest
+settle_jre
 record_unrunnable_jre
 substep "extracted"
 

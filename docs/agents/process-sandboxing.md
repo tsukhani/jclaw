@@ -140,7 +140,7 @@ confined.
 through a link into a folder JClaw's program runs from, or to one that holds such a folder:
 `HarnessSandbox.ownProgramFolders`, which the Main Agent's fence keeps read-only too, is the application folder, on a source
 checkout, a bundle and the Docker image alike, the Play framework and `~/.gradle`, and `JavaRuntimeService.runtimeFolders`
-adds the Java JClaw runs on and the one its next start may take. A run's default folder and a link to an ordinary folder
+adds the Java JClaw runs on, which the operator may keep anywhere. A run's default folder and a link to an ordinary folder
 both work. A link that cannot be followed is refused, since nothing says where the run would write
 (`SandboxHiddenRoots.resolved`). These folders, and the hidden ones above, are compared as the home secrets are (`isIn`): by
 what the file system says, and a missing one by its name in every spelling macOS takes. `SandboxHiddenRoots.canonical` gives
@@ -806,6 +806,25 @@ is left there to hide. On Linux JClaw makes its own secret folders again before 
 is back. `LinkedOwnFoldersTest` runs the three fences in the real sandbox with every folder behind a link. Building a fence
 took as long as before: medians of 0.7 to 3.0 ms with the change and 1.3 to 2.4 ms without, 300 a round, in the dev image on
 a busy VM.
+
+**JClaw's own Java, and what an upgrade unpacks and keeps, is inside the install (JF-1641).** The fences keep the install
+read-only, and that covers what a start or an upgrade puts in it later, for a command that runs on across it too. So
+everything JClaw runs, or will run, goes there: its Java in `jre/`, the one it replaced in `jre.previous/`, a download in
+`data/jre.staged/`, and in `.jclaw-upgrade/` the new release and the old one until the new one answers. An upgrade leaves the
+Java where it is, and `data/`, `certs/`, `logs/` and `workspace/` too (`UPGRADE_STAYS` in `jclaw.sh`), since macOS hides a
+folder by its path. A folder added to `SandboxHiddenRoots.secrets` inside the install goes on that list, or
+`UpgradeMergeScriptTest` fails. Do not add a folder beside the install that JClaw runs something from: that folder is the
+operator's, with projects of theirs in it.
+
+`jre_parent` in `jclaw.sh` says where the Java is, and `install.sh` and `install.ps1` look for that function to tell what a
+release does. It answers the install unless `.jclaw-java` says `beside`, so no call of `jclaw.sh` takes a Java from beside the
+install on its own. Releases up to v1.1.22 kept it there, so the first start of a later one copies it in and writes `inside`
+(`bring_jre_in`). It does that once, and only where an earlier release has run (`earlier_release_ran`): not in a bundle
+unpacked by hand, nor in a container, whose Java comes with its image. Where the copy fails, as on a full disk, the file says
+`beside`, JClaw runs on that Java, and `JavaRuntimeService.besideInstall` keeps it read-only to both fences and to the Main
+Agent's file tool until a later start has copied it. Where the file itself cannot be written, the start takes nothing. A
+source checkout runs on its developer's Java, and uses none of this. `JavaBesideTheInstallTest` runs commands of both fences
+across a start and an upgrade in the real sandbox, and `InstallerJavaScriptTest` across the installer.
 
 **A fenced command, and a confined one whose folder holds a hidden one, gets no mount namespace of its own (JF-1572,
 JF-1610).** A mount of the sandbox holds in the namespace bwrap made. So `MainFenceSignalFilter` refuses with EPERM a `clone`

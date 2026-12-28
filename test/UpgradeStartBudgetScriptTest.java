@@ -32,12 +32,13 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
     private static final List<String> UPGRADE_FUNCTIONS = List.of("do_upgrade", "upgrade_unavailable_reason",
             "is_developer_clone", "upgrade_install_kind", "upgrade_asset_name", "upgrade_current_version", "version_gt",
             "upgrade_status", "upgrade_remote_size", "upgrade_download", "extract_zip", "sha256_file", "upgrade_swap_in",
-            "move_entries", "merge_absent", "_merge_absent", "release_path_is_yours", "listed_sha", "listed_under",
+            "stays_in_place", "jre_javas_in", "keeps_jre_beside",
+            "jre_for_older_release", "jre_after_older_release", "move_entries", "merge_absent", "_merge_absent", "release_path_is_yours", "listed_sha", "listed_under",
             "upgrade_unswap", "upgrade_rollback", "upgrade_abort", "upgrade_cleanup", "upgrade_health_ok", "upgrade_probe");
     private static final List<String> START_SETTINGS = List.of("UPGRADE_START_BUDGET");
     private static final List<String> UPGRADE_SETTINGS = List.of("UPGRADE_START_BUDGET", "UPGRADE_FROM", "UPGRADE_TO",
             "UPGRADE_STARTED", "UPGRADE_CHECK", "UPGRADE_SWAPPED", "UPGRADE_PREV", "UPGRADE_DB_BACKUP", "UPGRADE_STAGING",
-            "UPGRADE_REPO", "UPGRADE_API", "UPGRADE_DL", "UPGRADE_LAST_UNSIGNED", "UPGRADE_NO_MERGE", "RELEASE_FILES",
+            "UPGRADE_DIR", "UPGRADE_STAYS", "UPGRADE_REPO", "UPGRADE_API", "UPGRADE_DL", "UPGRADE_LAST_UNSIGNED", "UPGRADE_NO_MERGE", "RELEASE_FILES",
             "MERGE_SHIPPED", "MERGE_KEPT", "MERGE_LEFT");
 
     /** Unset, SECONDS is a plain variable: only sleep moves it, so the limit is met to the second on any host. */
@@ -54,6 +55,7 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
             case "$1" in
                 start)
                     echo $$ > "$SCRIPT_DIR/server.pid"
+                    ls -A "$SCRIPT_DIR/.jclaw-upgrade" > "$HELD" 2>/dev/null || true
                     rc=0
                     wait_for_backend_ready || rc=1
                     echo "$SECONDS" > "$WAITED"
@@ -115,6 +117,8 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
     @TempDir Path tmp;
 
     private Path home;
+    /** What the new release's jclaw.sh defines besides what its start needs. */
+    private String releaseFunctions = "";
 
     @BeforeEach
     void anInstall() throws Exception {
@@ -148,6 +152,106 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
         assertEquals("Upgrade to 1.0.2 failed; rolled back to 1.0.1.", status().get("message").getAsString());
         assertEquals("application.version=1.0.1\n", Files.readString(home.resolve("conf/application.conf")));
         assertEquals(List.of("killed", "old release: start"), calls());
+    }
+
+    /** Agents' commands find the install read-only, and may write what is beside it. */
+    @Test
+    void anUpgradeKeepsTheOldReleaseInsideTheInstallUntilTheNewOneAnswers() throws Exception {
+        assertNothingIsKeptBesideTheInstall(upgradeToAReleaseAnsweringAfter(239), 0);
+    }
+
+    @Test
+    void anUpgradeThatRollsBackTakesTheOldReleaseFromInsideTheInstall() throws Exception {
+        assertNothingIsKeptBesideTheInstall(upgradeToAReleaseAnsweringAfter(240), 1);
+    }
+
+    private void assertNothingIsKeptBesideTheInstall(Run upgrade, int exit) throws Exception {
+        assertEquals(exit, upgrade.exit(), upgrade.out());
+        assertEquals(List.of("previous", "release.N"), held());
+        assertFalse(Files.exists(home.resolve(".jclaw-upgrade")));
+        try (var folders = Files.list(tmp)) {
+            assertEquals(List.of(home), folders.filter(Files::isDirectory).toList());
+        }
+    }
+
+    /** {@code upgrade --version} to a release up to v1.1.22, which looks for its Java beside the install and patches it there. */
+    @Test
+    void anUpgradeToAnEarlierReleaseLeavesJClawsJavaWhereThatReleaseKeepsIt() throws Exception {
+        javaInside();
+        Files.writeString(Files.createDirectories(tmp.resolve("jre")).resolve("notes.txt"), "a project of the operator's\n");
+
+        var run = upgradeToAReleaseAnsweringAfter(239);
+
+        assertEquals(0, run.exit(), run.out());
+        assertEquals("the java\n", Files.readString(tmp.resolve("jre/zulu/bin/java")));
+        assertEquals(List.of("conf", "data", "jclaw.sh", "logs"), listing(home).stream().filter(name -> !name.equals("server.pid")
+                && !name.equals(".jclaw-manifest")).toList(), "a later upgrade's first start would take the Java left here for the newer one");
+        assertEquals(List.of("backups", "jclaw.mv.db"), listing(home.resolve("data")));
+        var aside = listing(tmp).stream().filter(name -> name.startsWith("jre.")).toList();
+        assertEquals(1, aside.size(), aside.toString());
+        assertEquals("a project of the operator's\n", Files.readString(tmp.resolve(aside.getFirst()).resolve("notes.txt")));
+    }
+
+    @Test
+    void anUpgradeToAnEarlierReleaseThatRollsBackLeavesJClawsJavaInTheInstall() throws Exception {
+        javaInside();
+
+        var run = upgradeToAReleaseAnsweringAfter(240);
+
+        assertEquals(1, run.exit(), run.out());
+        assertEquals("the java\n", Files.readString(home.resolve("jre/zulu/bin/java")));
+        assertEquals("inside\n", Files.readString(home.resolve(".jclaw-java")));
+        assertTrue(Files.exists(home.resolve("jre.previous/zulu/bin/java")));
+        assertTrue(Files.exists(home.resolve("data/jre.staged/manifest")));
+    }
+
+    @Test
+    void anUpgradeToAReleaseThatKeepsItsJavaInsidePutsNoneBesideTheInstall() throws Exception {
+        javaInside();
+        releaseFunctions = "jre_parent() {\n    :\n}\n";
+
+        var run = upgradeToAReleaseAnsweringAfter(239);
+
+        assertEquals(0, run.exit(), run.out());
+        assertEquals("the java\n", Files.readString(home.resolve("jre/zulu/bin/java")));
+        assertEquals("inside\n", Files.readString(home.resolve(".jclaw-java")));
+        assertTrue(Files.exists(home.resolve("data/jre.staged/manifest")));
+        assertEquals(List.of(), listing(tmp).stream().filter(name -> name.startsWith("jre")).toList());
+    }
+
+    private void javaInside() throws Exception {
+        for (var folder : List.of("jre", "jre.previous")) write(folder + "/zulu/bin/java", "the java\n");
+        write(".jclaw-java", "inside\n");
+        write("data/jre.staged/manifest", "version=25.0.9\n");
+    }
+
+    /** An upgrade killed between its swap and its merge leaves the only copy of what the operator added. */
+    @Test
+    void anUpgradeKeepsWhatAnEarlierOneThatWasCutShortHadMovedAside() throws Exception {
+        write(".jclaw-upgrade/previous/skills/my-own/SKILL.md", "a skill the operator wrote");
+
+        var run = upgradeToAReleaseAnsweringAfter(239);
+
+        assertEquals(0, run.exit(), run.out());
+        var kept = listing(home.resolve(".jclaw-upgrade"));
+        assertEquals(1, kept.size(), kept.toString());
+        assertEquals("a skill the operator wrote",
+                Files.readString(home.resolve(".jclaw-upgrade").resolve(kept.getFirst()).resolve("skills/my-own/SKILL.md")));
+        assertTrue(run.out().contains("""
+                    An earlier upgrade was cut short. What it had moved aside is now in %s/.jclaw-upgrade/%s.
+                    Delete that folder once you have checked that nothing of yours is missing.
+                """.formatted(home, kept.getFirst())), run.out());
+    }
+
+    private static List<String> listing(Path folder) throws Exception {
+        try (var files = Files.list(folder)) {
+            return files.map(file -> file.getFileName().toString()).sorted().toList();
+        }
+    }
+
+    /** What the upgrade's folder held when the new release started. */
+    private List<String> held() throws Exception {
+        return Files.readString(tmp.resolve("held")).replaceAll("release\\.\\d+", "release.N").lines().sorted().toList();
     }
 
     @Test
@@ -290,13 +394,13 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
     }
 
     private String startScript() throws Exception {
-        return script(START_SETTINGS, START_FUNCTIONS, "BACKEND_PORT=9000\n" + START);
+        return script(START_SETTINGS, START_FUNCTIONS, "BACKEND_PORT=9000\n" + releaseFunctions + START);
     }
 
     /** A script holding jclaw.sh's own {@code settings} and {@code functions}, then {@code body}. */
     private String script(List<String> settings, List<String> functions, String body) throws Exception {
         var jclaw = Files.readString(repo().resolve("jclaw.sh"));
-        return "#!/bin/bash\nset -euo pipefail\nSCRIPT_DIR='" + home + "'\n"
+        return "#!/bin/bash\nset -euo pipefail\nSCRIPT_DIR='" + home + "'\nREAL_DIR='" + home + "'\n"
                 + settings.stream().map(name -> find(jclaw, "(?m)^" + Pattern.quote(name) + "=.*\\n", name)).collect(Collectors.joining())
                 + functions.stream().map(name -> find(jclaw, "(?ms)^" + Pattern.quote(name) + "\\(\\) \\{\\n.*?^\\}\\n", name))
                         .collect(Collectors.joining())
@@ -313,7 +417,7 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
         var command = Stream.concat(Stream.of("/bin/bash"), Stream.of(args)).toList();
         var pb = new ProcessBuilder(command).directory(tmp.toFile()).redirectErrorStream(true);
         pb.environment().putAll(Map.of("ANSWERS_AT", Integer.toString(answersAt), "CALLS", tmp.resolve("calls").toString(),
-                "WAITED", tmp.resolve("waited").toString(), "ANSWERING", tmp.resolve("answering").toString(),
+                "WAITED", tmp.resolve("waited").toString(), "HELD", tmp.resolve("held").toString(), "ANSWERING", tmp.resolve("answering").toString(),
                 "JCLAW_UPGRADE_ASSET_URL", tmp.resolve("jclaw-1.0.2.zip").toUri().toString()));
         var p = pb.start();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);

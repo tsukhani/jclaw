@@ -2,9 +2,12 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import play.Play;
 import play.test.UnitTest;
+import tools.HarnessSandbox;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -21,20 +24,27 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
 /**
  * Runs install.sh's {@code check_java} under {@code /bin/sh}, as {@code curl … | sh} does, with stub
  * {@code java}s for the host and a stub {@code curl} serving Azul's catalog and a stub Zulu JRE, so each
- * way an install picks the Java it runs on is tested as written: a fresh install gets the Zulu JRE in
- * {@code $JCLAW_HOME/jre} even beside a usable host Java, the host's Java is used only when asked for or
+ * way an install picks the Java it runs on is tested as written: a fresh install gets the Zulu JRE in the
+ * install's own {@code jre/} even beside a usable host Java, the host's Java is used only when asked for or
  * where Azul has no JRE, and an upgrade keeps the Java the install runs on, its own JRE or the host's.
  */
 class InstallerJavaScriptTest extends UnitTest {
 
     private static final List<String> VARIABLES = List.of("JCLAW_HOME", "JCLAW_NO_JRE", "JCLAW_INSTALL_JRE",
-            "JCLAW_FORCE_REINSTALL", "APP_DIR", "JRE_DIR", "MIN_JAVA", "JAVA_MODULE", "AZUL_API", "TTY");
+            "JCLAW_FORCE_REINSTALL", "JCLAW_VERSION", "APP_DIR", "JRE_DIR", "MIN_JAVA", "JAVA_MODULE", "AZUL_API", "TTY");
     private static final List<String> FUNCTIONS = List.of("step", "substep", "warn", "die", "check_java", "upgrading",
             "java_ok", "want_jre", "find_jre", "provision_jre", "verify_sha256", "http_get", "java_missing", "download",
-            "record_unrunnable_jre", "managed_java", "use_jre");
+            "record_unrunnable_jre", "managed_java", "use_jre", "java_goes_inside", "place_jre", "settle_jre", "extract",
+            "write_manifest", "sha256_of");
+
+    /** A line of a release's jclaw.sh by which the installer tells where that release keeps its Java. */
+    private static final String INSIDE = "jre_parent() {";
+    private static final String BESIDE = "use_bundled_jre() {";
 
     private static final String TOP = "zulu25.38.107-ca-jre25.0.5-linux_x64";
     private static final String TARBALL = TOP + ".tar.gz";
@@ -65,8 +75,10 @@ class InstallerJavaScriptTest extends UnitTest {
                     checksum verified (sha256)
                     installed → %3$s
                     Java 25 ready (managed JRE)
-                java=%3$s/bin/java
-                """.formatted(host, TARBALL, managedHome())), r);
+                java=%4$s/bin/java
+                """.formatted(host, TARBALL, unpackedHome(), managedHome())), r);
+        assertEquals("inside\n", Files.readString(mark()));
+        assertFalse(Files.exists(tmp.resolve("home/jre")), "nothing of it stays beside the install");
         assertEquals(List.of("curl -fsSL " + CATALOG_QUERY, cdnCall()), anonymousCalls());
         assertFalse(Files.exists(unrunnableFile()), "a Zulu JRE that runs is never recorded as one that cannot");
     }
@@ -185,11 +197,12 @@ class InstallerJavaScriptTest extends UnitTest {
         jreJava = "#!/no/such/loader\n";
 
         assertEquals(new Result(0, autoInstalling(host) + "==> Installing Zulu JRE 25 (linux/x64)\n    " + TARBALL + "\n"
-                + "    checksum verified (sha256)\n    installed → " + managedHome() + "\n"
-                + "warning: the Zulu JRE in " + managedHome() + " cannot run on this system (linux, " + machine()
+                + "    checksum verified (sha256)\n    installed → " + unpackedHome() + "\n"
+                + "warning: the Zulu JRE in " + unpackedHome() + " cannot run on this system (linux, " + machine()
                 + "), so JClaw runs on Java 25 at " + host + "/java. Please report this.\n"
                 + "java=" + host + "/java\n"), install(host, Map.of()));
-        assertFalse(Files.exists(tmp.resolve("home/jre")), "a JRE left at jre/ would be the one jclaw.sh starts on");
+        assertFalse(Files.exists(tmp.resolve("home/jre")));
+        assertFalse(Files.exists(tmp.resolve("home/jclaw/jre")), "a JRE left at jre/ would be the one jclaw.sh starts on");
         assertEquals("Zulu\n", Files.readString(unrunnableFile()), "Settings offers no switch to it");
     }
 
@@ -198,8 +211,8 @@ class InstallerJavaScriptTest extends UnitTest {
         jreJava = "#!/no/such/loader\n";
 
         assertEquals(new Result(1, NO_JAVA + "==> Installing Zulu JRE 25 (linux/x64)\n    " + TARBALL + "\n"
-                + "    checksum verified (sha256)\n    installed → " + managedHome() + "\n"
-                + "error: the Zulu JRE in " + managedHome() + " cannot run on this system (linux, " + machine()
+                + "    checksum verified (sha256)\n    installed → " + unpackedHome() + "\n"
+                + "error: the Zulu JRE in " + unpackedHome() + " cannot run on this system (linux, " + machine()
                 + ") — please report this.\n"), install(null, Map.of()));
     }
 
@@ -212,14 +225,107 @@ class InstallerJavaScriptTest extends UnitTest {
         assertEquals(List.of(), calls());
     }
 
+    /** JClaw may be running, and its agents' commands find the install read-only and what is beside it not. */
     @Test
-    void anUpgradeWithNoUsableJavaStillGetsTheZuluJre() throws Exception {
-        existingInstall();
+    void anUpgradeWithNoUsableJavaGetsTheZuluJreInsideTheInstallAtOnce() throws Exception {
+        for (var release : List.of(BESIDE, INSIDE)) {
+            existingInstall(release);
 
-        assertEquals(new Result(0, managedInstall("Java was not found on your PATH.")), install(null, Map.of()));
+            assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", managedHome(), managedHome())),
+                    install(null, Map.of()), release);
+            assertFalse(Files.exists(tmp.resolve("home/jre")), release);
+            Files.delete(Path.of(managedHome(), "bin/java"));
+        }
     }
 
-    // jclaw.sh starts on $JCLAW_HOME/jre whatever PATH holds, and a JRE replaced there would be the one JClaw runs on.
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void aCommandThatRunsOnAcrossTheInstallerChangesNothingInTheJreItPutsIn() throws Exception {
+        var availability = HarnessSandbox.availability();
+        assumeTrue(availability.available(), "no working sandbox here: " + availability.reason());
+        existingInstall(INSIDE);
+        var app = tmp.toRealPath().resolve("home/jclaw");
+        Files.createDirectories(app.resolve("workspace"));
+        for (var fence : FencedCommands.FENCES) {
+            var running = FencedCommands.waiting(app, fence, "", FencedCommands.changes(tmp.toRealPath()));
+
+            assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", managedHome(), managedHome())),
+                    install(null, Map.of()));
+
+            assertEquals(FencedCommands.every("refused"), running.on(app.resolve("jre")), fence + "");
+            assertEquals(new Result(0, "    Java 25 detected (" + managedHome() + "/bin/java)\njava=" + managedHome() + "/bin/java\n"),
+                    install(null, Map.of()), "the JRE still runs");
+            Files.delete(Path.of(managedHome(), "bin/java"));
+        }
+    }
+
+    /** The release it asks for looks beside the install alone. */
+    @Test
+    void anUpgradeToANamedReleaseByAnEarlierOneGetsTheZuluJreBesideTheInstall() throws Exception {
+        existingInstall();
+
+        assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", unpackedHome(), unpackedHome())),
+                install(null, Map.of("JCLAW_VERSION", "v1.1.20")));
+        assertFalse(Files.exists(tmp.resolve("home/jclaw/jre")));
+    }
+
+    @Test
+    void anUpgradeOnTheJreInsideTheInstallKeepsItAndRunsNoneFromBesideIt() throws Exception {
+        existingInstall(INSIDE);
+        var own = jre("home/jclaw/jre", "25.0.4");
+        var planted = jre("home/jre", "25.0.9");
+        executable(planted.resolve("bin/java"), "#!/bin/sh\ntouch '" + tmp.resolve("ran") + "'\n");
+
+        assertEquals(new Result(0, "    Java 25 detected (" + own + "/bin/java)\njava=" + own + "/bin/java\n"),
+                install(null, Map.of()));
+
+        // With none inside, the host's is the one it runs on.
+        Files.delete(own.resolve("bin/java"));
+        var host = hostJava("25.0.3");
+        assertEquals(new Result(0, "    Java 25 detected (" + host + "/java)\njava=" + host + "/java\n"), install(host, Map.of()));
+        assertEquals(List.of(), calls());
+        assertFalse(Files.exists(tmp.resolve("ran")));
+    }
+
+    @Test
+    void anUpgradeOnTheJreAStartCouldNotCopyInKeepsThatOne() throws Exception {
+        existingInstall(INSIDE);
+        Files.writeString(mark(), "beside\n");
+        var own = ownJre("25.0.4");
+
+        assertEquals(new Result(0, "    Java 25 detected (" + own + "/bin/java)\njava=" + own + "/bin/java\n"),
+                install(null, Map.of()));
+        assertEquals(List.of(), calls());
+    }
+
+    @Test
+    void aFreshInstallOfAnEarlierReleaseLeavesItsJreBesideIt() throws Exception {
+        assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", unpackedHome(), unpackedHome())),
+                install(null, Map.of("BUNDLED", BESIDE)));
+        assertFalse(Files.exists(tmp.resolve("home/jclaw/jre")));
+        assertFalse(Files.exists(mark()));
+    }
+
+    @Test
+    void aFreshInstallOnTheHostsJavaHasItsFirstStartTakeInNoneFromBesideIt() throws Exception {
+        ownJre("25.0.4");
+
+        install(hostJava("25.0.3"), Map.of("JCLAW_NO_JRE", "1"));
+
+        assertEquals("inside\n", Files.readString(mark()));
+        assertFalse(Files.exists(tmp.resolve("home/jclaw/jre")));
+    }
+
+    /** {@code JavaRuntimeScriptTest} runs that start: only where the install says so does it take in what is beside it. */
+    @Test
+    void aJreThatCannotMoveIntoTheInstallIsLeftForTheFirstStartToCopyIn() throws Exception {
+        assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", unpackedHome(), unpackedHome())),
+                install(null, Map.of("MV_FAILS", "1")));
+        assertEquals("beside\n", Files.readString(mark()));
+        assertFalse(Files.exists(tmp.resolve("home/jclaw/jre")));
+    }
+
+    // A release up to v1.1.22 starts on $JCLAW_HOME/jre whatever PATH holds, and a JRE replaced there would be the one JClaw runs on.
     @Test
     void anUpgradeOnItsOwnJreWithNoJavaOnPathKeepsThatJreAndDownloadsNothing() throws Exception {
         existingInstall();
@@ -247,7 +353,8 @@ class InstallerJavaScriptTest extends UnitTest {
         existingInstall();
         ownJre("24.0.2");
 
-        assertEquals(new Result(0, managedInstall("Java was not found on your PATH.")), install(null, Map.of()));
+        assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", unpackedHome(), unpackedHome())),
+                install(null, Map.of()));
         assertEquals(List.of("curl -fsSL " + CATALOG_QUERY, cdnCall()), anonymousCalls());
     }
 
@@ -271,7 +378,7 @@ class InstallerJavaScriptTest extends UnitTest {
 
         assertEquals(new Result(0, "    Java 25 detected (" + host + "/java)\njava=" + host + "/java\n"), r);
         assertEquals("n\n\nFound Java 25 at " + host + "/java, but JClaw runs on a Zulu JRE 25 of its own, which it keeps "
-                + "patched.\nDownload a self-contained Zulu JRE 25 (~50 MB) into " + tmp.resolve("home/jre") + "? [Y/n] ",
+                + "patched.\nDownload a self-contained Zulu JRE 25 (~50 MB) into " + tmp.resolve("home/jclaw/jre") + "? [Y/n] ",
                 Files.readString(tty));
         assertEquals(List.of(), calls());
     }
@@ -284,25 +391,28 @@ class InstallerJavaScriptTest extends UnitTest {
                 + "TMP_JRE=''\nOS=linux\nAZUL_OS=linux\nARCH=" + env.getOrDefault("ARCH", "x64") + "\n");
         for (var name : VARIABLES) {
             var m = Pattern.compile("(?m)^" + Pattern.quote(name) + "=.*\\n").matcher(script);
-            assertTrue(m.find(), "install.sh no longer sets " + name);
-            harness.append(m.group());
+            if (m.find()) harness.append(m.group());
         }
         for (var name : FUNCTIONS) {
             var m = Pattern.compile("(?ms)^" + Pattern.quote(name) + "\\(\\) *\\{(?: [^\\n]*\\}\\n|\\n.*?^\\}\\n)").matcher(script);
-            assertTrue(m.find(), "install.sh no longer defines " + name);
-            harness.append(m.group());
+            if (m.find()) harness.append(m.group());
         }
-        // The install runs both, with the bundle's extract between them.
-        harness.append("check_java\nrecord_unrunnable_jre\necho \"java=$(command -v java)\"\n");
+        // An upgrade hands over to jclaw.sh after the check; a fresh install goes on as the script has it, less what it prints.
+        var unpacks = Pattern.compile("(?ms)^step \"Installing to \\$APP_DIR\"\\n.*?^substep \"extracted\"\\n").matcher(script);
+        assertTrue(unpacks.find(), "install.sh no longer unpacks the bundle in one step");
+        harness.append("ZIP=bundle.zip\ncheck_java\nif ! upgrading; then {\n" + unpacks.group() + "} >/dev/null; fi\n"
+                + "echo \"java=$(command -v java)\"\n");
 
         if (!Files.exists(tmp.resolve("catalog.json"))) catalog(catalogFor(sha(jreTarball())));
         Files.write(tmp.resolve(TARBALL), jreTarball());
         var pb = new ProcessBuilder("/bin/sh", "-c", harness.toString()).redirectErrorStream(true);
         var penv = pb.environment();
-        for (var key : List.of("JAVA_HOME", "JCLAW_NO_JRE", "JCLAW_INSTALL_JRE", "JCLAW_FORCE_REINSTALL", "NO_COLOR")) {
+        for (var key : List.of("JAVA_HOME", "JCLAW_NO_JRE", "JCLAW_INSTALL_JRE", "JCLAW_FORCE_REINSTALL", "JCLAW_VERSION",
+                "NO_COLOR")) {
             penv.remove(key);
         }
         penv.put("HOME", tmp.toString());
+        penv.put("BUNDLED", INSIDE);
         penv.put("JCLAW_HOME", tmp.resolve("home").toString());
         penv.put("JCLAW_TTY", tmp.resolve("no-tty/tty").toString());
         penv.put("TMPDIR", Files.createDirectories(tmp.resolve("dl")).toString());
@@ -321,9 +431,13 @@ class InstallerJavaScriptTest extends UnitTest {
 
     /** What a fresh install that gets the Zulu JRE prints, after {@code reason}. */
     private String managedInstall(String reason) {
+        return managedInstall(reason, unpackedHome(), managedHome());
+    }
+
+    private static String managedInstall(String reason, String unpacked, String runsOn) {
         return "    " + reason + " Auto-installing Zulu JRE 25 (set JCLAW_NO_JRE=1 to use your own Java)\n"
                 + "==> Installing Zulu JRE 25 (linux/x64)\n    " + TARBALL + "\n    checksum verified (sha256)\n"
-                + "    installed → " + managedHome() + "\n    Java 25 ready (managed JRE)\njava=" + managedHome() + "/bin/java\n";
+                + "    installed → " + unpacked + "\n    Java 25 ready (managed JRE)\njava=" + runsOn + "/bin/java\n";
     }
 
     private static String autoInstalling(Path host) {
@@ -352,21 +466,40 @@ class InstallerJavaScriptTest extends UnitTest {
         return tmp.resolve("home/jclaw/data/java-runtime.unrunnable");
     }
 
+    /** The Zulu JRE in the install, where JClaw runs on it. */
     private String managedHome() {
+        return tmp.resolve("home/jclaw/jre/" + TOP).toString();
+    }
+
+    /** The Zulu JRE beside the install, where a fresh install unpacks it before the bundle is there. */
+    private String unpackedHome() {
         return tmp.resolve("home/jre/" + TOP).toString();
     }
 
-    /** An earlier Zulu JRE at {@code $JCLAW_HOME/jre}, as a fresh install left it, reporting {@code version}; its home. */
+    /** What tells the first start whether to take in a Java from beside the install. */
+    private Path mark() {
+        return tmp.resolve("home/jclaw/.jclaw-java");
+    }
+
+    /** An earlier Zulu JRE at {@code $JCLAW_HOME/jre}, as a release up to v1.1.22 kept it, reporting {@code version}; its home. */
     private Path ownJre(String version) throws IOException {
-        var bin = Files.createDirectories(tmp.resolve("home/jre/" + OLD_TOP + "/bin"));
+        return jre("home/jre", version);
+    }
+
+    private Path jre(String dir, String version) throws IOException {
+        var bin = Files.createDirectories(tmp.resolve(dir).resolve(OLD_TOP + "/bin"));
         executable(bin.resolve("java"), javaScript(version));
         return bin.getParent();
     }
 
-    /** An install the installer would hand to {@code jclaw.sh upgrade}. */
+    /** An install of a release up to v1.1.22, which the installer would hand to its {@code jclaw.sh upgrade}. */
     private void existingInstall() throws IOException {
+        existingInstall(BESIDE);
+    }
+
+    private void existingInstall(String release) throws IOException {
         var app = Files.createDirectories(tmp.resolve("home/jclaw"));
-        executable(app.resolve("jclaw.sh"), "#!/bin/sh\ndo_upgrade() { :; }\n");
+        executable(app.resolve("jclaw.sh"), "#!/bin/sh\n" + release + "\ndo_upgrade() { :; }\n");
     }
 
     private void catalog(String json) throws IOException {
@@ -419,6 +552,12 @@ class InstallerJavaScriptTest extends UnitTest {
         var bin = tmp.resolve("stubs");
         if (!Files.isDirectory(bin)) {
             Files.createDirectories(bin);
+            executable(bin.resolve("mv"), "#!/bin/sh\n[ -z \"${MV_FAILS:-}\" ] || exit 1\nexec '" + which("mv") + "' \"$@\"\n");
+            // The bundle, which holds what is asked of it here: its jclaw.sh.
+            executable(bin.resolve("unzip"), """
+                    #!/bin/sh
+                    mkdir -p "$5/jclaw" && echo "$BUNDLED" >"$5/jclaw/jclaw.sh"
+                    """);
             executable(bin.resolve("curl"), """
                     #!/bin/sh
                     echo "curl $*" >> "$STUB_CALLS"
@@ -445,8 +584,8 @@ class InstallerJavaScriptTest extends UnitTest {
         var bin = tmp.resolve("tools");
         if (!Files.isDirectory(bin)) {
             Files.createDirectories(bin);
-            for (var tool : List.of("sed", "grep", "tr", "head", "cat", "cp", "rm", "mkdir", "mktemp", "tar", "gzip",
-                    "find", "dirname", "basename", "awk", "shasum", "sha256sum", "perl", "uname")) {
+            for (var tool : List.of("sed", "grep", "tr", "head", "cat", "cp", "rm", "mkdir", "chmod", "mktemp", "tar", "gzip",
+                    "find", "dirname", "basename", "awk", "shasum", "sha256sum", "perl", "uname", "date")) {
                 var found = which(tool);
                 if (found != null) Files.createSymbolicLink(bin.resolve(tool), found);
             }

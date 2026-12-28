@@ -1,5 +1,7 @@
 import agents.SkillLoader;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -12,6 +14,7 @@ import utils.OwnFolders;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -149,6 +152,31 @@ class UpgradeServiceTest extends UnitTest {
     void aSourceCheckoutInsideAContainerIsStillToldToPull() {
         assertEquals("This is a source checkout — update it with 'git pull'.",
                 UpgradeService.unavailableReason(true, true));
+    }
+
+    /** An upgrade writes nothing beside the install, so only the install itself has to be writable, as in jclaw.sh. */
+    @Test
+    void onlyAnInstallThatIsNotWritableItselfIsRefused(@TempDir Path tmp) throws IOException {
+        Assumptions.assumeFalse("root".equals(System.getProperty("user.name")), "root writes past any permission");
+        var checkout = Play.applicationPath;
+        var install = Files.createDirectories(tmp.toRealPath().resolve("beside/jclaw"));
+        assertTrue(Files.writeString(install.resolve("jclaw.sh"), "#!/bin/sh\n").toFile().setExecutable(true));
+        Play.applicationPath = install.toFile();
+        try {
+            assertNull(reasonWith(install.getParent()));
+            assertEquals(install + " is not writable — the upgrade needs to replace it in place.", reasonWith(install));
+        } finally {
+            Play.applicationPath = checkout;
+        }
+    }
+
+    private static @Nullable String reasonWith(Path unwritable) throws IOException {
+        Files.setPosixFilePermissions(unwritable, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            return UpgradeService.unavailableReason(false, false);
+        } finally {
+            Files.setPosixFilePermissions(unwritable, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
     }
 
     @Test

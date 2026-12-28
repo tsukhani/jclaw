@@ -158,11 +158,6 @@ public final class UpgradeService {
             return Play.applicationPath.getAbsolutePath()
                     + " is not writable — the upgrade needs to replace it in place.";
         }
-        var parent = Play.applicationPath.getAbsoluteFile().getParentFile();
-        if (parent == null || !parent.canWrite()) {
-            return "The parent of " + Play.applicationPath.getAbsolutePath()
-                    + " is not writable — the upgrade needs to swap the install directory.";
-        }
         return OwnFolders.changedLink();
     }
 

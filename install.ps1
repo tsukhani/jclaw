@@ -13,8 +13,8 @@
   if neither is found it installs and prints how to run it.
 
   On the Git Bash / Windows path a fresh install downloads a self-contained Zulu
-  JRE 25 into %USERPROFILE%\.jclaw\jre (no admin, no system change), even when
-  Windows has a usable Java: jclaw.sh finds it there on every later start, and
+  JRE 25 into %USERPROFILE%\.jclaw\jclaw\jre (no admin, no system change), even
+  when Windows has a usable Java: jclaw.sh finds it there on every later start, and
   Settings keeps it patched. Windows' own Java 25+ is used only with JCLAW_NO_JRE=1,
   or where Azul has no JRE for this machine. An upgrade keeps the Java the install
   runs on. The WSL path uses WSL's own Java, so install that inside your distro, or
@@ -51,7 +51,8 @@ $MinJava   = 25
 # The module JClaw starts java with: jvm.memory in the bundle's conf/application.conf, not here yet when Java is checked.
 $JavaModule = 'jdk.incubator.vector'
 $AppDir    = Join-Path $JclawHome 'jclaw'   # bundle zip extracts under a jclaw\ prefix
-$JreDir    = Join-Path $JclawHome 'jre'     # managed Zulu JRE, sibling of jclaw\ (jclaw.sh finds it)
+$JreDir    = Join-Path $JclawHome 'jre'     # managed Zulu JRE; Move-JreInside puts a new install's in jclaw\
+$JreMark   = Join-Path $AppDir '.jclaw-java'
 # An existing install is upgraded in place by its own jclaw.sh, and keeps the Java it runs on.
 $Upgrading = (Test-Path (Join-Path $AppDir 'jclaw.sh')) -and -not $env:JCLAW_FORCE_REINSTALL
 $AzulApi   = 'https://api.azul.com/metadata/v1/zulu/packages/'
@@ -129,8 +130,9 @@ function Test-WantJre($reason) {
     if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
         Write-Host ''
         Write-Host $reason -ForegroundColor Yellow
-        # PowerShell reads ? as part of a variable name, so the brace keeps it out of $JreDir.
-        $ans = Read-Host "Download a self-contained Zulu JRE $MinJava (~50 MB) into ${JreDir}? [Y/n]"
+        $into = if ($Upgrading) { $JreDir } else { Join-Path $AppDir 'jre' }
+        # PowerShell reads ? as part of a variable name, so the brace keeps it out of $into.
+        $ans = Read-Host "Download a self-contained Zulu JRE $MinJava (~50 MB) into ${into}? [Y/n]"
         return ($ans -notmatch '^(?i)n')
     }
     Substep "$reason Auto-installing Zulu JRE $MinJava (set JCLAW_NO_JRE=1 to use your own Java)"
@@ -147,6 +149,24 @@ function Find-ZuluJre {
     $pkg = $pkgs | Where-Object { $_.name -notmatch '(?i)fx|crac' } | Select-Object -First 1
     if (-not $pkg -or -not $pkg.download_url) { $script:NoJreWhy = "no Zulu JRE $MinJava found for windows/$WinArch in the Azul catalog"; return $null }
     return $pkg
+}
+
+# Whether the installed jclaw.sh starts on the JRE inside the install (JF-1641); releases up to v1.1.22 start on the
+# one beside it.
+function Test-JreGoesInside {
+    $sh = Join-Path $AppDir 'jclaw.sh'
+    return (Test-Path $sh) -and [bool](Select-String -Path $sh -Pattern '^jre_parent\(\)' -Quiet)
+}
+
+# Once a new install's bundle is in $AppDir: brings in the JRE this run downloaded, and has the first start take in no
+# other from beside the install. Where the JRE cannot move, "beside" has that start copy it in.
+function Move-JreInside {
+    if (-not (Test-JreGoesInside)) { return }
+    $where = 'inside'
+    if ($script:JreProvisioned) {
+        try { Move-Item $JreDir (Join-Path $AppDir 'jre') } catch { $where = 'beside' }
+    }
+    [System.IO.File]::WriteAllText($JreMark, "$where`n")
 }
 
 # The bin\java.exe under $JreDir, or $null when there is none.
@@ -201,6 +221,7 @@ function Get-ZuluJre($pkg) {
     if (-not (Test-JavaModule { & $java.FullName "--add-modules=$JavaModule" -version })) {
         throw "$($java.FullName) lacks the $JavaModule module - please report this."
     }
+    $script:JreProvisioned = $true
     Substep "installed -> $(Split-Path $java.FullName)"
 }
 
@@ -263,6 +284,12 @@ $gitBash = Find-GitBash
 $useWsl  = if ($gitBash) { $false } else { Test-Wsl }
 
 Step 'Checking prerequisites'
+$script:JreProvisioned = $false
+# "beside" where a start could not copy in the JRE an earlier release left there, and runs on it still.
+if ($Upgrading -and (Test-JreGoesInside) -and ((Test-Path (Join-Path $AppDir 'jre')) -or
+        -not (Test-Path $JreMark) -or "$(Get-Content -Raw $JreMark)".Trim() -ne 'beside')) {
+    $JreDir = Join-Path $AppDir 'jre'
+}
 # jclaw.sh starts on $JreDir whatever PATH holds, so an upgrade keeps that JRE: Remove-Item cannot delete
 # the jvm.dll the running JClaw holds open, and stopped the upgrade there (JF-559). WSL gets no managed JRE.
 $managedJv = if ($Upgrading -and -not $useWsl) { Get-ManagedJavaMajor }
@@ -364,6 +391,7 @@ if (Test-Path $AppDir) {
 try {
     Expand-Archive -Path $zip -DestinationPath $JclawHome -Force
     if (-not (Test-Path $AppDir)) { throw "extract did not produce $AppDir" }
+    Move-JreInside
     if ($rollback) { Remove-Item -Recurse -Force $rollback -ErrorAction SilentlyContinue }
     Write-Manifest
     Substep 'extracted'

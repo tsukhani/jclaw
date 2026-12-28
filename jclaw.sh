@@ -122,16 +122,44 @@ jre_javas_in() {
     find "$1" -type f \( -name java -o -name java.exe \) 2>/dev/null | grep -E '/bin/java(\.exe)?$' || true
 }
 
-# Co-located managed JRE. A fresh install by the one-line installers (install.sh / install.ps1)
-# puts a self-contained Zulu JRE 25 at <home>/jre — a sibling of this script's dir — unless
-# JCLAW_NO_JRE=1 or Azul has no build for the host, and Settings can switch an install on a
-# host Java to one. Prefer it on PATH so `jclaw start/restart/...` run without a system-wide
-# Java. No-op in a dev clone (no ../jre) and whenever JCLAW_JRE_SKIP is set.
-# apply_staged_jre runs it again after it swaps the folder.
+# The folder whose jre/ JClaw runs on: the install, which every agent's command finds read-only, however long it has run
+# and whatever a start puts there since (JF-1641). Releases up to v1.1.22 kept it beside the install, where a command may
+# write, so that folder counts only where .jclaw-java says "beside" (bring_jre_in, the installers). Nothing for a source
+# checkout, which runs on the host's Java.
+jre_parent() {
+    local word=""
+    if [[ -d "$REAL_DIR/app" || -e "$REAL_DIR/.git" ]]; then return 0; fi
+    if [[ -f "$REAL_DIR/.jclaw-java" ]]; then read -r word < "$REAL_DIR/.jclaw-java" || true; fi
+    if [[ "$word" == beside && ! -d "$REAL_DIR/jre" ]]; then
+        (cd "$REAL_DIR/.." && pwd)
+    else
+        printf '%s\n' "$REAL_DIR"
+    fi
+}
+
+# Says that a Java beside the install goes unused, and what the operator can do with it.
+jre_beside_note() {
+    local beside
+    beside="$(cd "$REAL_DIR/.." && pwd)/jre"
+    if [[ "$(jre_parent)" != "$REAL_DIR" || -z "$(jre_javas_in "$beside" | head -1)" ]]; then return 0; fi
+    if [[ -d "$REAL_DIR/jre" ]]; then
+        echo "    Java runtime: JClaw runs on the Java in $REAL_DIR/jre. It does not use $beside, so you can delete that folder."
+    else
+        echo "    Java runtime: JClaw does not use the Java in $beside, since an agent's command may have put it there."
+        echo "                  If you trust it and want JClaw to use it, copy it to $REAL_DIR/jre and start JClaw again."
+    fi
+}
+
+# JClaw's own Java. A fresh install by the one-line installers (install.sh / install.ps1)
+# has a self-contained Zulu JRE 25 in its jre/, unless JCLAW_NO_JRE=1 or Azul has no build
+# for the host, and Settings can switch an install on a host Java to one. Prefer it on PATH
+# so `jclaw start/restart/...` run without a system-wide Java. No-op in a dev clone (no jre/)
+# and whenever JCLAW_JRE_SKIP is set. apply_staged_jre runs it again after it swaps the folder.
 use_bundled_jre() {
-    [[ -z "${JCLAW_JRE_SKIP:-}" && -d "$SCRIPT_DIR/../jre" ]] || return 0
-    local java_bin
-    java_bin=$(jre_javas_in "$SCRIPT_DIR/../jre" | head -1)
+    local parent java_bin
+    parent="$(jre_parent)"
+    [[ -z "${JCLAW_JRE_SKIP:-}" && -n "$parent" && -d "$parent/jre" ]] || return 0
+    java_bin=$(jre_javas_in "$parent/jre" | head -1)
     [[ -n "$java_bin" ]] || return 0
     JAVA_HOME="$(cd "$(dirname "$(dirname "$java_bin")")" && pwd)"
     export JAVA_HOME
@@ -2874,6 +2902,8 @@ check_play() {
 #   pnpm     — standalone since pnpm 12 (its own native binary, not a Node script)
 
 check_prereqs() {
+    # Before the check: the host may have no Java but the one an earlier release kept.
+    bring_jre_in
     # Foundational — no dependencies on other checks
     check_java
     check_java_modules
@@ -3497,12 +3527,12 @@ jre_zip_tool() {
 # The major of every built-in runtime: install.sh's MIN_JAVA, install.ps1's $MinJava, JavaRuntimeService.MANAGED_MAJOR.
 JRE_MAJOR=25
 
-# Installs $1/jre.staged into $1/jre and prints what it did, or prints why not and returns 1 having
+# Installs data/jre.staged into $1/jre and prints what it did, or prints why not and returns 1 having
 # touched nothing but $1/jre.new, or 2 when the staged Java cannot run on this system at all. Every check
 # runs before the first rename. With no $1/jre yet, the start runs on the host's Java, and the staging is
 # the switch from it that Settings offers.
 jre_install_staged() {
-    local home="$1" staged="$1/jre.staged" version sha archive build vendor old_vendor="" old_java current was kept got tool javas new_java mods host=""
+    local home="$1" staged="$SCRIPT_DIR/data/jre.staged" version sha archive build vendor old_vendor="" old_java current was kept got tool javas new_java mods host=""
     local version_re='^[0-9]+(\.[0-9]+)*$' sha_re='^[0-9a-f]{64}$' archive_re='^[A-Za-z0-9][A-Za-z0-9._-]*\.(tar\.gz|zip)$'
     old_java=$(jre_javas_in "$home/jre" | head -1)
     current=""
@@ -3632,34 +3662,93 @@ jre_install_staged() {
     fi
 }
 
-# The runtime Settings or the daily patch check staged in <home>/jre.staged/ replaces <home>/jre/,
+# Writes $1, "inside" or "beside", to .jclaw-java, and fails without a word where the install cannot be written.
+jre_mark() {
+    { printf '%s\n' "$1" > "$REAL_DIR/.jclaw-java"; } 2>/dev/null
+}
+
+# Whether an earlier release has run here, so the jre/ in $1, the folder above the install, can be the Java it kept there: it
+# left a database, or its upgrade starts this release and runs on that Java already. A container's Java comes with its image,
+# whose database is on a volume.
+earlier_release_ran() {
+    if is_container; then return 1; fi
+    if [[ -f "$SCRIPT_DIR/data/jclaw.mv.db" ]]; then return 0; fi
+    local jre home
+    jre="$(cd "$1/jre" 2>/dev/null && pwd -P || true)"
+    home="$(cd "${JAVA_HOME:-/}" 2>/dev/null && pwd -P || true)"
+    [[ -n "$jre" && "$home" == "$jre"/* ]]
+}
+
+# Brings in the Java a release up to v1.1.22 kept beside the install, and a download it left waiting there, at the first
+# start of a release that keeps both inside. No later start takes anything from there, unless this one could not copy the
+# Java: the next then tries again, and until it does the fence keeps that Java read-only (JavaRuntimeService.besideInstall).
+bring_jre_in() {
+    local staged="$SCRIPT_DIR/data/jre.staged" parent beside
+    parent="$(jre_parent)"
+    if [[ -z "$parent" ]]; then return 0; fi
+    beside="$(cd "$REAL_DIR/.." && pwd)"
+    if [[ "$parent" == "$REAL_DIR" ]]; then
+        if [[ -f "$REAL_DIR/.jclaw-java" || -d "$REAL_DIR/jre" ]] || ! earlier_release_ran "$beside"; then
+            [[ -f "$REAL_DIR/.jclaw-java" ]] || jre_mark inside || true
+            jre_beside_note
+            return 0
+        fi
+        # Before anything is taken: a start that cannot say it was the first would leave the next to take what is there by then.
+        if ! jre_mark beside; then
+            jre_beside_note
+            return 0
+        fi
+        # Copies: a command still running may hold the files open or by another name, and a rollback of the upgrade starts the
+        # earlier release on them again. A link would leave the download where such a command can change it.
+        if [[ ! -L "$beside/jre.staged" && -f "$beside/jre.staged/manifest" && ! -e "$staged" ]]; then
+            mkdir -p "$SCRIPT_DIR/data" 2>/dev/null || true
+            cp -Rp "$beside/jre.staged" "$staged" 2>/dev/null || rm -rf "$staged" || true
+            rm -rf "$beside/jre.staged" 2>/dev/null || true
+        fi
+    fi
+    if [[ -z "$(jre_javas_in "$beside/jre" | head -1)" ]]; then
+        jre_mark inside || true
+        return 0
+    fi
+    echo "==> Copying JClaw's Java from $beside/jre to $REAL_DIR/jre..."
+    rm -rf "$REAL_DIR/jre.new" || true
+    if { cp -Rp "$beside/jre" "$REAL_DIR/jre.new" && mv "$REAL_DIR/jre.new" "$REAL_DIR/jre"; } 2>/dev/null; then
+        jre_mark inside || true
+    else
+        rm -rf "$REAL_DIR/jre.new" || true
+        echo "    Java runtime: could not copy it, so JClaw runs on $beside/jre and tries again at the next start."
+    fi
+    use_bundled_jre
+}
+
+# The runtime Settings or the daily patch check staged in data/jre.staged/ replaces jre/,
 # here because no JVM of this install runs yet. A staged runtime that fails is dropped and the start carries
 # on with the current one; either way the outcome goes to data/java-runtime.status.
 apply_staged_jre() {
-    local home outcome version vendor rc version_re='^[0-9]+(\.[0-9]+)*$'
-    home="$(cd "$REAL_DIR/.." && pwd)"
+    local home="$REAL_DIR" staged="$SCRIPT_DIR/data/jre.staged" outcome version vendor rc version_re='^[0-9]+(\.[0-9]+)*$'
+    [[ -n "$(jre_parent)" ]] || return 0
     # The JVM writes the manifest last, so a download it never finished is never picked up. The status
     # line describes only the start that installed or refused a runtime, so a start with none clears it.
-    if [[ ! -f "$home/jre.staged/manifest" ]]; then
+    if [[ ! -f "$staged/manifest" ]]; then
         rm -f "$SCRIPT_DIR/data/java-runtime.status" || true
         return 0
     fi
     echo "==> Installing the downloaded Java runtime..."
-    version=$(sed -n 's/^version=//p' "$home/jre.staged/manifest" | head -1)
+    version=$(sed -n 's/^version=//p' "$staged/manifest" | head -1)
     [[ "$version" =~ $version_re ]] || version=""
     restart_phase java "Installing Java${version:+ $version}" "installing Java failed"
     if outcome=$(jre_install_staged "$home"); then
-        rm -rf "$home/jre.staged" || true
+        rm -rf "$staged" || true
         jre_status "$outcome"
         use_bundled_jre
     else
         rc=$?
         if [[ "$rc" == 2 ]]; then
             # A manifest an earlier release staged names no vendor, so there is none to record.
-            vendor=$(sed -n 's/^vendor=//p' "$home/jre.staged/manifest" | head -1)
+            vendor=$(sed -n 's/^vendor=//p' "$staged/manifest" | head -1)
             if [[ -n "$vendor" ]]; then jre_record_unrunnable "$vendor"; fi
         fi
-        rm -rf "$home/jre.new" "$home/jre.staged" || true
+        rm -rf "$home/jre.new" "$staged" || true
         jre_status "$outcome"
     fi
     return 0
@@ -3905,7 +3994,7 @@ narrator_reap_stale() {
 # staged Java holds it back until the Java is installed, since a running java.exe keeps jre/ from being renamed.
 restart_narrate() {
     [[ -n "${RESTART_STATUS_FILE:-}" && -z "${NARRATOR_JOB:-}" ]] || return 0
-    if [[ "$IS_WINDOWS" == 1 && -f "$SCRIPT_DIR/../jre.staged/manifest" ]]; then return 0; fi
+    if [[ "$IS_WINDOWS" == 1 && -f "$SCRIPT_DIR/data/jre.staged/manifest" ]]; then return 0; fi
     narrator_start
 }
 
@@ -6750,6 +6839,14 @@ OfsgUOwzmyM5qLSrs84iYWLGtWmIf4no
 # the classpath, two versions of a jar in lib/, or orphaned SPA chunks.
 UPGRADE_NO_MERGE="precompiled lib framework modules .classpath public/spa server.pid"
 
+# Where an upgrade unpacks the new release and keeps the old one until the new one answers: inside the install, which every
+# agent's command finds read-only (JF-1641).
+UPGRADE_DIR=".jclaw-upgrade"
+
+# What an upgrade leaves where it is: its own folder, the Java it runs on, and the folders whose files the sandboxes hide
+# (utils.SandboxHiddenRoots.secrets), which macOS hides by their paths, so another path would show them.
+UPGRADE_STAYS="$UPGRADE_DIR .jclaw-java jre jre.previous jre.new data certs logs workspace"
+
 sha256_file() {
     if command -v shasum >/dev/null 2>&1; then
         shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
@@ -6798,9 +6895,7 @@ upgrade_unavailable_reason() {
         echo "$SCRIPT_DIR does not look like a JClaw install (no conf/application.conf)."
         return
     fi
-    local parent
-    parent="$(cd "$SCRIPT_DIR/.." && pwd)"
-    if [[ ! -w "$parent" || ! -w "$SCRIPT_DIR" ]]; then
+    if [[ ! -w "$SCRIPT_DIR" ]]; then
         echo "$SCRIPT_DIR is not writable — upgrade needs to replace it in place."
         return
     fi
@@ -6866,9 +6961,8 @@ version_gt() {
 }
 
 # Progress/outcome for the in-app panel, at $SCRIPT_DIR/logs/upgrade-status.json.
-# logs/ is carried across the swap, so this path stays valid on both the success
+# The swap leaves logs/ in place, so this path stays valid on both the success
 # and rollback paths — and the file the new JVM serves is the one this wrote.
-# Skipped during the swap window itself, when logs/ is briefly in neither tree.
 upgrade_status() {
     local phase="$1" pct="$2" message="$3"
     local dir="$SCRIPT_DIR/logs"
@@ -7152,9 +7246,8 @@ do_upgrade() {
     UPGRADE_TO="${target#v}"
     UPGRADE_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-    local parent staging url
-    parent="$(cd "$SCRIPT_DIR/.." && pwd)"
-    staging="$parent/.jclaw-upgrade.$$"
+    local staging url
+    staging="$SCRIPT_DIR/$UPGRADE_DIR/release.$$"
     url="$UPGRADE_DL/$UPGRADE_REPO/releases/download/$target/$asset"
     [[ -n "${JCLAW_UPGRADE_ASSET_URL:-}" ]] && url="$JCLAW_UPGRADE_ASSET_URL"
 
@@ -7166,12 +7259,12 @@ do_upgrade() {
     local size free_kb need_kb
     size=$(upgrade_remote_size "$url" || true)
     if [[ -n "$size" && "$size" -gt 0 ]]; then
-        free_kb=$(df -Pk "$parent" 2>/dev/null | awk 'NR==2{print $4}')
+        free_kb=$(df -Pk "$SCRIPT_DIR" 2>/dev/null | awk 'NR==2{print $4}')
         # zip + extracted tree + the old tree we keep until the health gate passes.
         need_kb=$(( size / 1024 * 4 ))
         if [[ -n "$free_kb" && "$free_kb" -lt "$need_kb" ]]; then
             upgrade_status failed 0 "Not enough free disk space."
-            echo "Error: need ~$((need_kb / 1024)) MB free under $parent, but only $((free_kb / 1024)) MB available." >&2
+            echo "Error: need ~$((need_kb / 1024)) MB free under $SCRIPT_DIR, but only $((free_kb / 1024)) MB available." >&2
             exit 1
         fi
     fi
@@ -7283,8 +7376,17 @@ do_upgrade() {
     recorded=$(sed -n 's/^conf_sha256=//p' "$SCRIPT_DIR/.jclaw-manifest" 2>/dev/null | head -1 | tr -d '\r' || true)
     old_conf_sha=$(sha256_file "$SCRIPT_DIR/conf/application.conf" || true)
 
-    local prev="$SCRIPT_DIR.previous"
-    rm -rf "$prev"
+    jre_for_older_release "$new_tree"
+
+    local prev="$SCRIPT_DIR/$UPGRADE_DIR/previous" cut_short
+    if [[ -e "$prev" ]]; then
+        # Cut short between the swap and the merge, an upgrade left the only copy of the operator's skills and settings here.
+        cut_short="$prev.$(date -u +%Y%m%dT%H%M%SZ)"
+        if mv "$prev" "$cut_short" 2>/dev/null; then
+            echo "    An earlier upgrade was cut short. What it had moved aside is now in $cut_short."
+            echo "    Delete that folder once you have checked that nothing of yours is missing."
+        fi
+    fi
 
     # Arm the safety net before touching the tree. From here until the new
     # version is started, ANY failure — not just "it didn't come up" — has to
@@ -7313,9 +7415,8 @@ do_upgrade() {
     hash -r
     upgrade_status swapping 0 "Installing ${target#v}…"
 
-    # Carry state forward. db_backup was written under data/, so it rides along.
+    # Carry state forward.
     merge_absent "$prev" "$SCRIPT_DIR" "" || upgrade_abort "could not carry your data across"
-    [[ -n "$db_backup" ]] && db_backup="$SCRIPT_DIR/data/backups/${db_backup##*/}"
     if [[ "$MERGE_LEFT" -gt 0 ]]; then
         echo "    left out $MERGE_LEFT file(s) $current shipped and $installed does not"
     fi
@@ -7376,6 +7477,7 @@ do_upgrade() {
             && echo "    Your edited conf/application.conf was kept; the new one is at conf/application.conf.new-$installed"
         [[ -n "$db_backup" ]] && echo "    Database backup: ${db_backup#"$SCRIPT_DIR"/}"
         rm -rf "$prev"
+        jre_after_older_release
         UPGRADE_SWAPPED=false
         upgrade_status "done" 100 "Upgraded to $installed."
         return 0
@@ -7393,7 +7495,7 @@ do_upgrade() {
 # Roll back and stop. Called explicitly by every step in the window between
 # replacing the tree and starting the new version, and as a backstop from the
 # EXIT trap — because a failure in there leaves an install carrying new code and
-# none of its state, beside a .previous directory the operator has no reason to
+# none of its state, beside a folder of the old one the operator has no reason to
 # know about.
 #
 # Deliberately NOT an ERR trap: that needs `set -E` to reach inside functions,
@@ -7415,7 +7517,10 @@ upgrade_abort() {
 # with the swap half-applied, put the old install back.
 upgrade_cleanup() {
     local rc=$?
-    [[ -n "$UPGRADE_STAGING" ]] && rm -rf "$UPGRADE_STAGING"
+    if [[ -n "$UPGRADE_STAGING" ]]; then
+        rm -rf "$UPGRADE_STAGING"
+        rmdir "$SCRIPT_DIR/$UPGRADE_DIR" 2>/dev/null || true
+    fi
     if [[ "$UPGRADE_SWAPPED" == true ]]; then
         UPGRADE_SWAPPED=false
         echo "" >&2
@@ -7454,15 +7559,23 @@ upgrade_probe() {
     fi
 }
 
-# Move every entry of directory $1, dotfiles included, into directory $2,
-# stopping at the first that fails. A name $2 already holds counts as a
-# failure: mv would put the entry inside a directory of that name.
+# Whether an upgrade leaves the install's entry $1 where it is.
+stays_in_place() {
+    case " $UPGRADE_STAYS " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+# Move every entry of directory $1 but those that stay in place, dotfiles
+# included, into directory $2, stopping at the first that fails. A name $2
+# already holds counts as a failure: mv would put the entry inside a directory
+# of that name.
 move_entries() {
     local saved entry rc=0
     # `|| true` inside the substitution, for the reason merge_absent gives.
     saved=$(shopt -p nullglob dotglob || true)
     shopt -s nullglob dotglob
     for entry in "$1"/*; do
+        if stays_in_place "${entry##*/}"; then continue; fi
         if [[ -e "$2/${entry##*/}" || -L "$2/${entry##*/}" ]] || ! mv "$entry" "$2/"; then
             rc=1
             break
@@ -7473,12 +7586,13 @@ move_entries() {
 }
 
 # Replace the install's contents with the release in $1, moving the old ones
-# into $2. The folder itself stays, so a shell sitting in it is left in the new
-# release rather than in a deleted directory. Returns 1, with nothing changed,
+# but UPGRADE_STAYS into $2. The folder itself stays, so a shell sitting in it is
+# left in the new release rather than in a deleted directory. Returns 1, with nothing changed,
 # when the old contents cannot be moved aside; 2 when the release cannot be
 # moved in after them, the old contents then waiting in $2 for upgrade_unswap;
 # 3 when the old contents could neither be moved aside nor all put back.
 upgrade_swap_in() {
+    local name
     mkdir "$2" || return 1
     if ! move_entries "$SCRIPT_DIR" "$2"; then
         move_entries "$2" "$SCRIPT_DIR" && rmdir "$2" && return 1
@@ -7488,17 +7602,25 @@ upgrade_swap_in() {
         move_entries "$SCRIPT_DIR" "$1" || true
         return 2
     fi
+    # What the release ships in a folder that stayed, such as certs/.env.example. Not in workspace: no release ships a file
+    # there, and an agent's link could lead the copy out of it.
+    for name in $UPGRADE_STAYS; do
+        [[ "$name" != workspace && -d "$1/$name" ]] || continue
+        mkdir -p "$SCRIPT_DIR/$name" && cp -Rp "$1/$name/." "$SCRIPT_DIR/$name/" || return 2
+    done
 }
 
 # Undo upgrade_swap_in: what the new release's run left that the old tree
 # lacks moves back into $1, the rest of the new release goes, and the old
 # contents return to the install folder.
 upgrade_unswap() {
-    local prev="$1" saved
-    merge_absent "$SCRIPT_DIR" "$prev" ""
+    local prev="$1" saved entry
+    UPGRADE_NO_MERGE="$UPGRADE_NO_MERGE $UPGRADE_STAYS" merge_absent "$SCRIPT_DIR" "$prev" ""
     saved=$(shopt -p nullglob dotglob || true)
     shopt -s nullglob dotglob
-    rm -rf "${SCRIPT_DIR:?}"/*
+    for entry in "${SCRIPT_DIR:?}"/*; do
+        stays_in_place "${entry##*/}" || rm -rf "$entry"
+    done
     eval "$saved"
     move_entries "$prev" "$SCRIPT_DIR" && rmdir "$prev"
 }
@@ -7521,6 +7643,42 @@ upgrade_rollback() {
     fi
 
     "$SCRIPT_DIR/jclaw.sh" start --backend-port "$BACKEND_PORT" || true
+}
+
+# Whether the release in $1 is one up to v1.1.22, which --version may ask for and which looks for JClaw's Java beside the
+# install alone.
+keeps_jre_beside() {
+    ! grep -q '^jre_parent()' "$1/jclaw.sh"
+}
+
+jre_for_older_release() {
+    local beside aside
+    [[ -d "$REAL_DIR/jre" ]] && keeps_jre_beside "$1" || return 0
+    beside="$(cd "$REAL_DIR/.." && pwd)"
+    if [[ -e "$beside/jre" || -L "$beside/jre" ]]; then
+        # The folder above the install is the operator's, and so may this one be.
+        aside="$beside/jre.$(date -u +%Y%m%dT%H%M%SZ)"
+        if ! mv "$beside/jre" "$aside" 2>/dev/null; then
+            echo "    Java runtime: could not move $beside/jre out of the way, so that release runs on the Java there or on the host's."
+            return 0
+        fi
+        echo "    Moved $beside/jre to $aside, since that release keeps JClaw's Java there."
+    fi
+    echo "==> Copying JClaw's Java to $beside/jre, where that release looks for it..."
+    if ! cp -Rp "$REAL_DIR/jre" "$beside/jre" 2>/dev/null; then
+        rm -rf "$beside/jre" || true
+        echo "    Java runtime: could not copy it, so that release needs a Java 25 of the host's."
+    fi
+}
+
+# Once such a release answers, it patches the Java beside the install alone, so the one inside goes: the next upgrade's first
+# start copies that one in again instead of going back to this one.
+jre_after_older_release() {
+    local beside
+    keeps_jre_beside "$SCRIPT_DIR" || return 0
+    beside="$(cd "$REAL_DIR/.." && pwd)"
+    rm -rf "$REAL_DIR/.jclaw-java" "$REAL_DIR/jre.previous" "$REAL_DIR/jre.new" "$SCRIPT_DIR/data/jre.staged" || true
+    if [[ -n "$(jre_javas_in "$beside/jre" | head -1)" ]]; then rm -rf "$REAL_DIR/jre" || true; fi
 }
 
 extract_zip() {

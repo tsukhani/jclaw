@@ -572,9 +572,9 @@ class ApiSystemControllerTest extends FunctionalTest {
     void theBuiltInJavaDownloadsTheNewerPatchThenWaitsForTheNextRestart() throws Exception {
         login();
         JavaRuntimeService.setEnvironmentForTest(builtIn("25.0.4", false));
-        JavaRuntimeService.setStagerForTest((r, home, _) -> {
+        JavaRuntimeService.setStagerForTest((r, data, _) -> {
             stagings.add(r);
-            writeStaging(home, r.version());
+            writeStaging(data, r.version());
         });
 
         var before = json(GET("/api/system/java-runtime"));
@@ -606,7 +606,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         assertEquals(1, stagings.size());
 
         assertIsOk(DELETE("/api/system/java-runtime"));
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(tmp.resolve("jclaw/data/jre.staged")));
         // The daily check never downloads again what the operator canceled.
         assertEquals(List.of("zulu-jre25.0.5.tar.gz"), JavaRuntimePatchCheck.handled(tmp.resolve("jclaw")));
         assertTrue(json(GET("/api/system/java-runtime")).get("stagedVersion").isJsonNull());
@@ -670,9 +670,9 @@ class ApiSystemControllerTest extends FunctionalTest {
     void aBundleOnAHostJavaOffersTheSwitchAndStagesTheManagedJava() throws Exception {
         login();
         JavaRuntimeService.setEnvironmentForTest(hostJava("25.0.3"));
-        JavaRuntimeService.setStagerForTest((r, home, _) -> {
+        JavaRuntimeService.setStagerForTest((r, data, _) -> {
             stagings.add(r);
-            writeStaging(home, r.version());
+            writeStaging(data, r.version());
         });
 
         var before = json(GET("/api/system/java-runtime"));
@@ -703,10 +703,10 @@ class ApiSystemControllerTest extends FunctionalTest {
         var respin = new JavaRuntimeService.Release("25.0.5", "https://cdn.azul.com/zulu/bin/zulu-jre25.0.5.tar.gz",
                 "c3".repeat(32), "zulu-jre25.0.5.tar.gz", null, "25.38.107");
         JavaRuntimeService.setLatestForTest(respin);
-        JavaRuntimeService.setStagerForTest((r, home, _) -> {
+        JavaRuntimeService.setStagerForTest((r, data, _) -> {
             stagings.add(r);
-            writeStaging(home, r.version());
-            Files.writeString(home.resolve("jre.staged/manifest"), "build=" + r.build() + "\n", StandardOpenOption.APPEND);
+            writeStaging(data, r.version());
+            Files.writeString(data.resolve("jre.staged/manifest"), "build=" + r.build() + "\n", StandardOpenOption.APPEND);
         });
 
         var before = json(GET("/api/system/java-runtime"));
@@ -818,10 +818,10 @@ class ApiSystemControllerTest extends FunctionalTest {
         var same = temurin("25.0.5.1");
         JavaRuntimeService.setCatalogForTest(v -> new JavaRuntimeService.Answer(
                 v == JavaRuntimeService.Vendor.TEMURIN ? same : release("25.0.5.1"), null));
-        JavaRuntimeService.setStagerForTest((r, home, _) -> {
+        JavaRuntimeService.setStagerForTest((r, data, _) -> {
             stagings.add(r);
-            writeStaging(home, r.version());
-            Files.writeString(home.resolve("jre.staged/manifest"), "vendor=" + r.vendor().label + "\n",
+            writeStaging(data, r.version());
+            Files.writeString(data.resolve("jre.staged/manifest"), "vendor=" + r.vendor().label + "\n",
                     StandardOpenOption.APPEND);
         });
 
@@ -889,7 +889,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         var refused = POST("/api/system/java-runtime", "application/json", "{\"vendor\": \"Temurin\"}");
         assertEquals(409, refused.status.intValue());
         assertEquals("JClaw runs in WSL from a Windows folder, where a start from Git Bash would also pick up a Java at "
-                + tmp.resolve("jre") + ", so it stays on the distro's Java; install JClaw with install.sh inside the "
+                + tmp.resolve("jclaw/jre") + ", so it stays on the distro's Java; install JClaw with install.sh inside the "
                 + "distro for a Java it keeps patched.", json(refused).get("message").getAsString());
         assertEquals(0, stagings.size());
     }
@@ -948,7 +948,7 @@ class ApiSystemControllerTest extends FunctionalTest {
                     : release("25.0.5"), null);
         });
         var release = new CountDownLatch(1);
-        JavaRuntimeService.setStagerForTest((r, home, p) -> {
+        JavaRuntimeService.setStagerForTest((r, data, p) -> {
             stagings.add(r);
             p.percent(40);
             try {
@@ -956,7 +956,7 @@ class ApiSystemControllerTest extends FunctionalTest {
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
-            writeStaging(home, r.version());
+            writeStaging(data, r.version());
         });
 
         assertEquals("[{\"vendor\":\"Temurin\",\"version\":\"25.0.5\",\"refusal\":null}]",
@@ -1037,7 +1037,7 @@ class ApiSystemControllerTest extends FunctionalTest {
 
         assertEquals("Java 25.0.5 could not be downloaded: in test mode a Java runtime downloads only through setStagerForTest",
                 json(GET("/api/system/java-runtime")).get("downloadError").getAsString());
-        assertFalse(Files.exists(tmp.resolve("jre.staged")));
+        assertFalse(Files.exists(tmp.resolve("jclaw/data/jre.staged")));
     }
 
     private static JavaRuntimeService.Release release(String version) {
@@ -1056,14 +1056,14 @@ class ApiSystemControllerTest extends FunctionalTest {
                 "https://adoptium.net/temurin/release-notes/?version=jdk-" + version + "%2B2");
     }
 
-    /** {@code <tmp>/jclaw} running on {@code <tmp>/jre}: the installer's layout. */
+    /** {@code <tmp>/jclaw} running on the Java in its {@code jre/}: the installer's layout. */
     private JavaRuntimeService.Environment builtIn(String version, boolean container) throws IOException {
         Files.createDirectories(tmp.resolve("jclaw/conf"));
         return new JavaRuntimeService.Environment(tmp.resolve("jclaw"), jreHome(), version, "Azul Systems, Inc.",
                 "Mac OS X", "aarch64", container);
     }
 
-    /** {@code <tmp>/jclaw} running on a Java outside {@code <tmp>/jre}: an install on the host's Java. */
+    /** {@code <tmp>/jclaw} running on a Java outside its {@code jre/}: an install on the host's Java. */
     private JavaRuntimeService.Environment hostJava(String version) throws IOException {
         Files.createDirectories(tmp.resolve("jclaw/conf"));
         return new JavaRuntimeService.Environment(tmp.resolve("jclaw"),
@@ -1072,11 +1072,11 @@ class ApiSystemControllerTest extends FunctionalTest {
     }
 
     private Path jreHome() throws IOException {
-        return Files.createDirectories(tmp.resolve("jre/zulu25/Contents/Home"));
+        return Files.createDirectories(tmp.resolve("jclaw/jre/zulu25/Contents/Home"));
     }
 
-    private static void writeStaging(Path home, String version) throws IOException {
-        var dir = Files.createDirectories(home.resolve("jre.staged"));
+    private static void writeStaging(Path data, String version) throws IOException {
+        var dir = Files.createDirectories(data.resolve("jre.staged"));
         Files.writeString(dir.resolve("zulu-jre" + version + ".tar.gz"), "bytes");
         Files.writeString(dir.resolve("manifest"), "version=" + version + "\nsha256=" + "c3".repeat(32)
                 + "\narchive=zulu-jre" + version + ".tar.gz\n");

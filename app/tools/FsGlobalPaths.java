@@ -4,6 +4,7 @@ import models.Agent;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
 import services.ConfigService;
+import services.JavaRuntimeService;
 import services.WorkspaceFiles;
 import utils.ErrorTemplate;
 import utils.OwnFolders;
@@ -14,6 +15,7 @@ import utils.WorkspacePathGuard;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.stream.Stream;
 
 /**
  * JF-394: an absolute or home-relative path the Main Agent's file tool takes while its {@code allowGlobalPaths} toggle
@@ -74,7 +76,8 @@ final class FsGlobalPaths {
             }
         }
         if (mutating && !target.startsWith(fence.writable()) && fence.readOnly().stream().anyMatch(target::startsWith)) {
-            var program = OwnFolders.program().stream().anyMatch(target::startsWith);
+            var program = Stream.concat(OwnFolders.program().stream(), Stream.ofNullable(JavaRuntimeService.besideInstall()))
+                    .anyMatch(target::startsWith);
             return Resolution.refused(program ? ToolErrorTemplates.fsProgramFiles(path)
                     : ToolErrorTemplates.fsJclawFolder(path));
         }

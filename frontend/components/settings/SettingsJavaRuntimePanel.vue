@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// Java runtime panel. On the Java the installer put beside JClaw, POST /api/system/java-runtime
-// downloads the newest patch of the same major into jre.staged/ while JClaw keeps running, and
+// Java runtime panel. On the Java the installer put in JClaw's folder, POST /api/system/java-runtime
+// downloads the newest patch of the same major into data/jre.staged/ while JClaw keeps running, and
 // jclaw.sh installs it at the next start; the restart that does it stays the operator's choice.
 // The same POST with the other vendor switches it between Zulu and Temurin. A bundle install on a
 // Java it did not install gets it as a switch: the next start installs a Java of JClaw's own at jre/.
@@ -178,7 +178,7 @@ async function switchJava(s: JavaRuntimeSwitch) {
       + `jre.previous. From then on this panel keeps it patched from ${OWNER[s.vendor]}.`
       : `${target} will be downloaded from ${OWNER[s.vendor]} and checked against its SHA-256 `
         + `while JClaw keeps running on Java ${r.currentVersion}. The next time JClaw starts, it installs it `
-        + 'in the jre folder beside JClaw and runs on it from then on, and this panel keeps it patched. '
+        + 'in the jre folder in JClaw\'s own folder and runs on it from then on, and this panel keeps it patched. '
         + `Java ${r.currentVersion} stays installed, unused by JClaw.`,
     confirmText: 'Switch',
   })

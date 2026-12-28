@@ -46,7 +46,7 @@ class RestartProgressScriptTest extends UnitTest {
 
     private static final List<String> FUNCTIONS = List.of("native_path", "installed_classes", "port_answers",
             "wait_for_port_free", "secret_var_name", "env_file_value", "load_env_file", "require_application_secret",
-            "jre_javas_in", "use_bundled_jre", "jre_status", "apply_staged_jre",
+            "jre_javas_in", "jre_parent", "jre_beside_note", "use_bundled_jre", "jre_status", "apply_staged_jre",
             "upgrade_install_kind", "aot_cache_file", "aot_store_dir", "aot_java_version", "aot_jdk_has_fix",
             "aot_spare_port", "aot_status", "aot_fingerprint", "aot_prepare", "system_out_size",
             "print_startup_error_block", "upgrade_start_pending", "upgrade_start_answered", "wait_for_backend_ready",
@@ -962,7 +962,7 @@ class RestartProgressScriptTest extends UnitTest {
     }
 
     private void stageJava() throws IOException {
-        var staged = Files.createDirectories(home.resolve("../jre.staged"));
+        var staged = Files.createDirectories(home.resolve("data/jre.staged"));
         Files.writeString(staged.resolve("manifest"), "version=25.0.5\nsha256=" + "c3".repeat(32) + "\narchive=zulu.tar.gz\n");
     }
 

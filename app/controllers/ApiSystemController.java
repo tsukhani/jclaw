@@ -353,7 +353,7 @@ public class ApiSystemController extends Controller {
      * @param switches             the switches the POST's {@code vendor} asks for: on the built-in Java, to
      *                             the other vendor's newest of its major, installed at the next start in
      *                             place of it; on a bundle install on a host Java, to either vendor's newest
-     *                             Java 25, installed as the first {@code <home>/jre}; empty anywhere else,
+     *                             Java 25, installed as the first {@code jre/}; empty anywhere else,
      *                             and while a download runs or waits for the next start
      */
     public record JavaRuntimePreflight(String kind, String currentVersion, @Nullable String currentBuild,
@@ -392,7 +392,7 @@ public class ApiSystemController extends Controller {
         var env = JavaRuntimeService.environment();
         var latest = JavaRuntimeService.latest(fresh);
         var latestVersion = latest == null ? null : latest.version();
-        var staged = JavaRuntimeService.staged(env.home());
+        var staged = JavaRuntimeService.staged(env.data());
         var stagedVendor = staged == null ? null : staged.vendor();
         var progress = JavaRuntimeService.CURRENT;
         boolean downloading = progress.active();

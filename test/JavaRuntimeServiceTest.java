@@ -218,23 +218,25 @@ class JavaRuntimeServiceTest extends UnitTest {
     // --- Which runtime this is ---
 
     @Test
-    void onlyTheJavaInsideHomeJreIsBuiltIn() throws IOException {
+    void onlyTheJavaInTheInstallsJreIsBuiltIn() throws IOException {
         var app = install();
-        var builtIn = Files.createDirectories(tmp.resolve("jre/zulu25-macosx/zulu-25.jre/Contents/Home"));
-        var previous = Files.createDirectories(tmp.resolve("jre.previous/zulu25/Contents/Home"));
+        var builtIn = Files.createDirectories(tmp.resolve("jclaw/jre/zulu25-macosx/zulu-25.jre/Contents/Home"));
+        var previous = Files.createDirectories(tmp.resolve("jclaw/jre.previous/zulu25/Contents/Home"));
+        var beside = Files.createDirectories(tmp.resolve("jre/zulu-25.jre/Contents/Home"));
         var system = Files.createDirectories(tmp.resolve("Library/Java/zulu-25.jdk/Contents/Home"));
 
         assertEquals(Kind.BUILT_IN, JavaRuntimeService.kind(env(app, builtIn, "25.0.4", false)));
         // A path through a link, or with a dot-segment, is the same runtime.
         var link = Files.createSymbolicLink(tmp.resolve("jre-link"), builtIn);
         assertEquals(Kind.BUILT_IN, JavaRuntimeService.kind(env(app, link, "25.0.4", false)));
-        assertEquals(Kind.BUILT_IN, JavaRuntimeService.kind(env(app, tmp.resolve("jre/../jre/zulu25-macosx"), "25.0.4", false)));
+        assertEquals(Kind.BUILT_IN, JavaRuntimeService.kind(env(app, tmp.resolve("jclaw/jre/../jre/zulu25-macosx"), "25.0.4", false)));
 
         assertEquals(Kind.EXTERNAL, JavaRuntimeService.kind(env(app, previous, "25.0.4", false)));
+        assertEquals(Kind.EXTERNAL, JavaRuntimeService.kind(env(app, beside, "25.0.4", false)));
         assertEquals(Kind.EXTERNAL, JavaRuntimeService.kind(env(app, system, "25.0.4", false)));
         assertEquals(Kind.CONTAINER, JavaRuntimeService.kind(env(app, builtIn, "25.0.4", true)));
 
-        // A source checkout's Java is the developer's, even beside a jre/.
+        // A source checkout's Java is the developer's, even one in a jre/.
         Files.createDirectories(app.resolve("app"));
         assertEquals(Kind.EXTERNAL, JavaRuntimeService.kind(env(app, builtIn, "25.0.4", false)));
     }
@@ -327,7 +329,7 @@ class JavaRuntimeServiceTest extends UnitTest {
     @Test
     void onTemurinThePatchCheckAsksAdoptiumsCatalogAndNeverAzuls() throws IOException {
         var app = install();
-        var jre = Files.createDirectories(tmp.resolve("jre/jdk-25.0.5+8-jre"));
+        var jre = Files.createDirectories(tmp.resolve("jclaw/jre/jdk-25.0.5+8-jre"));
         Files.writeString(jre.resolve("release"), "IMPLEMENTOR=\"Eclipse Adoptium\"\nLIBC=\"default\"\n");
         var env = new Environment(app, jre, "25.0.5", "Eclipse Adoptium", "Temurin-25.0.5+8", "Linux", "amd64", false);
         var asked = new ArrayList<String>();
@@ -361,7 +363,7 @@ class JavaRuntimeServiceTest extends UnitTest {
     @Test
     void aSystemAdoptiumHasNoJreForIsAnAnswerThatRefusesTheSwitchWithItsReason() throws IOException {
         var app = install();
-        var jre = zuluHome("jre/zulu25-win_aarch64", "25.0.5.1", "Zulu25.38+201-CA");
+        var jre = zuluHome("jclaw/jre/zulu25-win_aarch64", "25.0.5.1", "Zulu25.38+201-CA");
         var windows = new Environment(app, jre, "25.0.5.1", "Azul Systems, Inc.", "Windows 11", "aarch64", false);
         var calls = new AtomicInteger();
         Interceptor empty = chain -> {
@@ -400,7 +402,7 @@ class JavaRuntimeServiceTest extends UnitTest {
     @Test
     void aSwitchToTheOtherVendorIsStagedAtTheSameVersionAndRefusedForAnOlderOne() throws IOException {
         var app = install();
-        var zulu = env(app, zuluHome("jre/zulu25/Contents/Home", "25.0.5.1", "Zulu25.38+201-CA"), "25.0.5.1",
+        var zulu = env(app, zuluHome("jclaw/jre/zulu25/Contents/Home", "25.0.5.1", "Zulu25.38+201-CA"), "25.0.5.1",
                 "Zulu25.38+201-CA");
 
         var same = temurin("25.0.5.1");
@@ -430,7 +432,7 @@ class JavaRuntimeServiceTest extends UnitTest {
                 ? answer(chain.request(), 200, "[" + entry(zuluName, "[25,0,5,1]", "[25,38,201,0]", "A1") + "]")
                 : answer(chain.request(), 200, payload);
         var client = new OkHttpClient.Builder().addInterceptor(catalogs).build();
-        var jre = Files.createDirectories(tmp.resolve("jre/Home"));
+        var jre = Files.createDirectories(tmp.resolve("jclaw/jre/Home"));
         var system = Files.createDirectories(tmp.resolve("system"));
 
         assertEquals(List.of(new Switch(Vendor.TEMURIN, "25.0.5.1", null)), switches(client,
@@ -493,7 +495,7 @@ class JavaRuntimeServiceTest extends UnitTest {
                 switches(client, nix));
 
         // The vendor of the built-in Java runs here, so only the switch away from it can be refused.
-        var jre = Files.createDirectories(tmp.resolve("jre/Home"));
+        var jre = Files.createDirectories(tmp.resolve("jclaw/jre/Home"));
         var builtIn = new Environment(app, jre, "25.0.5", "Azul Systems, Inc.", "Linux", "amd64", false);
         unrunnable(app, "Zulu\nTemurin\n");
         assertEquals(List.of(new Switch(Vendor.TEMURIN, null, temurin)), switches(client, builtIn));
@@ -508,7 +510,7 @@ class JavaRuntimeServiceTest extends UnitTest {
     @Test
     void aDownloadIsOfferedOnlyForANewerPatchOfTheBuiltInJava() throws IOException {
         var app = install();
-        var builtIn = Files.createDirectories(tmp.resolve("jre/Home"));
+        var builtIn = Files.createDirectories(tmp.resolve("jclaw/jre/Home"));
         var latest = release("25.0.5");
         var env = env(app, builtIn, "25.0.4", false);
 
@@ -529,7 +531,7 @@ class JavaRuntimeServiceTest extends UnitTest {
     @Test
     void onlyABundleInstallOnAHostJavaCanSwitch() throws IOException {
         var app = install();
-        var builtIn = Files.createDirectories(tmp.resolve("jre/Home"));
+        var builtIn = Files.createDirectories(tmp.resolve("jclaw/jre/Home"));
         var system = Files.createDirectories(tmp.resolve("Library/Java/zulu-25.jdk/Contents/Home"));
 
         assertTrue(JavaRuntimeService.switchable(env(app, system, "25.0.3", false)));
@@ -572,7 +574,7 @@ class JavaRuntimeServiceTest extends UnitTest {
         assertRefused("The runtime comes with the Docker image; pull a newer image to update Java.",
                 env(app, system, "25.0.3", true), managed, null, false);
         assertRefused("JClaw runs in WSL from a Windows folder, where a start from Git Bash would also pick up a Java at "
-                + tmp.resolve("jre") + ", so it stays on the distro's Java; install JClaw with install.sh inside the "
+                + tmp.resolve("jclaw/jre") + ", so it stays on the distro's Java; install JClaw with install.sh inside the "
                 + "distro for a Java it keeps patched.", wsl(app, system), managed, null, false);
     }
 
@@ -645,7 +647,7 @@ class JavaRuntimeServiceTest extends UnitTest {
     @Test
     void aBuildIsOfferedOnlyWhenItIsLaterThanTheRunningOne() throws IOException {
         var app = install();
-        var builtIn = Files.createDirectories(tmp.resolve("jre/Home"));
+        var builtIn = Files.createDirectories(tmp.resolve("jclaw/jre/Home"));
         var running = env(app, builtIn, "25.0.5", "Zulu25.38+105-CA");
 
         assertRefused("Java 25.0.5 is up to date.", running, release("25.0.5", "25.38.104"), null, false);
@@ -666,7 +668,7 @@ class JavaRuntimeServiceTest extends UnitTest {
     void aZuluRespinThatKeepsTheJavaVersionIsOfferedAndStagedWithItsBuild() throws Exception {
         // Azul's out-of-cycle fix: 25.38.107 and the 25.38.105 it replaces both report Java 25.0.5.
         var app = install();
-        var env = env(app, zuluHome("jre/zulu25/Contents/Home", "25.0.5", "Zulu25.38+105-CA"), "25.0.5", false);
+        var env = env(app, zuluHome("jclaw/jre/zulu25/Contents/Home", "25.0.5", "Zulu25.38+105-CA"), "25.0.5", false);
         var bytes = "Zulu 25.38.107".getBytes(StandardCharsets.UTF_8);
         var payload = "[" + entry("zulu25.38.105-ca-jre25.0.5-macosx_aarch64.tar.gz", "[25,0,5]", "[25,38,105,0]", "A1")
                 + "," + entry(ARCHIVE, "[25,0,5]", "[25,38,107,0]", sha(bytes)) + "]";
@@ -679,29 +681,28 @@ class JavaRuntimeServiceTest extends UnitTest {
         assertEquals(ARCHIVE, JavaRuntimeService.stageable(env, latest, null, false).archive());
 
         var progress = new Download();
-        JavaRuntimeService.requestStage(env, latest, progress, (r, home, p) -> stage(client, r, home, p));
+        JavaRuntimeService.requestStage(env, latest, progress, (r, data, p) -> stage(client, r, data, p));
         awaitDownloadEnded(progress);
         assertNull(progress.lastError());
         assertEquals("version=25.0.5\nsha256=" + sha(bytes) + "\narchive=" + ARCHIVE + "\nbuild=25.38.107\nvendor=Zulu\n",
-                Files.readString(tmp.resolve("jre.staged/manifest")));
+                Files.readString(app.resolve("data/jre.staged/manifest")));
         assertEquals(new JavaRuntimeService.Staged("25.0.5", sha(bytes), ARCHIVE, "25.38.107", Vendor.ZULU),
-                JavaRuntimeService.staged(tmp));
+                JavaRuntimeService.staged(app.resolve("data")));
     }
 
     @Test
-    void aHomeThatIsNotWritableIsRefusedBeforeAnythingIsWritten() throws IOException {
+    void anInstallThatIsNotWritableIsRefusedBeforeAnythingIsWritten() throws IOException {
         Assumptions.assumeFalse("root".equals(System.getProperty("user.name")), "root writes past any permission");
-        var home = Files.createDirectories(tmp.resolve("read-only"));
-        var app = Files.createDirectories(home.resolve("jclaw"));
-        var env = env(app, Files.createDirectories(home.resolve("jre/Home")), "25.0.4", false);
-        Files.setPosixFilePermissions(home, PosixFilePermissions.fromString("r-xr-xr-x"));
+        var app = Files.createDirectories(tmp.resolve("read-only"));
+        var env = env(app, Files.createDirectories(app.resolve("jre/Home")), "25.0.4", false);
+        Files.setPosixFilePermissions(app, PosixFilePermissions.fromString("r-xr-xr-x"));
         try {
-            assertRefused(home + " is not writable, so a new Java cannot be staged beside " + home.resolve("jre") + ".",
+            assertRefused(app + " is not writable, so a new Java cannot be installed at " + app.resolve("jre") + ".",
                     env, release("25.0.5"), null, false);
-            assertRefused(home + " is not writable, so a new Java cannot be staged beside " + home.resolve("jre") + ".",
+            assertRefused(app + " is not writable, so a new Java cannot be installed at " + app.resolve("jre") + ".",
                     env(app, tmp.resolve("system"), "25.0.3", false), release("25.0.5"), null, false);
         } finally {
-            Files.setPosixFilePermissions(home, PosixFilePermissions.fromString("rwxr-xr-x"));
+            Files.setPosixFilePermissions(app, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
     }
 
@@ -938,7 +939,7 @@ class JavaRuntimeServiceTest extends UnitTest {
                 Vendor.ZULU, "25.0.5", "25.38.107")));
 
         var app = install();
-        var zulu = env(app, Files.createDirectories(tmp.resolve("jre/Home")), "25.0.5", "Zulu25.38+105-CA");
+        var zulu = env(app, Files.createDirectories(tmp.resolve("jclaw/jre/Home")), "25.0.5", "Zulu25.38+105-CA");
         var numbered = new Release("25.0.5", URL, hash("C3"), ARCHIVE, null, "25.38.107", Vendor.TEMURIN, null);
         assertFalse(JavaRuntimeService.isNewer(numbered, zulu), "another vendor's build number orders nothing");
         assertTrue(JavaRuntimeService.isNewer(release("25.0.5", "25.38.107"), zulu));
@@ -1043,13 +1044,13 @@ class JavaRuntimeServiceTest extends UnitTest {
     @Test
     void aRequestedDownloadRunsOffTheCallerAndASecondIsRefusedMeanwhile() throws Exception {
         var app = install();
-        var env = env(app, Files.createDirectories(tmp.resolve("jre/Home")), "25.0.4", false);
+        var env = env(app, Files.createDirectories(tmp.resolve("jclaw/jre/Home")), "25.0.4", false);
         var progress = new Download();
         var release = new CountDownLatch(1);
         var staging = new AtomicReference<Path>();
 
-        var started = JavaRuntimeService.requestStage(env, release("25.0.5"), progress, (_, home, p) -> {
-            staging.set(home);
+        var started = JavaRuntimeService.requestStage(env, release("25.0.5"), progress, (_, data, p) -> {
+            staging.set(data);
             p.percent(40);
             awaitQuietly(release);
             throw new IOException("the network went away");
@@ -1064,7 +1065,7 @@ class JavaRuntimeServiceTest extends UnitTest {
 
         release.countDown();
         awaitDownloadEnded(progress);
-        assertEquals(tmp, staging.get());
+        assertEquals(app.resolve("data"), staging.get(), "where no agent's command reaches it");
         assertNull(progress.currentPercent());
         assertEquals("Java 25.0.5 could not be downloaded: the network went away", progress.lastError());
     }
@@ -1072,7 +1073,7 @@ class JavaRuntimeServiceTest extends UnitTest {
     @Test
     void aDownloadStagedInTheCallersThreadIsReadyWhenItReturns() throws IOException {
         var app = install();
-        var env = env(app, Files.createDirectories(tmp.resolve("jre/Home")), "25.0.4", false);
+        var env = env(app, Files.createDirectories(tmp.resolve("jclaw/jre/Home")), "25.0.4", false);
         var progress = new Download();
         var thread = new AtomicReference<Thread>();
 
@@ -1092,7 +1093,7 @@ class JavaRuntimeServiceTest extends UnitTest {
     void aDownloadInTheCallersThreadIsRefusedAsTheButtonsIsAndAFailureIsThrownButNotKeptForThePanel()
             throws IOException {
         var app = install();
-        var env = env(app, Files.createDirectories(tmp.resolve("jre/Home")), "25.0.4", false);
+        var env = env(app, Files.createDirectories(tmp.resolve("jclaw/jre/Home")), "25.0.4", false);
         var calls = new AtomicInteger();
         JavaRuntimeService.Stager counting = (_, _, _) -> calls.incrementAndGet();
 

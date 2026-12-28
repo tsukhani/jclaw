@@ -1,6 +1,5 @@
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import play.Play;
 import play.test.UnitTest;
 
 import java.nio.charset.StandardCharsets;
@@ -23,10 +22,13 @@ class UpgradeMergeScriptTest extends UnitTest {
 
     private static final List<String> FUNCTIONS = List.of("sha256_file", "release_path_is_yours", "listed_sha",
             "listed_under", "merge_absent", "_merge_absent", "retire_unlisted_release_files", "upgrade_current_version",
-            "is_developer_clone", "is_container", "move_entries", "upgrade_swap_in", "upgrade_unswap",
+            "is_developer_clone", "is_container", "stays_in_place", "move_entries", "upgrade_swap_in", "upgrade_unswap",
             "upgrade_unavailable_reason");
-    private static final List<String> SETTINGS = List.of("UPGRADE_NO_MERGE", "RELEASE_FILES", "RETIRED_RELEASE_FILES",
+    private static final List<String> SETTINGS = List.of("UPGRADE_DIR", "UPGRADE_STAYS", "UPGRADE_NO_MERGE", "RELEASE_FILES", "RETIRED_RELEASE_FILES",
             "MERGE_SHIPPED", "MERGE_KEPT", "MERGE_LEFT", "UPGRADE_REPO");
+
+    /** Where {@code do_upgrade} moves the old release. */
+    private static final String PREVIOUS = "\"$SCRIPT_DIR/$UPGRADE_DIR/previous\"";
 
     // What a shell in the install folder sees there: three files, the listing and the folder itself.
     private static final String LOOK = "cat jclaw.sh; printf '|'; cat .play-version; printf '|'; cat data/jclaw.mv.db; "
@@ -47,11 +49,30 @@ class UpgradeMergeScriptTest extends UnitTest {
 
     @Test
     void anInstallOutsideAContainerIsNotRefused() throws Exception {
-        assumeFalse(Files.exists(Path.of("/.dockerenv")), "is_container reads /.dockerenv, which this host has");
         var home = installed();
         write(home, "conf/application.conf", "application.version=1.0.25");
 
         assertEquals("", run(home, "upgrade_unavailable_reason"));
+    }
+
+    /** An upgrade writes nothing beside the install, so only the install itself has to be writable. */
+    @Test
+    void onlyAnInstallThatIsNotWritableItselfIsRefused() throws Exception {
+        assumeFalse("root".equals(System.getProperty("user.name")), "root writes past any permission");
+        var home = tree("beside/jclaw");
+        write(home, "conf/application.conf", "application.version=1.0.25");
+
+        assertEquals("", unavailableWith(home.getParent(), home));
+        assertEquals(home + " is not writable — upgrade needs to replace it in place.\n", unavailableWith(home, home));
+    }
+
+    private String unavailableWith(Path unwritable, Path home) throws Exception {
+        Files.setPosixFilePermissions(unwritable, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            return run(home, "upgrade_unavailable_reason");
+        } finally {
+            Files.setPosixFilePermissions(unwritable, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
     }
 
     @Test
@@ -59,11 +80,11 @@ class UpgradeMergeScriptTest extends UnitTest {
         var home = installed();
         var fresh = release();
 
-        var seen = fromAShellInTheInstall(home, "upgrade_swap_in '" + fresh + "' \"$SCRIPT_DIR.previous\"\n"
-                + "merge_absent \"$SCRIPT_DIR.previous\" \"$SCRIPT_DIR\" ''\n"
-                + "rm -rf \"$SCRIPT_DIR.previous\"");
+        var seen = fromAShellInTheInstall(home, "upgrade_swap_in '" + fresh + "' " + PREVIOUS + "\n"
+                + "merge_absent " + PREVIOUS + " \"$SCRIPT_DIR\" ''\n"
+                + "rm -rf " + PREVIOUS);
 
-        assertEquals("the new script|1.13.90|the database|.jclaw-manifest .play-version CHANGELOG.md data jclaw.sh "
+        assertEquals("the new script|1.13.90|the database|.jclaw-manifest .jclaw-upgrade .play-version CHANGELOG.md data jclaw.sh "
                 + "release-files.tsv |"
                 + home.toRealPath() + "\n", seen);
         assertFalse(Files.exists(previous(home)));
@@ -74,13 +95,79 @@ class UpgradeMergeScriptTest extends UnitTest {
         var home = installed();
         var fresh = release();
 
-        var seen = fromAShellInTheInstall(home, "upgrade_swap_in '" + fresh + "' \"$SCRIPT_DIR.previous\"\n"
-                + "merge_absent \"$SCRIPT_DIR.previous\" \"$SCRIPT_DIR\" ''\n"
-                + "upgrade_unswap \"$SCRIPT_DIR.previous\"");
+        var seen = fromAShellInTheInstall(home, "upgrade_swap_in '" + fresh + "' " + PREVIOUS + "\n"
+                + "merge_absent " + PREVIOUS + " \"$SCRIPT_DIR\" ''\n"
+                + "upgrade_unswap " + PREVIOUS);
 
-        assertEquals("the old script|1.13.88|the database|.jclaw-manifest .play-version data jclaw.sh |"
+        assertEquals("the old script|1.13.88|the database|.jclaw-manifest .jclaw-upgrade .play-version data jclaw.sh |"
                 + home.toRealPath() + "\n", seen);
         assertFalse(Files.exists(previous(home)));
+    }
+
+    /** What the sandboxes hide by its path stays there, and so does the Java that JClaw and a running command use. */
+    @Test
+    void anUpgradeNeverMovesTheHiddenFoldersOrTheJavaAndUpdatesWhatTheReleaseShipsInThem() throws Exception {
+        var home = installed();
+        write(home, "certs/.env", "the operator's secrets");
+        write(home, "certs/.env.example", "the old sample");
+        write(home, "logs/application.log", "the log");
+        write(home, "workspace/main/AGENT.md", "the persona");
+        for (var java : List.of("jre", "jre.previous")) write(home, java + "/bin/java", java);
+        write(home, ".jclaw-java", "inside");
+        var fresh = release();
+        write(fresh, "certs/.env.example", "the new sample");
+
+        var stays = ".jclaw-java certs data jre jre.previous logs workspace ";
+        var out = run(home, "names() { LC_ALL=C ls -A \"$1\" | tr '\\n' ' '; echo; }\n"
+                + "ids() { LC_ALL=C ls -di " + stays + "; }\n"
+                + "cd \"$SCRIPT_DIR\"; before=$(ids)\n"
+                + "upgrade_swap_in '" + fresh + "' " + PREVIOUS + "; names " + PREVIOUS + "; names .\n"
+                + "cat certs/.env.example certs/.env; echo\n"
+                + "merge_absent " + PREVIOUS + " \"$SCRIPT_DIR\" ''; echo x > jre/new; echo x > new-state\n"
+                + "echo ' as changed since' >> workspace/main/AGENT.md\n"
+                + "upgrade_unswap " + PREVIOUS + "; names .; ls -A jre; cat jclaw.sh new-state workspace/main/AGENT.md\n"
+                + "[[ \"$before\" == \"$(ids)\" ]] && echo 'the same folders'");
+
+        assertEquals("""
+                .jclaw-manifest .play-version jclaw.sh\s
+                .jclaw-java .jclaw-upgrade .play-version CHANGELOG.md certs data jclaw.sh jre jre.previous logs release-files.tsv workspace\s
+                the new samplethe operator's secrets
+                .jclaw-java .jclaw-manifest .jclaw-upgrade .play-version certs data jclaw.sh jre jre.previous logs new-state workspace\s
+                bin
+                new
+                the old scriptx
+                the persona as changed since
+                the same folders
+                """, out);
+    }
+
+    /** On macOS a sandbox hides a folder by its path, for a command that runs on across the upgrade too. */
+    @Test
+    void anUpgradeShowsNoFileTheSandboxesHideAtAnotherPath() throws Exception {
+        var home = installed().toRealPath();
+        var hidden = FencedCommands.hiddenIn(home).stream().map(folder -> home.relativize(folder) + "/kept").sorted().toList();
+        assertEquals(List.of("certs/kept", "data/backups/kept", "data/kept", "data/skill-kept/kept", "logs/kept",
+                "workspace/.mcp-runner-files/kept", "workspace/.skill-staging/kept"), hidden);
+        for (var file : hidden) write(home, file, "a secret");
+        var fresh = release();
+
+        assertEquals(String.join("\n", hidden) + "\n", run(home, "upgrade_swap_in '" + fresh + "' " + PREVIOUS
+                + "; cd \"$SCRIPT_DIR\"; find . -name kept | sed 's|^[.]/||' | LC_ALL=C sort"));
+    }
+
+    /** The copy of what a release ships in a folder that stays runs outside any fence, and an agent can put a link in its workspace. */
+    @Test
+    void anUpgradeWritesNothingThroughALinkInTheWorkspace() throws Exception {
+        var home = installed();
+        write(tmp, "outside/AGENT.md", "of the operator");
+        Files.createDirectories(home.resolve("workspace"));
+        Files.createSymbolicLink(home.resolve("workspace/main"), tmp.resolve("outside"));
+        var fresh = release();
+        write(fresh, "workspace/main/AGENT.md", "of the release");
+
+        assertEquals("", run(home, "upgrade_swap_in '" + fresh + "' " + PREVIOUS));
+
+        assertEquals("of the operator", read(tmp, "outside/AGENT.md"));
     }
 
     @Test
@@ -89,12 +176,12 @@ class UpgradeMergeScriptTest extends UnitTest {
         unmovable(home.resolve("zz-locked"));
         var fresh = release();
 
-        var out = run(home, "rc=0; upgrade_swap_in '" + fresh + "' \"$SCRIPT_DIR.previous\" 2>/dev/null || rc=$?\n"
+        var out = run(home, "rc=0; upgrade_swap_in '" + fresh + "' " + PREVIOUS + " 2>/dev/null || rc=$?\n"
                 + "echo \"rc=$rc\"; " + listing(home, fresh));
 
         assertEquals("""
                 rc=1
-                .jclaw-manifest .play-version data jclaw.sh zz-locked\s
+                .jclaw-manifest .jclaw-upgrade .play-version data jclaw.sh zz-locked\s
                 .play-version CHANGELOG.md jclaw.sh release-files.tsv\s
                 no previous
                 """, out);
@@ -107,12 +194,12 @@ class UpgradeMergeScriptTest extends UnitTest {
         var fresh = release();
         unmovable(fresh.resolve("zz-locked"));
 
-        var out = run(home, "rc=0; upgrade_swap_in '" + fresh + "' \"$SCRIPT_DIR.previous\" 2>/dev/null || rc=$?\n"
-                + "echo \"rc=$rc\"; upgrade_unswap \"$SCRIPT_DIR.previous\"; " + listing(home, fresh));
+        var out = run(home, "rc=0; upgrade_swap_in '" + fresh + "' " + PREVIOUS + " 2>/dev/null || rc=$?\n"
+                + "echo \"rc=$rc\"; upgrade_unswap " + PREVIOUS + "; " + listing(home, fresh));
 
         assertEquals("""
                 rc=2
-                .jclaw-manifest .play-version data jclaw.sh\s
+                .jclaw-manifest .jclaw-upgrade .play-version data jclaw.sh\s
                 .play-version CHANGELOG.md jclaw.sh release-files.tsv zz-locked\s
                 no previous
                 """, out);
@@ -269,7 +356,7 @@ class UpgradeMergeScriptTest extends UnitTest {
     }
 
     private Path release() throws Exception {
-        var fresh = tree("staging/jclaw");
+        var fresh = tree("jclaw/.jclaw-upgrade/release.1/jclaw");
         write(fresh, "jclaw.sh", "the new script");
         write(fresh, ".play-version", "1.13.90");
         write(fresh, "CHANGELOG.md", "the new release's notes");
@@ -278,7 +365,7 @@ class UpgradeMergeScriptTest extends UnitTest {
     }
 
     private static Path previous(Path home) {
-        return Path.of(home + ".previous");
+        return home.resolve(".jclaw-upgrade/previous");
     }
 
     // A directory cannot be renamed into another one without write permission on itself, to rewrite its "..".
@@ -347,7 +434,7 @@ class UpgradeMergeScriptTest extends UnitTest {
     }
 
     private String run(Path home, String commands) throws Exception {
-        var script = Files.readString(Path.of(Play.applicationPath.getAbsolutePath()).resolve("jclaw.sh"));
+        var script = JavaRuntimeScripts.script();
         var harness = new StringBuilder("set -euo pipefail\nSCRIPT_DIR='" + home + "'\n");
         for (var name : SETTINGS) {
             var m = Pattern.compile("(?m)^" + Pattern.quote(name) + "=.*$").matcher(script);

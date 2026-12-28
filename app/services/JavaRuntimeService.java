@@ -9,6 +9,7 @@ import org.jspecify.annotations.Nullable;
 import play.Play;
 import utils.AppClock;
 import utils.HttpFactories;
+import utils.SandboxHiddenRoots;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -41,12 +42,12 @@ import java.util.stream.IntStream;
 /**
  * Keeps the Java runtime under JClaw on the newest patch of its major version (Settings → Maintenance →
  * Java runtime), from the vendor it runs: Azul's Zulu, which the installers put in, or Eclipse Adoptium's
- * Temurin, which the panel switches it to and back. Only the runtime the installer put beside the install,
- * {@code <home>/jre}, is ever replaced, and never by this JVM: it downloads and verifies the release into
- * {@code <home>/jre.staged/}, and jclaw.sh's {@code apply_staged_jre} unpacks it and swaps the folders at the
- * next start, once this JVM has stopped. A bundle install on a Java it did not install can switch to one of
- * its own the same way: the next start installs the download as the first {@code <home>/jre}. A container or
- * a source checkout only hears that a newer patch exists.
+ * Temurin, which the panel switches it to and back. Only the runtime in the install's own {@code jre/} is ever
+ * replaced, and never by this JVM: it downloads and verifies the release into {@code data/jre.staged/}, and jclaw.sh's
+ * {@code apply_staged_jre} unpacks it and swaps the folders at the next start, once this JVM has stopped. No agent's
+ * command can change either folder (JF-1641). A bundle install on a Java it did not install can switch to one of its own
+ * the same way: the next start installs the download as the first {@code jre/}. A container or a source checkout only
+ * hears that a newer patch exists.
  */
 public final class JavaRuntimeService {
 
@@ -71,6 +72,7 @@ public final class JavaRuntimeService {
     static final long MAX_ARCHIVE_BYTES = 200L * 1024 * 1024;
 
     static final String JRE_DIR = "jre";
+    /** Under {@code data/}. */
     public static final String STAGED_DIR = "jre.staged";
     public static final String MANIFEST = "manifest";
     /** Written by jclaw.sh under {@code data/}. */
@@ -101,7 +103,7 @@ public final class JavaRuntimeService {
     private static final Pattern TEMURIN_RELEASE = Pattern.compile("jdk-\\d+(?:\\.\\d+)*+\\+\\d+");
 
     /**
-     * The two builds of OpenJDK JClaw installs at {@code <home>/jre}. Each has its own catalog, download hosts and
+     * The two builds of OpenJDK JClaw installs in its {@code jre/}. Each has its own catalog, download hosts and
      * build numbers; across the two only the OpenJDK version compares.
      */
     public enum Vendor {
@@ -168,7 +170,7 @@ public final class JavaRuntimeService {
     }
 
     public enum Kind {
-        /** The runtime the installer put at {@code <home>/jre}, the only one this class replaces. */
+        /** The runtime in the install's {@code jre/}, the only one this class replaces. */
         BUILT_IN("built-in"),
         /** A Java the operator installed, or a source checkout's: its vendor updates it, until a bundle install {@link JavaRuntimeService#switchable switches}. */
         EXTERNAL("external"),
@@ -215,11 +217,14 @@ public final class JavaRuntimeService {
             this(app, javaHome, javaVersion, vendor, vendorVersion, osName, osArch, container, false);
         }
 
-        /** The directory that holds the install and its {@code jre/}. */
-        public Path home() {
-            var abs = app.toAbsolutePath().normalize();
-            var parent = abs.getParent();
-            return parent == null ? abs : parent;
+        /** The install's own state, which no agent's command reads or writes: a download waits in it. */
+        public Path data() {
+            return app.resolve("data");
+        }
+
+        /** Where JClaw keeps a Java of its own, whether or not it has one. */
+        public Path jre() {
+            return app.toAbsolutePath().normalize().resolve(JRE_DIR);
         }
 
         public boolean windows() {
@@ -362,7 +367,7 @@ public final class JavaRuntimeService {
 
     @FunctionalInterface
     public interface Stager {
-        void stage(Release release, Path home, Download progress) throws IOException;
+        void stage(Release release, Path data, Download progress) throws IOException;
     }
 
     @SuppressWarnings("java:S3077") // published whole and read once per call, never mutated
@@ -555,12 +560,23 @@ public final class JavaRuntimeService {
     }
 
     /**
-     * The folders JClaw's Java runs from now and may run from at its next start, whether or not each exists: the running
-     * one's, {@code <home>/jre}, and the one staged to replace that.
+     * The folder this JVM's Java runs from, which the operator may have put anywhere, and {@link #besideInstall}. The one a
+     * later start may run from is in the install.
      */
     public static List<Path> runtimeFolders() {
+        var home = environment().javaHome();
+        var beside = besideInstall();
+        return beside == null ? List.of(home) : List.of(beside, home);
+    }
+
+    /**
+     * The {@code jre/} beside the install, canonical, while this JVM runs from it, or null: a release up to v1.1.22 kept
+     * JClaw's Java there, and a start that cannot copy it into the install runs on it and tries again the next time.
+     */
+    public static @Nullable Path besideInstall() {
         var env = environment();
-        return List.of(env.javaHome(), env.home().resolve(JRE_DIR), env.home().resolve(STAGED_DIR));
+        var beside = SandboxHiddenRoots.canonical(env.app().toAbsolutePath().normalize().resolveSibling(JRE_DIR));
+        return SandboxHiddenRoots.canonical(env.javaHome()).startsWith(beside) ? beside : null;
     }
 
     /** Compares real paths, so a link to the install or a {@code ..} in {@code java.home} still counts. */
@@ -570,8 +586,7 @@ public final class JavaRuntimeService {
             return Kind.EXTERNAL;
         }
         try {
-            var jre = env.home().resolve(JRE_DIR).toRealPath();
-            return env.javaHome().toRealPath().startsWith(jre) ? Kind.BUILT_IN : Kind.EXTERNAL;
+            return env.javaHome().toRealPath().startsWith(env.jre().toRealPath()) ? Kind.BUILT_IN : Kind.EXTERNAL;
         } catch (IOException _) {
             return Kind.EXTERNAL;
         }
@@ -585,7 +600,7 @@ public final class JavaRuntimeService {
     /**
      * True on a bundle install that runs on a Java it did not install, outside install.ps1's WSL route. A
      * download there is the switch to a Java of JClaw's own, {@link #managed}, which the next start installs
-     * as {@code <home>/jre}.
+     * as {@code jre/}.
      */
     public static boolean switchable(Environment env) {
         return kind(env) == Kind.EXTERNAL && !sourceCheckout(env.app()) && !env.wslWindowsDrive();
@@ -965,9 +980,9 @@ public final class JavaRuntimeService {
 
     // ── What is on disk ──────────────────────────────────────────────────────
 
-    /** The runtime waiting in {@code <home>/jre.staged/}, or null when none is, or its manifest is not whole. */
-    public static @Nullable Staged staged(Path home) {
-        var dir = home.resolve(STAGED_DIR);
+    /** The runtime waiting in {@code <data>/jre.staged/}, or null when none is, or its manifest is not whole. */
+    public static @Nullable Staged staged(Path data) {
+        var dir = data.resolve(STAGED_DIR);
         var fields = new HashMap<String, String>();
         try {
             for (var line : Files.readAllLines(dir.resolve(MANIFEST))) {
@@ -1037,10 +1052,10 @@ public final class JavaRuntimeService {
                     throw new IllegalStateException("JClaw runs on a Java it did not install ("
                             + env.javaHome() + "), so that Java's vendor provides its updates.");
                 }
-                // jclaw.sh puts any Java at <home>/jre first, and a Git Bash start would get this Linux one.
+                // jclaw.sh puts any Java in jre/ first, and a Git Bash start would get this Linux one.
                 if (env.wslWindowsDrive()) {
                     throw new IllegalStateException("JClaw runs in WSL from a Windows folder, where a start from Git "
-                            + "Bash would also pick up a Java at " + env.home().resolve(JRE_DIR) + ", so it stays on "
+                            + "Bash would also pick up a Java at " + env.jre() + ", so it stays on "
                             + "the distro's Java; install JClaw with install.sh inside the distro for a Java it keeps "
                             + "patched.");
                 }
@@ -1073,9 +1088,9 @@ public final class JavaRuntimeService {
                     : latest.vendor().label + " " + latest.version() + " is older than the Java "
                             + env.javaVersion() + " JClaw runs on, so switching to it would undo fixes.");
         }
-        if (!Files.isWritable(env.home())) {
-            throw new IllegalStateException(env.home() + " is not writable, so a new Java cannot be staged beside "
-                    + env.home().resolve(JRE_DIR) + ".");
+        if (!Files.isWritable(env.app())) {
+            throw new IllegalStateException(env.app() + " is not writable, so a new Java cannot be installed at "
+                    + env.jre() + ".");
         }
         return latest;
     }
@@ -1145,7 +1160,7 @@ public final class JavaRuntimeService {
     }
 
     // A request that outlives its test's seams must not delete or download anything.
-    private static void refuseInTestMode(Release release, Path home, Download progress) throws IOException {
+    private static void refuseInTestMode(Release release, Path data, Download progress) throws IOException {
         throw new IOException("in test mode a Java runtime downloads only through setStagerForTest");
     }
 
@@ -1155,10 +1170,10 @@ public final class JavaRuntimeService {
 
     public static Release requestStage(Environment env, Answer offer, Download progress, Stager stager) {
         var release = beginStage(env, offer, progress);
-        var home = env.home();
+        var data = env.data();
         Thread.ofVirtual().name("java-runtime-download").start(() -> {
             try {
-                runStage(release, home, progress, stager, true);
+                runStage(release, data, progress, stager, true);
             } catch (IOException | RuntimeException _) {
                 // runStage recorded it for the panel and logged it
             }
@@ -1178,7 +1193,7 @@ public final class JavaRuntimeService {
     public static Release stageNow(Environment env, @Nullable Release latest, Download progress, Stager stager)
             throws IOException {
         var release = beginStage(env, answerOf(env, latest), progress);
-        runStage(release, env.home(), progress, stager, false);
+        runStage(release, env.data(), progress, stager, false);
         return release;
     }
 
@@ -1186,7 +1201,7 @@ public final class JavaRuntimeService {
         Release release;
         STAGING.lock();
         try {
-            release = stageable(env, offer, staged(env.home()), progress.active());
+            release = stageable(env, offer, staged(env.data()), progress.active());
             if (!progress.begin(release)) throw new IllegalStateException("A newer Java is already downloading.");
         } finally {
             STAGING.unlock();
@@ -1196,10 +1211,10 @@ public final class JavaRuntimeService {
         return release;
     }
 
-    private static void runStage(Release release, Path home, Download progress, Stager stager, boolean keepFailure)
+    private static void runStage(Release release, Path data, Download progress, Stager stager, boolean keepFailure)
             throws IOException {
         try {
-            stager.stage(release, home, progress);
+            stager.stage(release, data, progress);
             EventLogger.info(CATEGORY, "Java " + release.version() + " is staged; the next start installs it");
         } catch (IOException | RuntimeException e) {
             if (keepFailure) progress.failed("Java " + release.version() + " could not be downloaded: " + e.getMessage());
@@ -1211,10 +1226,10 @@ public final class JavaRuntimeService {
     }
 
     /**
-     * Download {@code release} into {@code <home>/jre.staged/} from its vendor's own hosts, verifying it against
+     * Download {@code release} into {@code <data>/jre.staged/} from its vendor's own hosts, verifying it against
      * the catalog's SHA-256 as it arrives, and write the manifest last. Any failure removes the whole staging folder.
      */
-    public static Staged download(Release release, Path home, Download progress) throws IOException {
+    public static Staged download(Release release, Path data, Download progress) throws IOException {
         var vendor = release.vendor();
         var url = HttpUrl.parse(release.url());
         if (url == null || !vendor.allowsLink(url)) {
@@ -1232,7 +1247,7 @@ public final class JavaRuntimeService {
         if (release.build() != null && !VERSION.matcher(release.build()).matches()) {
             throw new IOException("refusing a build numbered " + release.build());
         }
-        var dir = home.resolve(STAGED_DIR);
+        var dir = data.resolve(STAGED_DIR);
         deleteTree(dir);
         Files.createDirectories(dir);
         try {
@@ -1302,14 +1317,14 @@ public final class JavaRuntimeService {
      * @return false when none is waiting
      * @throws IllegalStateException while a download runs
      */
-    public static boolean cancel(Path home, Download progress) throws IOException {
+    public static boolean cancel(Path data, Download progress) throws IOException {
         STAGING.lock();
         try {
             if (progress.active()) {
                 throw new IllegalStateException("A newer Java is still downloading; cancel it once the download has finished.");
             }
-            if (staged(home) == null) return false;
-            deleteTree(home.resolve(STAGED_DIR));
+            if (staged(data) == null) return false;
+            deleteTree(data.resolve(STAGED_DIR));
         } finally {
             STAGING.unlock();
         }

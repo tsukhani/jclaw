@@ -430,7 +430,7 @@ describe('SettingsJavaRuntimePanel — the switch from a host Java', () => {
     await panelButton(c, 'Switch to Zulu')!.trigger('click')
     await flushPromises()
     expect(dialogText()).toContain('Zulu 25.0.5 will be downloaded from Azul and checked against its SHA-256 while JClaw '
-      + 'keeps running on Java 25.0.3. The next time JClaw starts, it installs it in the jre folder beside JClaw and '
+      + 'keeps running on Java 25.0.3. The next time JClaw starts, it installs it in the jre folder in JClaw\'s own folder and '
       + 'runs on it from then on, and this panel keeps it patched. Java 25.0.3 stays installed, unused by JClaw.')
     dialogButton('Cancel')!.click()
     await flushPromises()
@@ -469,7 +469,7 @@ describe('SettingsJavaRuntimePanel — the switch from a host Java', () => {
   it('shows the refusal when the backend will not switch', async () => {
     runtime = hostJava()
     stageReply = { status: 409, body: { status: 'error', code: 'conflict',
-      message: '/opt/jclaw is not writable, so a new Java cannot be staged beside /opt/jclaw/jre.' } }
+      message: '/opt/jclaw is not writable, so a new Java cannot be installed at /opt/jclaw/jre.' } }
     const c = await mounted()
 
     await panelButton(c, 'Switch to Zulu')!.trigger('click')
@@ -478,7 +478,7 @@ describe('SettingsJavaRuntimePanel — the switch from a host Java', () => {
     await flushPromises()
 
     await vi.waitFor(() => expect(c.find('[role="status"]').text())
-      .toBe('/opt/jclaw is not writable, so a new Java cannot be staged beside /opt/jclaw/jre.'))
+      .toBe('/opt/jclaw is not writable, so a new Java cannot be installed at /opt/jclaw/jre.'))
     expect(stagePosts).toBe(1)
     expect(stageBodies).toEqual([{ vendor: 'Zulu' }])
   })

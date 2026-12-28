@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
 
 /**
  * The daily look for a newer patch of the Java JClaw runs on. On the Java the installer set up, it downloads the
- * patch into {@code jre.staged/} exactly as Settings → Maintenance → Java runtime does, for the next start to
+ * patch into {@code data/jre.staged/} exactly as Settings → Maintenance → Java runtime does, for the next start to
  * install; on a Java JClaw did not install it only tells the operator. Either way the operator hears once per
  * build, through a {@link Notification}, and once when the check keeps failing: the same build failing to download
  * on two daily checks in a row, or the catalog on three. Nothing here stops or restarts JClaw. A container's image
@@ -134,8 +134,8 @@ public final class JavaRuntimePatchCheck {
      * @throws IllegalStateException while a download runs
      */
     public static boolean cancel(Environment env, Download progress) throws IOException {
-        var staged = JavaRuntimeService.staged(env.home());
-        if (!JavaRuntimeService.cancel(env.home(), progress)) return false;
+        var staged = JavaRuntimeService.staged(env.data());
+        if (!JavaRuntimeService.cancel(env.data(), progress)) return false;
         if (staged != null) markHandled(env.app(), staged.archive());
         return true;
     }
@@ -164,7 +164,7 @@ public final class JavaRuntimePatchCheck {
      */
     private static @Nullable String builtIn(Environment env, Release release, Download progress, Stager stager)
             throws IOException {
-        var staged = JavaRuntimeService.staged(env.home());
+        var staged = JavaRuntimeService.staged(env.data());
         // A switch to the other vendor waits: the operator chose it, and a patch of the Java it leaves would undo it.
         if (staged != null && staged.vendor() != null && staged.vendor() != release.vendor()) return null;
         if (staged != null && staged.archive().equals(release.archive())) {
@@ -185,7 +185,7 @@ public final class JavaRuntimePatchCheck {
         // A newer build replaces the one waiting, so a restart never installs a patch already superseded.
         if (staged != null) {
             try {
-                JavaRuntimeService.cancel(env.home(), progress);
+                JavaRuntimeService.cancel(env.data(), progress);
             } catch (IOException | IllegalStateException e) {
                 EventLogger.warn(CATEGORY, "Java " + staged.version() + ", waiting for the next start, could not "
                         + "make way for Java " + release.version() + ": " + e.getMessage());

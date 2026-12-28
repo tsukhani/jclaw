@@ -82,8 +82,8 @@ irm https://github.com/tsukhani/jclaw/releases/latest/download/install.ps1 | iex
 
 The installer does these steps:
 
-1. It downloads a self-contained Zulu JRE 25 from Azul into `~/.jclaw/jre`, and checks it against
-   the SHA-256 that Azul publishes. JClaw runs on this Java, and
+1. It downloads a self-contained Zulu JRE 25 from Azul, and checks it against the SHA-256 that
+   Azul publishes. JClaw runs on this Java, which it keeps in `~/.jclaw/jclaw/jre`, and
    **Settings → Maintenance → Java runtime** keeps it patched. The installer does this even when
    Java is already installed. It uses your own Java 25 or later, with the `jdk.incubator.vector`
    module, only when you decline, set `JCLAW_NO_JRE=1`, Azul's catalog cannot be reached, or

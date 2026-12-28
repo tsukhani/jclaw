@@ -1042,8 +1042,9 @@ public final class HarnessSandbox {
      * What the Main Agent's fence protects (JF-325), as canonical paths, the form Seatbelt and bwrap match.
      *
      * @param readOnly the checkout, the Play framework, the Gradle cache a restart loads its jars from, the
-     *                 secrets proxy's trust folder and a backup folder kept outside all of these, readable and never
-     *                 writable
+     *                 secrets proxy's trust folder, JClaw's Java while it runs from beside the install
+     *                 ({@link JavaRuntimeService#besideInstall}) and a backup folder kept outside all of these, readable
+     *                 and never writable
      * @param writable the agents' workspaces, writable inside the read-only checkout
      * @param hidden   JClaw's secret folders, neither readable nor writable:
      *                 {@link SandboxHiddenRoots#secretsButBackups()}
@@ -1078,6 +1079,8 @@ public final class HarnessSandbox {
             var readOnly = new ArrayList<>(OwnFolders.program());
             var trust = SecretProxy.trustFolder();
             if (trust != null) readOnly.add(SandboxHiddenRoots.canonical(trust));
+            var java = JavaRuntimeService.besideInstall();
+            if (java != null) readOnly.add(java);
             var writable = SandboxHiddenRoots.canonical(workspaceRoot.toPath());
             var hidden = SandboxHiddenRoots.secretsButBackups();
             var backups = SandboxHiddenRoots.canonical(DatabaseService.backupsDir());
