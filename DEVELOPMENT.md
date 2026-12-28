@@ -17,6 +17,7 @@ development machine, run JClaw from source, test it, and find your way around th
 - [Building a release bundle](#building-a-release-bundle)
 - [Testing](#testing)
 - [Running evals](#running-evals)
+- [Claude Code commands](#claude-code-commands)
 - [Directory structure](#directory-structure)
 - [Architecture](#architecture)
 - [Key principles](#key-principles)
@@ -275,6 +276,72 @@ measured, so it is left out of the pass rate, but it still fails the run.
 Both need the backend running.
 
 `grapheval run` stores each case in `evals/graph/cases.json` as a memory of `--agent`, scores it and deletes it afterwards, `--set heldout` measures `data/graph-eval/heldout.json` instead, and `--set sequences` replays `evals/graph/sequences.json` with no agent; every run spends model calls. `--decision-model` (required, repeatable), `--runs 1-3`, `--recall-floor`, `--concurrency 1-4`, `--timeout` and `--out FILE` tune it. `grapheval blind-sheet` and `grapheval heldout-sample --agent NAME --count N` write labelling inputs under `data/graph-eval/`. See [evals/graph/README.md](https://github.com/tsukhani/jclaw/blob/main/evals/graph/README.md).
+
+---
+
+## Claude Code commands
+
+The repository carries its own slash commands for [Claude Code](https://claude.com/claude-code), one file each in
+`.claude/commands/`. Type `/` and the name to run one; its file holds the steps, the limits and the arguments it
+takes. Only `/deploy` pushes `main`.
+
+**Releasing**
+
+| Command | Use it to | What it changes |
+|---|---|---|
+| `/deploy` | ship a release, start to finish | pushes `main` to both remotes, tags the version and moves its tickets to Done; publishes a GitHub Release only with `release` |
+| `/release-check` | make and test the next release commit without shipping it | pushes a `candidate/*` branch for Jenkins; `main` stays where it is |
+| `/secret-scan` | look for secrets and personal data in what is about to be published, or in the whole history with `history` | nothing |
+
+`/deploy` runs `/release-check` when no tested candidate is ready, and `/release-check` runs `/secret-scan`. When a
+candidate fails only on open Sonar issues, `/deploy` runs `/sonar` on them and tries again.
+
+**Upkeep between releases**
+
+| Command | Use it to | What it changes |
+|---|---|---|
+| `/renovate` | merge the waiting dependency updates and test them | local `main` |
+| `/sonar` | clear open SonarQube issues | fixes on a branch of its own; marks false positives and accepted issues in SonarQube |
+| `/sonar-audit` | recheck the issues once marked accepted or false positive | nothing |
+| `/quality` | tidy comments, spelling, dead code, old Java syntax, unused dependencies and dead config keys | a branch of its own |
+| `/docs` | correct documentation the code has moved away from | local commits; nothing with `check` |
+| `/backlog-grooming` | merge duplicate tickets, estimate them and plan sprints | Jira, after you approve the plan |
+
+`/sonar` and `/quality`, like `/wcag-audit` below, leave their branch for you to review and land with
+`./jclaw.sh land <branch>`.
+
+**Finding problems in the code**
+
+| Command | The question it answers | What it changes |
+|---|---|---|
+| `/code-audit` | Where is the Java badly structured or needlessly expensive? | nothing |
+| `/resilience-audit` | What happens when a dependency is slow, a message arrives twice or two writers race? | nothing |
+| `/audit-file` | (files what you approve from the two above) | Jira |
+| `/test-audit` | Do the tests check what they claim, and what does no test check? | tests, after you approve |
+| `/coverage` | Which code has no test, when the goal is a percentage? | adds tests in local commits; nothing with `report` |
+| `/test-profile` | Why is this test class slow? | nothing; proposes tickets |
+
+The two code audits start many agents: up to about 146 for all of `app/` in `/code-audit`, so give it a folder first, and
+28 in `/resilience-audit`, plus a few to write the proposal. The audit proposes, `/audit-file` files what you approve,
+and `/backlog-grooming` estimates it and puts it in a sprint.
+
+**Checking the running app**
+
+These need a JClaw instance on port 9000, and none of them starts or stops one unasked.
+
+| Command | The question it answers | What it changes |
+|---|---|---|
+| `/e2e-audit` | Do the browser tests pass, and is each failure the app's or the test's? | outdated tests, after you approve |
+| `/perf-audit` | Do the pages load and respond quickly? | the pages you choose to fix |
+| `/wcag-audit` | Can everyone read and use the pages (WCAG 2.2 AA)? | fixes you approve, on a branch of its own |
+| `/loadtest-audit` | Does the backend leak memory or slow down under load? | nothing |
+
+**The agent setup itself**
+
+| Command | Use it to | What it changes |
+|---|---|---|
+| `/agent-setup-audit` | find duplicated, contradicting or stale rules in `AGENTS.md`, the commands, hooks and settings | nothing |
+| `/session-retro` | turn what went wrong in one session into a small improvement to the setup | nothing until you approve each item |
 
 ---
 
