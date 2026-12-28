@@ -806,6 +806,42 @@ class McpClientTest extends UnitTest {
     }
 
     @Test
+    void aHandshakeRefusedOverTheVersionUnderAnotherCodeStillSaysNoVersionIsShared() {
+        Script none = (_, r) -> "server/discover".equals(r.method()) ? ok(r, "{\"supportedVersions\":[\"2024-11-05\"]}")
+                : err(r, -32602, "Unsupported protocol version", "{\"supported\":[\"2024-11-05\"]}");
+        assertEquals("MCP server 'fake' shares no protocol version with JClaw: it offers MCP v1 (2024-11-05),"
+                + " and JClaw speaks MCP v2 (2026-07-28), or MCP v1 (2025-06-18) through the handshake,"
+                + " which it refused too.", failedFallback(none).getMessage());
+    }
+
+    @Test
+    void aFallbackHandshakeThatGetsNoAnswerIsReportedAsATimeout() {
+        assertEquals("Request initialize timed out after PT0.3S",
+                failedFallback((_, r) -> offersOnlyV1(r)).getMessage());
+    }
+
+    @Test
+    void aFallbackHandshakeThatFailsForAnotherReasonKeepsItsOwnError() {
+        var ex = failedFallback((_, r) -> "initialize".equals(r.method()) ? err(r, -32603, "boom", null) : offersOnlyV1(r));
+        assertEquals(-32603, ex.code());
+        assertEquals("[code=-32603] initialize failed: boom", ex.getMessage());
+    }
+
+    /** Answers discovery with one handshake-era version, and nothing else. */
+    private static JsonRpc.@Nullable Response offersOnlyV1(JsonRpc.Request r) {
+        return "server/discover".equals(r.method()) ? ok(r, "{\"supportedVersions\":[\"2025-11-25\"]}") : null;
+    }
+
+    private static McpException failedFallback(Script server) {
+        var transports = new CopyOnWriteArrayList<ScriptedTransport>();
+        var clients = clients(transports, () -> server, Duration.ofMillis(300));
+        var ex = assertThrows(McpException.class,
+                () -> McpEraDetection.open("fake", McpServer.Protocol.AUTOMATIC, false, clients));
+        assertEquals(2, transports.size(), "the handshake must be tried on a fresh connection");
+        return ex;
+    }
+
+    @Test
     void everyHandshakeRevisionReadsAsMcpV1AndTheStatelessOnesAsV2() {
         for (var v : List.of("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")) {
             assertEquals("MCP v1", McpClient.label(v), v);

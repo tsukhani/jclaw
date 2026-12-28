@@ -57,9 +57,9 @@ public final class StealthSidecarManager {
 
     /** Base URL of a healthy sidecar, spawning it if needed. Single-flight (JCLAW-830). */
     public static String ensureRunning() {
-        if (DAEMON.isHealthy(IDENTITY)) return DAEMON.baseUrl();
+        if (DAEMON.isServing(IDENTITY)) return DAEMON.baseUrl();
         return DAEMON.singleFlight(() -> {
-            if (DAEMON.isHealthy(IDENTITY)) return DAEMON.baseUrl();
+            if (DAEMON.isServing(IDENTITY)) return DAEMON.baseUrl();
             var uv = UvProbe.current();
             if (!uv.available()) {
                 throw new ScrapeSidecarException(

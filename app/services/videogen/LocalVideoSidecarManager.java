@@ -52,7 +52,6 @@ public final class LocalVideoSidecarManager {
                         "local video generation requires 'uv' on PATH: " + uv.reason());
             }
             if (DAEMON.hasProcess()) DAEMON.stop(); // on another engine, or no longer answering
-            DAEMON.evictOther(model);
             DAEMON.spawn(model);
             DAEMON.awaitHealthy(model);
             return DAEMON.baseUrl();

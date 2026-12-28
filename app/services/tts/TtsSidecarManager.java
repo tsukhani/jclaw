@@ -42,9 +42,9 @@ public final class TtsSidecarManager {
      * or the daemon doesn't become healthy in time.
      */
     public static String ensureRunning() {
-        if (DAEMON.isHealthy(IDENTITY)) return DAEMON.baseUrl();
+        if (DAEMON.isServing(IDENTITY)) return DAEMON.baseUrl();
         return DAEMON.singleFlight(() -> {
-            if (DAEMON.isHealthy(IDENTITY)) return DAEMON.baseUrl();
+            if (DAEMON.isServing(IDENTITY)) return DAEMON.baseUrl();
             var uv = UvProbe.current();
             if (!uv.available()) {
                 throw new TtsException(
@@ -126,7 +126,7 @@ public final class TtsSidecarManager {
     /** Cheap liveness probe for {@code /api/tts/state} — reports whether the
      *  sidecar is already up without spawning it. */
     public static boolean isRunning() {
-        return DAEMON.isHealthy(IDENTITY);
+        return DAEMON.isServing(IDENTITY);
     }
 
     /** Whether <em>this JVM</em> launched a sidecar process. Distinct from

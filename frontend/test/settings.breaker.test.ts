@@ -49,7 +49,7 @@ describe('Settings page — circuit breaker tuning', () => {
     const row = component.find('[data-testid="config-field-llm.breaker.window"]')
     await row.find('button[aria-label="About window"]').trigger('focus')
     await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')?.textContent?.trim())
-      .toBe('How many recent calls the failure and slow-call rates are computed over. 1 to 10,000.'))
+      .toBe('How many recent calls the failure and slow-call rates are computed over. 1 to 10,000, and not below min-calls.'))
     await row.find('button[title="Edit"]').trigger('click')
     await flushPromises()
 

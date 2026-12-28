@@ -1,7 +1,3 @@
-import com.google.gson.JsonParser;
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
-import okhttp3.Request;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -12,15 +8,10 @@ import services.LocalSidecarDaemon;
 import services.UvProbe;
 import services.videogen.LocalVideoSidecarManager;
 import services.videogen.VideoGenerationException;
-import utils.HttpFactories;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
-import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -32,32 +23,12 @@ class LocalVideoSidecarManagerTest extends UnitTest {
     private static final String PORT_KEY = "videogen.local.port";
     private static final String STARTUP_KEY = "videogen.local.startupTimeoutSeconds";
 
-    /** Serves /health for one engine, as serve.py does, and has no other route. */
-    private static final String STAND_IN = """
-            import json, sys
-            from http.server import BaseHTTPRequestHandler, HTTPServer
-
-            class Handler(BaseHTTPRequestHandler):
-                def do_GET(self):
-                    body = json.dumps({"status": "ok", "model": sys.argv[2]}).encode()
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-
-            HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
-            """;
-
-    private HttpServer orphan;
+    private LeftoverSidecar orphan;
     private int port;
-    private final AtomicInteger shutdowns = new AtomicInteger();
-    private final AtomicReference<String> shutdownToken = new AtomicReference<>();
 
     @BeforeEach
     void setup() throws IOException {
-        try (var free = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            port = free.getLocalPort();
-        }
+        port = LeftoverSidecar.freePort();
         ConfigService.set(PORT_KEY, String.valueOf(port));
         ConfigService.set(STARTUP_KEY, "20");
         UvProbe.setForTest(new UvProbe.ProbeResult(true, "forced available in test"));
@@ -66,7 +37,7 @@ class LocalVideoSidecarManagerTest extends UnitTest {
     @AfterEach
     void tearDown() {
         LocalVideoSidecarManager.stop();
-        if (orphan != null) orphan.stop(0);
+        if (orphan != null) orphan.close();
         UvProbe.setForTest(null);
         ConfigService.delete(PORT_KEY);
         ConfigService.delete(STARTUP_KEY);
@@ -80,8 +51,8 @@ class LocalVideoSidecarManagerTest extends UnitTest {
 
         assertEquals("http://127.0.0.1:" + port, baseUrl);
         assertEquals("wan-5b", servedEngine(), "the engine answering once ensureRunning returns");
-        assertEquals(1, shutdowns.get());
-        assertEquals(videoSidecarToken(), shutdownToken.get());
+        assertEquals(1, orphan.shutdowns());
+        assertEquals(videoSidecarToken(), orphan.shutdownToken());
     }
 
     @Test
@@ -93,7 +64,7 @@ class LocalVideoSidecarManagerTest extends UnitTest {
 
         assertEquals("http://127.0.0.1:" + port, baseUrl.get());
         assertEquals(List.of(), launches);
-        assertEquals(0, shutdowns.get());
+        assertEquals(0, orphan.shutdowns());
     }
 
     @Test
@@ -114,7 +85,8 @@ class LocalVideoSidecarManagerTest extends UnitTest {
     void anOrphanThatAcceptsTheShutdownButStaysUpIsNeverUsedUnderTheNewEnginesName() throws Exception {
         startOrphan("ltx", 200, false);
 
-        assertRefused(stillThere());
+        assertRefused("video sidecar on port " + port + " serves 'ltx', not 'wan-5b', and is still finishing its work"
+                + " after it was asked to stop — retry shortly, or stop that process");
     }
 
     @Test
@@ -148,13 +120,13 @@ class LocalVideoSidecarManagerTest extends UnitTest {
 
         assertEquals(message, thrown.get().getMessage());
         assertEquals(List.of(), launches);
-        assertEquals(1, shutdowns.get());
+        assertEquals(1, orphan.shutdowns());
         assertEquals("ltx", servedEngine());
     }
 
     private String ensureRunning(String engine) {
         return LocalSidecarDaemon.callWithLaunchCommandForTest(
-                List.of("python3", "-c", STAND_IN, String.valueOf(port), engine),
+                LeftoverSidecar.launchCommand(port, engine),
                 () -> LocalVideoSidecarManager.ensureRunning(engine));
     }
 
@@ -166,31 +138,11 @@ class LocalVideoSidecarManagerTest extends UnitTest {
     }
 
     private String servedEngine() throws IOException {
-        var request = new Request.Builder().url("http://127.0.0.1:" + port + "/health").build();
-        try (var response = HttpFactories.general().newCall(request).execute()) {
-            return JsonParser.parseString(response.body().string()).getAsJsonObject().get("model").getAsString();
-        }
+        return LeftoverSidecar.servedModel(port);
     }
 
-    /** Answers /health as {@code engine} and /shutdown with {@code shutdownStatus}, then exits if {@code exits}. */
+    /** Answers /shutdown with {@code shutdownStatus}, then exits if {@code exits}. */
     private void startOrphan(String engine, int shutdownStatus, boolean exits) throws IOException {
-        orphan = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
-        orphan.createContext("/health", exchange ->
-                answer(exchange, 200, "{\"status\":\"ok\",\"model\":\"" + engine + "\"}"));
-        orphan.createContext("/shutdown", exchange -> {
-            shutdowns.incrementAndGet();
-            shutdownToken.set(exchange.getRequestHeaders().getFirst(LocalSidecarDaemon.AUTH_HEADER));
-            answer(exchange, shutdownStatus, "{}");
-            if (exits) Thread.ofVirtual().start(() -> orphan.stop(0));
-        });
-        orphan.start();
-    }
-
-    private static void answer(HttpExchange exchange, int status, String json) throws IOException {
-        var body = json.getBytes(StandardCharsets.UTF_8);
-        exchange.sendResponseHeaders(status, body.length);
-        try (var out = exchange.getResponseBody()) {
-            out.write(body);
-        }
+        orphan = new LeftoverSidecar(port, engine, shutdownStatus, exits ? Duration.ZERO : null);
     }
 }

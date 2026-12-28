@@ -184,17 +184,27 @@ const catalogScrapedLabel = computed(() => {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString()
 })
 
-// Catalog, rename and delete writes whose failure is only logged; none reads the error back.
-const { mutate: mutateSkill } = useApiMutation()
+const { mutate, error: mutateError } = useApiMutation()
+
+/** A write whose refusal shows in the banner; the catalog's own, whose dialog covers the banner, call `mutate`. */
+async function mutateSkill<T = unknown>(...args: Parameters<typeof mutate>): Promise<T | null> {
+  const result = await mutate<T>(...args)
+  if (result === null && mutateError.value) showDragError(mutateError.value)
+  return result
+}
 
 // Re-download a static catalog's snapshot from its source, then re-browse.
 const catalogRefreshing = ref(false)
 async function refreshCatalog() {
   if (catalogType.value !== 'static' || catalogRefreshing.value) return
   catalogRefreshing.value = true
-  const refreshed = await mutateSkill('/api/skills/catalog/refresh', { method: 'POST', body: { catalog: selectedCatalog.value } })
+  importMessage.value = null
+  const refreshed = await mutate('/api/skills/catalog/refresh', { method: 'POST', body: { catalog: selectedCatalog.value } })
   // On failure the prior results stay; the user can retry.
-  if (refreshed !== null) {
+  if (refreshed === null) {
+    importMessage.value = `Could not refresh this catalog: ${mutateError.value}`
+  }
+  else {
     catalogResults.value = []
     resetCatalogNav()
     await runCatalogSearch() // re-downloads + re-indexes lazily
@@ -205,6 +215,7 @@ async function refreshCatalog() {
 function selectCatalog(id: string) {
   if (selectedCatalog.value === id) return
   selectedCatalog.value = id
+  importMessage.value = null
   catalogQuery.value = ''
   catalogResults.value = []
   resetCatalogNav()
@@ -259,7 +270,7 @@ const canImport = (s: CatalogSkill) => s.provider === 'mastra' || s.provider ===
 const catalogKey = (s: CatalogSkill) => `${s.provider}/${s.skillId}`
 const importingKey = ref<string | null>(null)
 const importedKeys = ref<Set<string>>(new Set())
-/** A failed catalog import's reason; an import's own warnings are check lines in its row's result. */
+/** Why a catalog import or refresh failed; an import's own warnings are check lines in its row's result. */
 const importMessage = ref<string | null>(null)
 
 const EMPTY_CONVERSION: SkillConversion = { declared: [], valueFiles: [], moved: [], leftOut: [], checks: [], declaresValues: false }
@@ -293,7 +304,7 @@ async function importSkill(s: CatalogSkill) {
   const key = catalogKey(s)
   importingKey.value = key
   importMessage.value = null
-  const res = await mutateSkill<SkillImportResult>(
+  const res = await mutate<SkillImportResult>(
     '/api/skills/catalog/import',
     { method: 'POST', body: { source: s.source, skillId: s.skillId, provider: s.provider, owner: s.owner } },
   )
@@ -309,7 +320,7 @@ async function importSkill(s: CatalogSkill) {
     await refreshSkills() // the new skill appears in the Global Skills panel
     return
   }
-  importMessage.value = `${s.displayName || s.skillId}: ${res?.message || 'import failed'}`
+  importMessage.value = `${s.displayName || s.skillId}: ${res?.message || mutateError.value || 'import failed'}`
   importingKey.value = null
 }
 
@@ -448,7 +459,7 @@ const dragSourceAgentId = ref<number | null>(null)
 const dropTarget = ref<number | null>(null)
 const dropTargetGlobal = ref(false)
 
-// Error banner for drag-drop failures (e.g. missing tools on target agent)
+// Error banner for a failed drop (e.g. missing tools on target agent) or a refused write
 const dragError = ref<string | null>(null)
 let dragErrorTimer: ReturnType<typeof setTimeout> | null = null
 function showDragError(msg: string) {
@@ -863,16 +874,13 @@ function cancelRename() {
 async function commitRename(skill: Skill) {
   const oldName = skill.folderName || skill.name
   const newName = renameValue.value.trim()
-  if (!newName || newName === oldName) {
-    cancelRename()
-    return
-  }
+  // Closed before the request: the field's blur commits too, and would send the rename a second time.
+  cancelRename()
+  if (!newName || newName === oldName) return
   const renamed = await mutateSkill(`/api/skills/${oldName}/rename`, {
     method: 'PUT', body: { newName },
   })
   if (renamed !== null) refreshSkills()
-  renamingSkill.value = null
-  renameValue.value = ''
 }
 
 // --- Skill editing (create / edit form) ---
@@ -1335,6 +1343,7 @@ function totalSkillCount(agentId: number) {
 
     <div
       v-if="dragError"
+      role="alert"
       class="mb-4 px-3 py-2 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs flex items-start justify-between gap-3 shrink-0"
     >
       <span>{{ dragError }}</span>
@@ -2307,6 +2316,7 @@ function totalSkillCount(agentId: number) {
 
           <div
             v-if="importMessage"
+            role="alert"
             class="px-4 py-2 border-t border-border text-xs text-red-700 dark:text-red-400 shrink-0"
           >
             {{ importMessage }}

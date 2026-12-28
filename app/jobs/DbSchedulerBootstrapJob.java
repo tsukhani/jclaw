@@ -74,6 +74,10 @@ public class DbSchedulerBootstrapJob extends ServingStartJob {
 
     private static final Lifecycle LIFECYCLE = new Lifecycle();
 
+    /** How often a running fire says that it is alive; missing this many in a row, it is given up as dead. */
+    public static final Duration HEARTBEAT_INTERVAL = Duration.ofSeconds(30);
+    public static final int MISSED_HEARTBEATS_LIMIT = 4;
+
     public static @Nullable Scheduler scheduler() {
         return LIFECYCLE.current();
     }
@@ -188,8 +192,8 @@ public class DbSchedulerBootstrapJob extends ServingStartJob {
                 // than 2 to mirror the visibility threshold) keeps the
                 // safety margin db-scheduler's authors mandate for the
                 // re-fire path.
-                .heartbeatInterval(Duration.ofSeconds(30))
-                .missedHeartbeatsLimit(4)
+                .heartbeatInterval(HEARTBEAT_INTERVAL)
+                .missedHeartbeatsLimit(MISSED_HEARTBEATS_LIMIT)
                 .executorService(Executors.newVirtualThreadPerTaskExecutor())
                 .enableImmediateExecution()
                 // db-scheduler's JdbcRunner inspects connection.getAutoCommit()

@@ -425,13 +425,13 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
         assertEquals(List.of("/health old"), requestsWhileAwaiting(null));
     }
 
-    /** What reaches a port whose sidecar reports "old" once and then "new", while a start waits for {@code expected}. */
+    /** What reaches a port whose sidecar reports "old" once and then "new", from when a start begins to wait for {@code expected}. */
     private static List<String> requestsWhileAwaiting(String expected) throws Exception {
         var requests = new CopyOnWriteArrayList<String>();
         var awaiting = new AtomicBoolean(false);
         var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/", exchange -> {
-            var model = requests.isEmpty() ? "old" : "new";
+            var model = awaiting.get() && requests.isEmpty() ? "old" : "new";
             if (awaiting.get()) requests.add(exchange.getRequestURI().getPath() + " " + model);
             var body = "{\"status\":\"ok\",\"model\":\"%s\"}".formatted(model).getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, body.length);

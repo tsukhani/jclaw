@@ -83,7 +83,7 @@ class ImpersonatedFetcherTest extends UnitTest {
 
     @Test
     void theProfileIsOperatorPinnable() {
-        // --model carries the profile, and LocalSidecarDaemon.isHealthy(expectedModel)
+        // --model carries the profile, and LocalSidecarDaemon.isServing(model)
         // compares it, so a repin forces a respawn instead of leaving the old
         // fingerprint in service.
         config.delete(FetchSidecarManager.CFG_PROFILE);

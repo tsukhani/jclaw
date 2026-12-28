@@ -472,8 +472,8 @@ Once a provider has been called, its card shows its breaker's state, with **Isol
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `llm.breaker.failure-rate` | 50 | Percent of recent calls that must fail to open the breaker, 1–100. |
-| `llm.breaker.window` | 10 | How many recent calls the failure and slow-call rates are computed over, 1–10,000. A larger value saved before this limit existed counts as 10,000. |
-| `llm.breaker.min-calls` | 3 | Calls needed in the window before a rate is judged at all. Minimum 1. |
+| `llm.breaker.window` | 10 | How many recent calls the failure and slow-call rates are computed over, 1–10,000. A larger value saved before this limit existed counts as 10,000. Not below `llm.breaker.min-calls`. |
+| `llm.breaker.min-calls` | 3 | Calls needed in the window before a rate is judged at all. From 1 to `llm.breaker.window`; a larger value saved before this limit existed counts as the window. |
 | `llm.breaker.consecutive-failures` | 3 | Failures in a row that open the breaker whatever the rate. `0` turns this rule off. |
 | `llm.breaker.wait-seconds` | 60 | Seconds the breaker stays open before letting probe calls through. |
 | `llm.breaker.half-open-probes` | 3 | Probe calls that must all succeed to close the breaker again. Minimum 1. |

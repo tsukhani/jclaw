@@ -72,6 +72,7 @@ public final class LlmResilience {
     public static final String BREAKER_KEY_PREFIX = "llm.breaker.";
 
     private static final String WINDOW_KEY = "llm.breaker.window";
+    private static final String MIN_CALLS_KEY = "llm.breaker.min-calls";
 
     /** Each provider's breaker allocates a byte per call in its window, up front. */
     private static final int MAX_WINDOW = 10_000;
@@ -80,7 +81,7 @@ public final class LlmResilience {
     private static final Map<String, long[]> BREAKER_BOUNDS = Map.of(
             WINDOW_KEY, new long[] {1, MAX_WINDOW},
             "llm.breaker.failure-rate", new long[] {1, 100},
-            "llm.breaker.min-calls", new long[] {1, Integer.MAX_VALUE},
+            MIN_CALLS_KEY, new long[] {1, Integer.MAX_VALUE},
             "llm.breaker.consecutive-failures", new long[] {0, Integer.MAX_VALUE},
             "llm.breaker.wait-seconds", new long[] {0, Integer.MAX_VALUE},
             "llm.breaker.half-open-probes", new long[] {1, Integer.MAX_VALUE},
@@ -103,7 +104,7 @@ public final class LlmResilience {
         try {
             long n = Long.parseLong(value == null ? "" : value.trim());
             if (n >= bounds[0] && n <= bounds[1]) {
-                return null;
+                return pairRejection(key, n);
             }
         } catch (NumberFormatException _) {
             // rejected below
@@ -111,6 +112,26 @@ public final class LlmResilience {
         return bounds[1] == Integer.MAX_VALUE
                 ? "%s must be a whole number of at least %d.".formatted(key, bounds[0])
                 : "%s must be a whole number from %d to %d.".formatted(key, bounds[0], bounds[1]);
+    }
+
+    /** The window holds the latest calls alone, so with a higher min-calls neither rate would ever be judged. */
+    private static @Nullable String pairRejection(String key, long n) {
+        if (key.equals(MIN_CALLS_KEY) && n > window()) {
+            return "%s must be at most %s, which is %d.".formatted(MIN_CALLS_KEY, WINDOW_KEY, window());
+        }
+        if (key.equals(WINDOW_KEY) && n < minCalls()) {
+            return "%s must be at least %s, which is %d. Lower that first."
+                    .formatted(WINDOW_KEY, MIN_CALLS_KEY, minCalls());
+        }
+        return null;
+    }
+
+    private static int window() {
+        return Math.clamp(ConfigService.getInt(WINDOW_KEY, 10), 1, MAX_WINDOW);
+    }
+
+    private static int minCalls() {
+        return ConfigService.getInt(MIN_CALLS_KEY, 3);
     }
 
     /**
@@ -130,7 +151,8 @@ public final class LlmResilience {
      * Breaker tuning from {@code llm.breaker.*}, read where a provider's breaker is first
      * minted ({@link CircuitBreakers#get}) and by {@link #applyConfig} after a settings change.
      * A window outside its bounds, which an install may still hold from a release that accepted
-     * it, counts as the nearer one, since one too large to allocate would fail every call.
+     * it, counts as the nearer one, since one too large to allocate would fail every call, and a
+     * min-calls above the window counts as the window.
      *
      * <p>The slow-call rule reaches only the streaming path: {@link #guard} reports through
      * {@link CircuitBreaker#recordSuccess()}, which carries no duration and is never slow.
@@ -141,9 +163,9 @@ public final class LlmResilience {
      */
     public static CircuitBreaker.Config config() {
         return CircuitBreaker.Config.of(
-                        Math.clamp(ConfigService.getInt(WINDOW_KEY, 10), 1, MAX_WINDOW),
+                        window(),
                         ConfigService.getInt("llm.breaker.failure-rate", 50) / 100.0,
-                        ConfigService.getInt("llm.breaker.min-calls", 3),
+                        Math.min(minCalls(), window()),
                         ConfigService.getLong("llm.breaker.wait-seconds", 60) * 1000L)
                 .withHalfOpenPermits(ConfigService.getInt("llm.breaker.half-open-probes", 3))
                 .withSlowCalls(ConfigService.getLong("llm.breaker.stall-seconds", 30) * 1000L,

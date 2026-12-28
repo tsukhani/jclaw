@@ -234,6 +234,8 @@ public final class LocalSidecarDaemon {
      * so a facade can pass an explicit value (or null to force no token —
      * the ASR sidecar's weights are ungated and need none). Invoke inside
      * {@link #singleFlight(Supplier)} so only one spawn runs on the fixed port at a time.
+     * A sidecar on the port that serves another model is asked to stop first, and has stopped
+     * answering before the launch.
      */
     public void spawn(@Nullable String model, @Nullable String hfToken) {
         if (System.currentTimeMillis() < spawnFailedUntil) {
@@ -242,6 +244,11 @@ public final class LocalSidecarDaemon {
             alertStartFailed(cooldown);
             throw cfg.fail().apply(cooldown, null);
         }
+        long genAtLaunch = stopGeneration;
+        // Outside the try: a sidecar that is still busy is no failed start, so it begins no cooldown.
+        if (model != null) evictOther(model);
+        // The eviction can wait 5 s, and spawnNow reads the generation only after it.
+        if (stopGeneration != genAtLaunch) throw startupCanceled();
         try {
             spawnNow(model, hfToken);
             spawnFailedUntil = 0;
@@ -297,6 +304,10 @@ public final class LocalSidecarDaemon {
     }
 
     private void spawnNow(@Nullable String model, @Nullable String hfToken) {
+        // JCLAW-830: snapshot the stop generation before launching, and before the reap below, which can
+        // wait too. If stop() bumps it from here on, the publish below aborts and kills the orphan so
+        // stop()'s "no running process" intent holds.
+        long genAtLaunch = stopGeneration;
         var sidecarDir = new File(Play.applicationPath, cfg.sidecarSubdir());
         var serve = new File(sidecarDir, SERVE_SCRIPT);
         if (!serve.isFile()) {
@@ -311,10 +322,6 @@ public final class LocalSidecarDaemon {
                 "--model", model,
                 "--cache-dir", cacheDir(),
                 "--idle-timeout-min", String.valueOf(idleMin));
-        // JCLAW-830: snapshot the stop generation before launching. If stop()
-        // bumps it while the child is starting, the publish below aborts and
-        // kills the orphan so stop()'s "no running process" intent holds.
-        long genAtLaunch = stopGeneration;
 
         Process proc;
         try {
@@ -584,34 +591,14 @@ public final class LocalSidecarDaemon {
 
     /** Cheap liveness check: GET /health with a short per-call deadline. */
     public boolean isHealthy() {
-        return isHealthy(null);
+        return isServing(null);
     }
 
     /**
-     * As {@link #isHealthy()}, additionally validating sidecar IDENTITY
-     * (JCLAW-637): a sidecar that survived a JVM crash is adopted by the
-     * restarted JVM via this fast path, and if the configured model changed
-     * between runs the orphan would serve the OLD model while the cache
-     * fingerprints results with the NEW name — mislabeled entries surviving
-     * the very model bump the fingerprint exists to invalidate. On mismatch
-     * the orphan is evicted via POST /shutdown (no Process handle exists
-     * for an adopted process) and this reports unhealthy so the caller
-     * respawns with the right model.
-     */
-    public boolean isHealthy(@Nullable String expectedModel) {
-        var health = healthBody();
-        if (health == null) return false;
-        var other = otherModel(health, expectedModel);
-        if (other == null) return started();
-        Logger.warn("%s: adopted sidecar serves model '%s' but config wants '%s' — evicting",
-                cfg.displayName(), other, expectedModel);
-        evict();
-        return false;
-    }
-
-    /**
-     * As {@link #isHealthy(String)}, but leaves a sidecar serving another model running, so it is safe outside
-     * {@link #singleFlight(Supplier)}, where an eviction could end the sidecar another caller is starting.
+     * As {@link #isHealthy()}, and that it serves {@code model} (JCLAW-637): a sidecar that survived a JVM crash is
+     * adopted by the restarted JVM, and one on an earlier model would have its results cached under the new model's
+     * name. It leaves that sidecar running, so it is safe outside {@link #singleFlight(Supplier)}, where an eviction
+     * could end the sidecar another caller is starting; {@link #spawn(String, String)} replaces it.
      */
     public boolean isServing(@Nullable String model) {
         var health = healthBody();
@@ -619,10 +606,10 @@ public final class LocalSidecarDaemon {
     }
 
     /**
-     * Ask a sidecar that serves a model other than {@code model}, and that this JVM holds no handle to, to shut down,
-     * and return once it no longer answers. Throws, leaving it running, when it is busy with a job (409), has no
-     * {@code /shutdown} route or stays up, so a job for {@code model} never reaches it. Invoke inside
-     * {@link #singleFlight(Supplier)}, ahead of the spawn.
+     * Ask a sidecar that serves a model other than {@code model} to shut down, and return once it no longer answers.
+     * Throws, leaving it running, when it is busy with a job (409), has no {@code /shutdown} route or goes on
+     * answering, as one that finishes its work first does, so a job for {@code model} never reaches it. Invoke inside
+     * {@link #singleFlight(Supplier)}.
      */
     public void evictOther(String model) {
         var health = healthBody();
@@ -639,6 +626,10 @@ public final class LocalSidecarDaemon {
         // does not stop the next sidecar from binding it.
         boolean asked = status == 200 || status == NO_ANSWER;
         if (asked && pollUntil(EVICT_RELEASE_MS, () -> healthBody() == null)) return;
+        if (status == 200) {
+            throw cfg.fail().apply(("%s on port %d serves '%s', not '%s', and is still finishing its work after it was "
+                    + "asked to stop — retry shortly, or stop that process").formatted(cfg.displayName(), port(), other, model), null);
+        }
         throw cfg.fail().apply(("%s on port %d serves '%s', not '%s', and did not stop when asked — stop that process, "
                 + "or retry once its idle timeout has ended it").formatted(cfg.displayName(), port(), other, model), null);
     }

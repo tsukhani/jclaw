@@ -2448,7 +2448,7 @@ const groupedProviders = computed(() => {
           fallback="10"
           :min="1"
           :max="10000"
-          tip="How many recent calls the failure and slow-call rates are computed over. 1 to 10,000."
+          tip="How many recent calls the failure and slow-call rates are computed over. 1 to 10,000, and not below min-calls."
         />
         <SettingsConfigField
           config-key="llm.breaker.min-calls"
@@ -2456,7 +2456,7 @@ const groupedProviders = computed(() => {
           kind="number"
           fallback="3"
           :min="1"
-          tip="Calls needed in the window before a rate is judged at all. Minimum 1."
+          tip="Calls needed in the window before a rate is judged at all. 1 up to the window."
         />
         <SettingsConfigField
           config-key="llm.breaker.consecutive-failures"

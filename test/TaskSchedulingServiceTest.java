@@ -13,6 +13,7 @@ import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.EventLogger;
 import services.TaskExecutionHandler;
+import services.TaskRunRegistry;
 import services.TaskSchedulingService;
 import services.TaskSchedulingServiceTestHooks;
 import utils.AppClock;
@@ -220,13 +221,18 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
         stub.rescheduleExecutingTimes.set(5);
         var task = persistTask(Task.Type.CRON, null, "0 0 9 * * *");
         persistRun(task, TaskRun.Status.RUNNING, Instant.now().minusSeconds(60));
+        assertTrue(TaskRunRegistry.tryClaimTask(task.id), "as its fire does before it opens the run");
 
-        outsideTx(() -> TaskSchedulingService.runNow(task.id));
+        try {
+            outsideTx(() -> TaskSchedulingService.runNow(task.id));
 
-        // Past the 1 s a retry would come after the first try.
-        AwaitFixture.await().during(Duration.ofMillis(1_500)).atMost(Duration.ofSeconds(5))
-                .failFast("a retry came while a run was in flight", () -> stub.reschedules.size() > 1)
-                .untilAsserted(() -> assertEquals(1, stub.reschedules.size()));
+            // Past the 1 s a retry would come after the first try.
+            AwaitFixture.await().during(Duration.ofMillis(1_500)).atMost(Duration.ofSeconds(5))
+                    .failFast("a retry came while a run was in flight", () -> stub.reschedules.size() > 1)
+                    .untilAsserted(() -> assertEquals(1, stub.reschedules.size()));
+        } finally {
+            TaskRunRegistry.releaseTask(task.id);
+        }
     }
 
     @Test
@@ -245,6 +251,54 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
                 .failFast("a retry fired after a run had started", () -> stub.reschedules.size() > 1)
                 .untilAsserted(() -> assertEquals(1, stub.reschedules.size(),
                         "the run the finishing execution opened answers the request"));
+    }
+
+    /** The scheduler gives a dead run up 120 s after its last heartbeat, and looks for one only every 60 s. */
+    @Test
+    void runNowAfterACrashFiresOnceTheSchedulerGivesUpTheDeadRun() {
+        TaskSchedulingServiceTestHooks.setRunNowRetryDelay(Duration.ofMillis(1));
+        stub.rescheduleExecutingTimes.set(180);
+        var task = persistTask(Task.Type.CRON, null, "0 0 9 * * *");
+        persistRun(task, TaskRun.Status.FAILED, Instant.now().minusSeconds(60));
+
+        outsideTx(() -> TaskSchedulingService.runNow(task.id));
+
+        AwaitFixture.await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> assertEquals(181,
+                stub.reschedules.size(), "180 tries a second apart, then the one that fires it"));
+    }
+
+    @Test
+    void runNowBeforeACrashedRunIsClosedDoesNotTakeItForARunInFlight() {
+        TaskSchedulingServiceTestHooks.setRunNowRetryDelay(Duration.ofMillis(1));
+        stub.rescheduleExecutingTimes.set(2);
+        var task = persistTask(Task.Type.CRON, null, "0 0 9 * * *");
+        // RUNNING, but no fire of the task is live in this JVM: a stopped one left it.
+        persistRun(task, TaskRun.Status.RUNNING, Instant.now().minusSeconds(60));
+
+        outsideTx(() -> TaskSchedulingService.runNow(task.id));
+
+        var id = task.id.toString();
+        AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> assertEquals(List.of(id, id, id), rescheduledIds()));
+    }
+
+    @Test
+    void runNowThatGivesUpSaysThatTheRunWillNotHappen() {
+        TaskSchedulingServiceTestHooks.setRunNowRetryDelay(Duration.ofMillis(1));
+        stub.rescheduleExecutingTimes.set(Integer.MAX_VALUE);
+        var task = persistTask(Task.Type.CRON, null, "0 0 9 * * *");
+        persistRun(task, TaskRun.Status.COMPLETED, Instant.now().minusSeconds(60));
+        var expected = "Task id %d run-now: its last fire had still not ended after 240 s, so it will not run now; run it again later"
+                .formatted(task.id);
+
+        EventLogger.captureMatchingForTest(
+                e -> e.message().startsWith("Task id %d run-now: its last fire".formatted(task.id)),
+                warnings -> {
+                    outsideTx(() -> TaskSchedulingService.runNow(task.id));
+                    AwaitFixture.await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> assertEquals(
+                            List.of(expected), warnings.stream().map(EventLogger.Captured::message).toList()));
+                });
+        assertEquals(241, stub.reschedules.size());
     }
 
     // === Helpers ===

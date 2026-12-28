@@ -39,9 +39,9 @@ public final class AsrSidecarManager {
      * missing, or the daemon doesn't become healthy in time.
      */
     public static String ensureRunning() {
-        if (DAEMON.isHealthy(IDENTITY)) return DAEMON.baseUrl();
+        if (DAEMON.isServing(IDENTITY)) return DAEMON.baseUrl();
         return DAEMON.singleFlight(() -> {
-            if (DAEMON.isHealthy(IDENTITY)) return DAEMON.baseUrl();
+            if (DAEMON.isServing(IDENTITY)) return DAEMON.baseUrl();
             var uv = UvProbe.current();
             if (!uv.available()) {
                 throw new TranscriptionException(

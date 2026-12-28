@@ -2,6 +2,8 @@ package services;
 
 import com.github.kagkarlsson.scheduler.SchedulerClient;
 
+import java.time.Duration;
+
 /**
  * Package-internal access shim used only by tests
  * to inject a recording stub
@@ -34,10 +36,16 @@ public final class TaskSchedulingServiceTestHooks {
         TaskSchedulingService.setSchedulerClientSupplierForTest(() -> client);
     }
 
+    /** Have a run-now that finds the task's last fire unfinished try again after {@code delay}, not after a second. */
+    public static void setRunNowRetryDelay(Duration delay) {
+        TaskSchedulingService.setRunNowRetryDelayForTest(delay);
+    }
+
     /**
-     * Restore the production supplier ({@code DbSchedulerBootstrapJob.scheduler()}).
+     * Restore the production supplier ({@code DbSchedulerBootstrapJob.scheduler()}) and retry delay.
      */
     public static void reset() {
         TaskSchedulingService.setSchedulerClientSupplierForTest(null);
+        TaskSchedulingService.setRunNowRetryDelayForTest(null);
     }
 }

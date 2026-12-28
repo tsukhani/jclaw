@@ -15,7 +15,7 @@ okhttp-jvm the rest of jclaw runs on.
 Protocol (--host defaults to 127.0.0.1; the server binds whatever it is given):
   GET  /health   -> 200 {status, model, curl_cffi, profile_supported, reason}
                     "model" is the impersonation profile, so the JVM's
-                    isHealthy(expectedModel) respawns when an operator repins it.
+                    isServing(model) check respawns when an operator repins it.
   GET  /capability-> 200 {kind, runnable, profile, profileKnown, profileCount, reason}
   (CLI) --probe  -> the same capability JSON on stdout, one-shot, no server
   POST /fetch {url, pins?, headers?, profile?, timeoutMs?, maxBytes?, proxy?}

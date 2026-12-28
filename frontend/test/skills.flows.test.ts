@@ -631,6 +631,112 @@ describe('Skills page — inline rename flow', () => {
   })
 })
 
+describe('Skills page — a write JClaw refuses', () => {
+  function refuse(path: string, method: 'PUT' | 'DELETE' | 'POST', status: number, message: string) {
+    return registerEndpoint(path, {
+      method,
+      handler: (event) => {
+        setResponseStatus(event, status)
+        return { code: 'refused', message }
+      },
+    })
+  }
+
+  async function codeReviewRow() {
+    setupApi()
+    const component = await mountSuspended(Skills)
+    await flushPromises()
+    const row = component.findAll('.group').find(r => r.text().includes('code-review'))!
+    return { component, row }
+  }
+
+  it('says why a skill was not renamed, and keeps its name', async () => {
+    const off = refuse('/api/skills/code-review/rename', 'PUT', 409, 'A skill with folder name \'docs-writer\' already exists')
+    try {
+      const { component, row } = await codeReviewRow()
+      await row.find('span.font-mono').trigger('dblclick')
+      await flushPromises()
+      const input = row.find<HTMLInputElement>('input[aria-label="Rename skill code-review"]')
+      await input.setValue('docs-writer')
+      await input.trigger('keydown.enter')
+
+      await vi.waitFor(() => expect(component.find('[role="alert"]').text())
+        .toContain('A skill with folder name \'docs-writer\' already exists'))
+      expect(row.find('span.font-mono').text()).toBe('code-review')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('sends one rename when the field loses focus while the first is on its way', async () => {
+    let renames = 0
+    const off = registerEndpoint('/api/skills/code-review/rename', {
+      method: 'PUT',
+      handler: () => {
+        renames++
+        return { status: 'ok' }
+      },
+    })
+    try {
+      const { row } = await codeReviewRow()
+      await row.find('span.font-mono').trigger('dblclick')
+      await flushPromises()
+      const input = row.find<HTMLInputElement>('input[aria-label="Rename skill code-review"]')
+      await input.setValue('reviewer')
+      const enter = input.trigger('keydown.enter')
+      const blur = input.trigger('blur')
+      await Promise.all([enter, blur])
+
+      await vi.waitFor(() => expect(renames).toBeGreaterThan(0))
+      await flushPromises()
+      expect(renames).toBe(1)
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('says why a skill was not deleted, and keeps it listed', async () => {
+    const off = refuse('/api/skills/code-review', 'DELETE', 403, 'The code-review skill is a built-in skill and cannot be deleted.')
+    try {
+      const { component, row } = await codeReviewRow()
+      await row.find('button[title="Delete skill"]').trigger('click')
+
+      await vi.waitFor(() => expect(component.find('[role="alert"]').text())
+        .toContain('The code-review skill is a built-in skill and cannot be deleted.'))
+      expect(component.find('[data-tour="global-skills"]').text()).toContain('code-review')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('says why a promotion was not taken', async () => {
+    const off = refuse('/api/skills/promote', 'POST', 404, 'Skill \'my-notes\' not found in agent workspace')
+    try {
+      const { component } = await codeReviewRow()
+      // The drop handler is driven directly: this case is about its failure path, not drag plumbing.
+      const vm = component.vm as unknown as {
+        dragging: { name: string, folderName: string } | null
+        dragSource: string | null
+        dragSourceAgentId: number | null
+        onGlobalSectionDrop: (e: Event) => Promise<void>
+      }
+      vm.dragging = { name: 'my-notes', folderName: 'my-notes' }
+      vm.dragSource = 'agent'
+      vm.dragSourceAgentId = 1
+      await vm.onGlobalSectionDrop(new Event('drop'))
+
+      await vi.waitFor(() => expect(component.find('[role="alert"]').text())
+        .toContain('Skill \'my-notes\' not found in agent workspace'))
+    }
+    finally {
+      off()
+    }
+  })
+})
+
 describe('Skills page — a failed re-enable on drop (JCLAW-1221)', () => {
   it('says why the skill was not switched back on', async () => {
     setupApi({ agentSkills: { 1: [], 2: [{ name: 'web-search', folderName: 'web-search', enabled: false, version: '1.0.0' }] } })
@@ -834,6 +940,74 @@ describe('Skills page — import a skill zip', () => {
     await vi.waitFor(() => expect(component.text())
       .toContain('evil.zip: the zip holds a path outside its folder: ../evil.txt'))
     expect(component.text()).not.toContain('Imported')
+  })
+})
+
+describe('Skills page — a catalog write JClaw refuses', () => {
+  async function openCatalogWith(skills: object[]) {
+    registerEndpoint('/api/skills/catalogs', () => [{ id: 'mastra', displayName: 'Mastra (GitHub)', type: 'static' }])
+    registerEndpoint('/api/skills/catalog/search', () => ({
+      ready: true, results: skills, total: skills.length, page: 0, pageSize: 20, nextCursor: null, facets: [],
+      catalogSize: skills.length, scrapedAt: null,
+    }))
+    setupApi()
+    const component = await mountSuspended(Skills)
+    await flushPromises()
+    await component.findAll('button').find(b => b.text().includes('Browse catalog'))!.trigger('click')
+    return component
+  }
+
+  function refusePost(path: string, message: string) {
+    return registerEndpoint(path, {
+      method: 'POST',
+      handler: (event) => {
+        setResponseStatus(event, 502)
+        return { code: 'refused', message }
+      },
+    })
+  }
+
+  const alerts = () => Array.from(document.querySelectorAll('[role="alert"]')).map(el => (el.textContent ?? '').trim())
+
+  it('says in the dialog why a skill was not imported', async () => {
+    const off = refusePost('/api/skills/catalog/import', 'GitHub answered 403: the rate limit is used up')
+    try {
+      await openCatalogWith([{
+        skillId: 'canvas-design', displayName: 'canvas-design', source: 'anthropics/skills', owner: 'anthropics',
+        repo: 'skills', url: 'https://github.com/anthropics/skills', installs: 10, category: 'Design', provider: 'mastra',
+      }])
+      const importButton = () => Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'))
+        .find(b => (b.textContent ?? '').trim() === 'Import')
+      await vi.waitFor(() => expect(importButton()).toBeTruthy())
+      importButton()!.click()
+
+      await vi.waitFor(() => expect(alerts()).toEqual(['canvas-design: GitHub answered 403: the rate limit is used up']))
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('says in the dialog why a catalog was not refreshed', async () => {
+    const off = refusePost('/api/skills/catalog/refresh', 'The catalog could not be downloaded')
+    try {
+      const component = await openCatalogWith([])
+      const vm = component.vm as unknown as {
+        catalogType: string
+        refreshCatalog: () => Promise<void>
+        selectCatalog: (id: string) => void
+      }
+      await vi.waitFor(() => expect(vm.catalogType).toBe('static'))
+      await vm.refreshCatalog()
+
+      await vi.waitFor(() => expect(alerts()).toEqual(['Could not refresh this catalog: The catalog could not be downloaded']))
+
+      vm.selectCatalog('clawhub')
+      await vi.waitFor(() => expect(alerts(), 'the reason belongs to the catalog left behind').toEqual([]))
+    }
+    finally {
+      off()
+    }
   })
 })
 

@@ -128,7 +128,7 @@ class SidecarStartAlertsTest extends UnitTest {
         try {
             var timedOut = sentNaming(() -> startFailing(slow, STAYS_UP));
             up.set(true);
-            var fastPath = sentNaming(() -> assertTrue(slow.isHealthy("test-model"), "the fast path finds it up"));
+            var fastPath = sentNaming(() -> assertTrue(slow.isServing("test-model"), "the fast path finds it up"));
             var after = sentNaming(() -> {
                 assertTrue(slow.isHealthy(), "a second check ends no outage");
                 startFailing(missing, STAYS_UP);

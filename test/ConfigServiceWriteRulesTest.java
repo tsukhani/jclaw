@@ -32,6 +32,7 @@ import tools.jev.JevSettings;
 import tools.scrape.WebScrapeSettings;
 import utils.SsrfGuard;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 
 /**
@@ -376,6 +377,38 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
         for (var key : List.of("verification.enabled", "memory.decay.enabled", "provider.jclaw1135.local",
                 "search.jclaw1135.enabled")) {
             for (var value : List.of("true", "FALSE", " true ", "", " ")) assertAccepted(key, value);
+        }
+    }
+
+    @Test
+    void aBooleanKeyIsStoredTrimmedAndInLowerCase() {
+        var key = "verification.enabled";
+        var before = ConfigService.entry(key);
+        try {
+            for (var write : List.of(List.of(" TRUE ", "true"), List.of("False", "false"), List.of("true", "true"),
+                    List.of("  ", ""))) {
+                assertNull(ConfigService.setWithSideEffects(key, write.getFirst()));
+                assertEquals(write.getLast(), ConfigService.entry(key).value(), () -> "stored from '" + write.getFirst() + "'");
+                assertEquals(write.getLast(), ConfigService.get(key), () -> "read back from '" + write.getFirst() + "'");
+            }
+        } finally {
+            if (before == null) ConfigService.delete(key);
+            else ConfigService.set(key, before.value());
+        }
+    }
+
+    @Test
+    void aNewProvidersBooleansAreStoredTrimmedAndInLowerCaseAndItsNameAsTyped() {
+        var prefix = "provider.jf1661-new.";
+        var rows = new LinkedHashMap<String, String>();
+        rows.put(prefix + "displayName", "TRUE");
+        rows.put(prefix + "local", " True");
+        try {
+            assertTrue(ConfigService.setAllIfNoneUnder(prefix, rows));
+            assertEquals("true", ConfigService.entry(prefix + "local").value());
+            assertEquals("TRUE", ConfigService.entry(prefix + "displayName").value());
+        } finally {
+            rows.keySet().forEach(ConfigService::delete);
         }
     }
 

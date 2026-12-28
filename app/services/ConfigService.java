@@ -71,6 +71,7 @@ import java.time.LocalDate;
 import java.time.Month;
 import java.time.format.DateTimeParseException;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -344,12 +345,24 @@ public final class ConfigService {
             return rejection;
         }
 
-        set(key, value);
+        var stored = normalized(key, value);
+        set(key, stored);
 
         for (var effect : SIDE_EFFECTS) {
-            effect.apply(key, value);
+            effect.apply(key, stored);
         }
         return null;
+    }
+
+    /**
+     * {@code value} as a write to {@code key} stores it: a boolean key's true or false trimmed and in lower case, since
+     * some of its readers compare it with exactly {@code true}. A row stored before this rule is left as it is, or an
+     * upgrade could switch on a setting, such as {@code shell.bypassAllowlist}, that has read as off.
+     */
+    public static String normalized(String key, String value) {
+        if (ConfigKeyCatalog.booleanLine(key) == null) return value;
+        var v = value.trim().toLowerCase(Locale.ROOT);
+        return v.isEmpty() || v.equals("true") || v.equals("false") ? v : value;
     }
 
     /**
@@ -361,11 +374,13 @@ public final class ConfigService {
      * @return whether the rows were stored
      */
     public static boolean setAllIfNoneUnder(String prefix, SequencedMap<String, String> rows) {
+        var toStore = new LinkedHashMap<String, String>();
+        rows.forEach((key, value) -> toStore.put(key, normalized(key, value)));
         boolean stored;
         try {
             stored = Tx.inOwnTransaction(() -> {
                 if (!entriesUnder(prefix).isEmpty()) return false;
-                rows.forEach(ConfigService::set);
+                toStore.forEach(ConfigService::set);
                 return true;
             });
         } catch (PersistenceException e) {
@@ -373,7 +388,7 @@ public final class ConfigService {
             stored = false;
         }
         // Some effects read and write through the caller's transaction, and a caller need not hold one.
-        if (stored) Tx.run(() -> rows.forEach((key, value) -> SIDE_EFFECTS.forEach(effect -> effect.apply(key, value))));
+        if (stored) Tx.run(() -> toStore.forEach((key, value) -> SIDE_EFFECTS.forEach(effect -> effect.apply(key, value))));
         return stored;
     }
 
@@ -383,7 +398,9 @@ public final class ConfigService {
      *
      * @return the 403 message, or {@code null} when the write may proceed
      */
-    public static @Nullable String rejectionFor(String key, String value) {
+    public static @Nullable String rejectionFor(String key, String typed) {
+        // Each rule judges the value that would be stored, not one that turns into another on the way in.
+        var value = normalized(key, typed);
         var rejection = guardRejection(key, value);
         if (rejection != null) {
             return rejection;

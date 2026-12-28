@@ -167,7 +167,7 @@ public class ApiConfigController extends Controller {
         ModelChoiceLog.settingsChanged(List.of(key), choiceBefore);
 
         renderJSON(gson.toJson(new ConfigSaveResponse(
-                key, ConfigService.maskValue(key, value), "ok")));
+                key, ConfigService.maskValue(key, ConfigService.normalized(key, value)), "ok")));
     }
 
     @SuppressWarnings("java:S2259")

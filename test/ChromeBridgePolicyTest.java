@@ -251,6 +251,19 @@ class ChromeBridgePolicyTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aPrivilegeKeyTypedInCapitalsIsJudgedAndStoredAsPlainTrue() {
+        var main = Agent.findByName(Agent.MAIN_AGENT_NAME);
+        if (main == null) main = AgentService.create(Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1");
+        var key = ChromeBridgePolicy.key(main.name, ChromeBridgePolicy.CLICK_WITHOUT_APPROVAL);
+        var othersKey = ChromeBridgePolicy.key(saved().name, ChromeBridgePolicy.CLICK_WITHOUT_APPROVAL);
+
+        assertNull(ConfigService.setWithSideEffects(key, " TRUE "));
+        assertEquals("true", ConfigService.get(key));
+        assertEquals(MAIN_ONLY, ConfigService.setWithSideEffects(othersKey, " TRUE "));
+        assertNull(ConfigService.get(othersKey));
+    }
+
+    @Test
     void deletingAnAgentRemovesItsAllowlist() {
         var agent = saved();
         var key = ChromeBridgePolicy.key(agent.name, ChromeBridgePolicy.ALLOWED_SITES);

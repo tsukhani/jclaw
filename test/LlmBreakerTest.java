@@ -317,7 +317,7 @@ class LlmBreakerTest extends UnitTest {
         var config = withKeys(Map.of(
                 "llm.breaker.window", "13",
                 "llm.breaker.failure-rate", "97",
-                "llm.breaker.min-calls", "999",
+                "llm.breaker.min-calls", "12",
                 "llm.breaker.wait-seconds", "7",
                 "llm.breaker.half-open-probes", "5",
                 "llm.breaker.stall-seconds", "11",
@@ -326,7 +326,7 @@ class LlmBreakerTest extends UnitTest {
 
         assertEquals(13, config.windowSize());
         assertEquals(0.97, config.failureRateThreshold(), 1e-9);
-        assertEquals(999, config.minVolume());
+        assertEquals(12, config.minVolume());
         assertEquals(7_000L, config.cooldownMillis());
         assertEquals(5, config.halfOpenPermits());
         assertEquals(11_000L, config.slowCallDurationMillis());
@@ -414,6 +414,54 @@ class LlmBreakerTest extends UnitTest {
             var breaker = LlmResilience.breakerFor(name);
             assertEquals(10_000, breaker.config().windowSize());
             assertEquals(1, breaker.stats().samples());
+        } finally {
+            forget(name);
+        }
+    }
+
+    @Test
+    void minCallsAboveTheWindowAreRefusedOnWrite() {
+        assertNull(LlmResilience.rejectionFor("llm.breaker.min-calls", "10"), "the window's default");
+        assertEquals("llm.breaker.min-calls must be at most llm.breaker.window, which is 10.",
+                ConfigService.setWithSideEffects("llm.breaker.min-calls", "11"));
+        assertNull(ConfigService.get("llm.breaker.min-calls"), "a refused value is not stored");
+
+        withKeys(Map.of("llm.breaker.window", "20"), () -> {
+            assertNull(LlmResilience.rejectionFor("llm.breaker.min-calls", "20"));
+            assertEquals("llm.breaker.min-calls must be at most llm.breaker.window, which is 20.",
+                    LlmResilience.rejectionFor("llm.breaker.min-calls", "21"));
+            return null;
+        });
+    }
+
+    @Test
+    void aWindowBelowMinCallsIsRefusedOnWrite() {
+        assertNull(LlmResilience.rejectionFor("llm.breaker.window", "3"), "the default of min-calls");
+        assertEquals("llm.breaker.window must be at least llm.breaker.min-calls, which is 3. Lower that first.",
+                ConfigService.setWithSideEffects("llm.breaker.window", "2"));
+        assertNull(ConfigService.get("llm.breaker.window"), "a refused value is not stored");
+
+        withKeys(Map.of("llm.breaker.min-calls", "7"), () -> {
+            assertNull(LlmResilience.rejectionFor("llm.breaker.window", "7"));
+            assertEquals("llm.breaker.window must be at least llm.breaker.min-calls, which is 7. Lower that first.",
+                    LlmResilience.rejectionFor("llm.breaker.window", "6"));
+            return null;
+        });
+    }
+
+    @Test
+    void aStoredMinCallsAboveTheWindowStillLetsTheFailureRateOpenTheBreaker() {
+        var name = "jf1661-min-above-window";
+        try {
+            withKeys(Map.of("llm.breaker.window", "4", "llm.breaker.min-calls", "999",
+                    "llm.breaker.consecutive-failures", "0"), () -> LlmResilience.breakerFor(name));
+            var breaker = LlmResilience.breakerFor(name);
+
+            IntStream.range(0, 3).forEach(_ -> breaker.recordFailure());
+            assertEquals(CircuitBreaker.State.CLOSED, breaker.state(), "the window is not full yet");
+            breaker.recordFailure();
+            assertEquals(CircuitBreaker.State.OPEN, breaker.state());
+            assertEquals(CircuitBreaker.Reason.FAILURE_RATE, breaker.stats().reason());
         } finally {
             forget(name);
         }

@@ -154,6 +154,16 @@ class ApiConfigControllerTest extends FunctionalTest {
         assertEquals("true", ConfigService.entry("verification.enabled").value());
     }
 
+    @Test
+    void aSwitchSavedInCapitalsWithSpacesIsStoredAndAnsweredAsPlainTrue() {
+        login();
+        var resp = POST("/api/config", "application/json",
+                "{\"key\":\"verification.enabled\",\"value\":\" TRUE \"}");
+        assertIsOk(resp);
+        assertEquals("true", JsonParser.parseString(getContent(resp)).getAsJsonObject().get("value").getAsString());
+        assertEquals("true", ConfigService.entry("verification.enabled").value());
+    }
+
     /** A row an earlier release stored reads as it did, and saving it again says what the key takes. */
     @Test
     void aStoredSwitchThatReadsAsOffIsRefusedWhenSavedAgainAndCanStillBeCleared() {

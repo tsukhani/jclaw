@@ -19,7 +19,7 @@ import java.io.File;
 public final class FetchSidecarManager {
 
     /** {@code --model} carries the impersonation profile. That is not a pun on the slot:
-     *  {@link LocalSidecarDaemon#isHealthy(String)} compares the running sidecar's
+     *  {@link LocalSidecarDaemon#isServing(String)} compares the running sidecar's
      *  reported model against config, so repinning the profile forces a respawn instead
      *  of silently leaving the old fingerprint in service. */
     private static final String DEFAULT_PROFILE = "chrome";
@@ -57,9 +57,9 @@ public final class FetchSidecarManager {
     /** Base URL of a healthy sidecar, spawning it if needed. Single-flight (JCLAW-830). */
     public static String ensureRunning() {
         var profile = profile();
-        if (DAEMON.isHealthy(profile)) return DAEMON.baseUrl();
+        if (DAEMON.isServing(profile)) return DAEMON.baseUrl();
         return DAEMON.singleFlight(() -> {
-            if (DAEMON.isHealthy(profile)) return DAEMON.baseUrl();
+            if (DAEMON.isServing(profile)) return DAEMON.baseUrl();
             var uv = UvProbe.current();
             if (!uv.available()) {
                 throw new ScrapeSidecarException(

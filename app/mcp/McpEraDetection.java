@@ -56,7 +56,7 @@ public final class McpEraDetection {
             try {
                 handshake = connected(clients.create(McpClient.Opening.INITIALIZE));
             } catch (McpException e) {
-                if (retry.switchOnSuccess()) throw e;
+                if (retry.switchOnSuccess() || !refusedTheVersion(e)) throw e;
                 var versions = new LinkedHashSet<>(retry.supportedVersions());
                 versions.addAll(e.supportedVersions());
                 throw new McpException(("MCP server '%s' shares no protocol version with JClaw: it offers %s,"
@@ -67,6 +67,10 @@ public final class McpEraDetection {
             }
             return new Opened(handshake, retry.switchOnSuccess() ? retry.reason() : null, first.offersModern());
         }
+    }
+
+    private static boolean refusedTheVersion(McpException e) {
+        return Objects.equals(e.code(), McpClient.UNSUPPORTED_PROTOCOL_VERSION) || !e.supportedVersions().isEmpty();
     }
 
     /** {@link McpClient#connect()} closes its transport on a failure; this closes the client too. */

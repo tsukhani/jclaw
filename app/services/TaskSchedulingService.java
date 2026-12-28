@@ -79,7 +79,13 @@ public final class TaskSchedulingService {
 
     private static final String PARAM_TASK_ID = "taskId";
     private static final Duration RUN_NOW_RETRY_DELAY = Duration.ofSeconds(1);
-    private static final int RUN_NOW_RETRY_ATTEMPTS = 120;
+    private static volatile @Nullable Duration runNowRetryDelayForTest;
+    // db-scheduler looks for dead executions every second heartbeat, so one a crash left is given up within this. The
+    // minute more covers the scheduler's own start, which waits for the MCP servers.
+    private static final Duration DEAD_FIRE_GIVEN_UP = DbSchedulerBootstrapJob.HEARTBEAT_INTERVAL
+            .multipliedBy(DbSchedulerBootstrapJob.MISSED_HEARTBEATS_LIMIT + 2L);
+    private static final int RUN_NOW_RETRY_ATTEMPTS =
+            (int) DEAD_FIRE_GIVEN_UP.plusMinutes(1).dividedBy(RUN_NOW_RETRY_DELAY);
     // A platform thread, so a burst of retries parks no virtual thread on a timed wait (JDK-8373224).
     private static final ScheduledExecutorService RUN_NOW_RETRY = Executors.newSingleThreadScheduledExecutor(r -> {
         var t = new Thread(r, "task-run-now-retry");
@@ -111,6 +117,11 @@ public final class TaskSchedulingService {
         clientSupplier = supplier != null
                 ? supplier
                 : DbSchedulerBootstrapJob::scheduler;
+    }
+
+    /** Test-only: how long a run-now retry waits, in place of a second; null puts the second back. */
+    static void setRunNowRetryDelayForTest(@Nullable Duration delay) {
+        runNowRetryDelayForTest = delay;
     }
 
     /**
@@ -186,8 +197,9 @@ public final class TaskSchedulingService {
      *       throws {@code TaskInstanceCurrentlyExecutingException}. While a
      *       run is in flight, or one has started since the request, we log
      *       and no-op: that is the fire the operator wanted. When the last
-     *       run has already closed and its execution is only delivering, we
-     *       retry each second, for up to two minutes, until it ends.</li>
+     *       run has already closed and its execution is only delivering, or a
+     *       crash left the execution, we retry each second, for up to four
+     *       minutes, until it ends or the scheduler gives it up.</li>
      *   <li>The row is gone — common after a one-shot Task COMPLETED
      *       (OnCompleteRemove dropped it), a Task was CANCELLED, or a LOST
      *       Task's row went through {@link #forceRemoveStaleRow}.
@@ -229,15 +241,16 @@ public final class TaskSchedulingService {
                                 .formatted(taskId));
                 return;
             }
-            // The last fire's run has closed but its execution is still delivering: fire when it ends.
+            // The last fire is still delivering, or a crash left it and the scheduler has yet to give it up: fire then.
             if (attempt >= RUN_NOW_RETRY_ATTEMPTS) {
                 EventLogger.warn("task", null, null,
-                        "Task id %d run-now: its last fire was still finishing after %d s; not rescheduling"
+                        "Task id %d run-now: its last fire had still not ended after %d s, so it will not run now; run it again later"
                                 .formatted(taskId, RUN_NOW_RETRY_ATTEMPTS * RUN_NOW_RETRY_DELAY.toSeconds()));
                 return;
             }
+            var shortened = runNowRetryDelayForTest;
             RUN_NOW_RETRY.schedule(() -> retryFireNow(client, taskId, task, requestedAt, attempt + 1),
-                    RUN_NOW_RETRY_DELAY.toMillis(), TimeUnit.MILLISECONDS);
+                    (shortened != null ? shortened : RUN_NOW_RETRY_DELAY).toMillis(), TimeUnit.MILLISECONDS);
             return;
         } catch (TaskInstanceNotFoundException _) {
             // Row was removed (terminal one-shot completion, cancel, etc.)
@@ -272,8 +285,12 @@ public final class TaskSchedulingService {
     }
 
     private static boolean aRunAnswers(Long taskId, Instant requestedAt) {
-        return Tx.run(() -> TaskRun.count("task.id = ?1 AND (status = ?2 OR startedAt >= ?3)",
-                taskId, TaskRun.Status.RUNNING, requestedAt)) > 0;
+        // A fire claims its task before it opens its run, so a RUNNING run with no claim is one a crash left.
+        boolean live = TaskRunRegistry.isTaskActive(taskId);
+        return Tx.run(() -> live
+                ? TaskRun.count("task.id = ?1 AND (status = ?2 OR startedAt >= ?3)",
+                        taskId, TaskRun.Status.RUNNING, requestedAt)
+                : TaskRun.count("task.id = ?1 AND startedAt >= ?2", taskId, requestedAt)) > 0;
     }
 
     /**
