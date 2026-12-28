@@ -87,9 +87,9 @@ OUT OF SCOPE — another audit owns these; do not report them here:
   built outside utils.HttpFactories), idempotency and delivery guarantees, dual writes, cache invalidation,
   staleness and stampedes, DB locking and lost updates, query plans and indexes, read/write amplification, tail
   latency, tracing and log correlation.
-- /quality: mechanical residue — comment trimming, spelling, inline fully-qualified names, one-line idiom rewrites
-  (var, isBlank/strip, getFirst/getLast, Stream.toList, _ for an unused binding), provably dead code, unused
-  dependencies.
+- /quality: mechanical residue — comment trimming, spelling, one-line idiom rewrites (var, isBlank/strip,
+  getFirst/getLast, Stream.toList, _ for an unused binding), provably dead code, unused dependencies. An inline
+  fully-qualified name is the compile's: Error Prone fails one an import could replace.
 - /vulnhunt: security. Frontend, test/ and Groovy views are not reviewed.
 `
 

@@ -197,7 +197,7 @@ OUT OF SCOPE — another audit owns these; do not report them here:
   queries, collections or caches that grow without bound or never evict, resource leaks (unclosed streams,
   responses, executors; listeners or ThreadLocals never removed), blocking calls on hot paths as CPU cost,
   redundant allocation, algorithmic complexity, missed memoization, JVM lock contention, virtual-thread hazards.
-- /quality: mechanical residue (comments, spelling, inline names, one-line idiom rewrites, dead code, unused deps).
+- /quality: mechanical residue (comments, spelling, one-line idiom rewrites, dead code, unused deps).
 - /vulnhunt: security. /loadtest-audit: measured numbers — this audit reads code and never measures; mark a
   question that needs a number as needs-measurement and say how to measure it.
 `

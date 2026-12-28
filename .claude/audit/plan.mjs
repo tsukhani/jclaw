@@ -37,7 +37,9 @@ async function openIssues() {
 }
 
 // An issue names a file by path, or by a class name with two or more capitals: a bare Agent, Task or Config names
-// a model nearly every story mentions, and would tie each issue to every unit.
+// a model nearly every story mentions, and would tie each issue to every unit. An audit story's provenance line does
+// the same: it lists the audit's whole scope, 124 files for the run of 2026-12-15.
+const PROVENANCE = /^_Found by \/[\w-]+ on .*$/gm
 async function knownIssues() {
   const byClass = new Map()
   for (const f of lines(git(['ls-files', '--', 'app'])).filter(auditable)) {
@@ -46,7 +48,7 @@ async function knownIssues() {
   }
   const { issues, total } = await openIssues()
   const known = issues.map((i) => {
-    const text = `${i.fields.summary}\n${i.fields.description || ''}`
+    const text = `${i.fields.summary}\n${(i.fields.description || '').replace(PROVENANCE, '')}`
     const files = new Set((text.match(/\bapp\/[\w/]+\.java\b/g) || []).filter((f) => byClass.has(basename(f, '.java'))))
     for (const t of new Set(text.match(/\b[A-Z][A-Za-z0-9]*\b/g) || [])) {
       if ((t.match(/[A-Z]/g) || []).length >= 2) for (const f of byClass.get(t) || []) files.add(f)

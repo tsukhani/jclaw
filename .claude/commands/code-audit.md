@@ -16,7 +16,7 @@ Answer one question: **where is `app/`'s Java structurally weak or needlessly ex
 | OOP/OOD, SOLID, GRASP, DRY, encapsulation, naming, Java 25 type structure (records, sealed hierarchies, pattern switches) | **this command** |
 | What one code path costs: N+1 and per-iteration queries, state that grows without bound, resource leaks, blocking on hot paths, redundant allocation, algorithmic cost, missed memoization, JVM lock contention, virtual-thread hazards | **this command** |
 | Timeouts, retries, breakers, bulkheads, backpressure, rate limits, pool sizing, idempotency, delivery, dual writes, cache correctness, DB locking, query plans and indexes, tail latency, tracing | `/resilience-audit` |
-| Comment, spelling, inline-name and one-line idiom residue; provably dead code; unused deps — and applying those fixes | `/quality` |
+| Comment, spelling and one-line idiom residue; provably dead code; unused deps — and applying those fixes | `/quality` |
 | Security | `/vulnhunt` |
 | Measured heap and latency under load | `/loadtest-audit` |
 | Estimating the filed stories and placing them in sprints | `/backlog-grooming` |
