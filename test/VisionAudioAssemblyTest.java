@@ -263,6 +263,38 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
                 + "\" — use that path with the documents or filesystem tools]", fileTurnText(MediaAccess.ALL));
     }
 
+    /** The agent may move or delete a picture with the tools its path is given for. */
+    @Test
+    void aPictureNoLongerInTheWorkspaceIsNamedMissingAndTheOthersAreStillSent() throws Exception {
+        var gone = persistAttachment("gone.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1, 2, 3});
+        var kept = persistAttachment("kept.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{4, 5, 6});
+        Files.delete(AttachmentService.resolveOnDisk(gone));
+
+        var parts = (List<?>) VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), true, true,
+                MediaAccess.ALL).content();
+
+        assertEquals(List.of(
+                Map.of("type", "text", "text", "what's in these?\n[The image sent here as \"" + workspacePath(gone)
+                        + "\" is no longer in your workspace, so you cannot see it]\n[The image above is in your workspace at \""
+                        + workspacePath(kept) + "\" — use that path with the printer, documents or filesystem tools]"),
+                Map.of("type", "image_url", "image_url", Map.of("url", AttachmentService.readAsDataUrl(kept)))), parts);
+    }
+
+    @Test
+    void aMessageThatWasOnlyAPictureStillSaysSomethingOnceThePictureIsDeleted() throws Exception {
+        var gone = persistAttachment("gone.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1, 2, 3});
+        message.content = "";
+        message.save();
+        assertTrue(AttachmentService.markDeleted(gone));
+        Files.deleteIfExists(AttachmentService.resolveOnDisk(gone));
+
+        assertEquals(List.of(
+                Map.of("type", "text", "text", "\n[The image sent here as \"" + workspacePath(gone)
+                        + "\" is no longer in your workspace, so you cannot see it]")),
+                VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), true, true, MediaAccess.ALL)
+                        .content());
+    }
+
     @Test
     void nativelyCarriedMediaStillGetsItsWorkspacePath() throws Exception {
         // The caption and transcript blocks carry the path, and neither runs when the

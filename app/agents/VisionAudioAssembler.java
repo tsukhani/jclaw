@@ -22,6 +22,7 @@ import services.transcription.PendingTranscripts;
 import services.video.VideoUnderstandingDispatcher;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -397,8 +398,10 @@ public final class VisionAudioAssembler {
         // suppressed exactly when the model can consume that medium itself. A spoken
         // utterance's WAV dies with its voice session, so naming it would cite a path
         // that is about to vanish.
-        var mediaPaths = collectMediaPathNotes(atts, supportsAudio && !(text.isBlank() && inVoiceSession(msg)),
-                supportsVision, access);
+        var media = new ArrayList<Map<String, Object>>();
+        var missingImages = addMediaParts(media, atts, supportsAudio, supportsVision);
+        var mediaPaths = collectMediaPathNotes(atts, missingImages,
+                supportsAudio && !(text.isBlank() && inVoiceSession(msg)), supportsVision, access);
         var combinedText = text + fileNotes + transcriptBlocks + captionBlocks + mediaPaths;
         STORED_TEXT.put(combinedText, text.length());
 
@@ -406,7 +409,7 @@ public final class VisionAudioAssembler {
         if (!combinedText.isBlank()) {
             parts.add(Map.of("type", "text", "text", combinedText));
         }
-        addMediaParts(parts, atts, supportsAudio, supportsVision);
+        parts.addAll(media);
         var message = new ChatMessage(MessageRole.USER.value, parts, null, null, null);
         if (msg.id != null && carriesMedia(message)) {
             WITH_MEDIA.put(message, new WithMedia(msg.id, imageIdsOf(atts), supportsVision, audioIdsOf(atts),
@@ -637,12 +640,18 @@ public final class VisionAudioAssembler {
      * UUID, so the path itself is safe.
      *
      * <p>A turn with no tool that opens files gets the path alone, which the owner's can still hand to a subagent. A
-     * file deleted from the workspace keeps its row, and gets no note.
+     * file deleted from the workspace keeps its row, and gets no note, but for one of {@code missingImages}: without a
+     * word on it, a message that was only that picture would be sent empty.
      */
-    private static String collectMediaPathNotes(List<MessageAttachment> atts, boolean includeAudio,
-                                                boolean includeImage, MediaAccess access) {
+    private static String collectMediaPathNotes(List<MessageAttachment> atts, List<MessageAttachment> missingImages,
+                                                boolean includeAudio, boolean includeImage, MediaAccess access) {
         var notes = new StringBuilder();
         for (var a : atts) {
+            if (missingImages.contains(a)) {
+                notes.append("\n[The image sent here as \"").append(AttachmentService.workspaceRelativePath(a))
+                        .append("\" is no longer in your workspace, so you cannot see it]");
+                continue;
+            }
             if (a.deleted) continue;
             String file;
             String tools;
@@ -712,10 +721,13 @@ public final class VisionAudioAssembler {
      * model supports vision (else the image rode as a caption text block via
      * {@link #collectCaptionBlocks}), plus {@code input_audio} parts for every
      * audio attachment when the active model supports audio.
+     *
+     * @return the images left out because their file can't be read
      */
-    private static void addMediaParts(List<Map<String, Object>> parts,
-                                      List<MessageAttachment> atts,
-                                      boolean supportsAudio, boolean supportsVision) {
+    private static List<MessageAttachment> addMediaParts(List<Map<String, Object>> parts,
+                                                         List<MessageAttachment> atts,
+                                                         boolean supportsAudio, boolean supportsVision) {
+        var missingImages = new ArrayList<MessageAttachment>();
         for (var a : atts) {
             if (a.isImage() && supportsVision) {
                 try {
@@ -725,6 +737,11 @@ public final class VisionAudioAssembler {
                 } catch (WorkspaceFiles.WorkspaceRefusedException e) {
                     Logger.warn("VisionAudioAssembler: image part skipped for %s (%s)",
                             a.uuid, e.getMessage());
+                } catch (UncheckedIOException | SecurityException e) {
+                    // The agent can move or delete the file, and every later turn builds this message again.
+                    Logger.warn("VisionAudioAssembler: image part skipped for %s (%s)",
+                            a.uuid, e.getMessage());
+                    missingImages.add(a);
                 }
             } else if (a.isAudio() && supportsAudio) {
                 // JCLAW-654 follow-up: NEVER ship raw PCM — a multi-minute
@@ -743,6 +760,7 @@ public final class VisionAudioAssembler {
                 }
             }
         }
+        return missingImages;
     }
 
     /**

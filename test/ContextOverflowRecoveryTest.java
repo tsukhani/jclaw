@@ -12,6 +12,7 @@ import agents.TurnModel;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
 import agents.VisionAudioAssembler;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -61,7 +62,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -1381,37 +1381,47 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aFirstStreamedRoundWhosePictureFileIsGoneNeverReachesTheFallbackAndIsResentTrimmedToThePrimary()
-            throws Exception {
+    void aChatWhoseEarlierPictureWasDeletedStillAnswers() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, text("Still here."));
+        var convo = seededConversation(persistAgent(
+                register("primary", primary, ",\"supportsVision\":true,\"supportsAudio\":true"), null));
+        Files.delete(attachPictureAndVoiceNoteToTheOldestQuestion(convo));
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("Still here.", harness.completed.get());
+        assertEquals(List.of("primary"), calls);
+        assertEquals(List.of("text", "input_audio"), firstQuestionParts(primary.bodies.getFirst()));
+    }
+
+    @Test
+    void aFirstStreamedRoundWhosePictureFileIsGoneTellsTheFallbackThePictureIsMissing() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var picture = new AtomicReference<Path>();
-        var primary = serve("primary", calls, () -> delete(picture.get()), refusal(), text("Answer after trimming."));
-        var secondary = serve("fallback", calls, text("never sent"));
+        var primary = serve("primary", calls, () -> delete(picture.get()), refusal(), text("never sent"));
+        var secondary = serve("fallback", calls, text("The fallback answered."));
         var primaryName = register("primary", primary, ",\"supportsVision\":true,\"supportsAudio\":true");
         // A fallback that takes the picture but not the voice note beside it is sent that question rebuilt, which
         // reads the picture's file again.
         var fallbackName = register("fallback", secondary, ",\"supportsVision\":true");
         var convo = seededConversation(persistAgent(primaryName, fallbackName));
         picture.set(attachPictureAndVoiceNoteToTheOldestQuestion(convo));
-        var notBuilt = "The request for %s / %s could not be built, so it is not asked: Failed to read attachment bytes: %s"
-                .formatted(fallbackName, MODEL, picture.get());
 
-        var turn = new AtomicReference<Harness>();
-        var builds = EventLogger.captureMatchingForTest(e -> e.message().startsWith("The request for " + fallbackName),
-                _ -> {
-                    turn.set(stream(convo));
-                    AwaitFixture.await().atMost(Duration.ofSeconds(60)).until(() -> turn.get().terminated.getCount() == 0);
-                });
+        var harness = stream(convo);
 
-        var harness = turn.get();
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
         assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
-        assertEquals("Answer after trimming.", harness.completed.get());
+        assertEquals("The fallback answered.", harness.completed.get());
+        assertEquals(List.of("primary", "fallback"), calls);
         assertEquals(List.of("text", "image_url", "input_audio"), firstQuestionParts(primary.bodies.getFirst()));
-        assertEquals(List.of(notBuilt, notBuilt), builds.stream().map(EventLogger.Captured::message).toList(),
-                "the call's failover and then the recovery each fail to build the fallback's request");
-        assertEquals(List.of("primary", "primary"), calls, "the fallback is never asked");
-        assertEquals(List.of("assistant:" + SHORT_ANSWER, "user:" + CURRENT, CLOCK),
-                sentAfterSystem(primary.bodies.get(1)));
+        assertEquals(List.of("text"), firstQuestionParts(secondary.bodies.getFirst()));
+        assertEquals(List.of("[The image sent here as \"attachments/" + convo.id + "/" + picture.get().getFileName()
+                + "\" is no longer in your workspace, so you cannot see it]"),
+                firstQuestion(secondary.bodies.getFirst()).get(0).getAsJsonObject().get("text").getAsString().lines()
+                        .filter(line -> line.startsWith("[The image")).toList());
     }
 
     @Test
@@ -2373,12 +2383,16 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     /** The types of the parts the request's first user message carried. */
     private static List<String> firstQuestionParts(String body) {
+        return firstQuestion(body).asList().stream()
+                .map(part -> part.getAsJsonObject().get("type").getAsString()).toList();
+    }
+
+    private static JsonArray firstQuestion(String body) {
         var question = JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages").asList().stream()
                 .map(JsonElement::getAsJsonObject)
                 .filter(m -> MessageRole.USER.value.equals(m.get("role").getAsString()))
                 .findFirst().orElseThrow(() -> new AssertionError("the request sent no user message: " + body));
-        return question.getAsJsonArray("content").asList().stream()
-                .map(part -> part.getAsJsonObject().get("type").getAsString()).toList();
+        return question.getAsJsonArray("content");
     }
 
     /**
