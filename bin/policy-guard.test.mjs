@@ -35,7 +35,7 @@ const DAEMON = "/usr/bin/java -Xmx2g -XX:MaxMetaspaceSize=512m --add-opens=java.
   + "gradle-daemon-main-9.9.4.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.9.4";
 const refused = (rule) => ({ rule, reason: REASONS[rule] });
 
-// The renovate cleanup as .claude/commands/renovate.md step 12 runs it; deploy.md step 7 uses <REL>.
+// The renovate cleanup as .claude/commands/renovate.md step 12 runs it.
 const RENOVATE_CLEANUP = `/usr/bin/git fetch -q origin --prune
 /usr/bin/git branch -r --list 'origin/renovate/*' | sed 's|^ *origin/||' |
   while read -r b; do /usr/bin/git merge-base --is-ancestor "origin/$b" HEAD && echo "$b"; done |
@@ -1299,6 +1299,32 @@ test("main's commit goes to its own branch on origin alone, without the local te
     strictEqual(held("github"), "");
     strictEqual(git(work, "push", "origin", `:refs/heads/main-build/${sha}`).status, 0);
     strictEqual(held("origin"), "");
+  });
+});
+
+test("/deploy's clean-up deletes the Renovate and main-build branches its release contains, and no other", () => {
+  const step = readFileSync(join(ROOT, ".claude", "commands", "deploy.md"), "utf8")
+    .match(/```bash\n(\s*\/usr\/bin\/git fetch -q origin --prune\n[\s\S]*?)\n\s*```/)[1];
+  inScratchRepo(({ scratch, work, git, env }) => {
+    const head = () => git(work, "rev-parse", "HEAD").stdout.trim();
+    const landed = head();
+    git(work, "commit", "-q", "--allow-empty", "-m", "Release v0.0.1");
+    const release = head();
+    git(work, "commit", "-q", "--allow-empty", "-m", "feat: after the release");
+    const later = head();
+    const origin = (...args) => git(scratch, "--git-dir=origin.git", ...args);
+    origin("fetch", "-q", work, "main:main");
+    const branches = { "feature": landed, [`main-build/${landed}`]: landed, [`main-build/${later}`]: later,
+      "renovate/pending": later, "renovate/shipped": landed };
+    for (const [name, sha] of Object.entries(branches)) origin("branch", name, sha);
+    const held = () => origin("for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.trim().split("\n").sort();
+    deepStrictEqual(held(), [...Object.keys(branches), "main"].sort());
+
+    const command = step.replaceAll("<REL>", release);
+    strictEqual(commandVerdict(command, ctx()), null);
+    const run = spawnSync("bash", ["-c", command], { cwd: work, env, encoding: "utf8" });
+    strictEqual(run.status, 0, run.stderr);
+    deepStrictEqual(held(), ["feature", "main", `main-build/${later}`, "renovate/pending"]);
   });
 });
 
