@@ -4805,7 +4805,7 @@ public final class HarnessSandbox {
          * The folder of JClaw's program, or of the Java it runs on, that {@code writeRoot} leads into, or to a folder that
          * holds it, through a link, or null. An agent's workspace is no part of the program.
          */
-        private @Nullable Path programFolderLinkedTo(Allowance writeRoot) {
+        private static @Nullable Path programFolderLinkedTo(Allowance writeRoot) {
             if (!writeRoot.linked()) return null;
             var real = writeRoot.real();
             var workspaces = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
