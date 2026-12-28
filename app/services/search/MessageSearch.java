@@ -7,8 +7,7 @@ import play.db.jpa.JPA;
 import services.EventLogger;
 
 import java.io.IOException;
-import java.util.Comparator;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 
@@ -94,16 +93,13 @@ public final class MessageSearch {
     public static List<TaskRunMessage> searchForAgent(String query, long agentId, int limit) throws IOException {
         var ids = searchIds(LuceneIndexer.Scope.TASK_RUN_MESSAGE, query, AGENT_SEARCH_CANDIDATES);
         if (ids.isEmpty()) return List.of();
-        var rank = new HashMap<Long, Integer>();
-        for (int i = 0; i < ids.size(); i++) rank.putIfAbsent(ids.get(i), i);
-        return JPA.em().createQuery("SELECT m FROM TaskRunMessage m "
-                                + "WHERE m.id IN :ids AND m.taskRun.task.agent.id = :agentId", TaskRunMessage.class)
+        var own = new HashSet<>(JPA.em().createQuery("SELECT m.id FROM TaskRunMessage m "
+                                + "WHERE m.id IN :ids AND m.taskRun.task.agent.id = :agentId", Long.class)
                 .setParameter("ids", ids)
                 .setParameter("agentId", agentId)
-                .getResultList().stream()
-                .sorted(Comparator.comparing(m -> rank.getOrDefault(m.id, Integer.MAX_VALUE)))
-                .limit(limit)
-                .toList();
+                .getResultList());
+        return DirectLuceneMessageSearchRepository.taskRunMessagesInOrder(
+                ids.stream().filter(own::contains).distinct().limit(limit).toList());
     }
 
     /**

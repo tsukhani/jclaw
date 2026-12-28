@@ -68,7 +68,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
     public List<TaskRunMessage> search(String query, int limit) throws IOException {
         var ids = searchIds(LuceneIndexer.Scope.TASK_RUN_MESSAGE, query, limit);
         if (ids.isEmpty()) return List.of();
-        return hydrateTaskRunMessagesInOrder(ids);
+        return taskRunMessagesInOrder(ids);
     }
 
     /** {@inheritDoc} */
@@ -331,10 +331,12 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
         return n;
     }
 
-    private static List<TaskRunMessage> hydrateTaskRunMessagesInOrder(List<Long> ids) {
-        // Bulk-fetch JPA rows, then re-order to match Lucene's relevance ranking.
+    /** The rows of {@code ids}, each with its run and task, in the order Lucene ranked them. */
+    static List<TaskRunMessage> taskRunMessagesInOrder(List<Long> ids) {
+        if (ids.isEmpty()) return List.of();
         var rows = Tx.run(() -> JPA.em()
-                .createQuery("SELECT m FROM TaskRunMessage m WHERE m.id IN :ids", TaskRunMessage.class)
+                .createQuery("SELECT m FROM TaskRunMessage m JOIN FETCH m.taskRun r JOIN FETCH r.task "
+                        + "WHERE m.id IN :ids", TaskRunMessage.class)
                 .setParameter("ids", ids)
                 .getResultList());
         var byId = HashMap.<Long, TaskRunMessage>newHashMap(rows.size());

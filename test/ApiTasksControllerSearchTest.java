@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Functional HTTP tests for {@code GET /api/task-runs/search} (JCLAW-294
@@ -197,6 +198,20 @@ class ApiTasksControllerSearchTest extends FunctionalTest {
         assertEquals(List.of("zephyr one", "zephyr three", "zephyr two"),
                 agentSnippets(theirs, "zephyr").stream().sorted().toList());
         assertEquals(4, snippets("zephyr").size(), "the operator searches every agent's transcripts");
+    }
+
+    @Test
+    void anAgentsSearchLoadsTheRowsOfItsPageAlone() {
+        var agent = seedAgent("search-page-loads");
+        var task = seedTask(agent, "page-loads-task");
+        IntStream.range(0, 5).forEach(i -> seedTranscript(task, "zephyr run " + i));
+
+        var messages = EntityFetches.of(TaskRunMessage.class, () -> agentSnippets(agent, "zephyr&limit=2"));
+        var runs = EntityFetches.of(TaskRun.class, () -> agentSnippets(agent, "zephyr&limit=2"));
+
+        assertEquals(2, messages.result().size());
+        assertEquals(2, messages.loads());
+        assertEquals(0, runs.fetches(), "each hit's run comes with it");
     }
 
     /** The snippets {@code agentId} gets for {@code query}, sent as jclaw_api sends it. */
