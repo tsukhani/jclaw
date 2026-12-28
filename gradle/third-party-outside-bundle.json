@@ -189,8 +189,8 @@
       }
     },
     "playwright": {
-      "read": "2026-12-25",
-      "driver": "1.66.0",
+      "read": "2026-12-28",
+      "driver": "1.66.1",
       "revision": "1013",
       "cachedBuildsRead": [
         {
