@@ -92,10 +92,8 @@ public final class BackgroundCompletion {
         if (!NOTICE_KINDS.contains(messageKind)) {
             throw new IllegalArgumentException("Not a background completion's message kind: " + messageKind);
         }
-        var message = ConversationService.appendMessage(conversation, MessageRole.USER, content, null, null, null);
-        message.messageKind = messageKind;
-        message.metadata = metadata;
-        message.save();
+        var message = ConversationService.appendUserMessage(conversation, content, null, null,
+                new Message.Kind(messageKind, metadata));
         // Before the commit, so no turn reads the row before its own does.
         HELD.compute(conversation.id, (_, ids) -> with(ids, message.id));
         ConversationTurnStream.rowsSaved(conversation.id);

@@ -448,6 +448,14 @@ public final class ConversationService {
                                           @Nullable String toolCalls, @Nullable String toolResults,
                                           @Nullable String usageJson, @Nullable String reasoning,
                                           @Nullable Instant receivedAt) {
+        var msg = unsaved(role, content, toolCalls, toolResults, usageJson, reasoning);
+        msg.receivedAt = receivedAt;
+        return append(conversation, msg);
+    }
+
+    /** A row for {@link #append}: set every other column first, since a second save writes and indexes it again. */
+    private static Message unsaved(MessageRole role, @Nullable String content, @Nullable String toolCalls,
+                                   @Nullable String toolResults, @Nullable String usageJson, @Nullable String reasoning) {
         var msg = new Message();
         msg.role = role.value;
         msg.content = content;
@@ -455,8 +463,7 @@ public final class ConversationService {
         msg.toolResults = toolResults;
         msg.usageJson = usageJson;
         msg.reasoning = reasoning;
-        msg.receivedAt = receivedAt;
-        return append(conversation, msg);
+        return msg;
     }
 
     /** Save {@code msg}, filled in but for its conversation, as {@code conversation}'s newest row. */
@@ -944,12 +951,17 @@ public final class ConversationService {
     public static Message appendAssistantMessage(Conversation conversation, @Nullable String content,
                                                    @Nullable String toolCalls, @Nullable String usageJson, @Nullable String reasoning,
                                                    boolean truncated) {
-        var msg = appendMessage(conversation, MessageRole.ASSISTANT, content, toolCalls, null, usageJson, reasoning);
-        if (truncated) {
-            msg.truncated = true;
-            msg.save();
-        }
-        return msg;
+        var msg = unsaved(MessageRole.ASSISTANT, content, toolCalls, null, usageJson, reasoning);
+        msg.truncated = truncated;
+        return append(conversation, msg);
+    }
+
+    /** One tool call's assistant row; {@code roundText} is what the model wrote in the round, on its first call only. */
+    public static Message appendToolCallRow(Conversation conversation, @Nullable String content,
+                                            @Nullable String toolCalls, @Nullable String roundText) {
+        var msg = unsaved(MessageRole.ASSISTANT, content, toolCalls, null, null, null);
+        msg.roundText = roundText;
+        return append(conversation, msg);
     }
 
     public static Message appendToolResult(Conversation conversation, String toolCallId, String result) {
@@ -971,12 +983,9 @@ public final class ConversationService {
      */
     public static Message appendToolResult(Conversation conversation, @Nullable String toolCallId,
                                             String result, @Nullable String structuredJson) {
-        var msg = appendMessage(conversation, MessageRole.TOOL, result, null, toolCallId, null);
-        if (structuredJson != null) {
-            msg.toolResultStructured = structuredJson;
-            msg.save();
-        }
-        return msg;
+        var msg = unsaved(MessageRole.TOOL, result, null, toolCallId, null, null);
+        msg.toolResultStructured = structuredJson;
+        return append(conversation, msg);
     }
 
     /**
@@ -1151,13 +1160,12 @@ public final class ConversationService {
             if (conversation == null || !isUnanswered(conversation)) return null;
             var kept = ChannelType.WEB.value.equals(conversation.channelType) ? shown : ConversationTurnStream.Unsaved.NONE;
             var reply = kept.reply().stripTrailing();
-            var msg = appendMessage(conversation, MessageRole.ASSISTANT,
+            var msg = unsaved(MessageRole.ASSISTANT,
                     reply.isBlank() ? STOP_MARKER_CONTENT : closeOpenFence(reply) + "\n\n" + STOPPED_REPLY_NOTE,
                     null, null, null,
                     kept.reasoning().isBlank() ? null : kept.reasoning());
             msg.messageKind = MESSAGE_KIND_STOP_MARKER;
-            msg.save();
-            return msg.id;
+            return append(conversation, msg).id;
         });
     }
 

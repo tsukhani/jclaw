@@ -7,7 +7,6 @@ import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
 import models.Message;
-import models.MessageRole;
 import models.SubagentRun;
 import org.jspecify.annotations.Nullable;
 import services.ConversationService;
@@ -328,17 +327,11 @@ public class ConversationSendTool implements ToolRegistry.Tool {
         return GsonHolder.GSON.toJson(payload, Map.class);
     }
 
-    /** Append a USER-role message via the shared bookkeeping path, then
-     *  stamp {@link Message#messageKind} + metadata in a follow-up save.
-     *  Same pattern as {@link ConversationService#appendAssistantMessage}'s
-     *  truncated-flag overload. */
+    /** Append a USER-role message of {@link #MESSAGE_KIND} and tell the conversation's open views. */
     private static Message stampAsSubagentSend(Conversation conv, String message,
                                                 Map<String, Object> metadata) {
-        var msg = ConversationService.appendMessage(conv, MessageRole.USER, message,
-                null, null, null);
-        msg.messageKind = MESSAGE_KIND;
-        msg.metadata = GsonHolder.GSON.toJson(metadata, Map.class);
-        msg.save();
+        var msg = ConversationService.appendUserMessage(conv, message, null, null,
+                new Message.Kind(MESSAGE_KIND, GsonHolder.GSON.toJson(metadata, Map.class)));
         // The row is the other side's, so no turn's frames there carry it.
         ConversationTurnStream.rowsSaved(conv.id);
         return msg;

@@ -690,10 +690,9 @@ public final class WorkspaceFiles {
 
     // Asked of the directory's owner: a subagent shares its root's workspace, so its own flag says nothing.
     private static boolean ownedByServiceAgent(String agentName) {
-        var ownerName = resolveWorkspaceOwnerName(agentName);
         return Tx.run(() -> {
-            var owner = Agent.findByName(ownerName);
-            return owner != null && owner.serviceAgent;
+            Agent agent = Agent.find("name = ?1", agentName).first();
+            return agent != null && workspaceOwner(agent).serviceAgent;
         });
     }
 
@@ -702,6 +701,7 @@ public final class WorkspaceFiles {
      * disk, is what keeps USER.md and BOOTSTRAP.md from being read: a delete can fail, this cannot.
      */
     public static boolean ownedByServiceAgent(Agent agent) {
+        // Read again for a subagent: a run holds the agent it started with, and its root can turn service meanwhile.
         return agent.parentAgent == null ? agent.serviceAgent : ownedByServiceAgent(agent.name);
     }
 

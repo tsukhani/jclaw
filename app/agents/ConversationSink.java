@@ -299,7 +299,7 @@ public class ConversationSink implements AgentExecutionSink {
             warnSkipped(ASSISTANT);
             return List.of();
         }
-        var msg = appendToolCallRow(managed, content, toolCalls, roundText);
+        var msg = ConversationService.appendToolCallRow(managed, content, toolCalls, roundText);
         // JCLAW-228/562: inline every tool-produced attachment on the ONE assistant turn that
         // carried the call, and return the rows so the runner can push them onto the live SSE
         // tool_call frame.
@@ -320,7 +320,7 @@ public class ConversationSink implements AgentExecutionSink {
             warnSkipped(ASSISTANT);
             return null;
         }
-        var msg = appendToolCallRow(managed, content, toolCalls, roundText);
+        var msg = ConversationService.appendToolCallRow(managed, content, toolCalls, roundText);
         if (videoJob == null || videoJob.jobId() == null) {
             return null;
         }
@@ -336,16 +336,6 @@ public class ConversationSink implements AgentExecutionSink {
         // on the live SSE tool_call frame (which starts the frontend's progress poll).
         return AttachmentService.createGeneratedVideoPlaceholder(
                 managed.agent, msg, videoJob.jobId(), videoJob.generationMetadata());
-    }
-
-    private static Message appendToolCallRow(Conversation managed, @Nullable String content,
-                                             @Nullable String toolCalls, @Nullable String roundText) {
-        var msg = ConversationService.appendAssistantMessage(managed, content, toolCalls);
-        if (roundText != null) {
-            msg.roundText = roundText;
-            msg.save();
-        }
-        return msg;
     }
 
     @Override

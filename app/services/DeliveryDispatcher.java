@@ -9,7 +9,7 @@ import models.Agent;
 import models.ChannelType;
 import models.Conversation;
 import models.DeliveredMessage;
-import models.MessageRole;
+import models.Message;
 import models.SlackBinding;
 import models.Task;
 import models.TelegramBinding;
@@ -476,11 +476,8 @@ public final class DeliveryDispatcher {
         metadata.put("source", outsideText ? "message_tool" : OWN_TEXT_SOURCE);
         metadata.put("agentId", agent.id);
         metadata.put("agentName", agent.name);
-        var msg = ConversationService.appendMessage(conv, MessageRole.USER, text,
-                null, null, null);
-        msg.messageKind = "subagent_send";
-        msg.metadata = GsonHolder.GSON.toJson(metadata, Map.class);
-        msg.save();
+        ConversationService.appendUserMessage(conv, text, null, null,
+                new Message.Kind("subagent_send", GsonHolder.GSON.toJson(metadata, Map.class)));
         if (outsideText) ConversationService.markReadOutsideContent(conv.id);
         ConversationTurnStream.rowsSaved(conv.id);
         return DispatchResult.delivered();

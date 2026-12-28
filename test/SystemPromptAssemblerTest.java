@@ -16,6 +16,7 @@ import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
 import services.LoadTestRunner;
+import services.WorkspaceFiles;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -56,6 +57,27 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
     private static MemoryStore.MemoryEntry entry(String id, double importance, double relevance) {
         return new MemoryStore.MemoryEntry(id, "1", "text-" + id, "fact",
                 importance, Instant.EPOCH, relevance);
+    }
+
+    @Test
+    void aSubagentReadsNoOwnerFilesOnceItsRootTurnsServiceDuringTheRun() {
+        var held = SeparateTx.run(() -> {
+            var sub = AgentService.create("turned-service-sub", "openrouter", "gpt-4.1");
+            sub.parentAgent = AgentService.create("turned-service-root", "openrouter", "gpt-4.1");
+            sub.save();
+            return sub;
+        });
+        assertTrue(SeparateTx.run(() -> WorkspaceFiles.personaFiles(held)).contains("USER.md"));
+
+        SeparateTx.run(() -> {
+            Agent root = Agent.findById(held.parentAgent.id);
+            root.serviceAgent = true;
+            root.save();
+        });
+
+        assertFalse(held.parentAgent.serviceAgent, "the run still holds the root as it started");
+        assertEquals(List.of("SOUL.md", "IDENTITY.md", "AGENT.md"),
+                SeparateTx.run(() -> WorkspaceFiles.personaFiles(held)));
     }
 
     @Test
