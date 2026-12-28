@@ -23,15 +23,20 @@ import services.ConversationService;
 import services.EventLogger;
 import services.NotificationBus;
 import services.Tx;
+import tools.HarnessAdapter;
 import tools.HarnessEvent;
 import tools.SubagentSpawnTool;
 
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -207,6 +212,27 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
                 .count();
         assertEquals(STEP_COUNT, stepEvents,
                 "with no chat SSE watching, the bus must still carry every streamed step");
+    }
+
+    @Test
+    void anOutputLineTheReaderCannotHandleFailsTheRunWithItsReasonAndStopsTheHarness() throws Exception {
+        var adapter = (HarnessAdapter) Proxy.newProxyInstance(HarnessAdapter.class.getClassLoader(),
+                new Class<?>[] {HarnessAdapter.class}, (_, _, _) -> {
+                    throw new IllegalArgumentException("bad frame");
+                });
+        var read = Class.forName("tools.SubagentAcpRunner").getDeclaredMethod("streamStdout", Process.class,
+                Long.class, HarnessAdapter.class, Consumer.class);
+        read.setAccessible(true);
+        var harness = new ProcessBuilder("/bin/sh", "-c", "echo frame; exec sleep 60").start();
+        try {
+            var reply = (CompletableFuture<?>) read.invoke(null, harness, -1L, adapter, null);
+
+            var failure = assertThrows(ExecutionException.class, () -> reply.get(10, TimeUnit.SECONDS));
+            assertEquals("JClaw could not read the coding harness's output: bad frame", failure.getCause().getMessage());
+            assertTrue(harness.waitFor(Duration.ofSeconds(10)), "the harness goes on with nobody reading it");
+        } finally {
+            harness.destroyForcibly();
+        }
     }
 
     // --- assertions --------------------------------------------------------

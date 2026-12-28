@@ -51,6 +51,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -68,6 +69,7 @@ final class SubagentAcpRunner {
     private static final String ACP_EXIT_MSG = "ACP harness exited %d: %s";
     private static final Duration EXIT_AFTER_FAILED_WRITE = Duration.ofSeconds(2);
     private static final int ACP_MAX_OUTPUT_BYTES = 400_000;
+    private static final String ACP_UNREADABLE_MSG = "JClaw could not read the coding harness's output: ";
     private static final String ACP_OVERRUN_MSG =
             "ACP harness printed more than %,d bytes and was killed.".formatted(ACP_MAX_OUTPUT_BYTES);
 
@@ -846,6 +848,15 @@ final class SubagentAcpRunner {
                 }
             } catch (IOException _) {
                 // EOF, force-kill, or overrun closed the stream — complete with what we have.
+            } catch (RuntimeException e) {
+                // Nobody reads the harness from here on, so left alone the run would only end at its idle limit.
+                try {
+                    SubagentRegistry.destroyTree(proc);
+                    flushTokens(runId);
+                } finally {
+                    f.completeExceptionally(new IllegalStateException(ACP_UNREADABLE_MSG + e.getMessage(), e));
+                }
+                return;
             }
             String reply = acc.reply();
             flushTokens(runId);   // the reply block the stream ended on
@@ -883,13 +894,12 @@ final class SubagentAcpRunner {
         var payload = new LinkedHashMap<String, Object>();
         payload.put(SubagentSpawnTool.BUS_RUN_ID, runId);
         // Every connected chat page hears this event; the page shows the run only in this conversation.
-        var startedFrom = parentConversationId(runId);
+        var startedFrom = persistHarnessStep(runId, seq, ev);
         if (startedFrom != null) payload.put("conversationId", startedFrom);
         payload.put("seq", seq);
         payload.put("kind", ev.kind());
         payload.put("text", ev.text());
         NotificationBus.publishDetached(NotificationBus.BUS_CODINGRUN_STEP, payload);
-        persistHarnessStep(runId, seq, ev);
     }
 
     /**
@@ -931,12 +941,17 @@ final class SubagentAcpRunner {
      * disconnect. Best-effort — a transcript-write failure is logged and
      * swallowed so it never aborts the stdout reader (whose VT touches the DB
      * and is therefore only ever force-killed, never interrupted).
+     *
+     * @return the id of the conversation the run was started from, or null when it has none
      */
-    private static void persistHarnessStep(Long runId, int seq, HarnessEvent ev) {
+    private static @Nullable Long persistHarnessStep(Long runId, int seq, HarnessEvent ev) {
+        var startedFrom = new AtomicReference<@Nullable Long>();
         try {
             Tx.run(() -> {
                 var run = (SubagentRun) SubagentRun.findById(runId);
-                if (run == null || run.childConversation == null) return;
+                if (run == null) return;
+                if (run.parentConversation != null) startedFrom.set(run.parentConversation.id);
+                if (run.childConversation == null) return;
                 var msg = new Message();
                 msg.conversation = run.childConversation;
                 msg.subagentRunId = runId;
@@ -959,6 +974,7 @@ final class SubagentAcpRunner {
                     "Failed to persist coding-run step seq=%d for run %s: %s"
                             .formatted(seq, runId, e.getMessage()));
         }
+        return startedFrom.get();
     }
 
     /** Drain a process stream on a VT, bounded to {@link #ACP_MAX_OUTPUT_BYTES}. */
