@@ -17,6 +17,7 @@ import mockwebserver3.Dispatcher;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
+import mockwebserver3.SocketEffect;
 import models.Agent;
 import models.AgentSkillAllowedTool;
 import models.Conversation;
@@ -48,6 +49,7 @@ import services.Tx;
 import utils.AppClock;
 import utils.CircuitBreaker;
 import utils.CircuitBreakers;
+import utils.HttpFactories;
 import utils.ToolErrorTemplates;
 
 import java.io.IOException;
@@ -56,6 +58,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1020,6 +1025,93 @@ class McpConnectionManagerTest extends UnitTest {
         assertTrue(prompt >= 6,
                 "disconnect must land on the transport-error callback, not a poll tick; "
                         + "only " + prompt + "/8 deaths were noticed within 60 ms " + latencies);
+    }
+
+    /**
+     * The server answers the last tools/list of a reconnect and cuts the connection, and the loss is handled before
+     * connect() ends. The attempt runs on this thread, where the clock it reads last can wait for that.
+     */
+    @Test
+    void aConnectionLostAsItsHandshakeEndsIsReconnectedOnceAndNeverReadsConnected() throws Exception {
+        var seen = new CopyOnWriteArrayList<Arrival>();
+        try (var http = modernHttp(false, seen, (id, n) -> n == 2 ? cutAfterToolsListing(id)
+                : toolsListing(id, null, "echo"), (_, _) -> new MockResponse.Builder().code(500).build())) {
+            var name = "cut-" + UUID.randomUUID().toString().substring(0, 8);
+            var cfg = new JsonObject();
+            cfg.addProperty("url", http.url("/mcp").toString());
+            // Its connected line is logged by the time this returns, so the capture below does not catch it.
+            McpConnectionManager.connectAndAwait(seedServer(name, McpServer.Transport.HTTP, cfg.toString()))
+                    .get(10, TimeUnit.SECONDS);
+            assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name));
+
+            var statusAfterTheCut = new AtomicReference<McpServer.Status>();
+            var events = EventLogger.captureMatchingForTest(
+                    e -> e.category().startsWith("MCP_") && e.message().contains("MCP server '" + name + "'"),
+                    _ -> {
+                        // Long enough to read the failed attempt's status before the next one starts.
+                        McpConnectionManager.setBackoff(1_000, 1_000);
+                        AppClock.runWith(clockThatWaitsForCallsTo(http.getPort()), () -> attemptConnectHere(name));
+                        statusAfterTheCut.set(McpConnectionManager.status(name));
+                        awaitTrue("the reconnect", 10_000, () -> count(seen, "server/discover") == 3
+                                && McpConnectionManager.status(name) == McpServer.Status.CONNECTED);
+                        nothingMoreWithin(Duration.ofMillis(1_500),
+                                () -> assertEquals(3, count(seen, "server/discover"), "one reconnect"));
+                    });
+
+            assertEquals(McpServer.Status.ERROR, statusAfterTheCut.get());
+            assertEquals(List.of("MCP server '" + name + "' disconnected: connection lost during the handshake:"
+                            + " unexpected end of stream", "MCP server '" + name + "' connected over 2026-07-28 (1 tools)"),
+                    events.stream().map(EventLogger.Captured::message).toList());
+            assertFalse(McpConnectionManager.callTool(name, "echo", new JsonObject()).isError());
+        }
+    }
+
+    /** A whole tools/list answer on a stream that then ends short of its declared length. */
+    private static MockResponse cutAfterToolsListing(Object id) {
+        return sse(sseEvent("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":{\"tools\":[{\"name\":\"echo\","
+                + "\"inputSchema\":{\"type\":\"object\"}}]}}"))
+                .setHeader("Content-Length", "100000")
+                .onResponseEnd(new SocketEffect.CloseSocket())
+                .build();
+    }
+
+    /** Reads the system clock once every HTTP call to {@code port}, its callbacks included, has ended. */
+    private static Clock clockThatWaitsForCallsTo(int port) {
+        return new Clock() {
+            @Override
+            public Instant instant() {
+                AwaitFixture.await().until(() -> HttpFactories.llmStreamingGuarded().dispatcher().runningCalls().stream()
+                        .noneMatch(call -> call.request().url().port() == port));
+                return Clock.systemUTC().instant();
+            }
+
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+        };
+    }
+
+    /** Runs the connect attempt a backoff timer starts for server {@code name}, on this thread. */
+    private static void attemptConnectHere(String name) {
+        try {
+            var connections = McpConnectionManager.class.getDeclaredField("connections");
+            connections.setAccessible(true);
+            var entry = Objects.requireNonNull(((Map<?, ?>) connections.get(null)).get(name));
+            var server = entry.getClass().getDeclaredField("server");
+            server.setAccessible(true);
+            var doConnect = McpConnectionManager.class.getDeclaredMethod("doConnect", entry.getClass(), McpServer.class,
+                    int.class);
+            doConnect.setAccessible(true);
+            doConnect.invoke(null, entry, server.get(entry), 1);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
     }
 
     // ==================== JCLAW-1442: a lost HTTP session reconnects ====================

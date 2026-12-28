@@ -155,6 +155,8 @@ public class McpClient implements AutoCloseable {
     private volatile boolean toolsListChangedOffered;
     private volatile boolean resourcesOffered;
     private volatile @Nullable String lastError;
+    /** The error the transport ended the connection with, set before anything else learns of it. */
+    private final AtomicReference<@Nullable Throwable> transportError = new AtomicReference<>();
     // Reassigned with a stateless Consumer; volatile-on-reference is sufficient.
     @SuppressWarnings("java:S3077")
     private volatile Consumer<List<McpToolDef>> onToolsChanged = _ -> {};
@@ -241,6 +243,8 @@ public class McpClient implements AutoCloseable {
      *
      * @throws McpException.NeedsHandshake when the server must be reached over the handshake
      *                                     on a fresh connection; this one is closed
+     * @throws IOException                 when the connection was lost or closed before the client was
+     *                                     READY, the last answer having arrived or not
      */
     public void connect() throws IOException, McpException {
         if (!state.compareAndSet(State.DISCONNECTED, State.INITIALIZING)) {
@@ -253,13 +257,32 @@ public class McpClient implements AutoCloseable {
                 case INITIALIZE_OR_MODERN -> openWithInitialize(true);
                 case INITIALIZE -> openWithInitialize(false);
             }
-            state.set(State.READY);
-        } catch (RuntimeException | IOException e) {
-            lastError = e.getMessage();
-            state.set(State.DISCONNECTED);
-            try { transport.close(); } catch (RuntimeException _) { /* best effort */ }
+            if (!state.compareAndSet(State.INITIALIZING, State.READY)) {
+                throw new IOException("closed during the handshake");
+            }
+        } catch (IOException e) {
+            var failure = namingTheLoss(e);
+            abandonConnect(failure);
+            throw failure;
+        } catch (RuntimeException e) {
+            abandonConnect(e);
             throw e;
         }
+    }
+
+    /** A transport its own error closed refuses the next message with no more than that it is closed. */
+    private IOException namingTheLoss(IOException e) {
+        var lost = transportError.get();
+        if (lost == null || Objects.equals(e.getMessage(), lost.getMessage())) return e;
+        return new IOException("connection lost during the handshake: "
+                + Objects.requireNonNullElse(lost.getMessage(), lost.toString()), lost);
+    }
+
+    private void abandonConnect(Exception failure) {
+        lastError = failure.getMessage();
+        // From INITIALIZING alone, so a close() still ending the transport keeps its CLOSING.
+        state.compareAndSet(State.INITIALIZING, State.DISCONNECTED);
+        try { transport.close(); } catch (RuntimeException _) { /* best effort */ }
     }
 
     /**
@@ -1154,6 +1177,9 @@ public class McpClient implements AutoCloseable {
             pending.remove(id);
             throw e;
         }
+        // An error handled before the request was registered failed only what was pending then, so nothing else ends it.
+        var lost = transportError.get();
+        if (lost != null) future.completeExceptionally(lost);
         return future;
     }
 
@@ -1281,16 +1307,15 @@ public class McpClient implements AutoCloseable {
     }
 
     private void onTransportError(Throwable t) {
-        // Cleared first, so the listen future failing below reports nothing.
+        transportError.set(t);
+        // Cleared before the futures fail, so the listen's reports nothing.
         subscription.set(null);
         lastError = t.getMessage();
         for (var future : pending.values()) {
             future.completeExceptionally(t);
         }
         pending.clear();
-        if (state.get() == State.READY || state.get() == State.INITIALIZING) {
-            state.set(State.DISCONNECTED);
-        }
+        state.updateAndGet(s -> s == State.CLOSING ? s : State.DISCONNECTED);
         // Symmetric with close(): tear down the transport so the underlying
         // host process exits and any docker `--rm` container is released.
         // Without this the host-side `docker run` subprocess stays alive

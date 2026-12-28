@@ -375,7 +375,130 @@ class McpClientTest extends UnitTest {
         }
     }
 
+    /** One way a connect opens: the {@code Opening}, and a server that takes it there. */
+    private record OpeningCase(String name, McpClient.Opening opening, Supplier<Script> server) {}
+
+    /** Every way through {@link McpClient#connect()}; each ends on a tools/list. */
+    private static List<OpeningCase> everyOpening() {
+        return List.of(
+                new OpeningCase("probe answered", McpClient.Opening.PROBE, () -> modernOnly((_, _) -> null)),
+                new OpeningCase("probe refused", McpClient.Opening.PROBE, () -> handshakeEra(-32601)),
+                new OpeningCase("probe refused with -32022", McpClient.Opening.PROBE, () -> (t, r) ->
+                        r.method().equals("server/discover")
+                                ? err(r, -32022, "Unsupported protocol version", "{\"supported\":[\"2026-07-28\"]}")
+                                : modernOnly((_, _) -> null).answer(t, r)),
+                new OpeningCase("probe ignored", McpClient.Opening.PROBE, () -> handshakeEra(null)),
+                new OpeningCase("probe skipped, v2 only", McpClient.Opening.INITIALIZE_OR_MODERN,
+                        () -> modernOnly((_, _) -> null)),
+                new OpeningCase("handshake", McpClient.Opening.INITIALIZE, () -> handshakeEra(-32601)));
+    }
+
+    @Test
+    void aTransportErrorDuringTheHandshakeFailsConnectInsteadOfLeavingReady() {
+        for (var c : everyOpening()) {
+            var t = new ScriptedTransport(c.server().get());
+            t.afterAnswering("tools/list", () -> t.tripError(new IOException("connection reset")));
+            try (var client = new McpClient("fake", t, "0", Duration.ofMillis(300), Duration.ofSeconds(5), c.opening())) {
+                var ex = assertThrows(IOException.class, client::connect, c.name());
+                assertEquals("connection lost during the handshake: connection reset", ex.getMessage(), c.name());
+                assertEquals(ex.getMessage(), client.lastError(), c.name());
+                assertEquals(McpClient.State.DISCONNECTED, client.state(), c.name());
+                assertTrue(t.closed, c.name());
+            }
+        }
+    }
+
+    /** The closed transport refuses the next message with "transport closed", which is not why the connect failed. */
+    @Test
+    void aConnectionLostBetweenTwoHandshakeRequestsFailsNamingWhatEndedIt() {
+        for (var c : everyOpening()) {
+            var t = new ScriptedTransport(c.server().get());
+            var first = c.opening() == McpClient.Opening.PROBE && !c.name().equals("probe ignored")
+                    ? "server/discover" : "initialize";
+            t.afterAnswering(first, () -> t.tripError(new IOException("connection reset")));
+            try (var client = new McpClient("fake", t, "0", Duration.ofMillis(300), Duration.ofSeconds(5), c.opening())) {
+                var ex = assertThrows(IOException.class, client::connect, c.name());
+                assertEquals("connection lost during the handshake: connection reset", ex.getMessage(), c.name());
+                assertEquals(McpClient.State.DISCONNECTED, client.state(), c.name());
+            }
+        }
+    }
+
+    /**
+     * Timing out, the request would read as a server that fails MCP v2, and move it to the Handshake protocol for good.
+     */
+    @Test
+    void aRequestTheTransportTookAsItsConnectionDroppedFailsWithTheDropAndDoesNotTimeOut() {
+        var t = new ScriptedTransport(modernOnly((_, _) -> null));
+        t.takesMessagesOnceClosed = true;
+        t.afterAnswering("server/discover", () -> t.tripError(new IOException("connection reset")));
+        try (var client = new McpClient("fake", t, "0", Duration.ofMillis(300), Duration.ofSeconds(5),
+                McpClient.Opening.PROBE)) {
+            var ex = assertThrows(IOException.class, client::connect);
+            assertEquals("connection reset", ex.getMessage());
+            assertEquals(List.of("server/discover", "tools/list"), t.methods);
+        }
+    }
+
+    @Test
+    void aFallbackHandshakeWhoseConnectionDropsReportsTheDropAndNoVersionMismatch() {
+        var transports = new CopyOnWriteArrayList<ScriptedTransport>();
+        Supplier<Script> v1Only = () -> (t, r) -> r.method().equals("server/discover")
+                ? ok(r, "{\"supportedVersions\":[\"2025-06-18\"],\"capabilities\":{}}") : handshakeEra(null).answer(t, r);
+        var plain = clients(transports, v1Only, Duration.ofSeconds(5));
+        var ex = assertThrows(IOException.class, () -> McpEraDetection.open("fake", McpServer.Protocol.AUTOMATIC, false,
+                opening -> {
+                    var client = plain.create(opening);
+                    var t = transports.getLast();
+                    t.afterAnswering("tools/list", () -> t.tripError(new IOException("connection reset")));
+                    return client;
+                }));
+        assertEquals("connection lost during the handshake: connection reset", ex.getMessage());
+        assertEquals(List.of(List.of("server/discover"), List.of("initialize", "notifications/initialized", "tools/list")),
+                transports.stream().map(t -> List.copyOf(t.methods)).toList());
+    }
+
     // ==================== close ====================
+
+    /** The close is still ending the transport when connect() gives up, whether or not its last answer had arrived. */
+    @Test
+    void aCloseDuringTheHandshakeIsNotUndoneByConnect() throws Exception {
+        for (var answered : new boolean[] {true, false}) {
+            var t = new ScriptedTransport((scripted, r) -> r.method().equals("tools/list") && !answered
+                    ? null : handshakeEra(null).answer(scripted, r));
+            var closing = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            t.onFirstClose = () -> {
+                closing.countDown();
+                awaitLatch(release);
+            };
+            try (var client = new McpClient("fake", t, "0", Duration.ofSeconds(5))) {
+                var closer = new AtomicReference<Thread>();
+                t.afterAnswering("tools/list", () -> {
+                    closer.set(Thread.ofVirtual().start(client::close));
+                    awaitLatch(closing);
+                });
+                try {
+                    var ex = assertThrows(Exception.class, client::connect, "answered=" + answered);
+                    assertEquals(answered ? "closed during the handshake" : "Client closing", ex.getMessage());
+                    assertEquals(McpClient.State.CLOSING, client.state(), "answered=" + answered);
+                } finally {
+                    release.countDown();
+                }
+                assertTrue(closer.get().join(Duration.ofSeconds(5)), "the close never ended");
+                assertEquals(McpClient.State.DISCONNECTED, client.state(), "where close() itself ends");
+            }
+        }
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            if (!latch.await(5, TimeUnit.SECONDS)) throw new AssertionError("the latch was never released");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
 
     @Test
     void closeIsIdempotent() {
@@ -1458,10 +1581,32 @@ class McpClientTest extends UnitTest {
         final List<Object> cancelled = new CopyOnWriteArrayList<>();
         private final Script script;
         private volatile Consumer<JsonRpc.Message> onMessage = _ -> {};
+        private volatile Consumer<Throwable> onError = _ -> {};
         private volatile boolean closed;
+        private volatile String triggerMethod = "";
+        private volatile Runnable trigger = () -> {};
+        /** Stands in for a message that passed the closed check just ahead of the close: taken, and never answered. */
+        volatile boolean takesMessagesOnceClosed;
+        /** Runs inside the first {@link #close()}, before it returns. */
+        volatile Runnable onFirstClose = () -> {};
+        private final AtomicBoolean closeSeen = new AtomicBoolean();
 
         ScriptedTransport(Script script) {
             this.script = script;
+        }
+
+        /**
+         * Runs {@code action} once {@code method}'s answer, if the script gives one, has reached the client and before the
+         * send returns: the sender, a connect say, has gone no further.
+         */
+        void afterAnswering(String method, Runnable action) {
+            triggerMethod = method;
+            trigger = action;
+        }
+
+        /** Ends the connection, as a transport's reader does when it fails. */
+        void tripError(Throwable t) {
+            onError.accept(t);
         }
 
         private volatile BiConsumer<Object, McpException> onRequestFailed = (_, _) -> {};
@@ -1469,13 +1614,14 @@ class McpClientTest extends UnitTest {
         @Override
         public void start(Consumer<JsonRpc.Message> onMessage, Consumer<Throwable> onError) {
             this.onMessage = onMessage;
+            this.onError = onError;
         }
 
         @Override
         public void start(Consumer<JsonRpc.Message> onMessage,
                           BiConsumer<Object, McpException> onRequestFailed,
                           Consumer<Throwable> onError) {
-            this.onMessage = onMessage;
+            start(onMessage, onError);
             this.onRequestFailed = onRequestFailed;
         }
 
@@ -1494,7 +1640,7 @@ class McpClientTest extends UnitTest {
 
         @Override
         public synchronized void send(JsonRpc.Message msg, Map<String, String> requestHeaders) throws IOException {
-            if (closed) throw new IOException("transport closed");
+            if (closed && !takesMessagesOnceClosed) throw new IOException("transport closed");
             var failure = sendFailure;
             if (failure != null) throw failure;
             switch (msg) {
@@ -1502,8 +1648,13 @@ class McpClientTest extends UnitTest {
                     methods.add(r.method());
                     requests.add(r);
                     headers.add(Map.copyOf(requestHeaders));
-                    var reply = script.answer(this, r);
-                    if (reply != null) Thread.startVirtualThread(() -> onMessage.accept(reply));
+                    var reply = closed ? null : script.answer(this, r);
+                    if (r.method().equals(triggerMethod)) {
+                        if (reply != null) onMessage.accept(reply);
+                        trigger.run();
+                    } else if (reply != null) {
+                        Thread.startVirtualThread(() -> onMessage.accept(reply));
+                    }
                 }
                 case JsonRpc.Notification n -> {
                     methods.add(n.method());
@@ -1533,6 +1684,7 @@ class McpClientTest extends UnitTest {
         @Override
         public void close() {
             closed = true;
+            if (closeSeen.compareAndSet(false, true)) onFirstClose.run();
         }
     }
 

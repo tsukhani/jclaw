@@ -543,7 +543,7 @@ public final class McpConnectionManager {
                 handshake = newClient(entry, server, McpClient.Opening.INITIALIZE, DEFAULT_REQUEST_TIMEOUT);
                 handshake.connect();
             } catch (Exception he) {
-                handleFailure(entry, server, entry.attempts, he.getMessage());
+                if (claimTeardown(entry, refused)) handleFailure(entry, server, entry.attempts, he.getMessage());
                 return new McpException(("MCP server '%s' refused this call over MCP v2 (%s), and"
                         + " the handshake failed too: %s").formatted(server.name, e.reason(), he.getMessage()), e);
             }
@@ -579,6 +579,20 @@ public final class McpConnectionManager {
             republishTools(server.name, handshake.tools());
             if (handshake.state() != McpClient.State.READY) handleDisconnect(entry, server);
             return switchedFailure(server.name, e);
+        }
+    }
+
+    /**
+     * Whether a failed fallback is to tear down {@code refused}'s connection and reconnect the server. Not when that
+     * connection died meanwhile: {@link #handleDisconnect} has scheduled the reconnect, which may be up by now. Off
+     * CONNECTED before {@link #handleFailure} closes {@code refused}, the entry gives the handshake's own transport error
+     * no second one to schedule.
+     */
+    private static boolean claimTeardown(Entry entry, McpClient refused) {
+        synchronized (entry.teardownLock) {
+            if (entry.status != McpServer.Status.CONNECTED || entry.client != refused) return false;
+            entry.status = McpServer.Status.ERROR;
+            return true;
         }
     }
 
@@ -1449,9 +1463,9 @@ public final class McpConnectionManager {
 
     /** Per-server runtime state. Lives in {@link #connections}. */
     private static final class Entry {
-        /** Monitor for the teardown guard in {@link #handleDisconnect}. Dedicated rather than
-         *  the Entry itself so the lock cannot be acquired by anything that merely holds the
-         *  reference, and so the guarded state is named at the lock site. */
+        /** Monitor for the teardown guard in {@link #handleDisconnect} and {@link #claimTeardown}.
+         *  Dedicated rather than the Entry itself so the lock cannot be acquired by anything that
+         *  merely holds the reference, and so the guarded state is named at the lock site. */
         final Object teardownLock = new Object();
         // McpClient manages its own internal thread-safety (state via AtomicReference,
         // ConcurrentHashMap for pending requests); volatile here just publishes the

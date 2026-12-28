@@ -1,6 +1,7 @@
 import agents.ToolRegistry;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import mcp.McpClient;
 import mcp.McpConnectionManager;
 import mcp.McpException;
 import mcp.jsonrpc.JsonRpc;
@@ -30,6 +31,7 @@ import utils.AppClock;
 import utils.CircuitBreakers;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -39,10 +41,12 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -85,6 +89,10 @@ class McpProtocolFallbackTest extends UnitTest {
               if (m.method === 'initialize') {
                 if (era === 'modern') return err(m, -32022, 'Unsupported protocol version', { supported: ['2026-07-28'] });
                 if (SCENARIO.includes('handshake-broken')) return err(m, -32603, 'handshake broken');
+                if (SCENARIO.includes('handshake-dies')) {
+                  const die = () => process.stderr.write('no handshake here\\n', () => process.exit(3));
+                  return SCENARIO.includes('handshake-held') ? whenReleased(die) : die();
+                }
                 era = 'handshake';
                 const reply = () => ok(m, { protocolVersion: '2025-06-18', capabilities: { tools: {} },
                                             serverInfo: { name: 'dual', version: '1' } });
@@ -97,7 +105,12 @@ class McpProtocolFallbackTest extends UnitTest {
               }
               if (m.method === 'tools/call') {
                 const name = m.params.name;
-                if (era === 'modern' && name === 'mismatch') return err(m, -32020, 'header mismatch');
+                if (era === 'modern' && name === 'mismatch') {
+                  err(m, -32020, 'header mismatch');
+                  // An empty write's callback runs once the refusal ahead of it has gone out.
+                  if (SCENARIO.includes('refuser-dies')) process.stdout.write('', () => process.exit(0));
+                  return;
+                }
                 if (era === 'modern' && name === 'mismatch-pair') {
                   // Held until a second arrives, so both refusals land before either fallback runs.
                   if (!held) { held = m; return; }
@@ -109,6 +122,11 @@ class McpProtocolFallbackTest extends UnitTest {
               }
               return err(m, -32601, 'Method not found');
             });
+            if (SCENARIO.includes('slow-exit')) {
+              // Outlives its closed input, and by no more than this when a failing test never stops it.
+              setTimeout(() => process.exit(0), 30000);
+              process.on('SIGTERM', () => setTimeout(() => process.exit(0), 700));
+            }
             function ok(m, result) { send({ jsonrpc: '2.0', id: m.id, result }); }
             function err(m, code, message, data) {
               send({ jsonrpc: '2.0', id: m.id, error: data ? { code, message, data } : { code, message } });
@@ -437,6 +455,85 @@ class McpProtocolFallbackTest extends UnitTest {
                 && m.contains("try it again")).count(), messages.toString());
         assertTrue(messages.stream().noneMatch(m -> m.contains("switched it to the Handshake")), messages.toString());
         assertEquals("AUTOMATIC", column(server.id, "protocol"));
+    }
+
+    /**
+     * The dead handshake's own disconnect is handled while the call that opened it is closing the refused connection,
+     * which takes that server 0.7 s. The teardown lock, held here, keeps it from being handled sooner.
+     */
+    @Test
+    void aRefusedCallWhoseHandshakeDiesReconnectsTheServerOnce() throws Exception {
+        var server = seed("dies-once", "handshake-dies,slow-exit", McpServer.Protocol.AUTOMATIC);
+        McpConnectionManager.connect(server);
+        awaitState("dies-once", McpServer.Status.CONNECTED);
+        var refused = (McpClient) entryField("dies-once", "client");
+
+        var noArgs = new JsonObject();
+        var call = new FutureTask<>(() -> assertThrows(McpException.class,
+                () -> McpConnectionManager.callTool("dies-once", "mismatch", noArgs)).getMessage());
+        var caller = Thread.ofPlatform().daemon(true).unstarted(call);
+        var teardownLock = entryField("dies-once", "teardownLock");
+        synchronized (teardownLock) {
+            caller.start();
+            await(() -> refused.state() == McpClient.State.CLOSING || waitsFor(caller, teardownLock),
+                    "the call closes the refused connection, or waits for the lock to");
+        }
+
+        assertEquals("MCP server 'dies-once' refused this call over MCP v2 (a request was refused for a header mismatch"
+                + " (-32020)), and the handshake failed too: stdio EOF (exit 3)\nno handshake here",
+                call.get(20, TimeUnit.SECONDS));
+        assertReconnectedOnce("dies-once");
+    }
+
+    /** Told by the lock, not its owner: a monitor a virtual thread owns, as this test's may, reports no owner. */
+    private static boolean waitsFor(Thread waiting, Object lock) {
+        var info = ManagementFactory.getThreadMXBean().getThreadInfo(waiting.threadId());
+        return info != null && info.getLockInfo() != null
+                && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(lock);
+    }
+
+    private static Object entryField(String name, String field) throws ReflectiveOperationException {
+        var connections = McpConnectionManager.class.getDeclaredField("connections");
+        connections.setAccessible(true);
+        var entry = Objects.requireNonNull(((Map<?, ?>) connections.get(null)).get(name));
+        var value = entry.getClass().getDeclaredField(field);
+        value.setAccessible(true);
+        return Objects.requireNonNull(value.get(entry));
+    }
+
+    /** The refused connection died too, and its reconnect is up before the handshake fails. */
+    @Test
+    void aHandshakeThatFailsAfterTheServerWasReconnectedLeavesTheNewConnectionAlone() throws Exception {
+        // Long enough for the refused call to open its handshake before the reconnect replaces the connection.
+        McpConnectionManager.setBackoff(3_000, 3_000);
+        var server = seed("both-die", "handshake-dies,handshake-held,refuser-dies", McpServer.Protocol.AUTOMATIC);
+        McpConnectionManager.connect(server);
+        awaitState("both-die", McpServer.Status.CONNECTED);
+
+        var noArgs = new JsonObject();
+        var call = CompletableFuture.supplyAsync(() -> assertThrows(McpException.class,
+                        () -> McpConnectionManager.callTool("both-die", "mismatch", noArgs)).getMessage(),
+                task -> Thread.ofVirtual().start(task));
+        await(() -> processes().size() == 3 && McpConnectionManager.status("both-die") == McpServer.Status.CONNECTED,
+                "the dead connection is replaced while the handshake is held");
+        McpConnectionManager.setBackoff(50, 200);
+        Files.createFile(released);
+
+        var message = call.get(20, TimeUnit.SECONDS);
+        assertTrue(message.endsWith("the handshake failed too: stdio EOF (exit 3)\nno handshake here"), message);
+        assertReconnectedOnce("both-die");
+    }
+
+    /** The first connection, the refused call's handshake and one reconnect are all the processes there are. */
+    private void assertReconnectedOnce(String name) throws Exception {
+        await(() -> processes().size() >= 3 && McpConnectionManager.status(name) == McpServer.Status.CONNECTED,
+                "the server is reconnected");
+        // A second reconnect would start its process in this window: its backoff is 50 ms.
+        AwaitFixture.await().during(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertEquals(List.of("server/discover", "initialize", "server/discover"),
+                        processes().stream().map(p -> p.methods().getFirst()).toList()));
+        assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name));
+        assertEquals("modern:echo", McpConnectionManager.callTool(name, "echo", new JsonObject()).content());
     }
 
     /**
