@@ -1,6 +1,5 @@
 package services.videogen;
 
-import org.jspecify.annotations.Nullable;
 import services.LocalSidecarDaemon;
 import services.UvProbe;
 
@@ -19,6 +18,10 @@ import services.UvProbe;
  * {@code /health} responds. The daemon self-evicts after its idle timeout, so
  * callers must always go through {@code ensureRunning}. Registered for graceful
  * shutdown via {@code jobs.ShutdownJob}.
+ *
+ * <p>The sidecar's own {@code /health} is the only record of the engine it serves: one that
+ * outlived a crashed JVM is reused when it serves the requested engine and otherwise asked
+ * to shut down, and the request fails if it is still rendering or does not stop.
  */
 public final class LocalVideoSidecarManager {
 
@@ -28,12 +31,6 @@ public final class LocalVideoSidecarManager {
             "the first launch installs ~GB of Python deps (torch/diffusers) and may pull a multi-GB model; "
                     + "pre-warm it from Settings",
             VideoGenerationException::new));
-
-    // The engine the live sidecar is serving. A best-effort hint that lets the
-    // fast path detect an engine-switch without a health round-trip; the true
-    // source of truth is DAEMON.isHealthy(), which reconciles a stale value (see
-    // ensureRunning). Volatile for cross-thread visibility (JCLAW-830).
-    private static volatile @Nullable String runningModel;
 
     private LocalVideoSidecarManager() {}
 
@@ -46,21 +43,18 @@ public final class LocalVideoSidecarManager {
      *  the daemon's {@code startLock} — separate from the lock {@code stop()} uses — so a shutdown stop
      *  never stalls behind an engine-switch startup poll. */
     public static String ensureRunning(String model) {
-        if (model.equals(runningModel) && DAEMON.isHealthy()) return DAEMON.baseUrl();
+        if (DAEMON.isServing(model)) return DAEMON.baseUrl();
         return DAEMON.singleFlight(() -> {
-            if (model.equals(runningModel) && DAEMON.isHealthy()) return DAEMON.baseUrl();
+            if (DAEMON.isServing(model)) return DAEMON.baseUrl();
             var uv = UvProbe.current();
             if (!uv.available()) {
                 throw new VideoGenerationException(
                         "local video generation requires 'uv' on PATH: " + uv.reason());
             }
-            if (DAEMON.hasProcess()) { // switching engine, or stale -> restart
-                DAEMON.stop();
-                runningModel = null;
-            }
+            if (DAEMON.hasProcess()) DAEMON.stop(); // on another engine, or no longer answering
+            DAEMON.evictOther(model);
             DAEMON.spawn(model);
-            DAEMON.awaitHealthy();
-            runningModel = model;
+            DAEMON.awaitHealthy(model);
             return DAEMON.baseUrl();
         });
     }
@@ -70,11 +64,9 @@ public final class LocalVideoSidecarManager {
     }
 
     /** Stop the sidecar if running (releases its GPU memory). Wired into {@code jobs.ShutdownJob}.
-     *  Clears the engine hint; if this races an in-flight engine-switch the daemon's stop-generation
-     *  hand-off keeps it orphan-free and the next {@code ensureRunning} reconciles the hint via the
-     *  health check (JCLAW-830). */
+     *  If this races an in-flight engine-switch the daemon's stop-generation hand-off keeps it
+     *  orphan-free (JCLAW-830). */
     public static void stop() {
         DAEMON.stop();
-        runningModel = null;
     }
 }

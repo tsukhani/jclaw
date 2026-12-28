@@ -20,6 +20,8 @@ ltx_pipelines_mlx — generates audio); everywhere else it uses Lightricks' offi
   GET  /jobs/<id>/result  -> mp4 bytes | 409 {not_ready}
   POST /pull              -> ndjson stream of {bytesDownloaded,totalBytes} while weights download (WAN)
                           | 400 {pull_unsupported} (LTX engines fetch their weights on first load)
+  POST /shutdown          -> 200, then exit: how a restarted JVM evicts an orphan on another engine
+                          | 409 {busy} while a job is running
 
 Every request must carry `X-Sidecar-Token: $SIDECAR_TOKEN`, the secret the JVM
 derives from its own install secret; without it in the environment the sidecar
@@ -667,6 +669,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/x-ndjson")
             self.end_headers()
             _pull_stream(s, self.wfile)
+            return
+        if path == "/shutdown":
+            # Refused during a render: the restarted JVM still polls that job and stores its clip.
+            # Holding `busy` keeps a job from starting in the moment before the exit.
+            with s._gate:
+                active = s.busy
+                s.busy = active or "shutdown"
+            if active:
+                self._json(409, {"error": "busy", "active_job_id": active})
+                return
+            sys.stderr.write("[video-sidecar] shutdown requested — exiting\n")
+            self._json(200, {"status": "bye"})
+            threading.Thread(target=lambda: (time.sleep(0.2), os._exit(0)), daemon=True).start()
             return
         if path != "/jobs":
             self._json(404, {"error": "not_found"})

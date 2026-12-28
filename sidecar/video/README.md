@@ -16,9 +16,10 @@ the engine this process serves), `POST /jobs {prompt, num_frames?, steps?, fps?,
 (defaults `num_frames=49`, `steps=30`, `fps=24` clamped to 1–60) | 409 {busy} while a job is running |
 400 {insufficient_vram} when free VRAM is under the engine's floor, `GET /jobs/<id>` -> {job_id, state, percent, error, output} |
 404 {unknown_job}, `GET /jobs/<id>/result` -> mp4 | 409 {not_ready}, `POST /pull` -> ndjson progress (WAN engines) | 400 {pull_unsupported} for LTX engines, which fetch their weights on first load.
-`--probe` prints the `/capability` JSON and exits — no server, no model load, no token. Like the image sidecar, it
-has **no `POST /shutdown`**: `LocalSidecarDaemon.evict()`, the JVM's one handle on a sidecar it did not spawn,
-gets `404 {not_found}` here, so an orphan stays up until its idle timeout.
+`POST /shutdown` -> 200, then exit | 409 {busy} while a job is running: how a restarted JVM evicts an orphan whose
+`/health` engine is not the requested one. A request for another engine fails while such an orphan renders, and also
+when it does not stop, as one started before the route existed (404) does not until its idle timeout.
+`--probe` prints the `/capability` JSON and exits — no server, no model load, no token.
 
 Models: `ltx` (plus `ltx-q8`/`ltx-bf16` on Apple Silicon, `ltx-fp8`/`ltx-fp8-offload` on CUDA — the
 tier spectrum below), `wan-5b`, `wan-14b`. WAN is NVIDIA-only (SV-2). On Linux+NVIDIA use the CUDA torch

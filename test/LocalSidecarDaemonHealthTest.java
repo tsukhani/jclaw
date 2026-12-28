@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -412,6 +413,49 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
         }
         assertFalse(new LocalSidecarDaemon(configOnPort(port)).reapOrphanedSquatter(),
                 "nothing is squatting a free port");
+    }
+
+    @Test
+    void awaitHealthyForAModelWaitsPastAnotherModelsAnswerWithoutEvictingIt() throws Exception {
+        assertEquals(List.of("/health old", "/health new"), requestsWhileAwaiting("new"));
+    }
+
+    @Test
+    void awaitHealthyWithoutAModelTakesTheFirstAnswer() throws Exception {
+        assertEquals(List.of("/health old"), requestsWhileAwaiting(null));
+    }
+
+    /** What reaches a port whose sidecar reports "old" once and then "new", while a start waits for {@code expected}. */
+    private static List<String> requestsWhileAwaiting(String expected) throws Exception {
+        var requests = new CopyOnWriteArrayList<String>();
+        var awaiting = new AtomicBoolean(false);
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            var model = requests.isEmpty() ? "old" : "new";
+            if (awaiting.get()) requests.add(exchange.getRequestURI().getPath() + " " + model);
+            var body = "{\"status\":\"ok\",\"model\":\"%s\"}".formatted(model).getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        });
+        server.start();
+        var daemon = new LocalSidecarDaemon(new LocalSidecarDaemon.Config(
+                "sidecar/video", "data/none", "test.sidecar.jf1134", server.getAddress().getPort(), 30,
+                "test", "test-sidecar", "test sidecar", "test feature", "hint", RuntimeException::new));
+        try {
+            LocalSidecarDaemon.callWithLaunchCommandForTest(List.of("/bin/sh", "-c", "sleep 30"),
+                    () -> daemon.singleFlight(() -> {
+                        daemon.spawn("new", null);
+                        awaiting.set(true);
+                        daemon.awaitHealthy(expected);
+                        return null;
+                    }));
+            return List.copyOf(requests);
+        } finally {
+            daemon.stop();
+            server.stop(0);
+        }
     }
 
     /** JCLAW-830: stop() on a daemon that never spawned is a safe, idempotent no-op. */

@@ -89,7 +89,7 @@ Produces speaker **turns** only — no transcription. The JVM fuses those turns 
 
 ### `sidecar/video` — video generation
 
-`GET /health`, `GET /capability`, `POST /jobs` → `202 {job_id}`, `GET /jobs/<id>` → `{state,percent}`, `GET /jobs/<id>/result` → mp4, `POST /pull` → ndjson progress. **Asynchronous** — one model per process (`--model`), one job at a time, gated on *free* VRAM.
+`GET /health`, `GET /capability`, `POST /jobs` → `202 {job_id}`, `GET /jobs/<id>` → `{state,percent}`, `GET /jobs/<id>/result` → mp4, `POST /pull` → ndjson progress, `POST /shutdown`. **Asynchronous** — one model per process (`--model`), one job at a time, gated on *free* VRAM.
 
 **Dual runtime, split by platform** so the MLX and diffusers stacks never share a venv (they pin incompatible `transformers` versions); `pyproject.toml` uses `sys_platform` markers and `serve.py` branches on the same check:
 

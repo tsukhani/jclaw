@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -374,6 +375,12 @@ public final class LocalSidecarDaemon {
      *  {@link #stop()} needs; invoke from inside the single-flight section that launched
      *  the process ({@link #singleFlight(Supplier)}). */
     public void awaitHealthy() {
+        awaitHealthy(null);
+    }
+
+    /** As {@link #awaitHealthy()}, not taking an answer from a sidecar that serves a model other than
+     *  {@code expectedModel}: that is another process holding the port, not the one just launched. */
+    public void awaitHealthy(@Nullable String expectedModel) {
         int timeoutS = ConfigService.getInt(cfg.configPrefix() + ".startupTimeoutSeconds", cfg.defaultStartupTimeoutS());
         // JCLAW-830: if stop() intervenes while we poll, abort promptly instead of
         // burning the full timeout on a process it already terminated.
@@ -391,7 +398,7 @@ public final class LocalSidecarDaemon {
                 alertStartupExit(message);
                 throw cfg.fail().apply(message, null);
             }
-            if (isHealthy()) return;
+            if (isServing(expectedModel)) return;
             try {
                 Thread.sleep(Duration.ofSeconds(1));
             } catch (InterruptedException e) {
@@ -459,6 +466,10 @@ public final class LocalSidecarDaemon {
     /** JCLAW-990: SIGTERM grace, then the bound on waiting for the socket to actually clear. */
     private static final long REAP_GRACE_MS = 2_000;
     private static final long REAP_RELEASE_MS = 5_000;
+
+    /** How long a sidecar that accepted {@code /shutdown} may go on answering {@code /health}. */
+    private static final long EVICT_RELEASE_MS = 5_000;
+    private static final int NO_ANSWER = 0;
 
     /** The absolute cache directory handed to the child — and the argv token that pins a
      *  running sidecar to this application and this domain. Shared with {@link #spawnNow}
@@ -554,9 +565,13 @@ public final class LocalSidecarDaemon {
 
     /** Poll until the port clears — a kill is asynchronous and the socket outlives the process. */
     private boolean awaitPortRelease(long budgetMs) {
+        return pollUntil(budgetMs, () -> !portOccupied(port()));
+    }
+
+    private static boolean pollUntil(long budgetMs, BooleanSupplier done) {
         long deadline = System.nanoTime() + budgetMs * 1_000_000L;
         while (System.nanoTime() < deadline) {
-            if (!portOccupied(port())) return true;
+            if (done.getAsBoolean()) return true;
             try {
                 Thread.sleep(Duration.ofMillis(100));
             } catch (InterruptedException _) {
@@ -564,7 +579,7 @@ public final class LocalSidecarDaemon {
                 return false;
             }
         }
-        return !portOccupied(port());
+        return done.getAsBoolean();
     }
 
     /** Cheap liveness check: GET /health with a short per-call deadline. */
@@ -584,6 +599,52 @@ public final class LocalSidecarDaemon {
      * respawns with the right model.
      */
     public boolean isHealthy(@Nullable String expectedModel) {
+        var health = healthBody();
+        if (health == null) return false;
+        var other = otherModel(health, expectedModel);
+        if (other == null) return started();
+        Logger.warn("%s: adopted sidecar serves model '%s' but config wants '%s' — evicting",
+                cfg.displayName(), other, expectedModel);
+        evict();
+        return false;
+    }
+
+    /**
+     * As {@link #isHealthy(String)}, but leaves a sidecar serving another model running, so it is safe outside
+     * {@link #singleFlight(Supplier)}, where an eviction could end the sidecar another caller is starting.
+     */
+    public boolean isServing(@Nullable String model) {
+        var health = healthBody();
+        return health != null && otherModel(health, model) == null && started();
+    }
+
+    /**
+     * Ask a sidecar that serves a model other than {@code model}, and that this JVM holds no handle to, to shut down,
+     * and return once it no longer answers. Throws, leaving it running, when it is busy with a job (409), has no
+     * {@code /shutdown} route or stays up, so a job for {@code model} never reaches it. Invoke inside
+     * {@link #singleFlight(Supplier)}, ahead of the spawn.
+     */
+    public void evictOther(String model) {
+        var health = healthBody();
+        var other = health == null ? null : otherModel(health, model);
+        if (other == null) return;
+        EventLogger.warn(cfg.logChannel(), "%s: asking the sidecar on port %d to shut down, it serves '%s' and '%s' is wanted"
+                .formatted(cfg.displayName(), port(), other, model));
+        int status = evict();
+        if (status == 409) {
+            throw cfg.fail().apply("%s is busy with a job on '%s' — retry on '%s' once it finishes"
+                    .formatted(cfg.displayName(), other, model), null);
+        }
+        // Not awaitPortRelease: a connection the exited sidecar closed keeps the port "occupied" in TIME_WAIT, which
+        // does not stop the next sidecar from binding it.
+        boolean asked = status == 200 || status == NO_ANSWER;
+        if (asked && pollUntil(EVICT_RELEASE_MS, () -> healthBody() == null)) return;
+        throw cfg.fail().apply(("%s on port %d serves '%s', not '%s', and did not stop when asked — stop that process, "
+                + "or retry once its idle timeout has ended it").formatted(cfg.displayName(), port(), other, model), null);
+    }
+
+    /** The body of a 200 from {@code /health}, or null when nothing healthy answers. */
+    private @Nullable String healthBody() {
         var call = HttpFactories.general().newCall(
                 new Request.Builder().url(baseUrl() + "/health").header(AUTH_HEADER, authToken()).get().build());
         call.timeout().timeout(5, TimeUnit.SECONDS);
@@ -592,17 +653,17 @@ public final class LocalSidecarDaemon {
             // early races its socket write and spams its stderr with BrokenPipe tracebacks
             // (the body is tiny, so this is cheap).
             var body = new String(resp.body().bytes(), StandardCharsets.UTF_8);
-            if (!resp.isSuccessful()) return false;
-            if (expectedModel == null || expectedModel.isBlank()) return started();
-            var served = healthModel(body);
-            if (served == null || served.equals(expectedModel)) return started();
-            Logger.warn("%s: adopted sidecar serves model '%s' but config wants '%s' — evicting",
-                    cfg.displayName(), served, expectedModel);
-            evict();
-            return false;
+            return resp.isSuccessful() ? body : null;
         } catch (IOException _) {
-            return false;
+            return null;
         }
+    }
+
+    /** The model {@code healthJson} names when it is not {@code expected}; null when it is, or when either is unknown. */
+    private static @Nullable String otherModel(String healthJson, @Nullable String expected) {
+        if (expected == null || expected.isBlank()) return null;
+        var served = healthModel(healthJson);
+        return expected.equals(served) ? null : served;
     }
 
     /** Every check that finds the sidecar up ends an announced outage: a start that timed out may come up later and
@@ -622,8 +683,8 @@ public final class LocalSidecarDaemon {
         }
     }
 
-    /** Best-effort POST /shutdown for a process we hold no handle to. */
-    private void evict() {
+    /** Best-effort POST /shutdown for a process we hold no handle to. Returns the status, or {@link #NO_ANSWER}. */
+    private int evict() {
         var call = HttpFactories.general().newCall(new Request.Builder()
                 .url(baseUrl() + "/shutdown")
                 .header(AUTH_HEADER, authToken())
@@ -632,8 +693,9 @@ public final class LocalSidecarDaemon {
         call.timeout().timeout(5, TimeUnit.SECONDS);
         try (var resp = call.execute()) {
             resp.body().bytes();
+            return resp.code();
         } catch (IOException _) {
-            // it may have died mid-response; the respawn path handles the rest
+            return NO_ANSWER; // it may have died mid-response; the respawn path handles the rest
         }
     }
 
