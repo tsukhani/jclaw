@@ -677,16 +677,14 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
     await expect.poll(async () => (await box(docked(page, 'outline'))).width).toBe(48)
     const slim = await box(docked(page, 'outline'))
 
+    // Frozen where the slide starts: the outline sits a full width left of the host, over the slim column. Frozen before
+    // the click, because on a busy machine the click returns after the 200 ms slide has ended.
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Animation.enable')
+    await cdp.send('Animation.setPlaybackRate', { playbackRate: 0 })
     await page.locator('#chat-outline-expand').click()
-    // Frozen where the slide starts: the outline sits a full width left of the host, over the slim column.
     // Tailwind's translate utilities set the `translate` property, not `transform`.
     await page.waitForFunction(() => document.getAnimations().some(a => (a as CSSTransition).transitionProperty === 'translate'))
-    await page.evaluate(() => {
-      for (const a of document.getAnimations()) {
-        a.pause()
-        a.currentTime = 0
-      }
-    })
     const at = await page.evaluate(({ x, y }) => {
       const el = document.elementFromPoint(x, y)
       return el?.closest('[id]')?.id ?? el?.tagName
