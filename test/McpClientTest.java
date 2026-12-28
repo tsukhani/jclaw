@@ -511,6 +511,25 @@ class McpClientTest extends UnitTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void aCallFailedByALostConnectionFindsTheClientAlreadyDisconnected() throws Exception {
+        var t = new ScriptedTransport(handshakeEra(null));
+        try (var client = new McpClient("test", t, "0.0.1", Duration.ofSeconds(5), Duration.ofSeconds(30))) {
+            client.connect();
+            var pending = McpClient.class.getDeclaredField("pending");
+            pending.setAccessible(true);
+            var call = new CompletableFuture<JsonRpc.Response>();
+            ((Map<Object, CompletableFuture<JsonRpc.Response>>) pending.get(client)).put("in flight", call);
+            // Runs on the thread that fails the call, at the first moment its caller could look.
+            var stateSeen = call.handle((_, _) -> client.state());
+
+            t.tripError(new IOException("connection reset"));
+
+            assertEquals(McpClient.State.DISCONNECTED, stateSeen.getNow(null));
+        }
+    }
+
+    @Test
     void closingTheClientFailsACallInFlightAtOnce() throws Exception {
         Script silentOnCalls = (scripted, r) ->
                 r.method().equals("tools/call") ? null : handshakeEra(null).answer(scripted, r);

@@ -1311,11 +1311,12 @@ public class McpClient implements AutoCloseable {
         // Cleared before the futures fail, so the listen's reports nothing.
         subscription.set(null);
         lastError = t.getMessage();
+        // Before the futures fail: a caller whose call failed may read the state at once.
+        state.updateAndGet(s -> s == State.CLOSING ? s : State.DISCONNECTED);
         for (var future : pending.values()) {
             future.completeExceptionally(t);
         }
         pending.clear();
-        state.updateAndGet(s -> s == State.CLOSING ? s : State.DISCONNECTED);
         // Symmetric with close(): tear down the transport so the underlying
         // host process exits and any docker `--rm` container is released.
         // Without this the host-side `docker run` subprocess stays alive
