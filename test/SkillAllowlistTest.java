@@ -53,6 +53,7 @@ class SkillAllowlistTest extends TransactionalUnitTest {
 
     @AfterEach
     void teardown() throws Exception {
+        ShellSandboxDefaults.reset();
         if (globalSkillsDir != null && Files.exists(globalSkillsDir)) {
             SkillPromotionService.deleteRecursive(globalSkillsDir);
         }
