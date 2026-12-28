@@ -84,7 +84,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | com.github.mangstadt:vinnie | 2.0.2 | MIT | below | http://github.com/mangstadt/vinnie |
 | com.github.virtuald:curvesapi | 1.08 | BSD | below | https://github.com/virtuald/curvesapi |
 | com.google.code.gson:gson | 2.15.0 | Apache-2.0 | below | https://central.sonatype.com/artifact/com.google.code.gson/gson |
-| com.google.errorprone:error_prone_annotations | 2.53.0 | Apache-2.0 | below | https://central.sonatype.com/artifact/com.google.errorprone/error_prone_annotations |
+| com.google.errorprone:error_prone_annotations | 2.54.0 | Apache-2.0 | below | https://central.sonatype.com/artifact/com.google.errorprone/error_prone_annotations |
 | com.google.zxing:core | 3.5.1 | Apache-2.0 | below | https://github.com/zxing/zxing |
 | com.google.zxing:javase | 3.5.1 | Apache-2.0 | below | https://github.com/zxing/zxing |
 | com.googlecode.ez-vcard:ez-vcard | 0.12.1 | BSD-2-Clause | below | http://github.com/mangstadt/ez-vcard |
@@ -96,8 +96,8 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | com.jamonapi:jamon | 2.82 | JAMon License (BSD) | below | http://jamonapi.sourceforge.net/ |
 | com.k2fsa.sherpa.onnx:sherpa-onnx | 1.13.4 | Apache-2.0 | below | https://github.com/k2-fsa/sherpa-onnx |
 | com.knuddels:jtokkit | 1.1.0 | MIT | below | https://github.com/knuddelsgmbh/jtokkit |
-| com.microsoft.playwright:driver | 1.66.0 | Apache-2.0 | below | https://github.com/microsoft/playwright-java |
-| com.microsoft.playwright:playwright | 1.66.0 | Apache-2.0 | below | https://github.com/microsoft/playwright-java |
+| com.microsoft.playwright:driver | 1.66.1 | Apache-2.0 | below | https://github.com/microsoft/playwright-java |
+| com.microsoft.playwright:playwright | 1.66.1 | Apache-2.0 | below | https://github.com/microsoft/playwright-java |
 | com.pff:java-libpst | 0.9.3 | Apache-2.0 | below | https://github.com/rjohnsondev/java-libpst |
 | com.rometools:rome | 2.1.0 | Apache-2.0 | below | https://central.sonatype.com/artifact/com.rometools/rome |
 | com.rometools:rome-utils | 2.1.0 | Apache-2.0 | below | https://central.sonatype.com/artifact/com.rometools/rome-utils |
@@ -295,7 +295,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | org.hibernate.orm:hibernate-core | 7.4.18.Final | Apache-2.0 | in the jar | https://hibernate.org/orm |
 | org.hibernate.orm:hibernate-jcache | 7.4.18.Final | Apache-2.0 | in the jar | https://hibernate.org/orm |
 | org.hibernate.validator:hibernate-validator | 9.2.0.Final | Apache-2.0 | in the jar | https://hibernate.org/validator |
-| org.java-websocket:Java-WebSocket | 1.6.0 | MIT | below | https://github.com/TooTallNate/Java-WebSocket |
+| org.java-websocket:Java-WebSocket | 1.6.1 | MIT | below | https://github.com/TooTallNate/Java-WebSocket |
 | org.javassist:javassist | 3.33.0-GA | MPL-1.1 / LGPL-2.1 / Apache-2.0 | below | https://www.javassist.org/ |
 | org.jboss.logging:jboss-logging | 3.6.3.Final | Apache-2.0 | below | https://www.jboss.org |
 | org.jdom:jdom2 | 2.0.6.1 | Similar to Apache License but with the acknowledgment clause removed | in the jar | http://www.jdom.org |
@@ -337,10 +337,10 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | @fontsource-variable/inter | 5.3.2 | OFL-1.1 | https://fontsource.org/fonts/inter |
 | @fontsource/caveat | 5.3.1 | OFL-1.1 | https://fontsource.org/fonts/caveat |
 | @heroicons/vue | 2.2.0 | MIT | https://github.com/tailwindlabs/heroicons#readme |
-| @lucide/vue | 1.94.0 | ISC | https://lucide.dev |
+| @lucide/vue | 1.96.0 | ISC | https://lucide.dev |
 | @tanstack/store | 0.11.3 | MIT | https://tanstack.com/store |
-| @tanstack/table-core | 9.3.3 | MIT | https://tanstack.com/table |
-| @tanstack/vue-table | 9.3.3 | MIT | https://tanstack.com/table |
+| @tanstack/table-core | 9.3.7 | MIT | https://tanstack.com/table |
+| @tanstack/vue-table | 9.3.7 | MIT | https://tanstack.com/table |
 | @unhead/vue | 3.5.5 | MIT | https://unhead.unjs.io |
 | @vitejs/plugin-vue | 6.1.2 | MIT | https://github.com/vitejs/vite-plugin-vue/tree/main/packages/plugin-vue#readme |
 | @vue/reactivity | 3.5.48 | MIT | https://github.com/vuejs/core/tree/main/packages/reactivity#readme |
@@ -362,7 +362,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | h3 | 1.15.11 | MIT | h3js/h3 |
 | hookable | 6.1.2 | MIT | unjs/hookable |
 | katex | 0.19.1 | MIT | https://katex.org |
-| marked | 18.4.2 | MIT | https://marked.js.org |
+| marked | 18.4.4 | MIT | https://marked.js.org |
 | nostics | 1.4.0 | MIT | https://github.com/vercel-labs/nostics#readme |
 | nuxt | 4.7.0 | MIT | https://nuxt.com |
 | object-identity | 0.2.3 | MIT | https://github.com/maraisr/object-identity |
