@@ -74,7 +74,7 @@ public class AuthCheck extends Controller {
             // JCLAW-1034: a cookie minted under an older credential is no longer honored, so
             // changing or resetting the password logs every other session out. Checked only on
             // the cookie path — a bearer carries no generation and is revoked through its own row.
-            switch (ApiAuthController.sessionRejection()) {
+            switch (OperatorSession.rejection(session)) {
                 case null -> { /* live operator session */ }
                 case CREDENTIALS_CHANGED -> {
                     session.clear();

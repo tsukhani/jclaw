@@ -3,7 +3,7 @@ package services;
 import com.google.errorprone.annotations.MustBeClosed;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import controllers.ApiAuthController;
+import controllers.OperatorSession;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import models.Agent;
@@ -1251,13 +1251,12 @@ public final class LoadTestRunner {
      * plaintext to log in with. Signing with {@link play.Play#secretKey} produces a cookie
      * {@link controllers.AuthCheck} accepts identically to a real login.
      *
-     * <p>Session data: only the keys {@code AuthCheck} actually checks.
+     * <p>Session data: a login's, through {@link OperatorSession#stamp}.
      */
     @SuppressWarnings("java:S112") // Play's CookieDataCodec.encode declares throws Exception; rewrapping is noise for a test-only helper
     private static String mintAdminSessionCookie() throws Exception {
         var data = new LinkedHashMap<String, String>();
-        data.put("authenticated", "true");
-        data.put("username", LOADTEST_USERNAME);
+        OperatorSession.stamp(data::put, LOADTEST_USERNAME);
         // Play's CookieSessionStore.restore discards the ENTIRE session when
         // application.session.maxAge is set and the cookie carries no timestamp, so
         // "authenticated" never survives and every request 401s with nothing logged
@@ -1268,10 +1267,6 @@ public final class LoadTestRunner {
                     + Time.parseDuration(Scope.COOKIE_EXPIRE) * 1000L;
             data.put("___TS", Long.toString(expiry));
         }
-        // JCLAW-1034 rejects a cookie whose credential generation does not match, and
-        // JCLAW-1159 rejects one with no session id at all — both are refused before any
-        // handler runs, so a hand-built cookie without them 401s with nothing logged.
-        ApiAuthController.stampSessionClaims(data);
         var sessionData = CookieDataCodec.encode(data);
         var sign = Crypto.sign(sessionData, Play.secretKey.getBytes());
         return "PLAY_SESSION=" + sign + "-" + sessionData;

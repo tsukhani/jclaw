@@ -325,7 +325,7 @@ class ApiSystemControllerTest extends FunctionalTest {
 
     @Test
     void theNarratorReadsTheSessionKeysJClawWrites() throws Exception {
-        assertEquals(constant("controllers.ApiAuthController", "SESSION_ID"), RestartNarrator.SESSION_ID_KEY);
+        assertEquals(constant("controllers.OperatorSession", "SESSION_ID"), RestartNarrator.SESSION_ID_KEY);
         assertEquals(constant("controllers.RequestPrincipal", "PRINCIPAL_KEY"), RestartNarrator.PRINCIPAL_KEY);
         assertEquals(constant("controllers.RequestPrincipal", "AGENT"), RestartNarrator.AGENT_PRINCIPAL);
         assertEquals(InternalApiTokenService.SYSTEM_OWNER, RestartNarrator.SYSTEM_OWNER);

@@ -809,7 +809,7 @@ public class VoiceController extends WebSocketController {
         // JCLAW-1121: the shared classifier, not the bare flag — a cookie from a superseded
         // credential generation must not open a socket either. JCLAW-1031 replaces this whole
         // hand-rolled helper with an @With(AuthCheck.class) mount.
-        if (ApiAuthController.sessionRejection() != null) return false;
+        if (OperatorSession.rejection(session) != null) return false;
         return ApiAuthController.passwordSet();
     }
 

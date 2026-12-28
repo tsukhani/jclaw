@@ -29,7 +29,7 @@ class StaleSessionCredentialTest extends FunctionalTest {
 
     /**
      * The generation counter's config key. Under the reserved {@code auth.} prefix the
-     * constant is package-private on the controller, so it is spelled literally here — which
+     * constant is package-private in {@code OperatorSession}, so it is spelled literally here — which
      * also pins the persisted key name against a rename.
      */
     private static final String CREDENTIAL_VERSION_KEY = "auth.credentialVersion";
