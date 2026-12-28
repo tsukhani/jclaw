@@ -1948,17 +1948,22 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     }
 
     @Test
-    void theFenceSettingsApplyToAStdioServerOnly() {
+    void theFenceSettingsApplyToAStdioServerOnly() throws Exception {
         login();
-        var refused = "runUnfenced, fenceReadable and mayOpenApps apply to a STDIO server only: JClaw starts no process"
-                + " for an HTTP one.";
-        for (var loosening : List.of("\"runUnfenced\":true", "\"mayOpenApps\":true")) {
-            var create = POST("/api/mcp-servers", "application/json",
-                    "{\"name\":\"remote\",\"enabled\":false,\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\","
-                            + loosening + "}");
-            assertEquals(400, create.status.intValue(), loosening);
-            assertEquals(refused, messageOf(create), loosening);
-            assertNull(Tx.run(() -> McpServer.findByName("remote")), loosening);
+        var readable = hiddenFile();
+        try {
+            var refused = "runUnfenced, fenceReadable and mayOpenApps apply to a STDIO server only: JClaw starts no process"
+                    + " for an HTTP one.";
+            for (var loosening : List.of("\"runUnfenced\":true", "\"fenceReadable\":[\"" + readable + "\"]", "\"mayOpenApps\":true")) {
+                var create = POST("/api/mcp-servers", "application/json",
+                        "{\"name\":\"remote\",\"enabled\":false,\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\","
+                                + loosening + "}");
+                assertEquals(400, create.status.intValue(), loosening);
+                assertEquals(refused, messageOf(create), loosening);
+                assertNull(Tx.run(() -> McpServer.findByName("remote")), loosening);
+            }
+        } finally {
+            SkillPromotionService.deleteRecursive(readable.getParent());
         }
         var id = createHttpServer("remote", "http://127.0.0.1:1/mcp", false);
         var update = PUT("/api/mcp-servers/" + id, "application/json",

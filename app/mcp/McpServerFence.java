@@ -132,24 +132,38 @@ public final class McpServerFence {
     }
 
     /**
-     * Why a request may not change {@code server}'s fence settings to {@code unfenced}, {@code readable} and
-     * {@code mayOpenApps}, or null when it may: only the operator loosens or tightens the fence, so an
-     * {@code agentOriginated} change is refused, the Main Agent's included. An unchanged echo, or a field left out
-     * (null), changes nothing.
+     * Why a request may not make {@code change} to {@code server}'s fence settings, or null when it may: only the
+     * operator loosens or tightens the fence, so an {@code agentOriginated} change is refused, the Main Agent's
+     * included. An unchanged echo, or a field left out, changes nothing.
      */
-    public static @Nullable String changeRefusal(boolean agentOriginated, McpServer server, @Nullable Boolean unfenced,
-                                                 @Nullable List<String> readable, @Nullable Boolean mayOpenApps) {
-        if (!agentOriginated || !changes(server, unfenced, readable, mayOpenApps)) return null;
+    public static @Nullable String changeRefusal(boolean agentOriginated, McpServer server, Change change) {
+        if (!agentOriginated || !change.changes(server)) return null;
         return "runUnfenced, fenceReadable and mayOpenApps are operator-only: they loosen the fence every stdio server"
                 + " starts behind, the same fence the Main Agent's own commands run behind.";
     }
 
-    /** Whether {@code unfenced}, {@code readable} and {@code mayOpenApps} change {@code server}'s fence; null leaves one as it is. */
-    public static boolean changes(McpServer server, @Nullable Boolean unfenced, @Nullable List<String> readable,
-                                  @Nullable Boolean mayOpenApps) {
-        return unfenced != null && unfenced != server.runUnfenced
-                || readable != null && !readable.equals(server.fenceReadableFiles())
-                || mayOpenApps != null && mayOpenApps != server.mayOpenApps;
+    /** The fence settings a request carries; null for one it leaves as it is. */
+    public record Change(@Nullable Boolean runUnfenced, @Nullable List<String> fenceReadable,
+                         @Nullable Boolean mayOpenApps) {
+
+        public boolean changes(McpServer server) {
+            return runUnfenced != null && runUnfenced != server.runUnfenced
+                    || fenceReadable != null && !fenceReadable.equals(server.fenceReadableFiles())
+                    || mayOpenApps != null && mayOpenApps != server.mayOpenApps;
+        }
+
+        public boolean loosensAny() {
+            return Boolean.TRUE.equals(runUnfenced) || fenceReadable != null && !fenceReadable.isEmpty()
+                    || Boolean.TRUE.equals(mayOpenApps);
+        }
+
+        public void applyTo(McpServer server) {
+            if (runUnfenced != null) server.runUnfenced = runUnfenced;
+            if (fenceReadable != null) {
+                server.fenceReadable = fenceReadable.isEmpty() ? null : String.join("\n", fenceReadable);
+            }
+            if (mayOpenApps != null) server.mayOpenApps = mayOpenApps;
+        }
     }
 
     /** Whether the operator has loosened {@code server}'s fence in any of the three ways only the operator may. */

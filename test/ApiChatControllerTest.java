@@ -429,8 +429,8 @@ class ApiChatControllerTest extends FunctionalTest {
             assertIsOk(response);
             assertContentType("application/json", response);
             var content = getContent(response);
-            assertTrue(content.contains("\"files\""),
-                    "response missing files array: " + content);
+            var staged = JsonParser.parseString(content).getAsJsonObject().getAsJsonArray("files").get(0).getAsJsonObject();
+            assertEquals(Set.of("attachmentId", "originalFilename", "mimeType", "sizeBytes", "kind"), staged.keySet());
             assertTrue(content.contains("\"attachmentId\""),
                     "response must carry a per-file attachmentId (UUID): " + content);
             assertTrue(content.contains("\"originalFilename\":\"note.txt\""),

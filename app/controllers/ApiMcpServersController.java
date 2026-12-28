@@ -329,12 +329,10 @@ public class ApiMcpServersController extends Controller {
      * refused: an agent's as a save refuses it, the operator's because only a save changes it.
      */
     private static McpServer candidate(McpServer saved, JsonObject body) {
-        var unfenced = JsonBodyReader.optBooleanOr400(body, KEY_RUN_UNFENCED);
-        var readable = readFenceReadable(body);
-        var opensApps = JsonBodyReader.optBooleanOr400(body, KEY_MAY_OPEN_APPS);
-        var refusal = McpServerFence.changeRefusal(RequestPrincipal.isAgentOriginated(), saved, unfenced, readable, opensApps);
+        var change = readFenceChange(body);
+        var refusal = McpServerFence.changeRefusal(RequestPrincipal.isAgentOriginated(), saved, change);
         if (refusal != null) ApiResponses.error(403, ApiResponses.OPERATOR_ONLY, refusal);
-        if (McpServerFence.changes(saved, unfenced, readable, opensApps)) {
+        if (change.changes(saved)) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, ("A test runs behind the server's saved fence: save a"
                     + " change to %s, %s or %s before testing with it.").formatted(KEY_RUN_UNFENCED, KEY_FENCE_READABLE,
                     KEY_MAY_OPEN_APPS));
@@ -577,20 +575,19 @@ public class ApiMcpServersController extends Controller {
      * the fence hides and never the key file.
      */
     private static void applyFence(McpServer row, JsonObject body) {
-        var unfenced = JsonBodyReader.optBooleanOr400(body, KEY_RUN_UNFENCED);
-        var readable = readFenceReadable(body);
-        var opensApps = JsonBodyReader.optBooleanOr400(body, KEY_MAY_OPEN_APPS);
-        var refusal = McpServerFence.changeRefusal(RequestPrincipal.isAgentOriginated(), row, unfenced, readable, opensApps);
+        var change = readFenceChange(body);
+        var refusal = McpServerFence.changeRefusal(RequestPrincipal.isAgentOriginated(), row, change);
         if (refusal != null) ApiResponses.error(403, ApiResponses.OPERATOR_ONLY, refusal);
-        boolean loosens = Boolean.TRUE.equals(unfenced) || readable != null && !readable.isEmpty()
-                || Boolean.TRUE.equals(opensApps);
-        if (loosens && row.transport != McpServer.Transport.STDIO) {
+        if (change.loosensAny() && row.transport != McpServer.Transport.STDIO) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, ("%s, %s and %s apply to a STDIO server only: JClaw"
                     + " starts no process for an HTTP one.").formatted(KEY_RUN_UNFENCED, KEY_FENCE_READABLE, KEY_MAY_OPEN_APPS));
         }
-        if (unfenced != null) row.runUnfenced = unfenced;
-        if (readable != null) row.fenceReadable = readable.isEmpty() ? null : String.join("\n", readable);
-        if (opensApps != null) row.mayOpenApps = opensApps;
+        change.applyTo(row);
+    }
+
+    private static McpServerFence.Change readFenceChange(JsonObject body) {
+        return new McpServerFence.Change(JsonBodyReader.optBooleanOr400(body, KEY_RUN_UNFENCED), readFenceReadable(body),
+                JsonBodyReader.optBooleanOr400(body, KEY_MAY_OPEN_APPS));
     }
 
     /**

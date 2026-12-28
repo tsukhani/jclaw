@@ -112,17 +112,25 @@ public final class McpServerService {
                        boolean mayOpenApps) {
 
         public static View of(McpServer row) {
+            return of(row, shownStatus(row));
+        }
+
+        private static McpServer.Status shownStatus(McpServer row) {
             // Live status preferred over the persisted column, which a connect writes CONNECTED before the
             // in-memory status flips and every other status after it. For rows with no in-memory entry
             // (disabled or never connected), the manager returns DISCONNECTED naturally, except a server
             // JClaw turned off, which stays red until turned back on.
-            return of(row, !row.enabled && row.turnedOffAt != null
+            return !row.enabled && row.turnedOffAt != null
                     ? McpServer.Status.ERROR
-                    : McpConnectionManager.status(row.name));
+                    : McpConnectionManager.status(row.name);
         }
 
         /** {@link #of(McpServer)} answering {@code status}: a new server's connection starts only once its row commits. */
         public static View of(McpServer row, McpServer.Status status) {
+            return of(row, status, null);
+        }
+
+        private static View of(McpServer row, McpServer.Status status, @Nullable String duplicateOf) {
             var cfg = explodeConfigJson(row.transport, row.configJson);
             // JCLAW-780: mask secret values at this serialization seam — the
             // View is an agent-reachable read. env values are token-like, masked
@@ -155,7 +163,7 @@ public final class McpServerService {
                     toolInfo,
                     row.createdAt != null ? row.createdAt.toString() : null,
                     row.updatedAt != null ? row.updatedAt.toString() : null,
-                    null,
+                    duplicateOf,
                     row.protocolSetting().name(),
                     row.protocolVersion,
                     row.protocolVersion != null ? McpClient.generation(row.protocolVersion) : null,
@@ -164,14 +172,6 @@ public final class McpServerService {
                     row.runUnfenced,
                     row.fenceReadableFiles(),
                     row.mayOpenApps);
-        }
-
-        /** {@link #of} sees one row; only the caller holding the whole list can spot a twin. */
-        public View withDuplicateOf(@Nullable String original) {
-            return new View(id, name, enabled, requiresApproval, offerViewToolsEverywhere, transport, command, args, env,
-                    url, headers, status, lastError, lastConnectedAt, lastDisconnectedAt,
-                    toolCount, tools, createdAt, updatedAt, original, protocol, protocolVersion,
-                    protocolGeneration, protocolSwitchedAt, protocolSwitchReason, runUnfenced, fenceReadable, mayOpenApps);
         }
     }
 
@@ -203,7 +203,7 @@ public final class McpServerService {
 
     public static List<Summary> listAll() {
         var rows = McpServer.find("ORDER BY name ASC").<McpServer>fetch();
-        return rows.stream().map(row -> Summary.of(View.of(row).withDuplicateOf(originalFor(row, rows)))).toList();
+        return rows.stream().map(row -> Summary.of(View.of(row, View.shownStatus(row), originalFor(row, rows)))).toList();
     }
 
     /**

@@ -9,6 +9,9 @@ import agents.TurnFrames;
 import channels.QuotedReply;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
@@ -40,10 +43,8 @@ import utils.LatencyTrace;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -393,6 +394,7 @@ public class ApiChatController extends Controller {
      * insertion) happens in {@link AgentRunner} when the send lands.
      */
     @SuppressWarnings("java:S2259")
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = UploadResponse.class)))
     @AgentAccess(value = OPERATOR_ONLY,
             reason = "stages arbitrary bytes into an agent workspace as a chat attachment")
     public static void uploadChatFiles(Long agentId, Upload[] files) {
@@ -409,21 +411,11 @@ public class ApiChatController extends Controller {
         // JCLAW-765: chat and the App->Agent invoke endpoint share ONE staging path
         // (utils/services.UploadStaging) so the same size/type limits + containment
         // apply to both — no second upload surface to drift into a bypass.
-        var results = new ArrayList<Map<String, Object>>();
-        for (var in : UploadStaging.stage(agent, files)) {
-            var entry = new HashMap<String, Object>();
-            entry.put(KEY_ATTACHMENT_ID, in.attachmentId());
-            entry.put(KEY_ORIGINAL_FILENAME, in.originalFilename());
-            entry.put(KEY_MIME_TYPE, in.mimeType());
-            entry.put(KEY_SIZE_BYTES, in.sizeBytes());
-            entry.put("kind", in.kind());
-            results.add(entry);
-        }
-
-        var resp = new HashMap<String, Object>();
-        resp.put("files", results);
-        renderJSON(gson.toJson(resp));
+        renderJSON(gson.toJson(new UploadResponse(UploadStaging.stage(agent, files))));
     }
+
+    /** What {@link #uploadChatFiles} answers: each staged file, as a send names it. */
+    public record UploadResponse(List<AttachmentService.Input> files) {}
 
     /**
      * POST /api/chat/stream — Send a message and stream the response as SSE.

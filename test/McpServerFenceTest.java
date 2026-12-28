@@ -145,20 +145,20 @@ class McpServerFenceTest extends UnitTest {
         var refused = "runUnfenced, fenceReadable and mayOpenApps are operator-only: they loosen the fence every stdio"
                 + " server starts behind, the same fence the Main Agent's own commands run behind.";
         var plain = server("plain", false);
-        assertEquals(refused, McpServerFence.changeRefusal(true, plain, true, null, null), "the Main Agent switching it off");
-        assertEquals(refused, McpServerFence.changeRefusal(true, plain, null, List.of(hidden.toString()), null));
-        assertEquals(refused, McpServerFence.changeRefusal(true, plain, null, null, true), "the Main Agent letting it open apps");
+        assertEquals(refused, McpServerFence.changeRefusal(true, plain, new McpServerFence.Change(true, null, null)), "the Main Agent switching it off");
+        assertEquals(refused, McpServerFence.changeRefusal(true, plain, new McpServerFence.Change(null, List.of(hidden.toString()), null)));
+        assertEquals(refused, McpServerFence.changeRefusal(true, plain, new McpServerFence.Change(null, null, true)), "the Main Agent letting it open apps");
         var loosened = server("loosened", true, hidden.toString());
-        assertEquals(refused, McpServerFence.changeRefusal(true, loosened, false, null, null), "tightening is the operator's too");
-        assertEquals(refused, McpServerFence.changeRefusal(true, loosened, null, List.of(), null));
+        assertEquals(refused, McpServerFence.changeRefusal(true, loosened, new McpServerFence.Change(false, null, null)), "tightening is the operator's too");
+        assertEquals(refused, McpServerFence.changeRefusal(true, loosened, new McpServerFence.Change(null, List.of(), null)));
         var opens = opensApps("peekaboo");
-        assertEquals(refused, McpServerFence.changeRefusal(true, opens, null, null, false), "taking it away is the operator's too");
+        assertEquals(refused, McpServerFence.changeRefusal(true, opens, new McpServerFence.Change(null, null, false)), "taking it away is the operator's too");
 
-        assertNull(McpServerFence.changeRefusal(true, loosened, true, List.of(hidden.toString()), false), "an unchanged echo");
-        assertNull(McpServerFence.changeRefusal(true, opens, false, List.of(), true), "an unchanged echo of an app opener");
-        assertNull(McpServerFence.changeRefusal(true, plain, null, null, null), "a body without any of the fields");
-        assertNull(McpServerFence.changeRefusal(false, plain, true, List.of(hidden.toString()), true), "the operator");
-        assertNull(McpServerFence.changeRefusal(false, opens, null, null, false), "the operator taking it away");
+        assertNull(McpServerFence.changeRefusal(true, loosened, new McpServerFence.Change(true, List.of(hidden.toString()), false)), "an unchanged echo");
+        assertNull(McpServerFence.changeRefusal(true, opens, new McpServerFence.Change(false, List.of(), true)), "an unchanged echo of an app opener");
+        assertNull(McpServerFence.changeRefusal(true, plain, new McpServerFence.Change(null, null, null)), "a body without any of the fields");
+        assertNull(McpServerFence.changeRefusal(false, plain, new McpServerFence.Change(true, List.of(hidden.toString()), true)), "the operator");
+        assertNull(McpServerFence.changeRefusal(false, opens, new McpServerFence.Change(null, null, false)), "the operator taking it away");
     }
 
     @Test
