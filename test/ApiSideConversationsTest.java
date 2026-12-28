@@ -800,24 +800,16 @@ class ApiSideConversationsTest extends FunctionalTest {
             Files.createDirectories(staging);
             var missing = UUID.randomUUID().toString();
             var deleted = UUID.randomUUID().toString();
-            var renamed = UUID.randomUUID().toString();
-            for (var uuid : List.of(missing, deleted, renamed)) Files.writeString(staging.resolve(uuid + ".txt"), uuid);
+            for (var uuid : List.of(missing, deleted)) Files.writeString(staging.resolve(uuid + ".txt"), uuid);
             Tx.run(() -> {
                 Conversation parent = Conversation.findById(chat.conversationId());
-                var row = ConversationService.appendUserMessage(parent, "Three notes.", List.of(
+                var row = ConversationService.appendUserMessage(parent, "Two notes.", List.of(
                         new AttachmentService.Input(missing, "missing.txt", "text/plain", 36, "file"),
-                        new AttachmentService.Input(deleted, "deleted.txt", "text/plain", 36, "file"),
-                        new AttachmentService.Input(renamed, "renamed.txt", "text/plain", 36, "file")));
+                        new AttachmentService.Input(deleted, "deleted.txt", "text/plain", 36, "file")));
                 ConversationService.appendAssistantMessage(parent, "Noted.", null);
                 List<MessageAttachment> uploads = MessageAttachment.find("message = ?1", row).fetch();
                 for (var attachment : uploads) {
-                    if (attachment.uuid.equals(deleted)) {
-                        AttachmentService.markDeleted(attachment);
-                    } else if (attachment.uuid.equals(renamed)) {
-                        // As an agent rename leaves it: the workspace moved, the path kept the old name.
-                        attachment.storagePath = "old-" + attachment.storagePath;
-                    }
-                    attachment.save();
+                    if (attachment.uuid.equals(deleted)) AttachmentService.markDeleted(attachment);
                 }
                 return null;
             });
@@ -834,16 +826,38 @@ class ApiSideConversationsTest extends FunctionalTest {
                 return rows.stream().map(a -> List.of(a.originalFilename, String.valueOf(a.deleted), a.storagePath,
                         agentName + "/attachments/" + sideId + "/" + a.uuid + ".txt")).toList();
             });
-            assertEquals(3, copies.size());
+            assertEquals(2, copies.size());
             for (var copy : copies) {
                 assertEquals(List.of("true", copy.get(3)), List.of(copy.get(1), copy.get(2)), copy.getFirst());
             }
-            assertEquals(List.of("deleted.txt", "missing.txt", "renamed.txt"),
+            assertEquals(List.of("deleted.txt", "missing.txt"),
                     copies.stream().map(c -> c.getFirst()).sorted().toList());
             var sideFolder = AgentService.acquireWorkspacePath(agentName, "attachments/" + sideId);
             assertFalse(Files.exists(sideFolder), "no file was copied for an upload the parent has none of");
-            assertEquals(renamed, Files.readString(parentFolder.resolve(renamed + ".txt")),
-                    "the parent's file under the old name's path stays the parent's");
+        }
+    }
+
+    @Test
+    void aSideCopiesAnUploadSentBeforeItsAgentWasRenamed() throws Exception {
+        try (var model = HeldModel.replying(_ -> completion(SIDE_REPLY))) {
+            var chat = seed(model);
+            var upload = seedSummaryAndUpload(chat, "They rotated the bot token.");
+            var renamed = Tx.run(() -> {
+                var agent = ConversationService.findById(chat.conversationId()).agent;
+                return AgentService.update(agent, agent.name + "-renamed", agent.modelProvider, agent.modelId, true).name;
+            });
+
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            AwaitFixture.awaitIdle(sideId);
+
+            MessageAttachment copy = Tx.run(() -> MessageAttachment.find("message.conversation.id = ?1", sideId).first());
+            assertEquals(List.of("false", renamed + "/attachments/" + sideId + "/" + copy.uuid + ".txt"),
+                    List.of(String.valueOf(copy.deleted), copy.storagePath));
+            var attachments = AgentService.workspacePath(renamed).resolve("attachments");
+            assertEquals("the nginx configs", Files.readString(attachments.resolve(sideId + "/" + copy.uuid + ".txt")));
+            assertEquals("the nginx configs", Files.readString(attachments.resolve(chat.conversationId() + "/"
+                    + upload.uuid() + ".txt")), "the parent keeps its own file");
         }
     }
 

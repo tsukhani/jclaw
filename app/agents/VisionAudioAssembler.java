@@ -569,9 +569,9 @@ public final class VisionAudioAssembler {
             }
             fileNotes.append("\n[Attached file: ")
                     .append(a.originalFilename)
-                    .append(" — workspace:")
-                    .append(a.storagePath)
-                    .append("]");
+                    .append(" — in your workspace at \"")
+                    .append(AttachmentService.workspaceRelativePath(a))
+                    .append("\"]");
         }
         return fileNotes.toString();
     }
@@ -737,7 +737,7 @@ public final class VisionAudioAssembler {
                     inner.put("data", prepared.base64());
                     if (!prepared.format().isEmpty()) inner.put("format", prepared.format());
                     parts.add(Map.of("type", "input_audio", "input_audio", inner));
-                } catch (IOException | WorkspaceFiles.WorkspaceRefusedException e) {
+                } catch (IOException | SecurityException e) {
                     Logger.warn("VisionAudioAssembler: audio part skipped for %s (%s)",
                             a.uuid, e.getMessage());
                 }

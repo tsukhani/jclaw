@@ -175,8 +175,8 @@ class DroppedChatStreamUploadsTest extends FunctionalTest {
         assertEquals(List.of(leaf(sent)), files(AgentService.acquireWorkspacePath(agent.name,
                 "attachments/" + convo.id)));
         assertEquals(List.of(row("user", "A", sent), row("assistant", REPLY)), messages());
-        assertEquals(List.of("A\n[Attached file: sent.txt — workspace:" + agent.name + "/attachments/" + convo.id + "/"
-                + leaf(sent) + "]"), modelPrompts());
+        assertEquals(List.of("A\n[Attached file: sent.txt — in your workspace at \"attachments/" + convo.id + "/"
+                + leaf(sent) + "\"]"), modelPrompts());
     }
 
     @Test

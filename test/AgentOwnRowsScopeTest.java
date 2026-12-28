@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.AtomicDirSwap;
 import services.AttachmentService;
 import services.CompressionMetrics;
 import services.ConversationService;
@@ -27,6 +28,7 @@ import services.LatencyRowsCache;
 import services.Tx;
 import utils.AppClock;
 
+import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -300,6 +302,34 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
         var operators = GET(path);
         assertStatus(200, operators);
         assertEquals("attachment; filename=\"report.pdf\"", operators.headers.get("Content-Disposition").value());
+    }
+
+    /** The file's row still names the agent by its old name (JCLAW-1476). */
+    @Test
+    void anAppsFileOfARenamedAgentIsServedToItAndNotToANewAgentWithItsOldName() throws Exception {
+        var slug = "jclaw1476" + UUID.randomUUID().toString().substring(0, 8);
+        var bytes = "%PDF-1.4 jclaw1476".getBytes(StandardCharsets.ISO_8859_1);
+        var uuid = Tx.run(() -> {
+            Agent agent = Agent.findById(own.agentId());
+            var conversation = ConversationService.create(agent, "app", slug);
+            var message = ConversationService.appendAssistantMessage(conversation, "here is your file", null);
+            return AttachmentService.persistGeneratedAttachment(agent, message, bytes, "application/pdf", null,
+                    "report.pdf").uuid;
+        });
+        var path = "/api/apps/" + slug + "/files/" + uuid;
+        Tx.run(() -> AgentService.update(Agent.findById(own.agentId()), own.name() + "-renamed", "openrouter",
+                "gpt-4.1", true));
+        try {
+            var namesake = Tx.run(() -> AgentService.create(own.name(), "openrouter", "gpt-4.1").id);
+
+            assertRefused("Attachment " + uuid + " belongs to another agent.",
+                    asAgent(() -> GET(agentRequest(namesake), path)));
+            var mine = asAgent(() -> GET(agentRequest(own.agentId()), path));
+            assertStatus(200, mine);
+            assertArrayEquals(bytes, Files.readAllBytes(((File) mine.direct).toPath()));
+        } finally {
+            AtomicDirSwap.deleteRecursive(AgentService.workspaceRoot().resolve(own.name() + "-renamed"));
+        }
     }
 
     // --- cost, latency and compression rows ---------------------------------------------

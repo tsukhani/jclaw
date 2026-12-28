@@ -154,19 +154,10 @@ public class ApiAppInvokeController extends Controller {
             ApiResponses.error(403, ApiResponses.AGENT_SCOPE, "Attachment " + uuid + " belongs to another agent.");
         }
 
-        // storagePath is workspace-relative "<agentName>/attachments/<convId>/<uuid>.<ext>";
-        // strip the agent-name prefix so acquireWorkspacePath does its lexical + canonical
-        // containment check inside the workspace root (mirrors ApiAttachmentsController.download).
-        var agentName = conv.agent.name;
-        var prefix = agentName + "/";
-        if (!att.storagePath.startsWith(prefix)) {
-            notFound();
-        }
-        var relPath = att.storagePath.substring(prefix.length());
-        var workspace = AgentService.workspacePath(agentName);
+        var workspace = AgentService.workspacePath(conv.agent.name);
         Path path;
         try {
-            path = WorkspaceFiles.acquireInWorkspace(workspace, relPath);
+            path = WorkspaceFiles.acquireInWorkspace(workspace, AttachmentService.workspaceRelativePath(att));
         } catch (SecurityException _) {
             forbidden();
             return; // javac definite-assignment: path is unassigned on this catch path

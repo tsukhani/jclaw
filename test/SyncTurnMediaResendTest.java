@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.AgentService;
+import services.AttachmentService;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
@@ -491,8 +492,8 @@ class SyncTurnMediaResendTest extends UnitTest {
 
     /** The note that names the seeded question's document where a turn that can open files finds it. */
     private static String documentPathNote(Long questionId) {
-        var stored = Tx.run(() -> attachmentOf(questionId, MessageAttachment.KIND_FILE).storagePath);
-        return "\n[Attached file: media.pdf — workspace:" + stored + "]";
+        var path = Tx.run(() -> AttachmentService.workspaceRelativePath(attachmentOf(questionId, MessageAttachment.KIND_FILE)));
+        return "\n[Attached file: media.pdf — in your workspace at \"" + path + "\"]";
     }
 
     /** {@code convo} with its agent's audio and transcription switches set as given, in the row and on the turn. */

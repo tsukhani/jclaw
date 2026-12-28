@@ -227,12 +227,11 @@ class FfmpegProcessEnvTest extends UnitTest {
     private FrameSampler.SampleResult sampleTwentySecondVideo() throws Exception {
         var ffprobe = standIn("ffprobe", "printf 20.0");
         var ffmpeg = standIn("ffmpeg", "printf jpeg");
-        var relative = "jf738-video-" + System.nanoTime() + "/clip.mp4";
-        var video = AgentService.workspaceRoot().resolve(relative);
+        var agentName = "jf738-video-" + System.nanoTime();
+        var video = AgentService.workspaceRoot().resolve(agentName + "/clip.mp4");
         Files.createDirectories(video.getParent());
         Files.write(video, new byte[] {0, 0, 0, 0});
-        var attachment = new MessageAttachment();
-        attachment.storagePath = relative;
+        var attachment = AttachmentFixture.unsaved(agentName, "clip.mp4");
         var previous = FfmpegProbe.lastResult();
         FfmpegProbe.setForTest(new FfmpegProbe.ProbeResult(true, "available"));
         // Pinned so 20 s comes to exactly two frames, whatever an earlier class left in this JVM's config.

@@ -204,7 +204,7 @@ class SideQuestionTest extends UnitTest {
 
         assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, btw(convo, ASK).responseText());
         assertFalse(requests.getFirst().has("tools"), "no tool is offered: " + requests.getFirst());
-        assertEquals(CONTRACT_QUESTION + "\n[Attached file: terms.pdf — workspace:" + upload.document() + "]"
+        assertEquals(CONTRACT_QUESTION + "\n[Attached file: terms.pdf — in your workspace at \"" + upload.document() + "\"]"
                 + captionBlock(upload.picture()), firstUserText(requests.getFirst()));
     }
 
@@ -217,7 +217,7 @@ class SideQuestionTest extends UnitTest {
 
         onTelegram(convo, "/btw " + ASK);
 
-        assertEquals(CONTRACT_QUESTION + "\n[Attached file: terms.pdf — workspace:" + upload.document() + "]"
+        assertEquals(CONTRACT_QUESTION + "\n[Attached file: terms.pdf — in your workspace at \"" + upload.document() + "\"]"
                 + captionBlock(upload.picture()), firstUserText(requests.getFirst()));
     }
 
@@ -2015,7 +2015,7 @@ class SideQuestionTest extends UnitTest {
         });
     }
 
-    /** A captioned photo's workspace path and a PDF's stored path, as their upload leaves them. */
+    /** The workspace paths of a captioned photo and a PDF. */
     private record PictureAndDocument(String picture, String document) {}
 
     /** An earlier exchange whose question carries a captioned photo and a PDF. */
@@ -2026,7 +2026,7 @@ class SideQuestionTest extends UnitTest {
             var picture = captioned(attach(message, MessageAttachment.KIND_IMAGE, "image/png", "photo.png", PHOTO));
             var pdf = attach(message, MessageAttachment.KIND_FILE, "application/pdf", "terms.pdf", PHOTO);
             ConversationService.appendAssistantMessage(conversation, "Noted.", null);
-            return new PictureAndDocument(picture, pdf.storagePath);
+            return new PictureAndDocument(picture, AttachmentService.workspaceRelativePath(pdf));
         });
     }
 

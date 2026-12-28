@@ -12,6 +12,7 @@ import models.MessageAttachment;
 import models.MessageRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
@@ -19,6 +20,7 @@ import services.AttachmentService;
 import services.transcription.PendingTranscripts;
 
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -171,6 +173,31 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
                 "FILE kind must use the bracketed filename marker: " + text);
     }
 
+    /** The model passes the note's path to the file tools, which look for it in the agent's workspace (JCLAW-1476). */
+    @Test
+    void theNoteOnAnAttachedFileGivesThePathTheFileToolsFindItAt() throws Exception {
+        var att = persistAttachment("doc.pdf", "application/pdf", MessageAttachment.KIND_FILE, new byte[]{'p', 'd', 'f'});
+
+        var text = fileTurnText(MediaAccess.ALL);
+
+        assertEquals("what's in these?\n[Attached file: doc.pdf — in your workspace at \"" + workspacePath(att) + "\"]", text);
+        var named = text.substring(text.indexOf('"') + 1, text.lastIndexOf('"'));
+        assertEquals("pdf", Files.readString(AgentService.acquireWorkspacePath(agent.name, named)));
+    }
+
+    /** The agent's own commands can put a link there. */
+    @Test
+    void aRecordingWhoseFileIsNowALinkOutOfTheWorkspaceIsLeftOutOfTheTurn(@TempDir Path outside) throws Exception {
+        var att = persistAttachment("voice.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO, new byte[]{1, 2});
+        var file = AgentService.workspacePath(agent.name).resolve(workspacePath(att));
+        Files.delete(file);
+        Files.createSymbolicLink(file, Files.writeString(outside.resolve("key.txt"), "not the agent's"));
+
+        var turn = VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), true, true);
+
+        assertEquals(List.of("text"), partTypes(turn));
+    }
+
     // JF-1162, JF-1167: a turn with no tool that can open a file is told it cannot, in place of a path it could not use.
 
     @Test
@@ -186,7 +213,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
     void aFileForATurnOfferingAnyOneToolThatOpensFilesKeepsItsPath() throws Exception {
         var att = persistAttachment("doc.pdf", "application/pdf", MessageAttachment.KIND_FILE, new byte[]{'p', 'd', 'f'});
         for (var open : MediaAccess.FILE_TOOLS) {
-            assertEquals("what's in these?\n[Attached file: doc.pdf — workspace:" + att.storagePath + "]",
+            assertEquals("what's in these?\n[Attached file: doc.pdf — in your workspace at \"" + workspacePath(att) + "\"]",
                     fileTurnText(MediaAccess.forTurn(agent, tools(open))), "only " + open + " offered");
         }
     }

@@ -10,7 +10,9 @@ import org.junit.jupiter.api.io.TempDir;
 import play.test.Fixtures;
 import services.AgentService;
 import services.AtomicDirSwap;
+import services.AttachmentService;
 import services.ConfigService;
+import services.ConversationService;
 import services.transcription.FfmpegProbe;
 import services.transcription.FfmpegProcess;
 import services.video.FrameSampler;
@@ -283,16 +285,21 @@ class FrameSamplerTest extends TransactionalUnitTest {
     private final class Clip {
         private final Path dir;
         private final Path video;
-        private final MessageAttachment attachment = new MessageAttachment();
+        private final MessageAttachment attachment;
 
         Clip(Path dir, String ffprobeBody, String ffmpegBody) throws IOException {
+            var agentName = "jf1041-frames-" + UUID.randomUUID();
+            var saved = AgentService.workspaceRoot().resolve(agentName + "/clip.mp4");
+            Files.createDirectories(saved.getParent());
+            clipFolders.add(saved.getParent());
+            Files.write(saved, new byte[] {0, 0, 0, 0});
+            this(dir, saved, AttachmentFixture.unsaved(agentName, "clip.mp4"), ffprobeBody, ffmpegBody);
+        }
+
+        Clip(Path dir, Path video, MessageAttachment attachment, String ffprobeBody, String ffmpegBody) throws IOException {
             this.dir = dir;
-            var relative = "jf1041-frames-" + UUID.randomUUID() + "/clip.mp4";
-            video = AgentService.workspaceRoot().resolve(relative);
-            Files.createDirectories(video.getParent());
-            clipFolders.add(video.getParent());
-            Files.write(video, new byte[] {0, 0, 0, 0});
-            attachment.storagePath = relative;
+            this.video = video;
+            this.attachment = attachment;
             standIn("ffprobe", ffprobeBody);
             ffmpeg(ffmpegBody);
             setConfig("video.secondsPerFrame", "10");
@@ -332,7 +339,7 @@ class FrameSamplerTest extends TransactionalUnitTest {
         }
 
         Path frames() {
-            return video.resolveSibling("clip.mp4.frames");
+            return FrameSampler.framesFolder(video);
         }
 
         List<String> runs() throws IOException {
@@ -346,6 +353,53 @@ class FrameSamplerTest extends TransactionalUnitTest {
                 return files.filter(Files::isRegularFile).map(f -> frames().relativize(f).toString()).sorted().toList();
             }
         }
+    }
+
+    // --- where a clip is, once its agent is renamed or a subagent's (JCLAW-1476) ---
+
+    /** An ffmpeg stand-in's body printing the video it is given as the frame: argument seven follows {@code -i}. */
+    private static final String ITS_INPUT = "cat \"$7\"";
+
+    @Test
+    void aClipSentBeforeItsAgentWasRenamedIsSampledAndItsFramesKeptWhereTheRenameMovedIt(@TempDir Path dir)
+            throws Exception {
+        var agent = AgentService.create("jclaw1476-clip-before", "openrouter", "gpt-4.1");
+        var saved = savedClip(agent);
+        AgentService.update(agent, "jclaw1476-clip-after", "openrouter", "gpt-4.1", true);
+        clipFolders.add(AgentService.workspacePath("jclaw1476-clip-after"));
+
+        assertSampledIn("jclaw1476-clip-after", saved, dir);
+    }
+
+    @Test
+    void aClipOfASubagentsConversationIsSampledAndItsFramesKeptInItsRootAgentsWorkspace(@TempDir Path dir)
+            throws Exception {
+        var root = AgentService.create("jclaw1476-clip-root", "openrouter", "gpt-4.1");
+        clipFolders.add(AgentService.workspacePath(root.name));
+        var child = new Agent();
+        child.name = "jclaw1476-clip-child";
+        child.modelProvider = "openrouter";
+        child.modelId = "gpt-4.1";
+        child.parentAgent = root;
+        child.save();
+
+        assertSampledIn(root.name, savedClip(child), dir);
+    }
+
+    private static MessageAttachment savedClip(Agent agent) {
+        var message = ConversationService.appendUserMessage(ConversationService.create(agent, "web", "admin"), "Watch it.");
+        return AttachmentService.persistGeneratedAttachment(agent, message, "the clip".getBytes(StandardCharsets.UTF_8),
+                "video/mp4", null, "clip.mp4");
+    }
+
+    private void assertSampledIn(String workspace, MessageAttachment saved, Path dir) throws IOException {
+        var leaf = saved.storagePath.substring(saved.storagePath.lastIndexOf('/') + 1);
+        var video = AgentService.workspacePath(workspace)
+                .resolve("attachments/" + saved.message.conversation.id + "/" + leaf);
+        var clip = new Clip(dir, video, saved, "printf 20.0", ITS_INPUT);
+
+        assertEquals(List.of("20.0", "5.0 the clip", "15.0 the clip"), clip.sample());
+        assertEquals(List.of("2/0.jpg", "2/1.jpg", "duration"), clip.kept());
     }
 
     // --- end-to-end: real ffmpeg/ffprobe over a generated clip (guarded on ffmpeg present) ---

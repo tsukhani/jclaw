@@ -20,6 +20,7 @@ import services.Tx;
 import utils.AppClock;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,6 +49,7 @@ class AgentTaskScopeTest extends FunctionalTest {
     private record Seed(Long agentId, String agentName, Long taskId, String taskName, String description,
                         Long runId, String messageText, String attachmentUuid) {}
 
+    private final List<String> workspaces = new ArrayList<>();
     private Seed own;
     private Seed alien;
 
@@ -58,13 +60,14 @@ class AgentTaskScopeTest extends FunctionalTest {
         AuthFixture.seedAdminPassword("changeme");
         own = seedAgent("jf284-own-", TaskRun.Status.COMPLETED);
         alien = seedAgent("jf284-alien-", TaskRun.Status.RUNNING);
+        workspaces.addAll(List.of(own.agentName(), alien.agentName()));
     }
 
     @AfterEach
     void cleanUp() throws Exception {
         clearCookies();
-        for (var seed : List.of(own, alien)) {
-            var dir = AgentService.workspaceRoot().resolve(seed.agentName());
+        for (var name : workspaces) {
+            var dir = AgentService.workspaceRoot().resolve(name);
             if (!Files.exists(dir)) continue;
             try (Stream<Path> walk = Files.walk(dir)) {
                 for (var p : walk.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
@@ -251,7 +254,27 @@ class AgentTaskScopeTest extends FunctionalTest {
                 asAgent(() -> GET(agentRequest(own.agentId()), "/api/attachments/" + alien.attachmentUuid())));
     }
 
+    /** The attachment still names the agent by its old name (JCLAW-1476). */
+    @Test
+    void aNewAgentWithTheOldNameOfARenamedOneCannotDownloadItsAttachment() throws Exception {
+        var path = "/api/attachments/" + alien.attachmentUuid();
+        rename(alien);
+        var namesake = Tx.run(() -> AgentService.create(alien.agentName(), "openrouter", "gpt-4.1").id);
+
+        assertRefused("Attachment " + alien.attachmentUuid() + " belongs to another agent.",
+                asAgent(() -> GET(agentRequest(namesake), path)));
+        var theirs = asAgent(() -> GET(agentRequest(alien.agentId()), path));
+        assertStatus(200, theirs);
+        assertArrayEquals(OWN_BYTES, Files.readAllBytes(((File) theirs.direct).toPath()));
+    }
+
     // --- helpers ------------------------------------------------------------------------
+
+    private void rename(Seed seed) {
+        var name = seed.agentName() + "-renamed";
+        workspaces.add(name);
+        Tx.run(() -> AgentService.update(Agent.findById(seed.agentId()), name, "openrouter", "gpt-4.1", true));
+    }
 
     private static void assertRefused(String message, Http.Response response) {
         assertStatus(403, response);

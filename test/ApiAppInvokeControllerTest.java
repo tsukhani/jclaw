@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import play.Play;
 import play.mvc.Http;
 import play.test.FunctionalTest;
+import services.AgentService;
 import services.AttachmentService;
 import services.ConversationService;
 import services.Tx;
@@ -252,6 +253,40 @@ class ApiAppInvokeControllerTest extends FunctionalTest {
         var uuid = seedGeneratedAttachment("web", appSlug, "chat.pdf", "application/pdf",
                 "%PDF chat".getBytes(StandardCharsets.ISO_8859_1));
         assertStatus(404, GET("/api/apps/" + appSlug + "/files/" + uuid));
+    }
+
+    /** The row still names the agent by its old name (JCLAW-1476). */
+    @Test
+    void anAppIsServedTheFileItsAgentMadeBeforeItWasRenamed() throws IOException {
+        var pdf = "%PDF made before the rename".getBytes(StandardCharsets.ISO_8859_1);
+        var uuid = seedGeneratedAttachment("app", appSlug, "own.pdf", "application/pdf", pdf);
+        Tx.run(() -> {
+            Agent agent = Agent.findById(agentId);
+            return AgentService.update(agent, agent.name + "-renamed", agent.modelProvider, agent.modelId, true);
+        });
+
+        var response = fileFromAppOrigin(appSlug, appSlug, uuid);
+
+        assertStatus(200, response);
+        assertArrayEquals(pdf, Files.readAllBytes(((File) response.direct).toPath()));
+    }
+
+    @Test
+    void anAppIsServedNothingOfAnotherAgentsWhoseFolderTheRowNames() {
+        var uuid = seedGeneratedAttachment("app", appSlug, "own.pdf", "application/pdf", "%PDF own".getBytes(
+                StandardCharsets.ISO_8859_1));
+        var other = commitFreshAgent();
+        Tx.run(() -> {
+            var att = MessageAttachment.findByUuid(uuid);
+            Agent agent = Agent.findById(other);
+            var theirs = ConversationService.appendAssistantMessage(ConversationService.create(agent, "web", "admin"),
+                    "theirs", null);
+            att.storagePath = AttachmentService.persistGeneratedAttachment(agent, theirs, "%PDF theirs".getBytes(
+                    StandardCharsets.ISO_8859_1), "application/pdf", null, "theirs.pdf").storagePath;
+            att.save();
+        });
+
+        assertStatus(404, fileFromAppOrigin(appSlug, appSlug, uuid));
     }
 
     @Test

@@ -51,10 +51,9 @@ class OpenAiCompatibleTranscriptionClientTest extends UnitTest {
         tempAudio = root.resolve("test-agent/attachments/1/clip.wav");
         Files.write(tempAudio, "FAKE-WAV-BYTES-FOR-TEST".getBytes());
 
-        attachment = new MessageAttachment();
+        attachment = AttachmentFixture.unsaved("test-agent", "attachments/1/clip.wav");
         attachment.uuid = "test-uuid";
         attachment.originalFilename = "clip.wav";
-        attachment.storagePath = "test-agent/attachments/1/clip.wav";
         attachment.mimeType = "audio/wav";
         attachment.sizeBytes = Files.size(tempAudio);
         attachment.kind = MessageAttachment.KIND_AUDIO;

@@ -87,7 +87,7 @@ public class OpenAiCompatibleTranscriptionClient extends OpenAiCompatibleClientB
         var model = ConfigService.get("transcription.model");
         if (model == null || model.isBlank()) model = DEFAULT_MODEL;
 
-        var path = AttachmentService.storedFile(attachment);
+        var path = AttachmentService.resolveOnDisk(attachment);
         if (!Files.isRegularFile(path)) {
             throw new TranscriptionException(
                     "attachment file not found on disk: " + path);

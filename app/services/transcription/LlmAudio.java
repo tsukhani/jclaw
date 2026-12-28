@@ -44,7 +44,7 @@ public final class LlmAudio {
 
     /** Prepare an attachment, using/refreshing the sibling MP3 cache. */
     public static Prepared prepare(MessageAttachment att) throws IOException {
-        var path = AttachmentService.storedFile(att);
+        var path = AttachmentService.resolveOnDisk(att);
         return prepare(path, att.mimeType);
     }
 

@@ -128,7 +128,7 @@ public final class FrameSampler {
      * Probe the attachment's duration, compute the duration-aware frame count, and
      * extract that many evenly-spaced frames. The high-level entry point the video
      * dispatcher (JCLAW-224) calls; resolves the on-disk path the same way the
-     * transcription pipeline does ({@link AttachmentService#storedFile}).
+     * transcription pipeline does ({@link AttachmentService#resolveOnDisk}).
      */
     public static SampleResult sample(MessageAttachment video) {
         return sample(video, Integer.MAX_VALUE);
@@ -144,7 +144,7 @@ public final class FrameSampler {
     public static SampleResult sample(MessageAttachment video, int maxFrames) {
         if (video == null) throw new FrameSamplingException("attachment is null");
         requireFfmpeg();
-        var path = AttachmentService.storedFile(video);
+        var path = AttachmentService.resolveOnDisk(video);
         if (!Files.isReadable(path)) {
             throw new FrameSamplingException("video file is not readable: " + path);
         }

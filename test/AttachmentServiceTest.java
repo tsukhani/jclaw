@@ -210,6 +210,24 @@ class AttachmentServiceTest extends TransactionalUnitTest {
         assertArrayEquals(bytes, Base64.getDecoder().decode(b64));
     }
 
+    // ── after the agent is renamed (JCLAW-1476) ─────────────────────
+
+    @Test
+    void anAttachmentStillResolvesAfterItsAgentIsRenamed() throws Exception {
+        var bytes = pngBytes();
+        var uuid = stageFile("p.png", bytes);
+        var att = AttachmentService.finalizeAttachment(agent, message,
+                new AttachmentService.Input(uuid, "p.png", "image/png", (long) bytes.length, "IMAGE"));
+        var expected = "data:image/png;base64," + Base64.getEncoder().encodeToString(bytes);
+        var shorter = "a" + agent.name.substring(agent.name.length() - 6);
+
+        for (var name : List.of(shorter, shorter + "-with-a-longer-name-than-it-had")) {
+            AgentService.update(agent, name, agent.modelProvider, agent.modelId, true);
+
+            assertEquals(expected, AttachmentService.readAsDataUrl(att), "renamed to " + name);
+        }
+    }
+
     // ── when the transaction that holds the row ends (JF-962) ───────
 
     @Test

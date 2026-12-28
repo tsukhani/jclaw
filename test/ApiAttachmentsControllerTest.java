@@ -21,6 +21,7 @@ import services.EventLogger;
 import services.NotificationBus;
 import services.Tx;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -292,56 +293,29 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     // ===== Workspace-bounded SSRF guard =====
 
     @Test
-    void downloadReturns404WhenStoragePathHasNoAgentPrefix() {
+    void aRowThatNamesAnotherAgentsFolderIsServedNothingOfThatAgents() throws Exception {
         login();
-        // storagePath that doesn't start with "<agent.name>/" trips the
-        // prefix check before the workspace resolver runs.
-        var uuid = UUID.randomUUID().toString();
-        Tx.run(() -> {
-            var agent = new Agent();
-            agent.name = "prefix-agent";
-            agent.modelProvider = "openrouter";
-            agent.modelId = "gpt-4.1";
-            agent.enabled = true;
-            agent.save();
-
-            var conv = new Conversation();
-            conv.agent = agent;
-            conv.channelType = "web";
-            conv.peerId = "local";
-            conv.save();
-
-            var msg = new Message();
-            msg.conversation = conv;
-            msg.role = "user";
-            msg.content = "x";
-            msg.createdAt = Instant.now();
-            msg.save();
-
-            var att = new MessageAttachment();
-            att.message = msg;
-            att.uuid = uuid;
-            att.originalFilename = "x.pdf";
-            // storagePath claims a different agent's prefix → caught at
-            // the startsWith() check.
-            att.storagePath = "other-agent/attachments/1/" + uuid + ".pdf";
-            att.mimeType = "application/pdf";
-            att.sizeBytes = 1;
-            att.kind = MessageAttachment.KIND_FILE;
+        var uuid = seedAttachment("att-agent-names-other", UUID.randomUUID().toString(), "x.pdf", "application/pdf",
+                MessageAttachment.KIND_FILE, new byte[]{1}, false);
+        planted.add("att-agent-other");
+        var theirs = Tx.run(() -> {
+            AgentService.create("att-agent-other", "openrouter", "gpt-4.1");
+            var att = MessageAttachment.findByUuid(uuid);
+            att.storagePath = "att-agent-other/attachments/1/" + uuid + ".pdf";
             att.save();
-            return att.id;
+            return AgentService.workspacePath("att-agent-other").resolve("attachments/1/" + uuid + ".pdf");
         });
+        Files.createDirectories(theirs.getParent());
+        Files.write(theirs, new byte[]{2});
 
-        var response = GET("/api/attachments/" + uuid);
-        assertEquals(404, response.status.intValue());
+        assertStatus(404, GET("/api/attachments/" + uuid));
     }
 
     @Test
     void downloadReturns403WhenStoragePathTraversesOutsideWorkspace() {
         login();
-        // storagePath that starts with the agent prefix but contains ".."
-        // segments that escape the workspace. The prefix check passes; the
-        // workspace resolver then raises SecurityException → 403.
+        // storagePath that contains ".." segments that escape the workspace:
+        // the workspace resolver raises SecurityException → 403.
         var uuid = UUID.randomUUID().toString();
         Tx.run(() -> {
             var agent = new Agent();
@@ -368,8 +342,6 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
             att.message = msg;
             att.uuid = uuid;
             att.originalFilename = "secret.txt";
-            // Prefix matches so we get past the agent-name check; the
-            // remainder traverses up out of the workspace root.
             att.storagePath = "traversal-agent/../../../../etc/passwd";
             att.mimeType = "text/plain";
             att.sizeBytes = 1;
@@ -380,6 +352,25 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
 
         var response = GET("/api/attachments/" + uuid);
         assertEquals(403, response.status.intValue());
+    }
+
+    // ===== A file sent before its agent was renamed (JCLAW-1476) =====
+
+    @Test
+    void aFileSentBeforeItsAgentWasRenamedIsStillServed() throws Exception {
+        login();
+        var bytes = new byte[]{(byte) 0x89, 'P', 'N', 'G'};
+        var uuid = seedAttachment("att-agent-before", UUID.randomUUID().toString(), "photo.png", "image/png",
+                MessageAttachment.KIND_IMAGE, bytes, true);
+        planted.add("att-agent-renamed");
+        Tx.run(() -> AgentService.update(Agent.findByName("att-agent-before"), "att-agent-renamed", "openrouter",
+                "gpt-4.1", true));
+
+        var response = GET("/api/attachments/" + uuid);
+
+        assertStatus(200, response);
+        // renderBinary hands the file to the server as response.direct; nothing lands in the captured body.
+        assertArrayEquals(bytes, Files.readAllBytes(((File) response.direct).toPath()));
     }
 
     // ===== Content-Type passthrough + cache header =====

@@ -24,7 +24,7 @@ public final class WhisperLocalTranscriptionService implements TranscriptionServ
         if (attachment == null) throw new TranscriptionException("attachment is null");
         var modelId = ConfigService.get("transcription.localModel");
         var model = AsrModel.byId(modelId).orElse(AsrModel.DEFAULT);
-        var path = AttachmentService.storedFile(attachment);
+        var path = AttachmentService.resolveOnDisk(attachment);
         // Language follows the model selection (JCLAW-556): multilingual
         // models auto-detect per clip.
         return WhisperTranscriber.transcribe(path, model);

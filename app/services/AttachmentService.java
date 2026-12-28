@@ -259,9 +259,7 @@ public final class AttachmentService {
         var path = resolveOnDisk(att);
         // The name was made minutes ago, time enough for a command to put a link there, which the guard resolves.
         if (LoosenedServerPrograms.refusesWrite(path)) {
-            var agentName = att.message.conversation.agent.name;
-            throw new IllegalArgumentException(ToolErrorTemplates.fsServerProgram(
-                    att.storagePath.substring(agentName.length() + 1)).whatBroke());
+            throw new IllegalArgumentException(ToolErrorTemplates.fsServerProgram(workspaceRelativePath(att)).whatBroke());
         }
         try {
             Files.createDirectories(path.getParent());
@@ -347,14 +345,11 @@ public final class AttachmentService {
     /**
      * Deletes the files of {@code attachments}, rows the caller's transaction deletes or flags deleted, once it commits,
      * so a delete that rolls back keeps them. Call it while the rows still resolve: each path is found now. Best-effort:
-     * a file already gone is no failure, and one that cannot be deleted is logged. A row whose path lies outside its
-     * agent's prefix is skipped: its agent was renamed since (JCLAW-1476), its folder moved with the workspace, and
-     * resolving the old path would name another file.
+     * a file already gone is no failure, and one that cannot be deleted is logged.
      */
     public static void deleteFilesAfterCommit(Collection<MessageAttachment> attachments) {
         var files = new ArrayList<Path>();
         for (var att : attachments) {
-            if (!att.storagePath.startsWith(att.message.conversation.agent.name + "/")) continue;
             try {
                 files.add(ownName(att));
             } catch (SecurityException e) {
@@ -376,10 +371,10 @@ public final class AttachmentService {
      * {@link #resolveOnDisk}, a name that is a link stays the link, so a delete removes the link, not what it names.
      */
     private static Path ownName(MessageAttachment att) {
-        var agentName = att.message.conversation.agent.name;
-        var relative = att.storagePath.substring(agentName.length() + 1);
+        var relative = workspaceRelativePath(att);
         var slash = relative.lastIndexOf('/');
-        var folder = AgentService.acquireWorkspacePath(agentName, slash < 0 ? "" : relative.substring(0, slash));
+        var folder = AgentService.acquireWorkspacePath(att.message.conversation.agent.name,
+                slash < 0 ? "" : relative.substring(0, slash));
         return folder.resolve(relative.substring(slash + 1));
     }
 
@@ -443,48 +438,32 @@ public final class AttachmentService {
 
     /**
      * Canonical {@code storagePath} layout for a finalized attachment:
-     * {@code {agentName}/attachments/{conversationId}/{leaf}}. The
-     * {@code agentName} prefix is what {@link #resolveOnDisk} strips back off
-     * to recover the workspace-relative path — defining the format here once
-     * keeps the writer and reader from drifting apart on the prefix shape.
+     * {@code {agentName}/attachments/{conversationId}/{leaf}}, read back only
+     * through {@link #workspaceRelativePath}. A rename leaves the old name in it.
      */
     static String toStoragePath(String agentName, long conversationId, String leaf) {
         return agentName + "/attachments/" + conversationId + "/" + leaf;
     }
 
     /**
-     * Resolve a finalized attachment's {@code storagePath} to its on-disk
-     * location. The {@code storagePath} is {@code {agentName}/...}; strip the
-     * agent-name prefix (the workspace root already keys on the agent) and
-     * re-validate the remainder through the workspace path guard.
+     * Where a finalized attachment's file is, through the workspace path guard: in the workspace of the agent whose
+     * conversation holds it, a subagent's being its root agent's. Never in the folder of the agent {@code storagePath}
+     * names: after a rename that is no folder, or a new agent's.
      */
     public static Path resolveOnDisk(MessageAttachment att) {
-        var agentName = att.message.conversation.agent.name;
-        return AgentService.acquireWorkspacePath(
-                agentName, att.storagePath.substring(agentName.length() + 1));
-    }
-
-    /**
-     * Where a finalized attachment's file is, by its {@code storagePath} alone, unguarded. The path names the agent whose
-     * conversation holds it, and a subagent's files are in its root agent's workspace, so that name is no folder of its
-     * own.
-     */
-    public static Path storedFile(MessageAttachment att) {
-        var slash = att.storagePath.indexOf('/');
-        return AgentService.workspacePath(att.storagePath.substring(0, slash)).resolve(att.storagePath.substring(slash + 1));
+        return AgentService.acquireWorkspacePath(att.message.conversation.agent.name, workspaceRelativePath(att));
     }
 
     /**
      * The attachment's path <b>relative to the agent's workspace root</b> — exactly the form the
      * documents / filesystem tools expect (they resolve via
-     * {@code AgentService.acquireWorkspacePath(agent.name, path)}). Strips the {@code {agentName}/}
-     * prefix from {@link #toStoragePath storagePath}, mirroring {@link #resolveOnDisk}'s prefix
-     * handling. Surfaced into the caption block (JCLAW-215 follow-up) so a non-vision agent can
+     * {@code AgentService.acquireWorkspacePath(agent.name, path)}). Drops the first segment of
+     * {@link #toStoragePath storagePath} whatever it says, since a renamed agent's rows keep its old
+     * name. Surfaced into the caption block (JCLAW-215 follow-up) so a non-vision agent can
      * move / copy / forward the image file with the tools even though it can't read the bytes.
      */
     public static String workspaceRelativePath(MessageAttachment att) {
-        var agentName = att.message.conversation.agent.name;
-        return att.storagePath.substring(agentName.length() + 1);
+        return att.storagePath.substring(att.storagePath.indexOf('/') + 1);
     }
 
     /** A generated attachment resolved to a sendable on-disk file + the display name a
@@ -643,11 +622,10 @@ public final class AttachmentService {
         var name = source.storagePath.substring(source.storagePath.lastIndexOf('/') + 1);
         var rest = name.startsWith(source.uuid) ? name.substring(source.uuid.length()) : "-" + name;
         copy.storagePath = toStoragePath(agentName, into.conversation.id, copy.uuid + rest);
-        // A path under another prefix is no file of the source's own: an agent rename leaves the old name's prefix.
-        var folderPrefix = toStoragePath(agentName, source.message.conversation.id, "");
-        var file = source.deleted || !source.storagePath.startsWith(folderPrefix) ? null
-                : ownFile(AgentService.acquireWorkspacePath(agentName, ATTACHMENTS_DIR + source.message.conversation.id),
-                        source.storagePath.substring(folderPrefix.length()));
+        var folder = ATTACHMENTS_DIR + source.message.conversation.id;
+        var path = workspaceRelativePath(source);
+        var file = source.deleted || !path.startsWith(folder + "/") ? null
+                : ownFile(AgentService.acquireWorkspacePath(agentName, folder), path.substring(folder.length() + 1));
         if (file == null) {
             copy.deleted = true;
             return copy;

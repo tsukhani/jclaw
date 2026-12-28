@@ -891,9 +891,9 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
         var childs = attachmentsOf(firstUserMessage(childConversation(result))).getFirst();
 
         assertEquals(workspace().resolve("attachments/" + childConversation(result) + "/" + childs.uuid + ".png"),
-                AttachmentService.storedFile(childs));
-        assertArrayEquals(picture, Files.readAllBytes(AttachmentService.storedFile(childs)));
-        assertArrayEquals(picture, Files.readAllBytes(AttachmentService.storedFile(
+                AttachmentService.resolveOnDisk(childs));
+        assertArrayEquals(picture, Files.readAllBytes(AttachmentService.resolveOnDisk(childs)));
+        assertArrayEquals(picture, Files.readAllBytes(AttachmentService.resolveOnDisk(
                 Tx.run(() -> MessageAttachment.findByUuid(upload.uuid)))));
     }
 

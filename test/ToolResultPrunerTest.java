@@ -855,7 +855,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         att.message = row;
         att.uuid = UUID.randomUUID().toString();
         att.originalFilename = "notes.txt";
-        att.storagePath = "attachments/notes.txt";
+        att.storagePath = agent.name + "/attachments/notes.txt";
         att.mimeType = "text/plain";
         att.sizeBytes = 5;
         att.kind = MessageAttachment.KIND_FILE;
@@ -865,7 +865,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         JPA.em().flush();
         JPA.em().clear();
         Conversation fresh = Conversation.findById(conv.id);
-        var note = "\n[Attached file: notes.txt — workspace:attachments/notes.txt]";
+        var note = "\n[Attached file: notes.txt — in your workspace at \"attachments/notes.txt\"]";
         var history = hydrated(fresh);
         assertEquals(List.of(Map.of("type", "text", "text", paste + note)), history.get(1).content());
 

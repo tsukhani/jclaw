@@ -238,7 +238,7 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
         var attachment = Tx.run(() -> resolveAttachment(JsonArgs.optString(args, ARG_UUID)));
         if (attachment.error() != null) return attachment.error();
         var att = attachment.resolvedValue();
-        var path = AttachmentService.storedFile(att);
+        var path = AttachmentService.resolveOnDisk(att);
         if (!Files.isRegularFile(path)) {
             return "Error: the audio file for attachment %s is missing from storage.".formatted(att.uuid);
         }

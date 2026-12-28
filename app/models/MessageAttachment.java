@@ -58,7 +58,11 @@ public class MessageAttachment extends Model {
     @Column(name = "original_filename", nullable = false)
     public String originalFilename;
 
-    /** Workspace-relative path, e.g. {@code main/attachments/42/<uuid>.png}. */
+    /**
+     * The agent's name when the file was saved, then its path in that agent's workspace, e.g.
+     * {@code main/attachments/42/<uuid>.png}. A rename leaves the old name here: read it through
+     * {@link services.AttachmentService#resolveOnDisk} or {@link services.AttachmentService#workspaceRelativePath}.
+     */
     @Column(name = "storage_path", nullable = false)
     public String storagePath;
 
