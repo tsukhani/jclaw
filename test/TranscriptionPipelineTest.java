@@ -13,6 +13,7 @@ import okio.Buffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.AttachmentService;
@@ -305,7 +306,7 @@ class TranscriptionPipelineTest extends TransactionalUnitTest {
                 .body(body).build());
     }
 
-    /** A voice note sent in {@link #conversation} as an upload is, through the staging folder. */
+    /** A voice note sent in {@link #conversation} as an upload is, through the staging folder, and committed. */
     private MessageAttachment uploadVoiceNote() throws Exception {
         var staging = AgentService.acquireWorkspacePath(agent.name, "attachments/staging");
         Files.createDirectories(staging);
@@ -321,6 +322,9 @@ class TranscriptionPipelineTest extends TransactionalUnitTest {
         Files.write(staging.resolve(uuid + ".mp3"), bytes);
         var sent = ConversationService.appendUserMessage(conversation, "listen",
                 List.of(new AttachmentService.Input(uuid, "clip.mp3", "audio/mpeg", bytes.length, "AUDIO")));
+        // The engine is asked once the append commits.
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
         return MessageAttachment.find("message.id = ?1", sent.id).first();
     }
 

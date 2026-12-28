@@ -26,14 +26,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
  * JCLAW-165: a voice note appended to a conversation goes to the transcription engine on a thread of its own, its
  * pending transcript completes with the engine's text, and that text is saved on its attachment's row; an engine that
- * fails completes it with "" and leaves the row's transcript unset. Not transactional: the transcription thread saves
- * in a transaction of its own, which finds the attachment's row only once the append has committed.
+ * fails completes it with "" and leaves the row's transcript unset. The engine is asked only once the append commits,
+ * and never when it rolls back. Not transactional: the transcription thread reads what the append committed.
  */
 class AppendedVoiceNoteTranscriptTest extends UnitTest {
 
@@ -41,12 +40,11 @@ class AppendedVoiceNoteTranscriptTest extends UnitTest {
             List.of("transcription.provider", "provider.openrouter.baseUrl", "provider.openrouter.apiKey");
 
     private Map<String, String> priorConfig;
-    /** The engine answers once the append's transaction has ended, so the transcript's save can find the row. */
-    private final CountDownLatch appendEnded = new CountDownLatch(1);
     private MockWebServer engine;
     private String agentName;
     private long conversationId;
-    private Long attachmentId;
+    /** Set before the append commits; the engine's thread reads it too. */
+    private volatile Long attachmentId;
 
     @BeforeEach
     void setUp() throws IOException {
@@ -81,8 +79,7 @@ class AppendedVoiceNoteTranscriptTest extends UnitTest {
 
     @Test
     void aVoiceNoteIsTranscribedAndItsTranscriptSavedOnItsAttachmentRow() throws Exception {
-        engine.setDispatcher(answerOnceTheAppendEnds(new MockResponse.Builder().code(200)
-                .addHeader("Content-Type", "application/json").body("{\"text\":\"Meet at noon.\"}").build()));
+        engine.enqueue(meetAtNoon());
 
         appendVoiceNote();
 
@@ -91,9 +88,59 @@ class AppendedVoiceNoteTranscriptTest extends UnitTest {
     }
 
     @Test
+    void transcriptFinishingBeforeTheAttachmentCommitsIsStillSaved() throws Exception {
+        engine.enqueue(meetAtNoon());
+
+        appendVoiceNote(this::awaitTranscriptMadeTooEarly);
+
+        assertEquals("Meet at noon.", transcript().get(10, TimeUnit.SECONDS));
+        assertEquals("Meet at noon.", storedTranscript());
+    }
+
+    @Test
+    void aVoiceNoteWhoseAppendRollsBackIsNotSentToTheEngineAndItsTranscriptEndsEmpty() throws Exception {
+        engine.enqueue(meetAtNoon());
+        engine.enqueue(meetAtNoon());
+        var refused = new IllegalStateException("the append's transaction fails");
+
+        assertSame(refused, assertThrows(IllegalStateException.class, () -> appendVoiceNote(() -> {
+            awaitTranscriptMadeTooEarly();
+            throw refused;
+        })));
+
+        assertEquals("", transcript().get(10, TimeUnit.SECONDS));
+        PendingTranscripts.consume(attachmentId);
+        // A request for the rolled-back note would reach the engine before the next note's.
+        appendVoiceNote();
+        assertEquals("Meet at noon.", transcript().get(10, TimeUnit.SECONDS));
+        assertEquals(1, engine.getRequestCount());
+    }
+
+    @Test
+    void aTranscriptWhoseAttachmentIsDeletedMeanwhileIsLoggedNamingTheAttachment() {
+        engine.setDispatcher(new Dispatcher() {
+            @Override
+            public MockResponse dispatch(RecordedRequest request) {
+                Tx.run(() -> MessageAttachment.delete("id = ?1", attachmentId));
+                return meetAtNoon();
+            }
+        });
+
+        var logged = EventLogger.captureMatchingForTest(e -> "transcription".equals(e.category()), _ -> {
+            appendVoiceNote();
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> transcript().isDone());
+        });
+
+        assertEquals("Meet at noon.", transcript().join());
+        assertEquals(List.of("WARN Transcript of attachment " + attachmentId
+                        + " was not saved: the attachment no longer exists"),
+                logged.stream().filter(e -> e.message().contains(" " + attachmentId + " "))
+                        .map(e -> e.level() + " " + e.message()).toList());
+    }
+
+    @Test
     void aVoiceNoteTheEngineFailsOnCompletesWithNothingLeavesTheTranscriptUnsetAndIsLogged() {
-        engine.setDispatcher(answerOnceTheAppendEnds(new MockResponse.Builder().code(500)
-                .body("{\"error\":\"engine down\"}").build()));
+        engine.enqueue(new MockResponse.Builder().code(500).body("{\"error\":\"engine down\"}").build());
 
         var logged = EventLogger.captureMatchingForTest(e -> "transcription".equals(e.category()), _ -> {
             appendVoiceNote();
@@ -111,23 +158,32 @@ class AppendedVoiceNoteTranscriptTest extends UnitTest {
 
     /** A voice note sent in the conversation as an upload is, through the staging folder. */
     private void appendVoiceNote() {
+        appendVoiceNote(() -> {});
+    }
+
+    /** {@link #appendVoiceNote()}, with {@code beforeCommit} run last in the transaction that appends it. */
+    private void appendVoiceNote(Runnable beforeCommit) {
         try {
             var uuid = UUID.randomUUID().toString();
             var staging = Files.createDirectories(AgentService.acquireWorkspacePath(agentName, "attachments/staging"));
             var mp3 = mp3();
             Files.write(staging.resolve(uuid + ".mp3"), mp3);
-            attachmentId = Tx.run(() -> {
+            Tx.run(() -> {
                 var sent = ConversationService.appendUserMessage(ConversationService.findById(conversationId),
                         "listen", List.of(new AttachmentService.Input(uuid, "clip.mp3", "audio/mpeg", mp3.length,
                                 "AUDIO")));
                 MessageAttachment att = MessageAttachment.find("message.id = ?1", sent.id).first();
-                return att.id;
+                attachmentId = att.id;
+                beforeCommit.run();
             });
         } catch (IOException e) {
             throw new UncheckedIOException(e);
-        } finally {
-            appendEnded.countDown();
         }
+    }
+
+    /** Keeps the append's transaction open long enough for an engine asked before it ends to have answered. */
+    private void awaitTranscriptMadeTooEarly() {
+        transcript().copy().completeOnTimeout("", 1, TimeUnit.SECONDS).join();
     }
 
     /** An ID3 header and an MPEG frame sync, which the attachment's sniff reads as audio/mpeg. */
@@ -143,14 +199,9 @@ class AppendedVoiceNoteTranscriptTest extends UnitTest {
         return bytes;
     }
 
-    private Dispatcher answerOnceTheAppendEnds(MockResponse response) {
-        return new Dispatcher() {
-            @Override
-            public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
-                appendEnded.await();
-                return response;
-            }
-        };
+    private static MockResponse meetAtNoon() {
+        return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+                .body("{\"text\":\"Meet at noon.\"}").build();
     }
 
     private CompletableFuture<String> transcript() {

@@ -900,7 +900,7 @@ public final class ConversationService {
                             "audio=%s (%s, %d bytes)"
                                     .formatted(att.originalFilename, att.mimeType, att.sizeBytes));
                     // JCLAW-165: dispatch transcription on a virtual thread the
-                    // moment the audio row is persisted. The future is registered
+                    // moment the audio row commits. The future is registered
                     // in PendingTranscripts so AgentRunner's text-only branch
                     // and the format-rejection retry path can await it on demand
                     // without blocking the prepared-data transaction.
@@ -985,6 +985,11 @@ public final class ConversationService {
      * in {@link PendingTranscripts} so downstream branches in AgentRunner
      * can await on demand.
      *
+     * <p>The thread starts once the caller's transaction commits, since it
+     * saves the transcript on a row it cannot see before then. A rollback
+     * resolves the future with {@code ""} and transcribes nothing. So nothing
+     * may await the future inside the transaction that saved the attachment.
+     *
      * <p>Failure handling is silent per AC: any throwable resolves the
      * future with the empty string {@code ""} and leaves
      * {@code MessageAttachment.transcript} NULL. Callers awaiting the
@@ -1004,7 +1009,7 @@ public final class ConversationService {
         if (attId == null) return; // attachment not yet persisted — shouldn't happen
         var future = new CompletableFuture<String>();
         PendingTranscripts.register(attId, future);
-        Thread.ofVirtual().name("transcription-" + attId).start(() -> {
+        Runnable transcription = () -> {
             String transcript;
             try {
                 var result = service.transcribe(attachment);
@@ -1027,6 +1032,10 @@ public final class ConversationService {
                         if (fresh != null) {
                             fresh.transcript = finalTranscript;
                             fresh.save();
+                        } else {
+                            EventLogger.warn("transcription",
+                                    "Transcript of attachment %d was not saved: the attachment no longer exists"
+                                            .formatted(attId));
                         }
                     });
                 } catch (@SuppressWarnings("java:S1181") Throwable t) {
@@ -1037,6 +1046,10 @@ public final class ConversationService {
                 }
             }
             future.complete(transcript);
+        };
+        Tx.afterCompletion(committed -> {
+            if (Boolean.TRUE.equals(committed)) Thread.ofVirtual().name("transcription-" + attId).start(transcription);
+            else future.complete("");
         });
     }
 

@@ -11,7 +11,8 @@ import java.util.concurrent.TimeUnit;
  * Static holder for in-flight transcription futures keyed by
  * {@code MessageAttachment.id}. The dispatcher in
  * {@code ConversationService.appendUserMessage} registers a future
- * here when it kicks off a virtual-thread transcription;
+ * here for a virtual-thread transcription, which starts once the
+ * attachment's row commits;
  * {@code agents.VisionAudioAssembler.applyTranscriptsForCapability} looks up the
  * future to await it on the text-only and retry paths.
  *
@@ -22,7 +23,8 @@ import java.util.concurrent.TimeUnit;
  * (JCLAW-405) — preventing an otherwise unbounded heap growth
  * proportional to lifetime audio volume on a long-lived backend.
  *
- * <p>Failure contract: on any exception during transcription, the
+ * <p>Failure contract: on any exception during transcription, and when
+ * the attachment's row is rolled back, the
  * future resolves with the empty-string sentinel {@code ""}. Callers
  * that need to differentiate "transcription failed" from "audio was
  * silent" should check {@link String#isEmpty()} on the result.
@@ -38,7 +40,7 @@ public final class PendingTranscripts {
      *  backstop (far beyond any legitimate transcription duration). */
     private static final long EVICTION_MS = 60 * 60 * 1000L;
 
-    /** Register a freshly-spawned future against {@code attachmentId}. */
+    /** Register the future of a transcription, started or about to be, against {@code attachmentId}. */
     public static void register(Long attachmentId, CompletableFuture<String> future) {
         if (attachmentId == null || future == null) return;
         var scheduler = CompletableFuture.delayedExecutor(
