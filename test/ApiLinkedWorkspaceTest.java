@@ -222,7 +222,7 @@ class ApiLinkedWorkspaceTest extends FunctionalTest {
         assertAnswersTheReason("GET download", GET("/api/scrape-jobs/" + job + "/download"));
 
         assertIsOk(DELETE("/api/scrape-jobs/" + job));
-        assertEquals(0, Tx.run(() -> ScrapeJob.count()));
+        assertEquals(0, Tx.run(() -> ScrapeJob.count("id = ?1", job)));
     }
 
     /** A job runs on a thread of its own, which no turn's trust reaches, and may start before the link is there. */

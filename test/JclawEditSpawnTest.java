@@ -782,15 +782,15 @@ class JclawEditSpawnTest extends UnitTest {
     private void loosenedNpx() throws IOException {
         var npx = Files.writeString(Files.createDirectories(dir.resolve("node/bin")).resolve("npx"), "#!/bin/sh\n");
         assertTrue(npx.toFile().setExecutable(true, false));
-        var row = new McpServer();
-        row.name = NPX_SERVER;
-        row.enabled = false;
-        row.transport = McpServer.Transport.STDIO;
-        row.runUnfenced = true;
-        row.configJson = GsonHolder.GSON.toJson(Map.of("command", npx.toString(), "args", List.of("-y", "cowsay"), "env",
-                Map.of("npm_config_cache", dir.resolve("npm-cache").toString(), "npm_config_userconfig",
-                        dir.resolve("npmrc").toString())));
         Tx.run(() -> {
+            var row = new McpServer();
+            row.name = NPX_SERVER;
+            row.enabled = false;
+            row.transport = McpServer.Transport.STDIO;
+            row.runUnfenced = true;
+            row.configJson = GsonHolder.GSON.toJson(Map.of("command", npx.toString(), "args", List.of("-y", "cowsay"), "env",
+                    Map.of("npm_config_cache", dir.resolve("npm-cache").toString(), "npm_config_userconfig",
+                            dir.resolve("npmrc").toString())));
             row.save();
         });
     }
