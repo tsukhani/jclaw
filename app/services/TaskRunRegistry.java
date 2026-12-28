@@ -104,8 +104,7 @@ public final class TaskRunRegistry {
         ACTIVE_TASKS.remove(taskId);
     }
 
-    /** True iff a fire for {@code taskId} is currently claimed on this JVM. For
-     *  tests + introspection. */
+    /** True iff a fire for {@code taskId} is currently claimed on this JVM. */
     public static boolean isTaskActive(Long taskId) {
         return taskId != null && ACTIVE_TASKS.contains(taskId);
     }

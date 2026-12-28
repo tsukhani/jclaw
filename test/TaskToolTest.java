@@ -18,6 +18,7 @@ import services.ConversationService;
 import services.DeliveryDispatcher;
 import services.EventLogger;
 import services.ReminderDispatcher;
+import services.TaskRunRegistry;
 import services.TaskRunReports;
 import services.TaskSchedulingServiceTestHooks;
 import services.TaskWriteService;
@@ -675,22 +676,91 @@ class TaskToolTest extends TransactionalUnitTest {
                 {"action":"createTask","name":"lost-one","schedule":"every 1h"}""");
         commitAndReopen();
         var taskId = findTaskByName("lost-one").id;
+        markLost(taskId);
+
+        var reply = runNowAtTwoInTheAfternoon("lost-one");
+
+        assertEquals("Task 'lost-one' run-now triggered.", reply);
+        assertEquals(Task.Status.ACTIVE, findTaskByName("lost-one").status);
+        // Its stale row is removed first, so the reschedule finds none and a fresh row is armed.
+        assertEquals(List.of(taskId.toString()), stub.reschedules.stream().map(c -> c.instanceId.getId()).toList());
+        assertEquals(List.of(taskId.toString()), stub.schedules.stream().map(c -> c.instance.getId()).toList());
+        assertEquals(List.of(TWO_IN_THE_AFTERNOON), scheduledTimes());
+    }
+
+    @Test
+    void runNowFiresALostCronTaskNow() {
+        execute("""
+                {"action":"createTask","name":"lost-cron","schedule":"0 0 9 * * *","timezone":"UTC"}""");
+        commitAndReopen();
+        var taskId = findTaskByName("lost-cron").id;
+        markLost(taskId);
+
+        var reply = runNowAtTwoInTheAfternoon("lost-cron");
+
+        assertEquals("Task 'lost-cron' run-now triggered.", reply);
+        assertEquals(Task.Status.ACTIVE, findTaskByName("lost-cron").status);
+        assertEquals(List.of(taskId.toString()), stub.schedules.stream().map(c -> c.instance.getId()).toList());
+        assertEquals(List.of(TWO_IN_THE_AFTERNOON), scheduledTimes());
+    }
+
+    @Test
+    void runNowOnSeveralTasksOfOneNameFiresTheLostOneNowToo() {
+        var createTwin = """
+                {"action":"createTask","name":"twin","schedule":"1d"}""";
+        AppClock.runWith(Clock.fixed(TWO_IN_THE_AFTERNOON, ZoneOffset.UTC), () -> {
+            execute(createTwin);
+            execute(createTwin);
+            commitAndReopen();
+        });
+        assertEquals(2L, countTasksWithName("twin"));
+        markLost(findTaskByName("twin").id);
+
+        var reply = runNowAtTwoInTheAfternoon("twin");
+
+        assertEquals("2 tasks named 'twin' run-now triggered.", reply);
+        assertEquals(List.of(TWO_IN_THE_AFTERNOON, TWO_IN_THE_AFTERNOON), scheduledTimes());
+    }
+
+    /** Left PENDING, the live fire would not close it, and the orphan re-arm would run it a second time. */
+    @Test
+    void runNowOnALostOneShotStillFiringHereLeavesItRunningForThatFireToClose() {
+        execute("""
+                {"action":"createTask","name":"lost-but-live","schedule":"now"}""");
+        commitAndReopen();
+        var taskId = findTaskByName("lost-but-live").id;
+        markLost(taskId);
+        assertTrue(TaskRunRegistry.tryClaimTask(taskId), "test must own the claim it is simulating");
+        try {
+            runNowAtTwoInTheAfternoon("lost-but-live");
+        } finally {
+            TaskRunRegistry.releaseTask(taskId);
+        }
+
+        assertEquals(Task.Status.RUNNING, findTaskByName("lost-but-live").status);
+    }
+
+    private static final Instant TWO_IN_THE_AFTERNOON = Instant.parse("2026-06-01T14:00:00Z");
+
+    /** The state a stalled heartbeat leaves, whose stale row the stub models as already removed. */
+    private void markLost(Long taskId) {
         Tx.run(() -> {
             var t = (Task) Task.findById(taskId);
             t.status = Task.Status.LOST;
             t.save();
         });
         stub.schedules.clear();
+        stub.rescheduleReturns = false;
+    }
 
-        var reply = execute("""
-                {"action":"runNow","name":"lost-one"}""");
-        commitAndReopen();
-
-        assertEquals("Task 'lost-one' run-now triggered.", reply);
-        assertEquals(Task.Status.ACTIVE, findTaskByName("lost-one").status);
-        // A LOST task's scheduler row is stale, so it gets a fresh fire rather than a reschedule of that row.
-        assertEquals(List.of(taskId.toString()), stub.schedules.stream().map(c -> c.instance.getId()).toList());
-        assertEquals(List.of(), stub.reschedules);
+    private String runNowAtTwoInTheAfternoon(String name) {
+        var reply = new String[1];
+        AppClock.runWith(Clock.fixed(TWO_IN_THE_AFTERNOON, ZoneOffset.UTC), () -> {
+            reply[0] = execute("""
+                    {"action":"runNow","name":"%s"}""".formatted(name));
+            commitAndReopen();
+        });
+        return reply[0];
     }
 
     @Test

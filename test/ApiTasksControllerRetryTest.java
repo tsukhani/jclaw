@@ -1,3 +1,4 @@
+import com.google.gson.JsonParser;
 import models.Task;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -7,10 +8,13 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
 import services.TaskExecutionHandler;
+import services.TaskRunRegistry;
+import services.TaskSchedulingServiceTestHooks;
 import services.Tx;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -18,14 +22,13 @@ import java.util.regex.Pattern;
  * JCLAW-258 functional tests for {@code POST /api/tasks/{id}/retry} —
  * the AC change that extends acceptance from FAILED-only to FAILED-or-LOST.
  *
- * <p>The scheduler side is null in tests (no live SchedulerClient
- * bootstrap), so {@code TaskSchedulingService.register} no-ops on
- * the scheduling-row insert path. We verify:
+ * <p>A recording stub stands in for db-scheduler. We verify:
  * <ul>
  *   <li>Retry on a LOST Task transitions to PENDING (the recovery
  *       intent) and resets retryCount/lastError just like FAILED.</li>
  *   <li>Retry on a LOST Task removes the stale {@code scheduled_tasks}
  *       row (operator pre-emption of db-scheduler's auto-recovery).</li>
+ *   <li>Retry fires a recurring task at once, not at its next cron time.</li>
  *   <li>Retry continues to work on FAILED (no regression).</li>
  *   <li>Retry on a non-retryable status returns 400.</li>
  * </ul>
@@ -34,15 +37,22 @@ class ApiTasksControllerRetryTest extends FunctionalTest {
 
     private static final String AGENT_NAME = "api-retry-test-agent";
 
+    /** Midnight on 1 January, so its next cron time is never now. */
+    static final String YEARLY = "0 0 0 1 1 *";
+
+    private final TaskToolTest.RecordingSchedulerStub stub = new TaskToolTest.RecordingSchedulerStub();
+
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
+        TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
         AuthFixture.seedAdminPassword("changeme");
         login();
     }
 
     @AfterEach
     void teardown() throws Exception {
+        TaskSchedulingServiceTestHooks.reset();
         EventLogger.flush();
         truncateScheduledTasks();
     }
@@ -116,6 +126,40 @@ class ApiTasksControllerRetryTest extends FunctionalTest {
     }
 
     @Test
+    void retryFiresALostCronTaskNow() throws Exception {
+        var taskId = seedTask(seedAgent(), "lost-cron-retry", YEARLY);
+        mutateAndCommit(taskId, t -> t.status = Task.Status.LOST);
+        insertStaleSchedulerRow(taskId);
+        stub.schedules.clear();
+        stub.rescheduleReturns = false;
+
+        var before = Instant.now();
+        assertIsOk(POST("/api/tasks/" + taskId + "/retry", "application/json", ""));
+
+        assertFalse(scheduledTaskRowExists(taskId), "the stale row must go before the fresh one is armed");
+        assertFiredOnceNow(stub, taskId, before);
+    }
+
+    @Test
+    void retryFiresAFailedCronTaskNow() {
+        var taskId = seedTask(seedAgent(), "failed-cron-retry", YEARLY);
+        mutateAndCommit(taskId, t -> t.status = Task.Status.FAILED);
+        stub.schedules.clear();
+        stub.rescheduleReturns = false;
+
+        var before = Instant.now();
+        assertIsOk(POST("/api/tasks/" + taskId + "/retry", "application/json", ""));
+
+        assertFiredOnceNow(stub, taskId, before);
+    }
+
+    @Test
+    void retryOfALostOneShotStillFiringHereLeavesItToThatFire() throws Exception {
+        var taskId = seedTask(seedAgent(), "live-retry", "now");
+        assertALostTaskStillFiringHereIsLeftToThatFire(stub, taskId, "/api/tasks/" + taskId + "/retry");
+    }
+
+    @Test
     void retryStillAcceptsFailedStatus() {
         var agent = seedAgent();
         var taskId = seedTask(agent, "failed-retry", "every 1h");
@@ -161,7 +205,33 @@ class ApiTasksControllerRetryTest extends FunctionalTest {
 
     // === Helpers ===
 
-    private void insertStaleSchedulerRow(Long taskId) throws Exception {
+    static void assertFiredOnceNow(TaskToolTest.RecordingSchedulerStub stub, Long taskId, Instant before) {
+        assertEquals(List.of(taskId.toString()), stub.schedules.stream().map(s -> s.instance.getId()).toList());
+        var when = stub.schedules.getFirst().when;
+        assertTrue(!when.isBefore(before) && !when.isAfter(Instant.now()), "armed for " + when + ", not for now");
+    }
+
+    /** The live fire must keep its row and find the task RUNNING, or it never closes it and the task runs again. */
+    static void assertALostTaskStillFiringHereIsLeftToThatFire(TaskToolTest.RecordingSchedulerStub stub, Long taskId,
+                                                               String url) throws Exception {
+        mutateAndCommit(taskId, t -> t.status = Task.Status.LOST);
+        insertStaleSchedulerRow(taskId);
+        stub.schedules.clear();
+        assertTrue(TaskRunRegistry.tryClaimTask(taskId), "test must own the claim it is simulating");
+        try {
+            var resp = POST(url, "application/json", "");
+
+            assertIsOk(resp);
+            assertEquals("RUNNING",
+                    JsonParser.parseString(getContent(resp)).getAsJsonObject().get("status").getAsString());
+            assertTrue(scheduledTaskRowExists(taskId), "the live fire's row was removed");
+            assertEquals(List.of(), stub.schedules);
+        } finally {
+            TaskRunRegistry.releaseTask(taskId);
+        }
+    }
+
+    static void insertStaleSchedulerRow(Long taskId) throws Exception {
         // DB.getDataSource() returns Hikari-pooled connections with autoCommit=false
         // (Hibernate-managed). Force autocommit on so the row lands before
         // the controller's separate-connection SELECT.
@@ -184,7 +254,7 @@ class ApiTasksControllerRetryTest extends FunctionalTest {
         }
     }
 
-    private boolean scheduledTaskRowExists(Long taskId) throws Exception {
+    static boolean scheduledTaskRowExists(Long taskId) throws Exception {
         try (var conn = DB.getDataSource().getConnection()) {
             conn.setAutoCommit(true);
             try (var ps = conn.prepareStatement(
@@ -200,7 +270,7 @@ class ApiTasksControllerRetryTest extends FunctionalTest {
         }
     }
 
-    private void truncateScheduledTasks() throws Exception {
+    static void truncateScheduledTasks() throws Exception {
         try (var conn = DB.getDataSource().getConnection()) {
             conn.setAutoCommit(true);
             try (var ps = conn.prepareStatement(

@@ -792,11 +792,8 @@ public class TaskTool implements ToolRegistry.Tool {
         }
         for (var id : scan.lostIds()) {
             TaskSchedulingService.forceRemoveStaleRow(id);
-            var fresh = Tx.run(() -> (Task) Task.findById(id));
-            if (fresh != null) TaskSchedulingService.register(fresh);
         }
         for (var id : scan.ranIds()) {
-            if (scan.lostIds().contains(id)) continue;
             TaskSchedulingService.runNow(id);
         }
 
@@ -847,13 +844,10 @@ public class TaskTool implements ToolRegistry.Tool {
                 revived++;
             } else if (task.status == Task.Status.LOST) {
                 // JCLAW-258: operator pre-empts db-scheduler's
-                // auto-recovery. Flip back to the type-appropriate "alive"
-                // state and remember the id so we can force-remove the
-                // picked-but-stale scheduled_tasks row outside the Tx
-                // before registering a fresh fire below.
-                // JCLAW-733: genuine LOST -> ACTIVE/PENDING transition, route
-                // through the guard (both edges are legal for an existing task).
-                task.transitionTo(Task.initialStatusFor(task.type));
+                // auto-recovery. Remember the id so the caller can force-remove
+                // the picked-but-stale scheduled_tasks row outside the Tx
+                // before it fires the task.
+                task.transitionTo(TaskSchedulingService.statusRevivedFromLost(task));
                 task.save();
                 lostIds.add(task.id);
             }

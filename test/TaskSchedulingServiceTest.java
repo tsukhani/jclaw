@@ -180,6 +180,17 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
     }
 
     @Test
+    void runNowOnACronTaskWithNoRowSchedulesItNowNotAtItsNextCronTime() {
+        stub.rescheduleReturns = false;
+        var task = persistTask(Task.Type.CRON, null, "0 0 9 * * *");
+
+        outsideTx(() -> AppClock.runWith(FIXED, () -> TaskSchedulingService.runNow(task.id)));
+
+        assertEquals(List.of(FIXED_NOW), stub.schedules.stream().map(s -> s.when).toList());
+        assertEquals(task.id.toString(), stub.schedules.getFirst().instance.getId());
+    }
+
+    @Test
     void runNowOnUnknownTaskIdIsANoopBeyondReschedule() {
         stub.rescheduleReturns = false;
         outsideTx(() -> TaskSchedulingService.runNow(999_999L));

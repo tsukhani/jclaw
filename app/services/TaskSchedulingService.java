@@ -189,7 +189,8 @@ public final class TaskSchedulingService {
      *       run has already closed and its execution is only delivering, we
      *       retry each second, for up to two minutes, until it ends.</li>
      *   <li>The row is gone — common after a one-shot Task COMPLETED
-     *       (OnCompleteRemove dropped it) or a Task was CANCELLED.
+     *       (OnCompleteRemove dropped it), a Task was CANCELLED, or a LOST
+     *       Task's row went through {@link #forceRemoveStaleRow}.
      *       Reschedule throws {@code TaskInstanceNotFoundException};
      *       we fall through to {@link #scheduleFire} which registers
      *       a fresh row at {@code AppClock.now()}.</li>
@@ -522,21 +523,34 @@ public final class TaskSchedulingService {
      * {@code scheduled_tasks} row for a Task whose scheduler-side state
      * is {@code picked=true} with a stale heartbeat —
      * {@link SchedulerClient#cancel} refuses to touch picked rows
-     * (raises {@code TaskInstanceCurrentlyExecutingException}), but for
-     * a LOST Task we know by construction that the picking JVM is dead.
+     * (raises {@code TaskInstanceCurrentlyExecutingException}).
      * Bypassing the API guard is the only way for the operator's retry
      * click to pre-empt db-scheduler's own dead-execution detection.
+     *
+     * <p>A fire still live in this JVM keeps its row: its heartbeat can stall
+     * (a laptop that slept) and mark the Task LOST, and a second row could run
+     * the Task again right after it.
      *
      * <p>Direct JDBC delete is intentional: it avoids re-implementing
      * the version-aware optimistic-lock branch of db-scheduler's
      * repository, which we cannot reach through the public surface.
      *
-     * <p>Deferred like {@link #register}; a {@link #register} the same
+     * <p>Deferred like {@link #register}; a {@link #runNow} the same
      * transaction calls afterwards runs after it, in registration order.
      */
     public static void forceRemoveStaleRow(Long taskId) {
         Objects.requireNonNull(taskId, PARAM_TASK_ID);
-        afterCommit(taskId, () -> removeStaleRowNow(taskId));
+        afterCommit(taskId, () -> {
+            if (!TaskRunRegistry.isTaskActive(taskId)) removeStaleRowNow(taskId);
+        });
+    }
+
+    /**
+     * The status a LOST task returns to when it is run by hand. RUNNING while its fire is still live here: a fire
+     * closes its task only from RUNNING, and one left PENDING without a row is armed again as an orphan.
+     */
+    public static Task.Status statusRevivedFromLost(Task task) {
+        return TaskRunRegistry.isTaskActive(task.id) ? Task.Status.RUNNING : Task.initialStatusFor(task.type);
     }
 
     /** {@link #forceRemoveStaleRow} at once, for a fire's completion that re-inserts the row next. */

@@ -50,7 +50,7 @@ For something that should happen **once** on a given day, use the absolute date-
 | `updateTask`          | Partial update by name. Fields you do not provide stay as-is.                                               |
 | `pause`               | Stop a task from firing while keeping its schedule. Resume later without re-typing it.                      |
 | `resume`              | Re-enable a paused task, re-arming a one-off fire that lapsed during the pause.                              |
-| `runNow`              | Fire a task immediately by name. Revives `CANCELLED` rows on the way through. Run from a chat, it tells that chat how the run ended (see below). |
+| `runNow`              | Fire a task immediately by name. A recurring task keeps its schedule. Revives `CANCELLED` and `LOST` rows on the way through. Run from a chat, it tells that chat how the run ended (see below). |
 | `cancelTask`          | Set status to `CANCELLED`, which stops fires but keeps the row so `runNow` can revive it later. |
 | `deleteTask`          | Permanently delete the task and its run history. Irreversible.                                              |
 | `listRecurringTasks`  | List every recurring task currently configured for this agent.                                              |
@@ -170,7 +170,7 @@ The transitions, one by one:
 | ⏸ Pause          | Any live task (`PENDING` or `ACTIVE`), recurring or one-off   | A toggle, not a one-way action: click to suspend the schedule, click again to resume. It stays a pause icon and lights amber while engaged, and the row's status reads `PAUSED`. On a one-off it is the reversible alternative to **Cancel**. |
 | 🚫 Cancel        | One-off with status `PENDING`                             | Stops it firing. The row is kept; **Re-enable** or `runNow` revives it.               |
 | ↺ Re-enable      | Status is `CANCELLED`                                     | Re-arms a one-off's fire, or resumes a recurring task at its next scheduled fire.     |
-| ↻ Retry          | Status is `FAILED` or `LOST`                              | Requeues for another attempt.                                                         |
+| ↻ Retry          | Status is `FAILED` or `LOST`                              | Runs it again at once. A recurring task keeps its schedule.                           |
 | 🗑 Delete        | Always                                                    | Hard-delete the task and its run history. Confirms first.                              |
 
 For bulk delete, click the trash icon in the page header to enter multi-select mode, tick rows, then click **Delete N**.

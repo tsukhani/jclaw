@@ -747,17 +747,18 @@ public class ApiTasksController extends Controller {
 
     /**
      * Operator-initiated immediate fire — distinct from {@link #retry} which
-     * is the FAILED-only "fix and rerun" path. Accepts any current status
+     * is the FAILED-or-LOST "fix and rerun" path. Accepts any current status
      * per AC; revives a CANCELLED task to its live status first so
      * {@link services.TaskExecutionHandler}'s CANCELLED-skip doesn't
-     * swallow the fire. Other terminal states (COMPLETED, FAILED) don't
+     * swallow the fire, and a LOST one, whose stale scheduler row would
+     * otherwise pass for a fire in progress. Other terminal states (COMPLETED, FAILED) don't
      * trigger that skip so their status stays intact — re-firing a
      * COMPLETED task is a deliberate operator action and the audit-log
      * record alone is the trail.
      */
     @SuppressWarnings("java:S2259")
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = TaskView.class)))
-    @Operation(summary = "Fire a task immediately by id, reviving a CANCELLED task first so the run isn't skipped; "
+    @Operation(summary = "Fire a task immediately by id, reviving a CANCELLED or LOST task first so the run isn't skipped; "
             + "an agent calling from a chat is told there how the run ended")
     @AgentAccess(value = OWN_ONLY, reason = "fires a task the caller owns (JF-284)")
     public static void run(Long id) {
@@ -769,12 +770,12 @@ public class ApiTasksController extends Controller {
             throw ApiResponses.unreachable();
         }
 
-        boolean revivedFromCancel = false;
-        if (task.status == Task.Status.CANCELLED) {
+        boolean revivedFromCancel = task.status == Task.Status.CANCELLED;
+        boolean wasLost = task.status == Task.Status.LOST;
+        if (revivedFromCancel || wasLost) {
             // Recurring tasks resume as ACTIVE, one-shot as PENDING.
-            task.transitionTo(Task.initialStatusFor(task.type));
+            task.transitionTo(wasLost ? TaskSchedulingService.statusRevivedFromLost(task) : Task.initialStatusFor(task.type));
             task.save();
-            revivedFromCancel = true;
         }
 
         // Recorded before the fire, so the run the executor opens finds it. The request carries no
@@ -784,6 +785,7 @@ public class ApiTasksController extends Controller {
         if (chat != null && RequestPrincipal.mayReachAgentScopedRow(task.agent) && TaskRunReports.request(task.id, chat, false)) {
             response.setHeader(RequestPrincipal.AGENT_NOTE_HEADER, TaskRunReports.AGENT_NOTE);
         }
+        if (wasLost) TaskSchedulingService.forceRemoveStaleRow(task.id);
         TaskSchedulingService.runNow(task.id);
 
         EventLogger.info("TASK_MGMT_MANUAL_RUN",
@@ -796,36 +798,35 @@ public class ApiTasksController extends Controller {
 
     @SuppressWarnings("java:S2259")
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = TaskView.class)))
-    @Operation(summary = "Retry a FAILED or LOST task by id (reset retryCount/lastError and re-register to fire now)")
+    @Operation(summary = "Retry a FAILED or LOST task by id (reset retryCount/lastError and fire it now)")
     @AgentAccess(value = OWN_ONLY, reason = "schedule control on a task the caller owns (JF-284)")
     public static void retry(Long id) {
         Task task = requireTask(id);
         // JCLAW-258 extends retry to accept LOST in addition to FAILED.
         // FAILED: no scheduled_tasks row (it was removed when the failure
-        // terminated the previous fire) — register() inserts a fresh row.
+        // terminated the previous fire) — runNow() inserts a fresh row.
         // LOST: scheduled_tasks row still exists (Design A keeps it intact
         // for db-scheduler's own recovery); operator click pre-empts that
-        // auto-recovery by canceling the stale row and registering a
-        // fresh one.
+        // auto-recovery by removing the stale row and firing on a fresh one.
+        // Never register(): it arms a CRON task for its next cron time.
         boolean wasLost = task.status == Task.Status.LOST;
         if (task.status != Task.Status.FAILED && !wasLost) {
             badRequest();
         }
         task.retryCount = 0;
         // Recurring tasks return to ACTIVE, one-shot to PENDING.
-        task.transitionTo(Task.initialStatusFor(task.type));
+        task.transitionTo(wasLost ? TaskSchedulingService.statusRevivedFromLost(task) : Task.initialStatusFor(task.type));
         task.nextRunAt = AppClock.now();
         task.lastError = null;
         task.save();
         if (wasLost) {
             // LOST rows are picked=true with a stale heartbeat — the regular
             // cancel API refuses to touch them. forceRemoveStaleRow deletes
-            // the row directly so the subsequent register inserts a clean
-            // new fire row without tripping the PK constraint. Both run after the
-            // commit, in this order.
+            // the row directly so the subsequent runNow doesn't take it for
+            // a fire in progress. Both run after the commit, in this order.
             TaskSchedulingService.forceRemoveStaleRow(task.id);
         }
-        TaskSchedulingService.register(task);
+        TaskSchedulingService.runNow(task.id);
         // /retry is operator-initiated re-firing — same intent as /run from
         // the audit timeline's POV. The mechanical distinction (resets
         // retryCount/lastError, FAILED/LOST-only guard) is internal; the

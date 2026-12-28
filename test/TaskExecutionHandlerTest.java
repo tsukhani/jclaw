@@ -245,6 +245,32 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aCronTaskRunByHandFiresNextAtItsCronTimeOnce() throws Exception {
+        startLlmServer(simpleResponse("cron-done"));
+        configureProvider();
+
+        var agent = createAgent("cron-by-hand-agent");
+        var task = persistTask(agent, "ByHandTask", "Tick.",
+                Task.Type.CRON, null, "0 0 9 * * *", null);
+        task.timezone = "UTC";
+        task.save();
+        commitAndReopen();
+
+        var handler = driveFireCaptureHandler(task.id);
+        JPA.em().clear();
+
+        // Run by hand at 14:00, so due then rather than at a cron time.
+        var due = Instant.parse("2026-06-01T14:00:00Z");
+        var ops = new RecordingExecutionOperations(new Execution(due, instance(task.id)));
+        var complete = ExecutionComplete.success(ops.execution(), due, due.plusSeconds(5));
+        AppClock.runWith(Clock.fixed(due.plusSeconds(5), ZoneOffset.UTC), () -> handler.complete(complete, ops));
+
+        assertTrue(ops.stopped, "the hand-run fire's row must go, or the task would hold two");
+        assertEquals(List.of(Instant.parse("2026-06-02T09:00:00Z")),
+                stub.schedules.stream().map(s -> s.when).toList());
+    }
+
+    @Test
     void aCronTaskWhoseZoneWasStoredAsAnOffsetFiresAndSchedulesItsNextFireAtThatOffset() throws Exception {
         startLlmServer(simpleResponse("cron-done"));
         configureProvider();
@@ -1069,8 +1095,8 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
     }
 
     /**
-     * Retry on a LOST task: both deferred, and the stale row must be gone by the time register
-     * re-arms, or the insert collides with it.
+     * Retry on a LOST task: both deferred, and the stale row must be gone by the time runNow
+     * arms, or it finds the row still executing.
      */
     @Test
     void retryRemovesTheStaleRowThenReArmsOnlyAfterTheResetCommits() throws Exception {
@@ -1089,16 +1115,36 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
             task.retryCount = 0;
             task.save();
             TaskSchedulingService.forceRemoveStaleRow(task.id);
-            TaskSchedulingService.register(task);
+            TaskSchedulingService.runNow(task.id);
 
             assertTrue(stub.scheduleIfNotExists.isEmpty(), "re-armed before the retry committed");
             assertTrue(scheduledRowExists(task.id), "the stale row was removed before the retry committed");
             commitAndReopen();
             assertEquals(1, stub.scheduleIfNotExists.size(),
                     () -> "retry must re-arm once it commits; calls=" + stub.scheduleIfNotExists.size());
-            assertEquals(List.of(false), rowAtArm, "register re-armed while the stale row was still there");
+            assertEquals(List.of(false), rowAtArm, "re-armed while the stale row was still there");
             assertFalse(scheduledRowExists(task.id), "the stale row must be removed after the commit");
         } finally {
+            deleteScheduledRow(task.id);
+        }
+    }
+
+    /** A stalled heartbeat marks a task LOST while its fire still runs here: a second row would run it twice. */
+    @Test
+    void theRowOfALostTaskWhoseFireIsStillRunningHereIsKept() throws Exception {
+        var agent = createAgent("lost-but-live-agent");
+        var task = persistTask(agent, "Lost but live", "Now.",
+                Task.Type.CRON, null, "0 0 9 * * *", null);
+        commitAndReopen();
+        insertScheduledRow(task.id);
+        assertTrue(TaskRunRegistry.tryClaimTask(task.id), "test must own the claim it is simulating");
+        try {
+            TaskSchedulingService.forceRemoveStaleRow(task.id);
+            commitAndReopen();
+
+            assertTrue(scheduledRowExists(task.id), "the live fire's row was removed");
+        } finally {
+            TaskRunRegistry.releaseTask(task.id);
             deleteScheduledRow(task.id);
         }
     }

@@ -11,8 +11,10 @@ import play.test.FunctionalTest;
 import services.ConversationService;
 import services.EventLogger;
 import services.TaskRunReports;
+import services.TaskSchedulingServiceTestHooks;
 import services.Tx;
 
+import java.time.Instant;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -24,24 +26,28 @@ import java.util.regex.Pattern;
  * special verification that a CANCELLED task gets revived to PENDING so
  * TaskExecutionHandler doesn't swallow the fire.
  *
- * <p>The scheduler side is null in tests (no live SchedulerClient
- * bootstrap), so TaskSchedulingService.runNow no-ops — what we verify
- * here is the controller's status-handling + audit emission.
+ * <p>A recording stub stands in for db-scheduler, so what we verify here is
+ * the controller's status-handling, its audit emission and the fire it arms.
  */
 class ApiTasksControllerRunTest extends FunctionalTest {
 
     private static final String AGENT_NAME = "task-run-agent";
 
+    private final TaskToolTest.RecordingSchedulerStub stub = new TaskToolTest.RecordingSchedulerStub();
+
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
+        TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
         AuthFixture.seedAdminPassword("changeme");
         login();
     }
 
     @AfterEach
-    void teardown() {
+    void teardown() throws Exception {
+        TaskSchedulingServiceTestHooks.reset();
         EventLogger.flush();
+        ApiTasksControllerRetryTest.truncateScheduledTasks();
     }
 
     private void login() {
@@ -244,6 +250,31 @@ class ApiTasksControllerRunTest extends FunctionalTest {
                         && e.message().contains("revived from CANCELLED"))
                 .count();
         assertEquals(1L, count, "expected one audit row mentioning the revival");
+    }
+
+    @Test
+    void runRevivesALostCronTaskAndFiresItNow() throws Exception {
+        var taskId = seedTask(seedAgent(), "lost-cron-run", ApiTasksControllerRetryTest.YEARLY);
+        mutateAndCommit(taskId, t -> t.status = Task.Status.LOST);
+        ApiTasksControllerRetryTest.insertStaleSchedulerRow(taskId);
+        stub.schedules.clear();
+        stub.rescheduleReturns = false;
+
+        var before = Instant.now();
+        var resp = POST("/api/tasks/" + taskId + "/run", "application/json", "");
+
+        assertIsOk(resp);
+        assertEquals("ACTIVE", JsonParser.parseString(getContent(resp)).getAsJsonObject().get("status").getAsString());
+        assertFalse(ApiTasksControllerRetryTest.scheduledTaskRowExists(taskId),
+                "a stale row still counts as executing, so the run would be dropped");
+        ApiTasksControllerRetryTest.assertFiredOnceNow(stub, taskId, before);
+    }
+
+    @Test
+    void runOfALostOneShotStillFiringHereLeavesItToThatFire() throws Exception {
+        var taskId = seedTask(seedAgent(), "live-run", "now");
+        ApiTasksControllerRetryTest.assertALostTaskStillFiringHereIsLeftToThatFire(stub, taskId,
+                "/api/tasks/" + taskId + "/run");
     }
 
     @Test
