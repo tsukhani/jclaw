@@ -37,6 +37,7 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.Play;
 import play.db.jpa.JPA;
 import play.mvc.Http;
@@ -91,6 +92,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -702,6 +704,90 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         assertIsOk(put);
         assertTrue(getContent(put).contains("\"requiresApproval\":true"),
                 "a PUT that omits requiresApproval must not reset it: " + getContent(put));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "requiresApproval | 1",
+            "requiresApproval | \"yes\"",
+            "requiresApproval | {}",
+            "enabled          | 1",
+            "enabled          | \"yes\"",
+            "enabled          | {}",
+    })
+    void anUpdateWithANonBooleanFlagIsRefusedAndTheApprovalGateStays(String key, String value) {
+        login();
+        long id = Tx.run(() -> {
+            var row = new McpServer();
+            row.name = "gated";
+            row.enabled = true;
+            row.requiresApproval = true;
+            row.transport = McpServer.Transport.HTTP;
+            row.configJson = "{\"url\":\"http://127.0.0.1:1/mcp\"}";
+            row.save();
+            return row.id;
+        });
+
+        var response = PUT("/api/mcp-servers/" + id, "application/json",
+                "{\"name\":\"renamed\",\"" + key + "\":" + value + "}");
+
+        assertRefused("400 invalid_request " + key + " must be true or false", response);
+        assertEquals("gated enabled=true requiresApproval=true", Tx.run(() -> {
+            McpServer row = McpServer.findById(id);
+            return row.name + " enabled=" + row.enabled + " requiresApproval=" + row.requiresApproval;
+        }));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "requiresApproval | 1",
+            "requiresApproval | {}",
+            "enabled          | \"yes\"",
+            "enabled          | {}",
+    })
+    void aCreateWithANonBooleanFlagIsRefusedAndAddsNoServer(String key, String value) {
+        login();
+
+        var response = POST("/api/mcp-servers", "application/json", "{\"name\":\"mistyped\",\"" + key + "\":" + value
+                + ",\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\"}");
+
+        assertRefused("400 invalid_request " + key + " must be true or false", response);
+        assertEquals(0L, (long) Tx.run(() -> McpServer.count()));
+    }
+
+    private static final String NULL_FLAGS = "\"enabled\":null,\"requiresApproval\":null,\"offerViewToolsEverywhere\":null,"
+            + "\"runUnfenced\":null,\"mayOpenApps\":null,";
+
+    private static String flagsOf(JsonObject view) {
+        return Stream.of("enabled", "requiresApproval", "offerViewToolsEverywhere", "runUnfenced", "mayOpenApps")
+                .map(flag -> flag + "=" + view.get(flag)).collect(Collectors.joining(" "));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", NULL_FLAGS})
+    void aCreateWhoseFlagsAreOmittedOrNullIsEnabledWithEveryOtherFlagOff(String flags) {
+        login();
+
+        var made = created("{" + flags + "\"name\":\"defaults\",\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\"}");
+
+        assertEquals("enabled=true requiresApproval=false offerViewToolsEverywhere=false runUnfenced=false mayOpenApps=false",
+                flagsOf(made));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", NULL_FLAGS})
+    void anUpdateWhoseFlagsAreOmittedOrNullKeepsTheStoredOnes(String flags) {
+        login();
+        var id = created("{\"name\":\"kept\",\"enabled\":false,\"requiresApproval\":true,\"offerViewToolsEverywhere\":true,"
+                + "\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\"}").get("id").getAsLong();
+
+        var response = PUT("/api/mcp-servers/" + id, "application/json", "{" + flags + "\"name\":\"kept-too\"}");
+
+        assertIsOk(response);
+        var saved = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals("kept-too", saved.get("name").getAsString());
+        assertEquals("enabled=false requiresApproval=true offerViewToolsEverywhere=true runUnfenced=false mayOpenApps=false",
+                flagsOf(saved));
     }
 
     // ==================== Offer view tools on every channel ====================

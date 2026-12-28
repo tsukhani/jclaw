@@ -167,16 +167,10 @@ public class ApiMcpServersController extends Controller {
         requireMainForStdio(transport);
         var row = new McpServer();
         row.name = name;
-        // Default true when the key is absent or explicitly null; otherwise
-        // honor the user-supplied boolean.
-        row.enabled = !body.has(KEY_ENABLED) || body.get(KEY_ENABLED).isJsonNull()
-                || body.get(KEY_ENABLED).getAsBoolean();
-        // JCLAW-388: per-server approval gate. Defaults false (opt-in) when the
-        // key is absent or null; honors the supplied boolean otherwise.
-        row.requiresApproval = body.has(KEY_REQUIRES_APPROVAL)
-                && !body.get(KEY_REQUIRES_APPROVAL).isJsonNull()
-                && body.get(KEY_REQUIRES_APPROVAL).getAsBoolean();
-        var viewToolsEverywhere = readViewToolsEverywhere(body);
+        row.enabled = !Boolean.FALSE.equals(JsonBodyReader.optBooleanOr400(body, KEY_ENABLED));
+        // JCLAW-388: the per-server approval gate is opt-in.
+        row.requiresApproval = Boolean.TRUE.equals(JsonBodyReader.optBooleanOr400(body, KEY_REQUIRES_APPROVAL));
+        var viewToolsEverywhere = JsonBodyReader.optBooleanOr400(body, KEY_VIEW_TOOLS_EVERYWHERE);
         requireOperatorForViewToolsChange(false, viewToolsEverywhere);
         row.offerViewToolsEverywhere = Boolean.TRUE.equals(viewToolsEverywhere);
         row.transport = transport;
@@ -224,21 +218,18 @@ public class ApiMcpServersController extends Controller {
             throw ApiResponses.unreachable();
         }
 
+        var enabled = JsonBodyReader.optBooleanOr400(body, KEY_ENABLED);
+        var requiresApproval = JsonBodyReader.optBooleanOr400(body, KEY_REQUIRES_APPROVAL);
         var before = McpServerFence.Looseness.of(row);
         // Renaming is allowed; if it happens we tear down the prior connection
         // (under the OLD name) before re-syncing under the new one. Otherwise
         // McpConnectionManager would carry a stale entry forever.
         var priorName = row.name;
         applyRenameIfPresent(row, body);
-        if (body.has(KEY_ENABLED) && !body.get(KEY_ENABLED).isJsonNull()) {
-            row.enabled = body.get(KEY_ENABLED).getAsBoolean();
-        }
-        // JCLAW-388: only mutate the approval flag when the key is present —
-        // a partial update that omits it leaves the persisted value intact.
-        if (body.has(KEY_REQUIRES_APPROVAL) && !body.get(KEY_REQUIRES_APPROVAL).isJsonNull()) {
-            row.requiresApproval = body.get(KEY_REQUIRES_APPROVAL).getAsBoolean();
-        }
-        var viewToolsEverywhere = readViewToolsEverywhere(body);
+        if (enabled != null) row.enabled = enabled;
+        // JCLAW-388: a partial update that omits the approval flag leaves the persisted value intact.
+        if (requiresApproval != null) row.requiresApproval = requiresApproval;
+        var viewToolsEverywhere = JsonBodyReader.optBooleanOr400(body, KEY_VIEW_TOOLS_EVERYWHERE);
         requireOperatorForViewToolsChange(row.offerViewToolsEverywhere, viewToolsEverywhere);
         if (viewToolsEverywhere != null) row.offerViewToolsEverywhere = viewToolsEverywhere;
         // JCLAW-1443: the operator setting the protocol ends the note that JClaw switched it, and
@@ -338,9 +329,9 @@ public class ApiMcpServersController extends Controller {
      * refused: an agent's as a save refuses it, the operator's because only a save changes it.
      */
     private static McpServer candidate(McpServer saved, JsonObject body) {
-        var unfenced = readFenceSwitch(body, KEY_RUN_UNFENCED);
+        var unfenced = JsonBodyReader.optBooleanOr400(body, KEY_RUN_UNFENCED);
         var readable = readFenceReadable(body);
-        var opensApps = readFenceSwitch(body, KEY_MAY_OPEN_APPS);
+        var opensApps = JsonBodyReader.optBooleanOr400(body, KEY_MAY_OPEN_APPS);
         var refusal = McpServerFence.changeRefusal(RequestPrincipal.isAgentOriginated(), saved, unfenced, readable, opensApps);
         if (refusal != null) ApiResponses.error(403, ApiResponses.OPERATOR_ONLY, refusal);
         if (McpServerFence.changes(saved, unfenced, readable, opensApps)) {
@@ -586,9 +577,9 @@ public class ApiMcpServersController extends Controller {
      * the fence hides and never the key file.
      */
     private static void applyFence(McpServer row, JsonObject body) {
-        var unfenced = readFenceSwitch(body, KEY_RUN_UNFENCED);
+        var unfenced = JsonBodyReader.optBooleanOr400(body, KEY_RUN_UNFENCED);
         var readable = readFenceReadable(body);
-        var opensApps = readFenceSwitch(body, KEY_MAY_OPEN_APPS);
+        var opensApps = JsonBodyReader.optBooleanOr400(body, KEY_MAY_OPEN_APPS);
         var refusal = McpServerFence.changeRefusal(RequestPrincipal.isAgentOriginated(), row, unfenced, readable, opensApps);
         if (refusal != null) ApiResponses.error(403, ApiResponses.OPERATOR_ONLY, refusal);
         boolean loosens = Boolean.TRUE.equals(unfenced) || readable != null && !readable.isEmpty()
@@ -661,15 +652,6 @@ public class ApiMcpServersController extends Controller {
         if (refusal != null) ApiResponses.error(403, ApiResponses.OPERATOR_ONLY, refusal);
     }
 
-    private static @Nullable Boolean readFenceSwitch(JsonObject body, String key) {
-        var el = body.get(key);
-        if (el == null || el.isJsonNull()) return null;
-        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, key + " must be true or false");
-        }
-        return el.getAsBoolean();
-    }
-
     /** The body's read list, stripped and each path once, or null when it carries none; a path the fence cannot list is a 400. */
     private static @Nullable List<String> readFenceReadable(JsonObject body) {
         var el = body.get(KEY_FENCE_READABLE);
@@ -700,16 +682,6 @@ public class ApiMcpServersController extends Controller {
                     "offerViewToolsEverywhere is operator-only. A server's view tools are already offered in the operator's "
                             + "web chat; this setting only extends them to other channels, tasks and subagents.");
         }
-    }
-
-    /** The body's view-tools setting, or null when it carries none; anything but a JSON boolean is a 400. */
-    private static @Nullable Boolean readViewToolsEverywhere(JsonObject body) {
-        var el = body.get(KEY_VIEW_TOOLS_EVERYWHERE);
-        if (el == null || el.isJsonNull()) return null;
-        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, KEY_VIEW_TOOLS_EVERYWHERE + " must be true or false");
-        }
-        return el.getAsBoolean();
     }
 
     /** The body's protocol setting, or null when it carries none. */
