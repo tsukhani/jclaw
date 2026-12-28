@@ -49,7 +49,7 @@ class JavaBesideTheInstallTest extends UnitTest {
     private Path install;
 
     @BeforeEach
-    void setUp() throws IOException {
+    void setUp() {
         checkout = Play.applicationPath;
         root = SandboxHiddenRoots.canonical(Path.of("/var/tmp")).resolve("jf1641-" + UUID.randomUUID());
         home = root.resolve("home");
@@ -277,8 +277,8 @@ class JavaBesideTheInstallTest extends UnitTest {
             assertEquals(javaScript("25.0.5") + "changed\n", Files.readString(beside));
             assertEquals("as installed\n", Files.readString(java.resolve("../../release").normalize()));
             assertEquals(javaScript("25.0.5"), Files.readString(java));
-            assertEquals("    Java runtime: JClaw runs on the Java in %1$s/jclaw/jre. It does not use %1$s/jre, so you can delete that folder.\njava=%2$s\n"
-                    .formatted(home, java), nextStart(), fence + "");
+            assertEquals("    Java runtime: JClaw runs on the Java in %1$s/jclaw/jre. It does not use %1$s/jre, so you can delete that folder.".formatted(home)
+                    + "\njava=" + java + "\n", nextStart(), fence + "");
         }
     }
 

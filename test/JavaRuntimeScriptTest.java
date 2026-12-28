@@ -994,8 +994,8 @@ class JavaRuntimeScriptTest extends UnitTest {
     }
 
     private static String unneeded(Path home) {
-        return "    Java runtime: JClaw runs on the Java in %1$s/jclaw/jre. It does not use %1$s/jre, so you can delete that folder.\n"
-                .formatted(home);
+        return "    Java runtime: JClaw runs on the Java in %1$s/jclaw/jre. It does not use %1$s/jre, so you can delete that folder.".formatted(home)
+                + "\n";
     }
 
     /** An environment in which each copy stops half done, and leaves what the install said of its Java in {@code while-copying}. */
