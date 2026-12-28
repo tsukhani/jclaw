@@ -43,6 +43,20 @@ describe('Settings page — circuit breaker tuning', () => {
     expect(block.find('[data-testid="config-field-llm.breaker.first-chunk-seconds"]').text()).toContain('600')
   })
 
+  it('bounds the window at the 10,000 calls the backend accepts', async () => {
+    const component = await mountProviders()
+
+    const row = component.find('[data-testid="config-field-llm.breaker.window"]')
+    await row.find('button[aria-label="About window"]').trigger('focus')
+    await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')?.textContent?.trim())
+      .toBe('How many recent calls the failure and slow-call rates are computed over. 1 to 10,000.'))
+    await row.find('button[title="Edit"]').trigger('click')
+    await flushPromises()
+
+    expect(row.find('input').attributes('min')).toBe('1')
+    expect(row.find('input').attributes('max')).toBe('10000')
+  })
+
   it('saves an edited threshold', async () => {
     const component = await mountProviders()
 

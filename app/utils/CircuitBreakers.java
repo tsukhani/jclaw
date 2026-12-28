@@ -15,7 +15,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * prefix them ({@code "llm:openrouter"}, {@code "mcp:github"}). {@code config} is
  * applied only when the breaker is first created — a later {@link #get} with
  * different tuning returns the existing breaker unchanged, so tuning belongs
- * wherever the name is first minted.
+ * wherever the name is first minted, and {@link CircuitBreaker#retune} changes it
+ * afterwards.
  *
  * <p>The map is the only shared mutable state here and is a
  * {@link ConcurrentHashMap}. It outlives a test class, so a test registers under a

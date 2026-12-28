@@ -767,6 +767,80 @@ class CircuitBreakerTest extends UnitTest {
         assertFalse(fresh.probe());
     }
 
+    // --- retune --------------------------------------------------------------
+
+    @Test
+    void aRetunedClosedBreakerStartsAnEmptyWindowUnderItsNewTuning() {
+        var nanos = new FakeNanos();
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(10, 0.5, 10, 60_000), nanos);
+        IntStream.range(0, 7).forEach(_ -> cb.recordFailure());
+        var tuning = CircuitBreaker.Config.of(3, 1.0, 2, 1_000);
+
+        cb.retune(tuning);
+
+        assertEquals(tuning, cb.config());
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 0, 0, 0, null), cb.stats());
+        IntStream.range(0, 4).forEach(_ -> cb.recordSuccess());
+        assertEquals(3, cb.stats().samples(), "the window holds three calls, not ten");
+        IntStream.range(0, 2).forEach(_ -> cb.recordFailure());
+        assertEquals(CircuitBreaker.State.CLOSED, cb.state(), "two of three failed, under the new rate");
+        cb.recordFailure();
+        assertEquals(CircuitBreaker.State.OPEN, cb.state());
+        nanos.advanceMillis(999);
+        assertFalse(cb.allowRequest());
+        nanos.advanceMillis(1);
+        assertTrue(cb.allowRequest(), "the new cooldown has elapsed");
+    }
+
+    @Test
+    void aRetuneLeavesAnOpenOrProbingBreakerItsStateItsWindowAndItsTuning() {
+        var nanos = new FakeNanos();
+        var tuning = CircuitBreaker.Config.of(1, 1.0, 1, 1_000).withHalfOpenPermits(2);
+        var cb = openedBreaker(tuning, nanos);
+        var next = CircuitBreaker.Config.of(5, 0.1, 5, 0);
+
+        cb.retune(next);
+
+        assertEquals(tuning, cb.config());
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.OPEN, 1, 1, 0,
+                CircuitBreaker.Reason.FAILURE_RATE), cb.stats());
+        assertFalse(cb.allowRequest(), "the cooldown it opened with still runs");
+
+        nanos.advanceMillis(1_000);
+        assertTrue(cb.allowRequest());
+        cb.retune(next);
+        assertEquals(CircuitBreaker.State.HALF_OPEN, cb.state());
+        assertEquals(tuning, cb.config());
+        assertTrue(cb.allowRequest());
+        assertFalse(cb.allowRequest(), "the permits already out still count");
+    }
+
+    @Test
+    void retuningWhileCallsReportThrowsNothingAndLosesNoTrip() throws Exception {
+        var narrow = CircuitBreaker.Config.of(1, 1.0, 1_000, 60_000);
+        var wide = CircuitBreaker.Config.of(50, 1.0, 1_000, 60_000);
+        var cb = new CircuitBreaker(wide);
+        var thrown = new AtomicReference<Throwable>();
+        var started = new CountDownLatch(4);
+        var threads = IntStream.range(0, 4).mapToObj(_ -> Thread.ofPlatform()
+                .uncaughtExceptionHandler((_, e) -> thrown.set(e)).start(() -> {
+                    started.countDown();
+                    IntStream.range(0, 20_000).forEach(call -> {
+                        if (call % 2 == 0) cb.recordFailure();
+                        else cb.recordSuccess();
+                    });
+                })).toList();
+        assertTrue(started.await(10, TimeUnit.SECONDS));
+        IntStream.range(0, 2_000).forEach(i -> cb.retune(i % 2 == 0 ? narrow : wide));
+        cb.trip();
+        IntStream.range(0, 2_000).forEach(i -> cb.retune(i % 2 == 0 ? narrow : wide));
+        for (var thread : threads) thread.join();
+
+        assertNull(thrown.get());
+        assertEquals(CircuitBreaker.State.OPEN, cb.state());
+        assertEquals(CircuitBreaker.Reason.MANUAL_TRIP, cb.stats().reason());
+    }
+
     // --- registry ------------------------------------------------------------
 
     @Test

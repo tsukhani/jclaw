@@ -508,7 +508,6 @@ public final class ConfigService {
             (key, value) -> key.equals(ToolResultPruner.USER_PREVIEW_PERCENT_KEY) && !isIntBetween(value, 0, 100)
                     ? key + " must be a whole number from 0 to 100; 0 sends every earlier message whole." : null,
             under(TelegramSettings.PREFIX, TelegramSettings::rejectionFor),
-            // A window of 0 makes CircuitBreaker.Config throw when the next breaker is minted.
             under(LlmResilience.BREAKER_KEY_PREFIX, LlmResilience::rejectionFor),
             // The coding harness is pointed at this provider's endpoint at spawn time; a name with
             // no provider behind it would only surface as a refused spawn much later.
@@ -760,7 +759,7 @@ public final class ConfigService {
                 if (key.equals(ProviderRegistry.PRIMARY_PROVIDER_KEY)) ProviderRegistry.refresh();
             },
             (key, _) -> forgetReportedWindows(key),
-            // A breaker reads its tuning only when first minted.
+            // A breaker keeps the tuning it was minted with until it is re-tuned.
             (key, _) -> {
                 if (key.startsWith(LlmResilience.BREAKER_KEY_PREFIX)) LlmResilience.applyConfig();
             },

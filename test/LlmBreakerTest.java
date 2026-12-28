@@ -338,31 +338,84 @@ class LlmBreakerTest extends UnitTest {
     void savingRetunesAClosedBreakerAndLeavesAnOpenOneAlone() {
         var closed = "zz-breaker-retune-closed";
         var open = "zz-breaker-retune-open";
-        for (var name : List.of(closed, open)) {
-            // The registry lists a provider only once both its baseUrl and apiKey are set.
-            ConfigService.set("provider." + name + ".baseUrl", UNROUTABLE);
-            ConfigService.set("provider." + name + ".apiKey", "k");
-        }
-        ProviderRegistry.refresh();
+        configure(closed, open);
         try {
-            LlmResilience.breakerFor(closed);
+            var retuned = LlmResilience.breakerFor(closed);
+            retuned.recordFailure();
             LlmResilience.breakerFor(open).trip();
 
-            LlmResilience.applyConfig();
+            withKeys(Map.of("llm.breaker.window", "13"), () -> {
+                LlmResilience.applyConfig();
+                return null;
+            });
 
-            assertTrue(CircuitBreakers.find(LlmResilience.breakerName(closed)).isEmpty(),
-                    "a closed breaker is dropped, so the next call mints it from the new tuning");
-            var kept = CircuitBreakers.find(LlmResilience.breakerName(open));
-            assertTrue(kept.isPresent(), "a settings save must not silently close an open breaker");
-            assertEquals(CircuitBreaker.State.OPEN, kept.get().state());
+            assertSame(retuned, LlmResilience.breakerFor(closed), "a call in flight reports to this instance");
+            assertEquals(13, retuned.config().windowSize());
+            assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 0, 0, 0, null), retuned.stats());
+            var kept = LlmResilience.breakerFor(open);
+            assertEquals(CircuitBreaker.State.OPEN, kept.state(), "a settings save must not silently close an open breaker");
+            assertEquals(10, kept.config().windowSize());
         } finally {
-            forget(closed);
-            forget(open);
-            for (var name : List.of(closed, open)) {
-                ConfigService.delete("provider." + name + ".baseUrl");
-                ConfigService.delete("provider." + name + ".apiKey");
-            }
-            ProviderRegistry.refresh();
+            unconfigure(closed, open);
+        }
+    }
+
+    @Test
+    void aCallInFlightWhileTheTuningIsSavedStillCountsAgainstItsProvider() {
+        var name = "jf1120-in-flight";
+        configure(name);
+        try {
+            assertThrows(LlmException.ServerError.class, () -> LlmResilience.guard(name, () -> {
+                withKeys(Map.of("llm.breaker.window", "13"), () -> {
+                    LlmResilience.applyConfig();
+                    return null;
+                });
+                throw new LlmException.ServerError("down");
+            }));
+            assertEquals(1, LlmResilience.breakerFor(name).stats().failures());
+
+            IntStream.range(0, 2).forEach(_ -> failingChat(name, new Canned(200, GARBAGE_BODY)));
+            assertEquals(CircuitBreaker.State.OPEN, LlmResilience.breakerFor(name).state(),
+                    "three failures in a row open it, the one the save overlapped included");
+        } finally {
+            unconfigure(name);
+        }
+    }
+
+    @Test
+    void aWindowOverTenThousandCallsIsRefusedOnWrite() {
+        var refusal = "llm.breaker.window must be a whole number from 1 to 10000.";
+
+        assertNull(LlmResilience.rejectionFor("llm.breaker.window", "10000"));
+        assertEquals(refusal, LlmResilience.rejectionFor("llm.breaker.window", "10001"));
+        assertEquals(refusal, LlmResilience.rejectionFor("llm.breaker.window", "0"));
+
+        assertEquals(refusal, ConfigService.setWithSideEffects("llm.breaker.window", "10001"));
+        assertNull(ConfigService.get("llm.breaker.window"), "a refused value is not stored");
+    }
+
+    @Test
+    void aStoredWindowOutsideItsBoundsIsReadAsTheNearerBound() {
+        assertEquals(10_000, windowReadFrom("2147483647"));
+        assertEquals(10_000, windowReadFrom("10001"));
+        assertEquals(10_000, windowReadFrom("10000"));
+        assertEquals(1, windowReadFrom("0"));
+    }
+
+    @Test
+    void aProviderAnswersUnderAStoredWindowTooLargeToAllocate() {
+        var name = "jf1120-huge-window";
+        try {
+            withKeys(Map.of("llm.breaker.window", "2147483647"), () -> {
+                chat(name, new Canned(200, GOOD_BODY));
+                return null;
+            });
+
+            var breaker = LlmResilience.breakerFor(name);
+            assertEquals(10_000, breaker.config().windowSize());
+            assertEquals(1, breaker.stats().samples());
+        } finally {
+            forget(name);
         }
     }
 
@@ -375,6 +428,28 @@ class LlmBreakerTest extends UnitTest {
         assertNotNull(LlmResilience.rejectionFor("llm.breaker.window", "0"));
         assertNull(LlmResilience.rejectionFor("llm.breaker.first-chunk-seconds", "0"), "0 never abandons a stream");
         assertNotNull(LlmResilience.rejectionFor("llm.breaker.wait-seconds", "soon"));
+    }
+
+    private static int windowReadFrom(String stored) {
+        return withKeys(Map.of("llm.breaker.window", stored), LlmResilience::config).windowSize();
+    }
+
+    /** The registry lists a provider, and so a save re-tunes it, only once both its baseUrl and apiKey are set. */
+    private static void configure(String... names) {
+        for (var name : names) {
+            ConfigService.set("provider." + name + ".baseUrl", UNROUTABLE);
+            ConfigService.set("provider." + name + ".apiKey", "k");
+        }
+        ProviderRegistry.refresh();
+    }
+
+    private static void unconfigure(String... names) {
+        for (var name : names) {
+            forget(name);
+            ConfigService.delete("provider." + name + ".baseUrl");
+            ConfigService.delete("provider." + name + ".apiKey");
+        }
+        ProviderRegistry.refresh();
     }
 
     private static CircuitBreaker breakerWith(String providerName, Map<String, String> keys) {

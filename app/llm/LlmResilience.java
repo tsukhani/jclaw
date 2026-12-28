@@ -71,9 +71,14 @@ public final class LlmResilience {
     /** Settings &gt; LLM Providers &gt; Circuit breaker tuning. */
     public static final String BREAKER_KEY_PREFIX = "llm.breaker.";
 
+    private static final String WINDOW_KEY = "llm.breaker.window";
+
+    /** Each provider's breaker allocates a byte per call in its window, up front. */
+    private static final int MAX_WINDOW = 10_000;
+
     /** Inclusive bounds a written {@code llm.breaker.*} value must fall within. */
     private static final Map<String, long[]> BREAKER_BOUNDS = Map.of(
-            "llm.breaker.window", new long[] {1, Integer.MAX_VALUE},
+            WINDOW_KEY, new long[] {1, MAX_WINDOW},
             "llm.breaker.failure-rate", new long[] {1, 100},
             "llm.breaker.min-calls", new long[] {1, Integer.MAX_VALUE},
             "llm.breaker.consecutive-failures", new long[] {0, Integer.MAX_VALUE},
@@ -109,24 +114,23 @@ public final class LlmResilience {
     }
 
     /**
-     * Re-tunes the provider breakers after an {@code llm.breaker.*} write by dropping each closed
-     * one, so the next call mints it from the new config. An open or half-open breaker is kept:
-     * dropping it would silently close a provider that is failing, or one isolated by hand. Only
-     * configured providers are touched, so a breaker minted under any other name is left alone.
+     * Re-tunes each closed provider breaker after an {@code llm.breaker.*} write. An open or half-open
+     * one keeps its state and its old tuning: closing it would call a provider that is failing, or one
+     * isolated by hand. Only configured providers are touched, so a breaker minted under any other name
+     * is left alone.
      */
     public static void applyConfig() {
+        var config = config();
         for (var provider : ProviderRegistry.listAll()) {
-            var name = breakerName(provider.config().name());
-            CircuitBreakers.find(name)
-                    .filter(b -> b.state() == CircuitBreaker.State.CLOSED)
-                    .ifPresent(_ -> CircuitBreakers.remove(name));
+            CircuitBreakers.find(breakerName(provider.config().name())).ifPresent(b -> b.retune(config));
         }
     }
 
     /**
-     * Breaker tuning from {@code llm.breaker.*}. Read on every lookup but applied only
-     * where the name is first minted ({@link CircuitBreakers#get}); {@link #applyConfig}
-     * drops the closed breakers after a settings change so they are minted again.
+     * Breaker tuning from {@code llm.breaker.*}, read where a provider's breaker is first
+     * minted ({@link CircuitBreakers#get}) and by {@link #applyConfig} after a settings change.
+     * A window outside its bounds, which an install may still hold from a release that accepted
+     * it, counts as the nearer one, since one too large to allocate would fail every call.
      *
      * <p>The slow-call rule reaches only the streaming path: {@link #guard} reports through
      * {@link CircuitBreaker#recordSuccess()}, which carries no duration and is never slow.
@@ -137,7 +141,7 @@ public final class LlmResilience {
      */
     public static CircuitBreaker.Config config() {
         return CircuitBreaker.Config.of(
-                        ConfigService.getInt("llm.breaker.window", 10),
+                        Math.clamp(ConfigService.getInt(WINDOW_KEY, 10), 1, MAX_WINDOW),
                         ConfigService.getInt("llm.breaker.failure-rate", 50) / 100.0,
                         ConfigService.getInt("llm.breaker.min-calls", 3),
                         ConfigService.getLong("llm.breaker.wait-seconds", 60) * 1000L)
@@ -301,11 +305,11 @@ public final class LlmResilience {
     }
 
     /**
-     * The guard for one attempt of a call {@link #guard} charges as a whole: the stream keeps its first-chunk
-     * and stall deadlines, but its outcome goes to a breaker nothing reads, so a retry is not a second failure.
+     * The guard for one attempt of a call {@link #guard} charges as a whole: the stream keeps the deadlines
+     * that end it, but its outcome is charged to no breaker, so a retry is not a second failure.
      */
     public static StreamGuard beginAttemptStream() {
-        var guard = new StreamGuard(new CircuitBreaker(config()), System::nanoTime, firstChunkBudgetNanos(),
+        var guard = new StreamGuard(null, System::nanoTime, firstChunkBudgetNanos(),
                 stallAbortBudgetNanos(), CircuitBreaker.Admission.NOT_A_PROBE);
         if (guard.stallBudgetNanos > 0L || guard.firstChunkBudgetNanos > 0L || guard.stallAbortNanos > 0L) {
             watch(guard);
@@ -386,7 +390,8 @@ public final class LlmResilience {
      */
     public static final class StreamGuard {
 
-        private final CircuitBreaker breaker;
+        /** Null for one attempt of a call that {@link #guard} charges. */
+        private final @Nullable CircuitBreaker breaker;
         private final LongSupplier nanoTime;
         private final long stallBudgetNanos;
         private final long stallAbortNanos;
@@ -402,7 +407,7 @@ public final class LlmResilience {
         private volatile long worstGapNanos;
         private volatile @Nullable LongConsumer abandon;
 
-        private StreamGuard(CircuitBreaker breaker, LongSupplier nanoTime, long firstChunkBudgetNanos,
+        private StreamGuard(@Nullable CircuitBreaker breaker, LongSupplier nanoTime, long firstChunkBudgetNanos,
                             long stallAbortNanos, int probeWindow) {
             this.breaker = breaker;
             this.nanoTime = nanoTime;
@@ -410,8 +415,9 @@ public final class LlmResilience {
             this.stallAbortNanos = stallAbortNanos;
             this.probeWindow = probeWindow;
             this.dispatchNanos = nanoTime.getAsLong();
-            this.stallBudgetNanos = breaker.config().slowCallsEnabled()
-                    ? breaker.config().slowCallDurationMillis() * 1_000_000L
+            var tuning = breaker == null ? null : breaker.config();
+            this.stallBudgetNanos = tuning != null && tuning.slowCallsEnabled()
+                    ? tuning.slowCallDurationMillis() * 1_000_000L
                     : 0L;
         }
 
@@ -437,7 +443,7 @@ public final class LlmResilience {
         public void succeeded() {
             fold(nanoTime.getAsLong());
             retire();
-            if (claim()) breaker.recordSuccess(worstGapNanos / 1_000_000L, probeWindow);
+            if (claim()) chargeSuccess(worstGapNanos / 1_000_000L);
         }
 
         /** The stream failed: one failure, unless it failed on a request this codebase got wrong. */
@@ -447,10 +453,10 @@ public final class LlmResilience {
             if (error instanceof LlmException.ClientError) {
                 // The 4xx rule from guard(), with the same HALF_OPEN caveat: a provider that
                 // answered is answering, and its probe must hand the permit back either way.
-                if (holdsPermit()) breaker.recordSuccess(0L, probeWindow);
+                if (holdsPermit()) chargeSuccess(0L);
                 return;
             }
-            breaker.recordFailure(probeWindow);
+            chargeFailure();
         }
 
         /**
@@ -459,12 +465,20 @@ public final class LlmResilience {
          */
         public void cancelled() {
             retire();
-            if (claim() && holdsPermit()) breaker.recordSuccess(0L, probeWindow);
+            if (claim() && holdsPermit()) chargeSuccess(0L);
+        }
+
+        private void chargeSuccess(long worstGapMillis) {
+            if (breaker != null) breaker.recordSuccess(worstGapMillis, probeWindow);
+        }
+
+        private void chargeFailure() {
+            if (breaker != null) breaker.recordFailure(probeWindow);
         }
 
         private boolean holdsPermit() {
             return probeWindow == CircuitBreaker.ANY_WINDOW
-                    ? breaker.state() == CircuitBreaker.State.HALF_OPEN
+                    ? breaker != null && breaker.state() == CircuitBreaker.State.HALF_OPEN
                     : probeWindow != CircuitBreaker.Admission.NOT_A_PROBE;
         }
 
@@ -488,12 +502,12 @@ public final class LlmResilience {
             // Unlike the silent case this charges whether or not anyone installed a release: the
             // stream did deliver content, so the breaker learns something either way.
             var charged = stallBudgetNanos > 0L && gap >= stallBudgetNanos && claim();
-            if (charged) breaker.recordSuccess(gap / 1_000_000L, probeWindow);
+            if (charged) chargeSuccess(gap / 1_000_000L);
             var release = abandon;
             if (stallAbortNanos > 0L && gap >= stallAbortNanos && release != null && retire()) {
                 // An abort budget set under the stall budget still owes the stream its one outcome.
                 if (claim()) {
-                    breaker.recordSuccess(gap / 1_000_000L, probeWindow);
+                    chargeSuccess(gap / 1_000_000L);
                     charged = true;
                 }
                 release.accept(gap / 1_000_000L);
@@ -508,7 +522,7 @@ public final class LlmResilience {
             if (silent < firstChunkBudgetNanos || !claim()) return false;
             // A failure rather than a slow success: nothing succeeded, and pinning it to the
             // slow-call rate would put the unbounded hang back behind llm.breaker.stall-seconds.
-            breaker.recordFailure(probeWindow);
+            chargeFailure();
             retire();
             release.accept(silent / 1_000_000L);
             return true;

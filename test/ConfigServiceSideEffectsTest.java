@@ -32,7 +32,7 @@ class ConfigServiceSideEffectsTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aBreakerWriteDropsTheClosedProviderBreakers() {
+    void aBreakerWriteRetunesTheClosedProviderBreakers() {
         var provider = "zz-cfgse-breaker";
         // The registry lists a provider only once both its baseUrl and apiKey are set.
         ConfigService.set("provider." + provider + ".baseUrl", "http://cfgse-breaker.invalid/v1");
@@ -40,10 +40,9 @@ class ConfigServiceSideEffectsTest extends TransactionalUnitTest {
         ProviderRegistry.refresh();
         var window = ConfigService.get("llm.breaker.window");
         try {
-            LlmResilience.breakerFor(provider);
-            assertNull(ConfigService.setWithSideEffects("llm.breaker.window", window != null ? window : "10"));
-            assertTrue(CircuitBreakers.find(LlmResilience.breakerName(provider)).isEmpty(),
-                    "the closed breaker is dropped, so its next call mints it from the new tuning");
+            var breaker = LlmResilience.breakerFor(provider);
+            assertNull(ConfigService.setWithSideEffects("llm.breaker.window", "13"));
+            assertEquals(13, breaker.config().windowSize());
         } finally {
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
             if (window == null) ConfigService.delete("llm.breaker.window");

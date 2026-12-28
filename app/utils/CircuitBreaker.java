@@ -163,11 +163,11 @@ public final class CircuitBreaker {
     /** The generation an {@code int}-stamped or token-less report carries: it counts as the current one. */
     private static final long ANY_GENERATION = -1L;
 
-    private final Config config;
+    private Config config;
     private final LongSupplier nanoTime;
-    private final long cooldownNanos;
+    private long cooldownNanos;
 
-    private final byte[] window;      // ring buffer of OK / SLOW / FAIL
+    private byte[] window;            // ring buffer of OK / SLOW / FAIL
     private int count;                // samples in the window (caps at windowSize)
     private int cursor;               // next write index
     private int failures;             // FAIL samples currently in the window
@@ -310,11 +310,11 @@ public final class CircuitBreaker {
     }
 
     private void reportSuccess(long durationMillis, int probeWindow, long stamp) {
-        var slow = config.slowCallsEnabled() && durationMillis >= config.slowCallDurationMillis();
         Transition transition;
         boolean heard;
         synchronized (this) {
             if (stale(stamp)) return;
+            var slow = config.slowCallsEnabled() && durationMillis >= config.slowCallDurationMillis();
             heard = !slow && state == State.CLOSED;
             transition = recordOutcome(slow ? SLOW : OK, probeWindow);
         }
@@ -373,6 +373,22 @@ public final class CircuitBreaker {
         dispatch(transition);
     }
 
+    /**
+     * Give a CLOSED breaker new tuning and an empty outcome window; an OPEN or HALF_OPEN one keeps its state and the
+     * tuning it has. In place rather than by registering a new breaker: a call in flight, or an operator's trip, holds
+     * this instance, and what it reports to a replaced one is lost.
+     */
+    public void retune(Config next) {
+        var emptied = new byte[next.windowSize()];
+        synchronized (this) {
+            if (state != State.CLOSED) return;
+            config = next;
+            cooldownNanos = next.cooldownMillis() * 1_000_000L;
+            window = emptied;
+            clearWindow();
+        }
+    }
+
     public synchronized State state() {
         return state;
     }
@@ -402,7 +418,7 @@ public final class CircuitBreaker {
         return new Stats(state, count, failures, slowCalls, lastReason);
     }
 
-    public Config config() {
+    public synchronized Config config() {
         return config;
     }
 
@@ -479,14 +495,18 @@ public final class CircuitBreaker {
         var from = state;
         state = State.CLOSED;
         lastReason = reason;
+        clearWindow();
+        halfOpenInFlight = 0;
+        halfOpenSuccesses = 0;
+        return new Transition(from, state, reason, stats());
+    }
+
+    private void clearWindow() {
         count = 0;
         cursor = 0;
         failures = 0;
         slowCalls = 0;
         streak = 0;
-        halfOpenInFlight = 0;
-        halfOpenSuccesses = 0;
-        return new Transition(from, state, reason, stats());
     }
 
     private Transition toHalfOpen() {

@@ -1,3 +1,4 @@
+import com.sun.management.ThreadMXBean;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.semconv.HttpAttributes;
@@ -10,12 +11,15 @@ import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.ConfigService;
 import services.telemetry.OtelRuntime;
 import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
+import java.lang.management.ManagementFactory;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -413,6 +417,75 @@ class LlmStreamBreakerTest extends UnitTest {
         assertEquals(0, breaker.stats().samples());
     }
 
+    // ─── One attempt of a call charged as a whole ────────────────────────
+
+    @Test
+    void aFailedAttemptOfAStreamedCallIsNotChargedToItsProvider() throws Exception {
+        var name = "jf1120-attempt";
+        try (var server = openServer()) {
+            server.enqueue(new MockResponse.Builder().code(500).body("{}").build());
+            server.enqueue(new MockResponse.Builder()
+                    .code(200)
+                    .addHeader("Content-Type", "text/event-stream")
+                    .body(SSE)
+                    .build());
+            var provider = new OpenAiProvider(
+                    new ProviderConfig(name, server.url("/v1").toString(), "sk-test", List.of()));
+
+            var reply = provider.chatStreamed("x", List.of(ChatMessage.user("hi")), null, null, null, null, false);
+
+            assertEquals("Hello", reply.choices().getFirst().message().content());
+            assertEquals(2, server.getRequestCount());
+            assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 1, 0, 0, null),
+                    LlmResilience.breakerFor(name).stats(), "the call answered, so it is one success");
+        } finally {
+            forget(name);
+        }
+    }
+
+    @Test
+    void aQuietAttemptIsStillAbandonedOnEitherBudgetAndMovesNoBreaker() {
+        var before = CircuitBreakers.snapshot();
+        var silentMs = new AtomicLong();
+        var stalledMs = new AtomicLong();
+        ConfigService.set("llm.breaker.first-chunk-seconds", "1");
+        ConfigService.set("llm.breaker.stall-abort-seconds", "1");
+        try {
+            var silent = LlmResilience.beginAttemptStream();
+            silent.onAbandoned(silentMs::set);
+            var stalled = LlmResilience.beginAttemptStream();
+            stalled.onAbandoned(stalledMs::set);
+            stalled.chunk();
+
+            AwaitFixture.await().untilAsserted(() -> {
+                silent.checkDeadlines();
+                stalled.checkDeadlines();
+                assertTrue(silentMs.get() >= 1_000L, "no first chunk within its budget");
+                assertTrue(stalledMs.get() >= 1_000L, "no chunk after the first within the abort budget");
+            });
+        } finally {
+            ConfigService.delete("llm.breaker.first-chunk-seconds");
+            ConfigService.delete("llm.breaker.stall-abort-seconds");
+        }
+        assertEquals(before, CircuitBreakers.snapshot());
+    }
+
+    @Test
+    void anAttemptAllocatesNoOutcomeWindow() throws Exception {
+        var window = 10_000;
+        var attempts = 100;
+        ConfigService.set("llm.breaker.window", String.valueOf(window));
+        try {
+            LlmResilience.beginAttemptStream().succeeded();   // reads each key into the config cache
+            var allocated = bytesAllocatedBy(() -> IntStream.range(0, attempts)
+                    .forEach(_ -> LlmResilience.beginAttemptStream().succeeded()));
+
+            assertTrue(allocated / attempts < window, () -> allocated / attempts + " bytes an attempt");
+        } finally {
+            ConfigService.delete("llm.breaker.window");
+        }
+    }
+
     // ─── The span the breaker sits in front of ───────────────────────────
 
     @Test
@@ -466,6 +539,20 @@ class LlmStreamBreakerTest extends UnitTest {
                 null, null, null);
         assertTrue(done.await(10, TimeUnit.SECONDS), "the stream should settle well inside 10s");
         return error.get();
+    }
+
+    // The JVM counts allocation for a platform thread only, and a virtual one runs the test body.
+    private static long bytesAllocatedBy(Runnable work) throws Exception {
+        var threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        var measured = new FutureTask<>(() -> {
+            var before = threads.getCurrentThreadAllocatedBytes();
+            work.run();
+            return before < 0 ? -1L : threads.getCurrentThreadAllocatedBytes() - before;
+        });
+        Thread.ofPlatform().name("attempt-allocation").start(measured).join();
+        long bytes = measured.get();
+        assertTrue(bytes > 0, "this JVM measures no allocation for a platform thread");
+        return bytes;
     }
 
     private static MockWebServer openServer() throws Exception {
