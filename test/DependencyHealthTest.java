@@ -1186,23 +1186,29 @@ class DependencyHealthTest extends UnitTest {
     void aWireGuardCheckSkippedByJclawsOwnLimitIsNeitherAFailureNorAGoodCheck() {
         wireGuardOn(WG_URL);
         var answering = new boolean[] {true};
-        WireGuardAccess.installTransportForTest(client(chain -> answering[0] ? echoesTheNonce(chain)
-                : reply(chain, 502, "bad gateway")));
+        var asked = new int[1];
+        WireGuardAccess.installTransportForTest(client(chain -> {
+            if (answering[0]) return echoesTheNonce(chain);
+            asked[0]++;
+            return reply(chain, 502, "bad gateway");
+        }));
 
         var held = new ArrayList<String>();
         var skipped = new WireGuardAccess.Check[1];
+        var beforeTheSkip = new WireGuardAccess.Check[1];
         var beforeTheSecondFailure = sent(() -> {
             WireGuardAccess.checkNow();
             answering[0] = false;
-            WireGuardAccess.checkNow();
+            beforeTheSkip[0] = WireGuardAccess.checkNow();
             IntStream.range(0, WireGuardAccess.MAX_PENDING_NONCES).forEach(_ -> held.add(WireGuardAccess.mintNonce()));
             skipped[0] = WireGuardAccess.checkNow();
         });
+        int askedBeforeTheSkipEnded = asked[0];
         held.forEach(WireGuardAccess::consumeNonce);
         var atTheSecondFailure = sent(WireGuardAccess::checkNow);
 
-        assertEquals("Too many checks are running at once. JClaw checks again in a minute.", skipped[0].reason(),
-                "control: the limit skipped that check");
+        assertEquals(1, askedBeforeTheSkipEnded, "control: the limit skipped the third check");
+        assertEquals(beforeTheSkip[0], skipped[0], "the last check that looked at the address stands");
         assertEquals(List.of(), beforeTheSecondFailure, "a skipped check is no failure");
         assertEquals(List.of(wireGuardDown()), texts(atTheSecondFailure), "nor a good check");
     }

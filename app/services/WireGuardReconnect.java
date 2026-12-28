@@ -132,7 +132,6 @@ public final class WireGuardReconnect {
             forget();
             return;
         }
-        if (WireGuardAccess.TOO_MANY_CHECKS.equals(check.reason())) return;
         if (!check.url().equals(outageUrl)) newOutage(check.url());
         failures++;
         var debt = owed != null ? owed : adoptOwed();

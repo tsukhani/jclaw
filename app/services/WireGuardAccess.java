@@ -53,8 +53,6 @@ public final class WireGuardAccess {
             + "JClaw uses one public address at a time.";
 
     private static final String CATEGORY = "wireguard";
-    /** What a check JClaw's own nonce limit skipped records: it says nothing of the address. */
-    static final String TOO_MANY_CHECKS = "Too many checks are running at once. JClaw checks again in a minute.";
     private static final Duration CHECK_TIMEOUT = Duration.ofSeconds(10);
     private static final int MAX_ANSWER_BYTES = 256;
     private static final int MAX_NONCE_CHARS = 64;
@@ -246,18 +244,36 @@ public final class WireGuardAccess {
 
     // ===================== the check =====================
 
-    /** Checks the configured address now and records the outcome; null while WireGuard is off or has no address. */
+    /** Checks the configured address now and records the outcome, or gives the last check when this one was skipped;
+     *  null while WireGuard is off or has no address. */
     public static @Nullable Check checkNow() {
-        if (!isEnabled()) return null;
-        var url = publicBaseUrl();
-        return url == null ? null : record(url, failureOf(url));
+        var url = addressInUse();
+        if (url == null) return null;
+        var check = check(url);
+        return check != null ? check : lastCheck();
+    }
+
+    private static @Nullable String addressInUse() {
+        return isEnabled() ? publicBaseUrl() : null;
+    }
+
+    /** Null when {@link #MAX_PENDING_NONCES} skipped the check: that says nothing of the address, so nothing is recorded. */
+    private static @Nullable Check check(String url) {
+        var nonce = mintNonce();
+        return nonce == null ? null : record(url, failureOf(url, nonce));
     }
 
     /** The minute job's work: the marker first, in case the setting changed under it (a restored backup), then the check,
      *  then the reconnect of a tunnel whose server moved, which only this path's checks count towards. */
     public static void recheck() {
         syncMarker(markerFile(), isEnabled());
-        WireGuardReconnect.afterCheck(checkNow());
+        var url = addressInUse();
+        if (url == null) {
+            WireGuardReconnect.afterCheck(null);
+            return;
+        }
+        var check = check(url);
+        if (check != null) WireGuardReconnect.afterCheck(check);
     }
 
     /** The last check of the address now configured; null when it has not been checked since it was set or switched on. */
@@ -266,10 +282,8 @@ public final class WireGuardAccess {
         return check != null && check.url().equals(publicBaseUrl()) ? check : null;
     }
 
-    /** Null when a request to {@code baseUrl} came back to this JVM carrying its nonce, else why it did not. */
-    static @Nullable String failureOf(String baseUrl) {
-        var nonce = mintNonce();
-        if (nonce == null) return TOO_MANY_CHECKS;
+    /** Null when a request to {@code baseUrl} came back to this JVM carrying {@code nonce}, else why it did not. */
+    static @Nullable String failureOf(String baseUrl, String nonce) {
         try {
             var url = HttpUrl.get(baseUrl + PROBE_PATH).newBuilder().addQueryParameter("nonce", nonce).build();
             var override = transportForTest;
@@ -293,7 +307,7 @@ public final class WireGuardAccess {
 
     static Check record(String url, @Nullable String failure) {
         synchronized (RECORDING) {
-            if (!TOO_MANY_CHECKS.equals(failure)) DependencyHealth.recordWireGuard(url, failure);
+            DependencyHealth.recordWireGuard(url, failure);
             var now = AppClock.now();
             var state = failure == null ? State.ANSWERING : State.NOT_ANSWERING;
             var previous = last;

@@ -208,6 +208,21 @@ class WireGuardAccessTest extends UnitTest {
     // ----- the check -----
 
     @Test
+    void aCheckSkippedByTheNonceLimitLeavesWhatTheCardShows() {
+        switchOn();
+        var answered = check(chain -> reply(chain, 200, chain.request().url().queryParameter("nonce")));
+        var held = IntStream.range(0, WireGuardAccess.MAX_PENDING_NONCES).mapToObj(_ -> WireGuardAccess.mintNonce()).toList();
+
+        var logged = EventLogger.captureForTest(() -> assertEquals(answered, check(_ -> {
+            throw new AssertionError("the skipped check asked the address");
+        })));
+        held.forEach(WireGuardAccess::consumeNonce);
+
+        assertEquals(answered, WireGuardAccess.lastCheck());
+        assertEquals(List.of(), logged.stream().filter(e -> "wireguard".equals(e.category())).toList());
+    }
+
+    @Test
     void anAddressThatSendsTheNonceBackAnswers() {
         switchOn();
         var seen = new ArrayList<String>();

@@ -3789,9 +3789,8 @@ public final class HarnessSandbox {
     private static @Nullable String missingSandboxExec() {
         var program = SANDBOX_PROGRAM_FOR_TEST.isBound() ? SANDBOX_PROGRAM_FOR_TEST.get().toString() : SANDBOX_EXEC;
         var probe = ExecutableProbeSupport.probeOnPath(program, "-p", "harness-sandbox", "");
-        // sandbox-exec has no --version and exits non-zero on a bare -p; treat a
-        // clean "not found on PATH" as the only fatal signal for it.
-        return !probe.available() && probe.reason().contains("not found on PATH") ? probe.reason() : null;
+        // sandbox-exec has no --version and exits non-zero on a bare -p, so only its absence is fatal.
+        return probe.missing() ? probe.reason() : null;
     }
 
     private static void requireBinary(String binary, String configKey) {

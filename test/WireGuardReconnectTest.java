@@ -39,7 +39,6 @@ class WireGuardReconnectTest extends UnitTest {
     private static final String OLD = "203.0.113.5";
     private static final String NEW = "198.51.100.7";
     private static final String HEADER = "Available network connection services in the current set (*=enabled):";
-    private static final String TOO_MANY_CHECKS = "Too many checks are running at once. JClaw checks again in a minute.";
     private static final List<String> RECONNECT = List.of("list", "show office", "stop office", "status office",
             "start office", "status office");
     private static final List<String> OWED_START = List.of("status office", "start office", "status office");
@@ -750,12 +749,19 @@ class WireGuardReconnectTest extends UnitTest {
 
     @Test
     void aCheckTheNonceLimitSkippedCountsForNothing() {
-        afterCheck(failed());
-        afterCheck(new WireGuardAccess.Check(URL, WireGuardAccess.State.NOT_ANSWERING, TOO_MANY_CHECKS,
-                Instant.EPOCH, Instant.EPOCH));
+        assertNull(ConfigService.setWithSideEffects(WireGuardAccess.CFG_PUBLIC_BASE_URL, URL));
+        assertNull(ConfigService.setWithSideEffects(WireGuardAccess.CFG_ENABLED, "true"));
+        var refuses = client(_ -> {
+            throw new IOException("timeout");
+        });
+
+        HttpFactories.runWith(refuses, WireGuardAccess::recheck);
+        var held = IntStream.range(0, WireGuardAccess.MAX_PENDING_NONCES).mapToObj(_ -> WireGuardAccess.mintNonce()).toList();
+        HttpFactories.runWith(refuses, WireGuardAccess::recheck);
+        held.forEach(WireGuardAccess::consumeNonce);
         assertEquals(List.of(), ran);
 
-        afterCheck(failed());
+        HttpFactories.runWith(refuses, WireGuardAccess::recheck);
 
         assertEquals(RECONNECT, ran);
     }
