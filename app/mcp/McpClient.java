@@ -459,7 +459,7 @@ public class McpClient implements AutoCloseable {
         var discover = dispatch(id, DISCOVER, new JsonObject(), true);
         JsonRpc.Response resp;
         try {
-            resp = discover.get(handshakeTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            resp = within(discover, handshakeTimeout);
         } catch (TimeoutException _) {
             // A server answers the probe as soon as it is up; silence means it ignores the method.
             probeTimedOut = true;
@@ -544,7 +544,7 @@ public class McpClient implements AutoCloseable {
     private void awaitEither(CompletableFuture<JsonRpc.Response> a, CompletableFuture<JsonRpc.Response> b)
             throws McpException {
         try {
-            CompletableFuture.anyOf(a, b).get(handshakeTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            within(CompletableFuture.anyOf(a, b), handshakeTimeout);
         } catch (ExecutionException | TimeoutException _) {
             // Read below from each future; the initialize await reports its own failure.
         } catch (InterruptedException e) {
@@ -807,7 +807,7 @@ public class McpClient implements AutoCloseable {
     private void awaitAcknowledgment(Subscription sub, Consumer<SubscriptionEvent> onEvent) {
         JsonObject granted;
         try {
-            granted = sub.ack().get(requestTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            granted = within(sub.ack(), requestTimeout);
         } catch (TimeoutException _) {
             endSubscription(sub, SubscriptionEvent.DROPPED, onEvent, true);
             return;
@@ -1183,10 +1183,22 @@ public class McpClient implements AutoCloseable {
         return future;
     }
 
+    /** The JDK's timer thread keeps the deadline: many virtual threads in timed waits stall the others (JDK-8373224). */
+    private static <T> T within(CompletableFuture<T> future, Duration timeout)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        try {
+            // A copy, since a probe that timed out can still be answered.
+            return future.copy().orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).get();
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof TimeoutException timedOut) throw timedOut;
+            throw e;
+        }
+    }
+
     private JsonRpc.Response await(Object id, String method, CompletableFuture<JsonRpc.Response> future,
                                    Duration timeout) throws IOException, McpException {
         try {
-            return future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            return within(future, timeout);
         } catch (TimeoutException e) {
             pending.remove(id);
             var reason = "Request " + method + " timed out after " + timeout;

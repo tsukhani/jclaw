@@ -530,6 +530,23 @@ class McpClientTest extends UnitTest {
     }
 
     @Test
+    void aCallInFlightWaitsWithNoTimerOfItsOwn() throws Exception {
+        Script silentOnCalls = (scripted, r) ->
+                r.method().equals("tools/call") ? null : handshakeEra(null).answer(scripted, r);
+        try (var client = new McpClient("test", new ScriptedTransport(silentOnCalls), "0.0.1",
+                Duration.ofSeconds(5), Duration.ofSeconds(30))) {
+            client.connect();
+            var caller = Thread.ofVirtual().start(() -> assertThrows(McpException.class,
+                    () -> client.callTool("echo", new JsonObject())));
+
+            AwaitFixture.await().untilAsserted(() -> assertEquals(Thread.State.WAITING, caller.getState()));
+
+            client.close();
+            assertTrue(caller.join(Duration.ofSeconds(5)), "closing the client ends the wait");
+        }
+    }
+
+    @Test
     void closingTheClientFailsACallInFlightAtOnce() throws Exception {
         Script silentOnCalls = (scripted, r) ->
                 r.method().equals("tools/call") ? null : handshakeEra(null).answer(scripted, r);
