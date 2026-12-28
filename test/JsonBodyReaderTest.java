@@ -2,6 +2,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.JsonBodyReader;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.mvc.Http;
 import play.mvc.results.RenderJson;
 import play.test.UnitTest;
@@ -96,5 +98,35 @@ class JsonBodyReaderTest extends UnitTest {
         assertNull(JsonBodyReader.requiredString(obj("{\"other\":\"x\"}"), "name"));
         assertNull(JsonBodyReader.requiredString(obj("{\"name\":null}"), "name"));
         assertNull(JsonBodyReader.requiredString(obj("{\"name\":\"   \"}"), "name"));
+    }
+
+    @Test
+    void optBooleanYieldsNullForAbsentAndNull() {
+        assertNull(JsonBodyReader.optBooleanOr400(obj("{\"other\":true}"), "flag"));
+        assertNull(JsonBodyReader.optBooleanOr400(obj("{\"flag\":null}"), "flag"));
+    }
+
+    @Test
+    void optBooleanReturnsAJsonBoolean() {
+        assertEquals(Boolean.TRUE, JsonBodyReader.optBooleanOr400(obj("{\"flag\":true}"), "flag"));
+        assertEquals(Boolean.FALSE, JsonBodyReader.optBooleanOr400(obj("{\"flag\":false}"), "flag"));
+    }
+
+    // Gson's getAsBoolean unwraps a one-element array, so [true] is the array it would accept.
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "0", "\"true\"", "\"yes\"", "\"\"", "{}", "[]", "[true]"})
+    void optBooleanRefusesAnythingElseWithA400(String value) {
+        var response = new Http.Response();
+        var body = obj("{\"flag\":" + value + "}");
+        Http.Response.current.set(response);
+        try {
+            var refusal = assertThrows(RenderJson.class, () -> JsonBodyReader.optBooleanOr400(body, "flag"));
+            assertEquals(400, response.status);
+            var error = obj(refusal.getJson());
+            assertEquals("invalid_request", error.get("code").getAsString());
+            assertEquals("flag must be true or false", error.get("message").getAsString());
+        } finally {
+            Http.Response.current.remove();
+        }
     }
 }

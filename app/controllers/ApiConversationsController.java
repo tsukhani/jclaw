@@ -1323,7 +1323,8 @@ public class ApiConversationsController extends Controller {
      *
      * <p>Rejects with 400 when neither shape is present — guards against an
      * accidental empty-body DELETE wiping the entire table without an
-     * explicit "filter" intent from the caller.
+     * explicit "filter" intent from the caller. A {@code starred} or
+     * {@code side} that is not a JSON boolean is a 400 too, and deletes nothing.
      */
     @SuppressWarnings("java:S2259")
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = DeletedCountResponse.class)))
@@ -1352,8 +1353,8 @@ public class ApiConversationsController extends Controller {
             Long agentId = longField(f, AGENT_ID);
             String name = stringField(f, "name");
             String peer = stringField(f, "peer");
-            Boolean starred = booleanField(f, STARRED);
-            Boolean side = booleanField(f, "side");
+            Boolean starred = JsonBodyReader.optBooleanOr400(f, STARRED);
+            Boolean side = JsonBodyReader.optBooleanOr400(f, "side");
             String q = stringField(f, "q");
             var tags = tagFilterField(f);
             if (tags == null) {
@@ -1411,11 +1412,6 @@ public class ApiConversationsController extends Controller {
             out.add(el.getAsString());
         }
         return out;
-    }
-
-    private static @Nullable Boolean booleanField(JsonObject obj, String key) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return null;
-        return obj.get(key).getAsBoolean();
     }
 
     private static @Nullable Long longField(JsonObject obj, String key) {

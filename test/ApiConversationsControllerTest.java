@@ -622,6 +622,76 @@ class ApiConversationsControllerTest extends FunctionalTest {
                 Conversation.findById(ids[1]) != null, Conversation.findById(ids[2]) != null)));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "starred | 1",
+            "starred | {}",
+            "side    | 1",
+            "side    | \"yes\"",
+    })
+    void bulkDeleteRefusesANonBooleanStarredOrSideFilterAndDeletesNothing(String key, String value) {
+        login();
+        seedStarredPlainSidePinnedAndSubagentConversations();
+
+        var refused = deleteWithJsonBody("/api/conversations", "{\"filter\":{\"" + key + "\":" + value + "}}");
+
+        assertEquals(List.of("child", "pinned", "plain", "side", "starred"), remainingPeers());
+        assertEquals(400, refused.status.intValue());
+        var error = JsonParser.parseString(getContent(refused)).getAsJsonObject();
+        assertEquals("invalid_request", error.get("code").getAsString());
+        assertEquals(key + " must be true or false", error.get("message").getAsString());
+    }
+
+    @Test
+    void bulkDeleteByStarredTrueDeletesOnlyTheUnpinnedStarredTopLevelRows() {
+        login();
+        seedStarredPlainSidePinnedAndSubagentConversations();
+
+        var resp = deleteWithJsonBody("/api/conversations", "{\"filter\":{\"starred\":true}}");
+
+        assertIsOk(resp);
+        assertEquals("{\"deleted\":1}", getContent(resp));
+        assertEquals(List.of("child", "pinned", "plain", "side"), remainingPeers());
+    }
+
+    @Test
+    void bulkDeleteTakesANullStarredOrSideAsNoConstraint() {
+        login();
+        seedStarredPlainSidePinnedAndSubagentConversations();
+
+        var resp = deleteWithJsonBody("/api/conversations", "{\"filter\":{\"starred\":null,\"side\":null}}");
+
+        assertIsOk(resp);
+        assertEquals("{\"deleted\":3}", getContent(resp));
+        assertEquals(List.of("child", "pinned"), remainingPeers());
+    }
+
+    /** One conversation of each kind the starred and side filters tell apart, its peer naming it; all but plain and side are starred. */
+    private static void seedStarredPlainSidePinnedAndSubagentConversations() {
+        Tx.run(() -> {
+            var agent = AgentService.create("bulk-flags-agent", "openrouter", "gpt-4.1");
+            var starred = ConversationService.create(agent, "web", "starred");
+            starred.starred = true;
+            starred.save();
+            ConversationService.create(agent, "web", "plain");
+            var pinned = ConversationService.create(agent, "web", "pinned");
+            pinned.starred = true;
+            pinned.pinned = true;
+            pinned.save();
+            var side = ConversationService.create(agent, "web", "side");
+            side.sideOfId = pinned.id;
+            side.save();
+            var child = ConversationService.create(agent, "subagent", "child");
+            child.starred = true;
+            child.parentConversation = pinned;
+            child.save();
+        });
+    }
+
+    private static List<String> remainingPeers() {
+        return Tx.run(() -> Conversation.<Conversation>findAll().stream().map(c -> c.peerId).sorted().toList());
+    }
+
     /**
      * Empty filter object means "match everything", consistent with the
      * no-filter semantic of GET /api/conversations.

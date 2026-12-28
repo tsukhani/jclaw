@@ -67,4 +67,18 @@ public final class JsonBodyReader {
         if (s.isBlank()) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Field '%s' must not be blank".formatted(key));
         return s;
     }
+
+    /**
+     * Read an optional boolean field: null when the key is absent or JSON-null, and a 400 (via
+     * {@link ApiResponses#error}) for anything but a JSON boolean. Gson's own {@code getAsBoolean()} reads
+     * {@code 1} and {@code "yes"} as false, the opposite of what the caller meant.
+     */
+    public static @Nullable Boolean optBooleanOr400(JsonObject body, String key) {
+        var el = body.get(key);
+        if (el == null || el.isJsonNull()) return null;
+        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, key + " must be true or false");
+        }
+        return el.getAsBoolean();
+    }
 }
