@@ -536,8 +536,9 @@ class McpClientTest extends UnitTest {
         try (var client = new McpClient("test", new ScriptedTransport(silentOnCalls), "0.0.1",
                 Duration.ofSeconds(5), Duration.ofSeconds(30))) {
             client.connect();
+            var arguments = new JsonObject();
             var caller = Thread.ofVirtual().start(() -> assertThrows(McpException.class,
-                    () -> client.callTool("echo", new JsonObject())));
+                    () -> client.callTool("echo", arguments)));
 
             AwaitFixture.await().untilAsserted(() -> assertEquals(Thread.State.WAITING, caller.getState()));
 

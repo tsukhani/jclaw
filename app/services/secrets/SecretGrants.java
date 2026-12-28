@@ -114,8 +114,44 @@ public final class SecretGrants {
         }
 
         boolean gives(String skill, String name) {
-            return enabled.contains(skill) && (names(command, name) || namesFolder(command, skill)
-                    || where.startsWith(skillsRoot.resolve(skill)));
+            return enabled.contains(skill) && (names(name) || runsInOrNames(skill));
+        }
+
+        /**
+         * The jars each switched-on skill the command runs in or names declares (JF-376). A jar has no variable a
+         * command could name, so a skill that declares a jar another skill holds gets it this way. Its SKILL.md is the
+         * agent's to write, but that gives a command nothing that naming the jar's {@code $NAME} would not.
+         */
+        Set<String> declaredJars() {
+            return enabled.stream().filter(this::runsInOrNames)
+                    .flatMap(skill -> SkillSecrets.declared(skillsRoot.resolve(skill)).stream())
+                    .filter(SkillSecrets.Declared::jar).map(SkillSecrets.Declared::name).collect(Collectors.toUnmodifiableSet());
+        }
+
+        private boolean runsInOrNames(String skill) {
+            return namesFolder(skill) || where.startsWith(skillsRoot.resolve(skill));
+        }
+
+        private boolean names(String name) {
+            return Pattern.compile("\\$\\{?" + Pattern.quote(name) + "(?![A-Za-z0-9_])").matcher(command).find();
+        }
+
+        private boolean namesFolder(String skill) {
+            var folder = "skills/" + skill.toLowerCase(Locale.ROOT);
+            var lower = command.toLowerCase(Locale.ROOT);
+            int at = lower.indexOf(folder);
+            while (at >= 0) {
+                int end = at + folder.length();
+                boolean startsClean = at == 0 || !Character.isLetterOrDigit(lower.charAt(at - 1)) && lower.charAt(at - 1) != '-';
+                boolean endsClean = end == lower.length() || !isSkillNameChar(lower.charAt(end));
+                if (startsClean && endsClean) return true;
+                at = lower.indexOf(folder, at + 1);
+            }
+            return false;
+        }
+
+        private static boolean isSkillNameChar(char c) {
+            return Character.isLetterOrDigit(c) || c == '-' || c == '_' || c == '.';
         }
     }
 
@@ -129,30 +165,12 @@ public final class SecretGrants {
         for (var secret : found.values()) {
             boolean given = scope.gives(secret.skill(), secret.name());
             if (!given && secret.jar() && scope.enabled().contains(secret.skill())) {
-                if (declaredJars == null) {
-                    declaredJars = jarsDeclaredWhere(command, scope.where(), scope.skillsRoot(), scope.enabled());
-                }
+                if (declaredJars == null) declaredJars = scope.declaredJars();
                 given = declaredJars.contains(secret.name());
             }
             if (given) chosen.add(secret);
         }
         return chosen.isEmpty() ? null : new Owned<>(found.ownerName(), chosen);
-    }
-
-    /**
-     * The jars each switched-on skill {@code command} runs in or names declares (JF-376). A jar has no variable a
-     * command could name, so a skill that declares a jar another skill holds gets it this way. Its SKILL.md is the
-     * agent's to write, but that gives a command nothing that naming the jar's {@code $NAME} would not.
-     */
-    private static Set<String> jarsDeclaredWhere(String command, Path where, Path skillsRoot, Set<String> enabled) {
-        var out = new HashSet<String>();
-        for (var skill : enabled) {
-            var dir = skillsRoot.resolve(skill);
-            if (!namesFolder(command, skill) && !where.startsWith(dir)) continue;
-            out.addAll(SkillSecrets.declared(dir).stream().filter(SkillSecrets.Declared::jar)
-                    .map(SkillSecrets.Declared::name).toList());
-        }
-        return out;
     }
 
     /**
@@ -567,28 +585,6 @@ public final class SecretGrants {
             }
         }
         return grant;
-    }
-
-    private static boolean names(String command, String name) {
-        return Pattern.compile("\\$\\{?" + Pattern.quote(name) + "(?![A-Za-z0-9_])").matcher(command).find();
-    }
-
-    private static boolean namesFolder(String command, String skill) {
-        var folder = "skills/" + skill.toLowerCase(Locale.ROOT);
-        var lower = command.toLowerCase(Locale.ROOT);
-        int at = lower.indexOf(folder);
-        while (at >= 0) {
-            int end = at + folder.length();
-            boolean startsClean = at == 0 || !Character.isLetterOrDigit(lower.charAt(at - 1)) && lower.charAt(at - 1) != '-';
-            boolean endsClean = end == lower.length() || !isSkillNameChar(lower.charAt(end));
-            if (startsClean && endsClean) return true;
-            at = lower.indexOf(folder, at + 1);
-        }
-        return false;
-    }
-
-    private static boolean isSkillNameChar(char c) {
-        return Character.isLetterOrDigit(c) || c == '-' || c == '_' || c == '.';
     }
 
     /** A new placeholder, unused by any value. */
