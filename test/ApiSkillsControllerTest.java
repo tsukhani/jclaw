@@ -156,6 +156,19 @@ class ApiSkillsControllerTest extends FunctionalTest {
         return matcher.find() ? matcher.group(1) : null;
     }
 
+    private static void assertForbidden(String message, Response response) {
+        assertEquals(403, response.status.intValue(), getContent(response));
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(List.of("forbidden", message),
+                List.of(body.get("code").getAsString(), body.get("message").getAsString()));
+    }
+
+    private List<String> librarySkills() throws IOException {
+        try (var folders = Files.list(globalSkillsDir)) {
+            return folders.map(folder -> folder.getFileName().toString()).sorted().toList();
+        }
+    }
+
     /**
      * Write a minimal valid SKILL.md to the global skills registry. The
      * promote/sanitize pipeline is bypassed — these are the on-disk artifacts
@@ -511,6 +524,16 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals(403, resp.status.intValue());
         assertTrue(Files.exists(globalSkillsDir.resolve("skill-creator").resolve("SKILL.md")),
                 "delete must not remove skill-creator from disk");
+    }
+
+    @Test
+    void deletingABuiltInSkillOtherThanSkillCreatorIsRefused() throws Exception {
+        login();
+        for (var name : List.of("jclaw-api", "task-creator")) {
+            seedGlobalSkill(name, name, "built-in");
+            assertForbidden("The " + name + " skill is a built-in skill and cannot be deleted.", DELETE("/api/skills/" + name));
+        }
+        assertEquals(List.of("jclaw-api", "task-creator"), librarySkills());
     }
 
     @Test
@@ -928,6 +951,39 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertTrue(body.contains("\"newName\":\"alpha-renamed\""));
         assertFalse(Files.exists(globalSkillsDir.resolve("alpha-skill")));
         assertTrue(Files.exists(globalSkillsDir.resolve("alpha-renamed").resolve("SKILL.md")));
+    }
+
+    @Test
+    void renamingToOrFromABuiltInNameIsRefused() throws Exception {
+        login();
+        for (var name : List.of("alpha-skill", "jclaw-api", "skill-creator")) seedGlobalSkill(name, name, "seeded");
+        var library = List.of("alpha-skill", "jclaw-api", "skill-creator");
+
+        for (var name : List.of("jclaw-api", "skill-creator")) {
+            assertForbidden("The " + name + " skill is a built-in skill and cannot be renamed.",
+                    PUT("/api/skills/" + name + "/rename", "application/json", "{\"newName\": \"alpha-renamed\"}"));
+            assertEquals(library, librarySkills());
+        }
+        // Two names the library does not hold, and one it does.
+        for (var newName : List.of("Task-Creator", "task-creator", "skill-creator")) {
+            assertForbidden("The " + newName + " skill is a built-in skill and no other skill can take its name.",
+                    PUT("/api/skills/alpha-skill/rename", "application/json", "{\"newName\": \"" + newName + "\"}"));
+            assertEquals(library, librarySkills());
+        }
+
+        assertIsOk(PUT("/api/skills/alpha-skill/rename", "application/json", "{\"newName\": \"task-creator-2\"}"));
+        assertEquals(List.of("jclaw-api", "skill-creator", "task-creator-2"), librarySkills());
+    }
+
+    @Test
+    void aBuiltInSkillIsNotRenamedThroughALinkToItsFolder() throws Exception {
+        login();
+        var builtIn = seedGlobalSkill("task-creator", "task-creator", "built-in");
+        Files.createSymbolicLink(globalSkillsDir.resolve("alias"), builtIn);
+
+        assertForbidden("The task-creator skill is a built-in skill and cannot be renamed.",
+                PUT("/api/skills/alias/rename", "application/json", "{\"newName\": \"mine\"}"));
+        assertEquals(List.of("alias", "task-creator"), librarySkills());
     }
 
     @Test

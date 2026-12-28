@@ -36,6 +36,7 @@ import services.catalog.CatalogRegistry;
 import services.secrets.SecretGrants;
 import utils.ApiErrorTemplates;
 import utils.ApiResponses;
+import utils.BuiltInSkills;
 import utils.WorkspacePathGuard;
 
 import java.io.IOException;
@@ -88,7 +89,6 @@ public class ApiSkillsController extends Controller {
     private static final String KEY_SKILL_NAME = "skillName";
     private static final String KEY_CATALOG = "catalog";
     private static final String CREDENTIALS_DIR = "credentials";
-    private static final String BUILT_IN_SKILL = "skill-creator";
     /** The validator's problems on a 422 from {@code export}. */
     private static final String KEY_PROBLEMS = "problems";
     private static final String KEY_PROVIDER = "provider";
@@ -539,14 +539,11 @@ public class ApiSkillsController extends Controller {
     /** DELETE /api/skills/{name} — Delete a global skill. */
     @SuppressWarnings("java:S2259")
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SkillStatusResponse.class)))
-    @Operation(summary = "Delete a global skill (rejects the built-in skill-creator)")
+    @Operation(summary = "Delete a global skill (rejects the built-in skills)")
     @AgentAccess(value = OPERATOR_ONLY, reason = "removes a registry skill every agent installs from")
     public static void delete(String name) {
         var dir = resolveSkillName(SkillLoader.globalSkillsPath(), name);
-        // The folder the name resolves to, not the name: a link to it or a case variant (macOS) is the same skill.
-        if (BUILT_IN_SKILL.equals(dir.getFileName().toString())) {
-            ApiResponses.error(403, ApiResponses.FORBIDDEN, "The skill-creator skill is a built-in skill and cannot be deleted.");
-        }
+        refuseBuiltIn(dir, "cannot be deleted");
         if (!Files.isDirectory(dir)) notFound();
         deleteSkillDir(dir);
     }
@@ -1024,7 +1021,7 @@ public class ApiSkillsController extends Controller {
     @SuppressWarnings("java:S2259")
     @RequestBody(required = true, content = @Content(schema = @Schema(implementation = SkillRenameRequest.class)))
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SkillRenameResponse.class)))
-    @Operation(summary = "Rename a global skill folder")
+    @Operation(summary = "Rename a global skill folder (rejects a built-in skill, and a built-in skill's name as the new name)")
     @AgentAccess(value = OPERATOR_ONLY,
             reason = "renaming a registry skill re-points every agent that installs it by name")
     public static void rename(String name) {
@@ -1040,9 +1037,11 @@ public class ApiSkillsController extends Controller {
 
         var globalDir = SkillLoader.globalSkillsPath();
         var sourceDir = resolveSkillName(globalDir, name);
+        refuseBuiltIn(sourceDir, "cannot be renamed");
         if (!Files.isDirectory(sourceDir)) notFound();
 
         var targetDir = resolveSkillName(globalDir, newName);
+        refuseBuiltIn(targetDir, "no other skill can take its name");
         if (Files.exists(targetDir)) {
             ApiResponses.error(409, ApiResponses.CONFLICT, "A skill with folder name '%s' already exists".formatted(newName));
         }
@@ -1237,6 +1236,17 @@ public class ApiSkillsController extends Controller {
         var resolved = WorkspacePathGuard.resolveChild(root, name);
         if (resolved == null) throw notASkillName(name);
         return resolved;
+    }
+
+    /**
+     * Ends the request with a 403 when {@code dir}, a library folder from {@link #resolveSkillName}, is a built-in
+     * skill's. The folder the name resolves to, not the name: a link to it or a case variant (macOS) is the same skill.
+     */
+    private static void refuseBuiltIn(Path dir, String refusal) {
+        var folder = dir.getFileName().toString();
+        if (BuiltInSkills.isBuiltIn(folder)) {
+            ApiResponses.error(403, ApiResponses.FORBIDDEN, "The %s skill is a built-in skill and %s.".formatted(folder, refusal));
+        }
     }
 
     /** Ends the request with the 400 a skills route gives a name that is not one folder of its skills folder. */

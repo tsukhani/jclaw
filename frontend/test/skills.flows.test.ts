@@ -292,7 +292,7 @@ describe('Skills page — delete a global custom skill', () => {
     // Find the trash button on the code-review row. The button carries
     // title="Delete skill" — that's the stable contract used by the
     // tooltip and the test. Multiple rows have trash buttons (one per
-    // non-structural skill), so we scope to the row containing the name.
+    // custom skill), so we scope to the row containing the name.
     const rows = component.findAll('.group')
     const codeReviewRow = rows.find(r => r.text().includes('code-review'))
     expect(codeReviewRow).toBeTruthy()

@@ -372,15 +372,14 @@ function toggleAgentCollapse(id: number) {
 // mixed-case names without surprising ASCII-order placements (e.g. "Z" before "a").
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' })
 
-// Structural skills are pre-installed and undeletable — they ship with JClaw
-// rather than arriving via promotion. They pin to the top of the global list
-// (above the "CUSTOM SKILLS" divider) in a fixed canonical order: skill-creator
-// is the seed every other skill promotes through, jclaw-api wraps the in-process
-// JClaw-API tool that's main-agent-only by backend policy (AgentService disables
-// the embedded tool on non-main agents at creation time). Single source of truth
-// for the check + ordering so the sort, the trash-hide, and the divider's v-if
-// can't drift apart. Lower number sorts first; Infinity falls into the
-// alphabetical tail.
+// Structural skills ship with JClaw rather than arriving via promotion. They
+// pin to the top of the global list (above the "CUSTOM SKILLS" divider) in a
+// fixed canonical order: skill-creator is the seed every other skill promotes
+// through, jclaw-api wraps the in-process JClaw-API tool that's main-agent-only
+// by backend policy (AgentService disables the embedded tool on non-main agents
+// at creation time). Single source of truth for the check + ordering so the
+// sort and the divider's v-if can't drift apart. Lower number sorts first;
+// Infinity falls into the alphabetical tail.
 const STRUCTURAL_SKILL_ORDER: Record<string, number> = {
   'skill-creator': 0,
   'jclaw-api': 1,
@@ -393,6 +392,10 @@ const STRUCTURAL_SKILL_ORDER: Record<string, number> = {
 type SkillNameRef = { folderName?: string, name?: string } | null
 const structuralOrder = (s?: SkillNameRef) => STRUCTURAL_SKILL_ORDER[(s?.folderName || s?.name) ?? ''] ?? Infinity
 const isStructuralSkill = (s?: SkillNameRef) => structuralOrder(s) !== Infinity
+
+// utils.BuiltInSkills: the API refuses to delete or rename these in the library, in any letter case.
+const BUILT_IN_SKILLS = new Set(['skill-creator', 'jclaw-api', 'task-creator'])
+const isBuiltInSkill = (s?: SkillNameRef) => BUILT_IN_SKILLS.has(((s?.folderName || s?.name) ?? '').toLowerCase())
 
 const filteredSkills = computed(() => {
   const q = globalFilter.value.trim().toLowerCase()
@@ -847,6 +850,7 @@ const renamingSkill = ref<string | null>(null)
 const renameValue = ref('')
 
 function startRename(skill: Skill) {
+  if (isBuiltInSkill(skill)) return
   renamingSkill.value = skill.folderName || skill.name
   renameValue.value = skill.folderName || skill.name
 }
@@ -1544,7 +1548,7 @@ function totalSkillCount(agentId: number) {
                     />
                   </button>
                   <button
-                    v-if="!isStructuralSkill(skill)"
+                    v-if="!isBuiltInSkill(skill)"
                     class="p-[5px] text-fg-muted hover:text-red-700 dark:hover:text-red-400 transition-colors"
                     title="Delete skill"
                     @click.stop="deleteSkill(skill)"
@@ -1824,7 +1828,7 @@ function totalSkillCount(agentId: number) {
           &larr; Back to skills
         </button>
         <button
-          v-if="!isStructuralSkill(editing)"
+          v-if="editingAgentId != null ? !isStructuralSkill(editing) : !isBuiltInSkill(editing)"
           class="p-1.5 text-red-700/70 dark:text-red-400/70 hover:text-red-800 dark:hover:text-red-400 transition-colors"
           title="Delete skill"
           @click="editingAgentId != null ? deleteAgentSkill(editingAgentId, editing) : deleteSkill(editing)"

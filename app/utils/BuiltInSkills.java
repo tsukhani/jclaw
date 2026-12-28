@@ -4,7 +4,8 @@ import java.util.List;
 
 /**
  * The skills JClaw ships and installs itself, which only the Main Agent may change (JF-392): a custom agent's copy is
- * read-only to it through the file tool and its shell alike, and no registry import may take one of these names.
+ * read-only to it through the file tool and its shell alike, no registry import may take one of these names, and the
+ * library's copy is neither deleted nor renamed.
  */
 public final class BuiltInSkills {
 
