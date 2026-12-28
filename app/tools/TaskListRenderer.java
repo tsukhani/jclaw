@@ -25,9 +25,11 @@ final class TaskListRenderer {
             // Prefer scheduleDisplay (operator's original input) so the agent
             // sees the same string the operator typed. Falls back to the
             // type-specific field for legacy rows pre-JCLAW-294.
-            String typedCadence = task.type == Task.Type.CRON
-                    ? "cron: " + task.cronExpression
-                    : "every " + task.intervalSeconds + "s";
+            String typedCadence = switch (task.type) {
+                case CRON -> "cron: " + task.cronExpression;
+                case INTERVAL -> "every " + task.intervalSeconds + "s";
+                case IMMEDIATE, SCHEDULED -> "once";
+            };
             String cadence = task.scheduleDisplay != null ? task.scheduleDisplay : typedCadence;
             // JCLAW-421: surface the typed delivery (channel / tool / none) so a
             // re-normalization pass can spot tasks whose delivery still lives
@@ -64,8 +66,7 @@ final class TaskListRenderer {
      * same choice {@code recurring()} makes.
      */
     private static String whenLabel(Task task) {
-        boolean recurring = task.type == Task.Type.CRON || task.type == Task.Type.INTERVAL;
-        if (recurring) return task.scheduleDisplay != null ? task.scheduleDisplay : task.type.name();
+        if (task.type.recurring()) return task.scheduleDisplay != null ? task.scheduleDisplay : task.type.name();
         if (task.nextRunAt != null) return task.nextRunAt.toString();
         return task.scheduleDisplay != null ? task.scheduleDisplay : "—";
     }

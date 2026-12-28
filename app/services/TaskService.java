@@ -39,8 +39,8 @@ public final class TaskService {
      */
     public static List<Task> findRecurringConflicts(String name, Agent agent) {
         return Task.find(
-                "name = ?1 AND agent = ?2 AND type IN (?3, ?4) AND status != ?5 ORDER BY id",
-                name, agent, Task.Type.CRON, Task.Type.INTERVAL, Task.Status.CANCELLED
+                "name = ?1 AND agent = ?2 AND type IN (?3) AND status != ?4 ORDER BY id",
+                name, agent, Task.Type.RECURRING, Task.Status.CANCELLED
         ).fetch();
     }
 }

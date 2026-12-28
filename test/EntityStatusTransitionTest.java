@@ -3,6 +3,9 @@ import models.Task;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.util.List;
+import java.util.stream.Stream;
+
 /**
  * JCLAW-733: the guarded lifecycle transitions on {@link Task} and
  * {@link SubagentRun}. Pure in-memory unit tests — {@code transitionTo} only
@@ -13,6 +16,13 @@ import play.test.UnitTest;
 class EntityStatusTransitionTest extends UnitTest {
 
     // ── Task ──
+
+    @Test
+    void onlyIntervalAndCronTasksFireAgain() {
+        assertEquals(List.of(Task.Type.INTERVAL, Task.Type.CRON), Task.Type.RECURRING);
+        assertEquals(List.of(Task.Status.PENDING, Task.Status.PENDING, Task.Status.ACTIVE, Task.Status.ACTIVE),
+                Stream.of(Task.Type.values()).map(Task::initialStatusFor).toList());
+    }
 
     @Test
     void taskCancelFromActiveIsLegal() {

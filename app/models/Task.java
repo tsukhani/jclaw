@@ -21,6 +21,7 @@ import services.search.LuceneIndexer;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.stream.Stream;
 
 @Entity
 @Table(name = "task", indexes = {
@@ -35,7 +36,22 @@ public class Task extends TimestampedModel {
      * where a cron expression is overkill (e.g. "every 5 minutes" is
      * cleaner as INTERVAL than the cron equivalent).
      */
-    public enum Type { IMMEDIATE, SCHEDULED, INTERVAL, CRON }
+    public enum Type {
+        IMMEDIATE(false), SCHEDULED(false), INTERVAL(true), CRON(true);
+
+        /** The types that fire again after a fire. */
+        public static final List<Type> RECURRING = Stream.of(values()).filter(Type::recurring).toList();
+
+        private final boolean recurring;
+
+        Type(boolean recurring) {
+            this.recurring = recurring;
+        }
+
+        public boolean recurring() {
+            return recurring;
+        }
+    }
 
     /**
      * Task lifecycle state.
@@ -76,7 +92,7 @@ public class Task extends TimestampedModel {
      * resumed task back into its "alive" state).
      */
     public static Status initialStatusFor(Type type) {
-        return (type == Type.CRON || type == Type.INTERVAL) ? Status.ACTIVE : Status.PENDING;
+        return type.recurring() ? Status.ACTIVE : Status.PENDING;
     }
 
     /**
@@ -463,8 +479,8 @@ public class Task extends TimestampedModel {
      */
     public static List<Task> findRecurring(Agent agent) {
         return Task.find(
-                "agent = ?1 AND type IN (?2, ?3) AND status != ?4",
-                agent, Type.CRON, Type.INTERVAL, Status.CANCELLED).fetch();
+                "agent = ?1 AND type IN (?2) AND status != ?3",
+                agent, Type.RECURRING, Status.CANCELLED).fetch();
     }
 
     /**

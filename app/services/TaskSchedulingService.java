@@ -488,7 +488,7 @@ public final class TaskSchedulingService {
      * committed while that fire was still skipping.
      */
     static void reArmOneShotIfDropped(Task task) {
-        if (task.type == Task.Type.CRON || task.type == Task.Type.INTERVAL) return;
+        if (task.type.recurring()) return;
         if (isTerminal(task.status)) return;
         SchedulerClient client = client();
         if (client == null) return;

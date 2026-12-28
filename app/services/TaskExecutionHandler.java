@@ -135,7 +135,7 @@ public final class TaskExecutionHandler {
                 // Recurring Tasks still self-reschedule so the cadence
                 // resumes when {@link Task#paused} clears, without
                 // operator intervention.
-                return jclawTask.type == Task.Type.CRON || jclawTask.type == Task.Type.INTERVAL
+                return jclawTask.type.recurring()
                         ? scheduleNextIfRecurring(jclawTask) : dropThenReArmIfResumed(jclawTask);
             }
 

@@ -450,7 +450,7 @@ public class ApiTasksController extends Controller {
      */
     private static void rejectDuplicateRecurringTask(String name, Agent agent,
                                                       ScheduleShorthandParser.ScheduleSpec spec) {
-        if (spec.type() != Task.Type.CRON && spec.type() != Task.Type.INTERVAL) return;
+        if (!spec.type().recurring()) return;
         List<Task> conflicts = TaskService.findRecurringConflicts(name, agent);
         if (!conflicts.isEmpty()) {
             var conflictId = conflicts.getFirst().id;
@@ -471,7 +471,7 @@ public class ApiTasksController extends Controller {
      * raw {@code findById}/{@code save} that {@code update} already performs).
      */
     private static void rejectDuplicateRecurringRename(String name, Task task, Task.Type type) {
-        if (type != Task.Type.CRON && type != Task.Type.INTERVAL) return;
+        if (!type.recurring()) return;
         List<Task> conflicts = TaskService.findRecurringConflicts(name, task.agent)
                 .stream().filter(t -> !t.id.equals(task.id)).toList();
         if (!conflicts.isEmpty()) {

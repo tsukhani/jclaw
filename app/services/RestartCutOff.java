@@ -86,6 +86,6 @@ public final class RestartCutOff {
     }
 
     public static boolean isRecurring(Task task) {
-        return task.type == Task.Type.CRON || task.type == Task.Type.INTERVAL;
+        return task.type.recurring();
     }
 }

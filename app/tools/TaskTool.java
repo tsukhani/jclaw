@@ -464,14 +464,14 @@ public class TaskTool implements ToolRegistry.Tool {
      */
     private static @Nullable String checkRecurringDuplicate(String name, Agent agent,
                                                   ScheduleShorthandParser.ScheduleSpec spec) {
-        if (spec.type() != Task.Type.CRON && spec.type() != Task.Type.INTERVAL) {
+        if (!spec.type().recurring()) {
             return null;
         }
         var reach = reachableOnThisTurn(agent);
         var conflictId = Tx.run(() -> {
             var existing = findTasks(reach,
-                    "name = ?1 AND agent = ?2 AND type IN (?3, ?4) AND status != ?5",
-                    name, agent, Task.Type.CRON, Task.Type.INTERVAL, Task.Status.CANCELLED);
+                    "name = ?1 AND agent = ?2 AND type IN (?3) AND status != ?4",
+                    name, agent, Task.Type.RECURRING, Task.Status.CANCELLED);
             return existing.isEmpty() ? null : existing.getFirst().id;
         });
         if (conflictId == null) return null;
