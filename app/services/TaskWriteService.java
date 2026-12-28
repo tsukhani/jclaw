@@ -55,6 +55,9 @@ public final class TaskWriteService {
     private static final String KEY_PAUSED = "paused";
     private static final String KEY_TIMEZONE = "timezone";
 
+    /** A task's on/off fields. This maps them as they are, so a caller first refuses one that is not a boolean. */
+    public static final List<String> FLAG_KEYS = List.of(KEY_PAUSED, KEY_AUTO_DELETE);
+
     /**
      * Task columns whose fire-time behavior is not built yet: script mode, pre-check and
      * noAgent (JCLAW-296), workdir, contextFrom and repeat limit (JCLAW-298). Both write

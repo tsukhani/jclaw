@@ -86,6 +86,7 @@ public class ApiEvalsController extends Controller {
         }
         var suiteId = JsonBodyReader.requiredOr400(body, "suite");
         var agentName = JsonBodyReader.requiredOr400(body, "agent");
+        boolean local = Boolean.TRUE.equals(JsonBodyReader.optBooleanOr400(body, "local"));
 
         var agent = Agent.findByName(agentName);
         if (agent == null && Agent.EVALTEST_AGENT_NAME.equalsIgnoreCase(agentName)) {
@@ -107,8 +108,7 @@ public class ApiEvalsController extends Controller {
             throw ApiResponses.unreachable();
         }
 
-        var suite = resolveSuite(suiteId, body != null && body.has("local")
-                && body.get("local").getAsBoolean());
+        var suite = resolveSuite(suiteId, local);
         int concurrency = Math.clamp(readInt(body, "concurrency", EvalFanOut.DEFAULT_CONCURRENCY),
                 1, MAX_CONCURRENCY);
 

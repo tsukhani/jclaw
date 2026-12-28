@@ -984,7 +984,7 @@ public class ApiMetricsController extends Controller {
         int responseTokens = readInt(body, "responseTokens", 40);
         int simulatedToolCalls = readInt(body, "simulatedToolCalls", 0);
         int toolSleepMs = readInt(body, "toolSleepMs", 200);
-        boolean compress = readBool(body, "compress", false);
+        boolean compress = readBool(body, "compress");
 
         // Real-provider mode is implied by both `provider` and `model` being
         // set (non-blank). Operators don't pass a separate `real` flag — its
@@ -1002,7 +1002,7 @@ public class ApiMetricsController extends Controller {
         // The single-tool benchmark twin (__loadtest_tools__): exposes
         // loadtest_sleep to a real model. Requires real mode — a real model
         // must decide to call the tool (there is no forced tool_choice).
-        boolean toolAgent = readBool(body, "toolAgent", false);
+        boolean toolAgent = readBool(body, "toolAgent");
         if (toolAgent && !real) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
                     "toolAgent requires a real provider (set provider and model)");
@@ -1209,15 +1209,8 @@ public class ApiMetricsController extends Controller {
         }
     }
 
-    @SuppressWarnings("java:S2259")
-    private static boolean readBool(@Nullable JsonObject body, String key, boolean defaultValue) {
-        if (body == null || !body.has(key) || body.get(key).isJsonNull()) return defaultValue;
-        try {
-            return body.get(key).getAsBoolean();
-        } catch (Exception _) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Invalid boolean for '" + key + "'");
-            return defaultValue; // unreachable
-        }
+    private static boolean readBool(@Nullable JsonObject body, String key) {
+        return body != null && Boolean.TRUE.equals(JsonBodyReader.optBooleanOr400(body, key));
     }
 
     @SuppressWarnings("java:S2259")

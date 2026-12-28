@@ -236,7 +236,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     void alwaysInterruptWithoutOnIs400AndChangesNothing() {
         var convo = seed("jf689-ai-no-on", "web");
 
-        assertError(400, "invalid_request", "on must be true or false.",
+        assertError(400, "invalid_request", "on must be true or false",
                 POST(queuePath(convo) + "/always-interrupt", "application/json", "{}"));
 
         assertFalse(read(convo).get("alwaysInterrupt").getAsBoolean());

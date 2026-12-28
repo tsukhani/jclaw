@@ -81,4 +81,14 @@ public final class JsonBodyReader {
         }
         return el.getAsBoolean();
     }
+
+    /** Read a boolean field the route cannot do without: a 400 for anything but a JSON boolean, absent and null included. */
+    public static boolean requiredBooleanOr400(@Nullable JsonObject body, String key) {
+        var value = body == null ? null : optBooleanOr400(body, key);
+        if (value == null) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, key + " must be true or false");
+            throw ApiResponses.unreachable();
+        }
+        return value;
+    }
 }

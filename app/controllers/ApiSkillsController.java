@@ -652,12 +652,7 @@ public class ApiSkillsController extends Controller {
         if (!WorkspacePathGuard.isOneSegment(name)) throw notASkillName(name);
         var agentSkillDir = AgentService.workspacePath(agent.name).resolve(SKILLS_DIR).resolve(name);
 
-        var body = JsonBodyReader.readJsonBody();
-        if (body == null || !body.has(KEY_ENABLED)) {
-            badRequest();
-            throw ApiResponses.unreachable();
-        }
-        var enabled = body.get(KEY_ENABLED).getAsBoolean();
+        boolean enabled = JsonBodyReader.requiredBooleanOr400(JsonBodyReader.readJsonBody(), KEY_ENABLED);
 
         // Guard against the orphan-config failure mode: a caller (LLM,
         // operator, script) calling PUT with enabled=true on a skill that

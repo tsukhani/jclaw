@@ -83,6 +83,8 @@ class ScrapeJobRequestTest extends UnitTest {
         assertMessage("maxPages must be a whole number", "{\"url\": \"https://site.test/\", \"maxPages\": 2.5}");
         assertMessage("maxMinutes must be a whole number", "{\"url\": \"https://site.test/\", \"maxMinutes\": \"soon\"}");
         assertMessage("sameHostOnly must be true or false", "{\"url\": \"https://site.test/\", \"sameHostOnly\": \"maybe\"}");
+        assertMessage("respectRobots must be true or false", "{\"url\": \"https://site.test/\", \"respectRobots\": {}}");
+        assertMessage("metadata must be true or false", "{\"url\": \"https://site.test/\", \"metadata\": 1}");
         assertMessageStarts("language must be", "{\"url\": \"https://site.test/\", \"language\": \"en\\nX-Evil: 1\"}");
         assertMessageStarts("format must be one of", "{\"url\": \"https://site.test/\", \"format\": \"html\"}");
         assertMessageStarts("extract field 'x'", "{\"url\": \"https://site.test/\", \"extract\": {\"x\": \"div[[\"}}");

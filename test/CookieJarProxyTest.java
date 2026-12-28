@@ -556,7 +556,7 @@ class CookieJarProxyTest extends FunctionalTest {
                 + " hosts send.", refusal(put("books", JAR, "{\"value\":" + quoted(exported()) + ",\"hosts\":[\""
                 + bound() + "\"],\"capture\":{\"method\":\"POST\",\"path\":\"/v1/sessions\",\"from\":\"json\","
                 + "\"field\":\"session\",\"credential\":\"OTHER_KEY\",\"credentialIn\":\"form password\"}}")));
-        assertEquals("'jar' must be true or false.", refusal(put("books", JAR, "{\"jar\":\"yes\",\"value\":\"x\","
+        assertEquals("jar must be true or false", refusal(put("books", JAR, "{\"jar\":\"yes\",\"value\":\"x\","
                 + "\"hosts\":[\"" + bound() + "\"]}")));
         assertEquals("OTHER_KEY is a plain secret: delete it first to store a cookie jar under that name.",
                 refusal(put("other", "OTHER_KEY", "{\"jar\":true,\"value\":" + quoted(exported()) + ",\"hosts\":[\""

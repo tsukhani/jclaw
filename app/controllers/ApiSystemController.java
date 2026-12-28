@@ -106,13 +106,7 @@ public class ApiSystemController extends Controller {
      */
     @AgentAccess(value = OPERATOR_ONLY, reason = "changes how the next start launches the JVM")
     public static void setAotCache() {
-        var body = JsonBodyReader.readJsonBody();
-        var field = body == null ? null : body.get("enabled");
-        if (field == null || !field.isJsonPrimitive() || !field.getAsJsonPrimitive().isBoolean()) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Field 'enabled' must be true or false.");
-            return;
-        }
-        boolean enabled = field.getAsBoolean();
+        boolean enabled = JsonBodyReader.requiredBooleanOr400(JsonBodyReader.readJsonBody(), "enabled");
         try {
             RestartService.setAotCacheEnabled(enabled);
         } catch (IOException e) {

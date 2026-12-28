@@ -213,12 +213,7 @@ public class ApiToolsController extends Controller {
             throw ApiResponses.unreachable();
         }
 
-        var body = JsonBodyReader.readJsonBody();
-        if (body == null || !body.has(KEY_ENABLED)) {
-            badRequest();
-            throw ApiResponses.unreachable();
-        }
-        var enabled = body.get(KEY_ENABLED).getAsBoolean();
+        boolean enabled = JsonBodyReader.requiredBooleanOr400(JsonBodyReader.readJsonBody(), KEY_ENABLED);
 
         // Reject per-action MCP toggles. A non-null group on a non-server-
         // level tool is the signature of an MCP per-action adapter. The
@@ -281,12 +276,7 @@ public class ApiToolsController extends Controller {
             throw ApiResponses.unreachable();
         }
 
-        var body = JsonBodyReader.readJsonBody();
-        if (body == null || !body.has(KEY_ENABLED)) {
-            badRequest();
-            throw ApiResponses.unreachable();
-        }
-        var enabled = body.get(KEY_ENABLED).getAsBoolean();
+        boolean enabled = JsonBodyReader.requiredBooleanOr400(JsonBodyReader.readJsonBody(), KEY_ENABLED);
 
         // Find the server-level handle for this group. Every MCP server
         // registers exactly one isServerLevel()=true tool with group()

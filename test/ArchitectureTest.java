@@ -1,4 +1,5 @@
 import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.JavaAccess;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaConstructorCall;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -14,7 +15,9 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static com.tngtech.archunit.core.domain.JavaCall.Predicates.target;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
@@ -191,6 +194,37 @@ class ArchitectureTest extends UnitTest {
                         + "Instant-adapter / HTML-escape contract (JCLAW-686/730). Use utils.GsonHolder.GSON, "
                         + "or a GsonBuilder configured for the purpose");
         rule.check(APP_CLASSES);
+    }
+
+    /** Gson's lenient boolean read, and the two {@code JsonArgs} readers built on it. */
+    private static final DescribedPredicate<JavaAccess<?>> LENIENT_BOOLEAN_READ = DescribedPredicate.describe(
+            "a lenient JSON boolean read",
+            access -> switch (access.getTargetOwner().getPackageName()) {
+                case "com.google.gson" -> access.getTarget().getName().equals("getAsBoolean");
+                case "utils" -> access.getTargetOwner().getSimpleName().equals("JsonArgs")
+                        && Set.of("optBool", "optBoolean").contains(access.getTarget().getName());
+                default -> false;
+            });
+
+    @Test
+    void controllersReadOnOffFieldsThroughTheReaderThatRefusesANonBoolean() {
+        ArchRule rule = noClasses()
+                .that().resideInAPackage("controllers..")
+                .and().doNotHaveFullyQualifiedName("controllers.JsonBodyReader")
+                .should().accessTargetWhere(LENIENT_BOOLEAN_READ)
+                .because("Gson reads 1 and \"yes\" as false, so a request meaning on switches the thing off and is "
+                        + "answered 200 (JF-1655). Read a request body's on/off field with "
+                        + "JsonBodyReader.optBooleanOr400 or requiredBooleanOr400, before anything is saved");
+        rule.check(APP_CLASSES);
+    }
+
+    /** The rule above passes when its predicate matches nothing, so this points it at reads {@code app/} does make. */
+    @Test
+    void theLenientBooleanReadPredicateStillMatches() {
+        var matched = Stream.of("controllers.JsonBodyReader", "services.MainConfigWrites")
+                .filter(name -> APP_CLASSES.get(name).getAccessesFromSelf().stream().anyMatch(LENIENT_BOOLEAN_READ))
+                .toList();
+        assertEquals(List.of("controllers.JsonBodyReader", "services.MainConfigWrites"), matched);
     }
 
     /**

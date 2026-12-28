@@ -240,12 +240,7 @@ public class ApiConversationQueueController extends Controller {
     @NoTransaction
     public static void alwaysInterrupt(Long id) {
         requireWebConversation(id, ALWAYS_INTERRUPT_WEB_ONLY);
-        var body = JsonBodyReader.readJsonBody();
-        var on = body != null ? JsonArgs.optBoolean(body, "on") : null;
-        if (on == null) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "on must be true or false.");
-            throw ApiResponses.unreachable();
-        }
+        boolean on = JsonBodyReader.requiredBooleanOr400(JsonBodyReader.readJsonBody(), "on");
         ConversationService.setAlwaysInterrupt(id, on);
         ConversationQueue.cueReread(id);
         renderJSON(GSON.toJson(new AlwaysInterruptResponse(on)));

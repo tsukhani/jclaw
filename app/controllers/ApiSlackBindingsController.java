@@ -168,7 +168,7 @@ public class ApiSlackBindingsController extends ApiBindingController {
         requireOwnerForMain(agent, binding.ownerUserId);
         binding.transport = transport;
         binding.webhookBaseUrl = readOptionalString(body, KEY_WEBHOOK_BASE_URL);
-        binding.enabled = !body.has(KEY_ENABLED) || body.get(KEY_ENABLED).getAsBoolean();
+        binding.enabled = !Boolean.FALSE.equals(JsonBodyReader.optBooleanOr400(body, KEY_ENABLED));
         binding.replyToMode = readOptionalString(body, KEY_REPLY_TO_MODE);
         // Best-effort identity probe: cache botUserId/teamId so the bot-loop guard
         // works immediately. A bad token still saves (the operator fixes it via
@@ -306,7 +306,8 @@ public class ApiSlackBindingsController extends ApiBindingController {
         if (body.has(KEY_OWNER_USER_ID)) binding.ownerUserId = readOptionalString(body, KEY_OWNER_USER_ID);
         if (body.has(KEY_TRANSPORT)) binding.transport = BindingKeys.parseTransport(body, binding.transport, ChannelTransport::parse);
         if (body.has(KEY_WEBHOOK_BASE_URL)) binding.webhookBaseUrl = readOptionalString(body, KEY_WEBHOOK_BASE_URL);
-        if (body.has(KEY_ENABLED)) binding.enabled = body.get(KEY_ENABLED).getAsBoolean();
+        var enabled = JsonBodyReader.optBooleanOr400(body, KEY_ENABLED);
+        if (enabled != null) binding.enabled = enabled;
         if (body.has(KEY_REPLY_TO_MODE)) binding.replyToMode = readOptionalString(body, KEY_REPLY_TO_MODE);
     }
 

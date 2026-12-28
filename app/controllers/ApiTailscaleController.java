@@ -54,11 +54,11 @@ public class ApiTailscaleController extends Controller {
     @AgentAccess(value = OPERATOR_ONLY, reason = "opens or closes the public funnel in front of this instance")
     public static void toggle() {
         var body = JsonBodyReader.readJsonBody();
-        if (body == null || !body.has(FIELD_ENABLED)) {
+        if (body == null) {
             badRequest();
             throw ApiResponses.unreachable();
         }
-        boolean enabled = body.get(FIELD_ENABLED).getAsBoolean();
+        boolean enabled = JsonBodyReader.requiredBooleanOr400(body, FIELD_ENABLED);
         if (body.has("port") && !body.get("port").isJsonNull()) {
             ConfigService.set(TailscaleFunnel.CFG_PORT, String.valueOf(body.get("port").getAsInt()));
         }

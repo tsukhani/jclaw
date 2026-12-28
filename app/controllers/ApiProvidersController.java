@@ -988,7 +988,7 @@ public class ApiProvidersController extends Controller {
             if (body.has(field)) entry.addProperty(field, JsonArgs.optInt(body, field, 0));
         }
         for (var field : FLAG_FIELDS) {
-            if (body.has(field)) entry.addProperty(field, JsonArgs.optBool(body, field));
+            if (body.has(field)) entry.addProperty(field, Boolean.TRUE.equals(JsonBodyReader.optBooleanOr400(body, field)));
         }
         if (body.has(KEY_THINKING_LEVELS)) {
             entry.remove(KEY_THINKING_LEVELS);
@@ -1005,22 +1005,21 @@ public class ApiProvidersController extends Controller {
         }
         // alwaysThinks implies supportsThinking, and a ladder means nothing without it. A request setting either on a
         // model that does not think is refused, so a caller is not answered 200 for a change it never got.
-        if (!JsonArgs.optBool(entry, KEY_SUPPORTS_THINKING)) {
-            if (JsonArgs.optBool(body, KEY_ALWAYS_THINKS) || namesALevel(body)) {
+        if (!ProviderModelLists.flag(entry, KEY_SUPPORTS_THINKING)) {
+            if (Boolean.TRUE.equals(JsonBodyReader.optBooleanOr400(body, KEY_ALWAYS_THINKS)) || namesALevel(body)) {
                 ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "'alwaysThinks' and 'thinkingLevels' need a model "
                         + "that supports thinking: send \"supportsThinking\": true with them");
             }
             entry.remove(KEY_ALWAYS_THINKS);
             entry.remove(KEY_THINKING_LEVELS);
-        } else if (!JsonArgs.optBool(entry, KEY_ALWAYS_THINKS)) {
+        } else if (!ProviderModelLists.flag(entry, KEY_ALWAYS_THINKS)) {
             entry.remove(KEY_ALWAYS_THINKS);
         }
     }
 
     private static void applySupportsTools(JsonObject entry, JsonObject body) {
         // Unset reads as supported (LlmTypes.ModelInfo#supportsTools), so the form stores the flag only to say no.
-        var tools = body.get(KEY_SUPPORTS_TOOLS);
-        if (tools.isJsonPrimitive() && tools.getAsJsonPrimitive().isBoolean() && !tools.getAsBoolean()) {
+        if (Boolean.FALSE.equals(JsonBodyReader.optBooleanOr400(body, KEY_SUPPORTS_TOOLS))) {
             entry.addProperty(KEY_SUPPORTS_TOOLS, false);
         } else {
             entry.remove(KEY_SUPPORTS_TOOLS);

@@ -383,7 +383,7 @@ public class ApiMemoryController extends Controller {
                 JsonArgs.optDouble(body, "clusterThreshold", temporal ? 7.0 : 0.62),
                 JsonArgs.optInt(body, "minFacts", 3),
                 JsonArgs.optInt(body, "maxFacts", 8));
-        if (JsonArgs.optBool(body, "dryRun")) {
+        if (Boolean.TRUE.equals(JsonBodyReader.optBooleanOr400(body, "dryRun"))) {
             renderJSON(gson.toJson(new EvalClusterView(clustering.by(), clustering.threshold(),
                     MemoryEvalGenerator.clusterSizes(agent, clustering))));
         }

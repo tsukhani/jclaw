@@ -298,6 +298,7 @@ public class ApiTasksController extends Controller {
         rejectDuplicateRecurringTask(name, agent, spec);
         // Stays a controller guard, ordered after the duplicate-recurring 409 and before the persist.
         rejectInvalidTimezone(body);
+        rejectNonBooleanFlags(body);
 
         var origin = RequestPrincipal.callerOrigin();
         var ownerReadsAlone = RequestPrincipal.callerOwnerReadsAlone();
@@ -409,6 +410,10 @@ public class ApiTasksController extends Controller {
         if (err != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, err);
     }
 
+    private static void rejectNonBooleanFlags(JsonObject body) {
+        TaskWriteService.FLAG_KEYS.forEach(key -> JsonBodyReader.optBooleanOr400(body, key));
+    }
+
     /**
      * JCLAW-261: reject a {@code timezone} {@link TimezoneResolver#rejectionFor} refuses, such as an offset, with a 400
      * at the create and update boundary. Kept a controller guard (not folded into the persist service)
@@ -494,6 +499,7 @@ public class ApiTasksController extends Controller {
         rejectUnbuiltFields(body);
         rejectInvalidDelivery(body);
         rejectInvalidTimezone(body);
+        rejectNonBooleanFlags(body);
         rejectModelChoiceByACustomAgent(body, task.modelProvider, task.modelId);
         // No field of `task` is set until every check has passed (JF-294): a refusal that came after a
         // save would leave the fields set before it stored.

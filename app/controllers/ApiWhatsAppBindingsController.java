@@ -163,7 +163,7 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         // JCLAW-425: Cloud-API proactive-send recipient. An identifier, not a secret.
         binding.defaultTarget = readOptionalString(body, KEY_DEFAULT_TARGET);
         binding.ownerNumber = ownerNumber;
-        binding.enabled = !body.has(KEY_ENABLED) || body.get(KEY_ENABLED).getAsBoolean();
+        binding.enabled = !Boolean.FALSE.equals(JsonBodyReader.optBooleanOr400(body, KEY_ENABLED));
 
         // JCLAW-445: verify the Cloud-API credentials against the Graph API BEFORE
         // persisting. A bad token / unverified number is rejected with 422 so the
@@ -393,7 +393,8 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         if (body.has(KEY_DEFAULT_TARGET)) {
             binding.defaultTarget = readOptionalString(body, KEY_DEFAULT_TARGET);
         }
-        if (body.has(KEY_ENABLED)) binding.enabled = body.get(KEY_ENABLED).getAsBoolean();
+        var enabled = JsonBodyReader.optBooleanOr400(body, KEY_ENABLED);
+        if (enabled != null) binding.enabled = enabled;
     }
 
 }

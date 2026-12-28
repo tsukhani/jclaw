@@ -152,7 +152,7 @@ public class ApiTelegramBindingsController extends ApiBindingController {
         binding.transport = BindingKeys.parseTransport(body, ChannelTransport.POLLING, ChannelTransport::parse);
         binding.webhookSecret = readOptionalString(body, KEY_WEBHOOK_SECRET);
         binding.webhookBaseUrl = readOptionalString(body, KEY_WEBHOOK_BASE_URL);
-        binding.enabled = !body.has(KEY_ENABLED) || body.get(KEY_ENABLED).getAsBoolean();
+        binding.enabled = !Boolean.FALSE.equals(JsonBodyReader.optBooleanOr400(body, KEY_ENABLED));
         // JCLAW-378: per-binding setting overrides. On create the body keys may be
         // absent — applyBindingSettingOverrides only touches a field when its key
         // is present, so an absent key leaves the model's null (= config fallback).
@@ -231,9 +231,8 @@ public class ApiTelegramBindingsController extends ApiBindingController {
         if (body.has(KEY_WEBHOOK_BASE_URL)) {
             binding.webhookBaseUrl = readOptionalString(body, KEY_WEBHOOK_BASE_URL);
         }
-        if (body.has(KEY_ENABLED)) {
-            binding.enabled = body.get(KEY_ENABLED).getAsBoolean();
-        }
+        var enabled = JsonBodyReader.optBooleanOr400(body, KEY_ENABLED);
+        if (enabled != null) binding.enabled = enabled;
         applyBindingSettingOverrides(binding, body);
     }
 

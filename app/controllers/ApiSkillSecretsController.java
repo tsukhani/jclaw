@@ -306,14 +306,8 @@ public class ApiSkillSecretsController extends Controller {
      * whether the skill declares {@code secret} as a jar.
      */
     private static @Nullable Boolean jar(JsonObject body, Agent owner, String skill, Path dir, String secret) {
-        var element = body.get("jar");
-        if (element != null && !element.isJsonNull()) {
-            if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isBoolean()) {
-                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "'jar' must be true or false.");
-                throw ApiResponses.unreachable();
-            }
-            return element.getAsBoolean();
-        }
+        var sent = JsonBodyReader.optBooleanOr400(body, "jar");
+        if (sent != null) return sent;
         if (SkillSecrets.exists(owner, skill, secret)) return null;
         return SkillSecrets.declared(dir).stream().filter(d -> d.name().equals(secret)).findFirst()
                 .map(SkillSecrets.Declared::jar).orElse(null);

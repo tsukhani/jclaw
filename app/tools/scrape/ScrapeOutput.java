@@ -89,8 +89,7 @@ public final class ScrapeOutput {
             var invalid = PageData.invalidSelector(extract);
             if (invalid != null) throw new IllegalArgumentException("extract " + invalid);
         }
-        boolean metadata = args.has(ARG_METADATA) && !args.get(ARG_METADATA).isJsonNull()
-                && args.get(ARG_METADATA).getAsBoolean();
+        boolean metadata = ScrapeJobRequest.flag(args, ARG_METADATA, false);
         // Not Map.copyOf, which is unordered: fields come back in the order the agent named them.
         return new Request(format, Collections.unmodifiableMap(extract), metadata);
     }

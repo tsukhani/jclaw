@@ -40,6 +40,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -85,6 +86,12 @@ public class ApiAgentsController extends Controller {
     private static final String KEY_FALLBACK_PROVIDER = "fallbackProvider";
     private static final String KEY_FALLBACK_MODEL_ID = "fallbackModelId";
     private static final String KEY_SERVICE_AGENT = "serviceAgent";
+    private static final String KEY_ENABLED = "enabled";
+    /** Every on/off field of an agent; {@link #switchesIn} reads no other. */
+    private static final List<String> SWITCH_KEYS = List.of(KEY_ENABLED, KEY_SERVICE_AGENT, KEY_ACP_ALLOWED,
+            KEY_COMPRESSION_ENABLED, KEY_COMPRESSION_JSON, KEY_COMPRESSION_CODE, KEY_COMPRESSION_TEXT,
+            KEY_MEMORY_AUTOCAPTURE_ENABLED, KEY_VISION_ENABLED, KEY_CAPTIONS_ENABLED, KEY_AUDIO_ENABLED,
+            KEY_TRANSCRIPTION_ENABLED, KEY_VIDEO_ENABLED, KEY_VIDEO_INTERPRETATION_ENABLED);
 
     /**
      * Slug regex enforced on every {@code name} received from the public
@@ -418,14 +425,15 @@ public class ApiAgentsController extends Controller {
         var fallbackModelId = readOptionalString(body, KEY_FALLBACK_MODEL_ID);
         validateFallback(modelProvider, fallbackProvider, fallbackModelId);
 
-        var agent = JsonArgs.optBool(body, KEY_SERVICE_AGENT)
+        var switches = switchesIn(body);
+        var agent = Boolean.TRUE.equals(switches.get(KEY_SERVICE_AGENT))
                 ? AgentService.createServiceAgent(name, modelProvider, modelId, thinkingMode, description)
                 : AgentService.create(name, modelProvider, modelId, thinkingMode, description);
         if (fallbackProvider != null) {
             agent.fallbackProvider = fallbackProvider;
             agent.fallbackModelId = fallbackModelId;
         }
-        applyMediaSwitches(agent, body);
+        applyMediaSwitches(agent, switches);
         agent.save();
         ModelChoiceLog.changed(agent, Map.of());
         renderJSON(gson.toJson(AgentView.of(agent)));
@@ -563,8 +571,11 @@ public class ApiAgentsController extends Controller {
 
         // No field of `agent` is set until every check has passed (JF-294): a refusal that came after a
         // save would leave the fields set before it stored.
-        requireOperatorForAcpChange(agent, body);
-        requireOperatorForTypeChange(agent, body);
+        var switches = switchesIn(body);
+        var acpAllowed = switches.get(KEY_ACP_ALLOWED);
+        var serviceAgent = switches.get(KEY_SERVICE_AGENT);
+        requireOperatorForAcpChange(agent, acpAllowed);
+        requireOperatorForTypeChange(agent, serviceAgent);
 
         var name = optStringOr(body, "name", agent.name);
         validateRenameRules(agent, name);
@@ -572,7 +583,8 @@ public class ApiAgentsController extends Controller {
         var modelProvider = optStringOr(body, KEY_MODEL_PROVIDER, agent.modelProvider);
         var modelId = optStringOr(body, KEY_MODEL_ID, agent.modelId);
         requireRegisteredModelForAgent(agent, modelProvider, modelId);
-        var enabled = body.has("enabled") ? body.get("enabled").getAsBoolean() : agent.enabled;
+        var enabledSent = switches.get(KEY_ENABLED);
+        boolean enabled = enabledSent != null ? enabledSent : agent.enabled;
         // The main agent cannot be disabled. Service-layer enforcement would also
         // catch this, but we reject at the API boundary so the operator sees an
         // explicit error instead of a silently-ignored toggle.
@@ -597,16 +609,14 @@ public class ApiAgentsController extends Controller {
         var fallback = fallbackAfter(agent, body, modelProvider);
 
         var choicesBefore = ModelChoiceLog.of(agent);
-        applyCompressionSettings(agent, body);
+        applyCompressionSettings(agent, body, switches);
 
         // JCLAW-500: per-agent acp-runtime grant. Absent/null key leaves it
         // unchanged (partial-PUT convention, same as the compression fields).
-        if (body.has(KEY_ACP_ALLOWED) && !body.get(KEY_ACP_ALLOWED).isJsonNull()) {
-            agent.acpAllowed = body.get(KEY_ACP_ALLOWED).getAsBoolean();
-        }
+        if (acpAllowed != null) agent.acpAllowed = acpAllowed;
 
-        applyMemorySettings(agent, body);
-        applyMediaSwitches(agent, body);
+        applyMemorySettings(agent, body, switches);
+        applyMediaSwitches(agent, switches);
         agent.compactionProvider = compaction.provider();
         agent.compactionModel = compaction.modelId();
         agent.fallbackProvider = fallback.provider();
@@ -615,7 +625,6 @@ public class ApiAgentsController extends Controller {
         agent = AgentService.update(agent, name, modelProvider, modelId, enabled, thinkingMode,
                 description);
         // After the update, so a rename in the same request has already moved the workspace.
-        var serviceAgent = JsonArgs.optBoolean(body, KEY_SERVICE_AGENT);
         if (serviceAgent != null) AgentService.setServiceAgent(agent, serviceAgent);
         ModelChoiceLog.changed(agent, choicesBefore);
         renderJSON(gson.toJson(AgentView.of(agent)));
@@ -625,9 +634,8 @@ public class ApiAgentsController extends Controller {
      *  treats that flag as its entire security boundary, and the harness subprocess it unlocks
      *  runs commands outside the shell allowlist. An unchanged echo is not a grant, so a
      *  read-modify-write of the whole agent JSON keeps working for both principals. */
-    private static void requireOperatorForAcpChange(Agent agent, JsonObject body) {
-        if (!body.has(KEY_ACP_ALLOWED) || body.get(KEY_ACP_ALLOWED).isJsonNull()) return;
-        if (body.get(KEY_ACP_ALLOWED).getAsBoolean() == agent.acpAllowed) return;
+    private static void requireOperatorForAcpChange(Agent agent, @Nullable Boolean requested) {
+        if (requested == null || requested == agent.acpAllowed) return;
         if (RequestPrincipal.isAgentOriginated()) {
             ApiResponses.error(403, ApiResponses.OPERATOR_ONLY,
                     "acpAllowed is operator-only; an agent cannot grant itself or another agent the ACP runtime.");
@@ -647,8 +655,7 @@ public class ApiAgentsController extends Controller {
 
     /** A type switch deletes or creates USER.md and BOOTSTRAP.md, and the routes that write a
      *  workspace are operator-only; an unchanged echo is no switch. */
-    private static void requireOperatorForTypeChange(Agent agent, JsonObject body) {
-        var requested = JsonArgs.optBoolean(body, KEY_SERVICE_AGENT);
+    private static void requireOperatorForTypeChange(Agent agent, @Nullable Boolean requested) {
         if (requested == null || requested == agent.serviceAgent) return;
         if (RequestPrincipal.isAgentOriginated()) {
             ApiResponses.error(403, ApiResponses.OPERATOR_ONLY,
@@ -662,38 +669,47 @@ public class ApiAgentsController extends Controller {
      * the master toggle gates the per-type sub-toggles downstream. Values are set directly
      * on the entity so {@link AgentService#update}'s save() persists them with the rest.
      */
-    private static void applyCompressionSettings(Agent agent, JsonObject body) {
-        if (body.has(KEY_COMPRESSION_ENABLED) && !body.get(KEY_COMPRESSION_ENABLED).isJsonNull()) {
-            agent.compressionEnabled = body.get(KEY_COMPRESSION_ENABLED).getAsBoolean();
-        }
-        if (body.has(KEY_COMPRESSION_JSON) && !body.get(KEY_COMPRESSION_JSON).isJsonNull()) {
-            agent.compressionJson = body.get(KEY_COMPRESSION_JSON).getAsBoolean();
-        }
-        if (body.has(KEY_COMPRESSION_CODE) && !body.get(KEY_COMPRESSION_CODE).isJsonNull()) {
-            agent.compressionCode = body.get(KEY_COMPRESSION_CODE).getAsBoolean();
-        }
-        if (body.has(KEY_COMPRESSION_TEXT) && !body.get(KEY_COMPRESSION_TEXT).isJsonNull()) {
-            agent.compressionText = body.get(KEY_COMPRESSION_TEXT).getAsBoolean();
-        }
+    private static void applyCompressionSettings(Agent agent, JsonObject body, Map<String, Boolean> switches) {
+        var compressionEnabled = switches.get(KEY_COMPRESSION_ENABLED);
+        if (compressionEnabled != null) agent.compressionEnabled = compressionEnabled;
+        var compressionJson = switches.get(KEY_COMPRESSION_JSON);
+        if (compressionJson != null) agent.compressionJson = compressionJson;
+        var compressionCode = switches.get(KEY_COMPRESSION_CODE);
+        if (compressionCode != null) agent.compressionCode = compressionCode;
+        var compressionText = switches.get(KEY_COMPRESSION_TEXT);
+        if (compressionText != null) agent.compressionText = compressionText;
         // JCLAW-464: clamp lives in TextCompressor; persist the operator's raw value.
         if (body.has(KEY_COMPRESSION_TARGET_RATIO) && !body.get(KEY_COMPRESSION_TARGET_RATIO).isJsonNull()) {
             agent.compressionTargetRatio = body.get(KEY_COMPRESSION_TARGET_RATIO).getAsDouble();
         }
     }
 
-    /** JF-1157: the media switches {@code body} names; an absent or JSON-null key leaves the stored one. */
-    private static void applyMediaSwitches(Agent agent, JsonObject body) {
-        var vision = JsonArgs.optBoolean(body, KEY_VISION_ENABLED);
+    /**
+     * The on/off fields {@code body} sets, an absent or JSON-null one left out. All are read here, before anything is
+     * created or set, so one that is not a boolean is refused with nothing stored (JF-294, JF-1655).
+     */
+    private static Map<String, Boolean> switchesIn(JsonObject body) {
+        var out = new HashMap<String, Boolean>();
+        for (var key : SWITCH_KEYS) {
+            var value = JsonBodyReader.optBooleanOr400(body, key);
+            if (value != null) out.put(key, value);
+        }
+        return out;
+    }
+
+    /** JF-1157: the media switches the request names; one it leaves out keeps its stored value. */
+    private static void applyMediaSwitches(Agent agent, Map<String, Boolean> switches) {
+        var vision = switches.get(KEY_VISION_ENABLED);
         if (vision != null) agent.visionEnabled = vision;
-        var captions = JsonArgs.optBoolean(body, KEY_CAPTIONS_ENABLED);
+        var captions = switches.get(KEY_CAPTIONS_ENABLED);
         if (captions != null) agent.captionsEnabled = captions;
-        var audio = JsonArgs.optBoolean(body, KEY_AUDIO_ENABLED);
+        var audio = switches.get(KEY_AUDIO_ENABLED);
         if (audio != null) agent.audioEnabled = audio;
-        var transcription = JsonArgs.optBoolean(body, KEY_TRANSCRIPTION_ENABLED);
+        var transcription = switches.get(KEY_TRANSCRIPTION_ENABLED);
         if (transcription != null) agent.transcriptionEnabled = transcription;
-        var video = JsonArgs.optBoolean(body, KEY_VIDEO_ENABLED);
+        var video = switches.get(KEY_VIDEO_ENABLED);
         if (video != null) agent.videoEnabled = video;
-        var interpretation = JsonArgs.optBoolean(body, KEY_VIDEO_INTERPRETATION_ENABLED);
+        var interpretation = switches.get(KEY_VIDEO_INTERPRETATION_ENABLED);
         if (interpretation != null) agent.videoInterpretationEnabled = interpretation;
     }
 
@@ -704,10 +720,9 @@ public class ApiAgentsController extends Controller {
      * default model"; a concrete value is an explicit override. Set directly on
      * the entity so {@link AgentService#update}'s save() persists them.
      */
-    private static void applyMemorySettings(Agent agent, JsonObject body) {
-        if (body.has(KEY_MEMORY_AUTOCAPTURE_ENABLED) && !body.get(KEY_MEMORY_AUTOCAPTURE_ENABLED).isJsonNull()) {
-            agent.memoryAutocaptureEnabled = body.get(KEY_MEMORY_AUTOCAPTURE_ENABLED).getAsBoolean();
-        }
+    private static void applyMemorySettings(Agent agent, JsonObject body, Map<String, Boolean> switches) {
+        var autocapture = switches.get(KEY_MEMORY_AUTOCAPTURE_ENABLED);
+        if (autocapture != null) agent.memoryAutocaptureEnabled = autocapture;
         if (body.has(KEY_MEMORY_AUTOCAPTURE_PROVIDER)) {
             agent.memoryAutocaptureProvider = readOptionalString(body, KEY_MEMORY_AUTOCAPTURE_PROVIDER);
         }

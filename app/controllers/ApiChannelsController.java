@@ -124,6 +124,9 @@ public class ApiChannelsController extends Controller {
             throw ApiResponses.unreachable();
         }
 
+        // First, since findByType caches the row it returns: refused after the config is set, that row would be served.
+        var enabled = JsonBodyReader.optBooleanOr400(body, "enabled");
+
         // Evict cache before lookup so we get a managed (attached) entity for write
         ChannelConfig.evictCache(channelType);
         var config = ChannelConfig.findByType(channelType);
@@ -135,9 +138,7 @@ public class ApiChannelsController extends Controller {
         if (body.has("config")) {
             config.configJson = gson.toJson(body.getAsJsonObject("config"));
         }
-        if (body.has("enabled")) {
-            config.enabled = body.get("enabled").getAsBoolean();
-        }
+        if (enabled != null) config.enabled = enabled;
         config.save();
         ChannelConfig.evictCache(channelType); // evict again so next read sees the update
 

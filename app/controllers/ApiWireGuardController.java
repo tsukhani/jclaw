@@ -56,11 +56,11 @@ public class ApiWireGuardController extends Controller {
     @NoTransaction
     public static void toggle() {
         var body = JsonBodyReader.readJsonBody();
-        if (body == null || !body.has(FIELD_ENABLED) || !body.get(FIELD_ENABLED).isJsonPrimitive()) {
+        if (body == null) {
             badRequest();
             throw ApiResponses.unreachable();
         }
-        boolean enabled = body.get(FIELD_ENABLED).getAsBoolean();
+        boolean enabled = JsonBodyReader.requiredBooleanOr400(body, FIELD_ENABLED);
         var url = JsonBodyReader.optString(body, FIELD_URL, true);
         if (url != null) {
             var rejection = ConfigService.rejectionFor(WireGuardAccess.CFG_PUBLIC_BASE_URL, url);

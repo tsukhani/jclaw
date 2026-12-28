@@ -7,6 +7,7 @@ import com.google.gson.JsonParser;
 import llm.ReportedWindows;
 import org.jspecify.annotations.Nullable;
 import utils.GsonHolder;
+import utils.JsonArgs;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -33,6 +34,11 @@ public final class ProviderModelLists {
     public static final String OPERATOR_PRICES = "operatorPrices";
 
     private ProviderModelLists() {}
+
+    /** Whether {@code model} has {@code field} on; a flag it does not name is off. */
+    public static boolean flag(JsonObject model, String field) {
+        return JsonArgs.optBool(model, field);
+    }
 
     /** The price fields {@code model} records as entered by the operator. */
     public static Set<String> operatorPrices(JsonObject model) {

@@ -138,10 +138,11 @@ public record ScrapeJobRequest(URI url, int maxPages, int maxDepth, int maxMinut
         return value;
     }
 
-    private static boolean flag(JsonObject args, String name, boolean fallback) {
-        if (!present(args, name)) return fallback;
-        var value = args.get(name).getAsString().strip().toLowerCase(Locale.ROOT);
-        return switch (value) {
+    static boolean flag(JsonObject args, String name, boolean fallback) {
+        var value = args.get(name);
+        if (value == null || value.isJsonNull()) return fallback;
+        var text = value.isJsonPrimitive() ? value.getAsString().strip().toLowerCase(Locale.ROOT) : "";
+        return switch (text) {
             case "true" -> true;
             case "false" -> false;
             default -> throw new IllegalArgumentException(name + " must be true or false");

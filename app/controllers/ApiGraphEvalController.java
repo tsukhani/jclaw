@@ -124,15 +124,7 @@ public class ApiGraphEvalController extends Controller {
         double agreedShare = body.has("agreedShare") ? share(body, "agreedShare", false) : Adjudications.DEFAULT_SHARE;
         long defaultSeed = split != null ? split.seed() : V2Scoring.DEFAULT_AGREED_SEED;
         long agreedSeed = body.has("agreedSeed") ? readLong(body, "agreedSeed") : defaultSeed;
-        boolean pairFilter = false;
-        if (body.has("pairFilter")) {
-            var raw = body.get("pairFilter");
-            if (!raw.isJsonPrimitive() || !raw.getAsJsonPrimitive().isBoolean()) {
-                throw invalid("pairFilter must be a boolean");
-            }
-            pairFilter = raw.getAsBoolean();
-        }
-        boolean filter = pairFilter;
+        boolean filter = body.has("pairFilter") && JsonBodyReader.requiredBooleanOr400(body, "pairFilter");
         int timeoutSeconds = Math.clamp(readInt(body, "timeoutSeconds", DEFAULT_TIMEOUT_SECONDS), 1, MAX_TIMEOUT_SECONDS);
         int concurrency = Math.clamp(readInt(body, "concurrency", DEFAULT_CONCURRENCY), 1, MAX_CONCURRENCY);
         if (!body.has("decisionModels")) throw invalid(decisionModelsRequired());

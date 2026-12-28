@@ -919,8 +919,8 @@ class ApiMetricsControllerTest extends FunctionalTest {
 
     @Test
     void loadtestAcceptsNullValuedOptionalField() {
-        // body has "compress": null → readBool's isJsonNull branch returns the
-        // default (false), so the request proceeds past helper validation. We
+        // body has "compress": null → readBool returns false,
+        // so the request proceeds past helper validation. We
         // only assert the request didn't get rejected at the helper stage
         // (anything other than 400 from those branches is acceptable; loadtest
         // run may still hit other code paths).
@@ -928,12 +928,11 @@ class ApiMetricsControllerTest extends FunctionalTest {
                 "/api/metrics/loadtest", "application/json",
                 "{\"concurrency\":1,\"turns\":1,\"compress\":null,\"prompts\":null}");
         // Either a successful 200 OR an unrelated error — what matters is the
-        // null-valued helper path was exercised. Reject only on 400 from
-        // helpers (would echo "Invalid <type> for ...").
+        // null-valued helper path was exercised. Reject only on the helper's 400.
         if (response.status.intValue() == 400) {
             var body = getContent(response);
-            assertFalse(body.contains("Invalid boolean for"),
-                    "compress:null must NOT trip readBool's catch: " + body);
+            assertFalse(body.contains("compress must be true or false"),
+                    "compress:null must not be refused: " + body);
         }
     }
 

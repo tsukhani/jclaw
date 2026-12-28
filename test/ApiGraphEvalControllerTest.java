@@ -235,8 +235,8 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
 
     @Test
     void aPairFilterThatIsNotABooleanIs400() {
-        assertRefused("{\"agent\":\"" + AGENT + "\",\"pairFilter\":\"yes\"}", "pairFilter must be a boolean");
-        assertRefused("{\"agent\":\"" + AGENT + "\",\"pairFilter\":1}", "pairFilter must be a boolean");
+        assertRefused("{\"agent\":\"" + AGENT + "\",\"pairFilter\":\"yes\"}", "pairFilter must be true or false");
+        assertRefused("{\"agent\":\"" + AGENT + "\",\"pairFilter\":1}", "pairFilter must be true or false");
     }
 
     @Test
