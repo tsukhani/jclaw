@@ -101,7 +101,7 @@ The remaining knobs have no Settings section. They live in the config store (`PO
 | `memory.coreload.enabled` | `true` | Auto-load `core` memories at session start. |
 | `memory.coreload.minImportance` | `0.8` | Importance floor for auto-load. |
 | `memory.autocapture.maxPerTurn` | `5` | Max memories captured from one turn. |
-| `memory.autocapture.maxTokens` | `1024` | Output budget for the extractor call. |
+| `memory.autocapture.maxTokens` | `1024` | Output budget for the extractor call. A reply this cuts off keeps its complete memories, and a warning in the log says so. |
 | `memory.autocapture.dedup.threshold` | `0.85` | Similarity above which a candidate is a duplicate. |
 | `memory.autocapture.dedup.scanLimit` | `100` | Recent memories compared during dedup. |
 | `memory.consolidation.enabled` | `true` | Run the consolidation judge after capture. |

@@ -1381,7 +1381,7 @@ public final class MemoryAutoCapture {
      * Parse the extractor's raw output into candidates, from the reply's last
      * {@code {"memories":[...]}} object or its last bare array ({@link ReplyJson}); returns an
      * empty list on any malformed/non-JSON output (capture nothing this turn). A reply cut off
-     * before its array of rows closed is one, and loses its complete rows too. A malformed row
+     * inside its array of rows keeps the complete ones, and one warning says so. A malformed row
      * is dropped alone, and one warning counts them.
      */
     public static List<Candidate> parseCandidates(@Nullable String raw) {
@@ -1392,16 +1392,28 @@ public final class MemoryAutoCapture {
         var out = new ArrayList<Candidate>();
         if (raw == null || raw.isBlank()) return out;
         try {
-            var arr = candidateRows(raw);
-            if (arr == null) return out;
+            var rows = memoriesOfLastObject(raw);
+            boolean cutOff = false;
+            if (rows == null) {
+                rows = ReplyJson.cutOffRows(raw, KEY_MEMORIES).orElse(null);
+                cutOff = rows != null;
+            }
+            // After the cut-off list: a draft before it, or objects its half-written row holds, are no rows.
+            if (rows == null) rows = lastBareRows(raw);
+            if (rows == null) return out;
             var faults = new ArrayList<String>();
-            for (var el : arr) {
+            for (var el : rows) {
                 var fault = addCandidate(el, out);
                 if (fault != null) faults.add(fault);
             }
             if (!faults.isEmpty()) {
                 EventLogger.warn(EVENT_CATEGORY, agentName, null, "Dropped %d malformed extractor row(s) (%s)"
                         .formatted(faults.size(), String.join(", ", new TreeSet<>(faults))));
+            }
+            if (cutOff) {
+                EventLogger.warn(EVENT_CATEGORY, agentName, null, ("The extractor's reply ends inside its list of "
+                        + "memories: kept its %d complete row(s). memory.autocapture.maxTokens cuts off a longer reply.")
+                        .formatted(out.size()));
             }
         } catch (Exception _) {
             return new ArrayList<>();
@@ -1441,15 +1453,14 @@ public final class MemoryAutoCapture {
         }
     }
 
-    /**
-     * The extractor's rows: the last object carrying {@code memories}, else the last bare array, if it holds an
-     * object. One that holds none is a footnote, or the {@code questions} array a cut-off reply last completed.
-     */
-    private static @Nullable JsonArray candidateRows(String raw) {
+    private static @Nullable JsonArray memoriesOfLastObject(String raw) {
         var object = ReplyJson.lenientObject(raw).orElse(null);
-        if (object != null && object.has(KEY_MEMORIES) && object.get(KEY_MEMORIES).isJsonArray()) {
-            return object.getAsJsonArray(KEY_MEMORIES);
-        }
+        if (object == null || !object.has(KEY_MEMORIES) || !object.get(KEY_MEMORIES).isJsonArray()) return null;
+        return object.getAsJsonArray(KEY_MEMORIES);
+    }
+
+    /** The last bare array, if it holds an object: one that holds none is a footnote. */
+    private static @Nullable JsonArray lastBareRows(String raw) {
         return ReplyJson.lenientArray(raw)
                 .filter(rows -> rows.asList().stream().anyMatch(JsonElement::isJsonObject)).orElse(null);
     }
@@ -1522,8 +1533,9 @@ public final class MemoryAutoCapture {
     /**
      * Parse the consolidation judge's output into {@code survivor index →
      * superseded shortlist indices} (JCLAW-525), from the reply's last JSON object;
-     * out-of-range and duplicate indices are dropped; any malformed output
-     * yields no supersessions (fail-open, the capture stores append-only).
+     * out-of-range and duplicate indices are dropped, a malformed entry is
+     * dropped alone, and a reply that holds no such list yields no
+     * supersessions (fail-open, the capture stores append-only).
      * Public because the test tree compiles into the default package.
      */
     public static Map<Integer, List<Integer>> parseSupersessions(@Nullable String raw, int newCount, int existingCount) {
@@ -1546,25 +1558,28 @@ public final class MemoryAutoCapture {
     /**
      * Validate one judge entry and record it. Guards mirror the JCLAW-525
      * contract: non-object entries, missing/mis-typed fields, and
-     * out-of-range indices are dropped; duplicate old-indices collapse. A
-     * parse throw propagates to {@code parseSupersessions}' catch, which
-     * discards the whole batch (fail-open).
+     * out-of-range indices are dropped; duplicate old-indices collapse. An
+     * index that is no number drops the whole entry.
      */
     private static void addSupersessionIfValid(JsonElement el, int newCount, int existingCount,
             Map<Integer, List<Integer>> out) {
         if (!el.isJsonObject()) return;
         var o = el.getAsJsonObject();
         if (!o.has(KEY_NEW) || !o.has(KEY_OLD) || !o.get(KEY_OLD).isJsonArray()) return;
-        int newIdx = o.get(KEY_NEW).getAsInt();
-        if (newIdx < 0 || newIdx >= newCount) return;
+        int newIdx;
         var olds = new ArrayList<Integer>();
-        for (var oldEl : o.getAsJsonArray(KEY_OLD)) {
-            int oldIdx = oldEl.getAsInt();
-            if (oldIdx >= 0 && oldIdx < existingCount && !olds.contains(oldIdx)) {
-                olds.add(oldIdx);
+        try {
+            newIdx = o.get(KEY_NEW).getAsInt();
+            for (var oldEl : o.getAsJsonArray(KEY_OLD)) {
+                int oldIdx = oldEl.getAsInt();
+                if (oldIdx >= 0 && oldIdx < existingCount && !olds.contains(oldIdx)) {
+                    olds.add(oldIdx);
+                }
             }
+        } catch (IllegalStateException | NumberFormatException | UnsupportedOperationException _) {
+            return;
         }
-        if (!olds.isEmpty()) out.merge(newIdx, olds, (a, _) -> a);
+        if (newIdx >= 0 && newIdx < newCount && !olds.isEmpty()) out.merge(newIdx, olds, (a, _) -> a);
     }
 
     /**

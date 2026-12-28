@@ -18,6 +18,8 @@ import services.WorkspaceFiles;
 import utils.CircuitBreaker;
 
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -133,6 +135,32 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
         var stored = MemoryStoreFactory.get().list(agentId("agent-cap"));
         assertEquals(1, stored.size());
         assertEquals("fact", stored.getFirst().category());
+    }
+
+    @Test
+    void aReplyCutOffByTheLimitStoresItsCompleteMemoriesAndIsLoggedForTheAgent() {
+        var agentKey = agentId("agent-cutoff");
+        var calls = new AtomicInteger();
+        MemoryAutoCapture.Extractor extractor = _ -> {
+            calls.incrementAndGet();
+            return """
+                    {"memories":[
+                     {"text":"The staging cluster runs nightly builds","category":"fact","importance":0.6},
+                     {"text":"The payroll job runs on Fridays","category":"fact","importance":0.6},
+                     {"text":"The backup server is in the Ospr""";
+        };
+
+        var warnings = EventLogger.captureForTest(() -> MemoryAutoCapture.capture(agentKey, "agent-cutoff",
+                        "Staging builds nightly, payroll runs on Fridays, and the backup server is in the Osprey room",
+                        "Noted.", extractor, freshBreaker())).stream()
+                .filter(e -> e.level().equals("WARN")).toList();
+
+        assertEquals(Set.of("The staging cluster runs nightly builds", "The payroll job runs on Fridays"),
+                MemoryStoreFactory.get().list(agentKey).stream().map(MemoryEntry::text).collect(Collectors.toUnmodifiableSet()));
+        assertEquals(List.of("agent-cutoff"), warnings.stream().map(EventLogger.Captured::agentId).toList());
+        assertEquals("The extractor's reply ends inside its list of memories: kept its 2 complete row(s). "
+                + "memory.autocapture.maxTokens cuts off a longer reply.", warnings.getFirst().message());
+        assertEquals(1, calls.get(), "the reply is read as it is, never asked for again");
     }
 
     @Test

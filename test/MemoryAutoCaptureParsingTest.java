@@ -6,6 +6,7 @@ import play.test.UnitTest;
 import services.EventLogger;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -83,6 +84,17 @@ class MemoryAutoCaptureParsingTest extends UnitTest {
                         + "]}", 2, 3);
         assertEquals(1, map.size(), "only the valid entry survives");
         assertEquals(List.of(2), map.get(1));
+    }
+
+    @Test
+    void aMalformedSupersessionEntryDropsOnlyItself() {
+        for (var malformed : List.of("{\"new\":\"first\",\"old\":[0]}", "{\"new\":{},\"old\":[0]}", "{\"new\":[],\"old\":[0]}",
+                "{\"new\":null,\"old\":[0]}", "{\"new\":0,\"old\":[1,\"second\"]}", "{\"new\":0,\"old\":[1,null]}")) {
+            assertEquals(Map.of(1, List.of(2)), MemoryAutoCapture.parseSupersessions(
+                    "{\"supersessions\":[" + malformed + ",{\"new\":1,\"old\":[2]}]}", 2, 3), malformed);
+            assertEquals(Map.of(1, List.of(2)), MemoryAutoCapture.parseSupersessions(
+                    "{\"supersessions\":[{\"new\":1,\"old\":[2]}," + malformed + "]}", 2, 3), malformed);
+        }
     }
 
     @Test
@@ -234,17 +246,67 @@ class MemoryAutoCaptureParsingTest extends UnitTest {
 
     @Test
     void aReplyMalformedAsAWholeYieldsNothingAndCountsNoRows() {
-        var row = "{\"text\":\"a\",\"category\":\"fact\",\"questions\":[\"q1\",\"q2\"]}";
         for (var reply : List.of(
                 "not json at all",
                 "Nothing to keep [1].",
-                "{\"memories\":[" + row + "," + row,
-                "{\"memories\":[" + row + ",{\"text\":\"b\",\"cat",
-                // The last array it completes is a row's questions, not the rows.
-                "{\"memories\":[" + row + ",{\"text\":\"b\",\"questions\":[\"q1\",\"q2\"]")) {
+                // Cut off, but not inside a list of rows.
+                "I went through [the notes and",
+                "{\"mem",
+                "{\"memories\":{\"text\":\"a\"},\"other",
+                "{\"questions\":[{\"text\":\"a\"},{\"te",
+                "{\"rejected_memories\":[{\"text\":\"a\"},{\"te")) {
             assertEquals(List.of(), MemoryAutoCapture.parseCandidates(reply), reply);
             assertEquals(List.of(), warnings(reply), reply);
         }
+    }
+
+    @Test
+    void aReplyCutOffInsideItsRowsKeepsTheCompleteOnesAndSaysSoOnce() {
+        var rows = "{\"text\":\"a secret\",\"category\":\"preference\",\"questions\":[\"q1\",\"q2\"]},{\"text\":\"another\"}";
+        for (var cut : List.of(
+                "",
+                ",",
+                ",{",
+                ",{\"text\":\"half a sec",
+                ",{\"text\":\"b\",\"cat",
+                // The last array it completes is a row's questions, not the rows.
+                ",{\"text\":\"b\",\"questions\":[\"q1\",\"q2\"]",
+                ",{\"text\":\"b\",\"questions\":[\"q1\",\"q",
+                // Nor are objects a row holds, which the prompt never asks for.
+                ",{\"text\":\"b\",\"questions\":[{\"text\":\"what is b?\"}],\"cat")) {
+            for (var list : List.of("{\"memories\":[", "{\"ownerName\":\"Pia\",\"memories\":[", "```json\n{\"memories\": [\n",
+                    "Draft [{\"text\":\"d\"}]</think>{\"memories\":[", "[", "Draft [{\"text\":\"d\"}]</think>[")) {
+                var reply = list + rows + cut;
+
+                var candidates = MemoryAutoCapture.parseCandidates(reply);
+
+                assertEquals(List.of("a secret", "another"), texts(candidates), reply);
+                assertEquals(MemoryCategory.PREFERENCE.label, candidates.getFirst().category(), reply);
+                assertEquals("q1\nq2", candidates.getFirst().retrievalKey(), reply);
+                assertEquals(List.of(cutOffWarning(2)), warnings(reply), reply);
+            }
+        }
+    }
+
+    @Test
+    void aReplyCutOffBeforeItsFirstRowEndsKeepsNoneAndSaysSo() {
+        for (var reply : List.of("{\"memories\":[", "{\"memories\":[{\"text\":\"half a sec", "[{\"text\":\"half a sec")) {
+            assertEquals(List.of(), MemoryAutoCapture.parseCandidates(reply), reply);
+            assertEquals(List.of(cutOffWarning(0)), warnings(reply), reply);
+        }
+    }
+
+    @Test
+    void aMalformedRowOfACutOffReplyIsDroppedAndCountedAsInAWholeOne() {
+        var reply = "{\"memories\":[{\"text\":[\"x\",\"y\"]},{\"text\":\"says \"hi\" daily\"},{\"text\":\"b\"},{\"text\":\"half";
+
+        assertEquals(List.of("b"), texts(MemoryAutoCapture.parseCandidates(reply)));
+        assertEquals(List.of("Dropped 2 malformed extractor row(s) (not an object, unreadable)", cutOffWarning(1)), warnings(reply));
+    }
+
+    private static String cutOffWarning(int kept) {
+        return "The extractor's reply ends inside its list of memories: kept its " + kept
+                + " complete row(s). memory.autocapture.maxTokens cuts off a longer reply.";
     }
 
     @Test

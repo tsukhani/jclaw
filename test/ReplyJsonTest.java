@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 
 /** JCLAW-1281: the one extractor every caller reads a model reply's JSON through. */
@@ -125,6 +126,36 @@ class ReplyJsonTest extends UnitTest {
     void aValueCutOffBeforeItClosesIsNotFound() {
         findsNothing("reasoning…</think>{\"text\": \"Lis");
         findsNothing("[2, 0, ");
+    }
+
+    private static String cutOffRows(String reply) {
+        return ReplyJson.cutOffRows(reply, "rows").map(Object::toString).orElse("none");
+    }
+
+    @Test
+    void theCompleteObjectsOfTheArrayAReplyBreaksOffInsideAreFound() {
+        assertEquals("[{\"a\":1},{\"a\":[2,{\"b\":3}]}]", cutOffRows("{\"rows\":[{\"a\":1},{\"a\":[2,{\"b\":3}]},{\"a\":[4,{\"b\":5}"));
+        assertEquals("[{\"a\":\"x]}\"}]", cutOffRows("{\"rows\" : [ {\"a\":\"x]}\"}, {\"a\":\"y]}"));
+        assertEquals("[{\"a\":1}]", cutOffRows("{rows:[{a:1},{a"));
+        assertEquals("[{\"a\":1}]", cutOffRows("{'rows':[{'a':1},"));
+        assertEquals("[{\"a\":1}]", cutOffRows("[{\"a\":1},{\"a"));
+        assertEquals("[{\"a\":1}]", cutOffRows("Set {b, then: {\"rows\":[{\"a\":1},{\"a"));
+        assertEquals("[]", cutOffRows("{\"rows\":["));
+    }
+
+    @Test
+    void aRowOfACutOffArrayThatDoesNotParseIsGivenAsItsText() {
+        assertEquals("[[2],\"{\\\"a\\\" \\\"b\\\"}\",{\"a\":1}]", cutOffRows("{\"rows\":[1,\"x\",[2],{\"a\" \"b\"},{\"a\":1},{\"a"));
+    }
+
+    @Test
+    void aReplyThatBreaksOffAnywhereElseHasNoCutOffRows() {
+        for (var reply : List.of("", "no JSON", "{\"rows\":[{\"a\":1}]}", "{\"rows\":[{\"a\":1}]", "{\"other\":[{\"a\":1},{\"a",
+                "{\"arrows\":[{\"a\":1},{\"a", "{arrows:[{a:1},{a", "{'arrows':[{'a':1},",
+                "I read [the notes and", "{\"rows\":{\"a\":[1,", "{\"ro")) {
+            assertEquals("none", cutOffRows(reply), reply);
+        }
+        assertEquals(Optional.empty(), ReplyJson.cutOffRows(null, "rows"));
     }
 
     @Test
