@@ -258,6 +258,98 @@ class McpStdioTransportTest extends UnitTest {
         }
     }
 
+    @Test
+    void closeStopsWhatAnIdleServerThatIgnoresTheEndOfItsInputStarted() throws Exception {
+        var sleep = "sleep 300." + System.nanoTime();
+        try (var idle = new McpStdioTransport("idle-parent", List.of("/bin/sh", "-c", sleep + "\ntrue"), Map.of())) {
+            try {
+                idle.start(received::add, error::set);
+                // The shell's own command line holds the sleep's text, so two processes are the shell and its child.
+                AwaitFixture.await().untilAsserted(() -> assertEquals(2, running(sleep).count(), "the shell and its sleep"));
+
+                assertTimeoutPreemptively(Duration.ofSeconds(10), idle::close);
+
+                AwaitFixture.await().untilAsserted(() -> assertEquals(0, running(sleep).count(), "processes left behind"));
+            } finally {
+                running(sleep).forEach(ProcessHandle::destroyForcibly);
+            }
+        }
+    }
+
+    @Test
+    void closeLetsAServerBehindALauncherFinishStopping() throws Exception {
+        var stopped = Files.createTempFile("mcp-stopped-", ".txt");
+        try {
+            closeBehindALauncher("trap 'sleep 0.3; echo stopped >\"" + stopped + "\"; exit' TERM");
+            assertEquals("stopped\n", Files.readString(stopped));
+        } finally {
+            Files.deleteIfExists(stopped);
+        }
+    }
+
+    @Test
+    void closeKillsAServerBehindALauncherThatIgnoresTheSignalToStop() throws Exception {
+        closeBehindALauncher("trap '' TERM");
+    }
+
+    /** Closes a transport whose server is a shell's child that runs {@code trap}, and asserts that neither is left. */
+    private void closeBehindALauncher(String trap) throws Exception {
+        var marker = "launched-" + UUID.randomUUID();
+        var server = """
+                # %s
+                %s
+                echo '{"jsonrpc":"2.0","method":"ready"}'
+                while :; do sleep 0.1; done
+                """.formatted(marker, trap);
+        var command = List.of("/bin/sh", "-c", "/bin/sh -c \"$0\"\ntrue", server);
+        try (var launched = new McpStdioTransport("launched", command, Map.of())) {
+            try {
+                var ready = new CountDownLatch(1);
+                launched.start(_ -> ready.countDown(), error::set);
+                assertTrue(ready.await(10, TimeUnit.SECONDS), "the server never started");
+
+                assertTimeoutPreemptively(Duration.ofSeconds(10), launched::close);
+
+                AwaitFixture.await().untilAsserted(() -> assertEquals(0, running(marker).count(), "processes left behind"));
+            } finally {
+                running(marker).forEach(ProcessHandle::destroyForcibly);
+            }
+        }
+    }
+
+    /** The sleep has left the server's process tree and holds the pipe, so the write under way outlasts the close. */
+    @Test
+    void aSendAfterCloseIsRefusedWhileAnEarlierMessageIsStillBeingWritten() throws Exception {
+        var sleep = "sleep 300." + System.nanoTime();
+        var script = """
+                exec 3<&0
+                (%s &)
+                dd bs=1 count=1 >/dev/null 2>&1
+                echo '{"jsonrpc":"2.0","method":"reading"}'
+                exec %s
+                """.formatted(sleep, sleep);
+        try (var stuck = new McpStdioTransport("stuck", List.of("/bin/sh", "-c", script), Map.of())) {
+            CompletableFuture<IOException> writing = null;
+            try {
+                var reading = new CountDownLatch(1);
+                stuck.start(_ -> reading.countDown(), error::set);
+                var message = new JsonRpc.Notification("long", Map.of("text", "x".repeat(1_000_000)));
+                writing = CompletableFuture.supplyAsync(() -> assertThrows(IOException.class, () -> stuck.send(message)),
+                        send -> Thread.ofPlatform().daemon(true).start(send));
+                assertTrue(reading.await(10, TimeUnit.SECONDS), "the server never got the message's first byte");
+                assertTimeoutPreemptively(Duration.ofSeconds(10), stuck::close);
+                assertFalse(writing.isDone(), "the write must still be under way");
+
+                var refused = assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertThrows(IOException.class,
+                        () -> stuck.send(new JsonRpc.Notification("late", null))), "a late send waited for the write");
+                assertEquals("transport closed", refused.getMessage());
+            } finally {
+                running(sleep).forEach(ProcessHandle::destroyForcibly);
+            }
+            writing.get(10, TimeUnit.SECONDS);
+        }
+    }
+
     private static Stream<ProcessHandle> running(String command) {
         return ProcessHandle.allProcesses().filter(p -> p.info().commandLine().orElse("").contains(command));
     }

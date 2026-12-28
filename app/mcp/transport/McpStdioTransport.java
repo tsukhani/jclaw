@@ -55,6 +55,9 @@ public final class McpStdioTransport implements McpTransport {
     private static final int STDERR_TAIL_LINES = 64;
     /** How long a closed stdout or a failed write waits for the rest of stderr and the exit status to report them. */
     private static final long EOF_SETTLE_MILLIS = 2_000;
+    /** How long a close lets the server, and what it started, exit on the signal to stop before it kills them. */
+    private static final Duration STOP_GRACE = Duration.ofSeconds(2);
+    private static final Duration STOP_POLL = Duration.ofMillis(2);
     private static final String EOF = "stdio EOF";
     private static final String CATEGORY_PROTOCOL = "MCP_PROTOCOL";
 
@@ -131,11 +134,14 @@ public final class McpStdioTransport implements McpTransport {
 
     @Override
     public void send(JsonRpc.Message msg) throws IOException {
+        // Also ahead of the lock: a write under way when the transport closed can keep it for good, if a process that
+        // left the server's tree holds the pipe.
+        refuseIfClosed();
         IOException failed;
         sendLock.lock();
         try {
             var out = stdin;
-            if (closed) throw new IOException(Objects.requireNonNullElse(reported, "transport closed"));
+            refuseIfClosed();
             if (out == null) throw new IOException("transport not started");
             failed = write(out, msg);
         } finally {
@@ -143,6 +149,10 @@ public final class McpStdioTransport implements McpTransport {
         }
         // Out of sendLock: the wait for the exit can take the whole settle window.
         if (failed != null) throw exitReportOr(failed);
+    }
+
+    private void refuseIfClosed() throws IOException {
+        if (closed) throw new IOException(Objects.requireNonNullElse(reported, "transport closed"));
     }
 
     private static @Nullable IOException write(BufferedWriter out, JsonRpc.Message msg) {
@@ -188,33 +198,25 @@ public final class McpStdioTransport implements McpTransport {
     @Override
     public void close() {
         closed = true;
+        var p = process;
+        // Listed before the input closes: what a server started is out of its handle's reach once it exits. An exited
+        // server is not asked, since its pid may by now be another process's.
+        var doomed = p != null && p.isAlive()
+                ? Stream.concat(Stream.of(p.toHandle()), p.descendants()).toList() : List.<ProcessHandle>of();
         // Close stdin first so the subprocess sees EOF on its input and a
         // well-behaved server can exit cleanly. Then destroy the process BEFORE
         // closing stdout (JCLAW-439): the readLoop is blocked in a
         // non-interruptible read that only the subprocess's end of the pipe
         // closing returns; closing stdout first stalled ShutdownJob's full 15s
         // on any MCP server that doesn't exit on stdin EOF.
-        boolean sawEof = closeInput();
-        var p = process;
-        if (p != null) {
-            // The write that kept the input open ends only once nothing holds the pipe, so a server that saw no EOF is
-            // stopped with what it started: under bwrap, the server is itself a child of p.
-            var doomed = Stream.concat(Stream.of(p.toHandle()), sawEof ? Stream.empty() : p.descendants()).toList();
-            // Through the handles: Process.destroy closes stdin as well, and so waits for that write (JF-1625).
-            doomed.forEach(ProcessHandle::destroy);
-            try {
-                p.waitFor(Duration.ofSeconds(2));
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-            }
-            doomed.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
-        }
+        closeInput();
+        stop(doomed);
         try { if (stdout != null) stdout.close(); } catch (IOException _) { /* best effort */ }
     }
 
-    /** False when a message is still being written, since closing waits for it, for good if the server stopped reading. */
-    private boolean closeInput() {
-        if (!sendLock.tryLock()) return false;
+    /** Leaves the input open while a message is being written: closing waits for that, for good if the server stopped reading. */
+    private void closeInput() {
+        if (!sendLock.tryLock()) return;
         try {
             if (stdin != null) stdin.close();
         } catch (IOException _) {
@@ -222,7 +224,22 @@ public final class McpStdioTransport implements McpTransport {
         } finally {
             sendLock.unlock();
         }
-        return true;
+    }
+
+    /** Stops a server's whole tree: behind a launcher, such as npx or the Linux sandbox's bwrap, the server is a child of it. */
+    private static void stop(List<ProcessHandle> tree) {
+        // Through the handles: Process.destroy closes stdin as well, and so waits for a write under way (JF-1625).
+        tree.forEach(ProcessHandle::destroy);
+        long deadline = System.nanoTime() + STOP_GRACE.toNanos();
+        try {
+            // Looked at, not awaited through onExit, which reports a process the JVM did not start itself 0.3 s late.
+            while (tree.stream().anyMatch(ProcessHandle::isAlive) && System.nanoTime() < deadline) {
+                Thread.sleep(STOP_POLL);
+            }
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
+        tree.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
     }
 
     // S1141: outer try catches IOException (terminates the loop); inner try
