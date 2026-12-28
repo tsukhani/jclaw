@@ -165,7 +165,7 @@ The transitions, one by one:
 
 | Icon             | Appears when                                              | Effect                                                                                |
 |------------------|-----------------------------------------------------------|---------------------------------------------------------------------------------------|
-| ▶ Run once       | Recurring and live (`PENDING` or `ACTIVE`), no fire in flight | Fires immediately; the next scheduled run is unchanged. If the last fire is still sending its output, the new one starts as soon as it finishes. Greyed out while paused. A paused task's fire body is skipped, so running it would do nothing. |
+| ▶ Run once       | Recurring and live (`PENDING` or `ACTIVE`), no fire in flight | Fires immediately. A cron task's next scheduled run is unchanged; an interval starts again from this run. If the last fire is still sending its output, the new one starts as soon as it finishes. Greyed out while paused. A paused task's fire body is skipped, so running it would do nothing. |
 | ⏹ Cancel running fire | Recurring with a fire in flight                      | Stops that fire at the next safe point; the schedule is untouched.                    |
 | ⏸ Pause          | Any live task (`PENDING` or `ACTIVE`), recurring or one-off   | A toggle, not a one-way action: click to suspend the schedule, click again to resume. It stays a pause icon and lights amber while engaged, and the row's status reads `PAUSED`. On a one-off it is the reversible alternative to **Cancel**. |
 | 🚫 Cancel        | One-off with status `PENDING`                             | Stops it firing. The row is kept; **Re-enable** or `runNow` revives it.               |

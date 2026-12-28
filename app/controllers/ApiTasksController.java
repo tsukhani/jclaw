@@ -827,6 +827,7 @@ public class ApiTasksController extends Controller {
             TaskSchedulingService.forceRemoveStaleRow(task.id);
         }
         TaskSchedulingService.runNow(task.id);
+        if (task.paused) response.setHeader(RequestPrincipal.AGENT_NOTE_HEADER, TaskRunReports.pausedNote(task.name));
         // /retry is operator-initiated re-firing — same intent as /run from
         // the audit timeline's POV. The mechanical distinction (resets
         // retryCount/lastError, FAILED/LOST-only guard) is internal; the

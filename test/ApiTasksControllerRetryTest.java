@@ -1,4 +1,5 @@
 import com.google.gson.JsonParser;
+import controllers.RequestPrincipal;
 import models.Task;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -157,6 +158,21 @@ class ApiTasksControllerRetryTest extends FunctionalTest {
     void retryOfALostOneShotStillFiringHereLeavesItToThatFire() throws Exception {
         var taskId = seedTask(seedAgent(), "live-retry", "now");
         assertALostTaskStillFiringHereIsLeftToThatFire(stub, taskId, "/api/tasks/" + taskId + "/retry");
+    }
+
+    @Test
+    void retryOfAPausedTaskSaysNothingRunsUntilItIsResumed() {
+        var taskId = seedTask(seedAgent(), "held-retry", YEARLY);
+        mutateAndCommit(taskId, t -> {
+            t.status = Task.Status.FAILED;
+            t.paused = true;
+        });
+
+        var resp = POST("/api/tasks/" + taskId + "/retry", "application/json", "");
+
+        assertIsOk(resp);
+        assertEquals("Task 'held-retry' is paused, so nothing runs until it is resumed.",
+                resp.getHeader(RequestPrincipal.AGENT_NOTE_HEADER));
     }
 
     @Test
