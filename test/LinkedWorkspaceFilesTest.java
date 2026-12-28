@@ -6,11 +6,14 @@ import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
+import services.KeptSkillFiles;
 import services.WorkspaceFiles;
+import services.database.DatabaseService;
 import tools.HarnessSandbox;
 
 import java.io.IOException;
@@ -225,6 +228,45 @@ class LinkedWorkspaceFilesTest extends TransactionalUnitTest {
                         LinkedWorkspaceFixture.into(links.link(Agent.MAIN_AGENT_NAME, behind), hidden), behind);
             }
         }
+    }
+
+    /** Where the operator keeps the backups, or what skill updates took out of a skill, among the workspaces. */
+    @Test
+    void aLinkIntoABackupOrKeptFilesFolderAmongTheWorkspacesIsRefusedToEveryAgent() throws IOException {
+        var backups = Files.createDirectories(workspace("operators/backups"));
+        var kept = Files.createDirectories(workspace("operators/kept"));
+        var savedKept = Play.configuration.getProperty(KeptSkillFiles.ROOT_PROPERTY);
+        DatabaseService.backupsDirForTest = backups;
+        Play.configuration.setProperty(KeptSkillFiles.ROOT_PROPERTY, kept.toString());
+        try {
+            for (var sandbox : List.of("false", "true")) {
+                ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, sandbox);
+                for (var hidden : List.of(backups, kept)) {
+                    var behind = holdingAKey(hidden.resolve("vault"));
+                    for (var agent : List.of(custom, LinkedWorkspaceFixture.main())) {
+                        var link = links.link(agent.name, behind);
+                        assertRefused(agent, LinkedWorkspaceFixture.into(link, hidden), behind);
+                        Files.delete(link);
+                    }
+                }
+            }
+        } finally {
+            DatabaseService.backupsDirForTest = null;
+            Play.configuration.setProperty(KeptSkillFiles.ROOT_PROPERTY, savedKept);
+        }
+    }
+
+    @Test
+    void anOrdinaryFolderClosesToBothAgentsOnceASecondOnesWorkspaceLinksThere() throws IOException {
+        var other = LinkedWorkspaceFixture.custom("jf1568-other");
+        var shared = holdingAKey(workspace("projects/shared"));
+        var first = links.link(AGENT, shared);
+        assertReadsWritesListsAndSearches(custom, shared);
+
+        var second = links.link(other.name, shared);
+
+        assertRefused(custom, LinkedWorkspaceFixture.intoAnothers(first, shared, other.name), shared);
+        assertRefused(other, LinkedWorkspaceFixture.intoAnothers(second, shared, AGENT), shared);
     }
 
     @Test

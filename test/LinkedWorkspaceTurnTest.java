@@ -43,6 +43,7 @@ import slash.Commands;
 import tools.HarnessSandbox;
 import tools.ShellExecTool;
 import utils.AppClock;
+import utils.CircuitBreakers;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -100,6 +101,9 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
     @AfterEach
     void putBack() throws IOException {
         if (llmServer != null) llmServer.stop(0);
+        for (var key : List.of("baseUrl", "apiKey", "models")) ConfigService.delete("provider." + provider + "." + key);
+        ProviderRegistry.refresh();
+        CircuitBreakers.remove(provider);
         links.close();
         ShellSandboxDefaults.reset();
         SkillLoader.clearCache();

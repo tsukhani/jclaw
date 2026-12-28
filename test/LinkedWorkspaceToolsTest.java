@@ -188,6 +188,11 @@ class LinkedWorkspaceToolsTest extends TransactionalUnitTest {
 
             assertEquals(0, provider.getRequestCount());
             assertEquals(0, VideoGenerationJob.count());
+        } finally {
+            for (var key : List.of("provider.replicate.baseUrl", "provider.replicate.apiKey", "imagegen.provider",
+                    "videogen.provider")) {
+                ConfigService.delete(key);
+            }
         }
     }
 
