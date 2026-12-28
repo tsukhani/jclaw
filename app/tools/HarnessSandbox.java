@@ -174,7 +174,7 @@ public final class HarnessSandbox {
 
     private static final String BWRAP = "bwrap";
     /** What ends a refusal of a workspace a link leads elsewhere: what the operator changes. */
-    private static final String REPLACE_THE_LINK = ". Replace the link with a real folder";
+    public static final String REPLACE_THE_LINK = ". Replace the link with a real folder";
     private static final String SANDBOX_EXEC = "sandbox-exec";
     private static final String UNSHARE_USER = "--unshare-user";
 

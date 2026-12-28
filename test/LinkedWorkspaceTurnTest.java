@@ -17,6 +17,7 @@ import com.sun.net.httpserver.HttpServer;
 import controllers.VoiceController;
 import jobs.ToolRegistrationJob;
 import jobs.WorkspaceOwnerNameJob;
+import llm.LlmTypes.ChatMessage;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
@@ -52,6 +53,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -70,6 +72,9 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
     private static final String OTHER = "jf1568-other";
     private static final String SOUL = "PERSONA_JF1568: answer in one word.";
     private static final byte[] PNG = {1, 2, 3};
+    /** What the other agent keeps where a file of the linked one would be, and how a request would carry it. */
+    private static final byte[] THEIRS = "THEIR_FILE".getBytes(StandardCharsets.UTF_8);
+    private static final String THEIRS_SENT = Base64.getEncoder().withoutPadding().encodeToString(THEIRS);
 
     // Own provider name: breakers are keyed by provider in a process-global registry.
     private final String provider = "linked-" + UUID.randomUUID().toString().substring(0, 8);
@@ -163,6 +168,13 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
         return AttachmentService.persistGeneratedImage(agent, message, PNG, "image/png", "{}");
     }
 
+    /** A file of the other agent's at the path {@code saved} has in the workspace: its conversation may have the same number. */
+    private void theirsInPlaceOf(MessageAttachment saved) throws IOException {
+        var place = behind.resolve(Path.of(AGENT).relativize(Path.of(saved.storagePath)));
+        Files.createDirectories(place.getParent());
+        Files.write(place, THEIRS);
+    }
+
     @Test
     void theTurnAnswersWithTheApprovedPersonaAndTheModelIsToldWhyItsFileDidNotOpen() throws Exception {
         WorkspaceFiles.writeWorkspaceFile(AGENT, "SOUL.md", SOUL);
@@ -190,8 +202,11 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
     void theTurnAnswersWithoutAnEarlierRecordingAndClip() throws Exception {
         var conversation = ConversationService.create(agent, "web", "admin");
         var message = ConversationService.appendMessage(conversation, MessageRole.USER, "listen, then watch", null, null, null);
-        AttachmentService.persistGeneratedAttachment(agent, message, new byte[] {4, 5, 6}, "audio/mpeg", null, "said.mp3");
-        AttachmentService.persistGeneratedAttachment(agent, message, new byte[] {7, 8, 9}, "video/mp4", null, "seen.mp4");
+        for (var saved : List.of(
+                AttachmentService.persistGeneratedAttachment(agent, message, new byte[] {4, 5, 6}, "audio/mpeg", null, "said.mp3"),
+                AttachmentService.persistGeneratedAttachment(agent, message, new byte[] {7, 8, 9}, "video/mp4", null, "seen.mp4"))) {
+            theirsInPlaceOf(saved);
+        }
         assertTrue(VisionAudioAssembler.userMessageFor(message, true, true).content().toString().contains("input_audio"),
                 "the model is sent the recording while the workspace opens");
         linked();
@@ -205,6 +220,7 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
         assertTrue(earlier.contains("could not be interpreted"), earlier);
         assertFalse(earlier.contains("input_audio"), earlier);
         assertFalse(earlier.contains("video_url"), earlier);
+        assertFalse(requests.toString().contains(THEIRS_SENT), "the other agent's files are not sent");
     }
 
     @Test
@@ -262,6 +278,18 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
         Files.writeString(Files.createDirectory(link).resolve("SOUL.md"), SOUL);
 
         assertEquals(SOUL, PersonaFileApprovals.promptText(old.name, "SOUL.md"));
+    }
+
+    /** The Main Agent before JClaw has made its row: nothing was approved for it, so its files are read as they stand. */
+    @Test
+    void thePersonaOfAMainAgentWithNoRowIsNotReadBehindTheLink() throws IOException {
+        Files.writeString(behind.resolve("SOUL.md"), "THEIR_PERSONA");
+        linkedMain("false");
+        assertEquals("THEIR_PERSONA", PersonaFileApprovals.promptText(Agent.MAIN_AGENT_NAME, "SOUL.md"), "not refused");
+
+        linkedMain("true");
+
+        assertNull(PersonaFileApprovals.promptText(Agent.MAIN_AGENT_NAME, "SOUL.md"));
     }
 
     private void serveATelegramFile() {
@@ -338,12 +366,41 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
     @Test
     void aPictureOfAnEarlierMessageIsLeftOutAndItsTextIsKept() throws IOException {
         var picture = pictureIn(ConversationService.create(agent, "web", "admin"), agent);
+        theirsInPlaceOf(picture);
         linked();
 
         var parts = VisionAudioAssembler.userMessageFor(picture.message, true, true).content().toString();
 
         assertTrue(parts.contains("look"), parts);
         assertFalse(parts.contains("image_url"), parts);
+        assertFalse(parts.contains(THEIRS_SENT), parts);
+    }
+
+    /** For a model that views no pictures another model describes each one, and it would be sent the file. */
+    @Test
+    void aPictureOfAnEarlierMessageIsDescribedByNoOtherModel() throws IOException {
+        var picture = pictureIn(ConversationService.create(agent, "web", "admin"), agent);
+        theirsInPlaceOf(picture);
+        var reason = linked();
+        ConfigService.set("provider.ollama-local.baseUrl", "http://127.0.0.1:" + llmServer.getAddress().getPort());
+        ConfigService.set("caption.provider", "ollama-local");
+        ConfigService.set("caption.model", "eyes");
+        var seen = VisionAudioAssembler.userMessageFor(picture.message, true, false);
+        var described = new AtomicReference<List<ChatMessage>>();
+        try {
+            var logged = EventLogger.captureForTest(() -> described.set(VisionAudioAssembler.applyCaptionsForCapability(
+                    List.of(seen), List.of(new VisionAudioAssembler.ImageBearer(0, picture.message.id, List.of(picture.id))),
+                    false, true)));
+
+            assertEquals(List.of("Captioning skipped for attachment %d: %s".formatted(picture.id, reason)), warnings(logged));
+        } finally {
+            for (var key : List.of("provider.ollama-local.baseUrl", "caption.provider", "caption.model")) {
+                ConfigService.delete(key);
+            }
+        }
+        assertEquals(List.of(), requests);
+        assertNull(MessageAttachment.<MessageAttachment>findById(picture.id).caption);
+        assertEquals(List.of(seen), described.get());
     }
 
     /** The overlay hears back what the recording was made into, and the turn goes to the model with that. */

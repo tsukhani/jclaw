@@ -356,7 +356,7 @@ class LinkedWorkspaceDeleteRenameTest extends FunctionalTest {
 
         var refused = assertThrows(SecurityException.class, () -> agent(LINKED));
 
-        assertEquals("Agent name '" + LINKED + "' resolves outside the workspace root", refused.getMessage());
+        assertEquals(LinkedWorkspaceFixture.outOrNowhere(workspaces.resolve(LINKED)), refused.getMessage());
         assertNull(Tx.run(() -> Agent.findByName(LINKED)));
         assertEquals(before, filesUnder(base));
     }

@@ -100,6 +100,11 @@ final class LinkedWorkspaceFixture implements AutoCloseable {
                 + owner + ". Replace the link with a real folder";
     }
 
+    static String outOrNowhere(Path link) {
+        return link + ", the agent's workspace, is a link that leads out of the workspaces folder or nowhere."
+                + " Replace the link with a real folder";
+    }
+
     static String holding(Path link, Path behind, Path hidden) {
         return link + ", the agent's workspace, leads through a link to " + behind + ", and the agent may not read "
                 + hidden + " in it. Replace the link with a real folder";

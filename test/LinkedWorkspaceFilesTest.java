@@ -73,6 +73,12 @@ class LinkedWorkspaceFilesTest extends TransactionalUnitTest {
 
     private void assertRefused(Agent agent, String reason, Path behind) throws IOException {
         var before = LinkedWorkspaceFixture.filesIn(behind);
+        assertEveryCallRefused(agent, reason);
+        assertEquals(before, LinkedWorkspaceFixture.filesIn(behind), "a refused call leaves nothing behind");
+        assertEquals("jf1568-key\n", Files.readString(behind.resolve("key.txt")));
+    }
+
+    private static void assertEveryCallRefused(Agent agent, String reason) {
         for (var call : CALLS) {
             var result = run(call, agent);
 
@@ -86,8 +92,6 @@ class LinkedWorkspaceFilesTest extends TransactionalUnitTest {
                     .getAsJsonObject().getAsJsonObject("error").get("code").getAsString());
         }
         assertSearchAndListingRefused(agent, reason);
-        assertEquals(before, LinkedWorkspaceFixture.filesIn(behind), "a refused call leaves nothing behind");
-        assertEquals("jf1568-key\n", Files.readString(behind.resolve("key.txt")));
     }
 
     /** What the agent page's Workspace panel asks. */
@@ -162,6 +166,19 @@ class LinkedWorkspaceFilesTest extends TransactionalUnitTest {
         Files.delete(workspace(AGENT));
         assertRefused(LinkedWorkspaceFixture.main(), LinkedWorkspaceFixture.holding(
                 links.link(Agent.MAIN_AGENT_NAME, Path.of(".")), all, WorkspaceFiles.skillStagingRoot()), all);
+    }
+
+    /** One that leads out of the workspaces folder is refused whoever's it is, and so is one that leads nowhere. */
+    @Test
+    void aWorkspaceThatIsALinkOutOfTheWorkspacesFolderOrToNothingIsRefused() throws IOException {
+        var outside = holdingAKey(links.folderIn("tmp/test-linked-files"));
+        var gone = workspace("gone");
+        for (var agent : List.of(custom, LinkedWorkspaceFixture.main())) {
+            assertRefused(agent, LinkedWorkspaceFixture.outOrNowhere(links.link(agent.name, outside)), outside);
+
+            assertEveryCallRefused(agent, LinkedWorkspaceFixture.outOrNowhere(links.link(agent.name, gone)));
+            assertFalse(Files.exists(gone), "nothing is made where the link leads");
+        }
     }
 
     /** Its shell may write in every agent's workspace (JF-1569), so its file tools may too. */

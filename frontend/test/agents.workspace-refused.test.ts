@@ -67,6 +67,19 @@ describe('Agents page — an agent whose workspace JClaw refuses', () => {
     expect((component.find('textarea').element as HTMLTextAreaElement).value).toBe('')
   })
 
+  it('shows the reason in place of the listing of its workspace', async () => {
+    answer('/api/agents/2/workspace/AGENT.md', { content: '' })
+    answer('/api/agents/2/skills', [])
+    refuse('/api/agents/2/workspace-tree')
+
+    const component = await openHelper()
+
+    const panel = component.find('[data-testid="workspace-manager"]')
+    await vi.waitFor(() => expect(panel.findAll('[data-testid="api-error"]').map(a => a.text())).toEqual([REASON]))
+    expect(panel.text()).not.toContain('The workspace is empty.')
+    expect(component.findAll('[data-testid="api-error"]')).toHaveLength(1)
+  })
+
   it('shows the reason when the operator asks for the files to be checked', async () => {
     refuse('/api/agents/2/workspace-scan')
     const component = await openHelper()

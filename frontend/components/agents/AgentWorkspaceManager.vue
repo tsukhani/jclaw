@@ -1041,8 +1041,9 @@ watch(() => props.agentId, () => {
       class="px-4 pb-3"
     />
 
+    <!-- Where the rows failed too, their alert says why. -->
     <ApiErrorAlert
-      v-if="countError"
+      v-if="countError && !error"
       :error="countError"
       class="px-4 pb-3"
     />

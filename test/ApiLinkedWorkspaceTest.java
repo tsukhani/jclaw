@@ -100,6 +100,28 @@ class ApiLinkedWorkspaceTest extends FunctionalTest {
 
     @Test
     void everyRouteThatNeedsAFileOfTheAgentAnswersTheReason() throws IOException {
+        assertEveryRouteAnswersTheReason();
+    }
+
+    @Test
+    void everyRouteAnswersTheReasonWhereTheLinkLeadsOutOfTheWorkspacesFolder() throws IOException {
+        behind = LinkedWorkspaceFixture.holdingAKey(links.folderIn("tmp/test-linked-files"));
+        skillIn(behind, "their-skill");
+        reason = LinkedWorkspaceFixture.outOrNowhere(links.link(AGENT, behind)) + ".";
+
+        assertEveryRouteAnswersTheReason();
+    }
+
+    @Test
+    void everyRouteAnswersTheReasonWhereTheLinkLeadsNowhere() throws IOException {
+        var gone = links.workspaces().resolve("gone");
+        reason = LinkedWorkspaceFixture.outOrNowhere(links.link(AGENT, gone)) + ".";
+
+        assertEveryRouteAnswersTheReason();
+        assertFalse(Files.exists(gone), "nothing is made where the link leads");
+    }
+
+    private void assertEveryRouteAnswersTheReason() throws IOException {
         var before = LinkedWorkspaceFixture.filesIn(behind);
         var agent = "/api/agents/" + id;
         var skill = agent + "/skills/their-skill";

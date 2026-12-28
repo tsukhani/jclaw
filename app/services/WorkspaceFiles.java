@@ -587,7 +587,11 @@ public final class WorkspaceFiles {
     private static Path followedWorkspace(String ownerName) {
         var contained = resolveContained(workspaceRoot(), ownerName);
         if (contained == null) {
-            throw new WorkspaceRefusedException("Agent name '" + ownerName + "' resolves outside the workspace root");
+            var named = SandboxHiddenRoots.canonical(workspaceRoot()).resolve(ownerName);
+            throw new WorkspaceRefusedException(Files.isSymbolicLink(named)
+                    ? named + ", the agent's workspace, is a link that leads out of the workspaces folder or nowhere"
+                            + HarnessSandbox.REPLACE_THE_LINK
+                    : "Agent name '" + ownerName + "' resolves outside the workspace root");
         }
         return contained;
     }
