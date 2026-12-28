@@ -530,7 +530,9 @@ class MainFenceLandlockTest extends TransactionalUnitTest {
         for (var programs : List.of(HarnessSandbox.ProgramLock.NONE, lock)) {
             for (var fenced : List.of(HarnessSandbox.wrapMcpServer(command, root, List.of(), false, environment, programs),
                     HarnessSandbox.wrapCodingRunFence(command, root, environment, programs))) {
-                assertEquals(programs == lock, fenced.argv().contains(LockedMountCheck.MOUNTS));
+                // Without the lock it may be there too: while any test JVM runs an X display, each fence on the host keeps
+                // the folder of that display's cookie in place, and checks its mounts.
+                if (programs == lock) assertTrue(fenced.argv().contains(LockedMountCheck.MOUNTS));
                 assertEquals("1\n", started(fenced));
             }
         }

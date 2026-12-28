@@ -2064,7 +2064,8 @@ operator-side mitigation `ShellExecTool`'s security-posture Javadoc already name
 
 **Testing note.** `shell.sandbox` is process-global Config-DB state read on every
 `ShellExecTool.execute`, and it outlives a test class, so the next class in the JVM would run
-`exec` under whatever a test left set. Any test that flips it, or runs `exec`, calls
+`exec` under whatever a test left set. `shell.allowlist` and `agent.main.shell.allowGlobalPaths` outlive
+it the same way. Any test that changes one of them, or runs `exec`, calls
 `ShellSandboxDefaults.reset()` in `@BeforeEach` and `@AfterEach`. A class whose subject is how `exec`
 behaves rather than confinement calls `resetUnconfined()` instead before each test, which sets
 `HarnessSandbox.setCustomAgentOverrideForTest(CustomAgentOverride.PASSTHROUGH)`
