@@ -597,6 +597,43 @@ class LoosenedServerProgramLockTest extends UnitTest {
         assertEquals(ownUvData().resolve("tools").toString(), printenv("UV_TOOL_DIR"));
     }
 
+    /**
+     * Another agent's commands could change what a server runs from a cache behind a link to that agent's workspace. So where
+     * JClaw refuses the Main Agent's workspace, a server that would keep its caches there does not start, and one whose
+     * caches are its own does (JF-1568).
+     */
+    @Test
+    void whileARunnersCacheIsLockedAServerDoesNotStartWithItsCachesInAWorkspaceJClawRefuses() throws IOException {
+        HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+        var npx = executable(root.resolve("node/bin/npx"));
+        var server = seed(Loosening.NONE, script.toString(), List.of(), Map.of());
+        try (var links = new LinkedWorkspaceFixture()) {
+            Tx.run(() -> LinkedWorkspaceFixture.custom("jf1568-other"));
+            var theirs = links.workspaces().resolve("jf1568-other");
+            var reason = LinkedWorkspaceFixture.intoAnothers(links.link(Agent.MAIN_AGENT_NAME, theirs), theirs, "jf1568-other");
+            var before = LinkedWorkspaceFixture.filesIn(theirs);
+            Tx.run(() -> ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true"));
+            assertEquals(hostValue("npm_config_cache"), cacheOf(startOf(server)), "no cache is locked, so none is needed");
+
+            var loosened = seed(Loosening.RUN_UNFENCED, npx.toString(), List.of("-y", "cowsay"), Map.of("npm_config_cache",
+                    root.resolve("npm-cache").toString(), "npm_config_userconfig", root.resolve("npmrc").toString()));
+
+            assertEquals("While a STDIO server with a loosened fence runs npx or uvx, this server keeps its package downloads"
+                    + " in the Main Agent's workspace, and JClaw does not open that: " + reason + ".", refusalOf(server));
+            assertEquals(root.resolve("npm-cache").toString(), cacheOf(startOf(loosened)));
+            assertEquals(before, LinkedWorkspaceFixture.filesIn(theirs));
+
+            // Its shell may write in every agent's workspace then, and JClaw refuses it no other agent's.
+            Tx.run(() -> ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "false"));
+            assertEquals(theirs.resolve(".cache/npm").toString(), cacheOf(startOf(server)));
+        }
+        assertEquals(ownCache().resolve("npm").toString(), cacheOf(startOf(server)), "its workspace is a real folder");
+    }
+
+    private static String cacheOf(HarnessSandbox.FencedStart start) {
+        return start.environment().getOrDefault("npm_config_cache", "");
+    }
+
     // ===== the Main Agent's commands under shell.sandbox, and a custom agent's =====
 
     /**

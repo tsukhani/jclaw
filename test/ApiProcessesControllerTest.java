@@ -12,6 +12,7 @@ import services.ConfigService;
 import services.ConversationDeletionCascade;
 import services.ConversationService;
 import services.Tx;
+import services.WorkspaceFiles;
 import tools.ShellExecTool;
 
 import java.io.IOException;
@@ -20,7 +21,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -57,7 +57,7 @@ class ApiProcessesControllerTest extends FunctionalTest {
     }
 
     @AfterEach
-    void cleanUp() {
+    void cleanUp() throws IOException {
         clearCookies();
         sleepers("sleep 4771", "sleep 4772", "sleep 4773").forEach(ProcessHandle::destroyForcibly);
         for (var name : agentNames) {
@@ -66,7 +66,7 @@ class ApiProcessesControllerTest extends FunctionalTest {
                 if (agent != null) AgentService.delete(agent);
                 return null;
             });
-            deleteDir(AgentService.workspacePath(name));
+            LinkedWorkspaceFixture.deleteTree(WorkspaceFiles.workspacePathAsNamed(name));
         }
         agentNames.clear();
         ShellSandboxDefaults.reset();
@@ -94,6 +94,34 @@ class ApiProcessesControllerTest extends FunctionalTest {
                 "application/json", ""));
         assertIsNotFound(refused);
         assertEquals(1, sleepers("sleep 4772").size(), "a refused stop stops nothing");
+    }
+
+    /** The other agent's commands are no more its own where its workspace is a link to that agent's (JF-1568). */
+    @Test
+    void anAgentWhoseWorkspaceIsALinkToAnotherAgentsReachesNoneOfItsProcesses() throws IOException {
+        var link = WorkspaceFiles.workspacePathAsNamed(agentNames.getFirst());
+        var theirs = WorkspaceFiles.workspacePathAsNamed(agentNames.getLast());
+        LinkedWorkspaceFixture.deleteTree(link);
+        Files.createSymbolicLink(link, theirs);
+        var stop = "/api/processes/" + alienPid + "/stop";
+
+        assertAnswersTheReason(link, theirs, asAgent(() -> GET(agentRequest(callerId), "/api/processes")));
+        assertAnswersTheReason(link, theirs, asAgent(() -> POST(agentRequest(callerId), stop, "application/json", "")));
+        assertEquals(1, sleepers("sleep 4772").size(), "a refused stop stops nothing");
+
+        login();
+        var listed = pids(GET("/api/processes"));
+        assertTrue(listed.contains(alienPid), "the operator still sees it: " + listed);
+        assertIsOk(POST(stop, "application/json", ""));
+        awaitGone("sleep 4772");
+    }
+
+    private void assertAnswersTheReason(Path link, Path theirs, Http.Response response) {
+        assertEquals(409, response.status.intValue(), getContent(response));
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals("workspace_refused", body.get("code").getAsString());
+        assertEquals(LinkedWorkspaceFixture.intoAnothers(link, theirs, agentNames.getLast()) + ".",
+                body.get("message").getAsString());
     }
 
     @Test
@@ -171,14 +199,5 @@ class ApiProcessesControllerTest extends FunctionalTest {
         } finally {
             clearCookies();
         }
-    }
-
-    private static void deleteDir(Path dir) {
-        if (!Files.exists(dir)) return;
-        try (var walk = Files.walk(dir)) {
-            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
-                try { Files.delete(p); } catch (IOException _) {}
-            });
-        } catch (IOException _) {}
     }
 }

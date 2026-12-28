@@ -50,7 +50,7 @@ public final class McpServerFence {
      *         {@link HarnessSandbox.ProgramLockException} while a loosened server's folder cannot be protected; the
      *         server is then not started
      * @throws IllegalStateException on Linux, where {@link LoosenedServerPrograms#startRefusal} refuses a loosened
-     *         server's start
+     *         server's start, and where the server's own package caches would go in a workspace JClaw refuses
      */
     public static HarnessSandbox.FencedStart start(McpServer server, List<String> argv, Map<String, String> env) {
         if (server.runUnfenced) {
@@ -70,10 +70,7 @@ public final class McpServerFence {
         } else {
             // A server whose fence the operator has not loosened is one the Main Agent can start with a command of its own.
             programs = LoosenedServerPrograms.current();
-            if (programs.ownCaches()) {
-                whole.putAll(ShellExecTool.fencedRunnerFiles(
-                        WorkspaceFiles.followedWorkspacePath(Agent.MAIN_AGENT_NAME).toAbsolutePath().normalize()));
-            }
+            if (programs.ownCaches()) whole.putAll(ShellExecTool.fencedRunnerFiles(cachesFolder()));
         }
         whole.putAll(env);
         if (loosened(server)) requireStartable(server, argv, whole);
@@ -92,6 +89,20 @@ public final class McpServerFence {
             throw new HarnessSandbox.SandboxUnavailableException(("The fence every STDIO server starts behind cannot start"
                     + " here: %s. JClaw starts this server only behind it, unless the operator switches Run without the"
                     + " fence on for it.").formatted(e.getMessage()));
+        }
+    }
+
+    /**
+     * The Main Agent's workspace, where a server keeps its package caches while a loosened one's are locked. Behind a link
+     * JClaw refuses, another agent's commands could change what the server runs from there.
+     */
+    private static Path cachesFolder() {
+        try {
+            return WorkspaceFiles.workspacePath(Agent.MAIN_AGENT_NAME).toAbsolutePath().normalize();
+        } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+            throw new IllegalStateException(("While a STDIO server with a loosened fence runs npx or uvx, this server keeps"
+                    + " its package downloads in the Main Agent's workspace, and JClaw does not open that: %s.")
+                    .formatted(e.getMessage()), e);
         }
     }
 

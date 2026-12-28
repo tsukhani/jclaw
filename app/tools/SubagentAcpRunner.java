@@ -53,6 +53,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * JCLAW-677 / JCLAW-499: external-harness ({@code runtime=acp}) integration,
@@ -105,11 +106,12 @@ final class SubagentAcpRunner {
      *
      * @param folder      the folder, by its path before any link in it was followed too ({@link CodingRunFolders#asNamed})
      * @param runnerFiles where the run's runners keep their caches while a loosened MCP server's are locked: its own
-     *                    folder, or for a developer's run in the checkout, its agent's workspace, so none lands there
+     *                    folder, or for a developer's run in the checkout, its agent's workspace, so none lands there.
+     *                    Asked only then, since it throws where JClaw refuses that workspace
      * @param opened      the run's own folder, or null for an approved edit, which works in the checkout
      */
     private record Workplace(HarnessSandbox.RunFolder folder, HarnessSandbox.@Nullable JclawEditFence jclawEdit,
-                             Path runnerFiles, CodingRunFolders.@Nullable Folder opened) {
+                             Supplier<Path> runnerFiles, CodingRunFolders.@Nullable Folder opened) {
 
         File dir() {
             return folder.dir();
@@ -120,6 +122,7 @@ final class SubagentAcpRunner {
          * A refused run keeps no folder that was made for it (JF-1545).
          *
          * @throws HarnessSandbox.SandboxUnavailableException when the run's sandbox cannot start here
+         * @throws WorkspaceFiles.WorkspaceRefusedException   when its runners' caches would go in a workspace JClaw refuses
          */
         Launch confine(List<String> argv, HarnessAdapter adapter, Long runId, @Nullable Map<String, String> environment) {
             try {
@@ -145,7 +148,7 @@ final class SubagentAcpRunner {
             }
             var programs = LoosenedServerPrograms.current();
             // The fence locks the operator's caches a loosened MCP server starts from, so the run's runners get their own.
-            if (programs.ownCaches()) whole.putAll(ShellExecTool.fencedRunnerFiles(runnerFiles));
+            if (programs.ownCaches()) whole.putAll(ShellExecTool.fencedRunnerFiles(runnerFiles.get()));
             var fenced = HarnessSandbox.wrapCodingRunFence(argv, WorkspaceFiles.workspaceRoot().toFile(), whole, programs);
             return new Launch(fenced.argv(), fenced.environment());
         }
@@ -368,7 +371,7 @@ final class SubagentAcpRunner {
                 dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
                         (run.existing() ? "continuing in " : "new folder ") + run.dir(), null), -2);
             }
-            return new Workplace(runFolder(agentName, name, run.dir()), null, run.dir(), run);
+            return new Workplace(runFolder(agentName, name, run.dir()), null, run::dir, run);
         } catch (IOException e) {
             throw new IllegalStateException(name != null
                     ? "coding folder '%s' could not be opened: %s".formatted(name, e.getMessage())
@@ -401,8 +404,10 @@ final class SubagentAcpRunner {
                         + (hidden.isEmpty() ? "" : "; hidden: " + String.join(", ", hidden))
                         + (readOnly.isEmpty() ? "" : "; read only: " + String.join(", ", readOnly))
                         + (fence.developer() ? "" : "; changes stay uncommitted for the operator"), null), -2);
+        var agentName = childAgent.name;
+        // Behind a link JClaw refuses, another agent's commands could change what the run starts from the caches there.
         return new Workplace(new HarnessSandbox.RunFolder(fence.checkout().toFile(), fence.checkout(), null), fence,
-                WorkspaceFiles.followedWorkspacePath(childAgent.name), null);
+                () -> WorkspaceFiles.workspacePath(agentName), null);
     }
 
     /** JCLAW-666: persist the resolved session directory on the run row so the

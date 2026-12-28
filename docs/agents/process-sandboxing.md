@@ -305,14 +305,18 @@ A trusted turn's shell still runs there, and may stop what it started. What a ca
   without the workspace, so they answer that the page or the crawl was not saved, and why.
 - An `/api` route answers 409 `workspace_refused` with the reason (`AuthCheck.workspaceRefused`) and its transaction rolls
   back, so a create or a change of type at such a workspace changes nothing. The agent still lists, and is renamed and
-  deleted as any other.
+  deleted as any other. An agent's own request to `/api/processes` answers so too, since the commands running there may be
+  another agent's.
 - A turn runs without what it cannot open: no skills, the approved text of each persona file, no pictures, recordings or
   clips of earlier messages. A file sent on a channel fails as a download does, and the log says why.
 - JClaw's upkeep skips that agent with a warning and goes on to the next: the owner's name in `USER.md`, a skill's holders,
   what a deleted conversation saved.
+- An MCP server or a developer's approved edit run that has to keep its npx and uvx caches in that workspace, as it does
+  while a loosened server's are locked, does not start and says why: another agent's commands could change what it runs
+  from there. A server or a run that needs no caches of its own starts.
 
 A caller that opens no file for the agent, or judges the folder itself, takes `followedWorkspacePath`: the shell, a coding
-run, an MCP server's fence, and the list and the sweep of background commands, which go over every agent. A cache of what a
+run, and the list and the sweep of background commands, which go over every agent. A cache of what a
 workspace holds is asked only after `workspacePath` (`WorkspaceFiles.readIn`) or keeps its answers by the folder it gave
 (`SkillLoader.ScanKey`), so nothing read while a workspace was open is given out once it is refused. A workspace that is
 no link costs about 10 µs more and no query. A linked one costs 2 to 5 ms and one query each time it is asked for. A turn's
@@ -326,8 +330,8 @@ could change, is opened by its name in the one above and held, and a link there 
 folders below the home folder, a read of a file costs about 1.2 ms that way in place of 0.02 ms and a write 0.7 ms in place
 of 0.06 ms; on Linux 0.08 and 0.04 ms.
 `LinkedWorkspaceFilesTest`, `LinkedWorkspaceSwapTest`, `LinkedWorkspaceTurnTest`, `LinkedWorkspaceToolsTest`,
-`ApiLinkedWorkspaceTest` and `HeldFilesTest` hold these. No test starts an MCP server or an approved edit run for an agent
-whose workspace is refused.
+`ApiLinkedWorkspaceTest` and `HeldFilesTest` hold these, with one test each in `ApiProcessesControllerTest`,
+`LoosenedServerProgramLockTest` and `JclawEditSpawnTest`.
 
 **A rename and a delete act on the agent's own entry in the workspaces folder (JF-1609)**, its folder or the link there
 (`WorkspaceFiles.workspaceEntry`). A link goes alone, wherever it leads, nowhere included. A renamed one leads where it did.
@@ -1471,7 +1475,7 @@ not of this shape counts as none. Where JClaw runs as root, which can write the 
 layout, not run as root). macOS records nothing and asks nothing, as Seatbelt holds these paths there. In the dev image append, replace, remove, renaming the folder and the pinned one above
 it, a hard link, a program planted ahead and a write into a missing cache were refused, a file beside written. While
 npm's or uv's files are locked, the process gets package caches of its own in the Main Agent's workspace, and uv's
-tools and Pythons there too (`ShellExecTool.fencedRunnerFiles`). Every agent tool that writes a path the model picks
+tools and Pythons there too (`ShellExecTool.fencedRunnerFiles`), or does not start where JClaw refuses that workspace. Every agent tool that writes a path the model picks
 refuses a locked path for every agent (`LoosenedServerPrograms.refusesWrite`, `fs_server_program`), letter case ignored
 on macOS, where the volume ignores it: the file tool, the documents tool (an append on its path, a write or render on
 the name its format settles on),

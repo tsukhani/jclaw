@@ -15,6 +15,7 @@ import llm.LlmTypes.ToolCall;
 import mcp.McpElicitations;
 import models.Agent;
 import models.Conversation;
+import models.McpServer;
 import models.Message;
 import models.SubagentRun;
 import models.Task;
@@ -42,7 +43,9 @@ import tools.JclawEditApprovals;
 import tools.JclawEditRecords;
 import tools.SubagentSpawnTool;
 import utils.AppClock;
+import utils.GsonHolder;
 import utils.SandboxHiddenRoots;
+import utils.SubprocessEnv;
 import utils.TestJvm;
 
 import java.io.IOException;
@@ -90,6 +93,7 @@ class JclawEditSpawnTest extends UnitTest {
     private static final String EDIT = "{\"task\":\"" + TASK + "\",\"runtime\":\"acp\",\"editJclaw\":true}";
     private static final String CANNOT_ASK = "Error: editJclaw needs the operator's approval in the web chat, and this"
             + " turn cannot ask for it: ";
+    private static final String NPX_SERVER = "jf1568-npx";
     private static final String READ_OUTSIDE = CANNOT_ASK + "this conversation has read outside content, which could"
             + " have written the request. No coding run started.";
 
@@ -729,6 +733,66 @@ class JclawEditSpawnTest extends UnitTest {
                 "runId", runId)), records(chat.conversationId()));
         assertTrue(ConversationService.hasReadOutsideContent(chat.conversationId()),
                 "the harness's reply is outside content once the call returns");
+    }
+
+    /**
+     * While a loosened server's npm cache is locked, a developer's run keeps its caches in its agent's workspace, and another
+     * agent could change what it runs from there behind a link JClaw refuses: the run does not start. One that needs no
+     * caches of its own does (JF-1568).
+     */
+    @Test
+    void anApprovedRunKeepsNoCacheInAWorkspaceJClawRefuses() throws Exception {
+        Files.writeString(harness, "#!/bin/sh\ncat >/dev/null 2>&1\ntouch " + sentinel + "\necho \"cache=$npm_config_cache\"\n");
+        var ownCache = "cache=" + SubprocessEnv.filteredHostEnv().getOrDefault("npm_config_cache", "");
+        try (var links = new LinkedWorkspaceFixture()) {
+            var chat = chat("web");
+            var other = chat("web").agentName();
+            var theirs = links.workspaces().resolve(other);
+            var link = links.link(chat.agentName(), theirs);
+            var before = LinkedWorkspaceFixture.filesIn(theirs);
+
+            assertEquals(ownCache, approveAndRun(chat).get("reply").getAsString().strip(), "no cache is locked");
+            Files.delete(sentinel);
+
+            loosenedNpx();
+            var refused = approveAndRun(newChatOf(chat));
+            assertEquals("FAILED", refused.get("status").getAsString(), refused.toString());
+            assertEquals(LinkedWorkspaceFixture.intoAnothers(link, theirs, other), refused.get("error").getAsString());
+            assertFalse(Files.exists(sentinel), "the harness never launched");
+            assertEquals(before, LinkedWorkspaceFixture.filesIn(theirs));
+
+            Files.delete(link);
+            Files.createDirectory(link);
+            assertEquals("cache=" + link.resolve(".cache/npm"),
+                    approveAndRun(newChatOf(chat)).get("reply").getAsString().strip(), "a real folder");
+        } finally {
+            Tx.run(() -> {
+                McpServer.delete("name = ?1", NPX_SERVER);
+            });
+        }
+    }
+
+    /** A web conversation of {@code chat}'s agent: a run's reply bars a second request in the one it lands in. */
+    private static Chat newChatOf(Chat chat) {
+        return Tx.run(() -> new Chat(chat.agentId(), chat.agentName(),
+                ConversationService.create(Agent.findById(chat.agentId()), "web", "admin").id));
+    }
+
+    /** A server the operator lets run without the fence through npx, which locks npm's cache. */
+    private void loosenedNpx() throws IOException {
+        var npx = Files.writeString(Files.createDirectories(dir.resolve("node/bin")).resolve("npx"), "#!/bin/sh\n");
+        assertTrue(npx.toFile().setExecutable(true, false));
+        var row = new McpServer();
+        row.name = NPX_SERVER;
+        row.enabled = false;
+        row.transport = McpServer.Transport.STDIO;
+        row.runUnfenced = true;
+        row.configJson = GsonHolder.GSON.toJson(Map.of("command", npx.toString(), "args", List.of("-y", "cowsay"), "env",
+                Map.of("npm_config_cache", dir.resolve("npm-cache").toString(), "npm_config_userconfig",
+                        dir.resolve("npmrc").toString())));
+        Tx.run(() -> {
+            row.save();
+        });
     }
 
     /**

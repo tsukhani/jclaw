@@ -10,6 +10,7 @@ import play.mvc.Controller;
 import play.mvc.With;
 import services.BackgroundProcesses;
 import services.Tx;
+import services.WorkspaceFiles;
 import utils.ApiResponses;
 
 import java.util.List;
@@ -41,7 +42,11 @@ public class ApiProcessesController extends Controller {
         notFound();
     }
 
-    /** The agents a request reaches: the calling agent alone, unless it is {@code main} or the operator. */
+    /**
+     * The agents a request reaches: the calling agent alone, unless it is {@code main} or the operator.
+     *
+     * @throws WorkspaceFiles.WorkspaceRefusedException where JClaw refuses the calling agent's workspace
+     */
     private static List<Agent> agentsInScope() {
         if (RequestPrincipal.isAgentOriginated()) {
             var caller = RequestPrincipal.callingAgent();
@@ -50,7 +55,11 @@ public class ApiProcessesController extends Controller {
                         "This request is agent-originated but names no agent, so it cannot be scoped.");
                 throw ApiResponses.unreachable();
             }
-            if (!caller.isMain()) return List.of(caller);
+            if (!caller.isMain()) {
+                // BackgroundProcesses follows a link to another agent's commands, so this asks whether the agent may work there.
+                WorkspaceFiles.workspacePath(caller.name);
+                return List.of(caller);
+            }
         }
         // A subagent works in its root agent's workspace, so the root agents cover every workspace.
         return Tx.run(() -> {
