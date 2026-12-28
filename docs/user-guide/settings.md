@@ -353,7 +353,7 @@ At that start, `jclaw.sh` checks the download's SHA-256 again, unpacks it, and r
 
 To go back to the previous Java by hand, after an update or a switch between vendors, stop JClaw, then in the JClaw folder rename `jre` to something else and `jre.previous` to `jre`, and start JClaw again. A switch from your own Java keeps no `jre.previous`: to go back to your own Java after one, stop JClaw, rename `jre` to something else, and start JClaw again.
 
-Up to version 1.1.22, JClaw kept its Java beside its folder, such as in `~/.jclaw/jre`. The first start of a newer version copies that Java into the JClaw folder, and runs on the copy. After it, JClaw no longer uses `~/.jclaw/jre`, `~/.jclaw/jre.previous` or `~/.jclaw/jre.staged`, and you can delete them. JClaw starts on no Java that appears beside its folder later, because a command that an agent runs can write there. In the JClaw folder, no such command can change the Java. If you put a Java there yourself and want JClaw to run on it, copy it to the `jre` folder in the JClaw folder, and start JClaw again.
+Up to version 1.1.22, JClaw kept its Java beside its folder, such as in `~/.jclaw/jre`. The first start of a newer version copies that Java into the JClaw folder, and runs on the copy. After it, JClaw no longer uses `~/.jclaw/jre`, `~/.jclaw/jre.previous` or `~/.jclaw/jre.staged`, and you can delete them. JClaw starts on no Java that appears beside its folder later, because a command that an agent runs can write there. If you put a Java there yourself and want JClaw to run on it, copy it to the `jre` folder in the JClaw folder, and start JClaw again.
 
 ### Restart
 
