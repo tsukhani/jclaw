@@ -1,3 +1,4 @@
+import com.google.gson.JsonParser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -138,6 +139,32 @@ class ApiConfigControllerTest extends FunctionalTest {
         assertTrue(body.contains("\"code\":\"forbidden\""), body);
         assertTrue(body.contains("Correct the value and save again."), body);
         assertFalse(body.contains("operator-only"), "not a permission problem: " + body);
+    }
+
+    @Test
+    void aSwitchSetToYesIsRefusedAndKeepsItsStoredValue() {
+        login();
+        Tx.run(() -> ConfigService.set("verification.enabled", "true"));
+        var resp = POST("/api/config", "application/json",
+                "{\"key\":\"verification.enabled\",\"value\":\"yes\"}");
+        var body = getContent(resp);
+        assertEquals(403, resp.status.intValue(), body);
+        assertEquals("verification.enabled must be 'true' or 'false'.",
+                JsonParser.parseString(body).getAsJsonObject().get("message").getAsString());
+        assertEquals("true", ConfigService.entry("verification.enabled").value());
+    }
+
+    /** A row an earlier release stored reads as it did, and saving it again says what the key takes. */
+    @Test
+    void aStoredSwitchThatReadsAsOffIsRefusedWhenSavedAgainAndCanStillBeCleared() {
+        login();
+        Tx.run(() -> ConfigService.set("verification.enabled", "yes"));
+        assertFalse(ConfigService.getBoolean("verification.enabled", true));
+        assertEquals(403, POST("/api/config", "application/json",
+                "{\"key\":\"verification.enabled\",\"value\":\"yes\"}").status.intValue());
+
+        assertIsOk(DELETE("/api/config/verification.enabled"));
+        assertTrue(ConfigService.getBoolean("verification.enabled", true));
     }
 
     @Test

@@ -12,6 +12,7 @@ import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import services.ConfigKeyCatalog;
 import services.ConfigService;
 import services.JavaRuntimePatchCheck;
 import services.OperatorAlerts;
@@ -351,6 +352,65 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aBooleanKeyThatIsNeitherTrueNorFalseIsRefusedAndNotStored() {
+        for (var write : List.of(List.of("verification.enabled", "yes"), List.of("memory.decay.enabled", "1"),
+                List.of("memory.coreload.enabled", "on"), List.of("memory.jpa.vector.keepWarm", "enabled"),
+                List.of("tools.maskTokenShapes", "no"), List.of("pricing.refresh.enabled", "truee"),
+                List.of("ocr.tesseract.enabled", "0"), List.of("tailscale.funnel.enabled", "yes"),
+                List.of("scanner.virustotal.enabled", "yes"))) {
+            var key = write.getFirst();
+            var before = ConfigService.entry(key);
+            assertRefused(key + " must be 'true' or 'false'.", key, write.getLast());
+            assertEquals(before, ConfigService.entry(key), key);
+        }
+    }
+
+    @Test
+    void aBooleanKeyNamedAtRunTimeIsRefusedByItsFamily() {
+        assertRefused("search.*.enabled must be 'true' or 'false'.", "search.jclaw1135.enabled", "yes");
+        assertRefused("provider.*.enabled must be 'true' or 'false'.", "provider.jclaw1135.enabled", "off");
+    }
+
+    @Test
+    void aBooleanKeyTakesTrueOrFalseInAnyCaseAndABlank() {
+        for (var key : List.of("verification.enabled", "memory.decay.enabled", "provider.jclaw1135.local",
+                "search.jclaw1135.enabled")) {
+            for (var value : List.of("true", "FALSE", " true ", "", " ")) assertAccepted(key, value);
+        }
+    }
+
+    @Test
+    void aKeyThatIsNoBooleanIsNotHeldToTrueOrFalse() {
+        assertAccepted("app.timezone", "Asia/Kuala_Lumpur");
+        assertAccepted(HarnessSandbox.SHELL_SANDBOX_KEY, "untrusted");
+        assertAccepted("jclaw1135.enabled", "yes");
+    }
+
+    @Test
+    void aBooleanKeyWithARuleOfItsOwnKeepsThatRulesAnswer() {
+        var robots = WebScrapeSettings.RESPECT_ROBOTS;
+        var partials = VoiceSettings.PARTIALS_ENABLED;
+        var react = TelegramSettings.ACTIONS_PREFIX + "react";
+        for (var value : List.of("yes", "")) {
+            assertRefusedAsOwnerSays(WebScrapeSettings.rejectionFor(robots, value), robots, value);
+            assertRefusedAsOwnerSays(VoiceSettings.rejectionFor(partials, value), partials, value);
+            assertRefusedAsOwnerSays(TelegramSettings.rejectionFor(react, value), react, value);
+            assertRefusedAsOwnerSays(RouterPolicy.rejectionFor(RouterPolicy.PREFER_PREPAID, value),
+                    RouterPolicy.PREFER_PREPAID, value);
+        }
+        assertRefusedAsOwnerSays(OtelConfig.rejectionFor(OtelConfig.KEY_ENABLED, "yes"), OtelConfig.KEY_ENABLED, "yes");
+        assertRefused("Shell exec privileges can only be set for the main agent.",
+                "agent.jclaw1135.shell.bypassAllowlist", "yes");
+    }
+
+    @Test
+    void everyBooleanKeyOfTheCatalogRefusesYes() {
+        for (var line : ConfigKeyCatalog.booleanLines()) {
+            assertNotNull(ConfigService.rejectionFor(line.replace("*", "jclaw1135"), "yes"), line);
+        }
+    }
+
+    @Test
     void theJavaPatchDownloadSwitchMustBeTrueOrFalse() {
         var key = JavaRuntimePatchCheck.AUTO_DOWNLOAD_KEY;
         for (var value : List.of("no", "0", "off", "")) {
@@ -463,7 +523,7 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
         for (var value : List.of("-1", "5k", "1.5", "")) assertRefused(quote, SessionCompactor.VERBATIM_USER_TOKENS_KEY, value);
         for (var value : List.of("0", "5000")) assertAccepted(SessionCompactor.VERBATIM_USER_TOKENS_KEY, value);
 
-        var check = SessionCompactor.CHECK_SUMMARY_KEY + " must be true or false.";
+        var check = SessionCompactor.CHECK_SUMMARY_KEY + " must be 'true' or 'false'.";
         for (var value : List.of("yes", "1", "")) assertRefused(check, SessionCompactor.CHECK_SUMMARY_KEY, value);
         for (var value : List.of("true", "FALSE")) assertAccepted(SessionCompactor.CHECK_SUMMARY_KEY, value);
     }

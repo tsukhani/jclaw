@@ -1,9 +1,14 @@
 package services;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -15,7 +20,8 @@ import java.util.stream.Collectors;
  * <p>A stored row no {@link #READ} line matches is one this build does not read, which {@code /quality}'s dead config
  * rows pass reports. {@code DefaultConfigJob} deletes every {@link #RETIRED} row at boot.
  * {@code ConfigKeyCatalogConformanceTest} holds the lists to the code: a key the code names must be on one of them,
- * and a {@code READ} line the code no longer names moves to {@code RETIRED}.
+ * one it reads as true or false on {@link #BOOLEAN} too, and a {@code READ} line the code no longer names moves to
+ * {@code RETIRED}.
  */
 public final class ConfigKeyCatalog {
 
@@ -362,6 +368,56 @@ public final class ConfigKeyCatalog {
             wireguard.publicBaseUrl
             """;
 
+    /**
+     * The {@link #READ} keys the code reads as true or false. {@code ConfigService} refuses a write of anything else,
+     * which the key's reader would take for one of the two without a word.
+     */
+    static final String BOOLEAN = """
+            agent.*.chromeBridge.allowAllSites
+            agent.*.chromeBridge.allowScript
+            agent.*.chromeBridge.clickWithoutApproval
+            agent.*.shell.allowGlobalPaths
+            agent.*.shell.bypassAllowlist
+            chat.compaction.checkSummary
+            chat.compaction.onRowLimit
+            chat.messageCountsSettled
+            chat.pruneToolResults
+            javaRuntime.autoDownload
+            memory.autocapture.dedup.semantic.enabled
+            memory.consolidation.enabled
+            memory.coreload.enabled
+            memory.decay.enabled
+            memory.jpa.vector.enabled
+            memory.jpa.vector.keepWarm
+            memory.rerank.enabled
+            ocr.tesseract.enabled
+            otel.enabled
+            pricing.refresh.enabled
+            provider.*.enabled
+            provider.*.local
+            provider.*.useNativeApi
+            router.preferPrepaid
+            scanner.malwarebazaar.enabled
+            scanner.metadefender.enabled
+            scanner.virustotal.enabled
+            search.*.enabled
+            subagent.wakeOnCompletion
+            tailscale.funnel.enabled
+            telegram.actions.*
+            tools.maskTokenShapes
+            verification.enabled
+            visual.enabled
+            voice.endpoint.semanticHold
+            voice.partials.enabled
+            web_scrape.impersonate.enabled
+            web_scrape.proxy.enabled
+            web_scrape.respect-robots
+            web_scrape.seed-from-sitemap
+            web_scrape.stealth.enabled
+            web_scrape.stealth.solve-turnstile
+            wireguard.enabled
+            """;
+
     /** Exact keys only: a pattern here would delete every row it matched at boot. */
     static final String RETIRED = """
             chat.compaction.onToolRound
@@ -446,12 +502,27 @@ public final class ConfigKeyCatalog {
             .map(ConfigKeyCatalog::regexOf)
             .collect(Collectors.joining("|")));
 
+    private static final Map<String, Pattern> BOOLEAN_LINES = lines(BOOLEAN).stream()
+            .collect(Collectors.toMap(Function.identity(), l -> Pattern.compile(regexOf(l)), (a, _) -> a, LinkedHashMap::new));
+
     public static boolean isRead(String key) {
         return READ_EXACT.contains(key) || READ_PATTERNS.matcher(key).matches();
     }
 
     public static List<String> readLines() {
         return READ_LINES;
+    }
+
+    /** The {@link #BOOLEAN} line {@code key} is under, or null when it is under none. */
+    public static @Nullable String booleanLine(String key) {
+        return BOOLEAN_LINES.entrySet().stream()
+                .filter(line -> line.getValue().matcher(key).matches())
+                .map(Map.Entry::getKey)
+                .findFirst().orElse(null);
+    }
+
+    public static List<String> booleanLines() {
+        return List.copyOf(BOOLEAN_LINES.keySet());
     }
 
     public static List<String> retired() {

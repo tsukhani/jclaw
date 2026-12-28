@@ -35,6 +35,17 @@ class ConfigKeyCatalogTest extends UnitTest {
     }
 
     @Test
+    void aBooleanKeyNamesTheLineItIsUnder() {
+        assertEquals("verification.enabled", ConfigKeyCatalog.booleanLine("verification.enabled"));
+        assertEquals("provider.*.useNativeApi", ConfigKeyCatalog.booleanLine("provider.ollama-local.useNativeApi"));
+        assertEquals("agent.*.chromeBridge.allowScript", ConfigKeyCatalog.booleanLine("agent.main.chromeBridge.allowScript"));
+        assertNull(ConfigKeyCatalog.booleanLine("agent.main.chromeBridge.allowedSites"));
+        assertNull(ConfigKeyCatalog.booleanLine("shell.sandbox"), "it also takes 'untrusted'");
+        assertNull(ConfigKeyCatalog.booleanLine("provider.enabled"));
+        assertNull(ConfigKeyCatalog.booleanLine(""));
+    }
+
+    @Test
     void aStarIsAnyNonEmptyRunAndEverythingElseIsLiteral() {
         assertEquals("\\Qprovider.\\E.+\\Q.apiKey\\E", ConfigKeyCatalog.regexOf("provider.*.apiKey"));
         assertEquals("\\Qtts.local.\\E.+", ConfigKeyCatalog.regexOf("tts.local.*"));

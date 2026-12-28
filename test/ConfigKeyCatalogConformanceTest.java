@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -32,10 +33,16 @@ import java.util.stream.Stream;
  * helpers, wrapper objects and maps of every row, and a first version that read only {@code ConfigService} calls left
  * 74 of the live instance's 250 rows unmatched.
  *
+ * <p><b>What counts as read as a boolean.</b> The key at every {@code getBoolean} call that resolves, and at
+ * every {@code get} call whose default is {@code "true"} or {@code "false"} or whose result, direct or through a local,
+ * is compared with one of the two or parsed as a boolean. A {@code READ} line named {@code .enabled} counts too, since
+ * the scanners and search providers read theirs through a wrapper.
+ *
  * <p><b>Known blind spots.</b> A key the code builds from a name no catalog namespace starts (a sidecar's
  * {@code configPrefix() + ".port"}) is invisible to the scan, which is why {@link #UNRESOLVED_KEY_SITES} names each
- * call whose key it cannot resolve. A literal that is still named but whose reader is gone (a seed with no consumer)
- * passes.
+ * call whose key it cannot resolve. A boolean read there, or through a wrapper under another name than
+ * {@code .enabled}, is one the {@code BOOLEAN} check does not see. A literal that is still named but whose reader is
+ * gone (a seed with no consumer) passes.
  */
 class ConfigKeyCatalogConformanceTest extends UnitTest {
 
@@ -129,6 +136,11 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
     private static final Pattern CONFIG_CONSTANT_NAME = Pattern.compile("\\w*_KEY|\\w*_PREFIX|CFG_\\w+|KEY_\\w+");
     private static final Pattern CONFIG_CALL = Pattern.compile("\\bConfigService\\.(get|getInt|getLong|getBoolean"
             + "|getDouble|isUnreadable|entry|set|setIfAbsent|setWithSideEffects)\\(");
+    private static final String BOOLEAN_PARSE =
+            "(?:\"(?:true|false)\"\\.equals(?:IgnoreCase)?|Boolean\\.parseBoolean)\\(\\s*";
+    private static final Pattern BOOLEAN_PARSE_BEFORE = Pattern.compile(BOOLEAN_PARSE + "$");
+    private static final Pattern BOOLEAN_DEFAULT = Pattern.compile("\\s*,\\s*\"(?:true|false)\"\\s*\\)");
+    private static final Pattern ASSIGNED_TO = Pattern.compile("\\b(\\w+)\\s*=\\s*$");
     private static final Pattern STRING_PIECE =
             Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*)\"(\\.formatted\\(.*\\))?", Pattern.DOTALL);
     /** A key built only to delete its row (a legacy key's cleanup) is no read. */
@@ -166,6 +178,32 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
         assertTrue(missing.isEmpty(), "the code names these config keys, and ConfigKeyCatalog lists none of them, so "
                 + "/quality would report a stored row under any of them as dead. Add each to READ, or to NOT_CONFIG "
                 + "when no Config DB row is ever stored under it (an application.conf key, a bus event): " + missing);
+    }
+
+    @Test
+    void everyKeyTheCodeReadsAsABooleanIsOnTheBooleanList() {
+        var missing = new TreeMap<String, String>();
+        scan().booleanReads.forEach((key, where) -> {
+            if (ConfigKeyCatalog.booleanLine(key.replace("*", "x")) == null) missing.put(key, where);
+        });
+        for (var line : ConfigKeyCatalog.readLines()) {
+            if (line.endsWith(".enabled") && ConfigKeyCatalog.booleanLine(line.replace("*", "x")) == null) {
+                missing.putIfAbsent(line, "READ");
+            }
+        }
+        assertTrue(missing.isEmpty(), "the code reads these config keys as true or false, and no ConfigKeyCatalog.BOOLEAN "
+                + "line matches them, so a save of 'yes' answers 200 and may turn the setting off. Add each to BOOLEAN: "
+                + missing);
+    }
+
+    @Test
+    void everyBooleanLineIsAKeyTheCodeStillReads() {
+        // By segment, since a line may name one switch of a READ family, whose key a helper joins from two literals.
+        var stale = ConfigKeyCatalog.booleanLines().stream()
+                .filter(line -> !ConfigKeyCatalog.isRead(line.replace("*", "x"))
+                        || !Stream.of(line.split("[.*]+")).allMatch(scan()::hasALiteralHolding))
+                .collect(Collectors.toCollection(TreeSet::new));
+        assertTrue(stale.isEmpty(), "no code reads these ConfigKeyCatalog.BOOLEAN lines any more: delete them: " + stale);
     }
 
     @Test
@@ -236,8 +274,8 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
         var closed = new TreeSet<>(UNRESOLVED_KEY_SITES);
         closed.removeAll(scan().unresolvedSites);
         assertTrue(appeared.isEmpty(), "these ConfigService calls take a key the scan cannot resolve. Check that a "
-                + "ConfigKeyCatalog.READ line matches every key each can build, then add the site to "
-                + "UNRESOLVED_KEY_SITES: " + appeared);
+                + "ConfigKeyCatalog.READ line matches every key each can build, and a BOOLEAN line every one read as "
+                + "true or false, then add the site to UNRESOLVED_KEY_SITES: " + appeared);
         assertTrue(closed.isEmpty(), "these calls are gone or now resolve: delete them from UNRESOLVED_KEY_SITES: "
                 + closed);
     }
@@ -254,6 +292,12 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
         assertTrue(scan().unresolvedSites.contains("services/LocalSidecarDaemon.java: getInt(cfg.configPrefix() "
                 + "+ \".port\""), "a key built from a prefix no namespace starts");
         assertFalse(ConfigKeyCatalog.isRead("chat.compaction.onToolRound"), "a key JF-236 stopped reading");
+        assertTrue(scan().booleanReads.containsKey("verification.enabled"), "a getBoolean call");
+        assertTrue(scan().booleanReads.containsKey("provider.*.local"), "a getBoolean call on a key built at run time");
+        assertTrue(scan().booleanReads.containsKey("web_scrape.proxy.enabled"), "a get whose default is a boolean");
+        assertTrue(scan().booleanReads.containsKey("voice.endpoint.semanticHold"), "a get compared with \"false\"");
+        assertTrue(scan().booleanReads.containsKey("pricing.refresh.enabled"), "a get compared through a local");
+        assertFalse(scan().booleanReads.containsKey("app.timezone"), "a key read as text");
     }
 
     private static boolean onACatalogList(String key) {
@@ -264,6 +308,7 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
     private static final class Scan {
         final Map<String, String> namedKeys = new TreeMap<>();
         final Map<String, String> builtFamilies = new TreeMap<>();
+        final Map<String, String> booleanReads = new TreeMap<>();
         final Map<String, String> frontendFamilies = new TreeMap<>();
         final Set<String> everyLiteral = new HashSet<>();
         final Set<String> frontendLiterals = new HashSet<>();
@@ -332,9 +377,13 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
             if (!line.contains("*")) return namedKeys.containsKey(line);
             for (var piece : line.split("\\*")) {
                 var fixed = piece.replaceAll("^\\.|\\.$", "");
-                if (!fixed.isEmpty() && everyLiteral.stream().noneMatch(l -> l.contains(fixed))) return false;
+                if (!fixed.isEmpty() && !hasALiteralHolding(fixed)) return false;
             }
             return true;
+        }
+
+        boolean hasALiteralHolding(String text) {
+            return everyLiteral.stream().anyMatch(l -> l.contains(text));
         }
 
         private void name(String literal, String where) {
@@ -360,13 +409,28 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
                 var value = resolvable ? resolve(arg, source.className(), new HashSet<>()) : null;
                 if (value == null || value.startsWith("*")) {
                     unresolvedSites.add(source.path() + ": " + m.group(1) + "(" + arg);
-                } else if (value.contains("*")) {
+                    continue;
+                }
+                if (readsABoolean(source.code(), m)) booleanReads.putIfAbsent(value, source.path());
+                if (value.contains("*")) {
                     family(builtFamilies, value, source.path());
                 } else {
                     everyLiteral.add(value);
                     if (KEY_SHAPE.matcher(value).matches()) namedKeys.putIfAbsent(value, source.path());
                 }
             }
+        }
+
+        private boolean readsABoolean(String code, MatchResult call) {
+            if (call.group(1).equals("getBoolean")) return true;
+            if (!call.group(1).equals("get")) return false;
+            int keyEnd = call.end() + expressionAt(code, call.end()).length();
+            if (BOOLEAN_DEFAULT.matcher(code).region(keyEnd, code.length()).lookingAt()) return true;
+            var before = code.substring(Math.max(0, call.start() - 200), call.start());
+            if (BOOLEAN_PARSE_BEFORE.matcher(before).find()) return true;
+            var local = ASSIGNED_TO.matcher(before);
+            return local.find() && Pattern.compile(BOOLEAN_PARSE + local.group(1) + "\\b")
+                    .matcher(restOfBlock(code, keyEnd)).find();
         }
 
         /** {@code "ns.part." + x + ".suffix"} or {@code PREFIX + x}, wherever the code builds a key from a prefix. */
@@ -450,6 +514,22 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
                 if (depth == 0) return code.substring(from, i);
                 depth--;
             } else if (depth == 0 && (c == ',' || c == ';' || c == '?' || c == ':')) {
+                return code.substring(from, i);
+            }
+        }
+        return code.substring(from);
+    }
+
+    /** The code from {@code from} to the end of the block it is in, where a local declared there goes out of scope. */
+    private static String restOfBlock(String code, int from) {
+        int depth = 0;
+        for (int i = from; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if (c == '"' || c == '\'') {
+                i = endOfString(code, i, c);
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}' && depth-- == 0) {
                 return code.substring(from, i);
             }
         }

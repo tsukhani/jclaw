@@ -3,7 +3,6 @@ package services;
 import agents.BackgroundCompletion;
 import agents.ContextWindowManager;
 import agents.DangerousActionGate;
-import agents.SystemPromptAssembler;
 import agents.ToolResultPruner;
 import channels.TelegramSettings;
 import jakarta.persistence.PersistenceException;
@@ -13,7 +12,6 @@ import jobs.CompressionMetricCleanupJob;
 import jobs.EventLogCleanupJob;
 import jobs.ToolRegistrationJob;
 import llm.LlmResilience;
-import llm.OllamaProvider;
 import llm.ProviderLabels;
 import llm.ProviderLocality;
 import llm.ProviderRegistry;
@@ -436,6 +434,8 @@ public final class ConfigService {
             // JCLAW-1279: a destination that cannot be dispatched would only surface when an alert fails.
             (key, value) -> key.equals(OperatorAlerts.KEY) ? OperatorAlerts.rejectionFor(value) : null,
             ConfigService::rejectTimezone,
+            // Ahead of the reserved-name check, so a bad flag is answered as one whatever the provider is called.
+            under(PROVIDER_KEY_PREFIX, ConfigService::rejectNonBoolean),
             ConfigService::rejectProviderKey,
             ConfigService::rejectMemoryProvider,
             // JCLAW-970: both keys are writable through POST /api/config, and a bad value is silent
@@ -475,16 +475,12 @@ public final class ConfigService {
             // A zero timeout expires an approval prompt before anyone can answer it.
             atLeast(DangerousActionGate.APPROVAL_TIMEOUT_KEY, 1, " must be a whole number of seconds, at least 1."),
             under(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX, ContextWindowManager::multiplierRejection),
-            // A typo would read as the default, or as off for the switch, without a word.
+            // A typo would read as the default without a word.
             atLeast(SessionCompactor.TRIGGER_TOKENS_KEY, 0, " must be a whole number of tokens; 0 turns the token cap off."),
             (key, value) -> key.equals(SessionCompactor.TRIGGER_PERCENT_KEY) && !isIntBetween(value, 0, 100)
                     ? key + " must be a whole number from 0 to 100; 0 turns the window share off." : null,
-            (key, value) -> key.equals(SessionCompactor.ON_ROW_LIMIT_KEY) && !isTrueOrFalse(value)
-                    ? key + " must be 'true' or 'false'." : null,
             (key, value) -> key.equals(SideThreads.LIMIT_KEY) && !isIntBetween(value, 1, SideThreads.MAX_LIMIT)
                     ? key + " must be a whole number of exchanges from 1 to " + SideThreads.MAX_LIMIT + "." : null,
-            (key, value) -> key.equals(SystemPromptAssembler.VISUAL_ENABLED_KEY) && !value.isBlank()
-                    && !isTrueOrFalse(value) ? key + " must be 'true' or 'false'." : null,
             // Blank clears the override, and the budget follows the window again (JF-423).
             (key, value) -> key.equals(SessionCompactor.SUMMARY_BUDGET_KEY) && value != null && !value.isBlank()
                     && !isIntAtLeast(value, SessionCompactor.MIN_SUMMARY_BUDGET)
@@ -508,13 +504,6 @@ public final class ConfigService {
                     " must be a whole number of tokens; 0 sets no minimum."),
             atLeast(SessionCompactor.VERBATIM_USER_TOKENS_KEY, 0,
                     " must be a whole number of tokens; 0 quotes none of the user's summarized messages."),
-            (key, value) -> key.equals(SessionCompactor.CHECK_SUMMARY_KEY) && !isTrueOrFalse(value)
-                    ? key + " must be true or false." : null,
-            (key, value) -> key.equals(JavaRuntimePatchCheck.AUTO_DOWNLOAD_KEY) && !isTrueOrFalse(value)
-                    ? key + " must be 'true' or 'false'." : null,
-            // A typo would read as off, and every result nobody waited for would sit unread.
-            (key, value) -> key.equals(BackgroundCompletion.WAKE_KEY) && !isTrueOrFalse(value)
-                    ? key + " must be 'true' or 'false'." : null,
             atLeast(ToolResultPruner.EVERY_TURNS_KEY, 1, " must be a whole number of turns, at least 1."),
             (key, value) -> key.equals(ToolResultPruner.USER_PREVIEW_PERCENT_KEY) && !isIntBetween(value, 0, 100)
                     ? key + " must be a whole number from 0 to 100; 0 sends every earlier message whole." : null,
@@ -542,10 +531,24 @@ public final class ConfigService {
             // A relative path would put coding runs under the server's own directory.
             (key, value) -> key.equals(SubagentSpawnTool.ACP_WORKDIR_KEY) ? CodingRunFolders.parentRejection(value) : null,
             // Funnel and WireGuard each give JClaw its public address, so only one may be on (JF-800).
-            WireGuardAccess::rejectionFor);
+            WireGuardAccess::rejectionFor,
+            // Last, so a boolean whose owner has a rule above keeps the owner's answer.
+            ConfigService::rejectNonBoolean);
 
-    private static boolean isTrueOrFalse(String value) {
-        return "true".equalsIgnoreCase(value.trim()) || "false".equalsIgnoreCase(value.trim());
+    /** The booleans that refuse a blank as well, since each would read it as off. */
+    private static final Set<String> BOOLEANS_REFUSING_BLANK = Set.of(SessionCompactor.ON_ROW_LIMIT_KEY,
+            SessionCompactor.CHECK_SUMMARY_KEY, JavaRuntimePatchCheck.AUTO_DOWNLOAD_KEY, BackgroundCompletion.WAKE_KEY);
+
+    /**
+     * A key's reader takes a value that is neither for one of the two without a word, so a typo could turn a setting
+     * off: a provider the operator declared local would read as remote and lose memory embeddings (JCLAW-1102).
+     */
+    private static @Nullable String rejectNonBoolean(String key, @Nullable String value) {
+        var line = ConfigKeyCatalog.booleanLine(key);
+        if (line == null) return null;
+        var v = value == null ? "" : value.trim();
+        if ("true".equalsIgnoreCase(v) || "false".equalsIgnoreCase(v)) return null;
+        return v.isEmpty() && !BOOLEANS_REFUSING_BLANK.contains(key) ? null : line + " must be 'true' or 'false'.";
     }
 
     private static KeyRule under(String prefix, KeyRule rule) {
@@ -581,17 +584,6 @@ public final class ConfigService {
     private static @Nullable String rejectProviderKey(String key, String value) {
         if (!key.startsWith(PROVIDER_KEY_PREFIX)) {
             return null;
-        }
-        // JCLAW-1102: this classification is what lets memory text reach a host, so a typo
-        // must not read as "remote". Boolean.parseBoolean maps anything unrecognized to
-        // false, which would leave embeddings refusing a provider the operator declared local.
-        // JCLAW-1158: the native-transport toggle is read the same way, and a typo would silently
-        // keep the provider on the OpenAI-compatible wire.
-        var booleanSuffix = providerBooleanSuffix(key);
-        if (booleanSuffix != null
-                && value != null && !value.isBlank()
-                && !"true".equalsIgnoreCase(value.trim()) && !"false".equalsIgnoreCase(value.trim())) {
-            return PROVIDER_KEY_PREFIX + "*" + booleanSuffix + " must be 'true' or 'false'.";
         }
         var displayNameRejection = displayNameRejection(key, value);
         if (displayNameRejection != null) {
@@ -918,14 +910,6 @@ public final class ConfigService {
         // Closes the window between the delete and the put above, where a reader that had
         // already loaded the row could still land its stale write after ours.
         Tx.afterCommit(() -> cache.invalidate(key));
-    }
-
-    /** The per-provider boolean key suffix {@code key} ends with, or null when it is not one of them. */
-    private static @Nullable String providerBooleanSuffix(String key) {
-        if (!key.startsWith(PROVIDER_KEY_PREFIX)) return null;
-        if (key.endsWith(ProviderLocality.DECLARED_LOCAL_SUFFIX)) return ProviderLocality.DECLARED_LOCAL_SUFFIX;
-        if (key.endsWith(OllamaProvider.USE_NATIVE_API_SUFFIX)) return OllamaProvider.USE_NATIVE_API_SUFFIX;
-        return null;
     }
 
     /**
