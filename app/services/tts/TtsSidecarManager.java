@@ -3,7 +3,6 @@ package services.tts;
 import play.Logger;
 import services.LocalSidecarDaemon;
 import services.Tx;
-import services.UvProbe;
 
 /**
  * Lifecycle owner for the TTS Python sidecar (JCLAW-789): Qwen3-TTS / Kokoro via
@@ -42,25 +41,14 @@ public final class TtsSidecarManager {
      * or the daemon doesn't become healthy in time.
      */
     public static String ensureRunning() {
-        if (DAEMON.isServing(IDENTITY)) return DAEMON.baseUrl();
-        return DAEMON.singleFlight(() -> {
-            if (DAEMON.isServing(IDENTITY)) return DAEMON.baseUrl();
-            var uv = UvProbe.current();
-            if (!uv.available()) {
-                throw new TtsException(
-                        "the TTS sidecar requires 'uv' on PATH: " + uv.reason());
-            }
-            DAEMON.spawn(IDENTITY, null);
-            DAEMON.awaitHealthy();
-            // Deliberately NOT prewarming here. ensureRunning is only reachable
-            // from synthesizeLocked, which already holds the sidecar lock — so
-            // the request that triggered this spawn is ahead of any warm we start,
-            // pays the cold load itself, and leaves the warm a no-op. Measured:
-            // 18.0s for the triggering synthesis, then 2.0s for the warm behind
-            // it. Prewarming has to happen where no request is waiting; see
-            // prewarmModelAsync's callers.
-            return DAEMON.baseUrl();
-        });
+        // Deliberately NOT prewarming here. ensureRunning is only reachable
+        // from synthesizeLocked, which already holds the sidecar lock — so
+        // the request that triggered this spawn is ahead of any warm we start,
+        // pays the cold load itself, and leaves the warm a no-op. Measured:
+        // 18.0s for the triggering synthesis, then 2.0s for the warm behind
+        // it. Prewarming has to happen where no request is waiting; see
+        // prewarmModelAsync's callers.
+        return DAEMON.ensureRunning(IDENTITY, () -> DAEMON.spawn(IDENTITY, null));
     }
 
     /** Short utterance used to force a model load. Non-blank because the sidecar

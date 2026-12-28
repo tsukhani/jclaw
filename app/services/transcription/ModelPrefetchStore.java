@@ -1,12 +1,17 @@
 package services.transcription;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
+import services.UvProbe;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.SequencedCollection;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
 
 /**
  * Shared "model status + prefetch" state machine behind the transcription
@@ -90,6 +95,37 @@ public abstract class ModelPrefetchStore<S> {
             state = cached ? State.DOWNLOADED : State.NOT_DOWNLOADED;
         }
         return buildStatus(key, state, onDisk, engine, error);
+    }
+
+    /**
+     * A row for each of {@code keys}, in one sidecar round trip through {@code fetchStatus}, which takes them joined by
+     * commas. One that cannot be read is {@link State#UNAVAILABLE} and says why, so the Settings page still opens.
+     */
+    protected final Map<String, S> statusOf(SequencedCollection<String> keys, String feature, String sidecar,
+                                            UnaryOperator<String> fetchStatus) {
+        var out = new LinkedHashMap<String, S>();
+        var uv = UvProbe.current();
+        if (!uv.available()) {
+            keys.forEach(key -> out.put(key, unavailable(key, feature + " requires the 'uv' launcher on PATH: " + uv.reason())));
+            return out;
+        }
+        try {
+            var status = JsonParser.parseString(fetchStatus.apply(String.join(",", keys))).getAsJsonObject()
+                    .getAsJsonObject("status");
+            keys.forEach(key -> {
+                var row = status.getAsJsonObject(key);
+                // A sidecar older than this JClaw can leave out a model it does not know.
+                out.put(key, row != null ? rowFor(key, row)
+                        : unavailable(key, "%s reported no status for '%s'".formatted(sidecar, key)));
+            });
+        } catch (RuntimeException e) {
+            keys.forEach(key -> out.putIfAbsent(key, unavailable(key, sidecar + " unavailable: " + e.getMessage())));
+        }
+        return out;
+    }
+
+    private S unavailable(String key, String reason) {
+        return buildStatus(key, State.UNAVAILABLE, 0, null, reason);
     }
 
     /**

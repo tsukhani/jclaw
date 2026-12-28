@@ -143,8 +143,7 @@ public class ApiTranscriptionController extends Controller {
 
     private static DiarizeModelEntry entryFor(Map<String, DiarizeModelStore.Status> statuses,
                                               String repo, String displayName, String role) {
-        var s = statuses.get(repo);
-        if (s == null) return new DiarizeModelEntry(repo, displayName, role, "UNAVAILABLE", 0, null, null);
+        var s = Objects.requireNonNull(statuses.get(repo), repo);
         return new DiarizeModelEntry(repo, displayName, role, s.state().wireName(),
                 s.bytesDownloaded(), s.engine(), s.error());
     }

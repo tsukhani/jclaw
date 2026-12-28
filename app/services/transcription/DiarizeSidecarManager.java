@@ -2,7 +2,6 @@ package services.transcription;
 
 import services.ConfigService;
 import services.LocalSidecarDaemon;
-import services.UvProbe;
 
 /**
  * Lifecycle owner for the local diarization Python sidecar (JCLAW-565 lineage;
@@ -39,19 +38,7 @@ public final class DiarizeSidecarManager {
      * healthy in time (the gated pyannote weights need a Hugging Face token).
      */
     public static String ensureRunning() {
-        if (DAEMON.isServing(IDENTITY)) return DAEMON.baseUrl();
-        return DAEMON.singleFlight(() -> {
-            if (DAEMON.isServing(IDENTITY)) return DAEMON.baseUrl();
-            var uv = UvProbe.current();
-            if (!uv.available()) {
-                throw new TranscriptionException(
-                        "the diarization sidecar requires 'uv' on PATH: "
-                                + uv.reason());
-            }
-            DAEMON.spawn(IDENTITY, resolveHfToken());
-            DAEMON.awaitHealthy();
-            return DAEMON.baseUrl();
-        });
+        return DAEMON.ensureRunning(IDENTITY, () -> DAEMON.spawn(IDENTITY, resolveHfToken()));
     }
 
     /** JCLAW-565/614: the diarization-specific token wins; blank falls back to

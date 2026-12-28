@@ -3,6 +3,7 @@ import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.UnitTest;
 import services.LocalSidecarDaemon;
+import services.UvProbe;
 
 import java.io.File;
 import java.io.IOException;
@@ -67,6 +68,26 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
     private static boolean waitingForALock(Thread thread) {
         var blocker = LockSupport.getBlocker(thread);
         return blocker != null && blocker.getClass().getEnclosingClass() == ReentrantLock.class;
+    }
+
+    @Test
+    void aSidecarIsNotSpawnedWithoutUvAndTheReasonNamesIt() throws Exception {
+        int free;
+        try (var socket = new ServerSocket(0)) {
+            free = socket.getLocalPort();
+        }
+        var daemon = new LocalSidecarDaemon(new LocalSidecarDaemon.Config("sidecar/none", "data/none",
+                "test.sidecar.withoutuv", free, 5, "test", "test-sidecar", "test sidecar", "test feature", "hint",
+                IllegalStateException::new));
+        UvProbe.setForTest(new UvProbe.ProbeResult(false, "not found"));
+        try {
+            var refused = assertThrows(IllegalStateException.class,
+                    () -> daemon.ensureRunning(null, () -> fail("spawned without uv")));
+
+            assertEquals("the test sidecar requires 'uv' on PATH: not found", refused.getMessage());
+        } finally {
+            UvProbe.setForTest(null);
+        }
     }
 
     @Test

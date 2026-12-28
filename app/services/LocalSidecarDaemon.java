@@ -161,6 +161,24 @@ public final class LocalSidecarDaemon {
         }
     }
 
+    /**
+     * The base URL of a sidecar that serves {@code model}, or of any that answers when it is null, started through
+     * {@code spawn} when there is none. Throws the domain's exception when {@code uv} is missing or it does not come up.
+     */
+    public String ensureRunning(@Nullable String model, Runnable spawn) {
+        if (isServing(model)) return baseUrl();
+        return singleFlight(() -> {
+            if (isServing(model)) return baseUrl();
+            var uv = UvProbe.current();
+            if (!uv.available()) {
+                throw cfg.fail().apply("the %s requires 'uv' on PATH: %s".formatted(cfg.displayName(), uv.reason()), null);
+            }
+            spawn.run();
+            awaitHealthy(model);
+            return baseUrl();
+        });
+    }
+
     public int port() {
         return ConfigService.getInt(cfg.configPrefix() + ".port", cfg.defaultPort());
     }

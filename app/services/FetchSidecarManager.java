@@ -57,18 +57,7 @@ public final class FetchSidecarManager {
     /** Base URL of a healthy sidecar, spawning it if needed. Single-flight (JCLAW-830). */
     public static String ensureRunning() {
         var profile = profile();
-        if (DAEMON.isServing(profile)) return DAEMON.baseUrl();
-        return DAEMON.singleFlight(() -> {
-            if (DAEMON.isServing(profile)) return DAEMON.baseUrl();
-            var uv = UvProbe.current();
-            if (!uv.available()) {
-                throw new ScrapeSidecarException(
-                        "the fetch sidecar requires 'uv' on PATH: " + uv.reason(), null);
-            }
-            DAEMON.spawn(profile);
-            DAEMON.awaitHealthy();
-            return DAEMON.baseUrl();
-        });
+        return DAEMON.ensureRunning(profile, () -> DAEMON.spawn(profile));
     }
 
     public static String authToken() {

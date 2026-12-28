@@ -1,14 +1,10 @@
 package services.transcription;
 
-import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
 import services.EventLogger;
-import services.UvProbe;
 
 import java.util.Arrays;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Collectors;
 
 /**
  * Settings-facing status/provisioning for ASR models (JCLAW-650), backed by
@@ -38,40 +34,8 @@ public final class AsrModelStore extends ModelPrefetchStore<AsrModelStore.Status
      * actionable reason instead of failing the whole Settings page.
      */
     public static Map<String, Status> statusAll() {
-        var out = new ConcurrentHashMap<String, Status>();
-        var uv = UvProbe.current();
-        if (!uv.available()) {
-            var reason = "ASR requires the 'uv' launcher on PATH: "
-                    + uv.reason();
-            for (var m : AsrModel.values()) {
-                out.put(m.id(), new Status(State.UNAVAILABLE, 0, 0, null, reason));
-            }
-            return out;
-        }
-        var ids = Arrays.stream(AsrModel.values()).map(AsrModel::id).collect(Collectors.joining(","));
-        try {
-            var body = new AsrSidecarClient().asrModels(ids);
-            var status = JsonParser.parseString(body).getAsJsonObject().getAsJsonObject("status");
-            for (var m : AsrModel.values()) {
-                var s = status.getAsJsonObject(m.id());
-                if (s == null) {
-                    // The sidecar answered but said nothing about this id — version skew, a
-                    // model added here before the sidecar knew it. Report it unavailable
-                    // rather than omitting the row: the Settings page reads one entry per
-                    // AsrModel and a gap took the whole page down with a 500.
-                    out.put(m.id(), new Status(State.UNAVAILABLE, 0, 0, null,
-                            "ASR sidecar reported no status for '%s'".formatted(m.id())));
-                    continue;
-                }
-                out.put(m.id(), INSTANCE.rowFor(m.id(), s));
-            }
-        } catch (RuntimeException e) {
-            for (var m : AsrModel.values()) {
-                out.putIfAbsent(m.id(), new Status(State.UNAVAILABLE, 0, 0, null,
-                        "ASR sidecar unavailable: " + e.getMessage()));
-            }
-        }
-        return out;
+        return INSTANCE.statusOf(Arrays.stream(AsrModel.values()).map(AsrModel::id).toList(), "ASR", "ASR sidecar",
+                ids -> new AsrSidecarClient().asrModels(ids));
     }
 
     /** Folds in the ASR size denominator: {@code approxSizeMb} from the model

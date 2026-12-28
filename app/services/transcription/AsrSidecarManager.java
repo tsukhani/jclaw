@@ -1,7 +1,6 @@
 package services.transcription;
 
 import services.LocalSidecarDaemon;
-import services.UvProbe;
 
 /**
  * Lifecycle owner for the ASR Python sidecar (JCLAW-565; ASR-only since
@@ -39,19 +38,7 @@ public final class AsrSidecarManager {
      * missing, or the daemon doesn't become healthy in time.
      */
     public static String ensureRunning() {
-        if (DAEMON.isServing(IDENTITY)) return DAEMON.baseUrl();
-        return DAEMON.singleFlight(() -> {
-            if (DAEMON.isServing(IDENTITY)) return DAEMON.baseUrl();
-            var uv = UvProbe.current();
-            if (!uv.available()) {
-                throw new TranscriptionException(
-                        "the ASR sidecar requires 'uv' on PATH: "
-                                + uv.reason());
-            }
-            DAEMON.spawn(IDENTITY, null);
-            DAEMON.awaitHealthy();
-            return DAEMON.baseUrl();
-        });
+        return DAEMON.ensureRunning(IDENTITY, () -> DAEMON.spawn(IDENTITY, null));
     }
 
     static String authToken() {

@@ -17,8 +17,7 @@ import java.time.Duration;
  * {@code imagegen.local.model}). One sidecar per JVM, reached over
  * {@code 127.0.0.1:<imagegen.local.port>}. The
  * spawn/drain/health/stop mechanism is shared with the videogen daemon via
- * {@link LocalSidecarDaemon}; this facade adds the imagegen-specific config and
- * the {@code uv} preflight.
+ * {@link LocalSidecarDaemon}; this facade adds the imagegen-specific config.
  *
  * <p>{@link #ensureRunning()} is the single entry point: it returns fast when the
  * daemon is already healthy, otherwise it preflights {@link UvProbe},
@@ -60,19 +59,7 @@ public final class LocalImageSidecarManager {
      * is missing, or the daemon doesn't become healthy in time.
      */
     public static String ensureRunning() {
-        if (DAEMON.isHealthy()) return DAEMON.baseUrl();
-        return DAEMON.singleFlight(() -> {
-            if (DAEMON.isHealthy()) return DAEMON.baseUrl();
-            var uv = UvProbe.current();
-            if (!uv.available()) {
-                throw new ImageGenerationException(
-                        "local image generation requires 'uv' on PATH: "
-                                + uv.reason());
-            }
-            DAEMON.spawn(ConfigService.get("imagegen.local.model", DEFAULT_MODEL));
-            DAEMON.awaitHealthy();
-            return DAEMON.baseUrl();
-        });
+        return DAEMON.ensureRunning(null, () -> DAEMON.spawn(ConfigService.get("imagegen.local.model", DEFAULT_MODEL)));
     }
 
     /**

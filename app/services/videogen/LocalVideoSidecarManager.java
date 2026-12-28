@@ -1,7 +1,6 @@
 package services.videogen;
 
 import services.LocalSidecarDaemon;
-import services.UvProbe;
 
 /**
  * Lifecycle owner for the local video-generation Python sidecar (JCLAW-232/233).
@@ -43,18 +42,9 @@ public final class LocalVideoSidecarManager {
      *  the daemon's {@code startLock} — separate from the lock {@code stop()} uses — so a shutdown stop
      *  never stalls behind an engine-switch startup poll. */
     public static String ensureRunning(String model) {
-        if (DAEMON.isServing(model)) return DAEMON.baseUrl();
-        return DAEMON.singleFlight(() -> {
-            if (DAEMON.isServing(model)) return DAEMON.baseUrl();
-            var uv = UvProbe.current();
-            if (!uv.available()) {
-                throw new VideoGenerationException(
-                        "local video generation requires 'uv' on PATH: " + uv.reason());
-            }
+        return DAEMON.ensureRunning(model, () -> {
             if (DAEMON.hasProcess()) DAEMON.stop(); // on another engine, or no longer answering
             DAEMON.spawn(model);
-            DAEMON.awaitHealthy(model);
-            return DAEMON.baseUrl();
         });
     }
 
