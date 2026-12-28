@@ -1007,10 +1007,10 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         var temp = Files.createTempDirectory(Path.of("/tmp"), "jf697").toRealPath();
         var elsewhere = Files.createTempDirectory("jf697-elsewhere");
         try {
-            Files.createDirectory(temp.resolve("jclaw-fence-" + dead.get(0)));
+            Files.createDirectory(temp.resolve("jclaw-fence-" + dead.getFirst()));
             Files.writeString(Files.createDirectories(temp.resolve("jclaw-fence-" + dead.get(8) + "-0123abcd/tmux-1")).resolve("left"), "x");
             Files.createDirectory(temp.resolve("jclaw-fence-" + running.pid() + "-0123abcd"));
-            Files.createDirectory(temp.resolve("jclaw-fence-" + dead.get(0) + "-0123abcd9"));
+            Files.createDirectory(temp.resolve("jclaw-fence-" + dead.getFirst() + "-0123abcd9"));
             Files.createDirectory(temp.resolve("jclaw-fence-" + dead.get(1) + "-0123ABCD"));
             Files.writeString(Files.createDirectories(temp.resolve("jclaw-fence-" + dead.get(1) + "/tmux-1")).resolve("left"), "x");
             var socket = Files.createDirectories(temp.resolve("jclaw-fence-" + dead.get(2) + "/tmux-1")).resolve("default");
@@ -1032,7 +1032,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
 
             assertEquals(new TreeSet<>(List.of("jclaw-fence-4242", "jclaw-fence-" + dead.get(2), "jclaw-fence-" + dead.get(3),
                     "jclaw-fence-" + dead.get(4), "jclaw-fence-" + dead.get(6), "jclaw-fence-" + running.pid(),
-                    "jclaw-fence-" + running.pid() + "-0123abcd", "jclaw-fence-" + dead.get(0) + "-0123abcd9",
+                    "jclaw-fence-" + running.pid() + "-0123abcd", "jclaw-fence-" + dead.getFirst() + "-0123abcd9",
                     "jclaw-fence-" + dead.get(1) + "-0123ABCD", "jclaw-fence-abc")), names(temp));
             assertEquals(new TreeSet<>(List.of("tmux-1")), names(temp.resolve("jclaw-fence-" + dead.get(2))));
             assertTrue(Files.readAttributes(socket, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isOther(),

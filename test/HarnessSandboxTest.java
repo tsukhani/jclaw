@@ -2209,7 +2209,7 @@ class HarnessSandboxTest extends UnitTest {
 
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
             var wrapped = HarnessSandbox.wrap(command, folder.toFile(), new ClaudeAdapter(), false);
-            assertEquals("sandbox-exec", wrapped.get(0));
+            assertEquals("sandbox-exec", wrapped.getFirst());
             var confined = run(wrapped, folder);
             assertFalse(confined.contains(secret), "data/, certs/ and logs/ must be unreadable: " + confined);
             assertTrue(confined.contains("STATE_DENIED"), confined);
@@ -2246,7 +2246,7 @@ class HarnessSandboxTest extends UnitTest {
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
             var wrapped = HarnessSandbox.wrap(List.of("/bin/sh", "-c", script), writeRoot.toFile(),
                     List.of(allowance.toString()), HarnessSandbox.ACP_SANDBOX_KEY, false);
-            assertEquals("sandbox-exec", wrapped.get(0));
+            assertEquals("sandbox-exec", wrapped.getFirst());
             var out = run(wrapped, writeRoot);
             assertTrue(out.contains("written"), "the write root beneath data/ must be writable and readable: " + out);
             assertTrue(Files.exists(writeRoot.resolve("out.txt")), out);
@@ -2259,7 +2259,7 @@ class HarnessSandboxTest extends UnitTest {
             var whole = HarnessSandbox.wrap(List.of("/bin/sh", "-c",
                             "cat '%s' 2>/dev/null || echo SIBLING_DENIED".formatted(mine.resolve("sibling.txt"))),
                     data.toFile(), List.of(), HarnessSandbox.SHELL_SANDBOX_KEY, false);
-            assertEquals("sandbox-exec", whole.get(0));
+            assertEquals("sandbox-exec", whole.getFirst());
             var wholeOut = run(whole, session);
             assertFalse(wholeOut.contains("sibling-secret"), "a write root equal to data/ must not reopen it: " + wholeOut);
             assertTrue(wholeOut.contains("SIBLING_DENIED"), wholeOut);
@@ -2335,7 +2335,7 @@ class HarnessSandboxTest extends UnitTest {
                 var wrapped = HarnessSandbox.wrap(List.of("/bin/sh", "-c",
                                 "mkdir -p '%s' && echo MKDIR-P-OWN".formatted(writeRoot.resolve("a/b/c"))),
                         writeRoot.toFile(), List.of(), key, false);
-                assertEquals("sandbox-exec", wrapped.get(0), key);
+                assertEquals("sandbox-exec", wrapped.getFirst(), key);
                 assertEquals("MKDIR-P-OWN\n", run(wrapped, writeRoot), key);
             }
         } finally {
@@ -2377,7 +2377,7 @@ class HarnessSandboxTest extends UnitTest {
     void macProfileWrapsAndConfinesWrites() throws Exception {
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
         var wrapped = HarnessSandbox.wrap(List.of("/bin/sh"), session.toFile(), new GenericAdapter());
-        assertEquals("sandbox-exec", wrapped.get(0));
+        assertEquals("sandbox-exec", wrapped.getFirst());
         assertEquals("-p", wrapped.get(1));
         assertTrue(wrapped.get(2).contains(session.toAbsolutePath().toString()),
                 "the profile grants the session dir");

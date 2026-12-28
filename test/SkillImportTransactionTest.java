@@ -54,7 +54,7 @@ class SkillImportTransactionTest extends UnitTest {
 
     @BeforeEach
     void setup() throws Exception {
-        ConfigService.set(KEYS.get(0), "https://llm.example.com/v1");
+        ConfigService.set(KEYS.getFirst(), "https://llm.example.com/v1");
         ConfigService.set(KEYS.get(1), "test-key");
         ConfigService.set(KEYS.get(2), PROVIDER);
         ConfigService.set(KEYS.get(3), "mock-model");
