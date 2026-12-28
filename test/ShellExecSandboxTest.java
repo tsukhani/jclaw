@@ -1,7 +1,9 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.security.auth.module.UnixSystem;
+import mcp.McpServerFence;
 import models.Agent;
+import models.McpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -1646,6 +1648,34 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         }
         assertFalse(Files.exists(AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve(marker)), "nothing ran");
         assertEquals(inode, Files.getAttribute(socket, "unix:ino"), "the socket is where it was");
+    }
+
+    /** JF-1610: the refusal names the folder to every agent and to a server, with no advice to run one without its fence. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxAFolderOfJclawsOwnNoSandboxCanCoverIsNamedToEachCommandAndToAServer() throws IOException {
+        assumeWorkingSandbox();
+        var file = Files.createTempFile(Path.of("/var/tmp"), "jf1610-", ".txt");
+        var backups = file.resolve("backups");
+        var reason = ("the sandbox cannot cover %1$s, a folder of JClaw's own: java.nio.file.FileSystemException: %1$s: Not a"
+                + " directory. %2$s is not a folder. Put a folder in its place").formatted(backups, file);
+        var refused = ToolErrorTemplates.render(ToolErrorTemplates.shellOwnFolderUncovered("echo hi", reason));
+        var server = new McpServer();
+        server.name = "jf1610";
+        server.transport = McpServer.Transport.STDIO;
+        DatabaseService.backupsDirForTest = backups;
+        try {
+            assertEquals(refused, tool.execute("{\"command\": \"echo hi\"}", main()), "the Main Agent's fence");
+            assertEquals(refused, tool.execute("{\"command\": \"echo hi\"}", agent), "a custom agent");
+            ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+            assertEquals(refused, tool.execute("{\"command\": \"echo hi\"}", main()), "the Main Agent's confined shell");
+            var fenced = assertThrows(HarnessSandbox.OwnFolderException.class,
+                    () -> McpServerFence.start(server, List.of("true"), Map.of()));
+            assertEquals("The fence every STDIO server starts behind cannot start: " + reason + ".", fenced.getMessage());
+        } finally {
+            DatabaseService.backupsDirForTest = null;
+            Files.delete(file);
+        }
     }
 
     /**

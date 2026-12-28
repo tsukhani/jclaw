@@ -5,6 +5,7 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.test.UnitTest;
+import services.database.DatabaseService;
 import tools.HarnessSandbox;
 import tools.HarnessSandbox.FencedStart;
 import tools.HarnessSandbox.MainFence;
@@ -21,7 +22,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -30,6 +30,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -63,6 +64,7 @@ class FenceFoldersInPlaceTest extends UnitTest {
     void tearDown() throws IOException {
         Play.applicationPath = checkout;
         Play.frameworkPath = framework;
+        DatabaseService.backupsDirForTest = null;
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return;
         try (var files = Files.walk(root)) {
             for (var p : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
@@ -149,6 +151,27 @@ class FenceFoldersInPlaceTest extends UnitTest {
         if (UID != 0) {
             assertEquals(List.of(), HarnessSandbox.foldersKeptInPlace(List.of(), inSystemFolders, socket, List.of(), UID));
         }
+    }
+
+    /** It may be closed only for the moment JClaw looks. */
+    @Test
+    void aFolderJClawCannotLookAtIsKeptInPlaceToo() throws IOException {
+        assumeFalse(UID == 0, "root looks into any folder");
+        var closed = projects.resolve("a");
+        var deepest = Files.createDirectories(closed.resolve("b/c"));
+        setMode(closed, "---------");
+        try {
+            assertEquals(List.of(root, projects, closed, closed.resolve("b"), deepest),
+                    HarnessSandbox.renamableFolders(List.of(deepest.resolve("hidden")), UID));
+        } finally {
+            setMode(closed, "rwx------");
+        }
+        var missing = projects.resolve("missing");
+        assertEquals(List.of(root, projects, missing), HarnessSandbox.renamableFolders(List.of(missing.resolve("a/b")), UID));
+    }
+
+    private static void setMode(Path folder, String mode) throws IOException {
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(mode));
     }
 
     private static List<Path> keptInPlace(MainFence fence) {
@@ -259,24 +282,8 @@ class FenceFoldersInPlaceTest extends UnitTest {
 
     // ===== real runs, on Linux =====
 
-    private static final String ARCH = System.getProperty("os.arch");
     private static final String READS = "cat %s 2>/dev/null || echo unread";
     private static final String MOVES = "mv %s %s 2>/dev/null && echo moved || echo kept";
-
-    /** Each way to rename a folder, tried in turn and undone where it worked. */
-    private static final String RENAMES = """
-            my ($renameat2, $folder, $other) = ($ARGV[0] eq "aarch64" ? 276 : 316, $ARGV[1], $ARGV[2]);
-            my ($above, $name) = $folder =~ m{^(.*)/(.*)$};
-            open(my $held, "<", $above) or die;
-            my ($cwd, $away, $new) = (-100, "$folder.away", "$name.away");
-            sub at { syscall($renameat2, @_) == 0 }
-            sub worked { print "$_[0]: ", $_[1] ? "moved" : $!, "\\n"; $_[1] }
-            worked("by its path", rename($folder, $away)) and rename($away, $folder);
-            worked("exchanged with another", at($cwd, $folder, $cwd, $other, 2)) and at($cwd, $folder, $cwd, $other, 2);
-            worked("by /proc/self/root", rename("/proc/self/root$folder", "/proc/self/root$away")) and rename($away, $folder);
-            worked("by a descriptor", at(fileno($held), $name, fileno($held), $new, 0)) and rename($away, $folder);
-            worked("removed", rmdir($folder));
-            """;
 
     /**
      * The folder above the install, the one above that, the workspaces and, where the fence leaves it writable, the install:
@@ -287,27 +294,14 @@ class FenceFoldersInPlaceTest extends UnitTest {
     void aFencedCommandRenamesOrRemovesNoFolderTheFenceKeepsInPlace() throws Exception {
         assumeWorkingSandbox();
         Files.createDirectories(install.resolve("workspace/main"));
-        var script = Files.writeString(root.resolve("renames.pl"), RENAMES);
         var workspaces = install.resolve("workspace");
         for (var fence : Fence.values()) {
             for (var folder : fence == Fence.CODING_RUN ? List.of(projects, install, workspaces) : List.of(projects, workspaces)) {
-                var command = "perl %s %s %s %s".formatted(script, ARCH, folder,
-                        Files.createDirectories(folder.resolveSibling("exchanged")));
+                var command = FolderMoveScripts.renaming(root, folder);
                 var why = fence != Fence.CODING_RUN && folder.equals(workspaces) ? "Read-only file system" : "Device or resource busy";
-                assertEquals("""
-                        by its path: %1$s
-                        exchanged with another: %1$s
-                        by /proc/self/root: %1$s
-                        by a descriptor: %1$s
-                        removed: %1$s
-                        exit 0""".formatted(why), fenced(fence, command), fence + ", " + folder);
-                assertEquals("""
-                        by its path: moved
-                        exchanged with another: moved
-                        by /proc/self/root: moved
-                        by a descriptor: moved
-                        removed: Directory not empty
-                        exit 0""", unfenced(command), "with no fence the same command moves " + folder);
+                assertEquals(FolderMoveScripts.refusedEveryWay(why), fenced(fence, command), fence + ", " + folder);
+                assertEquals(FolderMoveScripts.MOVED_EVERY_WAY, FolderMoveScripts.unfenced(command),
+                        "with no fence the same command moves " + folder);
             }
             assertEquals("kept\nexit 0", fenced(fence, MOVES.formatted(root, root + ".away")), fence + ", two folders up");
             assertEquals("unread\nexit 0", fenced(fence, READS.formatted(install.resolve("data/notes.txt"))), fence + "");
@@ -322,73 +316,24 @@ class FenceFoldersInPlaceTest extends UnitTest {
     @EnabledOnOs(OS.LINUX)
     void aFencedCommandCannotLeaveTheMountsThatKeepAFolderInPlace() throws Exception {
         assumeWorkingSandbox();
-        // The bare system calls: unshare(1) maps no root in the fence, and not every distribution ships pivot_root(8).
-        var script = Files.writeString(root.resolve("leave.pl"), """
-                my ($unshare, $mount, $pivot, $umount, $renameat2) = $ARGV[0] eq "aarch64" ? (97, 40, 41, 39, 276)
-                    : (272, 165, 155, 166, 316);
-                my ($above, $name, $away) = ($ARGV[1], $ARGV[2], "$ARGV[2].away");
-                my ($top, $empty, $here, $old) = ("/", "$above/empty", ".", "old");
-                sub call { syscall($_[0], @_[1 .. $#_]) == 0 }
-                open(my $held, "<", $above) or die;
-                if (!call($unshare, 0x10020000)) {
-                    print "no namespace of its own: $!\\n";
-                } elsif (!call($mount, $top, $top, 0, 0x44000, 0)) {
-                    print "a namespace of its own, whose mounts it cannot change: $!\\n";
-                    exit;
-                } else {
-                    call($mount, $empty, $empty, 0, 0x1000, 0) && chdir($empty) && call($pivot, $here, $old) && chdir("/")
-                        && call($umount, $old, 2) or die "$!\\n";
-                    print -e "/usr" ? "" : "left every mount\\n";
-                }
-                my $moved = call($renameat2, fileno($held), $name, fileno($held), $away, 0);
-                print $moved ? "moved" : $!, "\\n";
-                call($renameat2, fileno($held), $away, fileno($held), $name, 0) or die "$!\\n" if $moved;
-                """);
-        var outcomes = List.of("left every mount\nmoved\nexit 0",
-                // A host that gives no user a mount namespace.
-                "no namespace of its own: Operation not permitted\nmoved\nexit 0",
-                // Ubuntu, whose AppArmor (kernel.apparmor_restrict_unprivileged_userns) grants one and refuses its mounts.
-                "a namespace of its own, whose mounts it cannot change: Permission denied\nexit 0");
         for (var fence : Fence.values()) {
             for (var folder : fence == Fence.CODING_RUN ? List.of(projects, install) : List.of(projects)) {
-                Files.createDirectories(folder.resolveSibling("empty/old"));
-                var command = "perl %s %s %s %s".formatted(script, ARCH, folder.getParent(), folder.getFileName());
+                var command = FolderMoveScripts.leaving(root, folder);
 
-                assertEquals("no namespace of its own: Operation not permitted\nDevice or resource busy\nexit 0",
-                        fenced(fence, command), fence + ", " + folder);
+                assertEquals(FolderMoveScripts.CANNOT_LEAVE, fenced(fence, command), fence + ", " + folder);
 
-                var control = unfenced(command);
-                assertTrue(outcomes.contains(control), fence + ", " + folder + ", with no fence: " + control);
+                var control = FolderMoveScripts.unfenced(command);
+                assertTrue(FolderMoveScripts.LEFT_UNFENCED.contains(control), fence + ", " + folder + ", with no fence: " + control);
             }
         }
     }
 
-    /** {@code clone3}'s answer sends a C library to {@code clone}, and a user namespace alone leaves the mounts as they are. */
     @Test
     @EnabledOnOs(OS.LINUX)
     void aFencedCommandGetsAUserNamespaceButNoMountNamespaceByAnyCall() throws Exception {
         assumeWorkingSandbox();
-        var script = Files.writeString(root.resolve("namespaces.pl"), """
-                $| = 1;
-                my ($clone, $unshare) = $ARGV[0] eq "aarch64" ? (220, 97) : (56, 272);
-                sub made {
-                    my ($call, $child) = @_;
-                    exit 0 if $child == 0;
-                    print "$call: ", $child < 0 ? $! : "made", "\\n";
-                }
-                made("clone", syscall($clone, 0x10020011, 0, 0, 0, 0));
-                my $asked = pack("Q11", 0x10020000, 0, 0, 0, 17, 0, 0, 0, 0, 0, 0);
-                made("clone3", syscall(435, $asked, 88));
-                print "unshare: ", syscall($unshare, 0x10020000) == 0 ? "made" : $!, "\\n";
-                print "a user namespace alone: ", syscall($unshare, 0x10000000) == 0 ? "made" : $!, "\\n";
-                """);
-
-        assertEquals("""
-                clone: Operation not permitted
-                clone3: Function not implemented
-                unshare: Operation not permitted
-                a user namespace alone: made
-                exit 0""", fenced(Fence.MAIN, "perl %s %s".formatted(script, ARCH)));
+        assertEquals(FolderMoveScripts.NO_MOUNT_NAMESPACE, fenced(Fence.MAIN, FolderMoveScripts.askingForNamespaces(root)));
+        assertEquals(FolderMoveScripts.CANNOT_ENTER, fenced(Fence.MAIN, FolderMoveScripts.entering(root)));
     }
 
     /** With no hidden folder below it, the folder's view goes in the framework's, which stays as readable as it was. */
@@ -403,6 +348,34 @@ class FenceFoldersInPlaceTest extends UnitTest {
             assertEquals("kept\nplay.txt\nframework\nunchanged\nexit 0", fenced(fence, (MOVES + "; ls -A %3$s; cat %3$s/play.txt;"
                     + " (echo changed > %3$s/play.txt) 2>/dev/null || echo unchanged")
                     .formatted(play.getParent(), root.resolve("moved"), play)), fence + "");
+        }
+    }
+
+    /** JClaw cannot tell what a folder closed to its user holds, so no fence that covers one in it starts until it is open. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aFenceIsRefusedWhileAFolderAboveOneItCoversIsClosedToJClaw() throws Exception {
+        assumeWorkingSandbox();
+        assumeFalse(UID == 0, "root looks into any folder");
+        var play = Files.createDirectories(root.resolve("src/play"));
+        var backups = Files.createDirectories(root.resolve("kept/deep/backups"));
+        Play.frameworkPath = play.toFile();
+        DatabaseService.backupsDirForTest = backups;
+        for (var fence : Fence.values()) {
+            for (var covered : fence == Fence.CODING_RUN ? List.of(backups) : List.of(backups, play)) {
+                var closed = covered.equals(play) ? play.getParent() : root.resolve("kept");
+                assertEquals("exit 0", fenced(fence, "chmod 000 " + closed), fence + ", " + covered);
+                try {
+                    var refused = assertThrows(HarnessSandbox.OwnFolderException.class, () -> start(fence, "true"),
+                            fence + ", " + covered);
+                    assertEquals(("the sandbox cannot cover %s, a folder of JClaw's own: java.nio.file.AccessDeniedException: %s."
+                            + " Make %s a folder that JClaw's user can open and write (chmod u+rwx)").formatted(covered,
+                            covered.equals(play) ? play : backups.getParent(), closed), refused.getMessage());
+                } finally {
+                    setMode(closed, "rwx------");
+                }
+                assertEquals("open again\nexit 0", fenced(fence, "echo open again"), fence + ", " + covered);
+            }
         }
     }
 
@@ -436,7 +409,7 @@ class FenceFoldersInPlaceTest extends UnitTest {
                 moves + "; " + READS.formatted(socket) + "; touch %1$s/mine; ls -A %1$s".formatted(tmux)));
         assertEquals("kept\nunread\nexit 0", behind(fence, socket, List.of(), moves + "; " + READS.formatted(socket)),
                 "with the socket alone");
-        assertEquals("moved\nexit 0", unfenced(moves), "with no fence the same command moves it");
+        assertEquals("moved\nexit 0", FolderMoveScripts.unfenced(moves), "with no fence the same command moves it");
     }
 
     /**
@@ -524,7 +497,7 @@ class FenceFoldersInPlaceTest extends UnitTest {
                         + READS.formatted(cookie)));
 
         assertTrue(start.argv().contains(LockedMountCheck.MOUNTS));
-        assertEquals("started\nkept\nunread\nexit 0", outputOf(start.argv(), start.environment()));
+        assertEquals("started\nkept\nunread\nexit 0", FolderMoveScripts.outputOf(start.argv(), start.environment()));
     }
 
     private enum Fence { MAIN, MCP_SERVER, CODING_RUN }
@@ -554,35 +527,18 @@ class FenceFoldersInPlaceTest extends UnitTest {
 
     private String fenced(Fence fence, String script) throws Exception {
         var start = start(fence, script);
-        return outputOf(start.argv(), start.environment());
+        return FolderMoveScripts.outputOf(start.argv(), start.environment());
     }
 
     /** {@code script} behind the mounts of {@code fence}, for what no install of JClaw's own shows. */
     private static String behind(MainFence fence, Path attachSocket, List<String> services, String script) throws Exception {
         var folders = HarnessSandbox.foldersKeptInPlace(List.of(), fence, attachSocket, services, UID);
-        return outputOf(HarnessSandbox.mainFenceLinuxArgv(List.of("/bin/sh", "-c", script), fence, attachSocket,
+        return FolderMoveScripts.outputOf(HarnessSandbox.mainFenceLinuxArgv(List.of("/bin/sh", "-c", script), fence, attachSocket,
                 HarnessSandbox.runsAsRoot(), services, List.of(), folders), SubprocessEnv.filteredHostEnv());
     }
 
-    private static String unfenced(String script) throws Exception {
-        return outputOf(List.of("/bin/sh", "-c", script), SubprocessEnv.filteredHostEnv());
-    }
-
     private static Process started(FencedStart start) throws IOException {
-        return builder(start.argv(), start.environment()).start();
-    }
-
-    private static String outputOf(List<String> argv, Map<String, String> environment) throws Exception {
-        var process = builder(argv, environment).start();
-        process.getOutputStream().close();
-        var out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        return out + "exit " + process.waitFor();
-    }
-
-    private static ProcessBuilder builder(List<String> argv, Map<String, String> environment) {
-        var builder = new ProcessBuilder(new ArrayList<>(argv)).redirectErrorStream(true).directory(new File("/"));
-        SubprocessEnv.apply(builder, environment);
-        return builder;
+        return FolderMoveScripts.builder(start.argv(), start.environment()).start();
     }
 
     private static void assumeWorkingSandbox() {

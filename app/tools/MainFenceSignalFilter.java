@@ -1,7 +1,6 @@
 package tools;
 
 import org.jspecify.annotations.Nullable;
-import play.Play;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -9,10 +8,14 @@ import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -39,6 +42,8 @@ import java.util.function.Supplier;
  * have inside a user namespace, a command could leave those mounts behind. {@code clone}, {@code unshare},
  * {@code setns} and {@code clone3} are the only calls that give a process another, so each is refused one, while every
  * other kind of namespace goes through: Chromium's sandbox takes a user, a PID and a network namespace.
+ *
+ * <p>That last part is a program of its own too, {@link #mountNamespacesOnly}, for a confined run (JF-1610).
  */
 public final class MainFenceSignalFilter {
 
@@ -87,7 +92,11 @@ public final class MainFenceSignalFilter {
         /** {@code setns(fd, type)}: a mount namespace, or with type 0 whatever the descriptor holds, which the program cannot see. */
         SETNS,
         /** {@code clone3(args, size)}, its flags behind a pointer: refused as by a kernel without it, so a C library calls {@code clone}. */
-        CLONE3
+        CLONE3;
+
+        /** What {@link #mountNamespaces} answers. */
+        private static final Set<Check> OF_MOUNT_NAMESPACES = Collections.unmodifiableSet(EnumSet.of(CLONE, UNSHARE, SETNS, CLONE3));
+        private static final Set<Check> ALL = Collections.unmodifiableSet(EnumSet.allOf(Check.class));
     }
 
     private record Abi(int auditArch, Map<Check, List<Integer>> syscalls) {}
@@ -151,8 +160,13 @@ public final class MainFenceSignalFilter {
 
     private MainFenceSignalFilter() {}
 
-    /** Where {@link #current} writes and for which architecture, bound only by {@link #callWithSourceForTest}. */
-    private record Source(String osArch, Path dir) {}
+    /** Where a program is written and for which architecture, bound only by {@link #callWithSourceForTest}. */
+    private record Source(String osArch, Path dir) {
+        static Source inUse() {
+            return SOURCE_FOR_TEST.isBound() ? SOURCE_FOR_TEST.get()
+                    : new Source(System.getProperty("os.arch", ""), MainFenceFiles.folder());
+        }
+    }
 
     private static final ScopedValue<Source> SOURCE_FOR_TEST = ScopedValue.newInstance();
 
@@ -163,8 +177,7 @@ public final class MainFenceSignalFilter {
      * @throws IllegalArgumentException when there is no program for this architecture
      */
     public static Path current() throws IOException {
-        var source = SOURCE_FOR_TEST.isBound() ? SOURCE_FOR_TEST.get()
-                : new Source(System.getProperty("os.arch", ""), Play.applicationPath.toPath().resolve("data"));
+        var source = Source.inUse();
         var abis = abis(source.osArch());
         var pid = ProcessHandle.current().pid();
         var program = compile(abis, pid, processGroup(Files.readString(Path.of("/proc/self/stat"))));
@@ -172,9 +185,21 @@ public final class MainFenceSignalFilter {
     }
 
     /**
-     * Test seam (JF-686): run {@code body} with {@link #current} building the program for {@code osArch} and writing
-     * it under {@code dir} in place of {@code data/}, so a test can take the fence's refusal where there is no program
-     * or no file. {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     * The program that refuses a mount namespace and nothing else, in a file as {@link #current}'s. A confined run has a PID
+     * namespace of its own, so it signals no process of JClaw's, and there JClaw's pid may be that of the run's own JVM.
+     *
+     * @throws IOException              when the file cannot be read or written
+     * @throws IllegalArgumentException when there is no program for this architecture
+     */
+    public static Path mountNamespacesOnly() throws IOException {
+        var source = Source.inUse();
+        return MainFenceFiles.keep(source.dir(), "confined-run-mounts-", ".bpf", compileMountNamespaces(source.osArch()));
+    }
+
+    /**
+     * Test seam (JF-686): run {@code body} with {@link #current} and {@link #mountNamespacesOnly} building their program for
+     * {@code osArch} and writing it under {@code dir} in place of {@code data/}, so a test can take the refusal where there is
+     * no program or no file. {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
      */
     public static <T> T callWithSourceForTest(String osArch, Path dir, Supplier<T> body) {
         return ScopedValue.where(SOURCE_FOR_TEST, new Source(osArch, dir)).call(body::get);
@@ -190,6 +215,15 @@ public final class MainFenceSignalFilter {
         return compile(abis(osArch), pid, processGroup);
     }
 
+    /**
+     * The program of {@link #mountNamespacesOnly} for {@code osArch}, as {@link #compile(String, long, long)} gives it.
+     *
+     * @throws IllegalArgumentException when there is no syscall table for {@code osArch}
+     */
+    public static byte[] compileMountNamespaces(String osArch) {
+        return compile(abis(osArch), Check.OF_MOUNT_NAMESPACES, _ -> {});
+    }
+
     private static List<Abi> abis(String osArch) {
         var abis = ABIS.get(osArch);
         if (abis == null) throw new IllegalArgumentException("no syscall table for the architecture " + osArch);
@@ -197,6 +231,11 @@ public final class MainFenceSignalFilter {
     }
 
     private static byte[] compile(List<Abi> abis, long pid, long processGroup) {
+        return compile(abis, Check.ALL, p -> signals(p, pid, processGroup));
+    }
+
+    /** The program for {@code checks}, of which {@code others} answers all but {@link Check#OF_MOUNT_NAMESPACES}. */
+    private static byte[] compile(List<Abi> abis, Set<Check> checks, Consumer<Program> others) {
         var p = new Program();
         for (int i = 0; i < abis.size(); i++) {
             var abi = abis.get(i);
@@ -204,12 +243,23 @@ public final class MainFenceSignalFilter {
             p.load(ARCH);
             p.jumpIfEqual(abi.auditArch(), null, next);
             p.load(NR);
-            abi.syscalls().forEach((check, numbers) -> numbers.forEach(nr -> p.jumpIfEqual(nr, check.name(), null)));
+            abi.syscalls().forEach((check, numbers) -> {
+                if (checks.contains(check)) numbers.forEach(nr -> p.jumpIfEqual(nr, check.name(), null));
+            });
             p.ret(RET_ALLOW);
             p.label(next);
         }
         p.ret(RET_ALLOW);
+        others.accept(p);
+        mountNamespaces(p);
+        p.label(DENY);
+        p.ret(RET_EPERM);
+        p.label(ALLOW);
+        p.ret(RET_ALLOW);
+        return p.assemble();
+    }
 
+    private static void signals(Program p, long pid, long processGroup) {
         p.label(Check.KILL.name());
         p.load(arg(1));
         p.jumpIfEqual(SIGQUIT, null, ALLOW);
@@ -229,12 +279,6 @@ public final class MainFenceSignalFilter {
         p.label(Check.TERMINAL_INPUT.name());
         p.load(arg(1));
         p.jumpIfEqual(TIOCSTI, DENY, ALLOW);
-        mountNamespaces(p);
-        p.label(DENY);
-        p.ret(RET_EPERM);
-        p.label(ALLOW);
-        p.ret(RET_ALLOW);
-        return p.assemble();
     }
 
     private static void mountNamespaces(Program p) {

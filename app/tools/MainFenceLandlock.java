@@ -260,8 +260,7 @@ public final class MainFenceLandlock {
                 jar.putNextEntry(entry);
                 jar.write(classFile(name));
             }
-            return MainFenceFiles.keep(Play.applicationPath.toPath().toRealPath().resolve("data"),
-                    "main-fence-landlock-", ".jar", bytes.toByteArray());
+            return MainFenceFiles.keep(MainFenceFiles.folder(), "main-fence-landlock-", ".jar", bytes.toByteArray());
         } catch (IOException e) {
             throw new HarnessSandbox.SandboxUnavailableException("the fence cannot write its Landlock step: " + e.getMessage());
         }

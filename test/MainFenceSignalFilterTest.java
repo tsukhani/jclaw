@@ -197,14 +197,18 @@ class MainFenceSignalFilterTest extends UnitTest {
         }
     }
 
+    /** The fence's program, and the one of a confined run whose folder holds a hidden one (JF-1610). */
+    private static List<byte[]> programsKeepingTheMounts(Abi abi) {
+        return List.of(program(abi), MainFenceSignalFilter.compileMountNamespaces(abi.osArch()));
+    }
+
     /**
      * JF-1572: the fence's mounts hold only in the namespace bwrap made them in, so no call gives a fenced command another,
      * alone or with other namespaces. {@code setns}'s type 0 takes whatever the descriptor holds.
      */
     @Test
     void aMountNamespaceOfTheCommandsOwnIsRefusedHoweverItAsks() {
-        for (var abi : ABIS) {
-            var p = program(abi);
+        for (var abi : ABIS) for (var p : programsKeepingTheMounts(abi)) {
             for (var flags : List.of(CLONE_NEWNS, CLONE_NEWUSER | CLONE_NEWNS, CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNS)) {
                 assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.cloneCall(), flags | 17), flags + " " + abi);
                 assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.unshare(), flags), flags + " " + abi);
@@ -221,8 +225,7 @@ class MainFenceSignalFilterTest extends UnitTest {
     /** What starts a process or a thread, and the namespaces Chromium's sandbox takes, which leave the mounts as they are. */
     @Test
     void aProcessAThreadAndEveryOtherNamespaceGoThrough() {
-        for (var abi : ABIS) {
-            var p = program(abi);
+        for (var abi : ABIS) for (var p : programsKeepingTheMounts(abi)) {
             var chromium = CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET;
             for (var flags : List.of(17, THREAD, chromium | 17)) {
                 assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.cloneCall(), flags), flags + " " + abi);
@@ -231,6 +234,28 @@ class MainFenceSignalFilterTest extends UnitTest {
                 assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.unshare(), flags), flags + " " + abi);
             }
             assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.setns(), 5, CLONE_NEWNET), abi.toString());
+        }
+    }
+
+    /** A confined run has a PID namespace of its own, where JClaw's pid may be that of a JVM the run started itself. */
+    @Test
+    void aConfinedRunsProgramLeavesEverySignalAlone() {
+        for (var abi : ABIS) {
+            var p = MainFenceSignalFilter.compileMountNamespaces(abi.osArch());
+            for (var target : List.of(PID, -GROUP, 0L, -1L)) {
+                assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.kill(), target, SIGQUIT), target + " " + abi);
+            }
+            for (var nr : List.of(abi.tkill(), abi.sigqueueinfo(), abi.pidfdSendSignal())) {
+                assertEquals(ALLOWED, verdict(p, abi.auditArch(), nr, PID, SIGQUIT), nr + " " + abi);
+            }
+            for (var nr : List.of(abi.tgkill(), abi.tgsigqueueinfo())) {
+                assertEquals(ALLOWED, verdict(p, abi.auditArch(), nr, PID, PID, SIGQUIT), nr + " " + abi);
+            }
+            for (var nr : abi.fcntl()) {
+                assertEquals(ALLOWED, verdict(p, abi.auditArch(), nr, 5, F_SETSIG, SIGQUIT), nr + " " + abi);
+            }
+            assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.ioctl(), 0, TIOCSTI), abi.toString());
+            assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.read(), 5, CLONE_NEWNS), "another syscall: " + abi);
         }
     }
 
@@ -251,6 +276,8 @@ class MainFenceSignalFilterTest extends UnitTest {
     void anArchitectureWithNoTableHasNoProgram() {
         var thrown = assertThrows(IllegalArgumentException.class,
                 () -> MainFenceSignalFilter.compile("riscv64", PID, GROUP));
+        assertEquals("no syscall table for the architecture riscv64", thrown.getMessage());
+        thrown = assertThrows(IllegalArgumentException.class, () -> MainFenceSignalFilter.compileMountNamespaces("riscv64"));
         assertEquals("no syscall table for the architecture riscv64", thrown.getMessage());
     }
 

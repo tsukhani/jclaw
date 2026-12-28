@@ -18,6 +18,8 @@ import tools.HarnessSandbox;
 import tools.HarnessSandbox.FencedStart;
 import tools.HarnessSandbox.MainFence;
 import tools.HarnessSandbox.ProgramLock;
+import tools.MainFenceLandlock;
+import tools.MainFenceSignalFilter;
 import utils.OwnFolders;
 import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
@@ -28,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -35,6 +38,7 @@ import java.util.Locale;
 import java.util.UUID;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -195,6 +199,43 @@ class LinkedOwnFoldersTest extends UnitTest {
 
         assertEquals(moved, WorkspaceFiles.workspaceRoot());
         assertEquals(moved, MainFence.current(WorkspaceFiles.workspaceRoot().toFile()).writable());
+    }
+
+    /** One JClaw cannot look at is not gone. */
+    @Test
+    void aLinkIsNotFollowedAnewWhileJClawCannotLookAtTheFolderItLedTo() throws IOException {
+        assumeFalse(HarnessSandbox.runsAsRoot(), "root looks into any folder");
+        var closed = Files.createDirectory(root.resolve("closed"));
+        var backups = Files.createDirectory(closed.resolve("backups"));
+        var link = Files.createSymbolicLink(root.resolve("links/closed"), backups);
+        DatabaseService.backupsDirForTest = link;
+        Seen.now();
+        Files.delete(link);
+        var decoy = Files.createDirectory(link);
+
+        Files.setPosixFilePermissions(closed, PosixFilePermissions.fromString("---------"));
+        try {
+            assertEquals(backups, DatabaseService.backupsDir());
+        } finally {
+            Files.setPosixFilePermissions(closed, PosixFilePermissions.fromString("rwx------"));
+        }
+
+        Files.delete(backups);
+        assertEquals(decoy, DatabaseService.backupsDir(), "once it is gone");
+    }
+
+    /** No sandbox hides what a command puts at that name since. */
+    @Test
+    void theFilterAndTheLandlockStepASandboxStartsFromAreKeptInTheDataFolderJClawFoundFirst() throws IOException {
+        var data = real(Own.INSTALL).resolve("data");
+        var state = Files.move(data, root.resolve("real/state"));
+        Files.createSymbolicLink(data, state);
+        Seen.now();
+        Files.delete(data);
+        Files.createDirectory(data);
+
+        assertEquals(List.of(state, state), List.of(MainFenceSignalFilter.mountNamespacesOnly().getParent(),
+                MainFenceLandlock.launcherJar().getParent()));
     }
 
     /** The operator moved the folder and left a link where it was. Seatbelt matches no rule on a path with a link in it. */

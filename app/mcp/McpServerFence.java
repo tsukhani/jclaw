@@ -47,8 +47,9 @@ public final class McpServerFence {
      *
      * @throws HarnessSandbox.SandboxUnavailableException when no sandbox can start here, or as
      *         {@link HarnessSandbox.FenceHeldUpException} while a process does not answer the fence's scan, or as
-     *         {@link HarnessSandbox.ProgramLockException} while a loosened server's folder cannot be protected; the
-     *         server is then not started
+     *         {@link HarnessSandbox.ProgramLockException} while a loosened server's folder cannot be protected, or as
+     *         {@link HarnessSandbox.OwnFolderException} while the fence cannot cover one of JClaw's own; the server is then
+     *         not started
      * @throws IllegalStateException on Linux, where {@link LoosenedServerPrograms#startRefusal} refuses a loosened
      *         server's start, and where the server's own package caches would go in a workspace JClaw refuses
      */
@@ -84,6 +85,10 @@ public final class McpServerFence {
         } catch (HarnessSandbox.ProgramLockException e) {
             // Nor here: the folder is another server's, and this one starts behind the fence once it is changed.
             throw new HarnessSandbox.ProgramLockException(
+                    "The fence every STDIO server starts behind cannot start: %s.".formatted(e.getMessage()));
+        } catch (HarnessSandbox.OwnFolderException e) {
+            // Nor here: without the fence the server could open that folder.
+            throw new HarnessSandbox.OwnFolderException(
                     "The fence every STDIO server starts behind cannot start: %s.".formatted(e.getMessage()));
         } catch (HarnessSandbox.SandboxUnavailableException e) {
             throw new HarnessSandbox.SandboxUnavailableException(("The fence every STDIO server starts behind cannot start"

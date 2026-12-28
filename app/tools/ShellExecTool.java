@@ -763,8 +763,9 @@ public class ShellExecTool implements ToolRegistry.Tool {
     /**
      * A fenced or custom agent's run that cannot be confined is refused, told to retry where only a process the fence's
      * scan waits on holds it up, and which folder to change where a loosened server's cannot be protected; one under
-     * {@code shell.sandbox} keeps its abort. Any run whose workspace leads through a link to a folder it may not open is
-     * told what to change, and one whose workspace a link replaced as it started to send the command again.
+     * {@code shell.sandbox} keeps its abort. Any run whose workspace leads through a link to a folder it may not open, or
+     * whose sandbox cannot cover a folder of JClaw's own, is told what to change, and one whose workspace a link replaced as
+     * it started to send the command again.
      */
     private static String sandboxRefusal(String command, Confinement confinement,
                                              HarnessSandbox.SandboxUnavailableException e) {
@@ -772,6 +773,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
         return ToolErrorTemplates.render(switch (e) {
             case HarnessSandbox.LinkedWorkspaceException _ -> ToolErrorTemplates.shellWorkspaceLinked(command, reason);
             case HarnessSandbox.WorkspaceReplacedException _ -> ToolErrorTemplates.shellWorkspaceReplaced(command, reason);
+            case HarnessSandbox.OwnFolderException _ -> ToolErrorTemplates.shellOwnFolderUncovered(command, reason);
             case HarnessSandbox.SandboxUnavailableException _ when confinement == Confinement.KEY -> throw e;
             case HarnessSandbox.FenceHeldUpException _ -> ToolErrorTemplates.shellFenceHeldUp(command, reason);
             case HarnessSandbox.ProgramLockException _ -> ToolErrorTemplates.shellServerFilesUnprotected(command, reason);

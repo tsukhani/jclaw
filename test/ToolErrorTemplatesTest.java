@@ -144,6 +144,17 @@ class ToolErrorTemplatesTest extends UnitTest {
                 ToolErrorTemplates.shellServerFilesUnprotected("ls", reason));
     }
 
+    /** JF-1610: the sandbox works, and only the operator can open the folder to JClaw again. */
+    @Test
+    void aFolderOfJClawsOwnTheSandboxCannotCoverIsNamedRatherThanTheSandboxCalledBroken() {
+        var reason = "the sandbox cannot cover /srv/kept/backups, a folder of JClaw's own: java.nio.file.AccessDeniedException:"
+                + " /srv/kept/backups. Make /srv/kept a folder that JClaw's user can open and write (chmod u+rwx)";
+        assertEquals(new ErrorTemplate("shell_own_folder_uncovered", "`ls` did not run: " + reason + ".",
+                "JClaw refuses the command rather than run it where it could open a folder JClaw keeps from it.",
+                "Do not retry. Tell the operator what to change, as above: commands run again once it is done."),
+                ToolErrorTemplates.shellOwnFolderUncovered("ls", reason));
+    }
+
     /** JF-829: a command its sandbox did not start is told to try again, not that its file is not executable. */
     @Test
     void aCommandWhoseSandboxWasDisturbedSaysToSendItAgain() {

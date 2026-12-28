@@ -1,5 +1,8 @@
 package tools;
 
+import play.Play;
+import utils.OwnFolders;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -9,12 +12,18 @@ import java.util.Arrays;
 import java.util.regex.Pattern;
 
 /**
- * The files the Main Agent's Linux fence starts from ({@link MainFenceSignalFilter}, {@link MainFenceLandlock}), kept
- * under {@code data/}, which the fence hides, so no fenced command can put another in one's place for the next command.
+ * The files the Main Agent's Linux fence starts from ({@link MainFenceSignalFilter}, {@link MainFenceLandlock}), and a
+ * confined run's filter, kept under {@code data/}, which every sandbox hides, so no command can put another in one's place
+ * for the next command.
  */
 final class MainFenceFiles {
 
     private MainFenceFiles() {}
+
+    /** The folder the files are kept in: {@code data/} where JClaw found it first, which is the one a sandbox hides. */
+    static Path folder() {
+        return OwnFolders.real(Play.applicationPath.toPath().resolve("data"));
+    }
 
     /**
      * {@code <prefix><pid><suffix>} in {@code dir}, holding {@code content}. The file is named by this JVM's pid, so

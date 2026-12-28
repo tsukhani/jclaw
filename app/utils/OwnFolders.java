@@ -5,8 +5,11 @@ import org.jspecify.annotations.Nullable;
 import play.Play;
 import services.WorkspaceFiles;
 
+import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -41,10 +44,33 @@ public final class OwnFolders {
      */
     public static Path real(Path named) {
         return FOUND.compute(named.toAbsolutePath().normalize(), (path, found) -> {
-            if (found != null && Files.isDirectory(found) && SandboxHiddenRoots.canonical(found).equals(found)) return found;
+            if (found != null && isInPlace(found)) return found;
             var now = SandboxHiddenRoots.canonical(path);
             return found == null || Files.isDirectory(now) ? now : found;
         });
+    }
+
+    /** Whether {@code found} is where it was. One JClaw cannot look at is not gone, though a link to it may have changed since. */
+    private static boolean isInPlace(Path found) {
+        try {
+            return isThere(found) && SandboxHiddenRoots.canonical(found).equals(found);
+        } catch (IOException _) {
+            return true;
+        }
+    }
+
+    /**
+     * Whether {@code folder} is there, for a caller that must not take one JClaw cannot look at for one that is missing, as
+     * {@link Files#isDirectory} does.
+     *
+     * @throws IOException where JClaw cannot tell
+     */
+    public static boolean isThere(Path folder) throws IOException {
+        try {
+            return Files.readAttributes(folder, BasicFileAttributes.class).isDirectory();
+        } catch (NoSuchFileException _) {
+            return false;
+        }
     }
 
     /**

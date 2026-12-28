@@ -29,11 +29,13 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SecureDirectoryStream;
 import java.nio.file.attribute.BasicFileAttributeView;
@@ -457,11 +459,11 @@ public final class HarnessSandbox {
      */
     private static volatile @Nullable Boolean mainFencePerms;
 
-    /** Whether bwrap has loaded the fence's signal filter here; as with {@link #bwrapLaunched}, a failure is probed again. */
-    private static volatile boolean mainFenceFilterLoaded;
+    /** Whether bwrap has loaded a {@link MainFenceSignalFilter} here; as with {@link #bwrapLaunched}, a failure is probed again. */
+    private static volatile boolean filterLoaded;
 
     /**
-     * The two probes {@link #mainFenceTakesPerms} launches, and the one {@link #requireMainFenceFilterLoads} does, or
+     * The two probes {@link #mainFenceTakesPerms} launches, and the one {@link #requireFilterLoads} does, or
      * null for the real one.
      */
     private record MainFenceProbes(List<String> withPerms, List<String> plain, @Nullable List<String> filtered) {}
@@ -543,7 +545,7 @@ public final class HarnessSandbox {
         OWN_UNDER_OUTER_PROC
     }
 
-    /** What a custom agent's Linux run is kept from: the folders it sees empty, the network, and what a lock holds. */
+    /** What a confined Linux run is kept from: the folders it sees empty, the network, and what a lock holds. */
     public record LinuxLimits(List<Path> hidden, boolean denyNetwork, boolean asRoot, List<String> ownRuntime, LinuxPids pids,
                               ProgramLock programs) {}
 
@@ -706,8 +708,10 @@ public final class HarnessSandbox {
         }
         if (onLinux()) {
             requireBinary(BWRAP, configKey);
-            return linuxArgv(argv, root, resolved.withTrustFolder(), configKey,
-                    linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids(), programs);
+            var limits = keyConfinedLimits(configKey, linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")),
+                    confinedRunPids(), programs);
+            return amongItsMounts(keyConfinedLinuxArgv(argv, root, resolved.withTrustFolder(), limits), root.real(),
+                    limits.hidden());
         }
         throw noSandboxHere(configKey);
     }
@@ -1442,7 +1446,7 @@ public final class HarnessSandbox {
             var bwrap = onJclawPath(BWRAP, System.getenv("PATH"));
             var filter = mainFenceSignalFilter();
             var perms = mainFenceTakesPerms();
-            requireMainFenceFilterLoads(bwrap, filter);
+            requireFilterLoads(bwrap, filter, "'" + BWRAP + "' cannot load the Main Agent's signal filter: %s");
             var landlock = MainFenceLandlock.step(mainFenceLandlockProbe(RUNS_AS_ROOT));
             makeMissingPinnedFolders(fence.programs());
             var existing = existingServiceFolders(UID, Objects.requireNonNull(SandboxHiddenRoots.lexical(LINUX_TMP)));
@@ -1450,9 +1454,8 @@ public final class HarnessSandbox {
             // is missing named: bwrap would make it on the host to mount a view in it (keptInPlace). The secret folders
             // come first, since that makes a backup folder that is missing, and one kept elsewhere is read-only.
             var hidden = linuxHiddenRoots(ownSecretFolders(), fence.hidden());
-            var present = new MainFence(fence.readOnly().stream().filter(Files::isDirectory).toList(), fence.writable(),
-                    hidden, fence.readable(), fence.jvmPid(),
-                    fence.launchServices(), fence.programs(), fence.ownFolders());
+            var present = new MainFence(present(fence.readOnly()), fence.writable(), hidden, fence.readable(),
+                    fence.jvmPid(), fence.launchServices(), fence.programs(), fence.ownFolders());
             var services = mainFenceServiceMounts(UID, existing,
                     RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
             var display = DISPLAY_ENVIRONMENT_FOR_TEST.isBound() ? DISPLAY_ENVIRONMENT_FOR_TEST.get()
@@ -2224,8 +2227,9 @@ public final class HarnessSandbox {
             }
             var present = new JclawEditFence(fence.checkout(), fence.readOnly(),
                     linuxHiddenRoots(ownSecretFolders(), fence.hidden()), ownCopies);
-            return jclawEditLinuxArgv(argv, present, resolved.withTrustFolder(), RUNS_AS_ROOT,
-                    linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids());
+            return amongItsMounts(jclawEditLinuxArgv(argv, present, resolved.withTrustFolder(), RUNS_AS_ROOT,
+                    linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids()),
+                    present.checkout(), present.hidden());
         }
         var unstartable = assignmentCommandRejection(argv);
         if (unstartable != null) throw new SandboxUnavailableException(unstartable);
@@ -2320,7 +2324,7 @@ public final class HarnessSandbox {
      * of the run's own, as a hidden folder does, so the run writes its Gradle state, {@code tmp/} and
      * {@code frontend/.nuxt} there and the checkout's stay as they were; Gradle's user home is in the run's own home
      * tmpfs already. No rule here keeps a {@code .git} from being made below the checkout: a mount covers a path that
-     * exists, never a name.
+     * exists, never a name. Each folder above a hidden one stays in place too ({@link #keepFoldersAboveHiddenOnes}).
      *
      * @param fence      with only the hidden folders that exist and its own copies made: a tmpfs needs its mount
      *                   point
@@ -2338,8 +2342,52 @@ public final class HarnessSandbox {
         var emptied = new ArrayList<>(fence.hidden());
         emptied.addAll(fence.ownCopies());
         return inOwnUserNamespace(linuxArgv(argv, Allowance.writeRoot(fence.checkout().toFile()), reads, emptied, false,
-                asRoot, ownRuntime, pids, ProgramLock.NONE, mounts -> pinFoldersAboveUnchanged(mounts, fence)));
+                asRoot, ownRuntime, pids, ProgramLock.NONE, mounts -> keepFoldersAboveHiddenOnes(
+                        pinFoldersAboveUnchanged(mounts, fence), fence.checkout(), fence.hidden())));
     }
+
+    /**
+     * {@code bwrapArgv}, a confined run's, with each folder between {@code writeRoot} and a {@code hidden} one in it kept in
+     * place as the fence keeps those above its own ({@link #keptInPlace(List, Path, MainFence, List)}), so the run cannot take
+     * the hidden folder from the path the next run hides it at (JF-1610). {@code writeRoot} is a mount point, and the run
+     * writes in no folder above it. Each is taken by its path alone, as the folders may change while JClaw looks.
+     */
+    private static List<String> keepFoldersAboveHiddenOnes(List<String> bwrapArgv, Path writeRoot, List<Path> hidden) {
+        var inside = hidden.stream().filter(h -> strictlyBelow(h, writeRoot)).toList();
+        var left = foldersAbove(inside).stream()
+                .filter(f -> strictlyBelow(f, writeRoot) && hidden.stream().noneMatch(f::startsWith)).toList();
+        var out = new ArrayList<>(bwrapArgv);
+        for (var root : inside) {
+            var above = left.stream().filter(root::startsWith).toList();
+            left = left.stream().filter(f -> !above.contains(f)).toList();
+            var covered = Collections.lastIndexOfSubList(out, List.of("--tmpfs", root.toString()));
+            if (covered >= 0) out.addAll(covered, keptInPlace(above, root));
+        }
+        return out;
+    }
+
+    /**
+     * {@code bwrapArgv}, a confined run's, loading {@link MainFenceSignalFilter#mountNamespacesOnly} where {@code writeRoot}
+     * holds a {@code hidden} folder: the mounts that keep that folder in place hold only in the namespace bwrap made (JF-1610).
+     * It is kept to such a run because a sandbox the run starts itself, as Codex does for each command, needs a namespace too.
+     *
+     * @throws SandboxUnavailableException where bwrap cannot load it
+     */
+    private static List<String> amongItsMounts(List<String> bwrapArgv, Path writeRoot, List<Path> hidden) {
+        if (hidden.stream().noneMatch(h -> strictlyBelow(h, writeRoot))) return bwrapArgv;
+        var bwrap = onJclawPath(BWRAP, System.getenv("PATH"));
+        Path filter;
+        try {
+            filter = MainFenceSignalFilter.mountNamespacesOnly();
+        } catch (IOException | IllegalArgumentException e) {
+            throw new SandboxUnavailableException(CONFINED_RUN_FILTER_REFUSED.formatted(e.getMessage()));
+        }
+        requireFilterLoads(bwrap, filter, CONFINED_RUN_FILTER_REFUSED);
+        return withSignalFilter(bwrapArgv, bwrap, filter);
+    }
+
+    private static final String CONFINED_RUN_FILTER_REFUSED =
+            "'" + BWRAP + "' cannot load the filter that keeps a confined run in its sandbox: %s";
 
     /** {@code bwrapArgv} with each folder above an entry of {@code fence} bound onto itself right after the checkout's bind. */
     private static List<String> pinFoldersAboveUnchanged(List<String> bwrapArgv, JclawEditFence fence) {
@@ -2656,9 +2704,13 @@ public final class HarnessSandbox {
      * measured on Linux 7.0).
      */
     private static List<String> keptInPlace(List<Path> folders, Path at, MainFence fence, List<Path> emptied) {
+        return keptInPlace(folders.stream().filter(f -> at.equals(fence.viewPointBelow(f, emptied))).toList(), at);
+    }
+
+    /** {@link #keptInPlace(List, Path, MainFence, List)} for {@code folders} whose view goes in {@code at}, all of them. */
+    private static List<String> keptInPlace(List<Path> folders, Path at) {
         var out = new ArrayList<String>();
         for (var folder : folders) {
-            if (!at.equals(fence.viewPointBelow(folder, emptied))) continue;
             out.addAll(List.of("--ro-bind", Objects.requireNonNull(folder.getParent()).toString(), at.toString(),
                     "--tmpfs", at.resolve(folder.getFileName()).toString()));
         }
@@ -2771,10 +2823,24 @@ public final class HarnessSandbox {
         for (var cookie : cookies) {
             for (var folder = cookie.getParent(); folder != null; folder = folder.getParent()) {
                 var parent = folder.getParent();
-                if (parent != null && couldWrite(parent, uid)) out.add(folder);
+                if (parent != null && mayWrite(parent, uid)) out.add(folder);
             }
         }
         return out.stream().sorted(Comparator.comparingInt(Path::getNameCount)).toList();
+    }
+
+    /**
+     * {@link #couldWrite}, and true of a folder JClaw cannot look at. The look that reads the owner tells that too, as the
+     * folder may change between two.
+     */
+    private static boolean mayWrite(Path folder, long uid) {
+        try {
+            return Files.isWritable(folder) || ((Number) Files.getAttribute(folder, "unix:uid")).longValue() == uid;
+        } catch (NoSuchFileException _) {
+            return false;
+        } catch (IOException _) {
+            return true;
+        }
     }
 
     /**
@@ -3576,22 +3642,21 @@ public final class HarnessSandbox {
     }
 
     /**
-     * Refuses the fence where bwrap cannot load its signal filter, as a kernel without seccomp filters or a container
-     * runtime that refuses a nested one does: the probes of {@link #mainFenceTakesPerms} load none, and every fenced
-     * command would fail on bwrap's own error instead.
+     * Refuses a start where bwrap cannot load the seccomp program in {@code filter}, as a kernel without seccomp filters or a
+     * container runtime that refuses a nested one does: the other probes load none, and every command would fail on bwrap's
+     * own error instead.
      *
-     * @throws SandboxUnavailableException naming bwrap's first line
+     * @throws SandboxUnavailableException {@code refusal} with bwrap's first line in it
      */
-    private static void requireMainFenceFilterLoads(Path bwrap, Path filter) {
+    private static void requireFilterLoads(Path bwrap, Path filter, String refusal) {
         var forTest = MAIN_FENCE_PROBES_FOR_TEST.isBound() ? MAIN_FENCE_PROBES_FOR_TEST.get().filtered() : null;
-        if (forTest == null && mainFenceFilterLoaded) return;
+        if (forTest == null && filterLoaded) return;
         var probe = ExecutableProbeSupport.probeCapturing(
                 forTest == null ? mainFenceFilterProbe(RUNS_AS_ROOT, bwrap, filter) : forTest, "");
         if (!probe.available()) {
-            throw new SandboxUnavailableException(
-                    "'%s' cannot load the Main Agent's signal filter: %s".formatted(BWRAP, failureLine(probe)));
+            throw new SandboxUnavailableException(refusal.formatted(failureLine(probe)));
         }
-        if (forTest == null) mainFenceFilterLoaded = true;
+        if (forTest == null) filterLoaded = true;
     }
 
     /** {@link #mainFenceProbe} loading the signal filter as the fence does. Public so a test can pin it. */
@@ -4288,7 +4353,8 @@ public final class HarnessSandbox {
     /**
      * A custom agent's bwrap argv, public so a test can pin it on any host: {@link #linuxArgv} around its workspace, in a
      * user namespace of its own, with {@code extraReads} and each built-in skill that is there bound read-only
-     * ({@link Allowances#withBuiltInSkills}) and {@code skills/} bound onto itself ahead of them.
+     * ({@link Allowances#withBuiltInSkills}) and {@code skills/} bound onto itself ahead of them, but not where the workspace
+     * holds a hidden folder: it is not bound back then, and {@code skills/} would show one that lies in it.
      */
     public static List<String> customAgentLinuxArgv(List<String> argv, File writeRoot, List<String> extraReads, String home,
                                                     LinuxLimits limits) {
@@ -4298,9 +4364,11 @@ public final class HarnessSandbox {
 
     private static List<String> customAgentLinuxArgv(List<String> argv, Allowance writeRoot, Allowances allowances,
                                                      LinuxLimits limits) {
+        var root = writeRoot.real();
+        var boundBack = limits.hidden().stream().noneMatch(h -> h.startsWith(root));
         return inOwnUserNamespace(linuxArgv(argv, writeRoot, allowances, limits.hidden(), limits.denyNetwork(),
                 limits.asRoot(), limits.ownRuntime(), limits.pids(), limits.programs(),
-                mounts -> pinSkillsFolder(mounts, writeRoot.real())));
+                mounts -> boundBack ? pinSkillsFolder(mounts, root) : mounts));
     }
 
     /**
@@ -4435,20 +4503,28 @@ public final class HarnessSandbox {
      */
     public static List<String> linuxArgv(List<String> argv, File writeRoot, List<String> allowances, String configKey,
                                          List<String> ownRuntime, LinuxPids pids) {
-        return linuxArgv(argv, Allowance.writeRoot(writeRoot), Allowances.of(allowances, System.getProperty("user.home", "")),
-                configKey, ownRuntime, pids, ProgramLock.NONE);
+        return keyConfinedLinuxArgv(argv, Allowance.writeRoot(writeRoot),
+                Allowances.of(allowances, System.getProperty("user.home", "")),
+                keyConfinedLimits(configKey, ownRuntime, pids, ProgramLock.NONE));
+    }
+
+    private static LinuxLimits keyConfinedLimits(String configKey, List<String> ownRuntime, LinuxPids pids,
+                                                 ProgramLock programs) {
+        return new LinuxLimits(linuxHiddenRoots(ownSecretFolders(), SandboxHiddenRoots.confined()), deniesNetwork(configKey),
+                RUNS_AS_ROOT, ownRuntime, pids, programs);
     }
 
     /**
-     * {@link #linuxArgv(List, File, List, String, List, LinuxPids)} with {@code programs} locked inside the write root
-     * ({@link #confinedLinuxLock}), each folder it pins there made first ({@link #makeMissingPinnedFolders}).
+     * {@link #linuxArgv(List, File, List, String, List, LinuxPids)} with the programs of {@code limits} locked inside the write
+     * root ({@link #confinedLinuxLock}), each folder it pins there made first ({@link #makeMissingPinnedFolders}).
      */
-    private static List<String> linuxArgv(List<String> argv, Allowance writeRoot, Allowances allowances, String configKey,
-                                          List<String> ownRuntime, LinuxPids pids, ProgramLock programs) {
-        var hidden = linuxHiddenRoots(ownSecretFolders(), SandboxHiddenRoots.confined());
-        makeMissingPinnedFolders(confinedLinuxLock(programs, writeRoot, allowances, hidden));
-        return inOwnUserNamespace(linuxArgv(argv, writeRoot, allowances, hidden, deniesNetwork(configKey),
-                RUNS_AS_ROOT, ownRuntime, pids, programs, UnaryOperator.identity()));
+    private static List<String> keyConfinedLinuxArgv(List<String> argv, Allowance writeRoot, Allowances allowances,
+                                                     LinuxLimits limits) {
+        var hidden = limits.hidden();
+        makeMissingPinnedFolders(confinedLinuxLock(limits.programs(), writeRoot, allowances, hidden));
+        return inOwnUserNamespace(linuxArgv(argv, writeRoot, allowances, hidden, limits.denyNetwork(), limits.asRoot(),
+                limits.ownRuntime(), limits.pids(), limits.programs(),
+                mounts -> keepFoldersAboveHiddenOnes(mounts, writeRoot.real(), hidden)));
     }
 
     /**
@@ -4484,17 +4560,69 @@ public final class HarnessSandbox {
      * read-only root, so a missing root hides nothing; each of {@code own} is JClaw's own and is
      * created first, or a backup or kept file written after a long-running harness started would
      * be readable to it.
+     *
+     * @throws OwnFolderException as {@link #refuseWhereACommandCouldOpen} does
      */
     public static List<Path> linuxHiddenRoots(List<Path> own, List<Path> hidden) {
         for (var dir : own) {
             try {
                 Files.createDirectories(dir);
             } catch (IOException e) {
+                refuseWhereACommandCouldOpen(dir, e);
                 EventLogger.warn("tool", "Sandbox: could not create " + dir + " to hide it from confined processes",
                         e.toString());
             }
         }
-        return hidden.stream().filter(Files::isDirectory).toList();
+        return present(hidden);
+    }
+
+    /**
+     * Those of {@code folders}, which a sandbox covers, that are there.
+     *
+     * @throws OwnFolderException as {@link #refuseWhereACommandCouldOpen} does
+     */
+    private static List<Path> present(List<Path> folders) {
+        var out = new ArrayList<Path>();
+        for (var folder : folders) {
+            try {
+                if (OwnFolders.isThere(folder)) out.add(folder);
+            } catch (IOException e) {
+                refuseWhereACommandCouldOpen(folder, e);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * Refuses to leave {@code folder} uncovered for {@code why}, that JClaw cannot look at it or make it, where a folder above
+     * is one JClaw's user may write or open again, as every command runs as that user (JF-1610). Where each is another
+     * user's, as above the mount point of a disk that is away, no command gets further than JClaw does.
+     *
+     * @throws OwnFolderException naming {@code folder} and {@link #whatToChange}
+     */
+    private static void refuseWhereACommandCouldOpen(Path folder, IOException why) {
+        var above = new ArrayList<Path>();
+        for (var p = folder.toAbsolutePath().normalize().getParent(); p != null; p = p.getParent()) above.add(p);
+        if (above.stream().noneMatch(p -> couldWrite(p, UID))) return;
+        throw new OwnFolderException("the sandbox cannot cover %s, a folder of JClaw's own: %s. %s"
+                .formatted(folder, why, whatToChange(folder, above, why)));
+    }
+
+    /**
+     * What the operator changes so that JClaw can look at {@code folder} or make it, without the full stop: what is in the way
+     * of it, or the nearest folder {@code above} where that one is closed. {@code chmod} opens a closed folder and no other.
+     */
+    private static String whatToChange(Path folder, List<Path> above, IOException why) {
+        var inTheWay = Stream.concat(Stream.of(folder), above.stream())
+                .filter(p -> Files.exists(p, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(p)).findFirst();
+        if (inTheWay.isPresent()) {
+            var entry = inTheWay.get();
+            return entry + (Files.isSymbolicLink(entry) ? " is a link that leads to no folder JClaw's user can open. Make it lead"
+                    + " to one, or put a folder in its place" : " is not a folder. Put a folder in its place");
+        }
+        if (!(why instanceof AccessDeniedException)) return "Give it a path where JClaw's user can make and open a folder";
+        return "Make %s a folder that JClaw's user can open and write (chmod u+rwx)"
+                .formatted(above.stream().filter(Files::exists).findFirst().orElse(folder));
     }
 
     /**
@@ -4946,6 +5074,16 @@ public final class HarnessSandbox {
      */
     public static final class ProgramLockException extends SandboxUnavailableException {
         public ProgramLockException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * The refusal where a folder of JClaw's own could not be covered, since JClaw cannot look at it or make it: the sandbox
+     * works, and the message names the folder and what to change, so a caller adds no advice of its own about the sandbox.
+     */
+    public static final class OwnFolderException extends SandboxUnavailableException {
+        public OwnFolderException(String message) {
             super(message);
         }
     }

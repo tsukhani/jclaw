@@ -34,6 +34,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
@@ -1919,8 +1920,7 @@ class HarnessSandboxTest extends UnitTest {
     /**
      * A tmpfs needs an existing mount point, so the backup directory, which JClaw owns, is
      * created and then hidden; a backup made after a long-running harness started would
-     * otherwise be readable to it. Any other missing root is skipped, and a directory that
-     * cannot be created is logged rather than thrown.
+     * otherwise be readable to it. Any other missing root is skipped.
      */
     @Test
     void linuxCreatesAMissingBackupDirectoryAndHidesIt() throws Exception {
@@ -1933,12 +1933,94 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals(List.of(backups), hidden, "a missing root that is not the backup directory gets no tmpfs");
         var argv = HarnessSandbox.linuxArgv(List.of("true"), session.toFile(), List.of(), "/home/operator", hidden, false);
         assertTrue(indexOfPair(argv, "--tmpfs", backups.toString()) >= 0, "argv=" + argv);
+    }
 
-        var blocked = Files.writeString(session.resolve("a-file"), "x").resolve("backups");
+    /** JF-1610: elsewhere no command of JClaw's user could reach the folder either, so a missing disk stops none of them. */
+    @Test
+    void linuxLeavesOutAHiddenFolderThatNeitherJClawNorACommandCouldMake() {
+        Assumptions.assumeFalse(HarnessSandbox.runsAsRoot(), "root writes any file");
+        var blocked = Path.of("/etc/hosts/backups");
+
         var events = EventLogger.captureForTest(() ->
                 assertEquals(List.of(), HarnessSandbox.linuxHiddenRoots(List.of(blocked), List.of(blocked))));
-        assertTrue(events.stream().anyMatch(e -> "WARN".equals(e.level()) && e.message().contains(blocked.toString())),
-                "the failure must be logged, events=" + events);
+
+        assertEquals(List.of("WARN Sandbox: could not create /etc/hosts/backups to hide it from confined processes"),
+                events.stream().map(e -> e.level() + " " + e.message()).toList());
+    }
+
+    /** JF-1610: every command runs as JClaw's user, who may change the folder above. */
+    @Test
+    void linuxStartsNothingWhereOnlyJClawsOwnUserKeepsItFromAHiddenFolder() throws Exception {
+        var above = Files.createDirectories(SandboxHiddenRoots.canonical(session).resolve("above"));
+        var certs = Files.createDirectories(above.resolve("jclaw/certs"));
+        var file = Files.writeString(above.resolveSibling("a-file"), "x");
+        assertUncoverable(List.of(file.resolve("backups")), List.of(), file.resolve("backups"),
+                "FileSystemException: %s/backups: Not a directory".formatted(file),
+                file + " is not a folder. Put a folder in its place");
+        assertEquals(List.of(certs), HarnessSandbox.linuxHiddenRoots(List.of(), List.of(file.resolve("certs"), certs)),
+                "nothing is there to hide");
+
+        Assumptions.assumeFalse(HarnessSandbox.runsAsRoot(), "root looks into any folder");
+        try {
+            Files.setPosixFilePermissions(above, PosixFilePermissions.fromString("r-xr-xr-x"));
+            assertEquals(List.of(certs), HarnessSandbox.linuxHiddenRoots(List.of(), List.of(above.resolve("logs"), certs)));
+            assertUncoverable(List.of(above.resolve("backups")), List.of(), above.resolve("backups"),
+                    "AccessDeniedException: %s/backups".formatted(above), openAgain(above));
+            Files.setPosixFilePermissions(above, PosixFilePermissions.fromString("rw-------"));
+            assertUncoverable(List.of(), List.of(certs), certs, "AccessDeniedException: " + certs, openAgain(above));
+        } finally {
+            Files.setPosixFilePermissions(above, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    /** JF-1610: the folder above each is open already, so advice to open it would change nothing. */
+    @Test
+    void linuxNamesTheLinkOrTheNameInTheWayOfAHiddenFolder() throws Exception {
+        var above = Files.createDirectories(SandboxHiddenRoots.canonical(session).resolve("above"));
+        var away = above.resolve("away/disk");
+        var nowhere = Files.createSymbolicLink(above.resolve("nowhere"), away);
+        assertUncoverable(List.of(nowhere), List.of(), nowhere, "FileAlreadyExistsException: " + nowhere, leadsNowhere(nowhere));
+        assertUncoverable(List.of(nowhere.resolve("jclaw/backups")), List.of(), nowhere.resolve("jclaw/backups"),
+                "FileAlreadyExistsException: " + nowhere, leadsNowhere(nowhere));
+
+        var loop = above.resolve("loop");
+        Files.createSymbolicLink(loop, loop);
+        assertUncoverable(List.of(loop), List.of(), loop, "FileAlreadyExistsException: " + loop, leadsNowhere(loop));
+        var tooManyLinks = assertThrows(IOException.class, () -> Files.readAttributes(loop, BasicFileAttributes.class));
+        assertUncoverable(List.of(), List.of(loop), loop, tooManyLinks.toString().replace("java.nio.file.", ""),
+                leadsNowhere(loop));
+
+        var tooLong = above.resolve("x".repeat(300));
+        assertUncoverable(List.of(tooLong), List.of(), tooLong, "FileSystemException: %s: File name too long".formatted(tooLong),
+                "Give it a path where JClaw's user can make and open a folder");
+
+        Files.createDirectories(away);
+        assertEquals(List.of(nowhere), HarnessSandbox.linuxHiddenRoots(List.of(nowhere), List.of(nowhere)),
+                "once the link leads to a folder, as the refusal says");
+
+        Assumptions.assumeFalse(HarnessSandbox.runsAsRoot(), "root looks into any folder");
+        try {
+            Files.setPosixFilePermissions(away.getParent(), PosixFilePermissions.fromString("---------"));
+            assertUncoverable(List.of(nowhere.resolve("backups")), List.of(), nowhere.resolve("backups"),
+                    "AccessDeniedException: " + nowhere, leadsNowhere(nowhere));
+        } finally {
+            Files.setPosixFilePermissions(away.getParent(), PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    private static void assertUncoverable(List<Path> own, List<Path> hidden, Path folder, String why, String whatToChange) {
+        var refused = assertThrows(HarnessSandbox.OwnFolderException.class, () -> HarnessSandbox.linuxHiddenRoots(own, hidden));
+        assertEquals("the sandbox cannot cover %s, a folder of JClaw's own: java.nio.file.%s. %s"
+                .formatted(folder, why, whatToChange), refused.getMessage());
+    }
+
+    private static String openAgain(Path folder) {
+        return "Make %s a folder that JClaw's user can open and write (chmod u+rwx)".formatted(folder);
+    }
+
+    private static String leadsNowhere(Path link) {
+        return link + " is a link that leads to no folder JClaw's user can open. Make it lead to one, or put a folder in its"
+                + " place";
     }
 
     /**

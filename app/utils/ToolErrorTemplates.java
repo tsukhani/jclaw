@@ -37,6 +37,7 @@ public final class ToolErrorTemplates {
     public static final String SHELL_FENCE_HELD_UP = "shell_fence_held_up";
     public static final String SHELL_SANDBOX_DISTURBED = "shell_sandbox_disturbed";
     public static final String SHELL_SERVER_FILES_UNPROTECTED = "shell_server_files_unprotected";
+    public static final String SHELL_OWN_FOLDER_UNCOVERED = "shell_own_folder_uncovered";
     public static final String SHELL_WORKSPACE_LINKED = "shell_workspace_linked";
     public static final String SHELL_WORKSPACE_REPLACED = "shell_workspace_replaced";
 
@@ -166,6 +167,12 @@ public final class ToolErrorTemplates {
     public static ErrorTemplate shellServerFilesUnprotected(String command, String reason) {
         return new ErrorTemplate(SHELL_SERVER_FILES_UNPROTECTED, "`%s` did not run: %s.".formatted(command, reason),
                 "JClaw refuses the command rather than run it where it could change what that server starts.",
+                "Do not retry. Tell the operator what to change, as above: commands run again once it is done.");
+    }
+
+    public static ErrorTemplate shellOwnFolderUncovered(String command, String reason) {
+        return new ErrorTemplate(SHELL_OWN_FOLDER_UNCOVERED, "`%s` did not run: %s.".formatted(command, reason),
+                "JClaw refuses the command rather than run it where it could open a folder JClaw keeps from it.",
                 "Do not retry. Tell the operator what to change, as above: commands run again once it is done.");
     }
 

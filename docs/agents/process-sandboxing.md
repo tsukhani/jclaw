@@ -708,13 +708,21 @@ scan, the variables' scan, `ICEAUTHORITY`, the namespace, each of the four uids,
 start time, bwrap, the fence's shell and the file's owner, failed a test when taken out, as did each clause of
 `renamableFolders` and its order.
 
-**On Linux, what the Main Agent's fence covers by its path stays at that path (JF-1572).** The mounts that hide a folder of
-JClaw's, or keep it unchanged, name it by its path, so no folder above it may move. In the Main Agent's fence, a stdio MCP
-server's and a coding run's, `mainFenceLinuxArgv` keeps in place every folder above a hidden one, a read-only one, the
+**On Linux, a folder of JClaw's that a sandbox hides stays at the path it is hidden by (JF-1572, JF-1610).** The mounts that
+hide such a folder, or keep it unchanged, name it by its path, so no folder above it may move. In the Main Agent's fence, a
+stdio MCP server's and a coding run's, `mainFenceLinuxArgv` keeps in place every folder above a hidden one, a read-only one, the
 workspaces, a service's folder it empties or the attach socket it covers that a command of JClaw's uid could rename
 (`foldersKeptInPlace`): as an ordinary user the folders of JClaw's own path, as root every one below `/`, so `/tmp` too.
 `mv`, `renameat2` with `RENAME_EXCHANGE`, `rmdir`, and a rename through `/proc/self/root` or an open descriptor fail with
 EBUSY (measured, Linux 7.0). The workspaces folder is a mount point of its own.
+
+A confined run writes one folder on the host, itself a mount point, so only what lies in that one can move. The checkout an
+approved edit works in always holds hidden folders, and the Main Agent's workspace holds one where the operator keeps the
+backup folder or the kept skill files there. In both, each folder between the two stays in place in the same way, by mounts
+that go in through `linuxArgv`'s `pins` (`HarnessSandbox.keepFoldersAboveHiddenOnes`). No other run writes such a folder: a
+confined coding run and a script are refused it (JF-1574, above; `scriptFolderRejection`), and a custom agent's workspace
+that holds a hidden folder is not bound back (`SandboxHiddenRoots.beneath`), nor is its `skills/`, so the command changes
+nothing in it on the host.
 
 The kernel renames no folder that something is mounted on anywhere in the command's mount namespace, by whichever path. So
 the fence mounts the folder's parent a second time inside a folder it covers below it, an empty tmpfs over the folder
@@ -729,6 +737,29 @@ each of three rounds, on a start of 3.6 to 8.6 ms:
 | A 1 GB file moved from the folder to the one above it | renamed, under 0.1 s | copied, 1.1 to 6.4 s |
 | A hard link between the two | made | EXDEV |
 
+For the approved edit and the Main Agent's confined shell, with two folders kept and the filter below, a start took 0.7 to
+1.8 ms longer. The start itself took 5.6 to 10.1 ms, more with the host's load than with the user. Each figure is the median
+of 150 starts of `/bin/sh -c true` by the arguments JClaw builds, with and without in turn, in two rounds as uid 1000 and two
+as root. Two moves of a 256 MB file between a kept folder and the one above and a hard link took 3.9 to 7.6 ms with and 4.2
+to 7.3 ms without, and the file kept its inode.
+
+A mount needs the folder it covers, so a sandbox leaves out one that is missing. One JClaw cannot look at, or cannot make,
+is not taken for missing: `HarnessSandbox.linuxHiddenRoots`, and `present` for what a fence keeps read-only, refuse the start
+(`OwnFolderException`) where a folder above is one JClaw's user may change, as every command runs as that user. The refusal
+names what the operator has to change (`whatToChange`): a closed folder to open (`chmod u+rwx`), or the link that leads
+nowhere or the file in the folder's way, where opening a folder would change nothing.
+
+A command a page steers can bring this refusal on, by closing a folder above one that every sandbox covers, such as the
+backup folder. From then on no agent's command and no stdio MCP server starts, and only the operator ends that, with
+`chmod u+rwx` on the folder the refusal names: no agent can, as no command starts.
+
+Where each folder above is another user's, as with a disk that is away, no command gets further than JClaw does, so the
+folder is left out as before, one of JClaw's own with a warning: a backup disk that is off stops no command (the agent's
+decision of 2026-12-28, delegated by the operator). That does not hold where JClaw starts with the disk away and the path
+goes through a link in a folder of its user's: the link leads nowhere, so JClaw has only the link to go by, and refuses.
+`OwnFolders.isThere` tells a missing folder from one JClaw cannot look at. What to keep in place is decided by the path
+alone, as for a confined run, or by one look (`mayWrite`), as the folders may change while JClaw looks.
+
 The mounts keep the folder in place and leave moves and links alone on bubblewrap 0.4.0 (Rocky Linux 8) and 0.12.0
 (Debian 13) too. The cost is that no command behind a fence can move the folder the operator keeps JClaw in, nor one above
 it. The operator still can, while such a command runs too. Comparing each folder's device and inode with those JClaw
@@ -741,9 +772,11 @@ named by, and JClaw and every sandbox it builds use that one for as long as it i
 before any channel or MCP server starts; a path set since, such as the backup folder in Settings, is followed when first read.
 Where no link is on the way, the path stays as it is written. The link is followed again only once the folder it led to is
 gone and it leads to another, as after an operator moved the folder and set the link anew: no command can move or remove a
-folder its fence covers (above). Read such a folder through its accessor (`WorkspaceFiles.workspaceRoot`,
-`DatabaseService.backupsDir`, `KeptSkillFiles.root`, `SkillLoader.globalSkillsPath`) or `OwnFolders.real`, and give a new one
-an `…AsNamed` twin listed in `OwnFolders.allAsNamed`, or JClaw and its fence can use different folders.
+folder its sandbox covers (above), and one JClaw cannot look at is not gone. A confined command that replaces such a link in
+the folder it writes changes nothing for the next one either (`ConfinedFoldersInPlaceTest`). Read such a folder through its
+accessor (`WorkspaceFiles.workspaceRoot`, `DatabaseService.backupsDir`, `KeptSkillFiles.root`,
+`SkillLoader.globalSkillsPath`) or `OwnFolders.real`, and give a new one an `…AsNamed` twin listed in
+`OwnFolders.allAsNamed`, or JClaw and its fence can use different folders.
 
 `Play.applicationPath` is the real folder too: `jclaw.sh` starts a bundle by it, and Gradle starts a checkout by it. The name
 the operator started a bundle by goes to the JVM in `-Djclaw.install.path`, and to the `jclaw.sh` the JVM calls for a restart
@@ -774,25 +807,35 @@ is back. `LinkedOwnFoldersTest` runs the three fences in the real sandbox with e
 took as long as before: medians of 0.7 to 3.0 ms with the change and 1.3 to 2.4 ms without, 300 a round, in the dev image on
 a busy VM.
 
-**A fenced command gets no mount namespace of its own (JF-1572).** A mount of the fence holds in the namespace bwrap
-made. So `MainFenceSignalFilter` refuses with EPERM a `clone` or `unshare` that asks for a mount namespace and a `setns`
-to one, or to any namespace whose kind the caller does not name; `clone3`, whose flags sit behind a pointer the program
-cannot read, fails with ENOSYS, on which glibc calls `clone`. Those four are the only calls that change a process's
-mount namespace (read in the kernel's source). A user, PID, network or any other namespace goes through, so Chromium
-starts with its own sandbox on (measured, Playwright's Chromium, headless). A fenced start took the same time with the
-four checks and without (1.9 to 2.0 ms, medians of 300).
+**A fenced command, and a confined one whose folder holds a hidden one, gets no mount namespace of its own (JF-1572,
+JF-1610).** A mount of the sandbox holds in the namespace bwrap made. So `MainFenceSignalFilter` refuses with EPERM a `clone`
+or `unshare` that asks for a mount namespace and a `setns` to one, or to any namespace whose kind the caller does not name;
+`clone3`, whose flags sit behind a pointer the program cannot read, fails with ENOSYS, on which glibc calls `clone`. Those
+four are the only calls that change a process's mount namespace (read in the kernel's source): Linux 7.0's `open_tree` can
+make one, which a process enters by `setns` alone (measured). A user, PID, network or any other namespace goes through, so
+Chromium starts with its own sandbox on (measured, Playwright's Chromium, headless). A fenced start took the same time with
+the four checks and without (1.9 to 2.0 ms, medians of 300).
 
-The cost is that a sandbox built on mounts does not start behind the fence: `bwrap` and `unshare -m` fail with "No
-permissions to create a new namespace" and "Operation not permitted". Codex runs each of its commands under bubblewrap on
-Linux, so a coding run with `codex exec` can run none, in its default mode or with `-s workspace-write`, while `codex exec
--s danger-full-access` works, limited by JClaw's fence alone, as Claude Code's `bypassPermissions` is (measured, codex-cli
-0.180.0 against a stand-in for its model). A list of mount calls to refuse instead would stop the same tools and leave out
-what it does not know, and `bwrap --disable-userns` starts nothing in Docker, whose `/proc/sys` is read-only (measured), and
-would take Chromium's sandbox too. The view, this refusal and the refusal of the other forms are the agent's decisions of
-2026-12-27, delegated by the operator.
+The two confined runs above, an approved edit and the Main Agent's command, load a program of those four checks alone
+(`MainFenceSignalFilter.mountNamespacesOnly`, `HarnessSandbox.amongItsMounts`): in a PID namespace of its own such a run
+signals no process of JClaw's, and JClaw's pid there may be that of a JVM the run started. Where bwrap cannot load it, or
+JClaw has none for the architecture, the run is refused with the reason, as the fence is. Codex's own sandbox starts in a
+confined coding run (measured, `codex sandbox`, codex-cli 0.180.0, as uid 1000).
+
+The cost is that a sandbox built on mounts starts neither behind the fence nor in those two runs: `bwrap` and `unshare -m`
+fail with "No permissions to create a new namespace" and "Operation not permitted". Codex runs each of its commands under
+bubblewrap on Linux, so a coding run behind the fence with `codex exec` can run none, in its default mode or with `-s
+workspace-write`, while `codex exec -s danger-full-access` works, limited by JClaw's fence alone, as Claude Code's
+`bypassPermissions` is (measured, codex-cli 0.180.0 against a stand-in for its model). The same goes for an approved edit of
+JClaw once Linux takes one again (JF-832): `codex sandbox` fails in it with the first of those messages (measured), and the
+tests that start JClaw's own sandboxes cannot start them inside it. A list of mount calls to refuse instead would stop
+the same tools and leave out what it does not know, and `bwrap --disable-userns` starts nothing in Docker, whose `/proc/sys`
+is read-only (measured), and would take Chromium's sandbox too. The view, this refusal and the refusal of the other forms are
+the agent's decisions of 2026-12-27, delegated by the operator.
 `FenceFoldersInPlaceTest` runs the three fences in the real sandbox, with stand-ins for the install, the framework and the
 services' folders, and `MainFenceSignalFilterTest` pins the four calls on every ABI. The rename tests failed first on the
-fence without the views, and those on a mount namespace on the filter without the four checks.
+fence without the views, and those on a mount namespace on the filter without the four checks. `ConfinedFoldersInPlaceTest`
+does the same for the confined runs, and pins their mounts on every host.
 
 **A process that does not answer the scan holds up no start past 5 s: the start is refused, naming it (JF-826).**
 Reading a process's `cmdline` or `environ` takes the lock on its memory map, as `ps` does, and reading its `exe` waits
@@ -1184,7 +1227,8 @@ JVMs it starts, never to another install's JClaw, an IDE, a Gradle daemon or JCl
 Linux it is the coding run's bwrap argv in a user namespace, a PID namespace and a session of its own, with runtime
 folders of its own, the read-only entries bound read-only over the checkout, its own copies under a tmpfs, and each
 folder above an unchanged entry bound onto itself right after the checkout, since the kernel renames no mount point (bwrap binds only a path that exists, so a missing `.githooks/` stays
-writable there, while the macOS rule covers it either way; JF-832 closes this for now by refusing the run on Linux). Without those denies the run could signal and attach to
+writable there, while the macOS rule covers it either way; JF-832 closes this for now by refusing the run on Linux). Each
+folder above a hidden one in the checkout stays in place as well (JF-1610, above). Without those denies the run could signal and attach to
 JVMs whose memory holds what the hidden folders hide, and act through any local service. It fails closed: where no
 sandbox starts, the operator is not asked at all (`HarnessSandbox.jclawEditUnavailable`, D18, which also checks that git
 lists what the checkout ignores, that no state path the start would open is linked into a hidden folder and, on macOS,
