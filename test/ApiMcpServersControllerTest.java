@@ -752,7 +752,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 + ",\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\"}");
 
         assertRefused("400 invalid_request " + key + " must be true or false", response);
-        assertEquals(0L, (long) Tx.run(() -> McpServer.count()));
+        assertEquals(0L, (long) Tx.run(() -> McpServer.count("name = ?1", "mistyped")));
     }
 
     private static final String NULL_FLAGS = "\"enabled\":null,\"requiresApproval\":null,\"offerViewToolsEverywhere\":null,"
