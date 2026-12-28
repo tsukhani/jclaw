@@ -40,7 +40,7 @@ public class Task extends TimestampedModel {
         IMMEDIATE(false), SCHEDULED(false), INTERVAL(true), CRON(true);
 
         /** The types that fire again after a fire. */
-        public static final List<Type> RECURRING = Stream.of(values()).filter(Type::recurring).toList();
+        public static final List<Type> REPEATING = Stream.of(values()).filter(Type::recurring).toList();
 
         private final boolean recurring;
 
@@ -480,7 +480,7 @@ public class Task extends TimestampedModel {
     public static List<Task> findRecurring(Agent agent) {
         return Task.find(
                 "agent = ?1 AND type IN (?2) AND status != ?3",
-                agent, Type.RECURRING, Status.CANCELLED).fetch();
+                agent, Type.REPEATING, Status.CANCELLED).fetch();
     }
 
     /**

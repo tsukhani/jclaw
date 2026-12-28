@@ -19,7 +19,8 @@ class EntityStatusTransitionTest extends UnitTest {
 
     @Test
     void onlyIntervalAndCronTasksFireAgain() {
-        assertEquals(List.of(Task.Type.INTERVAL, Task.Type.CRON), Task.Type.RECURRING);
+        assertEquals(List.of(Task.Type.INTERVAL, Task.Type.CRON),
+                Stream.of(Task.Type.values()).filter(Task.Type::recurring).toList());
         assertEquals(List.of(Task.Status.PENDING, Task.Status.PENDING, Task.Status.ACTIVE, Task.Status.ACTIVE),
                 Stream.of(Task.Type.values()).map(Task::initialStatusFor).toList());
     }

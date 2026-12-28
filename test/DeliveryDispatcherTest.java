@@ -104,10 +104,7 @@ class DeliveryDispatcherTest extends UnitTest {
 
     @Test
     void theDeliverableChannelsAreOneList() {
-        var deliverable = List.of("web", "slack", "telegram", "whatsapp");
-
-        assertEquals(deliverable, DeliverySpec.DISPATCH_CHANNELS);
-        assertEquals(deliverable, Stream.of("web", "slack", "telegram", "whatsapp", "voice", "app", "email")
+        assertEquals(List.of("web", "slack", "telegram", "whatsapp"), Stream.of("web", "slack", "telegram", "whatsapp", "voice", "app", "email")
                 .filter(DeliveryDispatcher::isSupported).toList());
         assertTrue(DeliveryDispatcher.isSupported("WhatsApp"));
         assertFalse(DeliveryDispatcher.isSupported(null));

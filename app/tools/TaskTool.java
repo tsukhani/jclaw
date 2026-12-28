@@ -471,7 +471,7 @@ public class TaskTool implements ToolRegistry.Tool {
         var conflictId = Tx.run(() -> {
             var existing = findTasks(reach,
                     "name = ?1 AND agent = ?2 AND type IN (?3) AND status != ?4",
-                    name, agent, Task.Type.RECURRING, Task.Status.CANCELLED);
+                    name, agent, Task.Type.REPEATING, Task.Status.CANCELLED);
             return existing.isEmpty() ? null : existing.getFirst().id;
         });
         if (conflictId == null) return null;
