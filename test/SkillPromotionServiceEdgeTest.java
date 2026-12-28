@@ -201,6 +201,36 @@ class SkillPromotionServiceEdgeTest extends TransactionalUnitTest {
         assertNull(result.message(), "success carries no message");
     }
 
+    @Test
+    void aSkillThatDeclaresNoNameIsJudgedByItsToolsAllTheSame() throws Exception {
+        // exec is off for a new agent and filesystem is on.
+        var agent = createAgent("vtool-nameless");
+        writeNamelessSkill(globalSkillsDir.resolve("needs-exec"), "exec");
+        var installed = AgentService.workspacePath(agent.name).resolve("skills");
+        writeNamelessSkill(installed.resolve("needs-exec"), "exec");
+        writeNamelessSkill(installed.resolve("needs-files"), "filesystem");
+        SkillLoader.clearCache();
+
+        assertEquals("Cannot add skill 'needs-exec' to agent 'vtool-nameless': missing tools — disabled: [exec]."
+                + " Enable the required tools for this agent and try again.",
+                SkillPromotionService.validateToolRequirements(agent, "needs-exec").message());
+        assertEquals("""
+                <available_skills>
+                  <skill>
+                    <name>needs-files</name>
+                    <icon>🎯</icon>
+                    <description>declares no name</description>
+                    <tools>filesystem</tools>
+                  </skill>
+                </available_skills>""", SkillLoader.formatSkillsXml(SkillLoader.loadSkills(agent.name), false));
+    }
+
+    private static void writeNamelessSkill(Path dir, String tool) throws Exception {
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve("SKILL.md"),
+                "---\ndescription: declares no name\nmetadata:\n  version: 1.0.0\n  jclaw-tools: " + tool + "\n---\n# body\n");
+    }
+
     // ==================== hasSkillCreatorCapability ====================
 
     @Test

@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Covers the per-agent shell allowlist contribution model: skills declare
@@ -150,6 +151,17 @@ class SkillAllowlistTest extends TransactionalUnitTest {
         // But the tampered-in command does NOT — the allowlist is DB-authoritative, not workspace-authoritative
         assertNotNull(tool.validateAllowlist("rm -rf /", agent),
                 "workspace SKILL.md tampering must NOT expand the effective allowlist");
+    }
+
+    @Test
+    void anUnpromotedSkillThatDeclaresNoNameAllowsNoneOfItsCommands() throws Exception {
+        var skillMd = AgentService.workspacePath(agent.name).resolve("skills").resolve("demo").resolve("SKILL.md");
+        Files.createDirectories(skillMd.getParent());
+        Files.writeString(skillMd, "---\ndescription: written by the agent\ncommands: [deployctl]\n---\n# demo\n");
+        SkillLoader.clearCache();
+
+        assertEquals(List.of("deployctl"), SkillLoader.parseSkillFile(skillMd).commands(), "the command must be read");
+        assertEquals(Set.of("echo", "ls"), ShellExecTool.effectiveAllowlistFor(agent));
     }
 
     @Test

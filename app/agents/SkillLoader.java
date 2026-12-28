@@ -675,9 +675,12 @@ public class SkillLoader {
 
     // --- Internal ---
 
-    /** The rest of the first line {@code key} starts, past an opening quote; {@link #extractYamlValue} cuts the closing one. */
+    /**
+     * The rest of the first line {@code key} starts, past an opening quote; {@link #extractYamlValue} cuts the closing one.
+     * A value on a later line counts only where that line is indented: one that is not is the next key.
+     */
     private static Pattern valueLine(String key) {
-        return Pattern.compile("^" + key + ":\\s*+[\"']?+(.*+)", Pattern.MULTILINE);
+        return Pattern.compile("^" + key + ":\\s*+(?<![\\r\\n])[\"']?+(.*+)", Pattern.MULTILINE);
     }
 
     /** Matches a top-level {@code tools:} key in YAML frontmatter (inline or block form). */
@@ -685,6 +688,7 @@ public class SkillLoader {
 
     // Pre-compiled YAML extraction patterns — keys come from a closed set
     private static final Pattern NAME_VALUE = valueLine("name");
+    private static final Pattern NAME_LIST_OR_MAPPING = Pattern.compile("^name:\\s*+(?:\\[.*]|\\{.*}|-\\h.*)\\h*+$", Pattern.MULTILINE);
     private static final Pattern DESCRIPTION_VALUE = valueLine("description");
     private static final Pattern TOOLS_VALUE = valueLine("tools");
     private static final Pattern VERSION_VALUE = valueLine("version");
@@ -717,25 +721,30 @@ public class SkillLoader {
 
     /** What {@link #parseSkillFile} makes of {@code path} where it holds {@code content}. */
     public static SkillInfo parseSkillText(String content, Path path) {
-        var info = parseSkillContent(content, path);
-        if (info != null) return info;
-        // Fallback: use directory name
-        var folder = Objects.requireNonNull(path.getParent(), "every caller resolves SKILL.md under a skill directory");
-        return new SkillInfo(folder.getFileName().toString(), "", path, List.of(), false, DEFAULT_SKILL_VERSION);
+        var folder = Objects.requireNonNull(path.getParent(), "every caller resolves SKILL.md under a skill directory")
+                .getFileName().toString();
+        var info = parseSkillContent(content, path, folder);
+        return info != null ? info : new SkillInfo(folder, "", path);
     }
 
     /**
-     * Parse a SKILL.md content string without reading from disk. Returns null if no
-     * {@code name:} key is found (caller decides how to handle the fallback).
+     * Parse a SKILL.md content string without reading from disk. Returns null if its frontmatter declares no name: a
+     * {@code name:} that is blank or not a string declares none.
      */
     public static @Nullable SkillInfo parseSkillContent(@Nullable String content, Path locationHint) {
+        return parseSkillContent(content, locationHint, null);
+    }
+
+    /** As the two-argument form, but a skill that declares no name takes {@code defaultName}; null without frontmatter. */
+    private static @Nullable SkillInfo parseSkillContent(@Nullable String content, Path locationHint,
+                                                         @Nullable String defaultName) {
         if (content == null) return null;
         var matcher = SkillFrontmatter.FENCED.matcher(content);
         if (!matcher.find()) return null;
         var frontmatter = matcher.group(1);
         var parsed = SkillFrontmatter.parse(frontmatter);
         if (parsed != null) {
-            var parsedName = parsed.name();
+            var parsedName = parsed.name() != null ? parsed.name() : defaultName;
             if (parsedName == null) return null;
             var parsedDescription = parsed.description();
             var parsedVersion = parsed.version();
@@ -753,7 +762,8 @@ public class SkillLoader {
                     parsed.mcpServers());
         }
         // Not YAML (": " in a plain scalar, say): the line reader below still reads the earlier layout.
-        var name = extractYamlValue(frontmatter, "name");
+        var declaredName = lineReaderName(frontmatter);
+        var name = declaredName != null ? declaredName : defaultName;
         if (name == null) return null;
         var description = extractYamlValue(frontmatter, KEY_DESCRIPTION);
         var version = extractYamlValue(frontmatter, KEY_VERSION);
@@ -772,6 +782,12 @@ public class SkillLoader {
                 author != null ? author : "",
                 icon != null ? icon : "",
                 extractYamlList(frontmatter, KEY_MCP_SERVERS));
+    }
+
+    private static @Nullable String lineReaderName(String frontmatter) {
+        if (NAME_LIST_OR_MAPPING.matcher(frontmatter).find()) return null;
+        var name = extractYamlValue(frontmatter, "name");
+        return name == null || name.isEmpty() ? null : name;
     }
 
     /**

@@ -44,6 +44,8 @@ class SkillLoaderTest extends UnitTest {
         assertNull(SkillLoader.parseSkillContent("just body, no frontmatter", LOC), "no --- fences");
         assertNull(SkillLoader.parseSkillContent("---\ndescription: x\n---\nbody", LOC),
                 "frontmatter without a name: key");
+        assertNull(SkillLoader.parseSkillContent("---\ndescription: Deploys: x\n---\nbody", LOC),
+                "frontmatter that is not YAML, without a name: key");
     }
 
     @Test
@@ -125,6 +127,14 @@ class SkillLoaderTest extends UnitTest {
         assertNull(SkillLoader.extractYamlValue("name: x", "author"), "absent key → null");
         assertEquals("🚀", SkillLoader.extractYamlValue("icon: \"🚀\"", "icon"), "quotes stripped");
         assertNull(SkillLoader.extractYamlValue("name: x", "icon"), "absent key → null");
+    }
+
+    @Test
+    void aValueOnTheNextLineIsReadOnlyWhereItIsIndented() {
+        assertEquals("Deploys: fast", SkillLoader.extractYamlValue("description:\n  Deploys: fast\n", "description"));
+        assertNull(SkillLoader.extractYamlValue("description:\nversion: 1.2.0\n", "description"),
+                "the next key is not the value of an empty one");
+        assertNull(SkillLoader.extractYamlValue("license:\r\nversion: 1.2.0\r\n", "license"));
     }
 
     // ─── extractYamlList ─────────────────────────────────────────────────────
@@ -499,6 +509,71 @@ class SkillLoaderTest extends UnitTest {
     void parseSkillFileNonexistentReturnsNull() {
         assertNull(SkillLoader.parseSkillFile(Path.of("/no/such/dir/SKILL.md")),
                 "unreadable path → IOException arm → null");
+    }
+
+    @Test
+    void aNamelessSkillKeepsItsDeclaredMetadata() throws Exception {
+        var info = parsedFromFolder("deploy-helper", """
+                ---
+                description: Deploys a service
+                metadata:
+                  version: 1.2.0
+                  author: alice
+                  jclaw-icon: 🚀
+                  jclaw-tools: exec
+                  jclaw-commands: deployctl
+                  jclaw-mcp-servers: jira-confluence
+                ---
+                # Deploy
+                """);
+
+        assertEquals(new SkillInfo("deploy-helper", "Deploys a service", info.location(), List.of("exec"), true, "1.2.0",
+                List.of("deployctl"), "alice", "🚀", List.of("jira-confluence")), info);
+    }
+
+    @Test
+    void aNamelessSkillWhoseFrontmatterIsNotYamlKeepsItsDeclaredMetadata() throws Exception {
+        var info = parsedFromFolder("deploy-helper", """
+                ---
+                description: Deploys in stages: a plan first
+                version: 1.2.0
+                author: alice
+                icon: 🚀
+                tools: [exec]
+                commands: [deployctl]
+                mcp_servers: [jira-confluence]
+                ---
+                # Deploy
+                """);
+
+        assertEquals(new SkillInfo("deploy-helper", "Deploys in stages: a plan first", info.location(), List.of("exec"),
+                true, "1.2.0", List.of("deployctl"), "alice", "🚀", List.of("jira-confluence")), info);
+    }
+
+    @Test
+    void aNameThatIsBlankOrNotAStringCountsAsMissing() {
+        var path = Path.of("skills/deploy-helper/SKILL.md");
+        for (var name : List.of("name:", "name: \"  \"", "name: |\n    ", "name: [a, b]", "name: {a: b}", "name:\n  - a")) {
+            // The second description is not YAML, so the line reader reads that one.
+            for (var description : List.of("Deploys a service", "Deploys in stages: a plan first")) {
+                var md = "---\n" + name + "\ndescription: " + description + "\nversion: 1.2.0\n---\n# Deploy\n";
+
+                assertNull(SkillLoader.parseSkillContent(md, path), md);
+                assertEquals(new SkillInfo("deploy-helper", description, path, List.of(), false, "1.2.0"),
+                        SkillLoader.parseSkillText(md, path), md);
+            }
+        }
+    }
+
+    private static SkillInfo parsedFromFolder(String folder, String skillMd) throws Exception {
+        var dir = Files.createTempDirectory("skillloadertest");
+        try {
+            var md = Files.createDirectory(dir.resolve(folder)).resolve("SKILL.md");
+            Files.writeString(md, skillMd);
+            return SkillLoader.parseSkillFile(md);
+        } finally {
+            SkillPromotionService.deleteRecursive(dir);
+        }
     }
 
     @Test

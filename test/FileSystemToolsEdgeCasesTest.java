@@ -385,6 +385,17 @@ class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
         assertEquals("File written successfully: SKILL.md (new skill at version 1.0.0)", result);
     }
 
+    @Test
+    void replacingASkillMdThatDeclaresNoNameReportsTheVersionItHad() throws Exception {
+        var skillMd = workspace.resolve("skills/nameless/SKILL.md");
+        Files.createDirectories(skillMd.getParent());
+        Files.writeString(skillMd, "---\ndescription: A test skill.\nmetadata:\n  version: 1.2.0\n---\nold body\n");
+
+        var result = tool.execute(skillWrite("nameless", 10), agent);
+
+        assertEquals("File written successfully: SKILL.md (version bumped 1.2.0 → 1.2.1)", result);
+    }
+
     /** writeFile args for a SKILL.md whose body is {@code bodyChars} characters. */
     private static String skillWrite(String name, int bodyChars) {
         var args = new JsonObject();

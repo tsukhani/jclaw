@@ -302,6 +302,23 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
                 "global skill must remain at the higher version after refused downgrade");
     }
 
+    @Test
+    void aSkillThatDeclaresNoNameIsComparedAtItsDeclaredVersion() throws Exception {
+        var skillsDir = AgentService.workspacePath(createAgent("promote-nameless").name).resolve("skills");
+        writeNamelessSkillMd(globalSkillsDir.resolve("alpha"), "2.0.0");
+        writeNamelessSkillMd(skillsDir.resolve("older"), "1.9.0");
+        writeNamelessSkillMd(skillsDir.resolve("newer"), "2.0.1");
+
+        assertTrue(SkillPromotionService.isDowngrade(skillsDir.resolve("older"), globalSkillsDir.resolve("alpha"), "alpha"));
+        assertFalse(SkillPromotionService.isDowngrade(skillsDir.resolve("newer"), globalSkillsDir.resolve("alpha"), "alpha"));
+    }
+
+    private static void writeNamelessSkillMd(Path dir, String version, String... commands) throws Exception {
+        writeSkillMd(dir, "unused", version, commands);
+        var skillMd = dir.resolve("SKILL.md");
+        Files.writeString(skillMd, Files.readString(skillMd).replace("name: unused\n", ""));
+    }
+
     // ==================== syncAgentAllowlistFromRegistry — empty registry ====================
 
     @Test
@@ -424,6 +441,25 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
 
         // Cleanup so SkillRegistryTool.findBySkill("widget") doesn't leak into other tests
         SkillRegistryTool.deleteBySkill("widget");
+    }
+
+    @Test
+    void promotingASkillThatDeclaresNoNameRegistersItsCommandsUnderItsFolder() throws Exception {
+        var agent = createAgent("promote-e2e-nameless");
+        installSkillCreatorWorkspace(agent);
+        var workspaceWidget = AgentService.workspacePath(agent.name).resolve("skills").resolve("widget");
+        writeNamelessSkillMd(workspaceWidget, "1.2.0", "echo", "ls");
+        SkillLoader.clearCache();
+        try {
+            assertNotNull(waitForEvent("skill.promoted",
+                    () -> SkillPromotionService.promoteInBackground(workspaceWidget, "widget", agent.id),
+                    Duration.ofSeconds(5)), "must publish skill.promoted");
+
+            assertEquals(List.of("echo", "ls"),
+                    SkillRegistryTool.findBySkill("widget").stream().map(r -> r.toolName).sorted().toList());
+        } finally {
+            SkillRegistryTool.deleteBySkill("widget");
+        }
     }
 
     /**
