@@ -53,14 +53,8 @@ class SubagentHarnessPermissionsTest extends UnitTest {
         m.invoke(null, stream);
     }
 
-    private static void evictLock(Long runId) throws Exception {
-        var m = Class.forName(CLS).getDeclaredMethod("evictStdinLock", Long.class);
-        m.setAccessible(true);
-        m.invoke(null, runId);
-    }
-
     private static HarnessEvent event(String json) {
-        return new HarnessEvent(HarnessEvent.STEP, "", JsonParser.parseString(json).getAsJsonObject());
+        return new HarnessEvent(HarnessEvent.Kind.STEP, "", JsonParser.parseString(json).getAsJsonObject());
     }
 
     // ─── detectPermission: early returns ─────────────────────────────────────
@@ -73,7 +67,7 @@ class SubagentHarnessPermissionsTest extends UnitTest {
     @Test
     void detectNullRawReturnsNull() throws Exception {
         // A non-JSON step line carries a null raw object.
-        assertNull(detect(new HarnessEvent(HarnessEvent.STEP, "plain log line", null)));
+        assertNull(detect(new HarnessEvent(HarnessEvent.Kind.STEP, "plain log line", null)));
     }
 
     @Test
@@ -170,7 +164,6 @@ class SubagentHarnessPermissionsTest extends UnitTest {
         assertTrue(line.contains("\"approved\":true"), line);
         assertTrue(line.contains("\"id\":\"req-42\""), "correlation id echoed back: " + line);
         assertTrue(line.endsWith("\n"), "frame terminated by a newline");
-        evictLock(runId);
     }
 
     @Test
@@ -181,7 +174,6 @@ class SubagentHarnessPermissionsTest extends UnitTest {
         var line = stdin.toString(StandardCharsets.UTF_8);
         assertTrue(line.contains("\"decision\":\"allow\""), line);
         assertFalse(line.contains("\"id\""), "no request id → no id field in the frame: " + line);
-        evictLock(runId);
     }
 
     // ─── closeQuietly ────────────────────────────────────────────────────────

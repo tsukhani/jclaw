@@ -20,23 +20,23 @@ import java.util.Locale;
  *
  * <ul>
  *   <li>{@code stream_event} carrying a {@code text_delta} → {@link
- *       HarnessEvent#TOKEN} (the live, incremental output stream);</li>
+ *       HarnessEvent.Kind#TOKEN} (the live, incremental output stream);</li>
  *   <li>{@code assistant} → a {@code tool_use} content block becomes a {@link
- *       HarnessEvent#TOOL_CALL} (its input arrives complete here, unlike the
+ *       HarnessEvent.Kind#TOOL_CALL} (its input arrives complete here, unlike the
  *       partial deltas); a text-only turn is <b>dropped</b> ({@code null}) — its
  *       prose already streamed as {@code text_delta} tokens, so re-emitting it
  *       would double it;</li>
- *   <li>a top-level {@code tool_use} → {@link HarnessEvent#TOOL_CALL};</li>
+ *   <li>a top-level {@code tool_use} → {@link HarnessEvent.Kind#TOOL_CALL};</li>
  *   <li>{@code user} → its {@code tool_result} text as a concise {@link
- *       HarnessEvent#STEP} (dropped when empty);</li>
- *   <li>{@code result} → {@link HarnessEvent#RESULT} (the final answer);</li>
- *   <li>{@code error} → {@link HarnessEvent#ERROR};</li>
+ *       HarnessEvent.Kind#STEP} (dropped when empty);</li>
+ *   <li>{@code result} → {@link HarnessEvent.Kind#RESULT} (the final answer);</li>
+ *   <li>{@code error} → {@link HarnessEvent.Kind#ERROR};</li>
  *   <li>framing noise is <b>dropped</b> ({@code null}, JCLAW-657 finding B):
  *       {@code system} session/hook/init/status lines, {@code rate_limit_event},
  *       and non-text {@code stream_event} SSE frames ({@code message_start},
  *       {@code content_block_*}, {@code input_json_delta}, {@code ping}, …);</li>
  *   <li>a non-JSON line or an unrecognized type → a tolerant {@link
- *       HarnessEvent#STEP} carrying the raw line.</li>
+ *       HarnessEvent.Kind#STEP} carrying the raw line.</li>
  * </ul>
  */
 public final class ClaudeAdapter implements HarnessAdapter {
@@ -82,7 +82,7 @@ public final class ClaudeAdapter implements HarnessAdapter {
      * Map one Claude NDJSON line onto a {@link HarnessEvent}. Tolerant by the
      * {@link HarnessAdapter#parse} contract: a non-JSON line, or a JSON object
      * with an absent/unrecognized {@code type}, degrades to a {@link
-     * HarnessEvent#STEP} carrying the raw line.
+     * HarnessEvent.Kind#STEP} carrying the raw line.
      */
     @Override
     public @Nullable HarnessEvent parse(String line) {
@@ -90,29 +90,29 @@ public final class ClaudeAdapter implements HarnessAdapter {
         try {
             var parsed = JsonParser.parseString(line);
             if (!parsed.isJsonObject()) {
-                return new HarnessEvent(HarnessEvent.STEP, line, null);
+                return new HarnessEvent(HarnessEvent.Kind.STEP, line, null);
             }
             obj = parsed.getAsJsonObject();
         } catch (RuntimeException _) {
             // Not JSON — tolerant fallback carrying the raw line.
-            return new HarnessEvent(HarnessEvent.STEP, line, null);
+            return new HarnessEvent(HarnessEvent.Kind.STEP, line, null);
         }
 
         var type = firstString(obj, "type");
         if (type == null) {
-            return new HarnessEvent(HarnessEvent.STEP, line, obj);
+            return new HarnessEvent(HarnessEvent.Kind.STEP, line, obj);
         }
         return switch (type.toLowerCase(Locale.ROOT)) {
             case "assistant" -> fromAssistant(obj, line);
-            case "tool_use" -> new HarnessEvent(HarnessEvent.TOOL_CALL, toolName(obj, line), obj);
+            case "tool_use" -> new HarnessEvent(HarnessEvent.Kind.TOOL_CALL, toolName(obj, line), obj);
             case "user" -> fromUser(obj);
             case "result" -> fromResult(obj);
             case "stream_event" -> fromStreamEvent(obj);
-            case "error" -> new HarnessEvent(HarnessEvent.ERROR, errorText(obj, line), obj);
+            case "error" -> new HarnessEvent(HarnessEvent.Kind.ERROR, errorText(obj, line), obj);
             // JCLAW-657 finding B: session/hook/init/status lines and rate-limit
             // pings carry no run progress — drop them so the monitor stays signal.
             case "system", "rate_limit_event" -> null;
-            default -> new HarnessEvent(HarnessEvent.STEP, line, obj);
+            default -> new HarnessEvent(HarnessEvent.Kind.STEP, line, obj);
         };
     }
 
@@ -130,7 +130,7 @@ public final class ClaudeAdapter implements HarnessAdapter {
 
     /**
      * The full assembled assistant turn. A {@code tool_use} content block becomes
-     * a {@link HarnessEvent#TOOL_CALL} (its input is complete here); a text-only
+     * a {@link HarnessEvent.Kind#TOOL_CALL} (its input is complete here); a text-only
      * or contentless turn is dropped ({@code null}), since that prose already
      * streamed as {@code text_delta} tokens.
      */
@@ -143,7 +143,7 @@ public final class ClaudeAdapter implements HarnessAdapter {
                 if (!el.isJsonObject()) continue;
                 var block = el.getAsJsonObject();
                 if ("tool_use".equals(firstString(block, "type"))) {
-                    return new HarnessEvent(HarnessEvent.TOOL_CALL, toolName(block, line), obj);
+                    return new HarnessEvent(HarnessEvent.Kind.TOOL_CALL, toolName(block, line), obj);
                 }
             }
         }
@@ -155,7 +155,7 @@ public final class ClaudeAdapter implements HarnessAdapter {
     /**
      * A {@code stream_event} wraps one raw Anthropic SSE frame. Only a {@code
      * content_block_delta} whose delta is a {@code text_delta} carries live output
-     * — surface it as a {@link HarnessEvent#TOKEN}. Every other frame ({@code
+     * — surface it as a {@link HarnessEvent.Kind#TOKEN}. Every other frame ({@code
      * message_start}, {@code ping}, {@code content_block_start}/{@code _stop},
      * {@code input_json_delta}, …) is dropped ({@code null}).
      */
@@ -167,7 +167,7 @@ public final class ClaudeAdapter implements HarnessAdapter {
                 var deltaObj = delta.getAsJsonObject();
                 if ("text_delta".equals(firstString(deltaObj, "type"))) {
                     var t = firstString(deltaObj, "text");
-                    return new HarnessEvent(HarnessEvent.TOKEN, t == null ? "" : t, obj);
+                    return new HarnessEvent(HarnessEvent.Kind.TOKEN, t == null ? "" : t, obj);
                 }
             }
         }
@@ -178,7 +178,7 @@ public final class ClaudeAdapter implements HarnessAdapter {
 
     /**
      * JCLAW-657 finding B: a {@code user} frame carrying a {@code tool_result} —
-     * surface the tool's result text as a concise {@link HarnessEvent#STEP}
+     * surface the tool's result text as a concise {@link HarnessEvent.Kind#STEP}
      * (e.g. "File created successfully at …") rather than the raw JSON, and drop
      * it ({@code null}) when it carries no readable content.
      */
@@ -193,7 +193,7 @@ public final class ClaudeAdapter implements HarnessAdapter {
                 appendResultContent(el.getAsJsonObject().get(FIELD_CONTENT), text);
             }
         }
-        return text.isEmpty() ? null : new HarnessEvent(HarnessEvent.STEP, text.toString(), obj);
+        return text.isEmpty() ? null : new HarnessEvent(HarnessEvent.Kind.STEP, text.toString(), obj);
     }
 
     /** A tool_result's {@code content} is either a bare string or an array of
@@ -216,7 +216,7 @@ public final class ClaudeAdapter implements HarnessAdapter {
     /** The terminal {@code result} frame — the final answer text. */
     private static HarnessEvent fromResult(JsonObject obj) {
         var text = firstString(obj, "result", "text", FIELD_MESSAGE);
-        return new HarnessEvent(HarnessEvent.RESULT, text == null ? "" : text, obj);
+        return new HarnessEvent(HarnessEvent.Kind.RESULT, text == null ? "" : text, obj);
     }
 
     /** Tool name from a {@code tool_use} object, falling back to the raw line. */

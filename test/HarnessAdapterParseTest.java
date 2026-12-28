@@ -18,7 +18,7 @@ import java.util.List;
  *
  * <p>Coverage per the seam contract: recognized JSON kinds map onto the common
  * vocabulary ({@code token}/{@code tool_call}), a plain non-JSON line degrades
- * to a tolerant {@link HarnessEvent#STEP} carrying the raw line, and a malformed
+ * to a tolerant {@link HarnessEvent.Kind#STEP} carrying the raw line, and a malformed
  * or partial JSON line also degrades to {@code STEP} rather than throwing. Each
  * adapter's advertised {@link tools.HarnessAdapter.Capabilities} is pinned too.
  */
@@ -34,7 +34,7 @@ class HarnessAdapterParseTest extends UnitTest {
     void piTextDeltaMapsToToken() {
         var ev = new PiAdapter().parse(
                 "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"Done\"}}");
-        assertEquals(HarnessEvent.TOKEN, ev.kind(), "a Pi message_update text_delta maps to TOKEN");
+        assertEquals(HarnessEvent.Kind.TOKEN, ev.kind(), "a Pi message_update text_delta maps to TOKEN");
         assertEquals("Done", ev.text(), "TOKEN text is the assistantMessageEvent delta");
     }
 
@@ -43,7 +43,7 @@ class HarnessAdapterParseTest extends UnitTest {
         var ev = new PiAdapter().parse(
                 "{\"type\":\"tool_execution_start\",\"toolCallId\":\"call_1\",\"toolName\":\"write\","
                         + "\"args\":{\"path\":\"hello.txt\",\"content\":\"hi\"}}");
-        assertEquals(HarnessEvent.TOOL_CALL, ev.kind(), "a Pi tool_execution_start maps to TOOL_CALL");
+        assertEquals(HarnessEvent.Kind.TOOL_CALL, ev.kind(), "a Pi tool_execution_start maps to TOOL_CALL");
         assertEquals("write", ev.text(), "TOOL_CALL text is the toolName");
     }
 
@@ -52,7 +52,7 @@ class HarnessAdapterParseTest extends UnitTest {
         var ev = new PiAdapter().parse(
                 "{\"type\":\"tool_execution_end\",\"toolName\":\"write\",\"result\":{\"content\":"
                         + "[{\"type\":\"text\",\"text\":\"Successfully wrote 2 bytes to hello.txt\"}]},\"isError\":false}");
-        assertEquals(HarnessEvent.STEP, ev.kind(), "a Pi tool_execution_end surfaces its result as a STEP");
+        assertEquals(HarnessEvent.Kind.STEP, ev.kind(), "a Pi tool_execution_end surfaces its result as a STEP");
         assertEquals("Successfully wrote 2 bytes to hello.txt", ev.text(),
                 "the STEP carries the tool result text, not the raw JSON");
     }
@@ -62,7 +62,7 @@ class HarnessAdapterParseTest extends UnitTest {
         var ev = new PiAdapter().parse(
                 "{\"type\":\"tool_execution_end\",\"toolName\":\"write\",\"result\":{\"content\":"
                         + "[{\"type\":\"text\",\"text\":\"permission denied\"}]},\"isError\":true}");
-        assertEquals(HarnessEvent.ERROR, ev.kind(), "a failed tool_execution_end maps to ERROR");
+        assertEquals(HarnessEvent.Kind.ERROR, ev.kind(), "a failed tool_execution_end maps to ERROR");
     }
 
     @Test
@@ -70,7 +70,7 @@ class HarnessAdapterParseTest extends UnitTest {
         var ev = new PiAdapter().parse(
                 "{\"type\":\"agent_end\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"do it\"}]},"
                         + "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"All done.\"}]}]}");
-        assertEquals(HarnessEvent.RESULT, ev.kind(), "agent_end's last assistant text maps to RESULT");
+        assertEquals(HarnessEvent.Kind.RESULT, ev.kind(), "agent_end's last assistant text maps to RESULT");
         assertEquals("All done.", ev.text(), "RESULT text is the final assistant answer");
     }
 
@@ -90,7 +90,7 @@ class HarnessAdapterParseTest extends UnitTest {
     void piNonJsonLineDegradesToStep() {
         var line = "just a plain log line";
         var ev = new PiAdapter().parse(line);
-        assertEquals(HarnessEvent.STEP, ev.kind(), "a non-JSON line is a tolerant STEP");
+        assertEquals(HarnessEvent.Kind.STEP, ev.kind(), "a non-JSON line is a tolerant STEP");
         assertEquals(line, ev.text(), "the STEP carries the raw line verbatim");
         assertNull(ev.raw(), "a non-JSON STEP has no parsed raw object");
     }
@@ -99,7 +99,7 @@ class HarnessAdapterParseTest extends UnitTest {
     void piMalformedJsonDegradesToStepWithoutThrowing() {
         var line = "{\"type\":\"token\",\"text\":\"hel";  // truncated, unterminated
         var ev = new PiAdapter().parse(line);
-        assertEquals(HarnessEvent.STEP, ev.kind(), "partial/malformed JSON is a tolerant STEP");
+        assertEquals(HarnessEvent.Kind.STEP, ev.kind(), "partial/malformed JSON is a tolerant STEP");
         assertEquals(line, ev.text(), "the STEP carries the raw malformed line");
         assertNull(ev.raw(), "a malformed-JSON STEP has no parsed raw object");
     }
@@ -117,7 +117,7 @@ class HarnessAdapterParseTest extends UnitTest {
     void claudeToolUseFrameMapsToToolCall() {
         var ev = new ClaudeAdapter().parse(
                 "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\"}]}}");
-        assertEquals(HarnessEvent.TOOL_CALL, ev.kind(),
+        assertEquals(HarnessEvent.Kind.TOOL_CALL, ev.kind(),
                 "a Claude assistant tool_use content block maps to TOOL_CALL");
         assertEquals("Bash", ev.text(), "TOOL_CALL text is the tool name");
     }
@@ -127,7 +127,7 @@ class HarnessAdapterParseTest extends UnitTest {
         var ev = new ClaudeAdapter().parse(
                 "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\","
                         + "\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}}");
-        assertEquals(HarnessEvent.TOKEN, ev.kind(),
+        assertEquals(HarnessEvent.Kind.TOKEN, ev.kind(),
                 "a Claude content_block_delta text_delta maps to TOKEN");
         assertEquals("Hel", ev.text(), "TOKEN text is the incremental delta text");
     }
@@ -136,7 +136,7 @@ class HarnessAdapterParseTest extends UnitTest {
     void claudeNonJsonLineDegradesToStep() {
         var line = "Loading configuration...";
         var ev = new ClaudeAdapter().parse(line);
-        assertEquals(HarnessEvent.STEP, ev.kind(), "a non-JSON line is a tolerant STEP");
+        assertEquals(HarnessEvent.Kind.STEP, ev.kind(), "a non-JSON line is a tolerant STEP");
         assertEquals(line, ev.text(), "the STEP carries the raw line verbatim");
         assertNull(ev.raw(), "a non-JSON STEP has no parsed raw object");
     }
@@ -175,7 +175,7 @@ class HarnessAdapterParseTest extends UnitTest {
     void claudeResultFrameMapsToResult() {
         var ev = new ClaudeAdapter().parse(
                 "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Done.\"}");
-        assertEquals(HarnessEvent.RESULT, ev.kind(), "the terminal result frame maps to RESULT");
+        assertEquals(HarnessEvent.Kind.RESULT, ev.kind(), "the terminal result frame maps to RESULT");
         assertEquals("Done.", ev.text(), "RESULT text is the final answer");
     }
 
@@ -184,7 +184,7 @@ class HarnessAdapterParseTest extends UnitTest {
         var ev = new ClaudeAdapter().parse(
                 "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\","
                         + "\"content\":\"File created successfully at /tmp/fib.py\"}]}}");
-        assertEquals(HarnessEvent.STEP, ev.kind(), "a user tool_result surfaces as a concise STEP");
+        assertEquals(HarnessEvent.Kind.STEP, ev.kind(), "a user tool_result surfaces as a concise STEP");
         assertEquals("File created successfully at /tmp/fib.py", ev.text(),
                 "the STEP carries the tool result text, not the raw JSON");
     }
@@ -196,13 +196,13 @@ class HarnessAdapterParseTest extends UnitTest {
         var adapter = new GenericAdapter();
         var jsonLooking = "{\"type\":\"token\",\"text\":\"ignored\"}";
         var evJson = adapter.parse(jsonLooking);
-        assertEquals(HarnessEvent.STEP, evJson.kind(),
+        assertEquals(HarnessEvent.Kind.STEP, evJson.kind(),
                 "generic never interprets structure — even JSON-looking lines are STEP");
         assertEquals(jsonLooking, evJson.text(), "the STEP carries the raw line verbatim");
 
         var plain = "building module foo";
         var evPlain = adapter.parse(plain);
-        assertEquals(HarnessEvent.STEP, evPlain.kind(), "a plain line is a STEP");
+        assertEquals(HarnessEvent.Kind.STEP, evPlain.kind(), "a plain line is a STEP");
         assertEquals(plain, evPlain.text(), "the STEP text is the line");
     }
 

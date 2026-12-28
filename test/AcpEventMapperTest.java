@@ -34,7 +34,7 @@ class AcpEventMapperTest extends UnitTest {
     void agentMessageChunkMapsToTokenWithText() {
         var ev = AcpEventMapper.toHarnessEvent(new AgentMessageChunk(new TextContent("hello")));
         assertNotNull(ev);
-        assertEquals(HarnessEvent.TOKEN, ev.kind());
+        assertEquals(HarnessEvent.Kind.TOKEN, ev.kind());
         assertEquals("hello", ev.text());
     }
 
@@ -42,7 +42,7 @@ class AcpEventMapperTest extends UnitTest {
     void agentThoughtChunkMapsToStep() {
         var ev = AcpEventMapper.toHarnessEvent(new AgentThoughtChunk(new TextContent("thinking")));
         assertNotNull(ev);
-        assertEquals(HarnessEvent.STEP, ev.kind());
+        assertEquals(HarnessEvent.Kind.STEP, ev.kind());
         assertEquals("thinking", ev.text());
     }
 
@@ -52,7 +52,7 @@ class AcpEventMapperTest extends UnitTest {
                 null, null, null, null, null);
         var ev = AcpEventMapper.toHarnessEvent(call);
         assertNotNull(ev);
-        assertEquals(HarnessEvent.TOOL_CALL, ev.kind());
+        assertEquals(HarnessEvent.Kind.TOOL_CALL, ev.kind());
         assertEquals("Read build.gradle.kts (in_progress)", ev.text());
     }
 

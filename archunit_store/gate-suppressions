@@ -421,7 +421,6 @@ app/tools/SubagentAsyncRunner.java | java:S1181 | SubagentAsyncRunner.runAsyncAn
 app/tools/SubagentAsyncRunner.java | java:S1181 | SubagentAsyncRunner.runAsyncDetached | 1
 app/tools/SubagentAsyncRunner.java | java:S1181 | SubagentAsyncRunner.startAsyncChild | 1
 app/tools/SubagentAsyncRunner.java | java:S1181 | SubagentAsyncRunner.wakeParent | 1
-app/tools/SubagentResponses.java | java:S107 | SubagentResponses.postAnnounceMessage | 1
 app/tools/SubagentResponses.java | java:S1181 | SubagentResponses.postAnnounce | 1
 app/tools/SubagentRunStore.java | java:S1181 | SubagentRunStore.capturePartialReply | 1
 app/tools/SubagentRunStore.java | java:S1181 | SubagentRunStore.persistAsyncTerminalRun | 1

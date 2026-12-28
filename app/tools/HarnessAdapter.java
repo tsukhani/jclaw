@@ -39,7 +39,7 @@ public interface HarnessAdapter {
      * persisted transcript show only meaningful steps (JCLAW-657 finding B).
      *
      * <p>Tolerant by contract otherwise: a line that is not valid JSON (or that
-     * the adapter doesn't recognize) becomes a {@link HarnessEvent#STEP} event
+     * the adapter doesn't recognize) becomes a {@link HarnessEvent.Kind#STEP} event
      * whose {@code text} is the raw line — the parser never throws on unexpected
      * input.
      */

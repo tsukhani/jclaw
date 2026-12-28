@@ -28,9 +28,9 @@ class AcpThoughtCoalescerTest extends UnitTest {
 
         var out = c.accept(new AgentMessageChunk(new TextContent("Created")));
         assertEquals(2, out.size(), out.toString());
-        assertEquals(HarnessEvent.THOUGHT, out.getFirst().kind());
+        assertEquals(HarnessEvent.Kind.THOUGHT, out.getFirst().kind());
         assertEquals("The user wants files.", out.getFirst().text());
-        assertEquals(HarnessEvent.TOKEN, out.get(1).kind());
+        assertEquals(HarnessEvent.Kind.TOKEN, out.get(1).kind());
         assertEquals("Created", out.get(1).text());
     }
 
@@ -71,8 +71,8 @@ class AcpThoughtCoalescerTest extends UnitTest {
         var out = c.accept(new ToolCallUpdateNotification(null, "w1", null, null, null, ToolCallStatus.COMPLETED,
                 null, null, null, null, null));
         assertEquals(2, out.size(), out.toString());
-        assertEquals(HarnessEvent.THOUGHT, out.getFirst().kind());
-        assertEquals(HarnessEvent.TOOL_CALL, out.get(1).kind());
+        assertEquals(HarnessEvent.Kind.THOUGHT, out.getFirst().kind());
+        assertEquals(HarnessEvent.Kind.TOOL_CALL, out.get(1).kind());
         assertEquals("Write a.txt: /work/a.txt (completed)", out.get(1).text());
     }
 
@@ -81,6 +81,6 @@ class AcpThoughtCoalescerTest extends UnitTest {
         var c = new AcpThoughtCoalescer();
         var out = c.accept(new AgentMessageChunk(new TextContent("x")));
         assertEquals(1, out.size());
-        assertEquals(HarnessEvent.TOKEN, out.getFirst().kind());
+        assertEquals(HarnessEvent.Kind.TOKEN, out.getFirst().kind());
     }
 }

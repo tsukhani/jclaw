@@ -118,8 +118,7 @@ final class SubagentResponses {
      *
      * <p>NB: the local {@code displayTruncatedBody} is the 4000-char display
      * cap on the announce body, NOT the JCLAW-291 model-output truncation
-     * flag. The two flow through {@link #postAnnounceMessage} as separate
-     * parameters.
+     * flag: {@link AnnounceBody} carries them as {@code cut} and {@code modelTruncated}.
      *
      * <p>An announce that nothing would wake the parent for is also sent, after the commit, as plain text to
      * the parent conversation's channel: nothing else carries it to Telegram, Slack or WhatsApp. Web chat
@@ -162,9 +161,12 @@ final class SubagentResponses {
                 boolean isYielded = run != null && run.yielded;
                 if (outcome.killedByOperator() && !isYielded) return;
                 boolean answered = isYielded || BackgroundCompletion.wakesOnEveryCompletion();
-                delivery.set(postAnnounceMessage(parentConvId, runId, label, status, displayTruncatedBody, displayCut,
-                        childConvId, isYielded, answered && !readInline.getAsBoolean(), modelOutputTruncated,
-                        !answered));
+                AnnounceRoute route;
+                if (!answered) route = AnnounceRoute.SEND_TEXT;
+                else route = readInline.getAsBoolean() ? AnnounceRoute.CARD : AnnounceRoute.WAKE;
+                delivery.set(postAnnounceMessage(parentConvId, runId, label,
+                        new AnnounceBody(status, displayTruncatedBody, displayCut, modelOutputTruncated),
+                        childConvId, isYielded, route));
             });
             var posted = delivery.get();
             if (posted == null) return null;
@@ -177,7 +179,7 @@ final class SubagentResponses {
             var notice = posted.notice();
             if (notice != null) {
                 BackgroundCompletion.whenUnread(notice, send);
-            } else if (posted.sendsText()) {
+            } else if (posted.route() == AnnounceRoute.SEND_TEXT) {
                 send.run();
             }
             return notice;
@@ -192,11 +194,21 @@ final class SubagentResponses {
         }
     }
 
-    /**
-     * Where a saved announce row can be sent, read inside the transaction that saved it: {@code notice} when it
-     * wakes the parent, and {@code sendsText} when it is sent as plain text at once instead.
-     */
-    private record PostedAnnounce(Conversation chat, String text, @Nullable Long notice, boolean sendsText) {}
+    /** How a finished run's announce reaches its parent. */
+    private enum AnnounceRoute {
+        /** A notice the parent is woken to read. */
+        WAKE,
+        /** A card alone: the parent has read the result inline. */
+        CARD,
+        /** A card, and its text sent to the chat at once: nobody wakes the parent. */
+        SEND_TEXT
+    }
+
+    /** The run's end as the announce shows it, its text {@code cut} for display here or {@code modelTruncated} by its model. */
+    private record AnnounceBody(SubagentRun.Status status, String shown, boolean cut, boolean modelTruncated) {}
+
+    /** Where a saved announce row can be sent, read inside the transaction that saved it; {@code notice} on a wake alone. */
+    private record PostedAnnounce(Conversation chat, String text, AnnounceRoute route, @Nullable Long notice) {}
 
     /**
      * JCLAW-273: wake the parent to read {@code notice}, the announce {@link #postAnnounce} saved for it, through
@@ -278,34 +290,30 @@ final class SubagentResponses {
      *
      * @return the parent's channel and the plain text, or null when the parent conversation is gone
      */
-    @SuppressWarnings("java:S107") // the announce's run, its reply as shown, whether it wakes the parent or is sent
     private static @Nullable PostedAnnounce postAnnounceMessage(Long parentConvId, Long runId, @Nullable String label,
-                                            SubagentRun.Status status, String truncatedReply,
-                                            boolean replyCut, @Nullable Long childConvId, boolean yielded,
-                                            boolean wakes, boolean modelOutputTruncated, boolean sendsText) {
+                                                                AnnounceBody body, @Nullable Long childConvId,
+                                                                boolean yielded, AnnounceRoute route) {
         var parentConv = (Conversation) Conversation.findById(parentConvId);
         if (parentConv == null) return null;
 
         var payload = new LinkedHashMap<String, Object>();
         payload.put(SubagentSpawnTool.BUS_RUN_ID, runId);
         payload.put(SubagentSpawnTool.FIELD_LABEL, label != null ? label : "");
-        payload.put(SubagentSpawnTool.FIELD_STATUS, status.name());
-        payload.put(SubagentSpawnTool.FIELD_REPLY, truncatedReply != null ? truncatedReply : "");
+        payload.put(SubagentSpawnTool.FIELD_STATUS, body.status().name());
+        payload.put(SubagentSpawnTool.FIELD_REPLY, body.shown());
         payload.put("childConversationId", childConvId);
         payload.put("yielded", yielded);
-        // JCLAW-291: separate from {@code truncatedReply} (which is the
+        // JCLAW-291: separate from {@code body.shown()} (which is the
         // 4000-char display cap on the announce body) — this flag means the
         // CHILD'S underlying reply was cut off by max_tokens. The chat-page
         // announce card reads this and renders a "Reply was truncated by
         // the model" marker.
-        if (modelOutputTruncated) payload.put(SubagentSpawnTool.FIELD_TRUNCATED, Boolean.TRUE);
+        if (body.modelTruncated()) payload.put(SubagentSpawnTool.FIELD_TRUNCATED, Boolean.TRUE);
 
         var fallbackLabel = label != null && !label.isBlank() ? label : "subagent run";
-        var fallback = "Subagent " + status.name().toLowerCase() + " (" + fallbackLabel + ")"
-                + (truncatedReply != null && !truncatedReply.isBlank()
-                        ? ": " + truncatedReply
-                        : "")
-                + (replyCut
+        var fallback = "Subagent " + body.status().name().toLowerCase() + " (" + fallbackLabel + ")"
+                + (body.shown().isBlank() ? "" : ": " + body.shown())
+                + (body.cut()
                         ? " [cut at " + SubagentSpawnTool.ANNOUNCE_REPLY_MAX_CHARS + " characters; subagent run "
                                 + runId + "'s conversation has the full text]"
                         : "");
@@ -313,14 +321,14 @@ final class SubagentResponses {
         var metadata = GsonHolder.GSON.toJson(payload, Map.class);
         // The child's reply can carry whatever it read, so the chat it lands in is marked however the run started.
         ConversationService.markReadOutsideContent(parentConv.id);
-        if (wakes) {
+        if (route == AnnounceRoute.WAKE) {
             var notice = BackgroundCompletion.post(parentConv, fallback, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE,
                     metadata);
-            if (modelOutputTruncated) {
+            if (body.modelTruncated()) {
                 notice.truncated = true;
                 notice.save();
             }
-            return new PostedAnnounce(parentConv, fallback, notice.id, false);
+            return new PostedAnnounce(parentConv, fallback, route, notice.id);
         }
         var msg = new Message();
         msg.conversation = parentConv;
@@ -330,13 +338,13 @@ final class SubagentResponses {
         msg.metadata = metadata;
         // JCLAW-291: also stamp the column on the announce row itself so
         // queries that count truncated messages see it without parsing JSON.
-        msg.truncated = modelOutputTruncated;
+        msg.truncated = body.modelTruncated();
         msg.save();
 
         ConversationService.countRows(parentConv, 1);
         ConversationService.touch(parentConv);
         // No wake follows, so no turn's frames tell an open chat of this row.
         ConversationTurnStream.rowsSaved(parentConv.id);
-        return new PostedAnnounce(parentConv, fallback, null, sendsText);
+        return new PostedAnnounce(parentConv, fallback, route, null);
     }
 }

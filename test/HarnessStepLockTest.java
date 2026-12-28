@@ -62,7 +62,7 @@ class HarnessStepLockTest extends TransactionalUnitTest {
             var persist = Class.forName("tools.SubagentAcpRunner").getDeclaredMethod("persistHarnessStep",
                     Long.class, int.class, HarnessEvent.class);
             persist.setAccessible(true);
-            persist.invoke(null, runId, 1, new HarnessEvent(HarnessEvent.STEP, text, null));
+            persist.invoke(null, runId, 1, new HarnessEvent(HarnessEvent.Kind.STEP, text, null));
             return null;
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);

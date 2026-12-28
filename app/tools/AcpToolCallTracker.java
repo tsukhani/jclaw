@@ -45,7 +45,7 @@ public final class AcpToolCallTracker {
             return null;
         }
         open.remove(id);
-        return new HarnessEvent(HarnessEvent.TOOL_CALL, label(now, status), null);
+        return new HarnessEvent(HarnessEvent.Kind.TOOL_CALL, label(now, status), null);
     }
 
     private static String label(Known call, ToolCallStatus status) {

@@ -17,7 +17,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * JCLAW-677 / JCLAW-665: rpc-mode permission arbitration for an external
@@ -26,11 +25,6 @@ import java.util.concurrent.ConcurrentHashMap;
  * gate, and writes the approve/deny decision back to the harness on stdin.
  */
 final class SubagentHarnessPermissions {
-
-    /** JCLAW-665/S2445: per-run lock guarding decision-frame writes to the
-     *  harness stdin — a dedicated, stable lock rather than the passed-in
-     *  stream ref. Evicted when the run ends (runAcpRpc/runAcpBatch finally). */
-    private static final ConcurrentHashMap<Long, Object> STDIN_WRITE_LOCKS = new ConcurrentHashMap<>();
 
     /** JCLAW-665: discriminator values (across a harness event's type-ish fields)
      *  that mark a line as a permission request. Tolerant of the several shapes
@@ -119,8 +113,8 @@ final class SubagentHarnessPermissions {
      * one-line JSON frame. A denial lets the harness abort just that action and keep
      * running (we never kill the process here). Best-effort: a write failure (harness
      * gone / stdin closed) is logged and swallowed — the reader VT must not be
-     * interrupted. Writes are serialized on a per-run lock so a decision frame is
-     * never interleaved with another writer.
+     * interrupted. It needs no lock: the task is written before that reader starts, and
+     * only the reader writes after it.
      */
     private static void writePermissionDecision(OutputStream stdin, HarnessPermission perm,
                                                 boolean approved, Long runId) {
@@ -131,20 +125,13 @@ final class SubagentHarnessPermissions {
         resp.put("approved", approved);
         var line = GsonHolder.GSON.toJson(resp, Map.class) + "\n";
         try {
-            synchronized (STDIN_WRITE_LOCKS.computeIfAbsent(runId, _ -> new Object())) {
-                stdin.write(line.getBytes(StandardCharsets.UTF_8));
-                stdin.flush();
-            }
+            stdin.write(line.getBytes(StandardCharsets.UTF_8));
+            stdin.flush();
         } catch (IOException e) {
             EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL, null, null,
                     "Failed to write permission decision for run %s: %s"
                             .formatted(runId, e.getMessage()));
         }
-    }
-
-    /** JCLAW-665: evict the per-run stdin write lock when a run ends. */
-    static void evictStdinLock(Long runId) {
-        STDIN_WRITE_LOCKS.remove(runId);
     }
 
     /** JCLAW-665: close the harness stdin, swallowing any error — the run's terminal

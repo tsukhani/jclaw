@@ -45,10 +45,10 @@ public final class AcpEventMapper {
      */
     public static @Nullable HarnessEvent toHarnessEvent(SessionUpdate update) {
         return switch (update) {
-            case AgentMessageChunk c -> new HarnessEvent(HarnessEvent.TOKEN, text(c.content()), null);
-            case AgentThoughtChunk c -> new HarnessEvent(HarnessEvent.STEP, text(c.content()), null);
-            case ToolCall t -> new HarnessEvent(HarnessEvent.TOOL_CALL, toolLabel(t.title(), t.kind(), t.status()), null);
-            case Plan _ -> new HarnessEvent(HarnessEvent.STEP, "updated its plan", null);
+            case AgentMessageChunk c -> new HarnessEvent(HarnessEvent.Kind.TOKEN, text(c.content()), null);
+            case AgentThoughtChunk c -> new HarnessEvent(HarnessEvent.Kind.STEP, text(c.content()), null);
+            case ToolCall t -> new HarnessEvent(HarnessEvent.Kind.TOOL_CALL, toolLabel(t.title(), t.kind(), t.status()), null);
+            case Plan _ -> new HarnessEvent(HarnessEvent.Kind.STEP, "updated its plan", null);
             case null, default -> null;
         };
     }

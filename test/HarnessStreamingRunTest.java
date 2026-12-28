@@ -49,7 +49,7 @@ import java.util.stream.IntStream;
  * on-disk fake harness that emits multiple stdout lines, then exits 0.
  *
  * <p>The {@code generic} adapter turns every stdout line into a
- * {@link HarnessEvent#STEP} regardless of the line's shape, so the harness can
+ * {@link HarnessEvent.Kind#STEP} regardless of the line's shape, so the harness can
  * print plain deterministic lines (no JSON protocol to mimic) and each one is
  * guaranteed to fan out as exactly one step. Each step is (a) persisted as a
  * {@code codingrun_step} {@link Message} on the run's child {@link Conversation}
@@ -259,7 +259,7 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
             assertEquals(nonce + "-" + i, m.content,
                     "step " + i + " content must be the verbatim harness line");
             var meta = JsonParser.parseString(m.metadata).getAsJsonObject();
-            assertEquals(HarnessEvent.STEP, meta.get("kind").getAsString(),
+            assertEquals("step", meta.get("kind").getAsString(),
                     "generic-adapter steps carry kind=step in their metadata");
             int seq = meta.get("seq").getAsInt();
             assertTrue(seq > prevSeq,
@@ -302,7 +302,7 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         List<Message> rows = Message.find("conversation = ?1 AND messageKind = ?2 ORDER BY id ASC",
                 run.childConversation, SubagentSpawnTool.MESSAGE_KIND_CODINGRUN_STEP).fetch();
         var kinds = rows.stream().map(m -> JsonParser.parseString(m.metadata).getAsJsonObject().get("kind").getAsString()).toList();
-        assertEquals(List.of(HarnessEvent.TOKEN, HarnessEvent.TOOL_CALL, HarnessEvent.TOKEN), kinds,
+        assertEquals(List.of("token", "tool_call", "token"), kinds,
                 "one token row per block around the tool call, not one per token: " + rows.stream().map(m -> m.content).toList());
         assertEquals(nonce + "-Hello ", rows.getFirst().content);
         assertEquals("world", rows.get(2).content);
@@ -348,6 +348,14 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
     @DisabledOnOs(value = OS.LINUX, disabledReason = "bwrap holds the run's input open until the harness ends, so the write waits")
     void aHarnessThatClosesItsInputAndRunsOnFailsForTheWrite() throws Exception {
         assertEquals("FAILED: ACP harness failed: Broken pipe", outcomeOf("batch", "exec 0<&-\nexec sleep 300\n"));
+    }
+
+    @Test
+    void aHarnessThatAsksForPermissionReadsTheAnswerAndGoesOn() throws Exception {
+        var request = "{\"type\":\"permission_request\",\"id\":\"req-1\",\"tool\":\"bash\",\"input\":{\"cmd\":\"ls\"}}";
+
+        assertEquals("COMPLETED: " + request + "\nanswered", outcomeOf("rpc",
+                "read -r task\necho '" + request + "'\nread -r decision\necho answered\n"));
     }
 
     /** Its child holds the pipe the task is still being written to, as the harness itself does under bwrap. */

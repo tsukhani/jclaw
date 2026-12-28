@@ -41,7 +41,7 @@ class AcpToolCallTrackerTest extends UnitTest {
         var done = tracker.updated(update("w1", null, ToolCallStatus.COMPLETED, null));
 
         assertNotNull(done);
-        assertEquals(HarnessEvent.TOOL_CALL, done.kind());
+        assertEquals(HarnessEvent.Kind.TOOL_CALL, done.kind());
         assertEquals("Write probe.txt: /work/probe.txt (completed)", done.text());
     }
 

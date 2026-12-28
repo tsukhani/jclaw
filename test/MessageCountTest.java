@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -410,12 +411,16 @@ class MessageCountTest extends FunctionalTest {
     /** A subagent's announce of its finished run into {@code conversationId}, as one that wakes no turn posts it. */
     private static void announce(long conversationId) {
         try {
+            var body = Class.forName("tools.SubagentResponses$AnnounceBody");
+            var route = Class.forName("tools.SubagentResponses$AnnounceRoute");
+            var newBody = body.getDeclaredConstructor(SubagentRun.Status.class, String.class, boolean.class, boolean.class);
+            newBody.setAccessible(true);
             var post = Class.forName("tools.SubagentResponses").getDeclaredMethod("postAnnounceMessage", Long.class,
-                    Long.class, String.class, SubagentRun.Status.class, String.class, boolean.class, Long.class,
-                    boolean.class, boolean.class, boolean.class, boolean.class);
+                    Long.class, String.class, body, Long.class, boolean.class, route);
             post.setAccessible(true);
-            post.invoke(null, conversationId, 1L, "hook check", SubagentRun.Status.COMPLETED, "The deploy hook.",
-                    false, null, false, false, false, false);
+            var card = Arrays.stream(route.getEnumConstants()).filter(r -> r.toString().equals("CARD")).findFirst().orElseThrow();
+            post.invoke(null, conversationId, 1L, "hook check",
+                    newBody.newInstance(SubagentRun.Status.COMPLETED, "The deploy hook.", false, false), null, false, card);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
@@ -439,7 +444,7 @@ class MessageCountTest extends FunctionalTest {
         var persist = Class.forName("tools.SubagentAcpRunner").getDeclaredMethod("persistHarnessStep", Long.class,
                 int.class, HarnessEvent.class);
         persist.setAccessible(true);
-        persist.invoke(null, runId, seq, new HarnessEvent(HarnessEvent.STEP, text, null));
+        persist.invoke(null, runId, seq, new HarnessEvent(HarnessEvent.Kind.STEP, text, null));
     }
 
     private static List<String> transcript(long conversationId) {

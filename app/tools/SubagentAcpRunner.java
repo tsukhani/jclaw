@@ -204,13 +204,13 @@ final class SubagentAcpRunner {
 
         void fold(HarnessEvent ev) {
             switch (ev.kind()) {
-                case HarnessEvent.TOKEN -> tokens.append(ev.text());
-                case HarnessEvent.RESULT -> resultText = ev.text();
-                case HarnessEvent.STEP -> {
+                case TOKEN -> tokens.append(ev.text());
+                case RESULT -> resultText = ev.text();
+                case STEP -> {
                     if (!steps.isEmpty()) steps.append('\n');
                     steps.append(ev.text());
                 }
-                default -> { /* tool_call / error dispatched but not part of the reply */ }
+                case TOOL_CALL, THOUGHT, ERROR -> { /* dispatched, but not part of the reply */ }
             }
         }
 
@@ -248,7 +248,7 @@ final class SubagentAcpRunner {
                 childAgent, parentConversationId(runId), "coding_harness_run", task);
         var approved = decision == DangerousActionGate.Decision.PROCEED;
         dispatchHarnessEvent(runId, new HarnessEvent(
-                approved ? HarnessEvent.STEP : HarnessEvent.ERROR,
+                approved ? HarnessEvent.Kind.STEP : HarnessEvent.Kind.ERROR,
                 "channel approval (%s): coding run %s".formatted(
                         originChannel, approved ? "approved" : "denied"),
                 null), 0);
@@ -299,7 +299,7 @@ final class SubagentAcpRunner {
             // one transcript step records which model the run actually asked for. Seq -1
             // keeps it ahead of the seq-0 channel-approval step in the monitor's order.
             if (model != null) {
-                dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
+                dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP,
                         HarnessModelBinding.describe(harnessId, model, acpLaunch != null), null), -1);
             }
             var env = HarnessPermissionMode.env(harnessId,
@@ -310,7 +310,7 @@ final class SubagentAcpRunner {
             var harnessArgs = HarnessPermissionMode.wrapperArgs(harnessId,
                     model == null ? List.of() : HarnessModelBinding.wrapperArgs(harnessId, model));
             if (HarnessPermissionMode.acpMode(harnessId) != null) {
-                dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP, "harness permission mode "
+                dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP, "harness permission mode "
                         + HarnessPermissionMode.CLAUDE_MODE + " (--permission-mode)", null), -1);
             }
             // JCLAW-660: batch stays one-shot; json/rpc stream the harness output
@@ -370,7 +370,7 @@ final class SubagentAcpRunner {
             });
             if (name != null) {
                 // Seq -2 keeps it ahead of the model-override and channel-approval steps.
-                dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
+                dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP,
                         (run.existing() ? "continuing in " : "new folder ") + run.dir(), null), -2);
             }
             return new Workplace(runFolder(agentName, name, run.dir()), null, run::dir, run);
@@ -401,7 +401,7 @@ final class SubagentAcpRunner {
                 ? "working on JClaw as a developer does, as the operator approved, in "
                 : "editing JClaw's own files, as the operator approved: writes ";
         // Seq -2: ahead of the model-override and channel-approval steps, where a folder step goes.
-        dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
+        dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP,
                 lead + fence.checkout()
                         + (hidden.isEmpty() ? "" : "; hidden: " + String.join(", ", hidden))
                         + (readOnly.isEmpty() ? "" : "; read only: " + String.join(", ", readOnly))
@@ -485,7 +485,6 @@ final class SubagentAcpRunner {
             if (proc != null) SubagentRegistry.destroyTree(proc);
             throw new IllegalStateException("ACP harness failed: " + e.getMessage(), e);
         } finally {
-            SubagentHarnessPermissions.evictStdinLock(runId);
             SubagentRegistry.unregisterProcess(runId);
         }
     }
@@ -683,14 +682,14 @@ final class SubagentAcpRunner {
             if (model != null) {
                 var note = selectSessionModel(client, session, model.modelId());
                 synchronized (acc) {
-                    dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP, note, null), seq.getAndIncrement());
+                    dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP, note, null), seq.getAndIncrement());
                 }
             }
             var mode = HarnessPermissionMode.acpMode(harnessId);
             if (mode != null) {
                 var note = HarnessPermissionMode.apply(client, session, mode);
                 synchronized (acc) {
-                    dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP, note, null), seq.getAndIncrement());
+                    dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP, note, null), seq.getAndIncrement());
                 }
             }
             client.prompt(new AcpSchema.PromptRequest(session.sessionId(),
@@ -873,7 +872,7 @@ final class SubagentAcpRunner {
      * steps it missed via {@link controllers.ApiSubagentRunsController#steps}.
      */
     private static void dispatchHarnessEvent(Long runId, HarnessEvent ev, int seq) {
-        if (HarnessEvent.TOKEN.equals(ev.kind())) {
+        if (ev.kind() == HarnessEvent.Kind.TOKEN) {
             PENDING_TOKENS.computeIfAbsent(runId, _ -> new TokenBlock(seq)).text.append(ev.text());
             streamToChat(runId, ev);
             return;
@@ -887,7 +886,7 @@ final class SubagentAcpRunner {
     private static void flushTokens(Long runId) {
         var block = PENDING_TOKENS.remove(runId);
         if (block == null || block.text.isEmpty()) return;
-        publishAndPersist(runId, new HarnessEvent(HarnessEvent.TOKEN, block.text.toString(), null), block.firstSeq);
+        publishAndPersist(runId, new HarnessEvent(HarnessEvent.Kind.TOKEN, block.text.toString(), null), block.firstSeq);
     }
 
     private static void publishAndPersist(Long runId, HarnessEvent ev, int seq) {
@@ -897,7 +896,7 @@ final class SubagentAcpRunner {
         var startedFrom = persistHarnessStep(runId, seq, ev);
         if (startedFrom != null) payload.put("conversationId", startedFrom);
         payload.put("seq", seq);
-        payload.put("kind", ev.kind());
+        payload.put("kind", ev.kind().wire);
         payload.put("text", ev.text());
         NotificationBus.publishDetached(NotificationBus.BUS_CODINGRUN_STEP, payload);
     }
@@ -917,9 +916,9 @@ final class SubagentAcpRunner {
         if (cb == null) return;
         try {
             switch (ev.kind()) {
-                case HarnessEvent.TOKEN -> cb.onToken().accept(ev.text());
-                case HarnessEvent.TOOL_CALL -> cb.onToolCall().accept(toToolCallEvent(ev));
-                default -> cb.onStatus().accept(ev.text());
+                case TOKEN -> cb.onToken().accept(ev.text());
+                case TOOL_CALL -> cb.onToolCall().accept(toToolCallEvent(ev));
+                case STEP, THOUGHT, ERROR, RESULT -> cb.onStatus().accept(ev.text());
             }
         } catch (RuntimeException _) {
             // Chat SSE closed mid-run — drop Rail A for this event; Rail B already fired.
@@ -959,7 +958,7 @@ final class SubagentAcpRunner {
                 msg.messageKind = SubagentSpawnTool.MESSAGE_KIND_CODINGRUN_STEP;
                 msg.content = ev.text();
                 msg.metadata = GsonHolder.GSON.toJson(
-                        Map.of("seq", seq, "kind", ev.kind()), Map.class);
+                        Map.of("seq", seq, "kind", ev.kind().wire), Map.class);
                 msg.save();
                 // An inline run writes into its parent's conversation, whose row the parent's turn can hold meanwhile.
                 long into = run.childConversation.id;
