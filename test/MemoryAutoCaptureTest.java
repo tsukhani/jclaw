@@ -13,6 +13,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
+import services.EventLogger;
 import services.WorkspaceFiles;
 import utils.CircuitBreaker;
 
@@ -132,6 +133,27 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
         var stored = MemoryStoreFactory.get().list(agentId("agent-cap"));
         assertEquals(1, stored.size());
         assertEquals("fact", stored.getFirst().category());
+    }
+
+    @Test
+    void aMalformedRowLeavesTheTurnsOtherMemoriesStoredAndIsLoggedForTheAgent() {
+        var agentKey = agentId("agent-malformed");
+        MemoryAutoCapture.Extractor extractor = _ -> """
+                {"memories":[
+                 {"text":["The staging cluster runs nightly","and is called Heron"],"category":"fact"},
+                 {"text":"The payroll job runs on Fridays","category":"fact","importance":0.6}]}""";
+
+        var warnings = EventLogger.captureForTest(() -> MemoryAutoCapture.capture(agentKey, "agent-malformed",
+                        "Our staging cluster Heron runs nightly, and the payroll job runs on Fridays", "Noted.",
+                        extractor, freshBreaker())).stream()
+                .filter(e -> e.level().equals("WARN")).toList();
+
+        assertEquals(List.of("The payroll job runs on Fridays"),
+                MemoryStoreFactory.get().list(agentKey).stream().map(MemoryEntry::text).toList());
+        assertEquals(List.of("Dropped 1 malformed extractor row(s) (unreadable)"),
+                warnings.stream().map(EventLogger.Captured::message).toList());
+        assertEquals("memory", warnings.getFirst().category());
+        assertEquals("agent-malformed", warnings.getFirst().agentId());
     }
 
     /**

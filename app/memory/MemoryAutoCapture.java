@@ -46,6 +46,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
@@ -640,7 +641,7 @@ public final class MemoryAutoCapture {
         // itself: that caps SURVIVORS after dedup, so applying it here would silently store
         // fewer memories whenever a batch contained duplicates.
         int maxCandidates = ConfigService.getInt("memory.autocapture.maxCandidates", 25);
-        List<Candidate> parsed = dedupeWithinBatch(parseCandidates(raw));
+        List<Candidate> parsed = dedupeWithinBatch(parseCandidates(agentName, raw));
         // The owner's name lives on USER.md's Name line, never in memory; a guest's turn cannot set it,
         // nor write the core tier, which loads into every chat (JF-147).
         if (provenance.authorType() != MemoryAuthorType.GUEST_TURN) parsed = takeOwnerName(agentName, raw, parsed);
@@ -1379,23 +1380,52 @@ public final class MemoryAutoCapture {
     /**
      * Parse the extractor's raw output into candidates, from the reply's last
      * {@code {"memories":[...]}} object or its last bare array ({@link ReplyJson}); returns an
-     * empty list on any malformed/non-JSON output (capture nothing this turn).
+     * empty list on any malformed/non-JSON output (capture nothing this turn). A reply cut off
+     * before its array of rows closed is one, and loses its complete rows too. A malformed row
+     * is dropped alone, and one warning counts them.
      */
     public static List<Candidate> parseCandidates(@Nullable String raw) {
+        return parseCandidates(null, raw);
+    }
+
+    private static List<Candidate> parseCandidates(@Nullable String agentName, @Nullable String raw) {
         var out = new ArrayList<Candidate>();
         if (raw == null || raw.isBlank()) return out;
         try {
             var arr = candidateRows(raw);
             if (arr == null) return out;
+            var faults = new ArrayList<String>();
             for (var el : arr) {
-                if (!el.isJsonObject()) continue;
-                var candidate = parseCandidate(el.getAsJsonObject());
-                if (candidate != null) out.add(candidate);
+                var fault = addCandidate(el, out);
+                if (fault != null) faults.add(fault);
+            }
+            if (!faults.isEmpty()) {
+                EventLogger.warn(EVENT_CATEGORY, agentName, null, "Dropped %d malformed extractor row(s) (%s)"
+                        .formatted(faults.size(), String.join(", ", new TreeSet<>(faults))));
             }
         } catch (Exception _) {
             return new ArrayList<>();
         }
         return out;
+    }
+
+    /**
+     * Adds the row's candidate, if its text says anything. Returns the kind of fault when the row had to be
+     * dropped, never what it says: that is the user's conversation, and the kind is logged.
+     */
+    private static @Nullable String addCandidate(JsonElement row, List<Candidate> out) {
+        // Gson reads the trailing comma of [a,] as a null row.
+        if (row.isJsonNull()) return null;
+        if (!row.isJsonObject()) return "not an object";
+        var o = row.getAsJsonObject();
+        if (!o.has(KEY_TEXT)) return "no text";
+        try {
+            var candidate = parseCandidate(o);
+            if (candidate != null) out.add(candidate);
+            return null;
+        } catch (RuntimeException _) {
+            return "unreadable";
+        }
     }
 
     /** The top-level {@code ownerName} of the extractor's reply, or null when it gives none. */
@@ -1411,18 +1441,31 @@ public final class MemoryAutoCapture {
         }
     }
 
-    /** The extractor's rows: the last object carrying {@code memories}, else the last bare array. */
+    /**
+     * The extractor's rows: the last object carrying {@code memories}, else the last bare array, if it holds an
+     * object. One that holds none is a footnote, or the {@code questions} array a cut-off reply last completed.
+     */
     private static @Nullable JsonArray candidateRows(String raw) {
         var object = ReplyJson.lenientObject(raw).orElse(null);
         if (object != null && object.has(KEY_MEMORIES) && object.get(KEY_MEMORIES).isJsonArray()) {
             return object.getAsJsonArray(KEY_MEMORIES);
         }
-        return ReplyJson.lenientArray(raw).orElse(null);
+        return ReplyJson.lenientArray(raw)
+                .filter(rows -> rows.asList().stream().anyMatch(JsonElement::isJsonObject)).orElse(null);
     }
 
-    /** One extractor row as a {@link Candidate}, or null when it carries no usable text. */
+    /** {@code el} as gson reads it into text, a one-element array as its element included; null for any other shape. */
+    private static @Nullable String textOrNull(JsonElement el) {
+        try {
+            return el.getAsString();
+        } catch (IllegalStateException | UnsupportedOperationException _) {
+            return null;
+        }
+    }
+
+    /** One extractor row as a {@link Candidate}, or null when its text is null or blank. Throws when it is no text at all. */
     private static @Nullable Candidate parseCandidate(JsonObject o) {
-        if (!o.has(KEY_TEXT) || o.get(KEY_TEXT).isJsonNull()) return null;
+        if (o.get(KEY_TEXT).isJsonNull()) return null;
         var text = o.get(KEY_TEXT).getAsString().strip();
         if (text.isEmpty()) return null;
         // JCLAW-927: the prompt names five categories and says to pick exactly one;
@@ -1430,8 +1473,7 @@ public final class MemoryAutoCapture {
         // Storing those verbatim leaves rows the taxonomy does not describe, and
         // silently drops them to BASELINE_IMPORTANCE whenever the extractor also
         // omits importance.
-        var rawCategory = (o.has(KEY_CATEGORY) && !o.get(KEY_CATEGORY).isJsonNull())
-                ? MemoryCategory.normalize(o.get(KEY_CATEGORY).getAsString()) : null;
+        var rawCategory = o.has(KEY_CATEGORY) ? MemoryCategory.normalize(textOrNull(o.get(KEY_CATEGORY))) : null;
         // JCLAW-981: coerceForCapture, not coerceForStorage — capture may not assign
         // core. That tier is granted by an explicit operator instruction only.
         var category = MemoryCategory.coerceForCapture(rawCategory);

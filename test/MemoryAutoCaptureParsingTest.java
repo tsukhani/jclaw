@@ -3,6 +3,7 @@ import memory.MemoryCategory;
 import models.Agent;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.EventLogger;
 
 import java.util.List;
 import java.util.Set;
@@ -179,6 +180,86 @@ class MemoryAutoCaptureParsingTest extends UnitTest {
                 "[1, {\"category\":\"fact\"}, {\"text\":null}, {\"text\":\"   \"}, {\"text\":\"real fact\"}]");
         assertEquals(1, cands.size(), "only the entry with non-blank text survives");
         assertEquals("real fact", cands.getFirst().text());
+    }
+
+    @Test
+    void aMalformedRowDropsOnlyItself() {
+        for (var malformed : List.of("{\"text\":[\"x\",\"y\"]}", "{\"text\":[]}", "{\"text\":{\"value\":\"x\"}}")) {
+            var cands = MemoryAutoCapture.parseCandidates(
+                    "[" + malformed + ",{\"text\":\"b\",\"category\":\"preference\"}]");
+
+            assertEquals(List.of("b"), texts(cands), malformed);
+            assertEquals(MemoryCategory.PREFERENCE.label, cands.getFirst().category(), malformed);
+        }
+    }
+
+    @Test
+    void anUnreadableCategoryFallsBackToTheCaptureDefault() {
+        for (var category : List.of("[\"preference\",\"entity\"]", "[]", "{\"name\":\"preference\"}")) {
+            var cands = MemoryAutoCapture.parseCandidates("[{\"text\":\"a\",\"category\":" + category
+                    + "},{\"text\":\"b\",\"category\":\"preference\"}]");
+
+            assertEquals(List.of("a", "b"), texts(cands), category);
+            assertEquals(List.of(MemoryCategory.coerceForCapture(null), MemoryCategory.PREFERENCE.label),
+                    cands.stream().map(MemoryAutoCapture.Candidate::category).toList(), category);
+        }
+    }
+
+    @Test
+    void aOneElementArrayIsReadAsItsElement() {
+        var cands = MemoryAutoCapture.parseCandidates("[{\"text\":[\"a\"],\"category\":[\"preference\"]}]");
+
+        assertEquals(List.of("a"), texts(cands));
+        assertEquals(MemoryCategory.PREFERENCE.label, cands.getFirst().category());
+    }
+
+    @Test
+    void theMalformedRowsOfAReplyAreCountedInOneWarningThatNamesTheirFaultsAndNotTheirWords() {
+        assertEquals(List.of("Dropped 1 malformed extractor row(s) (unreadable)"), warnings(
+                "[{\"text\":[\"x\",\"y\"]},{\"text\":\"b\",\"category\":\"fact\"}]"));
+        assertEquals(List.of("Dropped 4 malformed extractor row(s) (no text, not an object, unreadable)"), warnings(
+                "{\"memories\":[{\"text\":{\"value\":\"secret\"}},\"a bare secret\",{\"memory\":\"secret\"},"
+                        + "{\"text\":[\"secret\",\"secret\"]},{\"text\":\"b\",\"category\":\"fact\"}]}"));
+        assertEquals(List.of("Dropped 1 malformed extractor row(s) (not an object)"), warnings(
+                "{\"memories\":[\"a bare secret\"]}"));
+    }
+
+    @Test
+    void aReplyWithNoMalformedRowLogsNoWarning() {
+        assertEquals(List.of(), warnings("[{\"text\":\"a\",\"category\":\"fact\"},{\"text\":\"b\"}]"));
+        assertEquals(List.of(), warnings("{\"memories\":[]}"));
+        // Nothing is lost with a row that says nothing, nor with the null a trailing comma reads as.
+        assertEquals(List.of(), warnings("[{\"text\":null},{\"text\":\"  \"},{\"text\":\"b\"},]"));
+    }
+
+    @Test
+    void aReplyMalformedAsAWholeYieldsNothingAndCountsNoRows() {
+        var row = "{\"text\":\"a\",\"category\":\"fact\",\"questions\":[\"q1\",\"q2\"]}";
+        for (var reply : List.of(
+                "not json at all",
+                "Nothing to keep [1].",
+                "{\"memories\":[" + row + "," + row,
+                "{\"memories\":[" + row + ",{\"text\":\"b\",\"cat",
+                // The last array it completes is a row's questions, not the rows.
+                "{\"memories\":[" + row + ",{\"text\":\"b\",\"questions\":[\"q1\",\"q2\"]")) {
+            assertEquals(List.of(), MemoryAutoCapture.parseCandidates(reply), reply);
+            assertEquals(List.of(), warnings(reply), reply);
+        }
+    }
+
+    @Test
+    void aReplyCutOffAfterItsLastRowKeepsEveryRow() {
+        assertEquals(List.of("a", "b"),
+                texts(MemoryAutoCapture.parseCandidates("{\"memories\":[{\"text\":\"a\"},{\"text\":\"b\"}]")));
+    }
+
+    private static List<String> texts(List<MemoryAutoCapture.Candidate> candidates) {
+        return candidates.stream().map(MemoryAutoCapture.Candidate::text).toList();
+    }
+
+    private static List<String> warnings(String reply) {
+        return EventLogger.captureForTest(() -> MemoryAutoCapture.parseCandidates(reply)).stream()
+                .filter(e -> e.level().equals("WARN")).map(EventLogger.Captured::message).toList();
     }
 
     @Test
