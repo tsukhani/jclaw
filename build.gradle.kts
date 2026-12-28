@@ -16,8 +16,8 @@ plugins {
 }
 
 // JF-1320: old-style branching fails the compile of app/ and test/ alike, so the Java 25 idiom is
-// enforced rather than only swept. IfChainToSwitch reports chains of 4 or more branches and skips
-// String.equals chains (its 2.53.0 defaults), so /quality modernize still looks for the rest.
+// enforced rather than only swept. IfChainToSwitch reports chains of 3 or more branches and skips
+// String.equals chains (its 2.54.0 defaults), so /quality modernize still looks for the rest.
 val javaIdiomChecks = listOf(
     "StatementSwitchToExpressionSwitch",
     "TraditionalSwitchExpression",

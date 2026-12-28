@@ -189,21 +189,19 @@ public final class TelegramMarkdownFormatter {
          *  Typographic / (no-)HTML handling produces that the shared switch doesn't
          *  enumerate. */
         @Override protected void emitFallback(Node node) {
-            if (node instanceof TypographicSmarts ts) {
+            switch (node) {
                 // --, ---, ..., etc. Flexmark stores replacements as HTML entity
                 // strings (e.g. "&ndash;"); we decode to the actual Unicode
                 // character so the emitted HTML reads cleanly and doesn't need
                 // entity-escaping at the chunk-boundary level.
-                out.append(decodeTypographicEntities(ts.getTypographicText()));
-            } else if (node instanceof TypographicQuotes tq) {
-                out.append(decodeTypographicEntities(tq.getTypographicOpening()));
-                emitChildren(tq);
-                out.append(decodeTypographicEntities(tq.getTypographicClosing()));
-            } else if (node instanceof HtmlInline || node instanceof HtmlBlock
-                    || node instanceof HtmlCommentBlock || node instanceof HtmlInlineComment) {
-                emitRawHtml(node);
-            } else {
-                super.emitFallback(node);
+                case TypographicSmarts ts -> out.append(decodeTypographicEntities(ts.getTypographicText()));
+                case TypographicQuotes tq -> {
+                    out.append(decodeTypographicEntities(tq.getTypographicOpening()));
+                    emitChildren(tq);
+                    out.append(decodeTypographicEntities(tq.getTypographicClosing()));
+                }
+                case HtmlInline _, HtmlBlock _, HtmlCommentBlock _, HtmlInlineComment _ -> emitRawHtml(node);
+                default -> super.emitFallback(node);
             }
         }
 
