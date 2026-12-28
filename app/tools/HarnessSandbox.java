@@ -838,8 +838,8 @@ public final class HarnessSandbox {
     /**
      * Why JClaw opens no file in {@code workspace} for the agent, or null: {@link #refuseLinkedWorkspace} would refuse its
      * shell there (JF-1568). Where {@code shell.sandbox} does not confine the Main Agent, its shell may write in every
-     * agent's workspace, so its files are refused only at JClaw's secret folders, which its fence keeps its shell from
-     * changing. {@code untrusted} counts as on, whoever asks: a guest's download, prompt or queued job is JClaw's own work
+     * agent's workspace, so its files are refused only at JClaw's secret folders, a backup folder in the workspaces among
+     * them. {@code untrusted} counts as on, whoever asks: a guest's download, prompt or queued job is JClaw's own work
      * outside a tool call, where no origin says for whom it is.
      *
      * @param workspace that path with the link followed

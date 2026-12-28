@@ -88,9 +88,10 @@ class HeldFilesTest extends UnitTest {
             assertThrows(IOException.class, () -> HeldFiles.append(file, "mine"), file.toString());
         }
         var throughTheLink = onTheWay.resolve("theirs.txt");
+        var newThroughTheLink = onTheWay.resolve("new/a.txt");
         assertThrows(IOException.class, () -> HeldFiles.deleteIfExists(throughTheLink));
         assertThrows(IOException.class, () -> HeldFiles.list(onTheWay));
-        assertThrows(IOException.class, () -> HeldFiles.makeFolderFor(onTheWay.resolve("new/a.txt")));
+        assertThrows(IOException.class, () -> HeldFiles.makeFolderFor(newThroughTheLink));
 
         HeldFiles.deleteIfExists(atTheName);
         assertFalse(Files.isSymbolicLink(atTheName), "a link goes as a link");
