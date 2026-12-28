@@ -66,7 +66,7 @@ trees. Nothing here ships in a `play dist` tarball.
 | `eslint.config.mjs` | ESLint's recommended rules for these scripts, which `./jclaw.sh check` runs; it loads ESLint from `frontend/`'s dependencies |
 | `llms-full.mjs` | Writes the gitignored `docs/user-guide/llms-full.txt`, the guide's `llms.txt` followed by every page it lists: `node bin/llms-full.mjs`. Tested in `frontend/test/llms-txt.test.ts` |
 | `jacocoagent.jar`, `jacococli.jar` | JaCoCo: the agent records the backend tests' coverage, and Jenkins renders its report for SonarQube |
-| `sign-release.sh` | Signs `SHA256SUMS` and `IMAGE_DIGEST` in the Release stage |
+| `sign-release.sh` | Signs `SHA256SUMS` and `IMAGE_DIGEST` in the Release stage, each with the P-256 and the P-384 release key |
 | `upgrade-rehearsal.sh` | A candidate's upgrade rehearsals: the last release, seeded, upgraded to the candidate's bundle, and with `--large` the oldest release GitHub still lists, holding 400,000 messages (`upgrade-rehearsal-seed.sql`) — see below |
 | `upgrade-rehearsal.test.mjs` | Its tests, of how it installs the release, up to the release's first start: `node --test bin/upgrade-rehearsal.test.mjs` |
 | `openrewrite.sh`, `openrewrite.init.gradle.kts` | OpenRewrite's Java recipes over `app/` and `test/`, and the versions and recipes it runs — see below |

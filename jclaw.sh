@@ -6724,11 +6724,22 @@ UPGRADE_DL="${JCLAW_UPGRADE_DOWNLOAD:-https://github.com}"
 # Releases after this one carry SHA256SUMS.sig; at or below it they are unsigned.
 UPGRADE_LAST_UNSIGNED="0.19.25"
 
+# Releases after this one also carry SHA256SUMS.p384.sig, and for them only that one counts (JF-1634): whoever breaks
+# P-256 can forge SHA256SUMS.sig, which stays only for installs that know no other key.
+UPGRADE_LAST_P256_ONLY="1.1.21"
+
 # Public half of the Jenkins credential jclaw-release-signing-key (ECDSA P-256).
-# install.sh pins the same key; ReleaseSigningConformanceTest holds the two equal.
+# install.sh pins the same keys; ReleaseSigningConformanceTest holds the copies equal.
 UPGRADE_RELEASE_PUBKEY='-----BEGIN PUBLIC KEY-----
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEESTRoh6FNrJfdmlUEwT+7VTYneMd
 IZGsQ3joF/NEpzn/jTMzI+UT4r/btJ+LTsXpI+pHG+7Rl2VV2mI4dadqSg==
+-----END PUBLIC KEY-----'
+
+# Public half of the Jenkins credential jclaw-release-signing-key-p384 (ECDSA P-384).
+UPGRADE_RELEASE_PUBKEY_P384='-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEh69bdR6ls0k0tDEE6XzHOS/fhv4HwTjE
++VTCp80REvj5BJ7utdFTnyqb1sEtILTtbSknXQ7F1o/xLxFFd0gkHvLeMQLdO0u1
+OfsgUOwzmyM5qLSrs84iYWLGtWmIf4no
 -----END PUBLIC KEY-----'
 
 # Build outputs that must come from the new release verbatim. Everything else
@@ -7033,21 +7044,23 @@ upgrade_download() {
 }
 
 # Proves $3/$2 is the asset the Release stage built for tag $1: SHA256SUMS must
-# verify under the pinned key and list the asset's hash. Every failure refuses
-# the install — a missing signature is what a swapped release looks like.
+# verify under the pinned key its version calls for and list the asset's hash. Every
+# failure refuses the install — a missing signature is what a swapped release looks like.
 upgrade_verify_release() {
     local target="$1" asset="$2" dir="$3" want got
+    local key="$UPGRADE_RELEASE_PUBKEY_P384" sig=SHA256SUMS.p384.sig
+    if ! version_gt "$target" "$UPGRADE_LAST_P256_ONLY"; then key="$UPGRADE_RELEASE_PUBKEY" sig=SHA256SUMS.sig; fi
     local base="$UPGRADE_DL/$UPGRADE_REPO/releases/download/$target"
     if ! http_get_text "$base/SHA256SUMS" >"$dir/SHA256SUMS" 2>/dev/null \
-        || ! http_get_text "$base/SHA256SUMS.sig" >"$dir/SHA256SUMS.sig" 2>/dev/null; then
+        || ! http_get_text "$base/$sig" >"$dir/$sig" 2>/dev/null; then
         echo "Error: could not fetch SHA256SUMS and its signature for $target." >&2
         return 1
     fi
-    printf '%s\n' "$UPGRADE_RELEASE_PUBKEY" >"$dir/release.pub"
+    printf '%s\n' "$key" >"$dir/release.pub"
     # The installed tree's own verifier, not openssl: Java is the one tool every
     # install has, and minimal Fedora, Alpine and UBI images ship no openssl.
     if ! java -cp "$(native_path "$(installed_classes)")" utils.ReleaseSignature \
-            "$(native_path "$dir/release.pub")" "$(native_path "$dir/SHA256SUMS.sig")" \
+            "$(native_path "$dir/release.pub")" "$(native_path "$dir/$sig")" \
             "$(native_path "$dir/SHA256SUMS")"; then
         echo "Error: the signature on SHA256SUMS for $target does not verify." >&2
         return 1

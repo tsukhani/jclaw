@@ -928,23 +928,24 @@ pipeline {
                     // commit's body if a RELEASE build is ever run on a
                     // non-release HEAD.
 
-                    // SHA256SUMS and its signature ride on the release so
+                    // SHA256SUMS and its two signatures ride on the release so
                     // `jclaw.sh upgrade` and install.sh can prove what they
                     // downloaded before installing it. Bare filenames (no dist/
                     // prefix) because the verifiers match on the asset name as
                     // published. Signed before the old release is deleted, so a
                     // signing failure leaves the published one in place, and in
-                    // its own block so the key reaches no other step.
-                    // The one-line installers and the release key are served from the
+                    // its own block so the keys reach no other step.
+                    // The one-line installers and the release keys are served from the
                     // release, never from GitHub's main: a pull request merged there
                     // changes main before any test or release, and install.sh and
-                    // install-docker.sh carry the key that verifies a release.
+                    // install-docker.sh carry the keys that verify a release.
                     // These copies are the tagged commit's, and SHA256SUMS lists them.
                     // docker-pull-verified.sh is install-docker.sh under its name before
                     // JF-413, so a command written before the rename still works.
-                    sh 'cp install.sh install.ps1 install-docker.sh release-signing.pub dist/ && cp install-docker.sh dist/docker-pull-verified.sh'
-                    sh '( cd dist && shasum -a 256 jclaw.zip jclaw-bundle.zip jclaw-?bom.* install.sh install.ps1 install-docker.sh docker-pull-verified.sh release-signing.pub > SHA256SUMS )'
-                    withCredentials([file(credentialsId: 'jclaw-release-signing-key', variable: 'SIGNING_KEY')]) {
+                    sh 'cp install.sh install.ps1 install-docker.sh release-signing.pub release-signing-p384.pub dist/ && cp install-docker.sh dist/docker-pull-verified.sh'
+                    sh '( cd dist && shasum -a 256 jclaw.zip jclaw-bundle.zip jclaw-?bom.* install.sh install.ps1 install-docker.sh docker-pull-verified.sh release-signing.pub release-signing-p384.pub > SHA256SUMS )'
+                    withCredentials([file(credentialsId: 'jclaw-release-signing-key', variable: 'SIGNING_KEY'),
+                                     file(credentialsId: 'jclaw-release-signing-key-p384', variable: 'SIGNING_KEY_P384')]) {
                         sh 'bin/sign-release.sh dist/SHA256SUMS'
                     }
 
@@ -962,8 +963,9 @@ pipeline {
                                 NOTES_ARG='--generate-notes'
                             fi
 
-                            gh release create ${version} dist/jclaw.zip dist/jclaw-bundle.zip dist/SHA256SUMS dist/SHA256SUMS.sig \
-                                dist/jclaw-?bom.* dist/install.sh dist/install.ps1 dist/install-docker.sh dist/docker-pull-verified.sh dist/release-signing.pub \
+                            gh release create ${version} dist/jclaw.zip dist/jclaw-bundle.zip dist/SHA256SUMS dist/SHA256SUMS.sig dist/SHA256SUMS.p384.sig \
+                                dist/jclaw-?bom.* dist/install.sh dist/install.ps1 dist/install-docker.sh dist/docker-pull-verified.sh \
+                                dist/release-signing.pub dist/release-signing-p384.pub \
                                 --repo tsukhani/jclaw --verify-tag \
                                 --title "JClaw ${version}" \
                                 \$NOTES_ARG
@@ -993,10 +995,11 @@ pipeline {
                             fi
                             printf 'v%s  ghcr.io/tsukhani/jclaw@%s\\n' "$APP_VERSION" "$digest" > dist/IMAGE_DIGEST
                         '''
-                        withCredentials([file(credentialsId: 'jclaw-release-signing-key', variable: 'SIGNING_KEY')]) {
+                        withCredentials([file(credentialsId: 'jclaw-release-signing-key', variable: 'SIGNING_KEY'),
+                                         file(credentialsId: 'jclaw-release-signing-key-p384', variable: 'SIGNING_KEY_P384')]) {
                             sh 'bin/sign-release.sh dist/IMAGE_DIGEST'
                         }
-                        sh "gh release upload ${version} dist/IMAGE_DIGEST dist/IMAGE_DIGEST.sig --repo tsukhani/jclaw --clobber"
+                        sh "gh release upload ${version} dist/IMAGE_DIGEST dist/IMAGE_DIGEST.sig dist/IMAGE_DIGEST.p384.sig --repo tsukhani/jclaw --clobber"
                     }
                 }
             }

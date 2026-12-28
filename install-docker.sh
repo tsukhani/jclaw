@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://github.com/tsukhani/jclaw/releases/latest/download/install-docker.sh | sh
 #
-# Fetches a release's signed IMAGE_DIGEST, checks the signature against the release
+# Fetches a release's signed IMAGE_DIGEST, checks the signature against a release
 # key below, and pulls exactly that image by digest. Run in the directory holding
 # docker-compose.yml and it also pins the image as JCLAW_IMAGE in ./.env, so
 # `docker compose up -d` runs what was verified rather than whatever `latest` names.
@@ -29,11 +29,22 @@ JCLAW_REPO="tsukhani/jclaw"
 JCLAW_VERSION="${JCLAW_VERSION:-latest}"
 IMAGE="ghcr.io/tsukhani/jclaw"
 
+# Releases after this one also carry IMAGE_DIGEST.p384.sig, and for them only that one counts (JF-1634): whoever breaks
+# P-256 can forge IMAGE_DIGEST.sig, which stays only for installs that know no other key.
+LAST_P256_ONLY_RELEASE="1.1.21"
+
 # Public half of the Jenkins credential jclaw-release-signing-key (ECDSA P-256).
-# jclaw.sh pins the same key; ReleaseSigningConformanceTest holds the copies equal.
+# jclaw.sh pins the same keys; ReleaseSigningConformanceTest holds the copies equal.
 RELEASE_PUBKEY='-----BEGIN PUBLIC KEY-----
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEESTRoh6FNrJfdmlUEwT+7VTYneMd
 IZGsQ3joF/NEpzn/jTMzI+UT4r/btJ+LTsXpI+pHG+7Rl2VV2mI4dadqSg==
+-----END PUBLIC KEY-----'
+
+# Public half of the Jenkins credential jclaw-release-signing-key-p384 (ECDSA P-384).
+RELEASE_PUBKEY_P384='-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEh69bdR6ls0k0tDEE6XzHOS/fhv4HwTjE
++VTCp80REvj5BJ7utdFTnyqb1sEtILTtbSknXQ7F1o/xLxFFd0gkHvLeMQLdO0u1
+OfsgUOwzmyM5qLSrs84iYWLGtWmIf4no
 -----END PUBLIC KEY-----'
 
 step()    { printf '==> %s\n' "$1"; }
@@ -156,6 +167,20 @@ http_get() {
     else die "need curl or wget to fetch the release's image digest."; fi
 }
 
+# 0 when version $1 is no later than release $2. "latest" never is: a latest with no signature, or with only the
+# P-256 one, is what a swapped release looks like.
+no_later_than() {
+    case "${1#v}" in ''|*[!0-9.]*) return 1 ;; esac
+    printf '%s %s\n' "${1#v}" "$2" | awk '{
+        split($1, a, "."); split($2, b, ".")
+        for (i = 1; i <= 3; i++) {
+            if (a[i] + 0 < b[i] + 0) exit 0
+            if (a[i] + 0 > b[i] + 0) exit 1
+        }
+        exit 0
+    }'
+}
+
 command -v docker >/dev/null 2>&1 || die "docker is not on PATH."
 CHECKED="signature verified"
 if ! command -v openssl >/dev/null 2>&1; then
@@ -179,12 +204,17 @@ step "Fetching the signed image digest (${TAG:-latest})"
 http_get "$BASE/IMAGE_DIGEST" >"$TMP/IMAGE_DIGEST" 2>/dev/null \
     || die "could not fetch an image digest for ${TAG:-the latest release} (releases up to v0.19.28 publish none) — nothing was pulled."
 if [ "$CHECKED" = "signature verified" ]; then
-    http_get "$BASE/IMAGE_DIGEST.sig" >"$TMP/IMAGE_DIGEST.sig" 2>/dev/null \
+    if no_later_than "$JCLAW_VERSION" "$LAST_P256_ONLY_RELEASE"; then
+        KEY="$RELEASE_PUBKEY"; SIG=IMAGE_DIGEST.sig
+    else
+        KEY="$RELEASE_PUBKEY_P384"; SIG=IMAGE_DIGEST.p384.sig
+    fi
+    http_get "$BASE/$SIG" >"$TMP/$SIG" 2>/dev/null \
         || die "the release's IMAGE_DIGEST carries no signature — nothing was pulled."
-    printf '%s\n' "$RELEASE_PUBKEY" >"$TMP/release.pub"
+    printf '%s\n' "$KEY" >"$TMP/release.pub"
     # Exit status, not output: LibreSSL and OpenSSL word a failed verify differently.
     openssl dgst -sha256 -verify "$TMP/release.pub" \
-        -signature "$TMP/IMAGE_DIGEST.sig" "$TMP/IMAGE_DIGEST" >/dev/null 2>&1 \
+        -signature "$TMP/$SIG" "$TMP/IMAGE_DIGEST" >/dev/null 2>&1 \
         || die "the signature on IMAGE_DIGEST is not valid — nothing was pulled."
 fi
 

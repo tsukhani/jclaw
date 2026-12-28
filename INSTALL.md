@@ -110,7 +110,9 @@ with its own Zulu JRE.
 
 ### How the installer checks the download
 
-Releases after 0.19.25 are signed.
+Releases after 0.19.25 are signed. Releases after 1.1.21 are signed twice, with an older P-256 key and a
+stronger P-384 key, and only the P-384 signature counts for them. The older one is there for installs
+that do not know the new key yet: they learn it from the first upgrade past 1.1.21.
 
 - `install.sh` refuses a bundle if its signature or checksum fails the check. On a machine without
   `openssl`, it warns you, and then installs the bundle without the check.
@@ -440,7 +442,7 @@ settings get them.
 push to the registry can move it. A digest is the image's fingerprint, and it cannot move. A pull by
 digest returns only the image that matches it. So every release after v0.19.28 also publishes an
 `IMAGE_DIGEST` file. It holds the digest of the image that the release built. It is signed with the
-same key that signs the installer downloads.
+same keys that sign the installer downloads.
 
 One command, `install-docker.sh`, checks that signature, pulls exactly that image and pins it. Then it
 puts in place what the agent sandbox needs, checks the sandbox, and starts JClaw. Run it in the folder
@@ -485,17 +487,19 @@ To do the same check by hand:
 ```bash
 V=vX.Y.Z   # the release you want
 curl -fsSLO "https://github.com/tsukhani/jclaw/releases/download/$V/IMAGE_DIGEST"
-curl -fsSLO "https://github.com/tsukhani/jclaw/releases/download/$V/IMAGE_DIGEST.sig"
-curl -fsSLO https://github.com/tsukhani/jclaw/releases/latest/download/release-signing.pub
+curl -fsSLO "https://github.com/tsukhani/jclaw/releases/download/$V/IMAGE_DIGEST.p384.sig"
+curl -fsSLO https://github.com/tsukhani/jclaw/releases/latest/download/release-signing-p384.pub
 
 # Must print "Verified OK". Then read the file: it must name the release you asked for.
-openssl dgst -sha256 -verify release-signing.pub -signature IMAGE_DIGEST.sig IMAGE_DIGEST
+openssl dgst -sha256 -verify release-signing-p384.pub -signature IMAGE_DIGEST.p384.sig IMAGE_DIGEST
 cat IMAGE_DIGEST
 
 # Put the line this prints in .env beside docker-compose.yml, then start.
 awk '{print "JCLAW_IMAGE=" $2}' IMAGE_DIGEST
 docker compose up -d
 ```
+
+For 1.1.21 and earlier, use `IMAGE_DIGEST.sig` and `release-signing.pub` instead.
 
 Both ways are optional. Without `JCLAW_IMAGE`, Compose still pulls `latest`, with no check.
 

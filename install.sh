@@ -67,11 +67,22 @@ AZUL_API="https://api.azul.com/metadata/v1/zulu/packages/"
 # Releases after this one carry SHA256SUMS.sig; at or below it they are unsigned.
 LAST_UNSIGNED_RELEASE="0.19.25"
 
+# Releases after this one also carry SHA256SUMS.p384.sig, and for them only that one counts (JF-1634): whoever breaks
+# P-256 can forge SHA256SUMS.sig, which stays only for installs that know no other key.
+LAST_P256_ONLY_RELEASE="1.1.21"
+
 # Public half of the Jenkins credential jclaw-release-signing-key (ECDSA P-256).
-# jclaw.sh pins the same key; ReleaseSigningConformanceTest holds the two equal.
+# jclaw.sh pins the same keys; ReleaseSigningConformanceTest holds the copies equal.
 RELEASE_PUBKEY='-----BEGIN PUBLIC KEY-----
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEESTRoh6FNrJfdmlUEwT+7VTYneMd
 IZGsQ3joF/NEpzn/jTMzI+UT4r/btJ+LTsXpI+pHG+7Rl2VV2mI4dadqSg==
+-----END PUBLIC KEY-----'
+
+# Public half of the Jenkins credential jclaw-release-signing-key-p384 (ECDSA P-384).
+RELEASE_PUBKEY_P384='-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEh69bdR6ls0k0tDEE6XzHOS/fhv4HwTjE
++VTCp80REvj5BJ7utdFTnyqb1sEtILTtbSknXQ7F1o/xLxFFd0gkHvLeMQLdO0u1
+OfsgUOwzmyM5qLSrs84iYWLGtWmIf4no
 -----END PUBLIC KEY-----'
 
 # ─── Output helpers (TTY + NO_COLOR aware) ───────────────────────────────────
@@ -493,11 +504,11 @@ sha256_of() {
     fi
 }
 
-# 0 when JCLAW_VERSION pins a release published before signing began. "latest"
-# never is: an unsigned latest is what a swapped release looks like.
-predates_signing() {
-    case "${JCLAW_VERSION#v}" in ''|*[!0-9.]*) return 1 ;; esac
-    printf '%s %s\n' "${JCLAW_VERSION#v}" "$LAST_UNSIGNED_RELEASE" | awk '{
+# 0 when version $1 is no later than release $2. "latest" never is: a latest with no signature, or with only the
+# P-256 one, is what a swapped release looks like.
+no_later_than() {
+    case "${1#v}" in ''|*[!0-9.]*) return 1 ;; esac
+    printf '%s %s\n' "${1#v}" "$2" | awk '{
         split($1, a, "."); split($2, b, ".")
         for (i = 1; i <= 3; i++) {
             if (a[i] + 0 < b[i] + 0) exit 0
@@ -508,7 +519,7 @@ predates_signing() {
 }
 
 # Proves bundle $1 is the one the Release stage built: SHA256SUMS must verify
-# under RELEASE_PUBKEY and list the bundle's hash. Scratch files go in $2.
+# under the pinned key its version calls for and list the bundle's hash. Scratch files go in $2.
 # A machine with no openssl is warned and installs unverified; a signature
 # that is missing or wrong is fatal, since that part an attacker controls.
 verify_bundle() {
@@ -517,7 +528,7 @@ verify_bundle() {
         substep "bundle source overridden — skipping signature verification"
         return 0
     fi
-    if predates_signing; then
+    if no_later_than "$JCLAW_VERSION" "$LAST_UNSIGNED_RELEASE"; then
         warn "release $JCLAW_VERSION predates signed releases — installing it unverified."
         return 0
     fi
@@ -525,14 +536,19 @@ verify_bundle() {
         warn "openssl is not installed, so the release signature cannot be checked — installing the bundle unverified."
         return 0
     fi
+    if no_later_than "$JCLAW_VERSION" "$LAST_P256_ONLY_RELEASE"; then
+        _key="$RELEASE_PUBKEY"; _sig=SHA256SUMS.sig
+    else
+        _key="$RELEASE_PUBKEY_P384"; _sig=SHA256SUMS.p384.sig
+    fi
     _base="${URL%/*}"
     { http_get "$_base/SHA256SUMS" >"$_dir/SHA256SUMS" \
-        && http_get "$_base/SHA256SUMS.sig" >"$_dir/SHA256SUMS.sig"; } 2>/dev/null \
+        && http_get "$_base/$_sig" >"$_dir/$_sig"; } 2>/dev/null \
         || die "could not fetch SHA256SUMS and its signature — refusing to install an unverified bundle."
-    printf '%s\n' "$RELEASE_PUBKEY" >"$_dir/release.pub"
+    printf '%s\n' "$_key" >"$_dir/release.pub"
     # Exit status, not output: LibreSSL and OpenSSL word a failed verify differently.
     openssl dgst -sha256 -verify "$_dir/release.pub" \
-        -signature "$_dir/SHA256SUMS.sig" "$_dir/SHA256SUMS" >/dev/null 2>&1 \
+        -signature "$_dir/$_sig" "$_dir/SHA256SUMS" >/dev/null 2>&1 \
         || die "the signature on SHA256SUMS is not valid — refusing to install."
     _want=$(awk -v a="$ASSET" '($2 == a || $2 == "*" a) {print $1; exit}' "$_dir/SHA256SUMS")
     # openssl rather than sha256_of: it is known present here, shasum is not.
