@@ -99,26 +99,29 @@ Process **BACKEND** branches first, then **FRONTEND**, then **FACTORY** — back
    - **An `org.openrewrite*` bump** (`bin/openrewrite.init.gradle.kts`) is in no lock, and the suite never loads it: run `bin/openrewrite.sh` on the merge. A file it names is a finding to report; a run that names none and fails did not resolve, so skip the bump.
    - After the rewrite, run `./gradlew test --rerun` **once**, redirected to a file. **Pass** → commit the lock (`/usr/bin/git add gradle.lockfile && /usr/bin/git commit -S -m "chore(deps): rewrite gradle.lockfile after renovate backend merges"`), and all backend bumps are in. **Fail** → bisect by peeling merges off the top (`/usr/bin/git reset --keep HEAD~1`, rewrite the lock again, re-run the suite) until it passes, marking each peeled branch **FAILED/skipped**; with ≤3 branches, peeling newest-first converges in at most N−1 extra runs and only pays that cost on the rare failure. Never guess the culprit without a passing baseline. `--keep`, never `--hard`: other sessions share this checkout, and `--hard` discards their uncommitted edits where `--keep` refuses. Not `git revert` either: a reverted merge still counts the branch's commits as merged, so merging that branch again later brings none of them back.
 
-8. **Frontend: merge all, regen, then one gate** — Renovate frontend branches are usually **lockfile-only** (`^x.y.z` ranges in `package.json` already cover minor/patch), so they conflict with each other in sequence:
-   - Merge each: `/usr/bin/git merge --no-edit origin/renovate/<b>`, falling back to `/usr/bin/git merge --no-edit -X theirs origin/renovate/<b>` on a `pnpm-lock.yaml` conflict.
-   - **After all frontend branches are merged, fully regenerate the lockfile — do NOT trust plain `pnpm install` to repair it.** `-X theirs` can leave inner snapshot refs pointing at versions absent from the lockfile body, and pnpm's surface-hash check happily skips re-resolution ("Already up to date" in ~110ms). The only reliable regen:
+8. **Frontend: merge all, repair the lockfile, then one gate** — Renovate frontend branches are usually **lockfile-only** (`^x.y.z` ranges in `package.json` already cover minor/patch), so they conflict with each other in sequence:
+   - Note `main`'s commit before the first of these merges, `<before>` below. Merge each: `/usr/bin/git merge --no-edit origin/renovate/<b>`, falling back to `/usr/bin/git merge --no-edit -X theirs origin/renovate/<b>` on a `pnpm-lock.yaml` conflict.
+   - **After all frontend branches are merged, repair the lockfile; do not rebuild it.** `-X theirs` can leave it naming a version it holds no entry for, and then a plain `pnpm install` fails (`ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`):
      ```bash
-     cd frontend && rm -rf node_modules .nuxt pnpm-lock.yaml && pnpm install
+     cd frontend && rm -rf node_modules .nuxt && pnpm install --fix-lockfile
      ```
-     (`.nuxt` is cleared too — a stale `.nuxt`/vite cache after a dep bump produces FALSE GREENS.)
+     On 2026-12-28 this repaired a lockfile six merges had broken with no other version moved, and left a sound one unchanged. (`.nuxt` is cleared too — a stale `.nuxt`/vite cache after a dep bump produces FALSE GREENS.)
+   - **Check that only the approved updates moved.** From the repository root:
+     ```bash
+     /usr/bin/git diff <before> -- frontend/pnpm-lock.yaml | grep -oE "^[-+]  '?@?[^'(: ]+@[0-9][^'(: ]*" | tr -d "' " | sort -u | sort -k1.2 | uniq -u -s 1
+     ```
+     Expect each updated package, and what it brings in or drops, at its old (`-`) and new (`+`) version. Report any other move before running the gate.
    - **Validate strictly + run the frontend gate** (from `frontend/`):
      ```bash
-     pnpm install --frozen-lockfile   # Jenkins parity (Jenkinsfile:57) — must be "Already up to date" in ~110ms, no errors
+     pnpm install --frozen-lockfile   # as Jenkins installs; must exit 0
      pnpm test
      pnpm lint
      pnpm typecheck
      pnpm stylelint
      ```
-   - **Commit the regenerated lockfile** once the gate is green (one suite run for the whole frontend batch, mirroring the backend phase): `/usr/bin/git add frontend/pnpm-lock.yaml && /usr/bin/git commit -S -m "chore(deps): regenerate pnpm-lock.yaml after renovate frontend merges"`. The `-S` is explicit even though `commit.gpgsign=true` is set globally — it documents the intent here and survives if that config is ever disabled or the run happens on a machine missing it. If the gate fails, report it and let the user decide which bump to drop — don't guess which branch broke the batch.
+   - **Commit the repaired lockfile**, if the repair changed it, once the gate is green (one suite run for the whole frontend batch, mirroring the backend phase): `/usr/bin/git add frontend/pnpm-lock.yaml && /usr/bin/git commit -S -m "chore(deps): repair pnpm-lock.yaml after renovate frontend merges"`. The `-S` is explicit even though `commit.gpgsign=true` is set globally — it documents the intent here and survives if that config is ever disabled or the run happens on a machine missing it. If the gate fails, report it and let the user decide which bump to drop — don't guess which branch broke the batch.
 
-   Note: the full regen may pick up patches slightly newer than each branch targeted (e.g. a transitive `17.10.0 → 17.11.0`), all within the existing `^x.y.z` ranges — that's the same "latest within range" intent Renovate had, done in one pass. Fine.
-
-   If the regen is red but the merged lockfile (`git checkout HEAD -- pnpm-lock.yaml`, clean `--frozen-lockfile` install) is green, the regen moved a transitive, not a bump. Look for a test or app import of a package `package.json` does not declare: it resolves to whichever copy pnpm hoists, and re-resolution can swap it. On 2026-10-06 that was `h3`, a peer of `@nuxt/test-utils`; declaring it fixed the regen.
+   **A full rebuild (`rm -rf node_modules .nuxt pnpm-lock.yaml && pnpm install`) needs the user's yes first**, asked for only when the repair fails. It moves every indirect dependency to the newest version its range allows: on 2026-12-28, 96 versions beyond the six updates, 8 of them published that day. Four runs offered the operator both lockfiles, and they chose the merged one each time. If a rebuild is red where the merged lockfile is green, it moved an indirect dependency, not a bump. Look for a test or app import of a package `package.json` does not declare: it resolves to whichever copy pnpm hoists, and re-resolution can swap it. On 2026-10-06 that was `h3`, a peer of `@nuxt/test-utils`; declaring it fixed the rebuild.
 
 9. **Factory: validate in a scratch copy first, merge only after it passes.** `.sandcastle/` is a pnpm project like `frontend/`, but its `package.json` pins exact versions and the factory runs live out of it. The harness polls `main:.sandcastle`. When that tree changes it exits, launchd restarts it, and `run.sh` reinstalls from the new lockfile. So a merge goes live within seconds, not at a later idle restart. On 2026-11-09 a Sandcastle 0.14.0 merge ran live for four minutes before its check failed.
    - **Export:** `/usr/bin/git clone -q <checkout> <scratch>`, a local clone of the checkout's committed `main`, then put the branch's `package.json` in (`/usr/bin/git show origin/renovate/<b>:.sandcastle/package.json > <scratch>/.sandcastle/package.json`); with several factory branches, give it all of their bumps. `check.ts` needs the whole repository and its history, which a `git archive` of a few directories lacks: it scans the SPA's imports in `../frontend` and expects them to reach `docs/user-guide/`, matches its trust-boundary list against `git ls-files` of the repository (JF-295), and its Jira tracker test reads the JF-504 subjects on `main` (JF-505). An archive failed all three on 2026-11-18.
@@ -148,7 +151,7 @@ Process **BACKEND** branches first, then **FRONTEND**, then **FACTORY** — back
 - Merge onto `main` directly — never a worktree (the bumps must land on main).
 - **Never `git push` or run `/deploy`** as part of this command — stop at the local merge commits. The lone exception is the Phase-4 branch-deletion push, and only when the user explicitly asks for cleanup.
 - Never `--no-verify`, `--force`, `JCLAW_SKIP_TESTS=1`, or any other hook/signing bypass.
-- The frontend **lockfile regen is mandatory** after the merge cascade — a plain `pnpm install` is not sufficient and gives false greens.
+- After the frontend merges, **repair the lockfile (`pnpm install --fix-lockfile`), never rebuild it** without the user's yes: a rebuild moves versions nobody approved.
 - Validate by ecosystem: backend → rewrite `gradle.lockfile`, then `./gradlew test --rerun`; frontend → `pnpm test` + `lint` + `typecheck` + `stylelint` (+ `pnpm install --frozen-lockfile`); factory → `pnpm install --frozen-lockfile` + `pnpm run check`, plus `sandbox-check.ts` diffed against the current version for a Sandcastle bump, in a scratch export **before** the merge, never in the live `.sandcastle/`. A BOTH branch runs both.
 - A failing backend bump is undone (`reset --keep HEAD~1`) and skipped, not forced through; a failing frontend batch is reported for the user to triage; a factory bump that fails its scratch checks is never merged.
 - **Never lift a version cap without the user choosing it.** Report the verdict and the cost; the decision is theirs. A lift and the upgrade behind it land in one commit, never separately.
