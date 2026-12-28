@@ -51,7 +51,7 @@ $MinJava   = 25
 # The module JClaw starts java with: jvm.memory in the bundle's conf/application.conf, not here yet when Java is checked.
 $JavaModule = 'jdk.incubator.vector'
 $AppDir    = Join-Path $JclawHome 'jclaw'   # bundle zip extracts under a jclaw\ prefix
-$JreDir    = Join-Path $JclawHome 'jre'     # managed Zulu JRE; Move-JreInside puts a new install's in jclaw\
+$JreDir    = Join-Path $JclawHome 'jre'     # managed Zulu JRE; Copy-JreInside puts a new install's in jclaw\
 $JreMark   = Join-Path $AppDir '.jclaw-java'
 # An existing install is upgraded in place by its own jclaw.sh, and keeps the Java it runs on.
 $Upgrading = (Test-Path (Join-Path $AppDir 'jclaw.sh')) -and -not $env:JCLAW_FORCE_REINSTALL
@@ -158,13 +158,20 @@ function Test-JreGoesInside {
     return (Test-Path $sh) -and [bool](Select-String -Path $sh -Pattern '^jre_parent\(\)' -Quiet)
 }
 
-# Once a new install's bundle is in $AppDir: brings in the JRE this run downloaded, and has the first start take in no
-# other from beside the install. Where the JRE cannot move, "beside" has that start copy it in.
-function Move-JreInside {
+# Once a new install's bundle is in $AppDir: copies in the JRE this run downloaded, as jclaw.sh's first start copies in an
+# earlier release's, and has that start take in no other from beside the install. Where the copy fails, "beside" has it try.
+function Copy-JreInside {
     if (-not (Test-JreGoesInside)) { return }
     $where = 'inside'
     if ($script:JreProvisioned) {
-        try { Move-Item $JreDir (Join-Path $AppDir 'jre') } catch { $where = 'beside' }
+        $new = Join-Path $AppDir 'jre.new'
+        try {
+            Copy-Item -Recurse $JreDir $new
+            Move-Item $new (Join-Path $AppDir 'jre')
+        } catch {
+            Remove-Item -Recurse -Force $new -ErrorAction SilentlyContinue
+            $where = 'beside'
+        }
     }
     [System.IO.File]::WriteAllText($JreMark, "$where`n")
 }
@@ -391,8 +398,9 @@ if (Test-Path $AppDir) {
 try {
     Expand-Archive -Path $zip -DestinationPath $JclawHome -Force
     if (-not (Test-Path $AppDir)) { throw "extract did not produce $AppDir" }
-    Move-JreInside
+    Copy-JreInside
     if ($rollback) { Remove-Item -Recurse -Force $rollback -ErrorAction SilentlyContinue }
+    if (Test-Path (Join-Path $AppDir 'jre')) { Remove-Item -Recurse -Force $JreDir -ErrorAction SilentlyContinue }
     Write-Manifest
     Substep 'extracted'
 } catch {

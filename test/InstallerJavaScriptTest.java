@@ -4,25 +4,33 @@ import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.extension.AnnotatedElementContext;
+import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.io.TempDirFactory;
 import play.Play;
 import play.test.UnitTest;
 import tools.HarnessSandbox;
+import utils.SandboxHiddenRoots;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -36,11 +44,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class InstallerJavaScriptTest extends UnitTest {
 
     private static final List<String> VARIABLES = List.of("JCLAW_HOME", "JCLAW_NO_JRE", "JCLAW_INSTALL_JRE",
-            "JCLAW_FORCE_REINSTALL", "JCLAW_VERSION", "APP_DIR", "JRE_DIR", "MIN_JAVA", "JAVA_MODULE", "AZUL_API", "TTY");
+            "JCLAW_FORCE_REINSTALL", "JCLAW_VERSION", "APP_DIR", "WORK_DIR", "JRE_DIR", "MIN_JAVA", "JAVA_MODULE", "AZUL_API", "TTY",
+            "TMP_DL", "ROLLBACK", "MOVED_ASIDE");
     private static final List<String> FUNCTIONS = List.of("step", "substep", "warn", "die", "check_java", "upgrading",
             "java_ok", "want_jre", "find_jre", "provision_jre", "verify_sha256", "http_get", "java_missing", "download",
             "record_unrunnable_jre", "managed_java", "use_jre", "java_goes_inside", "place_jre", "settle_jre", "extract",
-            "write_manifest", "sha256_of");
+            "write_manifest", "sha256_of", "cleanup", "move_entries", "set_previous_aside", "restore_previous", "settle_install");
 
     /** A line of a release's jclaw.sh by which the installer tells where that release keeps its Java. */
     private static final String INSIDE = "jre_parent() {";
@@ -51,15 +60,26 @@ class InstallerJavaScriptTest extends UnitTest {
     private static final String OLD_TOP = "zulu25.36.15-ca-jre25.0.4-linux_x64";
     private static final String NO_JAVA = "    Java was not found on your PATH. Auto-installing Zulu JRE 25 (set JCLAW_NO_JRE=1 to use "
             + "your own Java)\n";
+    private static final List<String> NEW_INSTALL = List.of(".jclaw-java", ".jclaw-manifest", "jclaw.sh", "jre");
+    /** A step that waits until the installer's input closes. */
+    private static final String HOLD = "echo held; read -r _ || true";
     private static final String CATALOG_QUERY = "https://api.azul.com/metadata/v1/zulu/packages/?java_version=25&os=linux"
             + "&arch=x64&archive_type=tar.gz&java_package_type=jre&release_status=ga&include_fields=sha256_hash&page_size=20";
 
-    @TempDir Path tmp;
+    /** Not the temp folder, which some sandboxes give a command one of its own for. */
+    @TempDir(factory = InVarTmp.class) Path tmp;
     private byte[] jre;
     /** The stub Zulu JRE's {@code bin/java}. */
     private String jreJava = javaScript("25.0.5");
 
     record Result(int exit, String out) {}
+
+    static class InVarTmp implements TempDirFactory {
+        @Override
+        public Path createTempDirectory(AnnotatedElementContext element, ExtensionContext extension) throws IOException {
+            return Files.createTempDirectory(SandboxHiddenRoots.canonical(Path.of("/var/tmp")), "jclaw-installer-");
+        }
+    }
 
     @Test
     void aFreshInstallBesideAUsableJava25RunsOnTheZuluJreItDownloads() throws Exception {
@@ -73,12 +93,12 @@ class InstallerJavaScriptTest extends UnitTest {
                 ==> Installing Zulu JRE 25 (linux/x64)
                     %2$s
                     checksum verified (sha256)
-                    installed → %3$s
                     Java 25 ready (managed JRE)
-                java=%4$s/bin/java
-                """.formatted(host, TARBALL, unpackedHome(), managedHome())), r);
+                java=%3$s/bin/java
+                """.formatted(host, TARBALL, managedHome())), r);
         assertEquals("inside\n", Files.readString(mark()));
-        assertFalse(Files.exists(tmp.resolve("home/jre")), "nothing of it stays beside the install");
+        assertEquals(List.of("jclaw"), listing("home"), "nothing of it stays beside the install");
+        assertEquals(NEW_INSTALL, listing("home/jclaw"));
         assertEquals(List.of("curl -fsSL " + CATALOG_QUERY, cdnCall()), anonymousCalls());
         assertFalse(Files.exists(unrunnableFile()), "a Zulu JRE that runs is never recorded as one that cannot");
     }
@@ -165,7 +185,7 @@ class InstallerJavaScriptTest extends UnitTest {
         assertEquals(new Result(1, autoInstalling(host) + "==> Installing Zulu JRE 25 (linux/x64)\n    " + TARBALL + "\n"
                 + "error: JRE checksum mismatch (wanted " + "0".repeat(64) + ", got " + sha(jreTarball()) + ") — aborting.\n"),
                 install(host, Map.of()));
-        assertFalse(Files.exists(tmp.resolve("home/jre")));
+        assertEquals(List.of(), listing("home"));
     }
 
     @Test
@@ -176,7 +196,7 @@ class InstallerJavaScriptTest extends UnitTest {
                 + "error: couldn't download the Zulu JRE from https://cdn.azul.com/zulu/bin/" + TARBALL + ".\n"),
                 install(host, Map.of("CDN_DOWN", "1")));
         assertEquals(List.of("curl -fsSL " + CATALOG_QUERY, cdnCall()), anonymousCalls());
-        assertFalse(Files.exists(tmp.resolve("home/jre")));
+        assertEquals(List.of(), listing("home"));
     }
 
     @Test
@@ -197,7 +217,7 @@ class InstallerJavaScriptTest extends UnitTest {
         jreJava = "#!/no/such/loader\n";
 
         assertEquals(new Result(0, autoInstalling(host) + "==> Installing Zulu JRE 25 (linux/x64)\n    " + TARBALL + "\n"
-                + "    checksum verified (sha256)\n    installed → " + unpackedHome() + "\n"
+                + "    checksum verified (sha256)\n"
                 + "warning: the Zulu JRE in " + unpackedHome() + " cannot run on this system (linux, " + machine()
                 + "), so JClaw runs on Java 25 at " + host + "/java. Please report this.\n"
                 + "java=" + host + "/java\n"), install(host, Map.of()));
@@ -211,7 +231,7 @@ class InstallerJavaScriptTest extends UnitTest {
         jreJava = "#!/no/such/loader\n";
 
         assertEquals(new Result(1, NO_JAVA + "==> Installing Zulu JRE 25 (linux/x64)\n    " + TARBALL + "\n"
-                + "    checksum verified (sha256)\n    installed → " + unpackedHome() + "\n"
+                + "    checksum verified (sha256)\n"
                 + "error: the Zulu JRE in " + unpackedHome() + " cannot run on this system (linux, " + machine()
                 + ") — please report this.\n"), install(null, Map.of()));
     }
@@ -231,8 +251,7 @@ class InstallerJavaScriptTest extends UnitTest {
         for (var release : List.of(BESIDE, INSIDE)) {
             existingInstall(release);
 
-            assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", managedHome(), managedHome())),
-                    install(null, Map.of()), release);
+            assertEquals(new Result(0, upgradeOnto(managedHome())), install(null, Map.of()), release);
             assertFalse(Files.exists(tmp.resolve("home/jre")), release);
             Files.delete(Path.of(managedHome(), "bin/java"));
         }
@@ -241,16 +260,14 @@ class InstallerJavaScriptTest extends UnitTest {
     @Test
     @EnabledOnOs({OS.LINUX, OS.MAC})
     void aCommandThatRunsOnAcrossTheInstallerChangesNothingInTheJreItPutsIn() throws Exception {
-        var availability = HarnessSandbox.availability();
-        assumeTrue(availability.available(), "no working sandbox here: " + availability.reason());
+        assumeWorkingSandbox();
         existingInstall(INSIDE);
-        var app = tmp.toRealPath().resolve("home/jclaw");
+        var app = tmp.resolve("home/jclaw");
         Files.createDirectories(app.resolve("workspace"));
         for (var fence : FencedCommands.FENCES) {
-            var running = FencedCommands.waiting(app, fence, "", FencedCommands.changes(tmp.toRealPath()));
+            var running = FencedCommands.waiting(app, fence, "", FencedCommands.changes(tmp));
 
-            assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", managedHome(), managedHome())),
-                    install(null, Map.of()));
+            assertEquals(new Result(0, upgradeOnto(managedHome())), install(null, Map.of()));
 
             assertEquals(FencedCommands.every("refused"), running.on(app.resolve("jre")), fence + "");
             assertEquals(new Result(0, "    Java 25 detected (" + managedHome() + "/bin/java)\njava=" + managedHome() + "/bin/java\n"),
@@ -259,13 +276,129 @@ class InstallerJavaScriptTest extends UnitTest {
         }
     }
 
+    /** It gives each {@code java} it finds a second name while the installer has only unpacked the JRE, and changes it by that name later. */
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void aCommandThatRunsOnAcrossAForcedReinstallChangesNeitherTheJreItPutsInNorJclawSh() throws Exception {
+        assumeWorkingSandbox();
+        var app = tmp.resolve("home/jclaw");
+        for (var fence : FencedCommands.Fence.values()) {
+            deleteTree(tmp.resolve("home"));
+            existingInstall(INSIDE);
+            Files.createDirectories(app.resolve("workspace"));
+            var links = Files.createDirectory(tmp.resolve("links-" + fence));
+            var running = FencedCommands.waiting(app, fence, "", """
+                    find '%1$s' -name java -type f 2>/dev/null | while read -r java; do ln "$java" '%2$s/java' 2>/dev/null && echo "linked"; done
+                    echo ready
+                    read -r folder
+                    export folder
+                    [ ! -e '%2$s/java' ] || echo changed >> '%2$s/java'
+                    if (echo changed >> '%1$s/jclaw/jclaw.sh') 2>/dev/null; then echo 'jclaw.sh: done'; else echo 'jclaw.sh: refused'; fi
+                    """.formatted(tmp.resolve("home"), links) + (fence == FencedCommands.Fence.NONE ? "" : FencedCommands.changes(tmp)));
+            var installer = start(null, Map.of("JCLAW_FORCE_REINSTALL", "1", "WITH_THE_JRE_UNPACKED", HOLD));
+            var printed = untilHeld(installer);
+
+            var linked = running.next("");
+
+            installer.getOutputStream().close();
+            assertEquals(new Result(0, managedInstall("Java was not found on your PATH.")), finished(installer, printed));
+            var java = Path.of(managedHome(), "bin/java");
+            if (fence == FencedCommands.Fence.NONE) {
+                assertEquals("linked\n", linked);
+                assertEquals("jclaw.sh: done\nexit 0", running.on(app.resolve("jre")));
+                assertEquals(jreJava + "changed\n", Files.readString(java), "with no fence it is changed");
+            } else {
+                assertEquals("", linked, fence + "");
+                assertEquals("jclaw.sh: refused\n" + FencedCommands.every("refused"), running.on(app.resolve("jre")), fence + "");
+                assertEquals(jreJava, Files.readString(java), fence + "");
+                assertEquals(new Result(0, "    Java 25 detected (" + java + ")\njava=" + java + "\n"), install(null, Map.of()),
+                        "the JRE still runs");
+            }
+        }
+    }
+
+    @Test
+    void aForcedReinstallThatFailsPutsThePreviousInstallBackOnTheJavaItRanOn() throws Exception {
+        for (var release : List.of(BESIDE, INSIDE)) {
+            deleteTree(tmp.resolve("home"));
+            var own = previousInstall(release);
+            var before = tree(tmp.resolve("home"));
+
+            assertEquals(new Result(1, reinstalling() + "error: the shim cannot be written\n" + restored()),
+                    install(null, Map.of("JCLAW_FORCE_REINSTALL", "1", "WITH_THE_BUNDLE_IN", "die 'the shim cannot be written'")), release);
+
+            assertEquals(before, tree(tmp.resolve("home")), release);
+            assertEquals(new Result(0, "    Java 25 detected (" + own + "/bin/java)\njava=" + own + "/bin/java\n"),
+                    install(null, Map.of()), release);
+        }
+    }
+
+    /** dash runs no EXIT trap for a signal of its own accord. */
+    @Test
+    void aForcedReinstallThatIsStoppedPutsThePreviousInstallBack() throws Exception {
+        previousInstall(INSIDE);
+        var before = tree(tmp.resolve("home"));
+        var installer = start(null, Map.of("JCLAW_FORCE_REINSTALL", "1", "WITH_THE_BUNDLE_IN", HOLD));
+        var printed = untilHeld(installer);
+        assertNotEquals(before, tree(tmp.resolve("home")));
+
+        // The handle's leaves the installer's output open to be read.
+        installer.toHandle().destroy();
+        installer.getOutputStream().close();
+
+        assertEquals(new Result(1, reinstalling() + restored()), finished(installer, printed));
+        assertEquals(before, tree(tmp.resolve("home")));
+    }
+
+    @Test
+    void aPreviousInstallThatCannotAllBeMovedAsideIsPutBack() throws Exception {
+        previousInstall(INSIDE);
+        var before = tree(tmp.resolve("home"));
+
+        // Names in the order the shell lists them: data has moved, and the names that begin with a dot have not.
+        assertEquals(new Result(1, reinstalling() + "error: couldn't move the previous install aside.\n" + restored()),
+                install(null, Map.of("JCLAW_FORCE_REINSTALL", "1", "MV_FAILS", "*/home/jclaw/jclaw.sh")));
+
+        assertEquals(before, tree(tmp.resolve("home")));
+    }
+
+    @Test
+    void whatCannotBePutBackOfThePreviousInstallIsKeptAndTheInstallerSaysWhere() throws Exception {
+        previousInstall(INSIDE);
+
+        assertEquals(new Result(1, reinstalling() + "error: the shim cannot be written\n"
+                + "warning: install failed — could not put all of the previous install back; the rest of it is in "
+                + tmp.resolve("home/jclaw/.jclaw-install.N/previous") + "\n"),
+                install(null, Map.of("JCLAW_FORCE_REINSTALL", "1", "WITH_THE_BUNDLE_IN", "die 'the shim cannot be written'",
+                        "MV_FAILS", "*/previous/data")));
+
+        try (var left = Files.newDirectoryStream(tmp.resolve("home/jclaw"), ".jclaw-install.*")) {
+            assertEquals("the database", Files.readString(left.iterator().next().resolve("previous/data/jclaw.mv.db")));
+        }
+    }
+
+    @Test
+    void aForcedReinstallKeepsThePreviousInstallsFilesApartFromTheNewOnes() throws Exception {
+        previousInstall(BESIDE);
+        var before = tree(tmp.resolve("home/jclaw"));
+
+        assertEquals(new Result(0, reinstalling() + "java=" + managedHome() + "/bin/java\n"),
+                install(null, Map.of("JCLAW_FORCE_REINSTALL", "1")));
+
+        assertEquals(NEW_INSTALL, listing("home/jclaw"));
+        var rollback = listing("home").stream().filter(name -> name.startsWith("jclaw.rollback.")).toList();
+        assertEquals(1, rollback.size(), rollback.toString());
+        assertEquals(before, tree(tmp.resolve("home").resolve(rollback.getFirst())));
+        assertEquals(javaScript("25.0.4"), Files.readString(tmp.resolve("home/jre/" + OLD_TOP + "/bin/java")),
+                "the start says that the folder can go");
+    }
+
     /** The release it asks for looks beside the install alone. */
     @Test
     void anUpgradeToANamedReleaseByAnEarlierOneGetsTheZuluJreBesideTheInstall() throws Exception {
         existingInstall();
 
-        assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", unpackedHome(), unpackedHome())),
-                install(null, Map.of("JCLAW_VERSION", "v1.1.20")));
+        assertEquals(new Result(0, upgradeOnto(besideHome())), install(null, Map.of("JCLAW_VERSION", "v1.1.20")));
         assertFalse(Files.exists(tmp.resolve("home/jclaw/jre")));
     }
 
@@ -300,10 +433,12 @@ class InstallerJavaScriptTest extends UnitTest {
 
     @Test
     void aFreshInstallOfAnEarlierReleaseLeavesItsJreBesideIt() throws Exception {
-        assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", unpackedHome(), unpackedHome())),
+        ownJre("25.0.4");
+
+        assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", besideHome())),
                 install(null, Map.of("BUNDLED", BESIDE)));
-        assertFalse(Files.exists(tmp.resolve("home/jclaw/jre")));
-        assertFalse(Files.exists(mark()));
+        assertEquals(List.of(TOP), listing("home/jre"));
+        assertEquals(List.of(".jclaw-manifest", "jclaw.sh"), listing("home/jclaw"));
     }
 
     @Test
@@ -316,13 +451,10 @@ class InstallerJavaScriptTest extends UnitTest {
         assertFalse(Files.exists(tmp.resolve("home/jclaw/jre")));
     }
 
-    /** {@code JavaRuntimeScriptTest} runs that start: only where the install says so does it take in what is beside it. */
     @Test
-    void aJreThatCannotMoveIntoTheInstallIsLeftForTheFirstStartToCopyIn() throws Exception {
-        assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", unpackedHome(), unpackedHome())),
-                install(null, Map.of("MV_FAILS", "1")));
-        assertEquals("beside\n", Files.readString(mark()));
-        assertFalse(Files.exists(tmp.resolve("home/jclaw/jre")));
+    void aJreThatCannotBePutInItsPlaceStopsTheInstall() throws Exception {
+        assertEquals(new Result(1, reinstalling() + "error: couldn't move the Zulu JRE to " + tmp.resolve("home/jclaw/jre") + ".\n"),
+                install(null, Map.of("MV_FAILS", "*/jre")));
     }
 
     // A release up to v1.1.22 starts on $JCLAW_HOME/jre whatever PATH holds, and a JRE replaced there would be the one JClaw runs on.
@@ -353,8 +485,7 @@ class InstallerJavaScriptTest extends UnitTest {
         existingInstall();
         ownJre("24.0.2");
 
-        assertEquals(new Result(0, managedInstall("Java was not found on your PATH.", unpackedHome(), unpackedHome())),
-                install(null, Map.of()));
+        assertEquals(new Result(0, upgradeOnto(besideHome())), install(null, Map.of()));
         assertEquals(List.of("curl -fsSL " + CATALOG_QUERY, cdnCall()), anonymousCalls());
     }
 
@@ -386,22 +517,34 @@ class InstallerJavaScriptTest extends UnitTest {
     // --- helpers ---
 
     private Result install(Path hostJava, Map<String, String> env) throws Exception {
+        var installer = start(hostJava, env);
+        installer.getOutputStream().close();
+        return finished(installer, "");
+    }
+
+    /** The installer from its Java check on. {@code env} may name a step of the test's to run at two points of it. */
+    private Process start(Path hostJava, Map<String, String> env) throws Exception {
         var script = Files.readString(repo().resolve("install.sh"));
         var harness = new StringBuilder("set -eu\nEMERALD=''; CYAN=''; YELLOW=''; RED=''; DIM=''; BOLD=''; RESET=''\n"
-                + "TMP_JRE=''\nOS=linux\nAZUL_OS=linux\nARCH=" + env.getOrDefault("ARCH", "x64") + "\n");
+                + "OS=linux\nAZUL_OS=linux\nARCH=" + env.getOrDefault("ARCH", "x64") + "\n");
         for (var name : VARIABLES) {
             var m = Pattern.compile("(?m)^" + Pattern.quote(name) + "=.*\\n").matcher(script);
-            if (m.find()) harness.append(m.group());
+            assertTrue(m.find(), "install.sh no longer sets " + name);
+            harness.append(m.group());
         }
         for (var name : FUNCTIONS) {
             var m = Pattern.compile("(?ms)^" + Pattern.quote(name) + "\\(\\) *\\{(?: [^\\n]*\\}\\n|\\n.*?^\\}\\n)").matcher(script);
-            if (m.find()) harness.append(m.group());
+            assertTrue(m.find(), "install.sh no longer defines " + name);
+            harness.append(m.group());
         }
+        var traps = Pattern.compile("(?m)^trap .*\\n").matcher(script).results().map(MatchResult::group).toList();
+        assertEquals(2, traps.size(), "install.sh no longer sets its two traps");
+        traps.forEach(harness::append);
         // An upgrade hands over to jclaw.sh after the check; a fresh install goes on as the script has it, less what it prints.
         var unpacks = Pattern.compile("(?ms)^step \"Installing to \\$APP_DIR\"\\n.*?^substep \"extracted\"\\n").matcher(script);
         assertTrue(unpacks.find(), "install.sh no longer unpacks the bundle in one step");
-        harness.append("ZIP=bundle.zip\ncheck_java\nif ! upgrading; then {\n" + unpacks.group() + "} >/dev/null; fi\n"
-                + "echo \"java=$(command -v java)\"\n");
+        harness.append("ZIP=bundle.zip\ncheck_java\neval \"${WITH_THE_JRE_UNPACKED:-}\"\nif ! upgrading; then\n{\n" + unpacks.group()
+                + "} >/dev/null\neval \"${WITH_THE_BUNDLE_IN:-}\"\nsettle_install >/dev/null\nfi\necho \"java=$(command -v java)\"\n");
 
         if (!Files.exists(tmp.resolve("catalog.json"))) catalog(catalogFor(sha(jreTarball())));
         Files.write(tmp.resolve(TARBALL), jreTarball());
@@ -423,21 +566,55 @@ class InstallerJavaScriptTest extends UnitTest {
         var rest = new HashMap<>(env);
         rest.remove("ARCH");
         penv.putAll(rest);
-        var p = pb.start();
-        var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(Duration.ofSeconds(60)), "the harness hung");
-        return new Result(p.exitValue(), out);
+        return pb.start();
+    }
+
+    /** How the installer ends, and all it printed, {@code before} first, with the number in its work folder's name as N. */
+    private static Result finished(Process installer, String before) throws Exception {
+        var out = before + new String(installer.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(installer.waitFor(Duration.ofSeconds(60)), "the harness hung");
+        return new Result(installer.exitValue(), anonymous(out));
+    }
+
+    /** What the installer prints until its step {@link #HOLD}, where it waits for its input to close. */
+    private static String untilHeld(Process installer) throws IOException {
+        var printed = new ByteArrayOutputStream();
+        // One byte at a time, since what a reader took ahead would be lost to finished().
+        for (int read = installer.getInputStream().read(); read != -1; read = installer.getInputStream().read()) {
+            printed.write(read);
+            var text = printed.toString(StandardCharsets.UTF_8);
+            if (text.endsWith("held\n")) return text.substring(0, text.length() - "held\n".length());
+        }
+        throw new AssertionError("the installer ended early: " + printed);
     }
 
     /** What a fresh install that gets the Zulu JRE prints, after {@code reason}. */
     private String managedInstall(String reason) {
-        return managedInstall(reason, unpackedHome(), managedHome());
+        return managedInstall(reason, managedHome());
     }
 
-    private static String managedInstall(String reason, String unpacked, String runsOn) {
+    private static String managedInstall(String reason, String runsOn) {
+        return downloading(reason) + "    Java 25 ready (managed JRE)\njava=" + runsOn + "/bin/java\n";
+    }
+
+    /** What an upgrade with no usable Java prints, which gets the Zulu JRE at {@code runsOn}. */
+    private static String upgradeOnto(String runsOn) {
+        return downloading("Java was not found on your PATH.") + "    installed → " + runsOn + "\n    Java 25 ready (managed JRE)\njava="
+                + runsOn + "/bin/java\n";
+    }
+
+    private static String downloading(String reason) {
         return "    " + reason + " Auto-installing Zulu JRE 25 (set JCLAW_NO_JRE=1 to use your own Java)\n"
-                + "==> Installing Zulu JRE 25 (linux/x64)\n    " + TARBALL + "\n    checksum verified (sha256)\n"
-                + "    installed → " + unpacked + "\n    Java 25 ready (managed JRE)\njava=" + runsOn + "/bin/java\n";
+                + "==> Installing Zulu JRE 25 (linux/x64)\n    " + TARBALL + "\n    checksum verified (sha256)\n";
+    }
+
+    /** What a new install on a host with no Java prints before its bundle is in. */
+    private static String reinstalling() {
+        return downloading("Java was not found on your PATH.") + "    Java 25 ready (managed JRE)\n";
+    }
+
+    private String restored() {
+        return "warning: install failed — restored the previous install at " + tmp.resolve("home/jclaw") + "\n";
     }
 
     private static String autoInstalling(Path host) {
@@ -446,12 +623,15 @@ class InstallerJavaScriptTest extends UnitTest {
     }
 
     private String cdnCall() {
-        return "curl -fL --progress-bar -o " + tmp + "/dl/jclaw-jre.X/jre.tar.gz https://cdn.azul.com/zulu/bin/" + TARBALL;
+        return "curl -fL --progress-bar -o " + tmp + "/home/jclaw/.jclaw-install.N/jre.tar.gz https://cdn.azul.com/zulu/bin/" + TARBALL;
     }
 
-    /** The calls, with mktemp's random suffix named X. */
     private List<String> anonymousCalls() throws IOException {
-        return calls().stream().map(c -> c.replaceAll("jclaw-jre\\.[^/]+", "jclaw-jre.X")).toList();
+        return calls().stream().map(InstallerJavaScriptTest::anonymous).toList();
+    }
+
+    private static String anonymous(String printed) {
+        return printed.replaceAll("\\.jclaw-install\\.[0-9]+", ".jclaw-install.N");
     }
 
     private static String machine() throws Exception {
@@ -471,8 +651,13 @@ class InstallerJavaScriptTest extends UnitTest {
         return tmp.resolve("home/jclaw/jre/" + TOP).toString();
     }
 
-    /** The Zulu JRE beside the install, where a fresh install unpacks it before the bundle is there. */
+    /** The Zulu JRE where a fresh install unpacks it before the bundle is there. */
     private String unpackedHome() {
+        return tmp.resolve("home/jclaw/.jclaw-install.N/jre/" + TOP).toString();
+    }
+
+    /** The Zulu JRE beside the install, where a release up to v1.1.22 looks for it. */
+    private String besideHome() {
         return tmp.resolve("home/jre/" + TOP).toString();
     }
 
@@ -500,6 +685,51 @@ class InstallerJavaScriptTest extends UnitTest {
     private void existingInstall(String release) throws IOException {
         var app = Files.createDirectories(tmp.resolve("home/jclaw"));
         executable(app.resolve("jclaw.sh"), "#!/bin/sh\n" + release + "\ndo_upgrade() { :; }\n");
+    }
+
+    /** An install that has run, with a name of each kind a shell's patterns take apart; the home of the Java it runs on. */
+    private Path previousInstall(String release) throws IOException {
+        existingInstall(release);
+        var app = tmp.resolve("home/jclaw");
+        Files.writeString(Files.createDirectories(app.resolve("data")).resolve("jclaw.mv.db"), "the database");
+        for (var name : List.of(".jclaw-manifest", "..odd", "with a space")) Files.writeString(app.resolve(name), name);
+        Files.createSymbolicLink(app.resolve("workspace"), tmp.resolve("no/such/folder"));
+        return release.equals(INSIDE) ? jre("home/jclaw/jre", "25.0.4") : ownJre("25.0.4");
+    }
+
+    /** Every name under {@code root}, with what a file holds. */
+    private static Map<String, String> tree(Path root) throws IOException {
+        try (var files = Files.walk(root)) {
+            return files.collect(Collectors.toUnmodifiableMap(file -> root.relativize(file).toString(), InstallerJavaScriptTest::held));
+        }
+    }
+
+    private static String held(Path file) {
+        try {
+            if (Files.isSymbolicLink(file)) return "-> " + Files.readSymbolicLink(file);
+            return Files.isDirectory(file) ? "a folder" : Files.readString(file);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private List<String> listing(String dir) throws IOException {
+        if (!Files.exists(tmp.resolve(dir))) return List.of();
+        try (var files = Files.list(tmp.resolve(dir))) {
+            return files.map(file -> file.getFileName().toString()).sorted().toList();
+        }
+    }
+
+    private static void deleteTree(Path root) throws IOException {
+        if (!Files.exists(root)) return;
+        try (var files = Files.walk(root)) {
+            for (var file : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
+        }
+    }
+
+    private static void assumeWorkingSandbox() {
+        var availability = HarnessSandbox.availability();
+        assumeTrue(availability.available(), "no working sandbox here: " + availability.reason());
     }
 
     private void catalog(String json) throws IOException {
@@ -552,7 +782,8 @@ class InstallerJavaScriptTest extends UnitTest {
         var bin = tmp.resolve("stubs");
         if (!Files.isDirectory(bin)) {
             Files.createDirectories(bin);
-            executable(bin.resolve("mv"), "#!/bin/sh\n[ -z \"${MV_FAILS:-}\" ] || exit 1\nexec '" + which("mv") + "' \"$@\"\n");
+            // MV_FAILS is a pattern of what it will not move.
+            executable(bin.resolve("mv"), "#!/bin/sh\ncase \"$1\" in ${MV_FAILS:-none}) exit 1 ;; esac\nexec '" + which("mv") + "' \"$@\"\n");
             // The bundle, which holds what is asked of it here: its jclaw.sh.
             executable(bin.resolve("unzip"), """
                     #!/bin/sh
@@ -584,7 +815,7 @@ class InstallerJavaScriptTest extends UnitTest {
         var bin = tmp.resolve("tools");
         if (!Files.isDirectory(bin)) {
             Files.createDirectories(bin);
-            for (var tool : List.of("sed", "grep", "tr", "head", "cat", "cp", "rm", "mkdir", "chmod", "mktemp", "tar", "gzip",
+            for (var tool : List.of("sed", "grep", "tr", "head", "cat", "cp", "rm", "rmdir", "mkdir", "chmod", "tar", "gzip",
                     "find", "dirname", "basename", "awk", "shasum", "sha256sum", "perl", "uname", "date")) {
                 var found = which(tool);
                 if (found != null) Files.createSymbolicLink(bin.resolve(tool), found);

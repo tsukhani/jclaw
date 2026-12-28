@@ -17,6 +17,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /** Commands of a scratch install's agents, each of which can run on while a start or an installer changes that install (JF-1641). */
 public final class FencedCommands {
@@ -45,6 +46,19 @@ public final class FencedCommands {
 
     /** A command that has started and changes nothing until {@link #changes} names a folder to it. */
     public record Waiting(Process process, BufferedReader out) {
+
+        /** Gives the command {@code line}, and returns what it prints until it is {@code ready} for the next. */
+        public String next(String line) throws IOException {
+            var in = process.outputWriter(StandardCharsets.UTF_8);
+            in.write(line + "\n");
+            in.flush();
+            var printed = new StringBuilder();
+            for (var read = out.readLine(); !"ready".equals(read); read = out.readLine()) {
+                assertNotNull(read, () -> "the command ended early: " + printed);
+                printed.append(read).append('\n');
+            }
+            return printed.toString();
+        }
 
         /** What the command prints once it has {@code folder}, and how it ends. */
         public String on(Path folder) throws Exception {

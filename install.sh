@@ -57,7 +57,10 @@ JCLAW_BUNDLE_URL="${JCLAW_BUNDLE_URL:-}"    # override bundle source (URL or fil
 JCLAW_FORCE_REINSTALL="${JCLAW_FORCE_REINSTALL:-}"  # wipe and reinstall instead of upgrading in place
 
 APP_DIR="$JCLAW_HOME/jclaw"     # bundle zip extracts under a jclaw/ prefix
-JRE_DIR="$JCLAW_HOME/jre"       # the self-contained Zulu JRE JClaw runs on and keeps patched; place_jre moves it
+# Holds what this run downloads and unpacks, and an install it replaces. Inside the install, since no agent's command can
+# write there, one that runs on across this installer included (JF-1641).
+WORK_DIR="$APP_DIR/.jclaw-install.$$"
+JRE_DIR="$WORK_DIR/jre"         # the self-contained Zulu JRE; place_jre says where an upgrade's is, settle_jre where a new install's goes
 ASSET="jclaw-bundle.zip"
 MIN_JAVA=25
 # The module JClaw starts java with: jvm.memory in the bundle's conf/application.conf, not here yet when Java is checked.
@@ -115,24 +118,64 @@ banner() {
 }
 
 # ─── Cleanup / rollback ──────────────────────────────────────────────────────
-# Removes the download temp dir on every exit. On a *failed* exit, restores a
+# Removes the download temp dir and the work folder on every exit. On a *failed* exit, restores a
 # prior install we moved aside so a botched upgrade never leaves you worse off.
 TMP_DL=''
-TMP_JRE=''
 ROLLBACK=''
+MOVED_ASIDE=''
 cleanup() {
     rc=$?
     [ -n "$TMP_DL" ] && rm -rf "$TMP_DL" 2>/dev/null || true
-    [ -n "$TMP_JRE" ] && rm -rf "$TMP_JRE" 2>/dev/null || true
-    if [ "$rc" -ne 0 ] && [ -n "$ROLLBACK" ] && [ -d "$ROLLBACK" ]; then
-        rm -rf "$APP_DIR" 2>/dev/null || true
-        mv "$ROLLBACK" "$APP_DIR" 2>/dev/null || true
+    if [ "$rc" -ne 0 ] && [ -n "$ROLLBACK" ]; then
+        if ! restore_previous 2>/dev/null; then
+            warn "install failed — could not put all of the previous install back; the rest of it is in $ROLLBACK"
+            return 0
+        fi
         warn "install failed — restored the previous install at $APP_DIR"
-    elif [ -n "$ROLLBACK" ]; then
-        rm -rf "$ROLLBACK" 2>/dev/null || true
     fi
+    rm -rf "$WORK_DIR" 2>/dev/null || true
+    rmdir "$APP_DIR" 2>/dev/null || true    # empty only where this run made it
 }
 trap cleanup EXIT
+# dash runs no EXIT trap when a signal ends it.
+trap 'exit 1' HUP INT TERM
+
+# Moves every entry of folder $1 but $WORK_DIR into folder $2, stopping at the first that fails.
+move_entries() {
+    for _entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        if [ "$_entry" = "$WORK_DIR" ] || { [ ! -e "$_entry" ] && [ ! -L "$_entry" ]; }; then continue; fi
+        mv "$_entry" "$2/" || return 1
+    done
+}
+
+# Empties $APP_DIR for the new release. The folder itself stays: on Linux the read-only mount of a command that runs on
+# across this installer goes with it.
+set_previous_aside() {
+    ROLLBACK="$WORK_DIR/previous"
+    mkdir -p "$ROLLBACK"
+    move_entries "$APP_DIR" "$ROLLBACK" || die "couldn't move the previous install aside."
+    MOVED_ASIDE=1
+    if rmdir "$ROLLBACK" 2>/dev/null; then ROLLBACK=''; return 0; fi
+    substep "moved the previous install aside (restored automatically on failure)"
+}
+
+restore_previous() {
+    [ -d "$ROLLBACK" ] || return 1
+    if [ -n "$MOVED_ASIDE" ]; then
+        mkdir "$WORK_DIR/failed" && move_entries "$APP_DIR" "$WORK_DIR/failed" || return 1
+    fi
+    move_entries "$ROLLBACK" "$APP_DIR"
+}
+
+# Past this a failure shouldn't roll back a good extract.
+settle_install() {
+    if [ -n "$ROLLBACK" ]; then
+        mv "$ROLLBACK" "$APP_DIR.rollback.$$" || die "couldn't move the previous install to $APP_DIR.rollback.$$."
+        ROLLBACK=''
+        substep "the previous install's files are in $APP_DIR.rollback.$$"
+    fi
+    rm -rf "$WORK_DIR"
+}
 
 # ─── The agent sandbox (Linux) ───────────────────────────────────────────────
 # >>> agent sandbox (JF-413) — definitions only. install.sh and install-docker.sh carry this block
@@ -255,7 +298,7 @@ detect_os() {
 # ─── Dependency: a Java 25 runtime ───────────────────────────────────────────
 # A fresh install downloads a self-contained Zulu JRE 25 into $JRE_DIR and puts it
 # on PATH for this run, even when the host has a usable Java: the bundle's jclaw.sh
-# finds it there on every later `jclaw` call, and Settings keeps it patched, which it
+# finds it where settle_jre puts it on every later `jclaw` call, and Settings keeps it patched, which it
 # cannot do for a Java it did not install. The host's Java 25+ is used only with
 # JCLAW_NO_JRE=1, or where Azul has no JRE for this system. An upgrade keeps the Java
 # the install runs on: switching it is the operator's choice, in Settings. No sudo, no
@@ -265,7 +308,7 @@ check_java() {
     JRE_UNRUNNABLE=''
     JRE_PROVISIONED=''
     _host_java_home=${JAVA_HOME:-}
-    # jclaw.sh starts on $JRE_DIR whatever PATH holds, so an upgrade keeps that JRE: replacing it would delete
+    # jclaw.sh starts on that JRE whatever PATH holds, so an upgrade keeps it: replacing it would delete
     # files the running JClaw has open, and on Windows stops at its locked jvm.dll (JF-559).
     if upgrading; then
         place_jre
@@ -310,7 +353,7 @@ check_java() {
                 _why="installed a Zulu JRE but \`java\` still isn't $MIN_JAVA+"
             fi
             [ -n "$HOST_JAVA" ] || die "$_why — please report this."
-            # jclaw.sh starts on any Java at $JRE_DIR, so a broken one cannot stay there.
+            # jclaw.sh starts on any Java where it looks for its own, so a broken one cannot stay there.
             rm -rf "$JRE_DIR"
             JRE_PROVISIONED=''
             PATH=$_host_path
@@ -344,6 +387,7 @@ java_goes_inside() {
 
 # Points $JRE_DIR at the Java of the install being upgraded.
 place_jre() {
+    JRE_DIR="$JCLAW_HOME/jre"
     if java_goes_inside; then
         # "beside" where a start could not copy in the one an earlier release left there, and runs on it still.
         [ ! -d "$APP_DIR/jre" ] && [ "$(cat "$APP_DIR/.jclaw-java" 2>/dev/null)" = beside ] || JRE_DIR="$APP_DIR/jre"
@@ -354,17 +398,22 @@ place_jre() {
     fi
 }
 
-# Once a new install's bundle is in $APP_DIR: brings in the JRE this run downloaded, and has the first start take in no
-# other from beside the install. Where the JRE cannot move, "beside" has that start copy it in.
+# Once a new install's bundle is in $APP_DIR: puts the JRE this run downloaded where that release looks for it, and has the
+# first start take in none from beside the install.
 settle_jre() {
-    java_goes_inside || return 0
-    if [ -n "$JRE_PROVISIONED" ]; then
-        mv "$JRE_DIR" "$APP_DIR/jre" || { printf 'beside\n' >"$APP_DIR/.jclaw-java"; return 0; }
-        JRE_DIR="$APP_DIR/jre"
-        PATH=$_host_path
-        use_jre "$(managed_java)"
+    if java_goes_inside; then
+        _to="$APP_DIR/jre"
+        printf 'inside\n' >"$APP_DIR/.jclaw-java"
+    else
+        _to="$JCLAW_HOME/jre"
     fi
-    printf 'inside\n' >"$APP_DIR/.jclaw-java"
+    [ -n "$JRE_PROVISIONED" ] || return 0
+    rm -rf "$_to"
+    mv "$JRE_DIR" "$_to" || die "couldn't move the Zulu JRE to $_to."
+    JRE_DIR=$_to
+    PATH=$_host_path
+    use_jre "$(managed_java)"
+    substep "Java runtime → ${DIM}$JAVA_HOME${RESET}"
 }
 
 # An existing install is upgraded in place, by its own jclaw.sh, rather than replaced.
@@ -440,21 +489,23 @@ find_jre() {
 provision_jre() {
     substep "$(basename "$JRE_URL")"
 
-    TMP_JRE=$(mktemp -d "${TMPDIR:-/tmp}/jclaw-jre.XXXXXX")
-    _tb="$TMP_JRE/jre.tar.gz"
+    mkdir -p "$WORK_DIR"
+    _tb="$WORK_DIR/jre.tar.gz"
     download "$JRE_URL" "$_tb" || die "couldn't download the Zulu JRE from $JRE_URL."
     verify_sha256 "$_tb" "$JRE_SHA"
 
     rm -rf "$JRE_DIR"
     mkdir -p "$JRE_DIR"
     tar -xzf "$_tb" -C "$JRE_DIR" || die "failed to unpack the JRE archive."
-    rm -rf "$TMP_JRE"; TMP_JRE=''
+    rm -f "$_tb"
+    # An upgrade hands over with exec, which runs no EXIT trap.
+    if upgrading; then rmdir "$WORK_DIR"; fi
 
     _jbin=$(managed_java)
     [ -n "$_jbin" ] || die "unpacked the JRE but found no bin/java under $JRE_DIR."
     use_jre "$_jbin"
     JRE_PROVISIONED=1
-    substep "installed → ${DIM}$JAVA_HOME${RESET}"
+    if upgrading; then substep "installed → ${DIM}$JAVA_HOME${RESET}"; fi
 }
 
 # The bin/java under $JRE_DIR, empty when there is none: the macOS zulu-25.jre/Contents/Home nesting or Linux flat.
@@ -668,6 +719,11 @@ detect_os
 step "Checking prerequisites"
 # jclaw.sh, which manages the install from here on, is a bash script; Alpine and other minimal systems ship without bash.
 command -v bash >/dev/null 2>&1 || die "JClaw needs bash, which this system lacks — install it (on Alpine: apk add bash) and re-run."
+# Before the Java, whose download makes $APP_DIR.
+if [ -d "$APP_DIR" ] && [ -n "$JCLAW_FORCE_REINSTALL" ]; then
+    warn "JCLAW_FORCE_REINSTALL is set — $APP_DIR will be replaced from scratch."
+    warn "Its database, workspace, credentials and installed apps will be lost."
+fi
 check_java
 # Before the upgrade handoff below, which execs jclaw.sh: an install made before the sandbox needed bwrap gets it too.
 setup_sandbox
@@ -731,30 +787,21 @@ if upgrading; then
     "$APP_DIR/jclaw.sh" $upgrade_args
     exit $?
 fi
-if [ -d "$APP_DIR" ] && [ -n "$JCLAW_FORCE_REINSTALL" ]; then
-    warn "JCLAW_FORCE_REINSTALL is set — $APP_DIR will be replaced from scratch."
-    warn "Its database, workspace, credentials and installed apps will be lost."
-fi
 
 step "Resolving release"
 URL=$(resolve_url)
 substep "$JCLAW_VERSION → ${DIM}$URL${RESET}"
 
 step "Downloading $ASSET ${DIM}(~190 MB, first run only)${RESET}"
-TMP_DL=$(mktemp -d "${TMPDIR:-/tmp}/jclaw-install.XXXXXX")
-ZIP="$TMP_DL/$ASSET"
+mkdir -p "$WORK_DIR/bundle"
+ZIP="$WORK_DIR/bundle/$ASSET"
 download "$URL" "$ZIP"
-verify_bundle "$ZIP" "$TMP_DL"
+verify_bundle "$ZIP" "$WORK_DIR/bundle"
 
 step "Installing to $APP_DIR"
-mkdir -p "$JCLAW_HOME"
-if [ -d "$APP_DIR" ]; then
-    ROLLBACK="$APP_DIR.rollback.$$"
-    mv "$APP_DIR" "$ROLLBACK"
-    substep "moved the previous install aside (restored automatically on failure)"
-fi
+set_previous_aside
 extract "$ZIP" "$JCLAW_HOME"
-[ -d "$APP_DIR" ] || die "extract did not produce $APP_DIR — the archive layout may have changed."
+[ -f "$APP_DIR/jclaw.sh" ] || die "extract did not produce $APP_DIR/jclaw.sh — the archive layout may have changed."
 chmod +x "$APP_DIR/jclaw.sh" "$APP_DIR/play" "$APP_DIR/gradlew" 2>/dev/null || true
 write_manifest
 settle_jre
@@ -777,8 +824,7 @@ step "Enabling shell completion"
 step "Putting jclaw on PATH"
 wire_path
 
-# Past this point a failure shouldn't roll back a good extract.
-ROLLBACK=''
+settle_install
 
 # ─── Launch ──────────────────────────────────────────────────────────────────
 if [ -n "$JCLAW_NO_START" ]; then

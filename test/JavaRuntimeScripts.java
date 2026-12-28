@@ -46,7 +46,7 @@ public final class JavaRuntimeScripts {
 
     /**
      * What {@code commands} print in the install {@code dir}, which the script calls {@code real} once it has followed the
-     * links in it. The stubs go in {@code tmp}. A function jclaw.sh does not have fails the run where it is called.
+     * links in it. The stubs go in {@code tmp}.
      */
     public static String run(Path tmp, Path dir, Path real, Map<String, String> env, String commands) throws Exception {
         var script = script();
@@ -54,11 +54,13 @@ public final class JavaRuntimeScripts {
                 + "'\nIS_WINDOWS=" + env.getOrDefault("IS_WINDOWS", "0") + "\n");
         for (var name : VARIABLES) {
             var m = Pattern.compile("(?m)^" + Pattern.quote(name) + "=.*\\n").matcher(script);
-            if (m.find()) harness.append(m.group());
+            assertTrue(m.find(), "jclaw.sh no longer sets " + name);
+            harness.append(m.group());
         }
         for (var name : FUNCTIONS) {
             var m = Pattern.compile("(?ms)^" + Pattern.quote(name) + "\\(\\) \\{\\n.*?^\\}\\n").matcher(script);
-            if (m.find()) harness.append(m.group());
+            assertTrue(m.find(), "jclaw.sh no longer defines " + name);
+            harness.append(m.group());
         }
         harness.append(commands).append('\n');
         return run(tmp, dir, env, List.of("/bin/bash", "-c", harness.toString()));

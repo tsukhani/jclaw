@@ -124,7 +124,7 @@ jre_javas_in() {
 
 # The folder whose jre/ JClaw runs on: the install, which every agent's command finds read-only, however long it has run
 # and whatever a start puts there since (JF-1641). Releases up to v1.1.22 kept it beside the install, where a command may
-# write, so that folder counts only where .jclaw-java says "beside" (bring_jre_in, the installers). Nothing for a source
+# write, so that folder counts only where .jclaw-java says "beside" (bring_jre_in, install.ps1). Nothing for a source
 # checkout, which runs on the host's Java.
 jre_parent() {
     local word=""
@@ -3668,11 +3668,11 @@ jre_mark() {
 }
 
 # Whether an earlier release has run here, so the jre/ in $1, the folder above the install, can be the Java it kept there: it
-# left a database, or its upgrade starts this release and runs on that Java already. A container's Java comes with its image,
-# whose database is on a volume.
+# left a database, and this release has not run on it since (OwnFoldersJob writes that file), or its upgrade starts this
+# release and runs on that Java already. A container's Java comes with its image, whose database is on a volume.
 earlier_release_ran() {
     if is_container; then return 1; fi
-    if [[ -f "$SCRIPT_DIR/data/jclaw.mv.db" ]]; then return 0; fi
+    if [[ -f "$SCRIPT_DIR/data/jclaw.mv.db" && ! -e "$SCRIPT_DIR/data/java-runtime.started" ]]; then return 0; fi
     local jre home
     jre="$(cd "$1/jre" 2>/dev/null && pwd -P || true)"
     home="$(cd "${JAVA_HOME:-/}" 2>/dev/null && pwd -P || true)"
@@ -3682,14 +3682,16 @@ earlier_release_ran() {
 # Brings in the Java a release up to v1.1.22 kept beside the install, and a download it left waiting there, at the first
 # start of a release that keeps both inside. No later start takes anything from there, unless this one could not copy the
 # Java: the next then tries again, and until it does the fence keeps that Java read-only (JavaRuntimeService.besideInstall).
+# So the file says "beside" only while JClaw runs from there.
 bring_jre_in() {
-    local staged="$SCRIPT_DIR/data/jre.staged" parent beside
+    local staged="$SCRIPT_DIR/data/jre.staged" parent beside word=""
     parent="$(jre_parent)"
     if [[ -z "$parent" ]]; then return 0; fi
     beside="$(cd "$REAL_DIR/.." && pwd)"
     if [[ "$parent" == "$REAL_DIR" ]]; then
+        if [[ -f "$REAL_DIR/.jclaw-java" ]]; then read -r word < "$REAL_DIR/.jclaw-java" || true; fi
         if [[ -f "$REAL_DIR/.jclaw-java" || -d "$REAL_DIR/jre" ]] || ! earlier_release_ran "$beside"; then
-            [[ -f "$REAL_DIR/.jclaw-java" ]] || jre_mark inside || true
+            [[ "$word" == inside ]] || jre_mark inside || true
             jre_beside_note
             return 0
         fi
@@ -3739,6 +3741,7 @@ apply_staged_jre() {
     restart_phase java "Installing Java${version:+ $version}" "installing Java failed"
     if outcome=$(jre_install_staged "$home"); then
         rm -rf "$staged" || true
+        jre_mark inside || true
         jre_status "$outcome"
         use_bundled_jre
     else
@@ -7677,7 +7680,8 @@ jre_after_older_release() {
     local beside
     keeps_jre_beside "$SCRIPT_DIR" || return 0
     beside="$(cd "$REAL_DIR/.." && pwd)"
-    rm -rf "$REAL_DIR/.jclaw-java" "$REAL_DIR/jre.previous" "$REAL_DIR/jre.new" "$SCRIPT_DIR/data/jre.staged" || true
+    rm -rf "$REAL_DIR/.jclaw-java" "$REAL_DIR/jre.previous" "$REAL_DIR/jre.new" "$SCRIPT_DIR/data/jre.staged" \
+        "$SCRIPT_DIR/data/java-runtime.started" || true
     if [[ -n "$(jre_javas_in "$beside/jre" | head -1)" ]]; then rm -rf "$REAL_DIR/jre" || true; fi
 }
 

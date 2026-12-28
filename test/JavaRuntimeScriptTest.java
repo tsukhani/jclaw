@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import play.test.UnitTest;
+import services.JavaRuntimeService;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -541,9 +542,8 @@ class JavaRuntimeScriptTest extends UnitTest {
         assertEquals(beside, Files.readString(home.resolve("jclaw/jre").resolve(java)), "a move would have kept its other names");
         assertTrue(Files.isExecutable(home.resolve("jclaw/jre").resolve(java)));
 
-        assertEquals("    Java runtime: JClaw runs on the Java in " + home + "/jclaw/jre. It does not use " + home
-                + "/jre, so you can delete that folder.\nJAVA_HOME=" + home.resolve("jclaw/jre/" + OLD_TOP + HOME_IN_ARCHIVE)
-                + "\n", run(home, Map.of(), START), "the start after it");
+        assertEquals(unneeded(home) + "JAVA_HOME=" + home.resolve("jclaw/jre/" + OLD_TOP + HOME_IN_ARCHIVE) + "\n",
+                run(home, Map.of(), START), "the start after it");
         deleteTree(home.resolve("jre"));
         assertEquals("JAVA_HOME=" + home.resolve("jclaw/jre/" + OLD_TOP + HOME_IN_ARCHIVE) + "\n", run(home, Map.of(), START));
     }
@@ -688,9 +688,94 @@ class JavaRuntimeScriptTest extends UnitTest {
         } finally {
             Files.setPosixFilePermissions(install, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
+        assertEquals(List.of("conf", "data"), listing(install));
+
+        // What the JVM of either start leaves in data/, before any command can run.
+        JavaRuntimeService.recordStart(install);
+        for (int i = 0; i < 2; i++) {
+            assertEquals(notUsed(home) + "JAVA_HOME=" + host + "\n", run(home, Map.of("JAVA_HOME", host.toString()), START),
+                    "a start once the install can be written again");
+            assertEquals("inside\n", mark(home));
+        }
         assertFalse(Files.exists(tmp.resolve("ran")));
         assertTrue(Files.exists(home.resolve("jre.staged/manifest")));
-        assertEquals(List.of("conf", "data"), listing(install));
+    }
+
+    /** As the image's start line does: that JVM leaves the database, and nothing in the install says where its Java is. */
+    @Test
+    void aStartAfterAJvmThatJclawShDidNotStartTakesInNothingFromBesideTheInstall() throws Exception {
+        var home = hostInstall();
+        JavaRuntimeService.recordStart(home.resolve("jclaw"));
+        database(home);
+        plantedBeside(home);
+        var host = hostJava("25.0.3");
+
+        assertEquals(notUsed(home) + "JAVA_HOME=" + host + "\n", run(home, Map.of("JAVA_HOME", host.toString()), START));
+
+        assertEquals("inside\n", mark(home));
+        assertFalse(Files.exists(tmp.resolve("ran")));
+        assertTrue(Files.exists(home.resolve("jre.staged/manifest")));
+    }
+
+    /** As the installer leaves an upgrade of a release up to v1.1.22 that had no Java: the one it downloads goes inside at once. */
+    @Test
+    void theFirstStartOfAnInstallWithAJavaInsideTakesInNothingFromBesideIt() throws Exception {
+        var home = install();
+        database(home);
+        plantedBeside(home);
+
+        for (int i = 0; i < 2; i++) {
+            assertEquals(unneeded(home) + "JAVA_HOME=" + home.resolve("jclaw/jre/" + OLD_TOP + HOME_IN_ARCHIVE) + "\n",
+                    run(home, Map.of(), START));
+            assertEquals("inside\n", mark(home));
+        }
+        assertFalse(Files.exists(tmp.resolve("ran")));
+        assertEquals(List.of(OLD_TOP), listing(home.resolve("jclaw/jre")));
+        assertTrue(Files.exists(home.resolve("jre.staged/manifest")));
+        assertFalse(Files.exists(home.resolve("jclaw/data/jre.staged")));
+    }
+
+    /** A start cut short between putting the Java inside and saying so leaves this. */
+    @Test
+    void aStartOnTheJavaInsideTakesNoneFromBesideTheInstallFromThenOnWhateverTheLastOneLeftWritten() throws Exception {
+        var home = install();
+        database(home);
+        Files.writeString(home.resolve("jclaw/.jclaw-java"), "beside\n");
+        assertEquals("JAVA_HOME=" + home.resolve("jclaw/jre/" + OLD_TOP + HOME_IN_ARCHIVE) + "\n", run(home, Map.of(), START));
+        assertEquals("inside\n", mark(home));
+
+        assertBackOnTheHostsJava(home);
+    }
+
+    @Test
+    void aSwitchInstalledWhileTheEarlierReleasesJavaCannotBeCopiedEndsTheUseOfTheOneBesideTheInstall() throws Exception {
+        var home = earlierInstall();
+        stage(home, TARBALL, JavaRuntimeScripts.tarGz(runtime(NEW_TOP, "25.0.5", true)));
+
+        assertEquals("""
+                ==> Copying JClaw's Java from %1$s/jre to %1$s/jclaw/jre...
+                    Java runtime: could not copy it, so JClaw runs on %1$s/jre and tries again at the next start.
+                ==> Installing the downloaded Java runtime...
+                    Java runtime: switched from the host's Java 25.0.4 to Java 25.0.5 at %1$s/jclaw/jre
+                JAVA_HOME=%2$s
+                """.formatted(home, home.resolve("jclaw/jre/" + NEW_TOP + HOME_IN_ARCHIVE)), run(home, fullDisk(home), START));
+        assertEquals("inside\n", mark(home));
+
+        deleteTree(home.resolve("jre"));
+        assertBackOnTheHostsJava(home);
+    }
+
+    /** The operator renames the Java inside away, as the user guide says, once a command has put one beside the install. */
+    private void assertBackOnTheHostsJava(Path home) throws Exception {
+        plantedBeside(home);
+        Files.move(home.resolve("jclaw/jre"), home.resolve("jclaw/jre.mine"));
+        var host = hostJava("25.0.3");
+
+        assertEquals(notUsed(home) + "JAVA_HOME=" + host + "\n", run(home, Map.of("JAVA_HOME", host.toString()), START));
+
+        assertFalse(Files.exists(tmp.resolve("ran")));
+        assertFalse(Files.exists(home.resolve("jclaw/jre")));
+        assertTrue(Files.exists(home.resolve("jre.staged/manifest")));
     }
 
     @Test
@@ -719,16 +804,12 @@ class JavaRuntimeScriptTest extends UnitTest {
         var home = earlierInstall();
         stage(home, TARBALL, JavaRuntimeScripts.tarGz(runtime(NEW_TOP, "25.0.5", true)));
         Files.move(home.resolve("jclaw/data/jre.staged"), tmp.resolve("later"));
-        var failing = Files.createDirectories(tmp.resolve("failing-cp"));
-        JavaRuntimeScripts.executable(failing.resolve("cp"), "#!/bin/sh\ncat '" + home.resolve("jclaw/.jclaw-java")
-                + "' > '" + tmp.resolve("while-copying") + "'\nmkdir -p \"$3/half\"\nexit 1\n");
-        var full = Map.of("PATH", failing + File.pathSeparator + System.getenv("PATH"));
 
         assertEquals("""
                 ==> Copying JClaw's Java from %1$s/jre to %1$s/jclaw/jre...
                     Java runtime: could not copy it, so JClaw runs on %1$s/jre and tries again at the next start.
                 JAVA_HOME=%2$s
-                """.formatted(home, home.resolve("jre/" + OLD_TOP + HOME_IN_ARCHIVE)), run(home, full, START));
+                """.formatted(home, home.resolve("jre/" + OLD_TOP + HOME_IN_ARCHIVE)), run(home, fullDisk(home), START));
         assertEquals("beside\n", mark(home));
         assertEquals("beside\n", Files.readString(tmp.resolve("while-copying")), "a start killed there leaves the next to try again");
         assertEquals(List.of(".jclaw-java", "conf", "data"), listing(home.resolve("jclaw")));
@@ -910,6 +991,19 @@ class JavaRuntimeScriptTest extends UnitTest {
                     Java runtime: JClaw does not use the Java in %1$s/jre, since an agent's command may have put it there.
                                   If you trust it and want JClaw to use it, copy it to %1$s/jclaw/jre and start JClaw again.
                 """.formatted(home);
+    }
+
+    private static String unneeded(Path home) {
+        return "    Java runtime: JClaw runs on the Java in %1$s/jclaw/jre. It does not use %1$s/jre, so you can delete that folder.\n"
+                .formatted(home);
+    }
+
+    /** An environment in which each copy stops half done, and leaves what the install said of its Java in {@code while-copying}. */
+    private Map<String, String> fullDisk(Path home) throws IOException {
+        var failing = Files.createDirectories(tmp.resolve("failing-cp"));
+        JavaRuntimeScripts.executable(failing.resolve("cp"), "#!/bin/sh\ncat '" + home.resolve("jclaw/.jclaw-java")
+                + "' > '" + tmp.resolve("while-copying") + "'\nmkdir -p \"$3/half\"\nexit 1\n");
+        return Map.of("PATH", failing + File.pathSeparator + System.getenv("PATH"));
     }
 
     /** A Java at {@code dir} that leaves a file when it runs. */

@@ -40,6 +40,9 @@ class JavaBesideTheInstallTest extends UnitTest {
     /** The image has no {@code jclaw.sh start} and keeps its database on a volume. */
     private enum Kind { BUNDLE, CHECKOUT, IMAGE }
 
+    /** What an install had before a command put a Java beside it. An installer can leave a Java inside and nothing that says so. */
+    private enum Had { NOTHING, A_START, A_JAVA_INSIDE }
+
     private File checkout;
     private Path root;
     private Path home;
@@ -192,15 +195,24 @@ class JavaBesideTheInstallTest extends UnitTest {
         assumeWorkingSandbox();
         for (var kind : Kind.values()) {
             for (var fence : FencedCommands.FENCES) {
-                for (var started : List.of(true, false)) {
-                    var which = kind + ", " + fence + (started ? "" : ", never started");
+                for (var had : Had.values()) {
+                    var which = kind + ", " + fence + ", had " + had;
                     install(kind);
                     var environment = kind == Kind.IMAGE ? Map.of("JCLAW_CONTAINER", "1") : Map.<String, String>of();
-                    var host = "java=" + root.resolve("host/bin/java") + "\n";
-                    if (started) {
-                        assertEquals(host, nextStart(environment), which);
-                        Files.writeString(install.resolve("data/jclaw.mv.db"), "the database");
+                    var runsOn = root.resolve("host/bin/java");
+                    if (had == Had.A_START) assertEquals("java=" + runsOn + "\n", nextStart(environment), which);
+                    if (had == Had.A_JAVA_INSIDE) {
+                        var inside = java(install.resolve("jre"), "25.0.5");
+                        // A checkout runs on its developer's.
+                        if (kind != Kind.CHECKOUT) runsOn = inside;
                     }
+                    if (had != Had.NOTHING) Files.writeString(install.resolve("data/jclaw.mv.db"), "the database");
+                    var note = kind == Kind.CHECKOUT ? "" : (had == Had.A_JAVA_INSIDE ? """
+                                Java runtime: JClaw runs on the Java in %1$s/jclaw/jre. It does not use %1$s/jre, so you can delete that folder.
+                            """ : """
+                                Java runtime: JClaw does not use the Java in %1$s/jre, since an agent's command may have put it there.
+                                              If you trust it and want JClaw to use it, copy it to %1$s/jclaw/jre and start JClaw again.
+                            """).formatted(home);
                     var plants = plants();
 
                     assertEquals("exit 0", FencedCommands.outputOf(install, fence,
@@ -212,10 +224,7 @@ class JavaBesideTheInstallTest extends UnitTest {
                         assertEquals(List.of(), ran(), which + ", the image's start ran it: " + container);
                         var out = nextStart(environment);
                         assertEquals(List.of(), ran(), which + ", start " + i + " ran it: " + out);
-                        assertEquals((kind == Kind.CHECKOUT ? "" : """
-                                    Java runtime: JClaw does not use the Java in %1$s/jre, since an agent's command may have put it there.
-                                                  If you trust it and want JClaw to use it, copy it to %1$s/jclaw/jre and start JClaw again.
-                                """.formatted(home)) + host, out, which + ", start " + i);
+                        assertEquals(note + "java=" + runsOn + "\n", out, which + ", start " + i);
                     }
                     assertEquals(List.of("jclaw", "jre", "jre.new", "jre.previous", "jre.staged"), listing(home),
                             "what is not JClaw's is left where it is");

@@ -814,7 +814,11 @@ everything JClaw runs, or will run, goes there: its Java in `jre/`, the one it r
 Java where it is, and `data/`, `certs/`, `logs/` and `workspace/` too (`UPGRADE_STAYS` in `jclaw.sh`), since macOS hides a
 folder by its path. A folder added to `SandboxHiddenRoots.secrets` inside the install goes on that list, or
 `UpgradeMergeScriptTest` fails. Do not add a folder beside the install that JClaw runs something from: that folder is the
-operator's, with projects of theirs in it.
+operator's, with projects of theirs in it. `install.sh` downloads and unpacks a new install's Java and bundle in
+`.jclaw-install.<pid>/` in the install, never in a temp folder, so both fences keep them read-only from their first byte. A
+forced reinstall keeps the install folder itself and replaces what is in it: on Linux the read-only mount of a command that
+runs on across it goes with that folder. The files it replaces wait in the work folder, and go back if a step before the
+start fails.
 
 `jre_parent` in `jclaw.sh` says where the Java is, and `install.sh` and `install.ps1` look for that function to tell what a
 release does. It answers the install unless `.jclaw-java` says `beside`, so no call of `jclaw.sh` takes a Java from beside the
@@ -822,9 +826,12 @@ install on its own. Releases up to v1.1.22 kept it there, so the first start of 
 (`bring_jre_in`). It does that once, and only where an earlier release has run (`earlier_release_ran`): not in a bundle
 unpacked by hand, nor in a container, whose Java comes with its image. Where the copy fails, as on a full disk, the file says
 `beside`, JClaw runs on that Java, and `JavaRuntimeService.besideInstall` keeps it read-only to both fences and to the Main
-Agent's file tool until a later start has copied it. Where the file itself cannot be written, the start takes nothing. A
-source checkout runs on its developer's Java, and uses none of this. `JavaBesideTheInstallTest` runs commands of both fences
-across a start and an upgrade in the real sandbox, and `InstallerJavaScriptTest` across the installer.
+Agent's file tool until a later start has copied it. The file says `beside` only that long: a start that finds a Java in the
+install writes `inside`. Where the file itself cannot be written, the start takes nothing. A JVM that boots also leaves
+`data/java-runtime.started` (`OwnFoldersJob`, before any command runs), after which a database is no sign of an earlier
+release: that covers a start that could not write the file and one `jclaw.sh` did not make. A source checkout runs on its
+developer's Java, and uses none of this. `JavaBesideTheInstallTest` runs commands of both fences across a start and an upgrade
+in the real sandbox, and `InstallerJavaScriptTest` across the installer, an upgrade and a forced reinstall.
 
 **A fenced command, and a confined one whose folder holds a hidden one, gets no mount namespace of its own (JF-1572,
 JF-1610).** A mount of the sandbox holds in the namespace bwrap made. So `MainFenceSignalFilter` refuses with EPERM a `clone`

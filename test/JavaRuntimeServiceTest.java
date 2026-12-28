@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import play.Play;
 import play.test.UnitTest;
+import services.EventLogger;
 import services.JavaRuntimeService;
 import services.JavaRuntimeService.Answer;
 import services.JavaRuntimeService.Download;
@@ -1014,6 +1015,37 @@ class JavaRuntimeServiceTest extends UnitTest {
         Files.createDirectories(app.resolve("data"));
         Files.writeString(app.resolve("data/java-runtime.status"), "\nupgraded 25.0.4 → 25.0.5\n");
         assertEquals("upgraded 25.0.4 → 25.0.5", JavaRuntimeService.lastStart(app).line());
+    }
+
+    // --- The record of a start ---
+
+    @Test
+    void aStartIsRecordedInTheInstallsDataOnceAndInNoSourceCheckout() throws IOException {
+        var app = install();
+        for (int i = 0; i < 2; i++) {
+            JavaRuntimeService.recordStart(app);
+            assertEquals("", Files.readString(app.resolve("data/java-runtime.started")));
+        }
+
+        for (var sign : List.of("app", ".git")) {
+            var checkout = Files.createDirectories(tmp.resolve("checkout-" + sign));
+            Files.createDirectories(checkout.resolve(sign));
+            JavaRuntimeService.recordStart(checkout);
+            assertFalse(Files.exists(checkout.resolve("data")), sign);
+        }
+    }
+
+    @Test
+    void aStartThatCannotBeRecordedSaysSoAndGoesOn() throws IOException {
+        var app = install();
+        Files.writeString(app.resolve("data"), "not a folder");
+
+        var logged = EventLogger.captureForTest(() -> JavaRuntimeService.recordStart(app));
+
+        assertEquals(1, logged.size(), logged.toString());
+        assertTrue(logged.getFirst().message().startsWith("Could not write " + app.resolve("data/java-runtime.started") + ": "),
+                logged.toString());
+        assertEquals("not a folder", Files.readString(app.resolve("data")));
     }
 
     // --- Cancel ---

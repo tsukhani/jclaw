@@ -83,6 +83,11 @@ public final class JavaRuntimeService {
      * run here says nothing certain about the other.
      */
     public static final String UNRUNNABLE_FILE = "java-runtime.unrunnable";
+    /**
+     * Written under {@code data/} by {@link #recordStart} once a release that keeps its Java inside the install has run:
+     * jclaw.sh ({@code earlier_release_ran}) then takes a Java beside the install for no earlier release's.
+     */
+    public static final String STARTED_FILE = "java-runtime.started";
     private static final int STATUS_MAX_CHARS = 300;
 
     private static final int TIMEOUT_SECONDS = 20;
@@ -1019,6 +1024,22 @@ public final class JavaRuntimeService {
             return new LastStart(line, Files.getLastModifiedTime(file).toInstant());
         } catch (IOException _) {
             return null;
+        }
+    }
+
+    /**
+     * Has no later start take a Java that comes to lie beside {@code app} for one an earlier release kept there, where
+     * jclaw.sh could not write that in the install, or did not start this JVM (JF-1641). Called before any command runs.
+     */
+    public static void recordStart(Path app) {
+        var data = app.resolve("data");
+        var file = data.resolve(STARTED_FILE);
+        if (sourceCheckout(app) || Files.exists(file)) return;
+        try {
+            Files.createDirectories(data);
+            Files.createFile(file);
+        } catch (IOException e) {
+            EventLogger.warn(CATEGORY, "Could not write " + file + ": " + e.getMessage());
         }
     }
 
