@@ -200,7 +200,7 @@ public final class CodingRunFolders {
     }
 
     /** The folder at {@code dir}, a path with no link in it, made with those missing above it where it is not there. */
-    private static Folder openAt(Path dir) throws IOException {
+    static Folder openAt(Path dir) throws IOException {
         var missing = new ArrayDeque<Path>();
         for (var p = dir; p != null && !Files.exists(p, LinkOption.NOFOLLOW_LINKS); p = p.getParent()) missing.push(p);
         var made = new ArrayList<Made>();
@@ -320,7 +320,7 @@ public final class CodingRunFolders {
      * @throws IOException when a link is on the way, or a folder there cannot be read
      */
     @MustBeClosed
-    private static @Nullable SecureDirectoryStream<Path> held(@Nullable Path folder) throws IOException {
+    static @Nullable SecureDirectoryStream<Path> held(@Nullable Path folder) throws IOException {
         if (folder == null) return null;
         var parent = folder.getParent();
         if (parent == null || !couldChangeWayTo(parent)) return opened(folder, null);

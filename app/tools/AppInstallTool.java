@@ -264,7 +264,7 @@ public class AppInstallTool implements ToolRegistry.Tool {
         if (dir == null || dir.isBlank()) dir = slug;
         var workspace = WorkspaceFiles.workspacePath(agent.name);
         try {
-            return WorkspacePathGuard.acquireContained(workspace, dir);
+            return WorkspaceFiles.acquireInWorkspace(workspace, dir);
         } catch (SecurityException _) {
             return null;
         }
@@ -282,14 +282,14 @@ public class AppInstallTool implements ToolRegistry.Tool {
         var explicit = JsonArgs.optString(args, PARAM_SOURCE);
         if (explicit != null && !explicit.isBlank()) {
             try {
-                return WorkspacePathGuard.acquireContained(workspace, explicit);
+                return WorkspaceFiles.acquireInWorkspace(workspace, explicit);
             } catch (SecurityException _) {
                 return null;
             }
         }
         Path root;
         try {
-            root = WorkspacePathGuard.acquireContained(workspace, slug);
+            root = WorkspaceFiles.acquireInWorkspace(workspace, slug);
         } catch (SecurityException _) {
             return null;
         }
@@ -304,7 +304,7 @@ public class AppInstallTool implements ToolRegistry.Tool {
     private static @Nullable Path newestCodingBuild(Path workspace, String slug) {
         Path codingRoot;
         try {
-            codingRoot = WorkspacePathGuard.acquireContained(workspace, "coding");
+            codingRoot = WorkspaceFiles.acquireInWorkspace(workspace, "coding");
         } catch (SecurityException _) {
             return null;
         }

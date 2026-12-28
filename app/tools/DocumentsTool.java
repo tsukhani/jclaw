@@ -23,6 +23,7 @@ import services.ConfigService;
 import services.DocumentWriter;
 import services.OcrHealthProbe;
 import services.OcrInstallHint;
+import services.WorkspaceFiles;
 import utils.DocumentText;
 import utils.JsonArgs;
 import utils.NoFollowWrite;
@@ -160,7 +161,7 @@ public class DocumentsTool implements ToolRegistry.Tool {
         var workspace = AgentService.workspacePath(agent.name);
         Path target;
         try {
-            target = WorkspacePathGuard.acquireContained(workspace, relativePath);
+            target = WorkspaceFiles.acquireInWorkspace(workspace, relativePath);
         } catch (SecurityException _) {
             return ToolRegistry.ToolResult.text(
                     "Error: Path '%s' escapes the workspace directory.".formatted(relativePath));
@@ -192,7 +193,7 @@ public class DocumentsTool implements ToolRegistry.Tool {
                 var sourceRelative = args.get(ARG_SOURCE_PATH).getAsString();
                 Path source;
                 try {
-                    source = WorkspacePathGuard.acquireContained(workspace, sourceRelative);
+                    source = WorkspaceFiles.acquireInWorkspace(workspace, sourceRelative);
                 } catch (SecurityException _) {
                     yield ToolRegistry.ToolResult.text(
                             "Error: sourcePath '%s' escapes the workspace directory.".formatted(sourceRelative));

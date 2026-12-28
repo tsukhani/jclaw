@@ -38,6 +38,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -61,6 +62,7 @@ public final class WorkspaceFiles {
     private static final String LOG_CATEGORY = "agent";
 
     private static final AtomicInteger personaWritesToFailForTest = new AtomicInteger();
+    private static final ScopedValue<PathHooks> PATH_HOOKS_FOR_TEST = ScopedValue.newInstance();
     private static volatile boolean nameChecksFailForTest;
 
     /**
@@ -246,7 +248,7 @@ public final class WorkspaceFiles {
             throw new NoSuchFileException(folder);
         }
         if (folder.isEmpty()) return root;
-        acquireContained(root, folder);
+        acquireInWorkspace(root, folder);
         var dir = root.resolve(folder).normalize();
         if (!dir.startsWith(root)) throw new SecurityException("Path escapes workspace root: " + folder);
         if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) throw new NoSuchFileException(folder);
@@ -422,7 +424,7 @@ public final class WorkspaceFiles {
         var root = acquireWorkspacePath(agentName, "");
         // The guard rules on containment, but its result is canonical: a symlink comes back as
         // the directory it points at. Delete the lexical path so a link is unlinked, not chased.
-        acquireContained(root, relativePath);
+        acquireInWorkspace(root, relativePath);
         var target = root.resolve(relativePath).normalize();
         if (!target.startsWith(root)) throw new SecurityException("Path escapes workspace root: " + relativePath);
         var relative = root.relativize(target).toString().replace('\\', '/');
@@ -778,6 +780,39 @@ public final class WorkspaceFiles {
         return WorkspacePathGuard.acquireContained(root, relativePath);
     }
 
+    /** {@link #resolveContained} in {@code workspace}, as {@link #acquireInWorkspace} resolves: null where that throws. */
+    public static @Nullable Path resolveInWorkspace(Path workspace, String relativePath) {
+        var path = resolveContained(workspace, relativePath);
+        return path != null && path.startsWith(workspace) ? path : null;
+    }
+
+    /** What a test runs in {@link #acquireInWorkspace}: once the workspace is judged, and once a path in it is resolved. */
+    private record PathHooks(Runnable judged, Runnable resolved) {}
+
+    /**
+     * Run {@code body} with {@code judged} run before each path it resolves in a workspace already judged, and
+     * {@code resolved} after it, so a test can put a link there in between.
+     */
+    public static <T> T callWithPathHooksForTest(Runnable judged, Runnable resolved, Supplier<T> body) {
+        return ScopedValue.where(PATH_HOOKS_FOR_TEST, new PathHooks(judged, resolved)).call(body::get);
+    }
+
+    /**
+     * {@link #acquireContained} in {@code workspace}, as {@link #workspacePath} gave it.
+     *
+     * @throws SecurityException also where a link has taken its place since, for the folder behind that was not judged
+     */
+    public static Path acquireInWorkspace(Path workspace, String relativePath) {
+        if (PATH_HOOKS_FOR_TEST.isBound()) PATH_HOOKS_FOR_TEST.get().judged().run();
+        var path = acquireContained(workspace, relativePath);
+        if (!path.startsWith(workspace)) {
+            throw new SecurityException("A link took the place of the workspace %s while '%s' was looked up in it"
+                    .formatted(workspace, relativePath));
+        }
+        if (PATH_HOOKS_FOR_TEST.isBound()) PATH_HOOKS_FOR_TEST.get().resolved().run();
+        return path;
+    }
+
     /**
      * Resolve a relative path inside an agent's workspace and reject any
      * target that escapes the workspace root. Prefer
@@ -788,7 +823,7 @@ public final class WorkspaceFiles {
      * @return the canonical absolute path, or {@code null} on escape
      */
     public static @Nullable Path resolveWorkspacePath(String agentName, String relativePath) {
-        return resolveContained(workspacePath(agentName), relativePath);
+        return resolveInWorkspace(workspacePath(agentName), relativePath);
     }
 
     /**
@@ -803,7 +838,7 @@ public final class WorkspaceFiles {
      *                           or hardlink violation
      */
     public static Path acquireWorkspacePath(String agentName, String relativePath) {
-        return acquireContained(workspacePath(agentName), relativePath);
+        return acquireInWorkspace(workspacePath(agentName), relativePath);
     }
 
     public static void createWorkspace(String agentName) {
@@ -1286,12 +1321,12 @@ public final class WorkspaceFiles {
         // raised IOException would propagate; we want to swallow + log
         // I/O failures and just return null).
         try {
-            var path = acquireContained(workspace, filename);
-            if (Files.exists(path)) {
-                var content = Files.readString(path);
-                fileCache.put(cacheKey, content);
-                return content;
-            }
+            var path = acquireInWorkspace(workspace, filename);
+            var content = HeldFiles.readString(path);
+            fileCache.put(cacheKey, content);
+            return content;
+        } catch (NoSuchFileException _) {
+            return null;
         } catch (SecurityException e) {
             EventLogger.warn(LOG_CATEGORY, "Path traversal blocked for %s/%s: %s"
                     .formatted(agentName, filename, e.getMessage()));
@@ -1337,11 +1372,13 @@ public final class WorkspaceFiles {
                         ToolErrorTemplates.fsServerProgram(filename).whatBroke()));
                 return false;
             }
-            Files.createDirectories(path.getParent());
-            NoFollowWrite.writeString(path, content);
+            HeldFiles.makeFolderFor(path);
+            HeldFiles.write(path, content);
             fileCache.invalidate(agentName + "/" + filename);
             folderCounts.forget(path);
             return true;
+        } catch (WorkspaceRefusedException e) {
+            EventLogger.warn(LOG_CATEGORY, agentName, null, "%s was not written: %s".formatted(filename, e.getMessage()));
         } catch (SecurityException e) {
             EventLogger.warn(LOG_CATEGORY, "Path traversal blocked for %s/%s: %s"
                     .formatted(agentName, filename, e.getMessage()));

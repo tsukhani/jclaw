@@ -1,6 +1,8 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
+import models.Conversation;
+import models.MessageAttachment;
 import models.MessageRole;
 import models.ScrapeJob;
 import org.junit.jupiter.api.AfterEach;
@@ -28,6 +30,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * What the pages show for an agent whose workspace JClaw refuses to open (JF-1568): each route that needs one of its files
@@ -125,6 +128,46 @@ class ApiLinkedWorkspaceTest extends FunctionalTest {
 
         assertEquals(before, LinkedWorkspaceFixture.filesIn(behind));
         assertEquals("jf1568-key\n", Files.readString(behind.resolve("key.txt")));
+    }
+
+    /** An app's own file, which its page asks for by the app's name. */
+    @Test
+    void aFileAnAppsAgentMadeAnswersTheReason() {
+        var slug = "jclaw-test-jf1568";
+        var file = Tx.run(() -> {
+            Agent agent = Agent.findById(id);
+            var message = ConversationService.appendAssistantMessage(ConversationService.create(agent, "app", slug),
+                    "your file", null);
+            var made = new MessageAttachment();
+            made.message = message;
+            made.uuid = UUID.randomUUID().toString();
+            made.originalFilename = "report.pdf";
+            made.mimeType = "application/pdf";
+            made.kind = MessageAttachment.KIND_FILE;
+            made.sizeBytes = 3L;
+            made.generated = true;
+            made.storagePath = AGENT + "/attachments/" + message.conversation.id + "/report.pdf";
+            made.save();
+            return made.uuid;
+        });
+
+        assertAnswersTheReason("GET app file", GET("/api/apps/" + slug + "/files/" + file));
+    }
+
+    /** Its files stay with whoever they belong to: the other agent may have a conversation of the same number. */
+    @Test
+    void aConversationIsDeletedAndNoFileBehindTheLinkGoesWithIt() throws IOException {
+        Long conversation = Tx.run(() -> {
+            MessageAttachment picture = MessageAttachment.find("uuid = ?1", attachment).first();
+            return picture.message.conversation.id;
+        });
+        Files.writeString(Files.createDirectories(behind.resolve("attachments/" + conversation)).resolve("theirs.png"), "x");
+        var before = LinkedWorkspaceFixture.filesIn(behind);
+
+        assertIsOk(DELETE("/api/conversations/" + conversation));
+
+        assertNull(Tx.run(() -> Conversation.findById(conversation)));
+        assertEquals(before, LinkedWorkspaceFixture.filesIn(behind));
     }
 
     @Test

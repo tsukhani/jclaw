@@ -14,7 +14,6 @@ import services.videogen.VideoGenerationRouter;
 import services.videogen.VideoGenerationService.VideoGenRequest;
 import utils.JsonArgs;
 import utils.ToolErrorTemplates;
-import utils.WorkspacePathGuard;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -138,7 +137,7 @@ public class GenerateVideoTool implements ToolRegistry.Tool {
         if (saveTo != null && !saveTo.isBlank()) {
             Path saveTarget;
             try {
-                saveTarget = WorkspacePathGuard.acquireContained(workspace, saveTo.trim());
+                saveTarget = WorkspaceFiles.acquireInWorkspace(workspace, saveTo.trim());
             } catch (SecurityException _) {
                 return ToolRegistry.ToolResult.text(
                         "Error: '" + saveTo + "' resolves outside the agent workspace.");

@@ -3,6 +3,7 @@ package channels;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
 import services.EventLogger;
+import services.WorkspaceFiles;
 import utils.WorkspacePathGuard;
 
 import java.io.File;
@@ -421,6 +422,10 @@ public final class TelegramOutboundPlanner {
                 return null;
             }
             return file;
+        } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+            EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE,
+                    "File not delivered: %s: %s".formatted(relativePath, e.getMessage()));
+            return null;
         } catch (SecurityException _) {
             EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE,
                     "File delivery rejected (path traversal): %s".formatted(relativePath));

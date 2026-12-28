@@ -2,12 +2,12 @@ package tools;
 
 import agents.SkillLoader;
 import agents.ToolResultPruner;
+import org.jspecify.annotations.Nullable;
+import services.HeldFiles;
 import tools.FsSupport.FsOutcome;
-import utils.NoFollowWrite;
 import utils.ToolErrorTemplates;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 
@@ -23,7 +23,7 @@ final class FsWriter {
 
     static FsOutcome writeFile(Path path, String content) {
         try {
-            Files.createDirectories(path.getParent());
+            HeldFiles.makeFolderFor(path);
 
             // Deterministic version handling for skill definitions: any write to
             // workspace/{agent}/skills/{skill-name}/SKILL.md is routed through
@@ -32,8 +32,9 @@ final class FsWriter {
             String finalContent = content;
             String versionNote = "";
             if (isSkillDefinitionFile(path)) {
-                var previousInfo = Files.exists(path) ? SkillLoader.parseSkillFile(path) : null;
-                finalContent = SkillLoader.finalizeSkillMdWrite(path, content);
+                var previous = textBefore(path);
+                var previousInfo = previous == null ? null : SkillLoader.parseSkillText(previous, path);
+                finalContent = SkillLoader.finalizeSkillMd(previous, content);
                 var newInfo = SkillLoader.parseSkillContent(finalContent, path);
                 if (newInfo != null) {
                     if (previousInfo == null) {
@@ -48,11 +49,20 @@ final class FsWriter {
                 versionNote += sizeWarning(finalContent);
             }
 
-            NoFollowWrite.writeString(path, finalContent);
+            HeldFiles.write(path, finalContent);
             return FsOutcome.ok("File written successfully: " + path.getFileName() + versionNote);
         } catch (IOException e) {
             return FsOutcome.fail(ToolErrorTemplates.fsIoFailure(
                     "Writing the file failed: %s".formatted(e.getMessage())));
+        }
+    }
+
+    /** The text a write replaces, or null where there is none that can be read. */
+    private static @Nullable String textBefore(Path path) {
+        try {
+            return HeldFiles.readString(path);
+        } catch (IOException _) {
+            return null;
         }
     }
 
@@ -79,14 +89,13 @@ final class FsWriter {
             if (isSkillDefinitionFile(path)) {
                 return FsOutcome.fail(ToolErrorTemplates.fsAppendUnsupported());
             }
-            Files.createDirectories(path.getParent());
-            if (Files.exists(path)) {
-                NoFollowWrite.append(path, content);
-                long size = Files.size(path);
+            HeldFiles.makeFolderFor(path);
+            if (HeldFiles.attributes(path) != null) {
+                long size = HeldFiles.append(path, content);
                 return FsOutcome.ok("Appended %d chars to %s (total %d bytes)"
                         .formatted(content.length(), path.getFileName(), size));
             }
-            NoFollowWrite.writeString(path, content);
+            HeldFiles.write(path, content);
             return FsOutcome.ok("File created (appendFile on missing file): " + path.getFileName()
                     + " (" + content.length() + " chars)");
         } catch (IOException e) {

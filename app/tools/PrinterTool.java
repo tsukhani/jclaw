@@ -286,7 +286,7 @@ public class PrinterTool implements ToolRegistry.Tool {
         String jobName;
         if (path != null) {
             var root = WorkspaceFiles.workspacePath(agent.name);
-            var resolved = WorkspacePathGuard.resolveContained(root, path);
+            var resolved = WorkspaceFiles.resolveInWorkspace(root, path);
             if (resolved == null) {
                 return "Error: '" + path + "' resolves outside the agent workspace.";
             }

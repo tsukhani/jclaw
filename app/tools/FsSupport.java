@@ -1,11 +1,11 @@
 package tools;
 
 import org.jspecify.annotations.Nullable;
+import services.HeldFiles;
 import utils.ErrorTemplate;
 import utils.ToolErrorTemplates;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
@@ -83,23 +83,17 @@ final class FsSupport {
      * full content. Returns the content, or the template for the failure.
      */
     static LoadedFile loadEditableFile(Path target) {
-        if (!Files.exists(target)) {
-            return LoadedFile.err(ToolErrorTemplates.fsNotFound(String.valueOf(target.getFileName())));
-        }
-        long size;
         try {
-            size = Files.size(target);
-        } catch (IOException e) {
-            return LoadedFile.err(ToolErrorTemplates.fsIoFailure(
-                    "Reading the file's size failed: %s".formatted(e.getMessage())));
-        }
-        if (size > MAX_FILE_READ_BYTES) {
-            return LoadedFile.err(ToolErrorTemplates.fsTooLarge(
-                    "File exceeds edit size limit (%d bytes). File size: %d bytes."
-                            .formatted(MAX_FILE_READ_BYTES, size)));
-        }
-        try {
-            return LoadedFile.ok(Files.readString(target));
+            var file = HeldFiles.attributes(target);
+            if (file == null) {
+                return LoadedFile.err(ToolErrorTemplates.fsNotFound(String.valueOf(target.getFileName())));
+            }
+            if (file.size() > MAX_FILE_READ_BYTES) {
+                return LoadedFile.err(ToolErrorTemplates.fsTooLarge(
+                        "File exceeds edit size limit (%d bytes). File size: %d bytes."
+                                .formatted(MAX_FILE_READ_BYTES, file.size())));
+            }
+            return LoadedFile.ok(HeldFiles.readString(target));
         } catch (IOException e) {
             return LoadedFile.err(ToolErrorTemplates.fsIoFailure(
                     "Reading the file failed: %s".formatted(e.getMessage())));

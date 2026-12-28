@@ -18,10 +18,10 @@ import services.AttachmentService;
 import services.ConversationService;
 import services.Tx;
 import services.UploadStaging;
+import services.WorkspaceFiles;
 import utils.ApiErrorTemplates;
 import utils.ApiResponses;
 import utils.GsonHolder;
-import utils.WorkspacePathGuard;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -166,7 +166,7 @@ public class ApiAppInvokeController extends Controller {
         var workspace = AgentService.workspacePath(agentName);
         Path path;
         try {
-            path = WorkspacePathGuard.acquireContained(workspace, relPath);
+            path = WorkspaceFiles.acquireInWorkspace(workspace, relPath);
         } catch (SecurityException _) {
             forbidden();
             return; // javac definite-assignment: path is unassigned on this catch path

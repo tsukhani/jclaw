@@ -174,7 +174,8 @@ scheduler, so the test reads the waits and runs a retry itself, through `HeldBot
 a retry that fails asks for the next one on a thread of its own).
 `WorkspaceFiles.failPersonaWritesForTest` makes the next persona files a workspace write reaches fail with an I/O
 error, so a test sees a create whose own write fails after its folder exists (JF-1216; a process-global setter, listed
-since no hook in `app/` calls it).
+since no hook in `app/` calls it). `WorkspaceFiles.callWithPathHooksForTest` runs one hook before each path is looked up in
+a workspace already judged and one once it is, so a test puts a link in the workspace's place in between (JF-1568).
 `TaskExecutor.callWithRunCheckHooksForTest` runs one hook in a task fire once its run is open, before a delete can find
 the fire, and one ahead of the fire's read of whether that run is still there, so a test deletes the task in between or
 fails the read. `TaskWriteService.failFireChecksForTest` fails in the database each read of which fires a delete left

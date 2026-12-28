@@ -14,6 +14,7 @@ import services.AttachmentService;
 import services.Tx;
 import services.UploadLimits;
 import services.UploadStaging;
+import services.WorkspaceFiles;
 import utils.WorkspacePathGuard;
 
 import java.io.IOException;
@@ -158,7 +159,7 @@ final class SubagentAttachments {
         }
         var workspace = AgentService.workspacePath(spawner.name);
         try {
-            var file = WorkspacePathGuard.acquireContained(workspace, path);
+            var file = WorkspaceFiles.acquireInWorkspace(workspace, path);
             return file(spawner, file, String.valueOf(file.getFileName()), "there is no such file in your workspace");
         } catch (SecurityException | InvalidPathException _) {
             return Source.none("it is not a path of a file of its own inside your workspace");

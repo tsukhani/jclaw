@@ -292,8 +292,8 @@ a hidden folder works, one in a home folder reached through a link too, and so d
 workspace: a hidden folder that holds both, as the workspaces folder does for a custom agent, already held the workspace as
 written.
 
-**JClaw opens no file for an agent in the folder its shell is refused in (JF-1568).** `WorkspaceFiles.workspacePath`, which
-every reader and writer of an agent's files goes through, asks `HarnessSandbox.workspaceFilesRejection`, the same judgment,
+**JClaw refuses an agent's files where it refuses its shell (JF-1568).** `WorkspaceFiles.workspacePath`, which every reader
+and writer of an agent's files goes through, asks `HarnessSandbox.workspaceFilesRejection`, the same judgment,
 and throws `WorkspaceRefusedException` with the reason. The Main Agent is judged by the folders a confined run may not open
 and by the other agents' workspaces under `shell.sandbox`, and without it by JClaw's secret folders alone, since its shell may
 then write in every agent's workspace. `untrusted` counts as on, whoever asks: a guest's download, prompt or queued scrape
@@ -301,7 +301,8 @@ job is work outside a tool call, where nothing says for whom it is, so an origin
 A trusted turn's shell still runs there, and may stop what it started. What a caller does with a refusal:
 
 - A tool answers `fs_workspace_linked`, rendered in one place (`ToolRegistry.executeRich`), which also asks for the path of a
-  result with files to keep, since the turn saves those as it commits the call.
+  result with files to keep, since the turn saves those as it commits the call. `web_fetch` and `web_scrape` do their work
+  without the workspace, so they answer that the page or the crawl was not saved, and why.
 - An `/api` route answers 409 `workspace_refused` with the reason (`AuthCheck.workspaceRefused`) and its transaction rolls
   back, so a create or a change of type at such a workspace changes nothing. The agent still lists, and is renamed and
   deleted as any other.
@@ -317,7 +318,16 @@ workspace holds is asked only after `workspacePath` (`WorkspaceFiles.readIn`) or
 no link costs about 10 µs more and no query. A linked one costs 2 to 5 ms and one query each time it is asked for. A turn's
 prompt asks twice, once for the persona files and once for the skills: about 0.1 ms, or 6 to 8 ms where it is linked (5 and
 50 agents, on a busy Mac).
-`LinkedWorkspaceFilesTest`, `LinkedWorkspaceTurnTest` and `ApiLinkedWorkspaceTest` hold these.
+
+A path in a workspace that was judged comes from `WorkspaceFiles.acquireInWorkspace`, which refuses one that no longer lies
+in the folder judged. The `filesystem` tool, `skill_read` and `WorkspaceFiles`' reads and writes of a text (the prompt's, the
+agent's page's, a saved page's) then open it through `HeldFiles`: every folder on the way, from the first one JClaw's user
+could change, is opened by its name in the one above and held, and a link there fails the call. On a Mac, 15
+folders below the home folder, a read of a file costs about 1.2 ms that way in place of 0.02 ms and a write 0.7 ms in place
+of 0.06 ms; on Linux 0.08 and 0.04 ms.
+`LinkedWorkspaceFilesTest`, `LinkedWorkspaceSwapTest`, `LinkedWorkspaceTurnTest`, `LinkedWorkspaceToolsTest`,
+`ApiLinkedWorkspaceTest` and `HeldFilesTest` hold these. No test starts an MCP server or an approved edit run for an agent
+whose workspace is refused.
 
 **A rename and a delete act on the agent's own entry in the workspaces folder (JF-1609)**, its folder or the link there
 (`WorkspaceFiles.workspaceEntry`). A link goes alone, wherever it leads, nowhere included. A renamed one leads where it did.

@@ -30,7 +30,6 @@ import utils.ApiResponses;
 import utils.HttpKeys;
 import utils.JsonArgs;
 import utils.ServedFiles;
-import utils.WorkspacePathGuard;
 
 import java.io.BufferedOutputStream;
 import java.io.IOException;
@@ -1026,7 +1025,7 @@ public class ApiAgentsController extends Controller {
     private static Path acquireWorkspaceTarget(String agentName, String relative) {
         var workspace = AgentService.workspacePath(agentName);
         try {
-            return WorkspacePathGuard.acquireContained(workspace, relative);
+            return WorkspaceFiles.acquireInWorkspace(workspace, relative);
         }
         catch (SecurityException _) {
             forbidden();

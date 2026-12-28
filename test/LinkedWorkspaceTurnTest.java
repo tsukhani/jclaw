@@ -36,17 +36,28 @@ import services.EventLogger;
 import services.PersonaFileApprovals;
 import services.Tx;
 import services.WorkspaceFiles;
+import services.voice.SpeechEngines;
+import services.voice.VoiceTurnSpeaker;
 import slash.Commands;
+import tools.HarnessSandbox;
+import tools.ShellExecTool;
+import utils.AppClock;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -109,7 +120,8 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
         ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:" + llmServer.getAddress().getPort());
         ConfigService.set("provider." + provider + ".apiKey", "sk-test");
         ConfigService.set("provider." + provider + ".models", """
-                [{"id":"test-model","name":"Test","contextWindow":100000,"maxTokens":4096,"supportsVision":true}]""");
+                [{"id":"test-model","name":"Test","contextWindow":100000,"maxTokens":4096,"supportsVision":true,
+                  "supportsAudio":true,"supportsVideo":true}]""");
         ProviderRegistry.refresh();
     }
 
@@ -171,6 +183,28 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
         assertFalse(prompt.contains("their-skill"), prompt);
         var result = lastOf(requests.getLast()).get("content").getAsString();
         assertTrue(result.startsWith("Error: " + reason + ".\n"), result);
+    }
+
+    /** One the model hears and one it watches, each of an earlier message. */
+    @Test
+    void theTurnAnswersWithoutAnEarlierRecordingAndClip() throws Exception {
+        var conversation = ConversationService.create(agent, "web", "admin");
+        var message = ConversationService.appendMessage(conversation, MessageRole.USER, "listen, then watch", null, null, null);
+        AttachmentService.persistGeneratedAttachment(agent, message, new byte[] {4, 5, 6}, "audio/mpeg", null, "said.mp3");
+        AttachmentService.persistGeneratedAttachment(agent, message, new byte[] {7, 8, 9}, "video/mp4", null, "seen.mp4");
+        assertTrue(VisionAudioAssembler.userMessageFor(message, true, true).content().toString().contains("input_audio"),
+                "the model is sent the recording while the workspace opens");
+        linked();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        assertEquals("done", answerTo(agent, conversation));
+
+        var earlier = requests.getFirst().getAsJsonArray("messages").get(1).toString();
+        assertTrue(earlier.contains("listen, then watch"), earlier);
+        assertTrue(earlier.contains("could not be interpreted"), earlier);
+        assertFalse(earlier.contains("input_audio"), earlier);
+        assertFalse(earlier.contains("video_url"), earlier);
     }
 
     @Test
@@ -277,6 +311,30 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
         assertEquals(before, LinkedWorkspaceFixture.filesIn(behind));
     }
 
+    /** Its bytes come over the session itself, so only the save is left to fail. */
+    @Test
+    void aFileOfALinkedWhatsAppIsNotSavedAndTheLogSaysWhy() throws Exception {
+        var stage = WhatsAppMediaDownloader.class.getDeclaredMethod("stage", byte[].class,
+                WhatsAppInboundMessage.PendingMedia.class, String.class);
+        stage.setAccessible(true);
+        var reason = linked();
+        var before = LinkedWorkspaceFixture.filesIn(behind);
+        var picture = new WhatsAppInboundMessage.PendingMedia("WA1", "image/jpeg", 3L, null, false);
+        var staged = new AtomicReference<Object>();
+
+        var logged = EventLogger.captureForTest(() -> {
+            try {
+                staged.set(stage.invoke(null, PNG, picture, AGENT));
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        });
+
+        assertNull(staged.get());
+        assertEquals(List.of("Failed to stage WhatsApp-Web media WA1: " + reason), warnings(logged));
+        assertEquals(before, LinkedWorkspaceFixture.filesIn(behind));
+    }
+
     @Test
     void aPictureOfAnEarlierMessageIsLeftOutAndItsTextIsKept() throws IOException {
         var picture = pictureIn(ConversationService.create(agent, "web", "admin"), agent);
@@ -288,16 +346,38 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
         assertFalse(parts.contains("image_url"), parts);
     }
 
-    /** What was said is then transcribed for the model, as for one that hears no audio. */
+    /** The overlay hears back what the recording was made into, and the turn goes to the model with that. */
     @Test
-    void whatIsSaidInVoiceModeIsNotSavedAndTheSessionGoesOn() throws Exception {
+    void whatIsSaidInVoiceModeIsNotSavedAndGoesToTheModelAsText() throws Exception {
         linked();
         var before = LinkedWorkspaceFixture.filesIn(behind);
-        var stage = VoiceController.class.getDeclaredMethod("stageVoiceAudio", Agent.class, byte[].class);
-        stage.setAccessible(true);
+        var resolve = VoiceController.class.getDeclaredMethod("resolveInput", Agent.class, SpeechEngines.Transcriber.class,
+                byte[].class, boolean.class, AtomicBoolean.class, int.class, VoiceTurnSpeaker.Sink.class);
+        resolve.setAccessible(true);
+        var frames = new ArrayList<Map<String, Object>>();
+        SpeechEngines.Transcriber transcriber = wav -> "what time is it, asked in %d byte".formatted(wav.length);
 
-        assertNull(stage.invoke(null, agent, new byte[] {1}));
+        var input = (Optional<?>) resolve.invoke(null, agent, transcriber, new byte[] {1}, true, new AtomicBoolean(), 7,
+                sinkInto(frames));
+
+        var heard = Map.<String, Object>of("type", "transcript", "turn", 7, "text", "what time is it, asked in 1 byte");
+        assertEquals(List.of(heard), frames);
+        assertEquals("what time is it, asked in 1 byte", partOf(input.orElseThrow(), "userMessage"));
+        assertEquals(List.of(), partOf(input.orElseThrow(), "attachments"));
         assertEquals(before, LinkedWorkspaceFixture.filesIn(behind));
+    }
+
+    private static Object partOf(Object input, String name) throws ReflectiveOperationException {
+        var part = input.getClass().getDeclaredMethod(name);
+        part.setAccessible(true);
+        return part.invoke(input);
+    }
+
+    private static VoiceTurnSpeaker.Sink sinkInto(List<Map<String, Object>> frames) {
+        return new VoiceTurnSpeaker.Sink() {
+            @Override public boolean isOpen() { return true; }
+            @Override public void send(Map<String, Object> frame) { frames.add(frame); }
+        };
     }
 
     /** The turn saves a generated file as it commits the call, so the refusal has to come before that. */
@@ -335,13 +415,29 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
 
     /** The list and the sweep go over every agent, so neither may stop at this one. */
     @Test
-    void theBackgroundCommandsOfEveryAgentAreStillListedAndSwept() throws IOException {
+    void whatAnotherAgentLeftRunningIsStillListedAndSwept() throws IOException {
+        HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+        ConfigService.set("shell.allowlist", "echo,sleep");
+        var third = LinkedWorkspaceFixture.custom("jf1568-third");
+        ShellExecTool.callWithSentinelGraceForTest(Duration.ofMillis(50), () -> ToolContext.withScope(1L, null,
+                () -> new ShellExecTool().execute("{\"command\":\"sleep 4790 & echo started\"}", third)));
         linked();
-        var agents = List.of(agent, Agent.findByName(OTHER));
+        var agents = List.of(agent, third);
+        try {
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("jf1568-third"), namesOfRunning(agents)));
 
-        assertEquals(behind, BackgroundProcesses.workspaceOf(AGENT));
-        assertEquals(List.of(), BackgroundProcesses.list(agents));
-        assertDoesNotThrow(() -> BackgroundProcesses.sweep(agents));
+            var later = AppClock.now().plus(Duration.ofDays(2));
+            AppClock.runWith(Clock.fixed(later, ZoneOffset.UTC), () -> BackgroundProcesses.sweep(agents));
+
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(), namesOfRunning(agents)));
+        } finally {
+            BackgroundProcesses.stopAll(BackgroundProcesses.workspaceOf(third.name));
+        }
+    }
+
+    private static List<String> namesOfRunning(List<Agent> agents) {
+        return BackgroundProcesses.list(agents).stream().filter(entry -> entry.command().endsWith("sleep 4790"))
+                .map(BackgroundProcesses.Entry::agentName).toList();
     }
 
     /** Before each start of JClaw the Main Agent's folder is filled in, and a refusal there must not stop the start. */

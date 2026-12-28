@@ -3,6 +3,7 @@ package tools;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
+import services.HeldFiles;
 import tools.FsSupport.EditResult;
 import tools.FsSupport.FsOutcome;
 import tools.UnifiedPatchParser.FileOp;
@@ -10,7 +11,6 @@ import tools.UnifiedPatchParser.PatchChunk;
 import tools.UnifiedPatchParser.PatchLine;
 import tools.UnifiedPatchParser.PatchParseException;
 import utils.ErrorTemplate;
-import utils.NoFollowWrite;
 import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
 
@@ -188,7 +188,7 @@ final class FsPatchApplier {
                     yield PlannedOp.err("op #%d Delete File '%s' failed — file does not exist".formatted(opIndex, path));
                 }
                 try {
-                    yield PlannedOp.ok(new OpPlan(r, null, Files.readString(r.target)));
+                    yield PlannedOp.ok(new OpPlan(r, null, HeldFiles.readString(r.target)));
                 } catch (IOException e) {
                     yield PlannedOp.err("op #%d Delete File '%s' snapshot failed — %s".formatted(opIndex, path, e.getMessage()));
                 }
@@ -199,7 +199,7 @@ final class FsPatchApplier {
                 }
                 String snapshot;
                 try {
-                    snapshot = Files.readString(r.target);
+                    snapshot = HeldFiles.readString(r.target);
                 } catch (IOException e) {
                     yield PlannedOp.err("op #%d Update File '%s' read failed — %s".formatted(opIndex, upd.path(), e.getMessage()));
                 }
@@ -236,7 +236,7 @@ final class FsPatchApplier {
 
     private static @Nullable String applyDeleteOp(ResolvedOp r, OpPlan plan, List<CommittedOp> committed, String path) {
         try {
-            Files.deleteIfExists(r.target);
+            HeldFiles.deleteIfExists(r.target);
             committed.add(new CommittedOp.Deleted(r.target, plan.snapshot()));
             return null;
         } catch (IOException e) {
@@ -262,7 +262,7 @@ final class FsPatchApplier {
         }
         committed.add(new CommittedOp.Added(moveTarget));
         try {
-            Files.deleteIfExists(r.target);
+            HeldFiles.deleteIfExists(r.target);
             committed.add(new CommittedOp.Deleted(r.target, plan.snapshot()));
             return null;
         } catch (IOException e) {
@@ -294,9 +294,9 @@ final class FsPatchApplier {
         for (var c : committed.reversed()) {
             try {
                 switch (c) {
-                    case CommittedOp.Added(var path) -> Files.deleteIfExists(path);
-                    case CommittedOp.Updated(var path, var preSnapshot) -> NoFollowWrite.writeString(path, preSnapshot);
-                    case CommittedOp.Deleted(var path, var preSnapshot) -> NoFollowWrite.writeString(path, preSnapshot);
+                    case CommittedOp.Added(var path) -> HeldFiles.deleteIfExists(path);
+                    case CommittedOp.Updated(var path, var preSnapshot) -> HeldFiles.write(path, preSnapshot);
+                    case CommittedOp.Deleted(var path, var preSnapshot) -> HeldFiles.write(path, preSnapshot);
                 }
             } catch (IOException _) {
                 // swallow — best effort.

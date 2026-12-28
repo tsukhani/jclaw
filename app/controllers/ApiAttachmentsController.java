@@ -11,10 +11,10 @@ import play.mvc.With;
 import services.AgentService;
 import services.AttachmentService;
 import services.ConversationService;
+import services.WorkspaceFiles;
 import utils.ApiResponses;
 import utils.HttpKeys;
 import utils.ServedFiles;
-import utils.WorkspacePathGuard;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -65,7 +65,7 @@ public class ApiAttachmentsController extends Controller {
         var workspace = AgentService.workspacePath(agentName);
         Path path;
         try {
-            path = WorkspacePathGuard.acquireContained(workspace, relPath);
+            path = WorkspaceFiles.acquireInWorkspace(workspace, relPath);
         } catch (SecurityException _) {
             forbidden();
             return;  // javac definite-assignment: path is unassigned on this catch path

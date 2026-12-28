@@ -7,10 +7,10 @@ import com.google.gson.JsonParser;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
-import utils.WorkspacePathGuard;
+import services.HeldFiles;
+import services.WorkspaceFiles;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -118,14 +118,14 @@ public class SkillReadTool implements ToolRegistry.Tool {
         String content;
         try {
             var workspace = AgentService.workspacePath(agent.name);
-            var path = WorkspacePathGuard.acquireContained(workspace, skill.location().toString());
+            var path = WorkspaceFiles.acquireInWorkspace(workspace, skill.location().toString());
             // A SKILL.md linked to another workspace file passes the guard, and the folder is still listed by name.
-            var folder = WorkspacePathGuard.acquireContained(workspace,
+            var folder = WorkspaceFiles.acquireInWorkspace(workspace,
                     Objects.requireNonNull(skill.location().getParent(), "a listed skill is <folder>/SKILL.md").toString());
             if (!path.equals(folder.resolve("SKILL.md"))) {
                 return "Error: skill '%s' cannot be read: its SKILL.md is a link to another file.".formatted(name);
             }
-            content = Files.readString(path);
+            content = HeldFiles.readString(path);
         } catch (SecurityException e) {
             return "Error: skill '%s' cannot be read: %s".formatted(name, e.getMessage());
         } catch (IOException e) {

@@ -27,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
@@ -706,18 +707,21 @@ public class SkillLoader {
     private static final Pattern MCP_SERVERS_INLINE_LIST = Pattern.compile("^mcp_servers:\\s*\\[(.*?)\\]\\s*$", Pattern.MULTILINE);
     private static final Pattern MCP_SERVERS_BLOCK_LIST = Pattern.compile("^mcp_servers:\\s*\\n((?:\\s*-\\s*.*\\n?)++)", Pattern.MULTILINE);
 
-    // Every caller resolves SKILL.md under a skill directory, so getParent() is never null.
-    @SuppressWarnings("NullAway")
     public static @Nullable SkillInfo parseSkillFile(Path path) {
         try {
-            var content = Files.readString(path);
-            var info = parseSkillContent(content, path);
-            if (info != null) return info;
-            // Fallback: use directory name
-            return new SkillInfo(path.getParent().getFileName().toString(), "", path, List.of(), false, DEFAULT_SKILL_VERSION);
+            return parseSkillText(Files.readString(path), path);
         } catch (IOException _) {
             return null;
         }
+    }
+
+    /** What {@link #parseSkillFile} makes of {@code path} where it holds {@code content}. */
+    public static SkillInfo parseSkillText(String content, Path path) {
+        var info = parseSkillContent(content, path);
+        if (info != null) return info;
+        // Fallback: use directory name
+        var folder = Objects.requireNonNull(path.getParent(), "every caller resolves SKILL.md under a skill directory");
+        return new SkillInfo(folder.getFileName().toString(), "", path, List.of(), false, DEFAULT_SKILL_VERSION);
     }
 
     /**
@@ -922,6 +926,11 @@ public class SkillLoader {
     /** Delegates to {@link SkillVersionManager}. */
     public static String finalizeSkillMdWrite(Path targetPath, @Nullable String newContent) {
         return SkillVersionManager.finalizeSkillMdWrite(targetPath, newContent);
+    }
+
+    /** Delegates to {@link SkillVersionManager}. */
+    public static String finalizeSkillMd(@Nullable String oldContent, @Nullable String newContent) {
+        return SkillVersionManager.finalizeSkillMd(oldContent, newContent);
     }
 
     public record FrontmatterSplit(@Nullable String frontmatter, @Nullable String body) {}

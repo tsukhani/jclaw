@@ -1,5 +1,6 @@
 package tools;
 
+import services.HeldFiles;
 import tools.FsSupport.FsOutcome;
 import utils.ToolErrorTemplates;
 
@@ -17,15 +18,16 @@ final class FsReader {
 
     static FsOutcome readFile(Path path) {
         try {
-            if (!Files.exists(path)) {
+            var file = HeldFiles.attributes(path);
+            if (file == null) {
                 return FsOutcome.fail(ToolErrorTemplates.fsNotFound(String.valueOf(path.getFileName())));
             }
-            if (Files.size(path) > FsSupport.MAX_FILE_READ_BYTES) {
+            if (file.size() > FsSupport.MAX_FILE_READ_BYTES) {
                 return FsOutcome.fail(ToolErrorTemplates.fsTooLarge(
                         "File exceeds read limit (%d bytes). File size: %d bytes."
-                                .formatted(FsSupport.MAX_FILE_READ_BYTES, Files.size(path))));
+                                .formatted(FsSupport.MAX_FILE_READ_BYTES, file.size())));
             }
-            return FsOutcome.ok(Files.readString(path));
+            return FsOutcome.ok(HeldFiles.readString(path));
         } catch (IOException e) {
             return FsOutcome.fail(ToolErrorTemplates.fsIoFailure(
                     "Reading the file failed: %s".formatted(e.getMessage())));
@@ -37,13 +39,9 @@ final class FsReader {
             if (!Files.isDirectory(dir)) {
                 return FsOutcome.fail(ToolErrorTemplates.fsNotADirectory(String.valueOf(dir.getFileName())));
             }
-            try (var stream = Files.list(dir)) {
-                var entries = stream.map(p -> {
-                    var name = p.getFileName().toString();
-                    return Files.isDirectory(p) ? name + "/" : name;
-                }).sorted().toList();
-                return FsOutcome.ok(entries.isEmpty() ? "(empty directory)" : String.join("\n", entries));
-            }
+            var entries = HeldFiles.list(dir).stream()
+                    .map(entry -> entry.folder() ? entry.name() + "/" : entry.name()).sorted().toList();
+            return FsOutcome.ok(entries.isEmpty() ? "(empty directory)" : String.join("\n", entries));
         } catch (IOException e) {
             return FsOutcome.fail(ToolErrorTemplates.fsIoFailure(
                     "Listing the directory failed: %s".formatted(e.getMessage())));

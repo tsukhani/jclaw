@@ -28,7 +28,6 @@ app/agents/ParallelToolExecutor.java | java:S107 | ParallelToolExecutor.runToolC
 app/agents/ParallelToolExecutor.java | java:S107 | ParallelToolExecutor.runToolCallSafely | 1
 app/agents/ParallelToolExecutor.java | java:S1181 | ParallelToolExecutor.announce | 1
 app/agents/ParallelToolExecutor.java | java:S1181 | ParallelToolExecutor.runToolCallCaught | 1
-app/agents/SkillLoader.java | NullAway | SkillLoader.parseSkillFile | 1
 app/agents/StreamedCall.java | java:S107 | StreamedCall.start | 1
 app/agents/StreamedCall.java | java:S107 | StreamedCall.startAlone | 1
 app/agents/StreamingAgentRunner.java | MustBeClosed | StreamingAgentRunner.streamLlmLoop | 1

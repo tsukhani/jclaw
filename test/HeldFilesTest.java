@@ -1,0 +1,128 @@
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import play.test.UnitTest;
+import services.HeldFiles;
+import services.HeldFiles.Entry;
+
+import java.io.IOException;
+import java.nio.charset.MalformedInputException;
+import java.nio.file.FileSystemException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+class HeldFilesTest extends UnitTest {
+
+    private LinkedWorkspaceFixture links;
+    private Path folder;
+    private Path elsewhere;
+
+    @BeforeEach
+    void setup() throws IOException {
+        links = new LinkedWorkspaceFixture();
+        folder = links.folderIn("tmp/test-held-files");
+        elsewhere = links.folderIn("tmp/test-held-files");
+        Files.writeString(elsewhere.resolve("theirs.txt"), "theirs");
+    }
+
+    @AfterEach
+    void cleanUp() throws IOException {
+        links.close();
+    }
+
+    @Test
+    void aFileIsWrittenReadExtendedAndDeleted() throws IOException {
+        var file = folder.resolve("a.txt");
+
+        HeldFiles.write(file, "long first text é");
+        HeldFiles.write(file, "é");
+        assertEquals("é", HeldFiles.readString(file));
+        assertEquals(4, HeldFiles.append(file, "ab"));
+        assertEquals("éab", Files.readString(file));
+        assertEquals(4, Objects.requireNonNull(HeldFiles.attributes(file)).size());
+
+        HeldFiles.deleteIfExists(file);
+        HeldFiles.deleteIfExists(file);
+        assertNull(HeldFiles.attributes(file));
+        assertEquals(2, HeldFiles.append(file, "ab"), "append makes a missing file");
+    }
+
+    @Test
+    void whatIsNotThereIsMissingWhetherItsFolderIsOrNot() throws IOException {
+        for (var file : List.of(folder.resolve("none.txt"), folder.resolve("none/deep/none.txt"))) {
+            assertNull(HeldFiles.attributes(file));
+            assertThrows(NoSuchFileException.class, () -> HeldFiles.readString(file));
+            HeldFiles.deleteIfExists(file);
+        }
+        assertEquals(Set.of(), Set.copyOf(HeldFiles.list(folder)));
+    }
+
+    @Test
+    void theFoldersAFileNeedsAreMadeOnceAndNoDraftStays() throws IOException {
+        var file = folder.resolve("one/two/a.txt");
+
+        HeldFiles.makeFolderFor(file);
+        HeldFiles.write(file, "a");
+        HeldFiles.makeFolderFor(file);
+
+        assertEquals("a", HeldFiles.readString(file));
+        assertEquals(List.of(folder, folder.resolve("one"), folder.resolve("one/two"), file),
+                LinkedWorkspaceFixture.filesIn(folder));
+    }
+
+    @Test
+    void aLinkAtTheNameOrOnTheWayIsNeverFollowed() throws IOException {
+        var theirs = elsewhere.resolve("theirs.txt");
+        var before = LinkedWorkspaceFixture.filesIn(elsewhere);
+        var onTheWay = Files.createSymbolicLink(folder.resolve("way"), elsewhere);
+        var atTheName = Files.createSymbolicLink(folder.resolve("name.txt"), theirs);
+
+        for (var file : List.of(onTheWay.resolve("theirs.txt"), atTheName)) {
+            assertThrows(IOException.class, () -> HeldFiles.readString(file), file.toString());
+            assertThrows(IOException.class, () -> HeldFiles.write(file, "mine"), file.toString());
+            assertThrows(IOException.class, () -> HeldFiles.append(file, "mine"), file.toString());
+        }
+        var throughTheLink = onTheWay.resolve("theirs.txt");
+        assertThrows(IOException.class, () -> HeldFiles.deleteIfExists(throughTheLink));
+        assertThrows(IOException.class, () -> HeldFiles.list(onTheWay));
+        assertThrows(IOException.class, () -> HeldFiles.makeFolderFor(onTheWay.resolve("new/a.txt")));
+
+        HeldFiles.deleteIfExists(atTheName);
+        assertFalse(Files.isSymbolicLink(atTheName), "a link goes as a link");
+        assertEquals("theirs", Files.readString(theirs));
+        assertEquals(before, LinkedWorkspaceFixture.filesIn(elsewhere));
+    }
+
+    @Test
+    void aFileAnotherNameSharesIsReadAndNotWritten() throws IOException {
+        var shared = Files.createLink(folder.resolve("shared.txt"), elsewhere.resolve("theirs.txt"));
+
+        assertEquals("theirs", HeldFiles.readString(shared));
+        assertThrows(FileSystemException.class, () -> HeldFiles.write(shared, "mine"));
+        assertThrows(FileSystemException.class, () -> HeldFiles.append(shared, "mine"));
+        assertEquals("theirs", Files.readString(elsewhere.resolve("theirs.txt")));
+    }
+
+    @Test
+    void aFolderListsItsEntriesAndMarksALinkToAFolderAsOne() throws IOException {
+        Files.createDirectory(folder.resolve("sub"));
+        Files.writeString(folder.resolve("a.txt"), "a");
+        Files.createSymbolicLink(folder.resolve("to-folder"), elsewhere);
+        Files.createSymbolicLink(folder.resolve("to-nothing"), folder.resolve("gone"));
+
+        assertEquals(Set.of(new Entry("sub", true), new Entry("a.txt", false), new Entry("to-folder", true),
+                new Entry("to-nothing", false)), HeldFiles.list(folder).stream().collect(Collectors.toUnmodifiableSet()));
+    }
+
+    @Test
+    void whatIsNotTextFailsAsAnyReadOfTextDoes() throws IOException {
+        var file = Files.write(folder.resolve("bytes.bin"), new byte[] {(byte) 0xff, (byte) 0xfe});
+
+        assertThrows(MalformedInputException.class, () -> HeldFiles.readString(file));
+    }
+}

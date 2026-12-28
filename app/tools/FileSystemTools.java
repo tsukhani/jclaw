@@ -9,6 +9,7 @@ import com.google.gson.JsonParser;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import services.CredentialMask;
+import services.HeldFiles;
 import services.PersonaFileApprovals;
 import services.WorkspaceFiles;
 import tools.FsSupport.FsOutcome;
@@ -16,7 +17,6 @@ import utils.ToolErrorTemplates;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -235,7 +235,8 @@ public class FileSystemTools implements ToolRegistry.Tool {
     private static boolean addsMasks(String action, JsonObject args, Path target) {
         String before;
         try {
-            before = Files.isRegularFile(target) ? Files.readString(target) : "";
+            var file = HeldFiles.attributes(target);
+            before = file != null && file.isRegularFile() ? HeldFiles.readString(target) : "";
         } catch (IOException | UncheckedIOException _) {
             return false;
         }

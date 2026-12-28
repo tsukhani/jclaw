@@ -5,6 +5,7 @@ import mcp.LoosenedServerPrograms;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
+import services.WorkspaceFiles;
 import utils.ErrorTemplate;
 import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
@@ -74,7 +75,7 @@ final class FsPaths {
                     : TargetPath.err(Objects.requireNonNull(global.error()));
         }
         try {
-            return TargetPath.ok(workspace, WorkspacePathGuard.acquireContained(workspace, path));
+            return TargetPath.ok(workspace, WorkspaceFiles.acquireInWorkspace(workspace, path));
         } catch (SecurityException e) {
             return TargetPath.err(ToolErrorTemplates.fsPathRefused(e.getMessage()));
         }

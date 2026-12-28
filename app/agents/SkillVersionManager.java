@@ -118,27 +118,25 @@ public final class SkillVersionManager {
      * if missing. See {@link SkillLoader#finalizeSkillMdWrite} for full contract.
      */
     public static String finalizeSkillMdWrite(Path targetPath, @Nullable String newContent) {
-        if (newContent == null) newContent = "";
         try {
-            var llmVersion = extractExplicitVersion(newContent);
-
-            if (!Files.exists(targetPath)) {
-                var resolved = resolveVersion(llmVersion, INITIAL_VERSION);
-                return ensureVersionInFrontmatter(newContent, resolved);
-            }
-
-            var oldContent = Files.readString(targetPath);
-            var oldInfo = parseFrontmatterStringForVersion(oldContent);
-            var oldVersion = oldInfo[0];
-
-            var autoVersion = contentDiffersIgnoringVersion(oldContent, newContent)
-                    ? bumpPatch(oldVersion)
-                    : oldVersion;
-            var resolved = resolveVersion(llmVersion, autoVersion);
-            return ensureVersionInFrontmatter(newContent, resolved);
+            return finalizeSkillMd(Files.exists(targetPath) ? Files.readString(targetPath) : null, newContent);
         } catch (IOException _) {
-            return newContent;
+            return newContent == null ? "" : newContent;
         }
+    }
+
+    /** {@link #finalizeSkillMdWrite} over a file that holds {@code oldContent}, or over none where that is null. */
+    public static String finalizeSkillMd(@Nullable String oldContent, @Nullable String newContent) {
+        if (newContent == null) newContent = "";
+        var llmVersion = extractExplicitVersion(newContent);
+        if (oldContent == null) {
+            return ensureVersionInFrontmatter(newContent, resolveVersion(llmVersion, INITIAL_VERSION));
+        }
+        var oldVersion = parseFrontmatterStringForVersion(oldContent)[0];
+        var autoVersion = contentDiffersIgnoringVersion(oldContent, newContent)
+                ? bumpPatch(oldVersion)
+                : oldVersion;
+        return ensureVersionInFrontmatter(newContent, resolveVersion(llmVersion, autoVersion));
     }
 
     /**

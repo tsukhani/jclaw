@@ -43,7 +43,8 @@ public final class NoFollowWrite {
                 StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
     }
 
-    private static void refuseSharedFile(Path file) throws IOException {
+    /** @throws FileSystemException where {@code file} is a regular file that another name shares */
+    public static void refuseSharedFile(Path file) throws IOException {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return;
         try {
             if (Files.getAttribute(file, "unix:nlink", LinkOption.NOFOLLOW_LINKS) instanceof Number n && n.intValue() > 1) {
