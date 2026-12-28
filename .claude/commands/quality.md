@@ -1,23 +1,23 @@
 ---
 name: quality
-description: "Source-quality sweep of app/ in an isolated worktree: comments, American spelling, dead code, Java 25 idiom (test/ too), imports, unused dependencies, dead config keys. Behavior-preserving and tested; confirms before removing code, dependencies or keys."
+description: "Source-quality sweep of app/ in an isolated worktree: comments, American spelling, dead code, Java 25 idiom (test/ too), unused dependencies, dead config keys. Behavior-preserving and tested; confirms before removing code, dependencies or keys."
 category: Quality
-tags: [quality, refactor, cleanup, dead-code, java25, modernization, imports, dependencies, comments, spelling, worktree]
-argument-hint: "[empty | comments | spelling | deadcode | modernize | imports | deps | configkeys] [path-scope]"
+tags: [quality, refactor, cleanup, dead-code, java25, modernization, dependencies, comments, spelling, worktree]
+argument-hint: "[empty | comments | spelling | deadcode | modernize | deps | configkeys] [path-scope]"
 ---
 
 **Code Quality Sweep Workflow**
 
-Run up to seven behavior-preserving cleanup passes over JClaw's production Java, and for the modernize pass its test Java too: **(1)** trim verbose/redundant comments, **(2)** normalize British spellings to American, **(3)** remove code that is *provably* dead, **(4)** modernize stale syntax to idiomatic Java 25, **(5)** replace inline fully-qualified names with imports, **(6)** remove dependencies that are *provably* unused, and **(7)** retire Config DB rows no code reads. Every pass runs in an **isolated git worktree**, is validated with `./gradlew spotlessApply && ./gradlew compileJava compileTestJava` and — for the passes that change behavior surface (spelling's identifier renames, dead code, modernization, imports, deps) — a full `./gradlew test --rerun`, and lands as its **own commit**. Nothing is pushed. Use `/usr/bin/git` for every git invocation (project convention).
+Run up to six behavior-preserving cleanup passes over JClaw's production Java, and for the modernize pass its test Java too: **(1)** trim verbose/redundant comments, **(2)** normalize British spellings to American, **(3)** remove code that is *provably* dead, **(4)** modernize stale syntax to idiomatic Java 25, **(5)** remove dependencies that are *provably* unused, and **(6)** retire Config DB rows no code reads. Every pass runs in an **isolated git worktree**, is validated with `./gradlew spotlessApply && ./gradlew compileJava compileTestJava` and — for the passes that change behavior surface (spelling's identifier renames, dead code, modernization, deps) — a full `./gradlew test --rerun`, and lands as its **own commit**. Nothing is pushed. Use `/usr/bin/git` for every git invocation (project convention).
 
 The bias throughout is **conservatism**: this codebase already scored A-/A on Clean Code and Imports & Idiom in the JCLAW-717 audit — its comments are largely intentional "why"s, its idiom is already broadly Java-25, and its deps are lean. So the job is to find the genuine residue, not to churn healthy code. **When in doubt, leave it and report it** rather than change it.
 
 **Arguments** — `$ARGUMENTS` may be:
-- *(empty)* → all seven passes in order (comments → spelling → dead code → modernize → imports → deps → config keys), scoped to `app/`, except the modernize pass, which covers `app/` and `test/`.
-- a pass word — `comments` | `spelling` | `deadcode` | `modernize` | `imports` | `deps` | `configkeys` → run only that pass.
+- *(empty)* → all six passes in order (comments → spelling → dead code → modernize → deps → config keys), scoped to `app/`, except the modernize pass, which covers `app/` and `test/`.
+- a pass word — `comments` | `spelling` | `deadcode` | `modernize` | `deps` | `configkeys` → run only that pass.
 - an optional **path scope** as the last token (e.g. `deadcode app/services`, `modernize app/tools/TaskTool.java`, or just `app/channels` to sweep that subtree). Defaults to `app/`, and to `app/` plus `test/` for the modernize pass; a path under `test/` is a scope for `modernize` alone.
 
-**Scope & the deps pass.** The comments, spelling, dead-code, modernize, and imports passes honor the path scope. The **deps pass (Phase 6) is whole-tree by nature** — it analyzes `build.gradle.kts` against usage everywhere — so it runs **only when the scope is the full production tree**: an empty/default run, or an explicit `app/` / `app`. A narrower subtree scope (`app/utils`, a single file, …) runs passes 1–5 and **skips Phase 6 with a one-line note** pointing the user at `/quality deps`. Naming the pass explicitly (`/quality deps`) always analyzes the whole tree, ignoring any trailing path. The **config keys pass (Phase 7)** is whole-tree for the same reason, and follows the same rule: `/quality configkeys` runs it, a narrower scope skips it with a one-line note.
+**Scope & the deps pass.** The comments, spelling, dead-code and modernize passes honor the path scope. The **deps pass (Phase 5) is whole-tree by nature** — it analyzes `build.gradle.kts` against usage everywhere — so it runs **only when the scope is the full production tree**: an empty/default run, or an explicit `app/` / `app`. A narrower subtree scope (`app/utils`, a single file, …) runs passes 1–4 and **skips Phase 5 with a one-line note** pointing the user at `/quality deps`. Naming the pass explicitly (`/quality deps`) always analyzes the whole tree, ignoring any trailing path. The **config keys pass (Phase 6)** is whole-tree for the same reason, and follows the same rule: `/quality configkeys` runs it, a narrower scope skips it with a one-line note.
 
 Reject anything else with a clear message; do not guess.
 
@@ -130,6 +130,7 @@ Goal: upgrade stale syntax to modern Java 25 in `app/` and `test/`, behavior-pre
     - `instanceof X x` binding to drop explicit casts; unnamed `_` for ignored bindings/catch vars.
     - **Text blocks, in `app/` and `test/` alike** (JF-1331): a multi-line literal built by concatenation or a `StringBuilder` becomes a text block, and Error Prone's `StringConcatToTextBlock` fails either tree's compile on one (JF-1431). Its fix turns `\r\n` into a bare line break, so a literal that needs the carriage return ends each line of the text block in `\r`. That check misses a literal whose source lines are not the string's own lines, which only Sonar's S6126 reports, after the landing: write it as a text block too, with a `\` at the end of each source line that is not a line of the string (JF-1436). A string with no newline stays a plain literal, which is why OpenRewrite's `UseTextBlocks` with its defaults, which converts those too, stays off.
     - **`var` only where the type is obvious** (JF-1331): where the right-hand side names the type, as a constructor call or a cast does. Error Prone's `Varifier` finds that narrow form and fails the compile on it (JF-1431). With `var`, a static factory such as `Map.of` or `List.of()` infers its type arguments without the declaration's target type, so name them on the call (`Map.<String, Object>of(…)`) where the inferred type would differ. `var` everywhere (OpenRewrite's `UseVar`, Sonar S6212) and no `var` with primitives (Error Prone's `VarWithPrimitive`) stay off: they pull in opposite directions, and each would rewrite thousands of lines that read well today (`UseVar` 2,151 sites in `app/`, `VarWithPrimitive` 676).
+    - **An inline fully-qualified type name is no work for a sweep**: Error Prone's `UnnecessarilyFullyQualified` fails either tree's compile on one an import would bind to the same type (JF-1431). Its own fix drops a type-use annotation written inside the name (`java.time.@Nullable Instant`), so import by hand and keep the annotation. What it passes over stays qualified: two types sharing a simple name in one file.
     - **No rule on `final` for locals** (JF-1331): a sweep neither adds nor removes it. It changes no behavior, and the tools disagree, so OpenRewrite's `FinalizeLocalVariables` (9,788 sites in `app/`) and Error Prone's `UnnecessaryFinal` (135) both stay off.
     - JDK helpers over hand-rolled equivalents: `Math.clamp`, `HashMap.newHashMap`, `List/Map.of`, `String.isBlank`/`strip`, Sequenced-Collection accessors (except on `JsonArray`, below), `StringBuilder.isEmpty()`.
     - **`Optional` only as a return type** (JF-1331): an internal method returns it in place of `null` (the JCLAW-705 convention), and no parameter or field holds one. An `Optional` parameter has three states (null, empty, present) where a nullable one has two. Sonar's S3553 reports a parameter, and S9404 an `Optional` of a collection, where an empty one already says none (JF-1436). No rule reports a field: the 3 in `RestartNarrator` stay.
@@ -164,7 +165,7 @@ Goal: upgrade stale syntax to modern Java 25 in `app/` and `test/`, behavior-pre
       - `AddNullMarkedToClass`: JClaw marks packages `@NullMarked` in `package-info.java`, not classes (`docs/agents/nullness.md`).
       - `RedundantNullCheck`: nullness is NullAway's ground, and a check it calls redundant is often a live guard against a caller outside NullAway's scope, the reason Sonar S2589 is off too.
       - `MissingBraces`: a brace style is formatting, not idiom.
-      - Error Prone Support's Picnic house-style checks, which no JClaw rule asks for: `StaticImport` (Phase 5 keeps the receiver at the call site), `LexicographicalAnnotationListing`, `LexicographicalAnnotationAttributeListing`, `LexicographicalPermitsListing`, `JUnitClassModifiers` (it wants package-private `final` test classes), `ConstantNaming`, `CanonicalAnnotationSyntax`, and `TimeZoneUsage`, which advises an injected `Clock` where `utils.AppClock` and `WallClockDisciplineTest` own the clock.
+      - Error Prone Support's Picnic house-style checks, which no JClaw rule asks for: `StaticImport` (the receiver stays at the call site), `LexicographicalAnnotationListing`, `LexicographicalAnnotationAttributeListing`, `LexicographicalPermitsListing`, `JUnitClassModifiers` (it wants package-private `final` test classes), `ConstantNaming`, `CanonicalAnnotationSyntax`, and `TimeZoneUsage`, which advises an injected `Clock` where `utils.AppClock` and `WallClockDisciplineTest` own the clock.
 
     Do **not**: introduce virtual threads (opt-in, config-gated — out of scope here), change public API shapes, or "modernize" purely for style where the old form is equally clear.
 14. **Run Refaster's JDK-only rules first, on a clean tree** (JF-1432): they find rewrites no compile check looks for, such as `Optional.get()` → `orElseThrow()` and `Deque.add` → `addLast`. This is a sweep and never a gate, since it adds minutes to a compile, so `build.gradle.kts` leaves the rule runner out and this init script adds it for one run. It patches the worktree's files in place, so `/usr/bin/git diff` is its report:
@@ -200,59 +201,32 @@ Goal: upgrade stale syntax to modern Java 25 in `app/` and `test/`, behavior-pre
 
 ---
 
-**Phase 5 — Tighten fully-qualified names**
-
-Goal: an inline `java.util.Map` or `@play.mvc.Util` becomes an import plus `Map` / `Util`. Purely source-level — the compiled result must be identical — so the whole risk of this pass is binding a *different* type by accident, which still compiles. Placed before the deps pass deliberately: that pass keys candidacy on imports, so converting real usage into real imports makes its evidence sharper. Since JF-1431, Error Prone's `UnnecessarilyFullyQualified` fails either compile on a qualified type name an import would bind to the same type, so this pass meets only what that check leaves; its fix drops a type-use annotation written inside the name (`java.time.@Nullable Instant`), so keep the annotation by hand.
-
-15. **Convert** an inline fully-qualified **type reference in code**: a parameter or return type (`java.util.Map<String, String>`), an annotation (`@play.mvc.Util`), a cross-package static call (`controllers.ApiAuthController.stamp(...)`), a `new` expression, a catch type. Add the import, use the simple name. `java.lang.*` needs no import at all — just drop the qualifier.
-16. **Leave these alone** — each has bitten or would:
-    - **String literals — never touch.** `TikaHolder` holds `"org.apache.tika.parser.pkg.RarParser"` for a `Class.forName` lookup, in a file that *also imports* `org.apache.tika.parser.Parser` — so a pattern that matches code will match the literal too. Shortening it makes the lookup fail silently, the parser exclusion is lost, and the warnings it suppresses come back. Same for `META-INF/services` entries, config keys, and logger/MDC names.
-    - **Comments and Javadoc** — Phase 1's territory. `{@link java.util.Map}` stays as written.
-    - **Any simple-name collision.** Two FQNs sharing a simple name in one file (`java.util.Date` / `java.sql.Date`), or one colliding with an existing import or a type in the same package. There the qualification is load-bearing: converting it changes which type binds and **may still compile**.
-    - **Deliberate cross-layer qualification.** `controllers.X` called from `services` announced a layer hop that a bare class name hides; since `UnnecessarilyFullyQualified` fails the compile (JF-1431), such a call is imported like any other.
-    - **Do not introduce static imports.** Turning `Foo.bar()` into `bar()` removes the receiver from the call site; that is a readability change, not a qualification change, and belongs to no pass here.
-17. **Present the candidate list** (file:line, the FQN, the simple name it would become, and for anything in the "leave alone" categories why it was skipped) and get a quick confirmation before editing — some of these are judgment, not mechanics.
-18. **Verify against bytecode, not only tests.** A wrong binding compiles, and an untested path will not fail the suite, so tests alone cannot clear this pass. Build before and after, then compare the disassembly with line numbers filtered — adding an import shifts every later line, so raw class-file bytes legitimately differ while the instruction stream must not:
-    ```bash
-    javap -p -c -cp build/classes/java/main <FQCN> | grep -vE 'LineNumberTable|^\s+line [0-9]+:' > /tmp/before.txt
-    # apply the edits, ./gradlew compileJava
-    javap -p -c -cp build/classes/java/main <FQCN> | grep -vE 'LineNumberTable|^\s+line [0-9]+:' > /tmp/after.txt
-    diff /tmp/before.txt /tmp/after.txt   # must be empty
-    ```
-    Any difference means the edit changed a type reference — revert that file. Then `./gradlew spotlessApply`, `./gradlew compileJava compileTestJava`, and `./gradlew test --rerun`. Commit:
-    ```
-    refactor(app): use imports instead of fully-qualified names
-    ```
-    Report the conversions by file and count, plus every FQN deliberately left and its reason.
-
----
-
-**Phase 6 — Remove dead dependencies** *(whole-tree scope only)*
+**Phase 5 — Remove dead dependencies** *(whole-tree scope only)*
 
 **Gate:** run this pass only when the scope is the full production tree — an empty/default run, or an explicit `app/` / `app` (or a direct `deps` invocation). For any **narrower subtree scope**, do not attempt a partial dependency analysis: skip the pass and report one line — *"Deps analysis is whole-tree; skipped for this subtree scope — run `/quality deps` to sweep dependencies."*
 
 Goal: remove `build.gradle.kts` dependencies **definitely** unused. This is the highest-risk pass — a dep can be needed at *runtime* with no compile-time import, so a dropped dep may only fail in the test suite, not `compileJava`.
 
-19. **Enumerate** the declared dependencies (per configuration: `implementation`, `testImplementation`, `runtimeOnly`, `compileOnly`, annotation processors, and the deps the `/opt/play1` plugin contributes). For each, search app + test for imports and reflective/string usage of its packages.
-20. **A dependency is a removal candidate only if** it has zero compile-time imports **and** is not a known runtime-only kind:
+15. **Enumerate** the declared dependencies (per configuration: `implementation`, `testImplementation`, `runtimeOnly`, `compileOnly`, annotation processors, and the deps the `/opt/play1` plugin contributes). For each, search app + test for imports and reflective/string usage of its packages.
+16. **A dependency is a removal candidate only if** it has zero compile-time imports **and** is not a known runtime-only kind:
     - JDBC drivers (H2, Postgres), logging backends/bridges, SPI/`ServiceLoader` providers, Play 1.x plugins, Gradle plugins, annotation processors (used at build time, not imported), and anything pulled in a resource/config file (`application.conf`, `META-INF/services`).
     - Framework-provided deps: much of the stack (JPA, Play, JUnit) is transitively provided by the `play1` plugin — don't "remove" something the framework owns.
     If a dep is only *possibly* unused, classify it **"possibly unused — needs human confirmation"** and report it; do not remove it.
-21. **Present the candidate list** (dependency, configuration, the zero-usage evidence, why it's not runtime-only) and get confirmation. Remove confirmed-dead deps one at a time.
-22. Verify after **each** removal: `./gradlew compileJava compileTestJava` **and a full `./gradlew test --rerun`** (the runtime-only failure mode only surfaces in tests). Any red → the dep was live; restore it. `./gradlew spotlessApply`, then commit:
+17. **Present the candidate list** (dependency, configuration, the zero-usage evidence, why it's not runtime-only) and get confirmation. Remove confirmed-dead deps one at a time.
+18. Verify after **each** removal: `./gradlew compileJava compileTestJava` **and a full `./gradlew test --rerun`** (the runtime-only failure mode only surfaces in tests). Any red → the dep was live; restore it. `./gradlew spotlessApply`, then commit:
     ```
     build(deps): drop unused dependencies
     ```
 
 ---
 
-**Phase 7 — Retire dead config rows** *(whole-tree scope only)*
+**Phase 6 — Retire dead config rows** *(whole-tree scope only)*
 
-**Gate:** whole-tree only, as Phase 6, and only where a live instance has a database: the main checkout's `data/jclaw.mv.db`. Without one, skip the pass with a one-line note.
+**Gate:** whole-tree only, as Phase 5, and only where a live instance has a database: the main checkout's `data/jclaw.mv.db`. Without one, skip the pass with a one-line note.
 
 Goal: a Config DB row no code reads is retired through `services.ConfigKeyCatalog`. Its `RETIRED` keys are deleted by `DefaultConfigJob` at boot, on this install and on every install that upgrades. The operator never manages these rows: a dead one is an internal bug, and this pass is where it is caught. `ConfigKeyCatalogConformanceTest` already makes the commit that removes a key's last reader retire it, so what this pass finds is a row older than the catalog (JF-440), or a catalog gap.
 
-23. **Read the live key names, read-only: names, never values**, since a value can be a credential (AGENTS.md). Run a single-file SELECT with the newest H2 jar in the Gradle cache, since the guard refuses a command that runs the fork's copy, and let it exit: an `AUTO_SERVER` client left running takes the database port and blocks the next restart. The script and its output go in a temporary directory, never the repo:
+19. **Read the live key names, read-only: names, never values**, since a value can be a credential (AGENTS.md). Run a single-file SELECT with the newest H2 jar in the Gradle cache, since the guard refuses a command that runs the fork's copy, and let it exit: an `AUTO_SERVER` client left running takes the database port and blocks the next restart. The script and its output go in a temporary directory, never the repo:
     ```bash
     SCRATCH=$(mktemp -d)
     MAIN=$(dirname "$(/usr/bin/git rev-parse --path-format=absolute --git-common-dir)")
@@ -271,7 +245,7 @@ Goal: a Config DB row no code reads is retired through `services.ConfigKeyCatalo
     EOF
     java -cp "$H2" "$SCRATCH/ConfigKeys.java" "$MAIN" > "$SCRATCH/live-keys.txt"
     ```
-24. **Match each name against the catalog**, the way `ConfigKeyCatalog.isRead` does: a line is an exact key, or a pattern whose `*` is any non-empty run. The two known cases at the top fail the run if the matcher is wrong, so a broken match cannot report every row as read:
+20. **Match each name against the catalog**, the way `ConfigKeyCatalog.isRead` does: a line is an exact key, or a pattern whose `*` is any non-empty run. The two known cases at the top fail the run if the matcher is wrong, so a broken match cannot report every row as read:
     ```bash
     python3 -I - "$SCRATCH/live-keys.txt" app/services/ConfigKeyCatalog.java <<'EOF'
     import re, sys
@@ -290,25 +264,25 @@ Goal: a Config DB row no code reads is retired through `services.ConfigKeyCatalo
     EOF
     ```
     No `unread:` line ends the pass: report "every live config row is read".
-25. **Prove each unread key dead before proposing it**:
+21. **Prove each unread key dead before proposing it**:
     - `/usr/bin/git grep -n -F '<key>' -- app test frontend conf sidecar skills`, and the same for its last one or two segments, since a family is built at run time (`"provider." + name + ".paymentModality"`). A hit that reads the key is a **catalog gap**, not a dead row: its fix is a `READ` line, plus an extension of `ConfigKeyCatalogConformanceTest` when its scan missed that way of reading.
     - `/usr/bin/git log -S'<key>' --format='%h %ad %s' --date=short` finds the commit that removed its last reader. That commit is the evidence: name it.
     - A rename source (an old name in a `renameKeyIfPresent` call) is not a dead row: the boot job moves it.
     - If the evidence is thin, classify it **"possibly dead — needs human confirmation"** and leave it.
-26. **Present the list** (key, verdict: dead / catalog gap / possibly dead, and the commit or the code site behind it), never a value, and get confirmation.
-27. **Apply in the worktree.** A dead key goes on `RETIRED` (exact keys only, sorted), and a gap goes on `READ`. **Never delete a row by SQL or through the config API**: a catalog retirement reaches every install, and a hand delete reaches only this one. Run `./gradlew test --rerun --tests ConfigKeyCatalogConformanceTest --tests ConfigKeyCatalogTest --tests ConfigServiceTest`, then commit:
+22. **Present the list** (key, verdict: dead / catalog gap / possibly dead, and the commit or the code site behind it), never a value, and get confirmation.
+23. **Apply in the worktree.** A dead key goes on `RETIRED` (exact keys only, sorted), and a gap goes on `READ`. **Never delete a row by SQL or through the config API**: a catalog retirement reaches every install, and a hand delete reaches only this one. Run `./gradlew test --rerun --tests ConfigKeyCatalogConformanceTest --tests ConfigKeyCatalogTest --tests ConfigServiceTest`, then commit:
     ```
     fix(config): retire config keys no code reads
     ```
-28. Report the retired keys with their evidence, and that their rows go at the instance's next restart, which needs the operator's yes (AGENTS.md).
+24. Report the retired keys with their evidence, and that their rows go at the instance's next restart, which needs the operator's yes (AGENTS.md).
 
 ---
 
-**Phase 8 — Validate & report**
+**Phase 7 — Validate & report**
 
-29. Final gate from the worktree: `cd ../jclaw-quality && ./gradlew spotlessApply && ./gradlew test --rerun`, redirected to a file. Green is exit 0 with no `<failure` or `<error` in `build/test-results/test/TEST-*.xml`, and as many reports as test classes (`ls test/*Test.java | wc -l` at the time of the run).
+25. Final gate from the worktree: `cd ../jclaw-quality && ./gradlew spotlessApply && ./gradlew test --rerun`, redirected to a file. Green is exit 0 with no `<failure` or `<error` in `build/test-results/test/TEST-*.xml`, and as many reports as test classes (`ls test/*Test.java | wc -l` at the time of the run).
     - **Env-flake guard:** if a broad batch of *unrelated* controller/functional tests fails (401s, FK violations, `awaitCommitted` timeouts), that's the known live-app / load interference (the primary tree's dev server adds load) — confirm no other suite ran beside it (the pre-run checks in AGENTS.md) and re-run once; don't chase it as a real failure.
-30. Summarize per pass: comments trimmed/removed (+ any kept-despite-verbosity), British spellings normalized (per-word counts, identifiers renamed and kept with reasons, and the string-literal hits left for the user), dead-code symbols removed (+ any "possibly dead" left for the human), modernizations by kind, fully-qualified names converted to imports (+ every FQN deliberately left and why), deps dropped (+ any "possibly unused" left) **or the "skipped — subtree scope" note**, and config keys retired or added to `READ` (+ any "possibly dead" left) — plus the worktree path (`../jclaw-quality`), branch (`quality-sweep`), the per-pass commit hashes, and the final test result. Leave the branch for the user to review and merge or `/deploy`. **If no pass produced a commit** (e.g. an already-clean subtree, as `app/utils` is post-audit), say so plainly and remove the empty worktree (`/usr/bin/git worktree remove ../jclaw-quality`) rather than leaving an empty branch to review.
+26. Summarize per pass: comments trimmed/removed (+ any kept-despite-verbosity), British spellings normalized (per-word counts, identifiers renamed and kept with reasons, and the string-literal hits left for the user), dead-code symbols removed (+ any "possibly dead" left for the human), modernizations by kind, deps dropped (+ any "possibly unused" left) **or the "skipped — subtree scope" note**, and config keys retired or added to `READ` (+ any "possibly dead" left) — plus the worktree path (`../jclaw-quality`), branch (`quality-sweep`), the per-pass commit hashes, and the final test result. Leave the branch for the user to review and merge or `/deploy`. **If no pass produced a commit** (e.g. an already-clean subtree, as `app/utils` is post-audit), say so plainly and remove the empty worktree (`/usr/bin/git worktree remove ../jclaw-quality`) rather than leaving an empty branch to review.
 
 ---
 

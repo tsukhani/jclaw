@@ -317,8 +317,7 @@ candidate fails only on open Sonar issues, `/deploy` runs `/sonar` on them and t
 | `/code-audit` | Where is the Java badly structured or needlessly expensive? | nothing |
 | `/resilience-audit` | What happens when a dependency is slow, a message arrives twice or two writers race? | nothing |
 | `/audit-file` | (files what you approve from the two above) | Jira |
-| `/test-audit` | Do the tests check what they claim, and what does no test check? | tests, after you approve |
-| `/coverage` | Which code has no test, when the goal is a percentage? | adds tests in local commits; nothing with `report` |
+| `/test-audit` | Do the tests check what they claim, and what important behavior does no test check? | tests, after you approve |
 | `/test-profile` | Why is this test class slow? | nothing; proposes tickets |
 
 The two code audits start many agents: up to about 146 for all of `app/` in `/code-audit`, so give it a folder first, and

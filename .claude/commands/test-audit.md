@@ -1,5 +1,5 @@
 ---
-description: Judge whether the suite's tests check what they claim, and find critical behavior no test asserts, proving each finding by breaking the code in a scratch worktree. Changes nothing without approval. For a coverage percentage, use /coverage.
+description: Judge whether the suite's tests check what they claim, and find critical behavior no test asserts, proving each finding by breaking the code in a scratch worktree. Changes nothing without approval.
 argument-hint: "[pathspec ...] [max-loc-per-unit] [--lanes N] [--reviewers N] [--max-output TOKENS]   (default: test frontend/test 2000 --lanes 2 --reviewers 4)"
 ---
 
@@ -14,7 +14,7 @@ Answer two questions about the tests a pathspec selects. **Does each test check 
 | Concern | Owner |
 |---|---|
 | A test that passes whatever the code does, asserts loosely, stubs the code under test, is misnamed, duplicates another or checks nothing that matters; critical behaviour no test asserts | **this command** |
-| Raising the coverage percentage | `/coverage` |
+| The coverage percentage | no command: SonarQube reports it |
 | Slow test classes | `/test-profile` |
 | Playwright specs drifting from the app | `/e2e-audit` |
 
