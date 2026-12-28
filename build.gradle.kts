@@ -786,7 +786,7 @@ dependencies {
     // JCLAW-351: Slack Socket Mode backend. The socket-mode client classes ship inside
     // slack-api-client, but its WebSocket runtime is optional — pull the lightweight
     // Java-WebSocket impl so SocketModeClient.Backend.JavaWebSocket has a transport.
-    implementation("org.java-websocket:Java-WebSocket:1.6.0")
+    implementation("org.java-websocket:Java-WebSocket:1.6.1")
 
     // JCLAW-650: whisper.cpp JNI retired — ASR runs in the diarize sidecar
     // on the host-relevant GPU engine (mlx-whisper / faster-whisper), and
