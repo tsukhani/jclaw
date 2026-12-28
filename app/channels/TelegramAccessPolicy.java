@@ -41,10 +41,20 @@ public final class TelegramAccessPolicy {
      */
     public static boolean isAllowed(boolean ownerMatches, @Nullable String chatType, boolean botMentioned,
                                     boolean mainAgent) {
-        if (CHAT_TYPE_PRIVATE.equals(chatType)) {
+        if (ownerOnlyChat(chatType)) {
             return ownerMatches;
         }
-        return botMentioned && !mainAgent;
+        return botMentioned && !mainRefusesChat(chatType, mainAgent);
+    }
+
+    /** A private chat's peer id resolves to the binding owner's own conversation, so it serves nobody else. */
+    static boolean ownerOnlyChat(@Nullable String chatType) {
+        return CHAT_TYPE_PRIVATE.equals(chatType);
+    }
+
+    /** The Main Agent takes part in no group. */
+    static boolean mainRefusesChat(@Nullable String chatType, boolean mainAgent) {
+        return mainAgent && !ownerOnlyChat(chatType);
     }
 
     /**

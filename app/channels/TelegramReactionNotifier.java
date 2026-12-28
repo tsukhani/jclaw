@@ -45,7 +45,6 @@ public final class TelegramReactionNotifier {
     public static final String NOTIFY_OFF = "off";
     public static final String NOTIFY_OWN = "own";
     public static final String NOTIFY_ALL = "all";
-    private static final String CHAT_TYPE_PRIVATE = "private";
 
     /**
      * JCLAW-375: a normalized inbound reaction delta extracted from a
@@ -191,7 +190,7 @@ public final class TelegramReactionNotifier {
                     "Dropped private-chat reaction from non-owner %s".formatted(reaction.reactorId()));
             return;
         }
-        if (agent.isMain() && !CHAT_TYPE_PRIVATE.equals(reaction.chatType())) {
+        if (TelegramAccessPolicy.mainRefusesChat(reaction.chatType(), agent.isMain())) {
             EventLogger.info(LOG_CATEGORY, agent.name, LOG_SOURCE,
                     "Dropped a %s-chat reaction: the Main Agent takes part in no group".formatted(reaction.chatType()));
             return;
@@ -237,7 +236,7 @@ public final class TelegramReactionNotifier {
      * dispatch path.
      */
     public static boolean reactorAllowed(String ownerTelegramUserId, ReactionDelta reaction) {
-        if (!CHAT_TYPE_PRIVATE.equals(reaction.chatType())) return true;
+        if (!TelegramAccessPolicy.ownerOnlyChat(reaction.chatType())) return true;
         return ownerTelegramUserId.equals(reaction.reactorId());
     }
 
@@ -268,7 +267,7 @@ public final class TelegramReactionNotifier {
         // NOTIFY_OWN (and any normalized-to-own default): a DM is always the
         // bot's conversation; a group reaction qualifies only when it lands on
         // a message the bot sent.
-        return CHAT_TYPE_PRIVATE.equals(chatType) || botSentMessage;
+        return TelegramAccessPolicy.ownerOnlyChat(chatType) || botSentMessage;
     }
 
     /**

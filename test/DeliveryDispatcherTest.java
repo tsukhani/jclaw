@@ -23,6 +23,7 @@ import services.AgentService;
 import services.ConversationService;
 import services.DeliveryDispatcher;
 import services.DeliveryDispatcher.DispatchResult;
+import services.DeliverySpec;
 import services.EventLogger;
 import services.ReminderDispatcher;
 import services.Tx;
@@ -31,6 +32,7 @@ import utils.AppClock;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 /**
  * JCLAW-327 tests: the shared dispatch backbone for the {@code message}
@@ -98,6 +100,21 @@ class DeliveryDispatcherTest extends UnitTest {
             b.save();
             return b.id;
         });
+    }
+
+    @Test
+    void theDeliverableChannelsAreOneList() {
+        var deliverable = List.of("web", "slack", "telegram", "whatsapp");
+
+        assertEquals(deliverable, DeliverySpec.DISPATCH_CHANNELS);
+        assertEquals(deliverable, Stream.of("web", "slack", "telegram", "whatsapp", "voice", "app", "email")
+                .filter(DeliveryDispatcher::isSupported).toList());
+        assertTrue(DeliveryDispatcher.isSupported("WhatsApp"));
+        assertFalse(DeliveryDispatcher.isSupported(null));
+        assertEquals("Channel 'voice' is not a deliverable channel (supported: web, slack, telegram, whatsapp).",
+                DeliveryDispatcher.dispatch(null, "voice", "1", "hi").reason());
+        assertEquals("Unknown delivery channel 'voice'. Use one of [web, slack, telegram, whatsapp], or 'tool:<name>' "
+                + "for in-run tool delivery (e.g. email via 'tool:send_gmail_message').", DeliverySpec.validate("voice:1"));
     }
 
     @Test

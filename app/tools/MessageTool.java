@@ -15,6 +15,7 @@ import models.WhatsAppBinding;
 import org.jspecify.annotations.Nullable;
 import services.ConfigService;
 import services.DeliveryDispatcher;
+import services.DeliverySpec;
 import services.Tx;
 import utils.GsonHolder;
 import utils.JsonArgs;
@@ -298,7 +299,7 @@ public class MessageTool implements ToolRegistry.Tool {
                 "Optional for action=\"poll\": seconds (5-600) the poll stays open "
                         + "before auto-closing. Omit to leave it open indefinitely."));
         props.put(PARAM_CHANNEL, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
-                SchemaKeys.ENUM, List.of("telegram", CHANNEL_SLACK, CHANNEL_WHATSAPP, "web"),
+                SchemaKeys.ENUM, DeliverySpec.DISPATCH_CHANNELS,
                 SchemaKeys.DESCRIPTION,
                 "Channel to deliver on. Defaults to the calling agent's active "
                         + "conversation channel — e.g. a subagent spawned from a Telegram "
@@ -490,7 +491,7 @@ public class MessageTool implements ToolRegistry.Tool {
         }
         if (!DeliveryDispatcher.isSupported(channel)) {
             return "Error: channel '" + channel + "' is not a deliverable channel "
-                    + "(supported: telegram, slack, whatsapp, web).";
+                    + "(supported: " + String.join(", ", DeliverySpec.DISPATCH_CHANNELS) + ").";
         }
         var result = DeliveryDispatcher.dispatch(agent, channel, target, message,
                 "a message agent '%s' sent".formatted(agent.name));

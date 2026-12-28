@@ -1,8 +1,10 @@
 package services;
 
+import models.ChannelType;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Set;
+import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * JCLAW-417: the typed grammar for a {@link models.Task#delivery} string — the
@@ -43,7 +45,8 @@ public record DeliverySpec(Kind kind, @Nullable String channel, @Nullable String
      * deliberately absent: there is no email dispatcher — email delivery goes
      * through a {@link Kind#TOOL} (e.g. {@code tool:send_gmail_message}).
      */
-    public static final Set<String> DISPATCH_CHANNELS = Set.of("telegram", "slack", "whatsapp", "web");
+    public static final List<String> DISPATCH_CHANNELS = Stream.of(ChannelType.values())
+            .filter(DeliveryDispatcher::deliversTo).map(ChannelType::wireValue).toList();
 
     public static DeliverySpec none(@Nullable String raw) {
         return new DeliverySpec(Kind.NONE, null, null, null, raw);

@@ -6,6 +6,7 @@ import channels.SlackChannel;
 import channels.TelegramChannel;
 import channels.WhatsAppChannelFactory;
 import models.Agent;
+import models.ChannelType;
 import models.Conversation;
 import models.DeliveredMessage;
 import models.MessageRole;
@@ -18,6 +19,7 @@ import utils.GsonHolder;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -51,9 +53,9 @@ public final class DeliveryDispatcher {
 
     private DeliveryDispatcher() {}
 
-    private static final String TELEGRAM = "telegram";
-    private static final String SLACK = "slack";
-    private static final String WHATSAPP = "whatsapp";
+    private static final String TELEGRAM = ChannelType.TELEGRAM.value;
+    private static final String SLACK = ChannelType.SLACK.value;
+    private static final String WHATSAPP = ChannelType.WHATSAPP.value;
 
     /** Suffix for the per-channel "binding is disabled" no-config message. */
     private static final String BINDING_DISABLED_SUFFIX = "' is disabled.";
@@ -101,7 +103,7 @@ public final class DeliveryDispatcher {
         public static DispatchResult unsupported(String channelType) {
             return new DispatchResult(false, Status.CHANNEL_UNSUPPORTED,
                     "Channel '" + channelType + "' is not a deliverable channel "
-                            + "(supported: telegram, slack, whatsapp, web).");
+                            + "(supported: " + String.join(", ", DeliverySpec.DISPATCH_CHANNELS) + ").");
         }
         public static DispatchResult noConfig(String channelType, String hint) {
             return new DispatchResult(false, Status.FAILED_NO_CONFIG,
@@ -147,13 +149,21 @@ public final class DeliveryDispatcher {
         if (target == null || target.isBlank()) {
             return DispatchResult.failedDelivery("Target is required.");
         }
-        var canonical = channelType.toLowerCase();
-        return switch (canonical) {
+        return switch (ChannelType.fromValue(channelType.toLowerCase(Locale.ROOT))) {
             case TELEGRAM -> dispatchTelegram(agent, target, text);
             case SLACK -> dispatchSlack(agent, target, text);
             case WHATSAPP -> dispatchWhatsApp(agent, target, text);
-            case "web" -> dispatchWeb(agent, target, text, operatorSetTarget, outsideText);
-            default -> DispatchResult.unsupported(channelType);
+            case WEB -> dispatchWeb(agent, target, text, operatorSetTarget, outsideText);
+            case VOICE -> DispatchResult.unsupported(channelType);
+            case null -> DispatchResult.unsupported(channelType);
+        };
+    }
+
+    /** Whether {@link #dispatch} delivers to {@code type}; {@link DeliverySpec#DISPATCH_CHANNELS} lists those it does. */
+    static boolean deliversTo(ChannelType type) {
+        return switch (type) {
+            case TELEGRAM, SLACK, WHATSAPP, WEB -> true;
+            case VOICE -> false;
         };
     }
 
@@ -482,10 +492,6 @@ public final class DeliveryDispatcher {
      *  a chat open on it reads live on its stream's cue, even for agents
      *  that don't talk to an external chat platform. */
     public static boolean isSupported(String channelType) {
-        if (channelType == null) return false;
-        return switch (channelType.toLowerCase()) {
-            case TELEGRAM, SLACK, WHATSAPP, "web" -> true;
-            default -> false;
-        };
+        return channelType != null && DeliverySpec.DISPATCH_CHANNELS.contains(channelType.toLowerCase(Locale.ROOT));
     }
 }
