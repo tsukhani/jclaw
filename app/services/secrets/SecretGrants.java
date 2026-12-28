@@ -30,6 +30,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -74,7 +75,7 @@ public final class SecretGrants {
         var chosen = background ? null : choose(agent, command, workdir);
         if (chosen == null) return null;
         if (CHOSEN_FOR_TEST.isBound()) CHOSEN_FOR_TEST.get().run();
-        return open(chosen.ownerName(), chosen.secrets(), UPSTREAM_FOR_TEST.isBound() ? UPSTREAM_FOR_TEST.get() : null,
+        return open(chosen.ownerName(), chosen.values(), UPSTREAM_FOR_TEST.isBound() ? UPSTREAM_FOR_TEST.get() : null,
                 true, seen);
     }
 
@@ -83,39 +84,59 @@ public final class SecretGrants {
         return choose(agent, command, workdir) != null;
     }
 
-    private record Found(String ownerName, List<SkillSecrets.Usable> secrets) {}
+    /** What the owner of a command's workspace holds. */
+    private record Owned<T>(String ownerName, List<T> values) {}
 
-    private static @Nullable Found choose(Agent agent, String command, Path workdir) {
+    /** Null when {@code agent} is gone or {@code read} finds nothing. */
+    private static <T> @Nullable Owned<T> ownedBy(Agent agent, Function<Agent, List<T>> read) {
         if (agent.id == null) return null;
-        @Nullable Found found = Tx.run(() -> {
+        @Nullable Owned<T> owned = Tx.run(() -> {
             Agent current = Agent.findById(agent.id);
             if (current == null) return null;
             var owner = WorkspaceFiles.workspaceOwner(current);
-            return new Found(owner.name, SkillSecrets.usable(owner));
+            return new Owned<>(owner.name, read.apply(owner));
         });
-        if (found == null || found.secrets().isEmpty()) return null;
+        return owned == null || owned.values().isEmpty() ? null : owned;
+    }
 
-        // The owner's list, not the running agent's: a subagent runs in its owner's workspace, and its own list drops
-        // a skill that asks for a tool it lacks, though the commands of that skill are what it was started to run.
-        // The switched-on skills, not the offered ones: a skill still waiting for one secret keeps giving the others
-        // it holds, which another skill may declare (JF-348).
-        var enabled = SkillLoader.enabledSkillFolders(found.ownerName());
-        if (enabled.isEmpty()) return null;
-        var skillsRoot = AgentService.workspacePath(found.ownerName()).resolve("skills").toAbsolutePath().normalize();
-        var where = workdir.toAbsolutePath().normalize();
+    /** Which skills' secrets and settings one command is given (JF-324, JF-357). */
+    private record CommandScope(String command, Path where, Path skillsRoot, Set<String> enabled) {
+
+        /** Null when no skill is switched on: an agent whose workspace JClaw refuses has none, and its path throws. */
+        static @Nullable CommandScope of(String ownerName, String command, Path workdir) {
+            // The owner's list, not the running agent's: a subagent runs in its owner's workspace, and its own list
+            // drops a skill that asks for a tool it lacks, though the commands of that skill are what it was started
+            // to run. The switched-on skills, not the offered ones: a skill still waiting for one secret keeps giving
+            // the others it holds, which another skill may declare (JF-348).
+            var enabled = SkillLoader.enabledSkillFolders(ownerName);
+            return enabled.isEmpty() ? null : new CommandScope(command, workdir.toAbsolutePath().normalize(),
+                    AgentService.workspacePath(ownerName).resolve("skills").toAbsolutePath().normalize(), enabled);
+        }
+
+        boolean gives(String skill, String name) {
+            return enabled.contains(skill) && (names(command, name) || namesFolder(command, skill)
+                    || where.startsWith(skillsRoot.resolve(skill)));
+        }
+    }
+
+    private static @Nullable Owned<SkillSecrets.Usable> choose(Agent agent, String command, Path workdir) {
+        var found = ownedBy(agent, SkillSecrets::usable);
+        if (found == null) return null;
+        var scope = CommandScope.of(found.ownerName(), command, workdir);
+        if (scope == null) return null;
         var chosen = new ArrayList<SkillSecrets.Usable>();
         Set<String> declaredJars = null;
-        for (var secret : found.secrets()) {
-            if (!enabled.contains(secret.skill())) continue;
-            boolean given = names(command, secret.name()) || namesFolder(command, secret.skill())
-                    || where.startsWith(skillsRoot.resolve(secret.skill()));
-            if (!given && secret.jar()) {
-                if (declaredJars == null) declaredJars = jarsDeclaredWhere(command, where, skillsRoot, enabled);
+        for (var secret : found.values()) {
+            boolean given = scope.gives(secret.skill(), secret.name());
+            if (!given && secret.jar() && scope.enabled().contains(secret.skill())) {
+                if (declaredJars == null) {
+                    declaredJars = jarsDeclaredWhere(command, scope.where(), scope.skillsRoot(), scope.enabled());
+                }
                 given = declaredJars.contains(secret.name());
             }
             if (given) chosen.add(secret);
         }
-        return chosen.isEmpty() ? null : new Found(found.ownerName(), chosen);
+        return chosen.isEmpty() ? null : new Owned<>(found.ownerName(), chosen);
     }
 
     /**
@@ -139,28 +160,13 @@ public final class SecretGrants {
      * gives a secret. A background command gets them too, since no grant has to outlive it.
      */
     public static Map<String, String> settingsFor(Agent agent, String command, Path workdir) {
-        if (agent.id == null) return Map.of();
-        record Owned(String ownerName, List<SkillSettings.Usable> settings) {}
-        @Nullable Owned found = Tx.run(() -> {
-            Agent current = Agent.findById(agent.id);
-            if (current == null) return null;
-            var owner = WorkspaceFiles.workspaceOwner(current);
-            return new Owned(owner.name, SkillSettings.usable(owner));
-        });
-        if (found == null || found.settings().isEmpty()) return Map.of();
-        var enabled = SkillLoader.enabledSkillFolders(found.ownerName());
-        if (enabled.isEmpty()) return Map.of();
-        var skillsRoot = AgentService.workspacePath(found.ownerName()).resolve("skills").toAbsolutePath().normalize();
-        var where = workdir.toAbsolutePath().normalize();
-        var out = new LinkedHashMap<String, String>();
-        for (var setting : found.settings()) {
-            if (!enabled.contains(setting.skill())) continue;
-            if (names(command, setting.name()) || namesFolder(command, setting.skill())
-                    || where.startsWith(skillsRoot.resolve(setting.skill()))) {
-                out.put(setting.name(), setting.value());
-            }
-        }
-        return out;
+        var found = ownedBy(agent, SkillSettings::usable);
+        if (found == null) return Map.of();
+        var scope = CommandScope.of(found.ownerName(), command, workdir);
+        if (scope == null) return Map.of();
+        return found.values().stream().filter(setting -> scope.gives(setting.skill(), setting.name()))
+                .collect(Collectors.toMap(SkillSettings.Usable::name, SkillSettings.Usable::value, (_, last) -> last,
+                        LinkedHashMap::new));
     }
 
     /** A grant for {@code secrets} with no agent behind it, for the proxy's own tests. */

@@ -291,27 +291,27 @@ public final class SkillPromotionService {
     public static void promoteInBackground(Path skillDir, String skillName, Long agentId) {
         EventLogger.info(EVENT_CATEGORY_SKILLS, "Starting background promotion of '%s'".formatted(skillName));
 
-        if (!checkCapabilityGate(skillName, agentId)) return;
+        var promotedFrom = Tx.run(() -> checkCapabilityGate(skillName, agentId));
+        if (promotedFrom == null) return;
 
         if (skipForGlobalCheck(skillDir, skillName)) return;
 
-        Agent agent = Agent.findById(agentId);
-        publish(skillDir, skillName, agent == null ? null : agent.name);
+        publish(skillDir, skillName, promotedFrom);
     }
 
     /** As {@link #publish}, for a caller that needs only whether the skill reached the registry. */
     public static boolean publishToGlobal(Path skillDir, @Nullable String skillName) {
-        return publish(skillDir, skillName, null).conversion() != null;
+        return publish(skillDir, skillName, null) instanceof Published.Done;
     }
 
     /** The gate that refused a skill {@link #publish} was given. */
     public enum Refusal { MALWARE, CONVERSION, WRITE }
 
     /** What {@link #publish} did: what converting did once the skill is in the registry, or the gate that refused it. */
-    public record Published(SkillVaultConverter.@Nullable Conversion conversion, @Nullable Refusal refusal) {
-        private static Published refused(Refusal refusal) {
-            return new Published(null, refusal);
-        }
+    public sealed interface Published {
+        record Done(SkillVaultConverter.Conversion conversion) implements Published {}
+
+        record Refused(Refusal refusal) implements Published {}
     }
 
     /**
@@ -323,9 +323,11 @@ public final class SkillPromotionService {
      * conformance pass. {@code skillDir} is only read. Returns what converting did on a completed write, or the gate
      * that refused (the malware scan, a conversion that failed, a failed write), the refusal already logged and
      * notified. {@code promotedFrom}: the agent whose copy a promotion publishes, for the {@code skill.promoted} event.
+     * The sanitizer can take minutes, so this opens a transaction only where it reads or writes the database, and a
+     * caller holds none of its own.
      */
     public static Published publish(Path skillDir, @Nullable String skillName, @Nullable String promotedFrom) {
-        if (!checkMalwareScan(skillDir, skillName)) return Published.refused(Refusal.MALWARE);
+        if (!checkMalwareScan(skillDir, skillName)) return new Published.Refused(Refusal.MALWARE);
 
         SkillVaultConverter.Converted converted;
         try {
@@ -335,14 +337,14 @@ public final class SkillPromotionService {
             NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
                     KEY_SKILL_NAME, Objects.toString(skillName),
                     KEY_ERROR, "Could not read the skill's files: " + e.getMessage()));
-            return Published.refused(Refusal.CONVERSION);
+            return new Published.Refused(Refusal.CONVERSION);
         } catch (RuntimeException e) {
             // A parser's message can quote the value it failed on, so only the failure's type is logged.
             EventLogger.error(EVENT_CATEGORY_SKILLS, "Failed to convert skill files: " + e.getClass().getSimpleName());
             NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
                     KEY_SKILL_NAME, Objects.toString(skillName),
                     KEY_ERROR, "Could not convert the skill's files to the vault format."));
-            return Published.refused(Refusal.CONVERSION);
+            return new Published.Refused(Refusal.CONVERSION);
         }
         var textFiles = new LinkedHashMap<String, String>();
         var copiedFiles = new LinkedHashMap<String, SkillVaultConverter.Output>();
@@ -371,15 +373,15 @@ public final class SkillPromotionService {
         reinjectFrontmatter(originalSplit, sanitized);
 
         return writeToGlobalRegistry(skillName, sanitized, copiedFiles, converted, promotedFrom)
-                ? new Published(converted.conversion(), null) : Published.refused(Refusal.WRITE);
+                ? new Published.Done(converted.conversion()) : new Published.Refused(Refusal.WRITE);
     }
 
     /**
      * Validate the requesting agent exists and has skill-creator installed.
-     * Returns true when promotion may proceed, false when refused (with the
-     * appropriate event-log + notification already emitted).
+     * Returns the agent's name when promotion may proceed, null when refused (with
+     * the appropriate event-log + notification already emitted).
      */
-    private static boolean checkCapabilityGate(String skillName, Long agentId) {
+    private static @Nullable String checkCapabilityGate(String skillName, Long agentId) {
         // Note: Agent.findById() inherits from play.db.jpa.Model and returns JPABase;
         // explicit type is required so downstream callers see the Agent API.
         Agent agent = Agent.findById(agentId);
@@ -390,7 +392,7 @@ public final class SkillPromotionService {
                     KEY_SKILL_NAME, skillName,
                     KEY_ERROR, "Requesting agent not found."
             ));
-            return false;
+            return null;
         }
         if (!hasSkillCreatorCapability(agent)) {
             EventLogger.warn(EVENT_CATEGORY_SKILLS,
@@ -401,9 +403,9 @@ public final class SkillPromotionService {
                     KEY_ERROR, "Agent '" + agent.name + "' lacks the skill-creator capability. "
                             + "Install the skill-creator skill in this agent's workspace first."
             ));
-            return false;
+            return null;
         }
-        return true;
+        return agent.name;
     }
 
     /** Returns true when promotion should short-circuit (identical or downgrade). */
@@ -685,14 +687,16 @@ public final class SkillPromotionService {
         var info = Files.exists(skillMd) ? SkillLoader.parseSkillFile(skillMd) : null;
         var declared = (info != null && info.commands() != null) ? info.commands() : List.<String>of();
 
-        SkillRegistryTool.deleteBySkill(skillName);
-        for (var cmd : declared) {
-            if (cmd == null || cmd.isBlank()) continue;
-            var row = new SkillRegistryTool();
-            row.skillName = skillName;
-            row.toolName = cmd.strip();
-            row.save();
-        }
+        Tx.run(() -> {
+            SkillRegistryTool.deleteBySkill(skillName);
+            for (var cmd : declared) {
+                if (cmd == null || cmd.isBlank()) continue;
+                var row = new SkillRegistryTool();
+                row.skillName = skillName;
+                row.toolName = cmd.strip();
+                row.save();
+            }
+        });
         EventLogger.info(EVENT_CATEGORY_SKILLS,
                 "Registry allowlist for '%s': %d command(s) declared".formatted(skillName, declared.size()));
     }

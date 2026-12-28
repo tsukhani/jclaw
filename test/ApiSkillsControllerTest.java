@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import play.db.jpa.JPA;
 import play.mvc.Http.Header;
 import play.mvc.Http.Response;
 import play.test.Fixtures;
@@ -62,6 +63,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -375,6 +378,30 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 byPath.get("references/api.md").get("estimatedTokens").getAsInt());
         assertFalse(byPath.get("tools/README.md").has("chars"), "only what an agent reads into its conversation is sized");
         assertFalse(byPath.get("tools/README.md").has("estimatedTokens"));
+    }
+
+    /** A skill may hold data files of any size, so none is read for the tools or the sizes. */
+    @Test
+    void aSkillThatDeclaresNoToolsGetsThemFromWhatAnAgentReadsAndNotFromItsDataFiles() throws Exception {
+        login();
+        var dir = globalSkillsDir.resolve("older-skill");
+        Files.createDirectories(dir.resolve("references"));
+        Files.createDirectories(dir.resolve("tools"));
+        Files.writeString(dir.resolve("SKILL.md"), "---\nname: older\ndescription: d\n---\nUse readFile first.\n");
+        Files.writeString(dir.resolve("references/api.md"), "Then call web_fetch.\n");
+        Files.writeString(dir.resolve("tools/data.json"), "{\"note\": \"web_search\"}");
+        Files.writeString(dir.resolve("references/large.md"), "x".repeat((int) SkillVaultConverter.MAX_SCANNED_BYTES + 1));
+
+        var body = JsonParser.parseString(getContent(GET("/api/skills/older-skill/files"))).getAsJsonObject();
+
+        var tools = new TreeSet<String>();
+        body.getAsJsonArray("tools").forEach(t -> tools.add(t.getAsJsonObject().get("name").getAsString()));
+        assertEquals(Set.of("filesystem", "web_fetch"), tools);
+        var sized = new TreeSet<String>();
+        body.getAsJsonArray("files").forEach(f -> {
+            if (f.getAsJsonObject().has("chars")) sized.add(f.getAsJsonObject().get("path").getAsString());
+        });
+        assertEquals(Set.of("SKILL.md", "references/api.md"), sized);
     }
 
     /** An Ansible inventory named staging opens on the skill page as text; a binary with no extension stays BIN. */
@@ -877,6 +904,31 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var body = getContent(resp);
         assertTrue(body.contains("\"status\":\"promoting\""), "promoting status: " + body);
         assertTrue(body.contains("\"skillName\":\"alpha\""));
+    }
+
+    @Test
+    void aPromotionRunsInNoTransactionOfItsRoute() throws Exception {
+        login();
+        var id = createAgent("promote-no-transaction");
+        seedAgentWorkspaceSkill("promote-no-transaction", "skill-creator", "skill-creator");
+        var library = seedGlobalSkill("alpha", "alpha", "d");
+        var copy = AgentService.workspacePath("promote-no-transaction").resolve("skills/alpha");
+        Files.createDirectories(copy);
+        Files.copy(library.resolve("SKILL.md"), copy.resolve("SKILL.md"));
+        var insideTransaction = new CompletableFuture<Boolean>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (type.equals("skill.promote_noop") && "alpha".equals(data.get("skillName"))) {
+                insideTransaction.complete(JPA.isInsideTransaction());
+            }
+        });
+        try {
+            assertIsOk(POST("/api/skills/promote", "application/json",
+                    "{\"agentId\": " + id + ", \"skillName\": \"alpha\"}"));
+
+            assertFalse(insideTransaction.get(10, TimeUnit.SECONDS));
+        } finally {
+            unsubscribe.run();
+        }
     }
 
     /**

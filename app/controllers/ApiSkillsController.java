@@ -15,6 +15,7 @@ import models.AgentSkillConfig;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
 import play.data.Upload;
+import play.db.jpa.NoTransaction;
 import play.mvc.Controller;
 import play.mvc.With;
 import services.AgentService;
@@ -325,6 +326,7 @@ public class ApiSkillsController extends Controller {
     @Operation(summary = "Import a catalog skill from GitHub into the global registry")
     @AgentAccess(value = OPERATOR_ONLY,
             reason = "installs a third-party skill whose shell allowlist the registry then carries")
+    @NoTransaction
     public static void catalogImport() {
 
         var body = JsonBodyReader.readJsonBody();
@@ -354,6 +356,7 @@ public class ApiSkillsController extends Controller {
     @Operation(summary = "Import an uploaded skill zip into the global registry")
     @AgentAccess(value = OPERATOR_ONLY,
             reason = "installs an uploaded skill whose shell allowlist the registry then carries")
+    @NoTransaction
     public static void importZip(Upload file, boolean replace) {
         if (file == null || file.asFile() == null || !file.asFile().isFile()) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Attach the skill zip as the file field.");
@@ -452,26 +455,15 @@ public class ApiSkillsController extends Controller {
      * Resolve the tools a skill needs. Prefers the explicit {@code jclaw-tools} frontmatter
      * (the authoritative declaration) whenever the skill has one — even if the declared
      * list is empty, which is the correct answer for pure-reasoning skills. Falls back
-     * to the body-text heuristic only for legacy skills that predate the declaration.
+     * to the body-text heuristic only for legacy skills that predate the declaration, over
+     * {@code texts}, the files an agent reads into its conversation.
      */
-    private static List<SkillToolRef> resolveSkillTools(Path skillDir, String allContent) {
-        var skillFile = skillDir.resolve(SKILL_MD);
-        if (Files.exists(skillFile)) {
-            var info = SkillLoader.parseSkillFile(skillFile);
-            if (info != null && info.toolsDeclared()) {
-                var result = new ArrayList<SkillToolRef>();
-                for (var name : info.tools()) {
-                    var tool = lookupToolByName(name);
-                    result.add(new SkillToolRef(
-                            name,
-                            tool != null && tool.description() != null ? tool.description() : ""
-                    ));
-                }
-                return result;
-            }
-        }
-        // Legacy skill with no declaration — fall back to the body-text heuristic
-        return detectTools(allContent);
+    private static List<SkillToolRef> resolveSkillTools(SkillLoader.@Nullable SkillInfo info, List<String> texts) {
+        if (info == null || !info.toolsDeclared()) return detectTools(String.join("\n", texts));
+        return info.tools().stream().map(name -> {
+            var tool = lookupToolByName(name);
+            return new SkillToolRef(name, tool != null && tool.description() != null ? tool.description() : "");
+        }).toList();
     }
 
     private static List<SkillToolRef> detectTools(String content) {
@@ -1001,8 +993,7 @@ public class ApiSkillsController extends Controller {
         var requestingAgentId = agent.id;
         Thread.ofVirtual().name("skill-promote").start(() -> {
             try {
-                Tx.run(() -> SkillPromotionService.promoteInBackground(
-                        skillDir, folderName, requestingAgentId));
+                SkillPromotionService.promoteInBackground(skillDir, folderName, requestingAgentId);
             } catch (Exception e) {
                 Logger.error("Background promotion failed for '%s': %s",
                         folderName, e.getMessage());
@@ -1052,42 +1043,33 @@ public class ApiSkillsController extends Controller {
 
     // --- Shared helpers for global / agent-workspace skill operations ---
 
-    /** Aggregated file metadata + concatenated text content from a skill dir walk. */
-    private record SkillDirWalk(List<Map<String, Object>> files, String allTextContent) {}
-
-    /** Frontmatter fields surfaced alongside the file list. */
-    private record SkillMeta(List<String> commands, String author) {
-        static SkillMeta empty() { return new SkillMeta(List.of(), ""); }
-    }
-
     /** Walk a skill directory and render files + detected tools as JSON. */
     @SuppressWarnings("java:S2259")
     private static void listSkillFilesFrom(Path dir) {
         try {
-            var walked = walkSkillDir(dir);
-            var detectedTools = resolveSkillTools(dir, walked.allTextContent());
-            var meta = readSkillMeta(dir);
+            var texts = new ArrayList<String>();
+            var files = walkSkillDir(dir, texts);
+            var info = SkillLoader.parseSkillFile(dir.resolve(SKILL_MD));
 
             var result = new HashMap<String, Object>();
-            result.put("files", walked.files());
-            result.put("tools", detectedTools);
-            result.put("commands", meta.commands());
-            result.put("author", meta.author());
+            result.put("files", files);
+            result.put("tools", resolveSkillTools(info, texts));
+            // The commands this skill adds to an installing agent's allowlist.
+            result.put("commands", info != null && info.commands() != null ? info.commands() : List.of());
+            result.put("author", info != null && info.author() != null ? info.author() : "");
             renderJSON(gson.toJson(result));
         } catch (IOException e) {
             ApiResponses.error(500, ApiResponses.INTERNAL_ERROR, "Failed to list skill files: " + e.getMessage());
         }
     }
 
-    private static SkillDirWalk walkSkillDir(Path dir) throws IOException {
-        var allTextContent = new StringBuilder();
+    private static List<Map<String, Object>> walkSkillDir(Path dir, List<String> texts) throws IOException {
         try (var walk = Files.walk(dir)) {
-            var files = walk.filter(Files::isRegularFile)
+            return walk.filter(Files::isRegularFile)
                     .filter(p -> !isIgnoredPath(dir.relativize(p)))
                     .sorted()
-                    .map(p -> buildFileEntry(dir, p, allTextContent))
+                    .map(p -> buildFileEntry(dir, p, texts))
                     .toList();
-            return new SkillDirWalk(files, allTextContent.toString());
         }
     }
 
@@ -1098,22 +1080,21 @@ public class ApiSkillsController extends Controller {
         return false;
     }
 
-    private static Map<String, Object> buildFileEntry(Path dir, Path p, StringBuilder allTextContent) {
+    private static Map<String, Object> buildFileEntry(Path dir, Path p, List<String> texts) {
         var rel = dir.relativize(p).toString();
         var map = new HashMap<String, Object>();
         map.put("path", rel);
         map.put("name", p.getFileName().toString());
-        try { map.put("size", Files.size(p)); } catch (IOException _) { map.put("size", 0); }
-        var text = isTextFile(p);
-        map.put("isText", text);
-        if (text) {
+        long size = 0;
+        try { size = Files.size(p); } catch (IOException _) { /* listed as empty */ }
+        map.put("size", size);
+        map.put("isText", isTextFile(p));
+        if (countsTowardContext(rel) && size <= SkillVaultConverter.MAX_SCANNED_BYTES) {
             try {
                 var content = Files.readString(p);
-                allTextContent.append(content).append("\n");
-                if (countsTowardContext(rel)) {
-                    map.put("chars", content.length());
-                    map.put("estimatedTokens", TokenUsageEstimator.estimateText(null, content).tokens());
-                }
+                texts.add(content);
+                map.put("chars", content.length());
+                map.put("estimatedTokens", TokenUsageEstimator.estimateText(null, content).tokens());
             } catch (IOException _) { /* skip unreadable */ }
         }
         return map;
@@ -1123,21 +1104,6 @@ public class ApiSkillsController extends Controller {
     private static boolean countsTowardContext(String relativePath) {
         var path = relativePath.replace('\\', '/');
         return SKILL_MD.equals(path) || (path.startsWith("references/") && path.endsWith(".md"));
-    }
-
-    /**
-     * Shell commands declared in the SKILL.md frontmatter — the set
-     * this skill will contribute to an installing agent's allowlist.
-     * Surfaced here so the detail page can render a "Commands" pill row.
-     */
-    private static SkillMeta readSkillMeta(Path dir) {
-        var skillMd = dir.resolve(SKILL_MD);
-        if (!Files.exists(skillMd)) return SkillMeta.empty();
-        var info = SkillLoader.parseSkillFile(skillMd);
-        if (info == null) return SkillMeta.empty();
-        var commands = info.commands() != null ? info.commands() : List.<String>of();
-        var author = info.author() != null ? info.author() : "";
-        return new SkillMeta(commands, author);
     }
 
     /** Read a single file from a skill directory, with path-traversal protection. */

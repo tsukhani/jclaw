@@ -844,7 +844,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
                     () -> published.set(SkillPromotionService.publish(staged, "convert-fails", null)))),
                     Duration.ofSeconds(5));
 
-            assertEquals(new SkillPromotionService.Published(null, SkillPromotionService.Refusal.CONVERSION),
+            assertEquals(new SkillPromotionService.Published.Refused(SkillPromotionService.Refusal.CONVERSION),
                     published.get());
             assertEquals(List.of(new EventLogger.Captured("ERROR", "skills", null, null,
                     "Failed to convert skill files: IllegalStateException", null)), events);

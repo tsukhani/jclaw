@@ -14,7 +14,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.function.Function;
 
 /**
@@ -224,15 +223,19 @@ public final class RegistrySkillImporter {
         var libraryDir = SkillLoader.globalSkillsPath().resolve(name);
         var replaced = SkillLoader.parseSkillFile(libraryDir.resolve("SKILL.md"));
         var published = SkillPromotionService.publish(staged, name, null);
-        var conversion = published.conversion();
-        if (conversion == null) {
-            return ImportResult.fail(switch (Objects.requireNonNull(published.refusal())) {
+        return switch (published) {
+            case SkillPromotionService.Published.Refused(var refusal) -> ImportResult.fail(switch (refusal) {
                 case MALWARE -> "skill failed the malware scan";
                 case CONVERSION -> "skill could not be converted to the vault format";
                 case WRITE -> "skill could not be written to the registry";
             });
-        }
+            case SkillPromotionService.Published.Done(var conversion) ->
+                    imported(name, origin, libraryDir, replaced, conversion);
+        };
+    }
 
+    private static ImportResult imported(String name, String origin, Path libraryDir, SkillLoader.@Nullable SkillInfo replaced,
+                                         SkillVaultConverter.Conversion conversion) {
         EventLogger.info(CATEGORY, "Imported skill '%s' from %s".formatted(name, origin));
         var unscanned = unscannedWarning(anyScannerEnabled(), binaryFiles(libraryDir));
         var warnings = unscanned != null ? List.of(unscanned) : List.<String>of();

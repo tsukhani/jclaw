@@ -72,7 +72,7 @@ public final class SkillSanitizer {
         }
 
         if (provider == null || modelId == null || modelId.isBlank()) {
-            Agent mainAgent = Agent.findByName(Agent.MAIN_AGENT_NAME);
+            Agent mainAgent = Tx.run(() -> Agent.findByName(Agent.MAIN_AGENT_NAME));
             if (mainAgent == null) {
                 EventLogger.warn(EVENT_CATEGORY_SKILLS, "Sanitization skipped: main agent not found");
                 return fileContents;

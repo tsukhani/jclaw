@@ -358,7 +358,7 @@ public final class SkillConformanceService {
             var p = ProviderRegistry.get(configProvider);
             if (p != null) return Optional.of(p);
         }
-        var main = Agent.findByName(Agent.MAIN_AGENT_NAME);
+        Agent main = Tx.run(() -> Agent.findByName(Agent.MAIN_AGENT_NAME));
         var target = main != null ? ModelRouter.concrete(main.modelProvider, main.modelId) : null;
         return Optional.ofNullable(target != null ? ProviderRegistry.get(target.provider()) : null);
     }
@@ -366,7 +366,7 @@ public final class SkillConformanceService {
     private static Optional<String> resolveModel() {
         var configModel = ConfigService.get("skillsPromotion.model");
         if (configModel != null && !configModel.isBlank()) return Optional.of(configModel);
-        var main = Agent.findByName(Agent.MAIN_AGENT_NAME);
+        Agent main = Tx.run(() -> Agent.findByName(Agent.MAIN_AGENT_NAME));
         var target = main != null ? ModelRouter.concrete(main.modelProvider, main.modelId) : null;
         return Optional.ofNullable(target != null ? target.modelId() : null)
                 .filter(m -> !m.isBlank());
