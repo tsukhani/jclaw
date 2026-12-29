@@ -88,6 +88,8 @@ JClaw refuses these folders, and any folder that holds one of them, such as your
 
 It also refuses a link. Add the folder that the link leads to.
 
+On Linux, do not add a system folder such as `/tmp` or `/run`. Through it, the agent could reach other programs on your machine.
+
 :::gotcha A changed file can run later
 With **Read and change**, an agent can change scripts and programs in the folder. When you run one of those yourself, it runs without the sandbox. Text on a web page or in a file may try to talk the agent into this. Give this access only for folders whose changes you check.
 :::
