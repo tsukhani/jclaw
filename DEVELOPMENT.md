@@ -309,7 +309,7 @@ candidate fails only on open Sonar issues, `/deploy` runs `/sonar` on them and t
 | `/sonar-audit` | recheck the issues once marked accepted or false positive | nothing |
 | `/quality` | tidy comments, spelling, dead code, old Java syntax, unused dependencies and dead config keys | a branch of its own |
 | `/docs` | correct documentation the code has moved away from | local commits; nothing with `check` |
-| `/backlog-grooming` | merge duplicate tickets, estimate them and plan sprints | Jira, after you approve the plan |
+| `/backlog-grooming` | merge duplicate tickets, give each an epic, points and links, plan the sprints and order the active one | Jira, after you approve the plan |
 
 `/sonar` and `/quality`, like `/wcag-audit` below, leave their branch for you to review and land with
 `./jclaw.sh land <branch>`.

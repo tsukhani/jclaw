@@ -1,6 +1,6 @@
 ---
 name: backlog-grooming
-description: "Groom the JF Jira backlog: merge duplicate stories, link each to an epic, estimate, and plan them into the v<major>.<minor> Jira sprints within velocity. Writes only after approval. Not for BMAD's sprint-status file, which bmad-sprint-planning owns."
+description: "Groom the JF Jira backlog: merge duplicates, give every ticket an epic, points and links, plan the sprints within velocity and order the active one. Writes only after approval. Not for BMAD's sprint-status file, which bmad-sprint-planning owns."
 category: Planning
 tags: [jira, backlog, sprint, planning, estimation, consolidation]
 argument-hint: "[empty | plan] [capacity=<points>] [nfr=<percent>]"
@@ -8,7 +8,7 @@ argument-hint: "[empty | plan] [capacity=<points>] [nfr=<percent>]"
 
 **Backlog Grooming**
 
-Brings the JF backlog into a plannable state in five passes — consolidation, epics, estimates, sprints, goals — against live Jira data. Every pass lands in one plan, and nothing is written until the operator approves it: Jira is shared state, and a wrong bulk write means hand-repairing dozens of issues.
+Brings the JF backlog into a plannable state in six passes — consolidation, epics and links, estimates, sprints, the active sprint's order, goals — against live Jira data. Every pass lands in one plan, and nothing is written until the operator approves it: Jira is shared state, and a wrong bulk write means hand-repairing dozens of issues.
 
 **Arguments** — `$ARGUMENTS` may combine, in any order:
 
@@ -66,6 +66,7 @@ Facts of this instance (verified 2026-09-26; if a call fails on one, re-read it 
 | An epic's children | `"Epic Link" = JF-N` — `parent = …` matches nothing on this Server instance |
 | Story Points write | `node bin/jira-release.mjs estimate <key>=<points>…` (JF-1415), which calls `PUT /rest/agile/1.0/issue/{key}/estimation?boardId=31`, the only write: the field is on no edit screen, so the Jira MCP's update refuses it. Since 2026-12-24 the field's context covers Story, Bug, Task and Epic; an issue type outside it answers 400 "not editable due to its issue type" |
 | Link types | `Duplicate` (duplicates / is duplicated by), `Relates`, `Blocks`, `Cloners`, `Problem/Incident` |
+| Rank | `customfield_10000`, read with `ORDER BY Rank ASC`. `PUT /rest/agile/1.0/issue/rank` with `{"issues":[…],"rankAfterIssue":"JF-N"}` (or `rankBeforeIssue`), at most 50 keys → 204, and they land in the order listed. Adding an issue to a sprint leaves its rank alone, so a new ticket sits near the sprint's bottom until someone ranks it. `?expand=changelog` holds each change as a `Rank` entry |
 | Closing | transitions are To Do 11, In Progress 21, Done 31, Review 41; there is no Won't Do or Duplicate resolution that can be applied — 31 stamps Done |
 | Epic Status | `customfield_10003`, separate from the workflow status and on no edit screen. Write it with `POST /rest/agile/1.0/epic/{key}` and `{"done": true}` (or `false`). The backlog's Epics panel is `GET /rest/agile/1.0/board/31/epic?done=false`, so an epic closed without it stays listed |
 | Epic pill | a story's epic pill on the backlog shows the epic's Epic Name (`customfield_10004`) in its Epic Color (`customfield_10005`, on no edit screen); an epic missing either shows no pill on any of its stories. Set both with `POST /rest/agile/1.0/epic/{key}` and `{"name": …, "color": {"key": "color_N"}}` (`color_N` is the field's `ghx-label-N`) |
@@ -76,10 +77,10 @@ Facts of this instance (verified 2026-09-26; if a call fails on one, re-read it 
 **Phase 1 — Survey (read-only)**
 
 1. **Sprints** on board 31, all states (`/rest/agile/1.0/board/31/sprint`, paginate until `isLast`). Record the active sprint, any future sprints, and the highest `v<major>.<minor>` sprint name in any state — the naming rubric continues from it.
-2. **Open issues**: `project = JF AND statusCategory != Done ORDER BY Rank ASC` with `summary, description, issuetype, status, priority, labels, fixVersions, issuelinks, comment, customfield_10001, customfield_10002, customfield_10006`. Backlog rank is the operator's own ordering and is the final tiebreak everywhere below.
+2. **Open issues**: `project = JF AND statusCategory != Done ORDER BY Rank ASC` with `summary, description, issuetype, status, priority, labels, fixVersions, issuelinks, comment, customfield_10001, customfield_10002, customfield_10006`. Backlog rank is the final tiebreak everywhere below. Outside the active sprint it mostly follows creation order (95% of adjacent open stories on 2026-10-20), so a low rank there often means a new ticket, not a minor one. Save the active sprint's open issues in rank order to the scratchpad: steps 22a and 32a compare against that list, and writing it back undoes a re-rank.
 3. **Epics**: open epics with summary, description, labels and open-child count; closed epics' summaries too. A story that matches only a closed epic gets a new follow-up epic — never a link to the closed one. An open epic whose stories are all resolved is a closing candidate — unless its own description sets an exit criterion still unmet (JCLAW-305's coverage bar), or it never had stories and no decision about it is recorded; list those instead. An open epic with no Epic Name or no Epic Color gets one: ten had none on 2026-09-27, and their stories showed no pill.
-4. **Capacity**: completed points of the last three closed sprints from `GET /rest/greenhopper/1.0/rapid/charts/sprintreport?rapidViewId=31&sprintId=<id>` (`contents.completedIssuesEstimateSum.value`). Capacity is their median unless `capacity=` overrides it. Print each and the median, so the operator sees what the number rests on; JCLAW's sprints ranged from 74 to 332 points. With fewer than three closed sprints, use those there are, and with none, stop and ask for `capacity=` rather than guess.
-5. **Pins**: a label or `fixVersion` that names an **active or future** sprint pins the issue to that sprint. One that names a closed sprint is stale — it pins nothing and goes on the plan's stale list. One that names a version beyond every sprint this plan creates (`v1.0`) keeps the issue in the backlog on purpose; list those as well. So does a story whose own comment records a deferral ("Deferred — leaving To Do", a revisit trigger that has not fired), unless a later operator decision overrides it — the first run scheduled two such stories (JCLAW-801/802) by never reading comments.
+4. **Capacity**: completed points of the last three closed sprints from `GET /rest/greenhopper/1.0/rapid/charts/sprintreport?rapidViewId=31&sprintId=<id>` (`contents.completedIssuesEstimateSum.value`). Capacity is their median unless `capacity=` overrides it. Print each and the median, so the operator sees what the number rests on; JCLAW's sprints ranged from 74 to 332 points. Print the points the active sprint has completed so far and its days left beside them: a sprint running well ahead of the median can hold more, which is the operator's call. With fewer than three closed sprints, use those there are, and with none, stop and ask for `capacity=` rather than guess.
+5. **Pins**: a label or `fixVersion` that names an **active or future** sprint pins the issue to that sprint. An issue already in the sprint carries its version from step 23a, so there only a label, or a comment that asks for that sprint, pins it. One that names a closed sprint is stale — it pins nothing and goes on the plan's stale list. One that names a version beyond every sprint this plan creates (`v1.0`) keeps the issue in the backlog on purpose; list those as well. So does a story whose own comment records a deferral ("Deferred — leaving To Do", a revisit trigger that has not fired), unless a later operator decision overrides it — the first run scheduled two such stories (JCLAW-801/802) by never reading comments.
 
 **Phase 2 — Consolidation**
 
@@ -118,7 +119,7 @@ Facts of this instance (verified 2026-09-26; if a call fails on one, re-read it 
     The survivor is the story in progress or in the active sprint, else the one with more links and clearer criteria, else the lower key. When unsure, the verdict is **distinct**: closing a live story loses work, while a missed duplicate is caught by the next run.
 11. With more than ~15 groups, fan verification out: one `Agent` per batch, all in one message, each returning `{keys, verdict, survivor, closes, reason, absorbed_criteria}`. Closed stories leave every later phase; a survivor is estimated on its merged scope in Phase 4, with its old estimate shown beside the new one, and moves to the earliest sprint holding it or any story it absorbs, so absorbed work never slips. A survivor over 13 points stays unplanned, and the plan names what now waits on its split.
 
-**Phase 3 — Epics**
+**Phase 3 — Epics and links**
 
 12. For every open non-epic issue with no Epic Link, find its epic, strongest signal first, and record which signal decided it:
     - a label `epic-JF-N` naming an open epic;
@@ -127,10 +128,14 @@ Facts of this instance (verified 2026-09-26; if a call fails on one, re-read it 
     - subject matter, judged from the story's description against the epic's — not from titles alone. A match on this signal alone gets a one-line reason in the plan.
 13. Cluster the stories no open epic fits by theme, and propose one new epic per cluster — a cluster of one is allowed, since every story ends with an epic. Each proposal carries a summary, a short Epic Name, a two-to-four sentence description of the problem its stories share, and the story keys. A proposed epic whose theme an open epic already covers is a missed match from step 12, not a new epic.
 14. **Key collision check.** Find the highest key (`project = JF ORDER BY key DESC`); for each key the new epics will take (highest+1 … highest+N) run `git grep -nP 'JF-<n>\b'`. A hit means work was committed under a ticket that does not exist yet, and filing an epic onto that key would repoint every reference to it: stop and report it.
+14a. **Links.** Give each open issue the links that someone picking it up needs, and no others. Read its description and comments for an ordering put in words ("blocked by", "depends on", "once JF-N lands") and for keys they name with no link to them. A named key is a lead, not a reason: 101 of the active sprint's 160 open tickets named an unlinked one on 2026-12-29, and a cited precedent needs no link.
+    - One cannot start, or cannot be finished, before the other: `Blocks`.
+    - Doing one changes the other, they touch the same code or behavior, or one is a follow-up to the other or verifies it: `Relates`.
+    - Nothing fits: no link. The plan gives the count of issues left without one.
 
 **Phase 4 — Estimates**
 
-15. Estimate every open Story, Bug and Task that has no Story Points, and every merge survivor from step 10. Keep all other existing estimates — re-estimating is the operator's call, not a grooming side effect. Epics get no points: their stories carry them, and epic points would be counted twice in a sprint's sum.
+15. Estimate every open Story, Bug and Task that has no Story Points, the active sprint's included, and every merge survivor from step 10. Keep all other existing estimates — re-estimating is the operator's call, not a grooming side effect. Epics get no points: their stories carry them, and epic points would be counted twice in a sprint's sum.
 16. Use the Fibonacci scale the project's existing estimates use, `1, 2, 3, 5, 8, 13`, and anchor by comparison: pull Done stories from the same epic or theme with their points (`"Epic Link" = JF-N AND statusCategory = Done AND "Story Points" is not EMPTY`) and size relative to them. Size against the code, not the title — `graphify query "<subject>"` first, then `git grep -P` for the classes and files the description names — counting subsystems touched, test surface (a backend change pays the test suite, `./gradlew test`, a frontend one `pnpm test` and typecheck) and open unknowns.
     - **1** — one file, an obvious change, an existing test pattern.
     - **2** — two or three files, or one change that needs a new test.
@@ -146,15 +151,34 @@ Facts of this instance (verified 2026-09-26; if a call fails on one, re-read it 
 
 18. **Classify** every plannable issue as **feature** or **NFR**. NFR is: every Bug; labels `security`, `sev-*`, `vulnhunt-*`, `performance`, `reliability`, `observability`, `accessibility`, `testing`, `audit`, `regression`, `infrastructure`, `governance`, `safety`, `documentation`; stories under audit, remediation, refactor or security epics; and any story whose substance is a defect fix, refactor, hardening, performance or test work, whatever its labels. Everything else is feature. A judgment call gets a reason in the plan.
 19. **Placement rules**, each subordinate to the ones above it:
-    1. An issue in the active sprint stays there, and an In Progress issue never moves. An issue in a future sprint stays unless that sprint is over capacity; then the lowest-ranked of them are the first to move out.
+    1. An In Progress or Review issue never moves. A To Do issue in the active sprint stays unless step 19a proposes that it leaves. An issue in a future sprint stays unless that sprint is over capacity; then the last by step 22a's order move out first, those the operator placed there recently after the others.
     2. A pinned issue (step 5) goes to its sprint.
     3. An issue that `is blocked by` an open issue lands in its blocker's sprint or a later one. So does one whose description or estimator note says it is blocked by, or depends on, another open story.
     4. Highest/High priority and `sev-high` issues go before the rest.
     5. An epic's stories stay together where capacity allows, so a sprint finishes epics rather than touching many.
     6. Backlog rank.
-20. **Fill** sprints in order — the active sprint, then existing future sprints, then new ones — up to capacity, counting estimated points only. A sprint's room is capacity minus every point already in it, done or open. When the last sprint is full, propose the next by the rubric: `v<major>.<minor+1>` after the highest name from step 1, never reusing a name, even a closed sprint's. It starts the day after the previous sprint ends, with the same length, time of day and UTC offset.
-21. **Balance**: each sprint's NFR share of points should sit within ±10 percentage points of the `nfr=` target. Out of band, swap across adjacent sprints — the lowest-ranked item of the over-represented class moves later, the highest-ranked of the under-represented class moves earlier — without breaking rules 19.1–19.3. First measure the NFR share of everything being placed: when that pool itself sits outside the band, no arrangement keeps every sprint inside it, and holding early sprints to the target only piles the surplus into the last ones (the first run: a 48% NFR pool against a 30% target left v0.22 at 63% and v0.23 at 97%). Spread at the pool's own share instead, and report the gap between it and the target.
+19a. **Leaving the active sprint.** Propose moving a To Do issue to the next sprint, or to the backlog when no sprint should plan it yet, for one of these reasons:
+    - it cannot be worked before the sprint ends: it waits for open work outside the sprint, for equipment, or for a decision or another person;
+    - the sprint holds more points than it can finish (step 4): the last by step 22a's order leave first;
+    - it belongs with work planned later, and nothing in this sprint needs it.
+
+    A bug or a High issue does not leave to make room while a lower-priority feature or chore stays. An issue that blocks one staying in the sprint does not leave, nor does a pinned one. Weigh each case on the ticket's own facts rather than by rule, and give every proposed move its reason in the plan: the operator approves them by name.
+20. **Fill** sprints in order — the active sprint, once step 19a's proposals are taken out of it, then existing future sprints, then new ones — up to capacity, counting estimated points only. A sprint's room is capacity minus every point already in it, done or open. When the last sprint is full, propose the next by the rubric: `v<major>.<minor+1>` after the highest name from step 1, never reusing a name, even a closed sprint's. It starts the day after the previous sprint ends, with the same length, time of day and UTC offset.
+21. **Balance**: each sprint's NFR share of points should sit within ±10 percentage points of the `nfr=` target. Out of band, swap across adjacent sprints — the lowest-ranked item of the over-represented class moves later, the highest-ranked of the under-represented class moves earlier — without breaking rules 19.1–19.3, and never moving a bug or a High issue out of the active sprint to reach the target: every bug counts as NFR, and step 22a wants them done first. First measure the NFR share of everything being placed: when that pool itself sits outside the band, no arrangement keeps every sprint inside it, and holding early sprints to the target only piles the surplus into the last ones (the first run: a 48% NFR pool against a 30% target left v0.22 at 63% and v0.23 at 97%). Spread at the pool's own share instead, and report the gap between it and the target.
 22. **Epics in sprints**: an open epic goes in the earliest sprint holding one of its planned stories (Jira keeps an issue in one open sprint at a time), as JCLAW-1255 sits in v0.19 with its stories.
+22a. **Order the active sprint's To Do issues**, those joining it included. In general, high-priority issues and bugs come first:
+    1. Highest and High issues, and `sev-high` ones, bugs ahead of other work.
+    2. The other bugs: first those that lose data or messages, or break something used every day; then the most value for the effort, so a small fix goes before a large one.
+    3. Everything else by value for the effort: a check or fix of 1 or 2 points before a long one, and features epic by epic.
+
+    Then adjust, since the tiers are a guide and not a formula:
+    - A blocker goes above every issue it blocks, in the place the most important of them would take.
+    - An issue nobody can start now goes below those someone can, whatever its type or priority, and the plan says what it waits for.
+    - Issues in the same code or epic sit together where their tier allows, so one session can take them in one go.
+    - A Low bug few people would notice may go below a feature the operator is waiting for.
+    - An order the operator chose outweighs the tiers unless they have since asked for another. Read the rank changelog: many issues ranked within a minute are a re-rank, and one ranked on its own was placed by hand. The plan names each issue or group so placed that the new order moves, and why.
+
+    A priority that looks wrong is listed in the plan, never changed. The AFK factory takes its tickets in rank order too, so the plan names any `afk` ticket whose turn changes.
 23. **Sprint goals**: every active and future sprint gets a goal naming what it delivers, in the shape the board uses — `<Theme>: <deliverables>. <Theme>: <deliverables>.` — one clause per epic or theme carrying most of the points, with NFR work named as its own theme (`Hardening: …`). One to three sentences, no ticket keys. Rewrite an existing goal only when it no longer describes the sprint; a bare version name (`v0.18`) never does. The sprint's version gets the short form as its description, the way the early versions read (`Memory Intelligence`, `MCP + Observability`), and the sprint's dates as its start and release dates.
 23a. **Versions**: every story in a sprint carries exactly that sprint's version as its `fixVersion`, replacing any stale one; an open epic carries the version of the last sprint holding its open stories — the release it finishes in. An open story in no sprint carries no version except a target the operator set on purpose. A version label (`v<major>.<minor>` in `labels`) naming a closed sprint is removed from open issues: the version lives in `fixVersion`, and a stale label on the card contradicts it. First run: fixVersions had lapsed since v0.13, so the Versions panel showed none of the planned sprints. History stays true too: a version whose sprint has closed is released, dated from the sprint's activation to its completion; a Done issue resolved inside its last closed sprint carries that sprint's version; and a story closed without being built carries none — 23 did on 2026-09-27, which listed unbuilt work as shipped in v0.15–v0.19. A spike that finished its research, or a story whose dropped half was the only part not built, keeps its version.
 
@@ -165,13 +189,16 @@ Facts of this instance (verified 2026-09-26; if a call fails on one, re-read it 
     - **Consolidation** — `group | verdict | survivor | closes | reason`, each closing verdict with the criteria that move to its survivor; then the pairs checked and kept distinct, with the link each gets.
     - **Epic links** — `key | summary | → epic | signal`.
     - **New epics** — summary, Epic Name, description, stories.
+    - **Links** — `key | link type and direction | key | reason`, and the count of issues left without one.
     - **Estimates** — `key | summary | points | reason`, split candidates listed separately; merge survivors show `old → new`.
     - **Sprints** — per sprint: name, dates, goal, points against capacity, NFR share, then `key | points | class | epic` per issue.
+    - **Leaving the active sprint** — `key | summary | points | → sprint or backlog | reason`.
+    - **Active sprint's order** — `new place | old place | key | type | priority | points | summary`, with a reason wherever an issue departs from step 22a's tiers; then the hand placements it moves, the issues that wait and for what, and the priorities that look wrong.
     - **Left in the backlog**, each with its reason.
     - **Versions** — per sprint, its version with description and dates; the fixVersion changes by kind (sprint stories, epics, stale versions cleared) and the stale version labels to remove.
     - **Anomalies** — key collisions, overloaded active sprint, anything else that needs a human.
-25. Summarize in chat: the count per section — stories to close, by verdict, first — one line per sprint (`v1.0 · 2026-10-28 → 2026-11-27 · 281/287 pts · NFR 31% · <goal>`), and the plan's path.
-26. With `plan`, stop here. Otherwise ask with `AskUserQuestion`: apply everything / apply everything except the consolidation closures / apply epics and estimates only / cancel. An answer with edits ("put JCLAW-902 in v0.21", "keep JCLAW-924 open") is folded into the plan; show the lines that changed and ask again.
+25. Summarize in chat: the count per section — stories to close, by verdict, first — one line per sprint (`v1.0 · 2026-10-28 → 2026-11-27 · 281/287 pts · NFR 31% · <goal>`), and the plan's path. For the active sprint, list the first ten issues of the new order, and every issue that would leave it with its destination and reason.
+26. With `plan`, stop here. Otherwise ask with `AskUserQuestion`, one multi-select question whose options are the parts to apply: the consolidation closures / epics, estimates and links / the active sprint: its new order, and the issues joining and leaving it / the later sprints, goals and versions. Each option gives its counts, and the third names the issues that leave when there are ten or fewer. A part not chosen is not written, nor is anything that depends on it, and the report says which. An answer with edits ("put JCLAW-902 in v0.21", "keep JCLAW-924 open") is folded into the plan; show the lines that changed and ask again.
 
 **Phase 7 — Apply**
 
@@ -182,12 +209,13 @@ In this order, since each step uses the one before. Stop at the first unexpected
     2. **Close** with `node bin/jira-release.mjs drop <closed> "<reason>"`, the reason in wiki markup: `Closed as a duplicate of JF-S` (or `merged into JF-S`), and that its acceptance criteria now live in JF-S. A shipped verdict's reason names the code or Done story that already delivers it. Done is the only closing status, so `drop` puts *no code was delivered* ahead of the reason: that comment is what tells a closed-unbuilt ticket from a shipped one. It then takes the story out of its sprint before moving it to Done, because a story closed inside a sprint counts as completed points in that sprint's report, and those reports are where step 4 measures capacity. It clears the story's points and `fixVersions`, since an unbuilt story ships in no release, and marks a closed epic's Epic Status done. The transition alone leaves Epic Status at To Do, which keeps the epic in the Epics panel (41 closed epics were still listed there on 2026-09-27). Reopening an epic takes `POST /rest/agile/1.0/epic/{key}` with `{"done": false}`. `drop` refuses, with exit 1, a story that a commit on a branch names: that story reaches Done at its release, so leave it and list it in the report. Exit 2 names the Jira call that failed after the line for what it did, and rerunning `drop` finishes the job.
     3. **Link**: `POST /rest/api/2/issueLink` with `{"type":{"name":"Duplicate"},"inwardIssue":{"key":<closed>},"outwardIssue":{"key":<survivor>}}` → 201, reading "<closed> duplicates <survivor>". On this instance the inwardIssue takes the outward verb — a `Blocks` link built the other way round came out inverted in 2026-07. Shipped and withdrawn verdicts have no survivor and get no link.
 
-    Then the distinct pairs: `Relates` links (or `Blocks`, blocker as inwardIssue).
+    Then the links: the distinct pairs' and step 14a's, as `Relates` or as `Blocks` with the blocker as inwardIssue.
 28. **Epics**: `POST /rest/api/2/issue` with `{"fields":{"project":{"key":"JF"},"issuetype":{"id":"10000"},"summary":…,"customfield_10004":<Epic Name>,"description":…}}` → 201; record each new key, then give it a colour with `POST /rest/agile/1.0/epic/{key}` and `{"color": {"key": "color_N"}}` so its stories show a pill. REST stores the description verbatim, so write **Jira wiki markup** (`*bold*`, `{{code}}`, `*` bullets) — Markdown would show literal `**` — and keep every `{{…}}` span on one line.
 29. **Epic links**: `PUT /rest/api/2/issue/{key}` with `{"fields":{"customfield_10002":"JF-N"}}` → 204.
 30. **Estimates**: `node bin/jira-release.mjs estimate <key>=<points>…`, which leaves an existing estimate and an epic as they were (exit 1) and stops at Jira's first refusal (exit 2). An issue type the field's context does not cover answers 400 "not editable due to its issue type": record it and continue. The plan still counts it toward capacity, because the work is real, so that sprint's sum in Jira reads lower by that much.
 31. **Sprints and versions**: new sprints via `POST /rest/agile/1.0/sprint` with `{"name":"v<major>.<minor>","originBoardId":31,"goal":…,"startDate":…,"endDate":…}` → 201, each with its version via `POST /rest/api/2/version` → 201 (existing versions: `PUT /rest/api/2/version/{id}` → 200). Goals of existing sprints via `POST /rest/agile/1.0/sprint/{id}` with `{"goal":…}` — POST is the partial update; `PUT` replaces the sprint and needs every field.
 32. **Membership**: `POST /rest/agile/1.0/sprint/{id}/issue` with `{"issues":[…]}`, at most 50 per call → 204; the same call moves an issue from another open sprint. Back to the backlog: `POST /rest/agile/1.0/backlog/issue` — the MCP has no tool for it. Then the step 23a versions: `PUT /rest/api/2/issue/{key}` with `{"fields":{"fixVersions":[{"name":"<the sprint's name>"}]}}` (or `[]`) → 204, and `{"update":{"labels":[{"remove":"<the stale label>"}]}}` for a stale version label.
+32a. **The active sprint's order**, last, since issues joining and leaving change it. Read the current order again first: where it differs from the list step 2 saved in more than this run's own moves, the operator or another session has moved something since, so show the difference and ask before writing. Then rank the plan's first issue before the top To Do issue, unless it is that issue, and the rest after it in batches of at most 50, each batch `rankAfterIssue` the last key placed.
 
 **Phase 8 — Verify and report**
 
@@ -195,17 +223,20 @@ In this order, since each step uses the one before. Stop at the first unexpected
     - Each closed story is Done, in no sprint, and — for a duplicate, subsumed or merge verdict — shows `duplicates <survivor>` under `outwardIssue` when read from its own side; each survivor's description ends with its `Absorbed from` section, and `?expand=renderedFields` shows no leftover `{{` or `h3.`.
     - `project = JF AND statusCategory != Done AND issuetype != Epic AND "Epic Link" is EMPTY` → none.
     - `project = JF AND statusCategory != Done AND issuetype in (Story, Bug, Task) AND "Story Points" is EMPTY` → only the split candidates.
+    - Each link reads the right way round: a blocked issue shows its blocker under `inwardIssue`.
+    - The active sprint's To Do issues, by `ORDER BY Rank ASC`, are in the plan's order, and each issue that left is in its new sprint with that version, or in the backlog with none.
     - Per sprint: its issues match the plan, and its point sum and goal match; every story in it carries exactly its version, and `fixVersion = "<its name>"` returns no story outside it.
     - `GET /rest/agile/1.0/board/31/epic?done=false` lists exactly the open epics, each with an Epic Name and an Epic Color.
     - Only versions of open sprints are unreleased, and no released version holds an open issue or a story closed without being built.
-34. Report what changed — stories closed by verdict with their survivors, links added, new epic keys, epic links, estimates, sprints created, goals set, issues placed — then each sprint's line from step 25, then what is left for the operator: split candidates, collisions, and any sprint whose balance could not reach the band.
+34. Report what changed — stories closed by verdict with their survivors, links added, new epic keys, epic links, estimates, sprints created, goals set, issues placed, issues that left the active sprint, and its first ten in the new order — then each sprint's line from step 25, then what is left for the operator: split candidates, collisions, and any sprint whose balance could not reach the band.
 
 ---
 
 **Hard rules**
 
 - No Jira write before Phase 7, and none without approval.
-- Never modify a closed sprint, remove an issue from the active sprint, or move an In Progress issue. The one exception: a story the approved plan closes leaves its sprint, the active one included, before it is closed.
+- Never modify a closed sprint, or move an In Progress or Review issue. An issue leaves the active sprint only when the approved plan names it, to move it with a reason or to close it; one the plan closes leaves its sprint before it is closed.
+- Never change the rank of an issue outside the active sprint, or any issue's priority.
 - Never start or complete a sprint. Transition an issue only to close a story the approved plan consolidates, and only after its comment says no code was delivered and where its work went.
 - Never rewrite an existing issue's summary or description. The one edit allowed is the append-only `Absorbed from` section on a merge survivor. Labels change only to remove a stale version label (step 23a); fixVersions follow the sprint plan and nothing else.
 - Never overwrite an existing estimate, except a merge survivor's, shown `old → new` in the plan.
