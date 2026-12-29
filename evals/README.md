@@ -28,7 +28,6 @@ purpose:
 |---|---|---|
 | `local/suites/` | agent suites in the format below, such as one made from a benchmark or from real chats | `./jclaw.sh evals --capture … --local` |
 | `local/memory/` | memory-recall suites, made from the agent's own memories ([below](#memory-recall-suites)) | `POST /api/memories/evals/generate` and `/run` |
-| `local/router/` | labeled prompts for the Model Router | none: read by hand or by a script |
 | `local/runs/` | recorded runs, reports and baselines, one folder per piece of work, with the scripts that made them | |
 
 Graph labels taken from real memories are not here but in `data/graph-eval/`, also ignored.
