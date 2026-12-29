@@ -200,9 +200,9 @@ async function removeCustomHarness(command: string) {
 
 // Model the acp coding harness runs with instead of its own default. Unset (the
 // default) leaves the harness on its own model and login; a specific value is
-// bound per harness on the backend (claude/codex: endpoint + model; pi/gemini:
+// bound per harness on the backend (claude/codex: endpoint + model; pi/gemini/opencode:
 // model only). A per-spawn modelProvider/modelId still overrides it. A model with no
-// provider, as main saves one for pi or gemini, reads `::<model>`, and runs use it.
+// provider, as main saves one for those three, reads `::<model>`, and runs use it.
 const acpModelValue = computed(() => {
   const entries = configData.value?.entries ?? []
   const p = entries.find(e => e.key === 'subagent.acp.modelProvider')?.value?.trim() ?? ''
@@ -457,7 +457,7 @@ async function saveAcpModel(value: string) {
               label="About acp.model"
               content-class="w-72 font-mono"
             >
-              Provider/model the acp coding harness runs with instead of its own default. Claude Code and Codex are pointed at the provider's endpoint and model; Pi and Gemini CLI take the model only; opencode and custom harnesses take neither and refuse the spawn. A per-spawn modelProvider/modelId on subagent_spawn overrides this.
+              Provider/model the acp coding harness runs with instead of its own default. Claude Code and Codex are pointed at the provider's endpoint and model; Pi, Gemini CLI and opencode take the model only and refuse a provider; Antigravity and custom harnesses take neither and refuse the spawn. A per-spawn modelProvider/modelId on subagent_spawn overrides this.
             </InfoTip>
           </span>
           <SearchableSelect

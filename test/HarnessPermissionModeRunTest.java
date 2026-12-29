@@ -89,6 +89,53 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
     }
 
     @Test
+    void anOpencodeAcpRunFailsWithoutItsTaskWhereOpencodeDoesNotOfferTheModel() throws Exception {
+        // modes-only offers no model option at all, config-option one without this model.
+        for (var variant : List.of("config-option", "modes-only")) {
+            var log = standInAgent("opencode", "opencode run", variant);
+            var result = spawn("jf1736-unlisted-" + variant, "claude-haiku-4.5");
+
+            assertEquals("FAILED", result.get("status").getAsString(), variant + ": " + result);
+            assertEquals("ACP harness failed: opencode does not offer model claude-haiku-4.5; name one that `opencode models`"
+                    + " lists", result.get("error").getAsString(), variant);
+            assertEquals(List.of("initialize", "session/new"), Files.readAllLines(log, StandardCharsets.UTF_8),
+                    variant + ": no task reached opencode's default model");
+            Files.delete(log);
+        }
+    }
+
+    @Test
+    void anOpencodeAcpRunFailsWithoutItsTaskWhereTwoProvidersOfferTheShortModelId() throws Exception {
+        var log = standInAgent("opencode", "opencode run", "two-providers");
+        var result = spawn("jf1736-two-providers", "claude-haiku-4-5");
+
+        assertEquals("FAILED", result.get("status").getAsString(), result.toString());
+        assertEquals("ACP harness failed: opencode offers model claude-haiku-4-5 from more than one provider; name one in"
+                + " full: opencode/claude-haiku-4-5, anthropic/claude-haiku-4-5", result.get("error").getAsString());
+        assertEquals(List.of("initialize", "session/new"), Files.readAllLines(log, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void anOpencodeAcpRunTakesTheProviderAFullModelIdNames() throws Exception {
+        var log = standInAgent("opencode", "opencode run", "two-providers");
+        completed(spawn("jf1736-full-id", "anthropic/claude-haiku-4-5"));
+
+        assertEquals(List.of("initialize", "session/new", "session/set_config_option model=anthropic/claude-haiku-4-5",
+                "session/prompt"), Files.readAllLines(log, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void aClaudeAcpRunKeepsTheModelItsLaunchCarriesWhereTheSessionDoesNotOfferIt() throws Exception {
+        var log = standInAgent("config-option");
+        var result = completed(spawn("jf1736-claude-unlisted", "claude-haiku-4-5"));
+
+        assertEquals("harness did not list model claude-haiku-4-5 (current: openai/gpt-5.2); relying on the launch env and"
+                + " flags", stepsOf(result).get(1));
+        assertEquals(List.of("initialize", "session/new", "session/set_config_option mode=bypassPermissions",
+                "session/prompt"), Files.readAllLines(log, StandardCharsets.UTF_8));
+    }
+
+    @Test
     void aClaudeCodingRunWhoseHarnessOffersNoBypassFailsWithoutItsTask() throws Exception {
         var log = standInAgent("no-bypass");
         var result = spawn("jf1249-no-bypass");

@@ -385,7 +385,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
                 SchemaKeys.DESCRIPTION,
                 "Main agent only: optional provider override for the child (a configured JClaw provider name). With "
                         + "runtime=\"acp\" the coding harness is pointed at that provider's endpoint — "
-                        + "claude and codex accept this; pi and gemini take modelId only."));
+                        + "claude and codex accept this; pi, gemini and opencode take modelId only."));
         props.put(ARG_MODEL_ID, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
                 SchemaKeys.DESCRIPTION,
                 "Main agent only: optional model id override for the child. With runtime=\"acp\" it replaces the "

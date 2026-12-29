@@ -26,7 +26,7 @@ These are in Settings › **Coding**. They apply at once.
 | **acp.sandbox** | **Off** | How strictly runs are fenced in. See [the sandbox](/guide#coding-runs-sandbox). |
 | **acp.mode** | **batch** | How JClaw follows the run. |
 
-**acp.model** depends on the coding agent. Claude Code and Codex can use a model from your providers. For Claude Code, the provider must speak Anthropic's API, as Ollama and OpenRouter do. Pi and Gemini CLI can change the model, but not the provider. The others refuse to run while it is set.
+**acp.model** depends on the coding agent. Claude Code and Codex can use a model from your providers. For Claude Code, the provider must speak Anthropic's API, as Ollama and OpenRouter do. Pi, Gemini CLI and opencode can change the model, but not the provider, so they refuse a model that you pick in Settings. Ask the Main Agent to set the model by its name instead. The others refuse to run while a model is set.
 
 The Main Agent can also use a model that you name for one run. Other agents cannot.
 

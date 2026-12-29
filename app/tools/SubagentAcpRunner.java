@@ -733,18 +733,16 @@ final class SubagentAcpRunner {
      * {@code model} config option, set with {@code session/set_config_option}) when the
      * harness lists it; a model the harness does not list — a custom endpoint's model under
      * claude-agent-acp, say — is left to the launch env and flags already applied. A harness
-     * that lists the model but refuses to switch fails the run: proceeding would silently
-     * run on the wrong model.
+     * that lists the model but refuses to switch fails the run, as does opencode where it does not
+     * offer the model ({@link #opencodeModel}): proceeding would silently run on the wrong model.
      */
     private static String selectSessionModel(AcpSyncClient client, AcpSchema.NewSessionResponse session,
                                              String harnessId, String modelId) {
         var option = AcpEventMapper.modelOption(session.configOptions());
         var values = option == null ? List.<String>of()
                 : option.options().allOptions().stream().map(AcpSchema.SessionConfigSelectOption::value).toList();
-        var value = values.stream().filter(modelId::equals).findFirst().orElse(null);
-        if (value == null && "opencode".equals(harnessId)) {
-            value = values.stream().filter(v -> v.endsWith("/" + modelId)).findFirst().orElse(null);
-        }
+        var value = "opencode".equals(harnessId) ? opencodeModel(values, modelId)
+                : values.stream().filter(modelId::equals).findFirst().orElse(null);
         if (option == null || value == null) {
             return "harness did not list model " + modelId + " (current: "
                     + (option == null ? "unknown" : option.currentValue()) + "); relying on the launch env and flags";
@@ -756,6 +754,22 @@ final class SubagentAcpRunner {
             throw new IllegalStateException("harness refused model " + modelId + ": " + e.getMessage(), e);
         }
         return "harness switched to model " + value + " (session/set_config_option)";
+    }
+
+    /**
+     * The one of opencode's {@code provider/model} values {@code modelId} names, in full or without its provider.
+     *
+     * @throws IllegalStateException where none or several match: opencode's launch carries no model, so the task would
+     *         run on its default one, or on the account of a provider nobody chose
+     */
+    private static String opencodeModel(List<String> values, String modelId) {
+        if (values.contains(modelId)) return modelId;
+        var matches = values.stream().filter(v -> v.endsWith("/" + modelId)).distinct().toList();
+        if (matches.size() == 1) return matches.getFirst();
+        throw new IllegalStateException(matches.isEmpty()
+                ? "opencode does not offer model " + modelId + "; name one that `opencode models` lists"
+                : "opencode offers model " + modelId + " from more than one provider; name one in full: "
+                        + String.join(", ", matches));
     }
 
     private static List<String> concat(List<String> head, List<String> tail) {

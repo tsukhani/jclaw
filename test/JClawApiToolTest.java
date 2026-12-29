@@ -813,7 +813,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
         assertEquals(List.of("- PATCH /api/config - Change or clear config keys, all or none: the body is {\"<key>\": "
                 + "\"<value>\"}, null clears a key. Takes the provider and model keys of chromeBridge.find, subagent, "
                 + "subagent.acp, caption, skillsPromotion and transcription.diarization, a pair together and the model on its "
-                + "provider's list (subagent.acp: what the coding harness takes, the model alone for pi and gemini), and "
+                + "provider's list (subagent.acp: what the coding harness takes, the model alone for pi, gemini and opencode), and "
                 + "jtokkit.safetyMultiplier.*. The operator and the main agent only"), writes);
     }
 

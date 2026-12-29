@@ -177,7 +177,7 @@ public class ApiConfigController extends Controller {
     @Operation(summary = "Change or clear config keys, all or none: the body is {\"<key>\": \"<value>\"}, null clears a "
             + "key. Takes the provider and model keys of chromeBridge.find, subagent, subagent.acp, caption, "
             + "skillsPromotion and transcription.diarization, a pair together and the model on its provider's list "
-            + "(subagent.acp: what the coding harness takes, the model alone for pi and gemini), and "
+            + "(subagent.acp: what the coding harness takes, the model alone for pi, gemini and opencode), and "
             + "jtokkit.safetyMultiplier.*. The operator and the main agent only")
     @AgentAccess(value = OPEN, reason = "writes only the keys services.MainConfigWrites lists, no credential, channel "
             + "or security control among them, and refuses every agent but main (JF-1002)")

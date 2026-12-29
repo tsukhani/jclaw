@@ -77,7 +77,7 @@ An agent can hand work to a coding program on this machine, such as Claude Code 
 | Setting | Default | What it does |
 |---|---|---|
 | **acp.command** | **(disabled)** | The command to run. While it is empty, JClaw refuses every coding run. |
-| **acp.model** | The program's own | The model to use. opencode and custom programs refuse a run when you set one. |
+| **acp.model** | The program's own | The model to use. Not every program can use one: see [Coding runs](/guide#coding-runs-settings). |
 | **acp.workdir** | The agent's workspace | The folder that holds the runs, each in its own folder. Use a full path or one that starts with `~/`. |
 
 :::gotcha Claude Code does not ask first

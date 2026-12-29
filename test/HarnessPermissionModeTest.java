@@ -233,7 +233,8 @@ class HarnessPermissionModeTest extends UnitTest {
 
     /**
      * An ACP agent over stdio that starts in auto mode, offers the modes its variant names, records each call it is
-     * sent, and answers a prompt with the mode it is in. {@code refuse} answers the mode switch with an error.
+     * sent, and answers a prompt with the mode it is in. {@code refuse} answers the mode switch with an error, and
+     * {@code two-providers} offers one model from two providers.
      */
     static final String STAND_IN = """
             import { appendFileSync } from 'node:fs'
@@ -243,7 +244,8 @@ class HarnessPermissionModeTest extends UnitTest {
             let model = 'openai/gpt-5.2'
             const offered = variant === 'no-bypass' ? ['default', 'acceptEdits', 'plan']
               : ['default', 'acceptEdits', 'auto', 'bypassPermissions']
-            const models = ['openai/gpt-5.2', 'anthropic/claude-haiku-4-5']
+            const models = ['openai/gpt-5.2', ...(variant === 'two-providers' ? ['opencode/claude-haiku-4-5'] : []),
+              'anthropic/claude-haiku-4-5']
             const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n')
             const options = () => variant === 'modes-only' ? undefined : [
               { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode,
