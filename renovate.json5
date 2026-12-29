@@ -47,13 +47,13 @@
   // has. It checks direct dependencies only.
   osvVulnerabilityAlerts: true,
 
-  // Backpressure caps. prConcurrentLimit caps total open PRs Renovate has
-  // authored; prHourlyLimit caps how fast new ones land in a single run.
-  // Both are kept at 10 so a weekly run can drain a normal week's drift in
-  // one trigger — prConcurrentLimit still prevents the PR list from
-  // ballooning if merges fall behind.
-  prConcurrentLimit: 10,
-  prHourlyLimit: 10,
+  // Backpressure caps. prConcurrentLimit caps Renovate's open PRs, and its
+  // branches too, since branchConcurrentLimit inherits it; prHourlyLimit caps
+  // how many one run opens. Keep both above a normal week's drift: at 10, each
+  // December 2026 batch stopped at the cap, Nuxt 4.7.1 went unoffered for four
+  // weeks, and the job's log does not say what a cap left out.
+  prConcurrentLimit: 20,
+  prHourlyLimit: 20,
 
   // Renovate merges nothing: /deploy is the only push of main (AGENTS.md
   // Policy), and /renovate merges these branches into local main after the tests.
