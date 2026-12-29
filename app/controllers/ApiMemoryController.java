@@ -411,11 +411,11 @@ public class ApiMemoryController extends Controller {
             default -> MemoryEvalGenerator.generate(agent, suiteId, sampleSize, writer);
         };
         try {
-            MemoryEvalPaths.ensureLocalDir();
+            MemoryEvalPaths.ensureMemoryDir();
             var file = MemoryEvalPaths.suiteFile(suiteId);
             Files.writeString(file, gson.toJson(suite));
             renderJSON(gson.toJson(new EvalGenerateView(suite.id(), suite.fingerprint(),
-                    suite.cases().size(), MemoryEvalPaths.LOCAL_DIR + "/" + suiteId + ".json")));
+                    suite.cases().size(), MemoryEvalPaths.MEMORY_DIR + "/" + suiteId + ".json")));
         } catch (Result r) {
             throw r;
         } catch (IllegalArgumentException e) {

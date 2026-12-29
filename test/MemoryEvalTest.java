@@ -1,4 +1,5 @@
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.test.UnitTest;
 import services.evals.MemoryEvalCase;
 import services.evals.MemoryEvalPaths;
@@ -161,16 +162,18 @@ class MemoryEvalTest extends UnitTest {
     // --- the containment guard (JCLAW-529 privacy constraint) ---
 
     @Test
-    void generatedSuitesLandInTheIgnoredLocalDirectory() {
-        assertTrue(MemoryEvalPaths.suiteFile("recall").startsWith(MemoryEvalPaths.localDir()));
+    void aGeneratedSuiteLandsInTheMemoryFolderOfTheIgnoredLocalDirectory() {
+        assertEquals("evals/local/memory", MemoryEvalPaths.MEMORY_DIR);
+        assertEquals(Play.applicationPath.toPath().resolve(Play.configuration.getProperty("memoryeval.root"))
+                .resolve("evals/local/memory/recall.json"), MemoryEvalPaths.suiteFile("recall"));
     }
 
     @Test
-    void traversalOutOfTheLocalDirectoryIsRefused() {
+    void traversalOutOfTheMemoryFolderIsRefused() {
         // The repository is mirrored publicly, so a suite written next to the tracked
         // ones would be published. The ignore rule only protects the expected location;
         // this is what stops a caller reaching a different one.
-        for (var bad : List.of("../suites/recall", "../../etc/passwd", "/tmp/escape", "a/b")) {
+        for (var bad : List.of("..", "../recall", "../../suites/recall", "../suites/recall", "../../etc/passwd", "/tmp/escape", "a/b")) {
             assertThrows(IllegalArgumentException.class, () -> MemoryEvalPaths.suiteFile(bad),
                     "should refuse: " + bad);
         }

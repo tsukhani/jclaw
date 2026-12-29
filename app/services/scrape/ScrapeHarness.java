@@ -22,7 +22,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 
 /**
- * Runs the CF-100 corpus and reports per-rung access rates (JCLAW-1081).
+ * Runs the scrape corpus and reports per-rung access rates (JCLAW-1081).
  *
  * <p>Rungs 1-3 ship; the provider rung (JCLAW-1089/1090) was descoped and never
  * registered here.

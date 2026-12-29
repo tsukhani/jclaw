@@ -528,6 +528,9 @@ blind subset. c061 labels `lantern part_of brightwell` ended: has the old floor'
 ended? c127 keeps `gala involves operator` holds: does the owner's involvement in an
 unconfirmed gala hold?
 
+**Neither adjudication file has to exist.** With no file a run counts no verdicts, so every
+unmatched written record is unjudged. None is committed for this set yet.
+
 Adjudication is two-sided. `evals/graph/adjudications.json` (the committed set) and
 `data/graph-eval/adjudications.json` (the held-out set) record verdicts on the unmatched
 written records and on a sample of the agreed ones (written and labelled):
@@ -619,7 +622,8 @@ failure's message are held to the same rule.
 
 `evals/graph/competency-questions.json` (JCLAW-1374) holds the operator's competency questions:
 what the graph should be able to answer, each tied to what the schema needs to answer it. The
-operator writes them; none is committed yet. `services.grapheval.CompetencyQuestions` loads them,
+operator writes them; none is committed yet, and without the file the coverage report leaves its questions
+section empty. `services.grapheval.CompetencyQuestions` loads them,
 and the coverage report counts each against the held-out labels.
 
 ```json

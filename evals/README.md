@@ -11,11 +11,27 @@ thing under test changes. Suites live in git so the history is there, and every
 run records a fingerprint of the suite content that scored it — so when the ruler
 does move, nothing compares across the change without saying so.
 
-```
-evals/
-  schema/eval-suite.schema.json   the format contract (what authors read)
-  suites/<id>.json                the datasets (what the runner reads)
-```
+## What is here
+
+| Folder | What it measures | Command | In git |
+|---|---|---|---|
+| `suites/` | what an agent does on a real model: the tools it picks, the shape of its answer, whether it sticks to its source | `./jclaw.sh evals` | yes |
+| `schema/` | nothing: `eval-suite.schema.json` is the format of a suite, for the people who write one | | yes |
+| `graph/` | whether a local decision model can be trusted to extract the memory graph ([graph/README.md](graph/README.md)) | `./jclaw.sh grapheval` | yes |
+| `scrape/` | how many of 150 real websites each fetching method can read ([scrape/README.md](scrape/README.md)) | `./jclaw.sh scrapetest` | yes, without `.cache/` |
+| `local/` | whatever cannot be published, below | | never |
+
+`local/` is ignored by git, so a fresh clone has none, and a deleted file there is gone. It has one folder per
+purpose:
+
+| Folder | What it holds | Command |
+|---|---|---|
+| `local/suites/` | agent suites in the format below, such as one made from a benchmark or from real chats | `./jclaw.sh evals --capture … --local` |
+| `local/memory/` | memory-recall suites, made from the agent's own memories ([below](#memory-recall-suites)) | `POST /api/memories/evals/generate` and `/run` |
+| `local/router/` | labeled prompts for the Model Router | none: read by hand or by a script |
+| `local/runs/` | recorded runs, reports and baselines, one folder per piece of work, with the scripts that made them | |
+
+Graph labels taken from real memories are not here but in `data/graph-eval/`, also ignored.
 
 ## Running it
 
@@ -529,7 +545,7 @@ the recall budget), `candidates` is the ranking before that cut. Comparing the t
 separates *retrieval* failure from *budget* truncation — if a case misses at both, a
 larger `memory.recall.limit` would not have saved it.
 
-**These suites are personal data and live only in `evals/local/`**, which is
+**These suites are personal data and live only in `evals/local/memory/`**, which is
 gitignored and additionally guarded by `MemoryEvalPaths`. A generated case is not a
 pointer to a secret, it *is* the secret: the query "what is my NAS IP" is the thing
 worth protecting, and the gold answers are the memories themselves. This repository

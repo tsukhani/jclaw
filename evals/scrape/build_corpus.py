@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, ".cache")
 TRANCO_LATEST = "https://tranco-list.eu/api/lists/date/latest"
+TRANCO_BY_ID = "https://tranco-list.eu/api/lists/id/%s"
 
 # Domains a probe classifies but a render shows are not what their stratum claims. A rebuild
 # skips them; --replace swaps an existing entry for the next pick.
@@ -254,14 +255,22 @@ def ground_truth(status, body, outcome, text=None):
 
 
 def tranco_domains(sample_n, seed):
+    list_id, path = tranco_list(TRANCO_LATEST)
+    return list_id, sample_ranked(read_ranked(path), sample_n, seed)
+
+
+def tranco_list(meta_url):
+    """The list `meta_url` names, as (id, path), downloaded unless .cache/ holds it already."""
     os.makedirs(CACHE, exist_ok=True)
-    meta = json.load(urllib.request.urlopen(TRANCO_LATEST, timeout=30))
+    meta = json.load(urllib.request.urlopen(meta_url, timeout=30))
     list_id = meta["list_id"]
     path = os.path.join(CACHE, "tranco-%s.data" % list_id)
     if not os.path.exists(path):
         print("==> downloading Tranco %s" % list_id, file=sys.stderr)
-        urllib.request.urlretrieve(meta["download"], path)
-    return list_id, sample_ranked(read_ranked(path), sample_n, seed)
+        # Renamed only once whole: a cut download under the final name would pass for the list from then on.
+        urllib.request.urlretrieve(meta["download"], path + ".part")
+        os.replace(path + ".part", path)
+    return list_id, path
 
 
 def read_ranked(path):
@@ -332,7 +341,7 @@ def replace(path, domain, sample_n):
     old = doc["entries"][idx]
     cache = os.path.join(CACHE, "tranco-%s.data" % doc["tranco_list_id"])
     if not os.path.exists(cache):
-        sys.exit("the corpus's Tranco list %s is not cached at %s" % (doc["tranco_list_id"], cache))
+        tranco_list(TRANCO_BY_ID % doc["tranco_list_id"])
     sample = sample_ranked(read_ranked(cache), sample_n, doc["seed"])
     if len(sample) != doc["sample_size"]:
         sys.exit("--sample %d draws %d domains, not the corpus's %d: pass the build's --sample"

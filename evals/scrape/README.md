@@ -29,7 +29,8 @@ a rebuild never selects one, and `--replace` swaps an existing entry without tou
 python3 evals/scrape/build_corpus.py --replace forms.gle --sample 40000
 ```
 
-It takes the best-ranked domain after that stratum's last pick, in the corpus's own seeded
+It downloads the corpus's own Tranco list by the ID in `tranco_list_id` when `.cache/` no longer holds it, so
+the cache is safe to delete. It takes the best-ranked domain after that stratum's last pick, in the corpus's own seeded
 sample (so `--sample` must reproduce the recorded `sample_size`), that probes into the same
 stratum, and records the swap under `replaced`. Every other entry stays, so a baseline scored
 before the swap differs from one scored after by that one site only.

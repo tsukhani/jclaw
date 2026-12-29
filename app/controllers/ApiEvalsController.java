@@ -48,10 +48,9 @@ public class ApiEvalsController extends Controller {
      * Untracked suites, for content that cannot be committed — a benchmark-derived suite
      * would republish the dataset through the public mirror (JCLAW-942).
      *
-     * <p>A subdirectory of {@link MemoryEvalPaths#LOCAL_DIR} rather than the directory
-     * itself: that one already holds generated MEMORY-eval suites, whose
-     * {@code corpusFingerprint} key this loader rejects outright. Two suite formats in one
-     * directory means whichever loader runs second fails on the other's files.
+     * <p>Apart from {@link MemoryEvalPaths#MEMORY_DIR}, which holds the generated memory
+     * suites: this loader rejects their {@code corpusFingerprint} key outright, so two suite
+     * formats in one directory would fail whichever loader ran second.
      */
     private static final String LOCAL_SUITE_DIR = MemoryEvalPaths.LOCAL_DIR + "/suites";
 

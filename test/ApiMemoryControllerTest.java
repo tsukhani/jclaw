@@ -1,5 +1,7 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpServer;
+import llm.ProviderRegistry;
 import memory.MemoryCategory;
 import memory.MemoryProvenance;
 import memory.MemoryStoreFactory;
@@ -28,6 +30,7 @@ import services.search.MessageSearchTestHooks;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -35,6 +38,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 class ApiMemoryControllerTest extends FunctionalTest {
 
@@ -819,6 +823,48 @@ class ApiMemoryControllerTest extends FunctionalTest {
     }
 
     @Test
+    void aGeneratedSuiteIsWrittenToTheMemoryFolderAndTheAnswerNamesIt() throws Exception {
+        var provider = "jf1691-" + UUID.randomUUID().toString().substring(0, 8);
+        var memId = seedMemory("alice", "The user keeps the NAS in the basement", "fact", 0.7);
+        var agentId = Tx.run(() -> {
+            var a = Agent.find("name = ?1", "alice").<Agent>first();
+            a.modelProvider = provider;
+            a.modelId = "m";
+            a.save();
+            return a.id;
+        });
+        var model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        model.createContext("/", exchange -> LlmReplyFixture.send(exchange, """
+                {"id":"r","model":"m","choices":[{"index":0,"message":{"role":"assistant",
+                "content":"Where is my storage box?"},"finish_reason":"stop"}]}"""));
+        model.start();
+        try {
+            ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:" + model.getAddress().getPort());
+            ConfigService.set("provider." + provider + ".apiKey", "sk-test");
+            ConfigService.set("provider." + provider + ".models", "[{\"id\":\"m\",\"name\":\"m\",\"contextWindow\":100000}]");
+            ProviderRegistry.refresh();
+            login();
+
+            var resp = POST("/api/memories/evals/generate", "application/json",
+                    "{\"agentId\":\"" + agentId + "\",\"suiteId\":\"jf1691\"}");
+
+            assertIsOk(resp);
+            var answer = JsonParser.parseString(getContent(resp)).getAsJsonObject();
+            assertEquals("evals/local/memory/jf1691.json", answer.get("path").getAsString());
+            assertEquals(1, answer.get("cases").getAsInt());
+            var written = MemoryEvalPaths.memoryDir().resolve("jf1691.json");
+            var only = JsonParser.parseString(Files.readString(written)).getAsJsonObject()
+                    .getAsJsonArray("cases").get(0).getAsJsonObject();
+            assertEquals("Where is my storage box?", only.get("query").getAsString());
+            assertEquals("[[" + memId + "]]", only.get("goldGroups").toString());
+        } finally {
+            model.stop(0);
+            for (var key : List.of("baseUrl", "apiKey", "models")) ConfigService.delete("provider." + provider + "." + key);
+            ProviderRegistry.refresh();
+        }
+    }
+
+    @Test
     void evalRunForAMissingSuiteSaysGenerateOneFirst() {
         seedMemory("alice", "Some fact about welding steel", "fact", 0.5);
         login();
@@ -838,7 +884,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
         login();
         var agentId = Tx.run(() -> Agent.find("name = ?1", "alice").<Agent>first().id);
 
-        MemoryEvalPaths.ensureLocalDir();
+        MemoryEvalPaths.ensureMemoryDir();
         var suiteJson = ("{\"id\":\"uatsuite\",\"description\":\"d\",\"corpusFingerprint\":\"1:0\","
                 // The query must be a SUBSTRING of the memory: this class runs with the index
                 // closed, so recall degrades to Memory.likeFallback, which matches the whole

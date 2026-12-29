@@ -63,7 +63,7 @@ evals/reports/
 # GENERATED FROM THE OPERATOR'S OWN MEMORY CORPUS, so a case's query and its gold
 # answers are personal data by construction — "what is my NAS IP" is the secret,
 # not just a pointer to it. This repository is mirrored publicly, so they must
-# never be tracked. MemoryEvalPaths refuses to write outside this directory
+# never be tracked. MemoryEvalPaths refuses to write outside its memory/ folder
 # rather than relying on the ignore rule alone.
 evals/local/
 

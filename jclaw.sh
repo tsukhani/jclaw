@@ -1139,7 +1139,7 @@ usage_scrapetest() {
     cat <<'USAGE'
 Usage: ./jclaw.sh scrapetest [options]
 
-Runs the CF-100 corpus against one rung of the scrape escalation ladder and
+Runs the scrape corpus (150 websites) against one rung of the scrape escalation ladder and
 reports per-tier access rates (JCLAW-1081). Needs the backend running: the
 thing being measured is the shipped fetch stack, so a curl-based harness would
 measure curl instead.

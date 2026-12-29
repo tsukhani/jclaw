@@ -7,7 +7,9 @@
 ```
 
 Agent-behaviour datasets live in `evals/suites/` (`<id>.json`);
-`evals/README.md` is the format contract. Validating and scoring are offline —
+`evals/README.md` maps every folder under `evals/` and is the format contract. Whatever is made from the operator's
+memories or chats goes under `evals/local/`, which git ignores: agent suites in `suites/`, memory-recall suites in
+`memory/`, results in `runs/`. Validating and scoring are offline —
 no backend, no model call, no DB — and the test suite validates the dataset via
 `EvalSuiteConformanceTest`, so a malformed suite fails the build.
 

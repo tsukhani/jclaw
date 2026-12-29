@@ -194,7 +194,7 @@ A few more developer commands sit beside it:
 ./jclaw.sh diagnostics [--tests]   # compile errors (and test failures) as one JSON array
 ./jclaw.sh e2e                     # Playwright UAT suite against an already-running server
 ./jclaw.sh loadtest                # in-process load-test harness, turns started as the chat page starts them
-./jclaw.sh scrapetest              # scrape-ladder access rates over the CF-100 corpus (needs the backend)
+./jclaw.sh scrapetest              # scrape-ladder access rates over 150 real websites (needs the backend)
 ./jclaw.sh grapheval run           # certify local Ollama decision models for graph extraction (needs the backend)
 ```
 
@@ -271,9 +271,13 @@ measured, so it is left out of the pass rate, but it still fails the run.
 ### Other evals
 
 - **Memory graph** — `./jclaw.sh grapheval run` certifies local Ollama decision models for graph extraction.
-- **Scraping** — `./jclaw.sh scrapetest` measures the scrape ladder's access rates over the CF-100 corpus in `evals/scrape/`.
+- **Scraping** — `./jclaw.sh scrapetest` measures the scrape ladder's access rates over the 150 websites in `evals/scrape/`.
 
-Both need the backend running.
+- **Memory recall** — `POST /api/memories/evals/generate` builds a suite of questions from an agent's own memories, and
+  `POST /api/memories/evals/run` measures how often recall finds the memory each one is about.
+
+All three need the backend running. Suites made from your own memories or chats stay in `evals/local/`, which git ignores;
+[evals/README.md](https://github.com/tsukhani/jclaw/blob/main/evals/README.md) maps every folder.
 
 `grapheval run` stores each case in `evals/graph/cases.json` as a memory of `--agent`, scores it and deletes it afterwards, `--set heldout` measures `data/graph-eval/heldout.json` instead, and `--set sequences` replays `evals/graph/sequences.json` with no agent; every run spends model calls. `--decision-model` (required, repeatable), `--runs 1-3`, `--recall-floor`, `--concurrency 1-4`, `--timeout` and `--out FILE` tune it. `grapheval blind-sheet` and `grapheval heldout-sample --agent NAME --count N` write labelling inputs under `data/graph-eval/`. See [evals/graph/README.md](https://github.com/tsukhani/jclaw/blob/main/evals/graph/README.md).
 
@@ -379,7 +383,7 @@ jclaw/
 │   ├── middleware/               # Global route middleware (auth guard)
 │   ├── public/                   # Static assets
 │   └── nuxt.config.ts            # Nuxt configuration
-├── evals/                        # Agent-behaviour eval datasets
+├── evals/                        # Eval datasets: agent behaviour, memory graph, scraping
 ├── modules/                      # Play modules (auto-managed)
 ├── public/                       # Static web assets
 ├── sidecar/                      # Python sidecars (asr, diarize, fetch, image, stealth, tts, video)

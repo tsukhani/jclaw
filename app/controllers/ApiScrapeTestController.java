@@ -13,7 +13,7 @@ import static controllers.AgentAccess.Level.OPERATOR_ONLY;
 import static utils.GsonHolder.GSON;
 
 /**
- * Runs the CF-100 corpus against one rung and returns the scored report (JCLAW-1081).
+ * Runs the scrape corpus against one rung and returns the scored report (JCLAW-1081).
  *
  * <p>Lives behind an endpoint rather than in the offline {@code ./jclaw.sh evals} path
  * for the same reason {@code /api/evals/capture} does: the thing being measured is the
