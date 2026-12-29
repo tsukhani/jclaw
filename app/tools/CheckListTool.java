@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 public class CheckListTool implements ToolRegistry.Tool {
 
@@ -177,12 +178,12 @@ public class CheckListTool implements ToolRegistry.Tool {
     /** One line per item, numbered from 1 in the list's order: {@code 3. [in progress] Fix the parser}. */
     public static String numbered(JsonArray items) {
         var lines = new StringBuilder();
-        for (int i = 0; i < items.size(); i++) {
+        IntStream.range(0, items.size()).forEach(i -> {
             var item = items.get(i).getAsJsonObject();
             lines.append(i + 1).append(". [")
                     .append(JsonArgs.optString(item, FIELD_STATUS, "pending").replace('_', ' ')).append("] ")
                     .append(JsonArgs.optString(item, FIELD_CONTENT, "")).append('\n');
-        }
+        });
         return lines.toString();
     }
 
@@ -294,10 +295,7 @@ public class CheckListTool implements ToolRegistry.Tool {
     }
 
     private static @Nullable ToolCall latestCall(List<ToolCall> calls) {
-        for (var call : calls.reversed()) {
-            if (NAME.equals(call.function().name())) return call;
-        }
-        return null;
+        return calls.reversed().stream().filter(call -> NAME.equals(call.function().name())).findFirst().orElse(null);
     }
 
     /** The items a call's arguments carry, or null when the model sent something the tool would refuse. */

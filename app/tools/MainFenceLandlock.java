@@ -226,7 +226,7 @@ public final class MainFenceLandlock {
             case JDK -> javaArgv(files.getFirst());
         });
         argv.add(mode);
-        for (var scope : scopes) argv.add(scope.name() + "=" + scope.bit());
+        argv.addAll(scopes.stream().map(scope -> scope.name() + "=" + scope.bit()).toList());
         argv.add("--");
         return List.copyOf(argv);
     }

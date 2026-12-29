@@ -19,10 +19,13 @@ import services.search.SearchIndexRebuild;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * JCLAW-1065: keyword search over conversation history, on the BM25 index the
@@ -248,8 +251,7 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
     /** Restore Lucene's relevance order, which the SQL round-trip does not preserve. */
     private static String render(String query, List<Message> rows, List<Long> order, int limit) {
         if (rows.isEmpty()) return noMatch(query);
-        var byId = new LinkedHashMap<Long, Message>();
-        for (var m : rows) byId.put(m.id, m);
+        var byId = rows.stream().collect(Collectors.toMap(m -> m.id, Function.identity(), (_, last) -> last, HashMap::new));
 
         var out = order.stream()
                 .map(byId::get)

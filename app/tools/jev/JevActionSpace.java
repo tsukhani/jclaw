@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * The choices one Jev decision offers, and the request that offers them: a port of
@@ -207,14 +208,14 @@ public record JevActionSpace(JsonArray elements, Map<String, Map<String, JsonObj
 
     private static JsonArray recent(JsonArray history, int limit, List<String> keys) {
         var recent = new JsonArray();
-        for (int i = Math.max(0, history.size() - limit); i < history.size(); i++) {
+        IntStream.range(Math.max(0, history.size() - limit), history.size()).forEach(i -> {
             var step = history.get(i).getAsJsonObject();
             var entry = new JsonObject();
             for (var key : keys) entry.add(key, step.has(key) ? step.get(key) : JsonNull.INSTANCE);
             // Not upstream: a refused step tells Jev its target was stale or covered, so it looks again.
             if (step.has(REFUSED)) entry.add(REFUSED, step.get(REFUSED));
             recent.add(entry);
-        }
+        });
         return recent;
     }
 

@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * The seccomp program bwrap loads into the Main Agent's fence on Linux (JF-686), as the classic BPF its
@@ -237,7 +238,7 @@ public final class MainFenceSignalFilter {
     /** The program for {@code checks}, of which {@code others} answers all but {@link Check#OF_MOUNT_NAMESPACES}. */
     private static byte[] compile(List<Abi> abis, Set<Check> checks, Consumer<Program> others) {
         var p = new Program();
-        for (int i = 0; i < abis.size(); i++) {
+        IntStream.range(0, abis.size()).forEach(i -> {
             var abi = abis.get(i);
             var next = "abi" + (i + 1);
             p.load(ARCH);
@@ -248,7 +249,7 @@ public final class MainFenceSignalFilter {
             });
             p.ret(RET_ALLOW);
             p.label(next);
-        }
+        });
         p.ret(RET_ALLOW);
         others.accept(p);
         mountNamespaces(p);
@@ -350,13 +351,13 @@ public final class MainFenceSignalFilter {
 
         byte[] assemble() {
             var out = ByteBuffer.allocate(ops.size() * 8).order(ByteOrder.LITTLE_ENDIAN);
-            for (int i = 0; i < ops.size(); i++) {
+            IntStream.range(0, ops.size()).forEach(i -> {
                 var op = ops.get(i);
                 out.putShort(op.code());
                 out.put(offset(i, op.jumpIfTrue()));
                 out.put(offset(i, op.jumpIfFalse()));
                 out.putInt(op.k());
-            }
+            });
             return out.array();
         }
 

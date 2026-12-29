@@ -110,13 +110,7 @@ public final class HarnessPermissionMode {
     /** The session's select options in the {@code mode} category. */
     private static List<SessionConfigSelect> modeOptions(@Nullable List<AcpSchema.SessionConfigOption> options) {
         if (options == null) return List.of();
-        var selects = new ArrayList<SessionConfigSelect>();
-        for (var option : options) {
-            if (option instanceof SessionConfigSelect select
-                    && SessionConfigOptionCategory.MODE.equals(select.category())) {
-                selects.add(select);
-            }
-        }
-        return selects;
+        return options.stream().filter(SessionConfigSelect.class::isInstance).map(SessionConfigSelect.class::cast)
+                .filter(select -> SessionConfigOptionCategory.MODE.equals(select.category())).toList();
     }
 }

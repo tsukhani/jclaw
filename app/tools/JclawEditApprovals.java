@@ -728,9 +728,8 @@ public final class JclawEditApprovals {
 
     /** The harness's name for people: the built-in harness's own, else the command's program. */
     static String harnessName(String harness, List<String> command) {
-        for (var h : AcpHarnessProbe.HARNESSES) {
-            if (h.id().equals(harness)) return h.displayName();
-        }
+        var builtIn = AcpHarnessProbe.HARNESSES.stream().filter(h -> h.id().equals(harness)).findFirst().orElse(null);
+        if (builtIn != null) return builtIn.displayName();
         if (command.isEmpty()) return harness;
         var program = command.getFirst();
         return program.substring(program.lastIndexOf('/') + 1);

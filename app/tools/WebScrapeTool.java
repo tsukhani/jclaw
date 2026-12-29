@@ -845,10 +845,8 @@ public class WebScrapeTool implements ToolRegistry.Tool {
             var primary = e.getKey().split("-", 2)[0];
             if (primary.equals(want.split("-", 2)[0])) return e.getValue();
         }
-        for (var e : alternates.entrySet()) {
-            if (e.getValue().toString().equals(finalUrl)) return e.getValue();
-        }
-        return alternates.values().iterator().next();
+        return alternates.values().stream().filter(uri -> uri.toString().equals(finalUrl)).findFirst()
+                .orElseGet(() -> alternates.values().iterator().next());
     }
 
     /**
@@ -1078,10 +1076,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
     private static boolean underSuppressedLocale(URI link, CrawlState state) {
         if (state.suppressedLocalePrefixes.isEmpty()) return false;
         var path = link.getPath() == null ? "" : link.getPath();
-        for (var prefix : state.suppressedLocalePrefixes) {
-            if (path.startsWith(prefix)) return true;
-        }
-        return false;
+        return state.suppressedLocalePrefixes.stream().anyMatch(path::startsWith);
     }
 
     /** Same registrable host, or a subdomain of the seed's — {@code docs.x.com} counts

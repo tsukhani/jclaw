@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * The {@code editFile} family for {@link FileSystemTools}: a batch of literal or regex
@@ -277,11 +279,8 @@ final class FsTextEditor {
     private static String firstNLines(String text, int n) {
         var split = text.split("\n", -1);
         var take = Math.min(n, split.length);
-        var sb = new StringBuilder();
-        for (int i = 0; i < take; i++) {
-            sb.append(i + 1).append(" | ").append(split[i]);
-            if (i < take - 1) sb.append("\n");
-        }
+        var sb = new StringBuilder(IntStream.range(0, take).mapToObj(i -> (i + 1) + " | " + split[i])
+                .collect(Collectors.joining("\n")));
         if (split.length > take) sb.append("\n… (").append(split.length - take).append(" more lines)");
         return sb.toString();
     }

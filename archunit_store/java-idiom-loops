@@ -35,46 +35,6 @@ app/services/pdf/InlineText.java | InlineText.of | index | 1 | runs once per cha
 app/services/printing/PwgRasterEncoder.java | PwgRasterEncoder.readLine | index | 1 | runs once per pixel of a page
 app/services/secrets/PlaceholderRewriter.java | PlaceholderRewriter.json | index | 1 | runs once per character of the value it writes
 app/services/telemetry/GenAiSpans.java | GenAiSpans.Call.carriesOutput | match | 1 | runs once per chunk of a streamed reply
-app/tools/AcpEventMapper.java | AcpEventMapper.modelOption | match | 1
-app/tools/AgentSpawnTool.java | AgentSpawnTool.reachableFrom | collect | 1
-app/tools/CcrRetrieveTool.java | CcrRetrieveTool.nameOfCall | match | 1
-app/tools/CheckListTool.java | CheckListTool.latestCall | match | 1
-app/tools/CheckListTool.java | CheckListTool.numbered | index | 1
-app/tools/ChromeControlTool.java | ChromeControlTool.has | match | 1
-app/tools/ConversationListTool.java | ConversationListTool.globToLike | index | 1
-app/tools/ConversationSearchTool.java | ConversationSearchTool.render | collect | 1
-app/tools/FsTextEditor.java | FsTextEditor.firstNLines | index | 1
-app/tools/HarnessPermissionMode.java | HarnessPermissionMode.modeOptions | collect | 1
-app/tools/HarnessSandbox.java | HarnessSandbox.JclawEditFence.of | collect | 1
-app/tools/HarnessSandbox.java | HarnessSandbox.MainFence.withOwnFolders | collect | 1
-app/tools/HarnessSandbox.java | HarnessSandbox.cookieNamesOf | collect | 1
-app/tools/HarnessSandbox.java | HarnessSandbox.displayCookies | collect | 1
-app/tools/HarnessSandbox.java | HarnessSandbox.homeReadsRejection | match | 1
-app/tools/HarnessSandbox.java | HarnessSandbox.jclawEditLinuxArgv | collect | 1
-app/tools/HarnessSandbox.java | HarnessSandbox.jclawEditWritableOutside | collect | 1
-app/tools/HarnessSandbox.java | HarnessSandbox.linuxArgv | collect | 1
-app/tools/HarnessSandbox.java | HarnessSandbox.linuxOwnRuntime | collect | 1
-app/tools/HarnessSandbox.java | HarnessSandbox.mainFenceLinuxArgv | collect | 3
-app/tools/HarnessSandbox.java | HarnessSandbox.programPin | collect | 1
-app/tools/HarnessSandbox.java | HarnessSandbox.scriptFolderRejection | match | 1
-app/tools/HarnessSandbox.java | HarnessSandbox.startVariablesInside | collect | 1
-app/tools/JClawApiTool.java | JClawApiTool.bodyHintFor | collect | 1
-app/tools/JClawApiTool.java | JClawApiTool.resolveMethod | match | 1
-app/tools/JClawApiTool.java | JClawApiTool.unnormalizedReason | match | 1
-app/tools/JclawEditApprovals.java | JclawEditApprovals.harnessName | match | 1
-app/tools/MainFenceLandlock.java | MainFenceLandlock.stepArgv | collect | 1
-app/tools/MainFenceSignalFilter.java | MainFenceSignalFilter.Program.assemble | index | 1
-app/tools/MainFenceSignalFilter.java | MainFenceSignalFilter.compile | index | 1
-app/tools/ShellExecTool.java | ShellExecTool.effectiveAllowlistFor | collect | 1
-app/tools/SubagentChildBootstrap.java | SubagentChildBootstrap.isStillRegistered | match | 1
-app/tools/TerminalImageRenderer.java | TerminalImageRenderer.paintBlockArt | index | 2
-app/tools/WebScrapeTool.java | WebScrapeTool.pickVariant | match | 1
-app/tools/WebScrapeTool.java | WebScrapeTool.underSuppressedLocale | match | 1
-app/tools/WebSearchTool.java | WebSearchTool.ExaProvider.formatResults | index | 1
-app/tools/WebSearchTool.java | WebSearchTool.renderMarkdown | index | 1
-app/tools/jev/JevActionSpace.java | JevActionSpace.recent | index | 1
-app/tools/jev/JevRun.java | JevRun.Outcome.appendSteps | index | 1
-app/tools/scrape/ScrapeOutput.java | ScrapeOutput.formatNamed | match | 1
 app/utils/MultiStringMatcher.java | MultiStringMatcher.linkFailuresAndFillRows | index | 1 | runs once per character of the strings the matcher holds
 app/utils/MultiStringMatcher.java | MultiStringMatcher.sortChildren | index | 1 | runs once per character of the strings the matcher holds
 app/utils/SandboxHiddenRoots.java | SandboxHiddenRoots.roots | collect | 1 | canonical reads the filesystem to resolve each folder's links

@@ -219,9 +219,10 @@ public class CcrRetrieveTool implements ToolRegistry.Tool {
         for (var r : rows) {
             var json = toolCalls.apply(r);
             if (json == null) continue;
-            for (var call : MessageHydrator.parseToolCalls(json)) {
-                if (Objects.equals(wanted, call.id()) && call.function() != null) return call.function().name();
-            }
+            var paired = MessageHydrator.parseToolCalls(json).stream()
+                    .filter(call -> Objects.equals(wanted, call.id()) && call.function() != null)
+                    .findFirst().orElse(null);
+            if (paired != null) return paired.function().name();
         }
         return null;
     }

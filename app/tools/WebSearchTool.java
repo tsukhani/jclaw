@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 /**
  * Web search tool supporting the providers in {@link #PROVIDERS}. Tries each
@@ -283,10 +284,10 @@ public class WebSearchTool implements ToolRegistry.Tool {
     private static String renderMarkdown(List<SearchResult> results, String providerDisplayName) {
         if (results.isEmpty()) return NO_RESULTS_MESSAGE;
         var sb = new StringBuilder("Found %d results (via %s):\n\n".formatted(results.size(), providerDisplayName));
-        for (int i = 0; i < results.size(); i++) {
+        IntStream.range(0, results.size()).forEach(i -> {
             appendMarkdownResult(sb, i + 1, results.get(i));
             sb.append("\n");
-        }
+        });
         return sb.toString().strip();
     }
 
@@ -415,7 +416,7 @@ public class WebSearchTool implements ToolRegistry.Tool {
             var json = JsonParser.parseString(responseJson).getAsJsonObject();
             var arr = json.getAsJsonArray(KEY_RESULTS);
             var sb = new StringBuilder("Found %d results (via Exa):\n\n".formatted(parsed.size()));
-            for (int i = 0; i < arr.size(); i++) {
+            IntStream.range(0, arr.size()).forEach(i -> {
                 var r = arr.get(i).getAsJsonObject();
                 var result = parsed.get(i);
                 sb.append("### %d. %s\n".formatted(i + 1, result.title()));
@@ -426,7 +427,7 @@ public class WebSearchTool implements ToolRegistry.Tool {
                     }
                 }
                 sb.append("\n");
-            }
+            });
             return sb.toString().strip();
         }
 

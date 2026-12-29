@@ -14,6 +14,7 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Renders terminal block-art — QR codes and other Unicode half-block images a
@@ -174,10 +175,10 @@ public final class TerminalImageRenderer {
      */
     private static void paintBlockArt(Graphics2D g, List<String> lines,
                                       int cellW, int cellH) {
-        for (int row = 0; row < lines.size(); row++) {
+        IntStream.range(0, lines.size()).forEach(row -> {
             var line = lines.get(row);
             int py = row * cellH * 2; // pixel y for this character row
-            for (int col = 0; col < line.length(); col++) {
+            IntStream.range(0, line.length()).forEach(col -> {
                 char c = line.charAt(col);
                 int px = col * cellW;
                 var halves = halfBlocksFor(c);
@@ -189,8 +190,8 @@ public final class TerminalImageRenderer {
                     g.setColor(Color.BLACK);
                     g.fillRect(px, py + cellH, cellW, cellH);
                 }
-            }
-        }
+            });
+        });
     }
 
     /** Encoded top/bottom-half occupancy for one half-block character. */

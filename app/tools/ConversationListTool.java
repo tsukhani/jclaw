@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-326: paginated read tool that lists a parent agent's
@@ -188,14 +189,14 @@ public class ConversationListTool implements ToolRegistry.Tool {
      *  containing those characters can't accidentally widen the match. */
     public static String globToLike(String glob) {
         var sb = new StringBuilder(glob.length() + 4);
-        for (int i = 0; i < glob.length(); i++) {
+        IntStream.range(0, glob.length()).forEach(i -> {
             char c = glob.charAt(i);
             switch (c) {
                 case '*' -> sb.append('%');
                 case '%', '_', '\\' -> sb.append('\\').append(c);
                 default -> sb.append(c);
             }
-        }
+        });
         return sb.toString();
     }
 

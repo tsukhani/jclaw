@@ -8,6 +8,7 @@ import tools.SchemaKeys;
 import utils.PageData;
 import utils.WebExtraction;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -157,10 +158,8 @@ public final class ScrapeOutput {
     }
 
     private static @Nullable Format formatNamed(String name) {
-        for (var format : Format.values()) {
-            if (format.name().equalsIgnoreCase(name.strip())) return format;
-        }
-        return null;
+        return Arrays.stream(Format.values()).filter(format -> format.name().equalsIgnoreCase(name.strip()))
+                .findFirst().orElse(null);
     }
 
     private static List<String> formatNames(boolean htmlAllowed) {

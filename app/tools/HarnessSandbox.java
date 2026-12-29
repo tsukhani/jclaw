@@ -1143,7 +1143,7 @@ public final class HarnessSandbox {
         public MainFence withOwnFolders(List<Path> folders) {
             if (folders.isEmpty()) return this;
             var all = new ArrayList<>(ownFolders);
-            for (var folder : folders) all.add(SandboxHiddenRoots.canonical(folder));
+            all.addAll(folders.stream().map(SandboxHiddenRoots::canonical).toList());
             return new MainFence(readOnly, writable, hidden, readable, jvmPid, launchServices, programs, List.copyOf(all));
         }
 
@@ -1750,7 +1750,7 @@ public final class HarnessSandbox {
             var ownCopies = OWN_COPIES.stream().map(name -> entry(root, name)).toList();
             var open = new ArrayList<Path>(hidden);
             open.addAll(ownCopies);
-            for (var name : TEST_RESULTS) open.add(entry(root, name));
+            open.addAll(TEST_RESULTS.stream().map(name -> entry(root, name)).toList());
             var readOnly = new LinkedHashSet<Path>();
             for (var name : READ_ONLY) keepEntry(readOnly, root, open, entry(root, name));
             var closed = new LinkedHashSet<Path>();
@@ -1883,10 +1883,7 @@ public final class HarnessSandbox {
     public static List<String> jclawEditWritableOutside(List<String> allowances) {
         if (!SANDBOX_EXEC.equals(availability().mechanism())) return List.of();
         var home = System.getProperty("user.home", "");
-        var out = new ArrayList<String>();
-        for (var a : allowances) out.add(absHome(home, a));
-        out.addAll(MAC_SHARED_TEMP);
-        return List.copyOf(out);
+        return Stream.concat(allowances.stream().map(a -> absHome(home, a)), MAC_SHARED_TEMP.stream()).toList();
     }
 
     /**
@@ -2451,9 +2448,8 @@ public final class HarnessSandbox {
         if (!dir.isAbsolute()) return "the %s %s is not an absolute path".formatted(what, dir);
         var homePath = SandboxHiddenRoots.canonical(home);
         if (homePath.startsWith(dir)) return "the %s %s holds the home folder".formatted(what, dir);
-        for (var root : hidden) {
-            if (root.startsWith(dir)) return "the %s %s holds %s, which a script never reads".formatted(what, dir, root);
-        }
+        var held = hidden.stream().filter(root -> root.startsWith(dir)).findFirst().orElse(null);
+        if (held != null) return "the %s %s holds %s, which a script never reads".formatted(what, dir, held);
         for (var s : DENY_READ_HOME) {
             var secret = homePath.resolve(s);
             if (dir.startsWith(secret) || secret.startsWith(dir)) {
@@ -2686,7 +2682,7 @@ public final class HarnessSandbox {
             if (reopened != null) out.addAll(List.of("--bind", reopened.toString(), reopened.toString()));
         }
         lock(out, programs, p -> p.startsWith(fence.writable()));
-        for (var cookie : displayCookies) out.addAll(List.of("--ro-bind", "/dev/null", cookie.toString()));
+        out.addAll(displayCookies.stream().flatMap(c -> Stream.of("--ro-bind", "/dev/null", c.toString())).toList());
         if (attachSocket != null) out.addAll(List.of("--ro-bind", "/dev/null", attachSocket.toString()));
         // The other folders bound here, and those kept in place above them, are mount points in every fence: a command
         // behind one renames none of them.
@@ -2712,11 +2708,10 @@ public final class HarnessSandbox {
 
     /** {@link #keptInPlace(List, Path, MainFence, List)} for {@code folders} whose view goes in {@code at}, all of them. */
     private static List<String> keptInPlace(List<Path> folders, Path at) {
-        var out = new ArrayList<String>();
-        for (var folder : folders) {
-            out.addAll(List.of("--ro-bind", Objects.requireNonNull(folder.getParent()).toString(), at.toString(),
-                    "--tmpfs", at.resolve(folder.getFileName()).toString()));
-        }
+        var out = folders.stream()
+                .flatMap(folder -> Stream.of("--ro-bind", Objects.requireNonNull(folder.getParent()).toString(),
+                        at.toString(), "--tmpfs", at.resolve(folder.getFileName()).toString()))
+                .collect(Collectors.toCollection(ArrayList::new));
         if (!out.isEmpty()) out.addAll(List.of("--tmpfs", at.toString()));
         return out;
     }
@@ -2750,9 +2745,8 @@ public final class HarnessSandbox {
         var path = folder.toString();
         var sealed = lock.sealed().stream().filter(s -> s.folder().equals(folder)).findFirst();
         if (sealed.isEmpty()) return List.of("--bind", path, path);
-        var out = new ArrayList<>(List.of("--ro-bind", path, path));
-        for (var inside : sealed.get().subfolders()) out.addAll(List.of("--bind", inside.toString(), inside.toString()));
-        return out;
+        return Stream.concat(Stream.of("--ro-bind", path, path), sealed.get().subfolders().stream()
+                .flatMap(inside -> Stream.of("--bind", inside.toString(), inside.toString()))).toList();
     }
 
     /**
@@ -2973,7 +2967,7 @@ public final class HarnessSandbox {
         });
         if (set.isEmpty() && unset.isEmpty()) return new FencedStart(List.copyOf(command), Collections.unmodifiableMap(outside));
         var argv = new ArrayList<String>(List.of(INSIDE_ENV));
-        for (var name : unset) argv.addAll(List.of("-u", name));
+        argv.addAll(unset.stream().flatMap(name -> Stream.of("-u", name)).toList());
         argv.add("--");
         set.forEach((name, value) -> argv.add(name + "=" + value));
         argv.addAll(command);
@@ -3112,7 +3106,7 @@ public final class HarnessSandbox {
             named.add(cookieIn(home, XAUTHORITY_FILE));
             named.add(cookieIn(home, ICEAUTHORITY_FILE));
         }
-        for (var name : sessionNamed) named.add(SandboxHiddenRoots.lexical(name));
+        named.addAll(sessionNamed.stream().<@Nullable Path>map(SandboxHiddenRoots::lexical).toList());
         var out = new LinkedHashSet<Path>();
         for (var path : named) {
             if (path == null || !path.isAbsolute()) continue;
@@ -3254,11 +3248,10 @@ public final class HarnessSandbox {
         for (int i = 1; i + 1 < argv.size(); i++) {
             if (argv.get(i).equals(X_SERVER_AUTH)) out.add(argv.get(i + 1));
         }
-        for (var entry : nulSeparated(processDir.resolve("environ"))) {
-            for (var variable : COOKIE_VARIABLES) {
-                if (entry.startsWith(variable + "=")) out.add(entry.substring(variable.length() + 1));
-            }
-        }
+        out.addAll(nulSeparated(processDir.resolve("environ")).stream()
+                .flatMap(entry -> COOKIE_VARIABLES.stream().filter(variable -> entry.startsWith(variable + "="))
+                        .map(variable -> entry.substring(variable.length() + 1)))
+                .toList());
         return out;
     }
 
@@ -3750,12 +3743,9 @@ public final class HarnessSandbox {
         if (homePath == null || path == null || !strictlyBelow(path, homePath)) {
             return "'%s' is not a folder inside your home folder (%s)".formatted(entry, home);
         }
-        for (var secret : DENY_READ_HOME) {
-            if (path.startsWith(homePath.resolve(secret))) {
-                return "'%s' is inside %s, which sandboxed commands never read".formatted(entry, "~/" + secret);
-            }
-        }
-        return null;
+        return DENY_READ_HOME.stream().filter(secret -> path.startsWith(homePath.resolve(secret))).findFirst()
+                .map(secret -> "'%s' is inside %s, which sandboxed commands never read".formatted(entry, "~/" + secret))
+                .orElse(null);
     }
 
     /**
@@ -4724,7 +4714,7 @@ public final class HarnessSandbox {
             out.add(root.toString());
         }
         out.addAll(reopened);
-        for (var l : lock.locked()) out.addAll(lockedMount(l));
+        out.addAll(lock.locked().stream().flatMap(l -> lockedMount(l).stream()).toList());
         out.addAll(homeSecretMasks(opened, home));
         var whole = new ArrayList<>(pins.apply(out));
         if (pids != LinuxPids.SHARED || lock.binds()) whole.addAll(LockedMountCheck.ahead(whole, lock, ownRuntime));
@@ -4818,9 +4808,7 @@ public final class HarnessSandbox {
             if (entry.isEmpty() || p == null || !p.isAbsolute()) continue;
             if (dirs.stream().anyMatch(dir -> strictlyBelow(p, dir))) kept.add(p.toString());
         }
-        for (var path : kept) {
-            out.addAll(List.of("--ro-bind-try", path, path));
-        }
+        out.addAll(kept.stream().flatMap(path -> Stream.of("--ro-bind-try", path, path)).toList());
         return List.copyOf(out);
     }
 

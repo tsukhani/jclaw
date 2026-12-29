@@ -138,12 +138,9 @@ public class AgentSpawnTool implements ToolRegistry.Tool {
     public static List<Reachable> reachableFrom(@Nullable Agent caller) {
         return Tx.run(() -> {
             List<Agent> candidates = Agent.find("enabled = true AND parentAgent IS NULL").fetch();
-            var out = new ArrayList<Reachable>();
-            for (var agent : candidates) {
-                if (reachable(agent, caller)) out.add(new Reachable(agent.id, agent.name, agent.description));
-            }
-            out.sort(Comparator.comparing(Reachable::name, String.CASE_INSENSITIVE_ORDER));
-            return out;
+            return candidates.stream().filter(agent -> reachable(agent, caller))
+                    .map(agent -> new Reachable(agent.id, agent.name, agent.description))
+                    .sorted(Comparator.comparing(Reachable::name, String.CASE_INSENSITIVE_ORDER)).toList();
         });
     }
 

@@ -15,6 +15,7 @@ import services.ChromeBridgePolicy;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -426,8 +427,7 @@ public class ChromeControlTool implements ToolRegistry.Tool {
     }
 
     private static boolean has(JsonObject args, String... keys) {
-        for (var k : keys) if (!args.has(k) || args.get(k).isJsonNull()) return false;
-        return true;
+        return Arrays.stream(keys).allMatch(k -> args.has(k) && !args.get(k).isJsonNull());
     }
 
     private static String screenshot(Agent agent, JsonObject args, List<ToolImage> images) {

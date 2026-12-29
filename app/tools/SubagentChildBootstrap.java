@@ -521,10 +521,7 @@ final class SubagentChildBootstrap {
     }
 
     private static boolean isStillRegistered(List<ToolRegistry.Tool> registered, String toolName) {
-        for (var t : registered) {
-            if (t.name().equals(toolName)) return true;
-        }
-        return false;
+        return registered.stream().anyMatch(t -> t.name().equals(toolName));
     }
 
     /**

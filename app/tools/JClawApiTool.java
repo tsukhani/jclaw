@@ -32,11 +32,13 @@ import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Call JClaw's own HTTP API from an agent (JCLAW-282).
@@ -505,10 +507,8 @@ public class JClawApiTool implements ToolRegistry.Tool {
         var pathPart = withoutQuery(path);
         if (pathPart.indexOf('\\') >= 0) return "a backslash";
         if (pathPart.contains("//")) return "an empty path segment ('//')";
-        for (var segment : pathPart.split("/", -1)) {
-            if (".".equals(segment) || "..".equals(segment)) return "a dot-segment";
-        }
-        return null;
+        return Arrays.stream(pathPart.split("/", -1)).anyMatch(s -> ".".equals(s) || "..".equals(s))
+                ? "a dot-segment" : null;
     }
 
     private static @Nullable HttpUrl buildUrl(String path, JsonObject args) {
@@ -651,11 +651,9 @@ public class JClawApiTool implements ToolRegistry.Tool {
         for (var content : rb.content()) {
             Class<?> impl = content.schema().implementation();
             if (impl != null && impl != Void.class && impl.isRecord()) {
-                var names = new ArrayList<String>();
-                for (RecordComponent rc : impl.getRecordComponents()) {
-                    names.add(rc.getName());
-                }
-                if (!names.isEmpty()) return String.join(", ", names);
+                var names = Arrays.stream(impl.getRecordComponents()).map(RecordComponent::getName)
+                        .collect(Collectors.joining(", "));
+                if (!names.isEmpty()) return names;
             }
         }
         return "";
@@ -694,11 +692,8 @@ public class JClawApiTool implements ToolRegistry.Tool {
             var methodName = action.substring(dot + 1);
             if (!className.contains(".")) className = "controllers." + className;
             Class<?> cls = Play.classloader.loadClass(className);
-            for (var candidate : cls.getDeclaredMethods()) {
-                if (candidate.getName().equals(methodName)) {
-                    return candidate;
-                }
-            }
+            return Arrays.stream(cls.getDeclaredMethods()).filter(m -> m.getName().equals(methodName))
+                    .findFirst().orElse(null);
         } catch (Exception _) {
             // not a resolvable controller action -- skip
         }

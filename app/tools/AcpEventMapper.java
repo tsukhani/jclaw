@@ -70,13 +70,9 @@ public final class AcpEventMapper {
     /** The session's model selector: its select option in the {@code model} category, if it has one. */
     public static @Nullable SessionConfigSelect modelOption(@Nullable List<SessionConfigOption> options) {
         if (options == null) return null;
-        for (var option : options) {
-            if (option instanceof SessionConfigSelect select
-                    && SessionConfigOptionCategory.MODEL.equals(select.category())) {
-                return select;
-            }
-        }
-        return null;
+        return options.stream().filter(SessionConfigSelect.class::isInstance).map(SessionConfigSelect.class::cast)
+                .filter(select -> SessionConfigOptionCategory.MODEL.equals(select.category()))
+                .findFirst().orElse(null);
     }
 
     // ---- permission bridge (session/request_permission ⇄ DangerousActionGate) ----

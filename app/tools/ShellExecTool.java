@@ -522,9 +522,8 @@ public class ShellExecTool implements ToolRegistry.Tool {
             }
 
             var union = new HashSet<>(global);
-            for (var row : AgentSkillAllowedTool.findShellGrantsByAgent(managed)) {
-                if (!disabledSkills.contains(row.skillName)) union.add(row.toolName);
-            }
+            union.addAll(AgentSkillAllowedTool.findShellGrantsByAgent(managed).stream()
+                    .filter(row -> !disabledSkills.contains(row.skillName)).map(row -> row.toolName).toList());
             return Collections.unmodifiableSet(union);
         });
     }

@@ -25,6 +25,7 @@ import utils.AppClock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * One goal-driven Jev run: a port of jev-ultrafast's {@code agent.py} (MIT, Browser Use; notice in
@@ -113,7 +114,7 @@ public final class JevRun {
         }
 
         private void appendSteps(StringBuilder out) {
-            for (int i = 0; i < steps.size(); i++) {
+            IntStream.range(0, steps.size()).forEach(i -> {
                 var step = steps.get(i).getAsJsonObject();
                 out.append(i + 1).append(". ").append(step.get("operation").getAsString())
                         .append(' ').append(step.get("action").getAsString());
@@ -127,7 +128,7 @@ public final class JevRun {
                     out.append(" (page unchanged)");
                 }
                 out.append('\n');
-            }
+            });
         }
 
         private long executed() {
