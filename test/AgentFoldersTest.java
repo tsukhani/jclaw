@@ -179,7 +179,7 @@ class AgentFoldersTest extends TransactionalUnitTest {
 
     /** {@code shell.sandbox.homeReads} opens a folder to every custom agent for reading only. */
     @Test
-    void aFolderToChangeInsideOneOpenToEveryAgentIsChanged() throws IOException {
+    void aFolderToChangeInsideOneOpenToEveryAgentIsChanged() {
         assumeWorkingSandbox();
         ConfigService.set("shell.sandbox.homeReads", base.toString());
         list(entry(site, "change"));
