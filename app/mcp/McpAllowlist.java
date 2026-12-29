@@ -10,6 +10,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 /**
  * Per-agent MCP tool allowlist (JCLAW-32).
@@ -105,13 +106,11 @@ public final class McpAllowlist {
         var skillName = SKILL_PREFIX + serverName;
 
         List<Agent> agents = Agent.find(TOP_LEVEL_AGENTS).fetch();
-        Set<String> incoming = new HashSet<>();
-        for (var tool : tools) incoming.add(tool.name());
+        var incoming = tools.stream().map(McpToolDef::name).collect(Collectors.toUnmodifiableSet());
 
         List<AgentSkillAllowedTool> existing =
                 AgentSkillAllowedTool.find(QUERY_SKILL_TOP_LEVEL, skillName).fetch();
-        Set<String> current = new HashSet<>();
-        for (var row : existing) current.add(row.toolName);
+        var current = existing.stream().map(row -> row.toolName).collect(Collectors.toUnmodifiableSet());
         if (current.equals(incoming) && existing.size() == agents.size() * incoming.size()) {
             return existing.size();
         }

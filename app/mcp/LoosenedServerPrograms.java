@@ -1214,12 +1214,10 @@ public final class LoosenedServerPrograms {
 
     private static Map<String, ShellSyntax> shells() {
         var shells = new LinkedHashMap<String, ShellSyntax>();
-        for (var name : List.of("sh", "bash", "rbash", "dash", "ash", "hush", "bosh", "zsh", "rzsh", "pdksh", "oksh",
-                "loksh", "yash", "posh")) {
-            shells.put(name, POSIX_SHELL);
-        }
+        shells.putAll(allWith(POSIX_SHELL, "sh", "bash", "rbash", "dash", "ash", "hush", "bosh", "zsh", "rzsh", "pdksh",
+                "oksh", "loksh", "yash", "posh"));
         var ksh = new ShellSyntax("c", "oOR", List.of(), POSIX_SHELL.valueLong(), true);
-        for (var name : List.of("ksh", "ksh93", "rksh")) shells.put(name, ksh);
+        shells.putAll(allWith(ksh, "ksh", "ksh93", "rksh"));
         var mksh = new ShellSyntax("c", "oOT", List.of(), List.of(), true);
         shells.put("mksh", mksh);
         shells.put("lksh", mksh);
@@ -1230,8 +1228,12 @@ public final class LoosenedServerPrograms {
                 List.of("debug", "debug-output", "debug-stack-frames", "features", "profile", "profile-startup"), true));
         shells.put("nu", new ShellSyntax("ce", "", List.of("commands", "execute"), List.of(), false));
         var unread = new ShellSyntax("c", "", List.of("command"), List.of(), false);
-        for (var name : List.of("elvish", "xonsh", "osh", "ysh", "rc", "es")) shells.put(name, unread);
+        shells.putAll(allWith(unread, "elvish", "xonsh", "osh", "ysh", "rc", "es"));
         return Map.copyOf(shells);
+    }
+
+    private static Map<String, ShellSyntax> allWith(ShellSyntax syntax, String... names) {
+        return Arrays.stream(names).collect(Collectors.toUnmodifiableMap(Function.identity(), _ -> syntax));
     }
 
     /**

@@ -50,6 +50,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * Owner of all live MCP server connections (JCLAW-31).
@@ -168,8 +169,8 @@ public final class McpConnectionManager {
     private static void sweepStaleGrants() {
         try {
             var removed = Tx.run(() -> {
-                var live = new HashSet<String>();
-                for (McpServer s : McpServer.<McpServer>findAll()) live.add(s.name);
+                var live = McpServer.<McpServer>findAll().stream().map(s -> s.name)
+                        .collect(Collectors.toUnmodifiableSet());
                 return McpAllowlist.sweepStaleGrants(live);
             });
             if (removed > 0) {
@@ -1217,9 +1218,8 @@ public final class McpConnectionManager {
         // Handle first so iteration order keeps the admin UI's per-server card grouping intact.
         var tools = new ArrayList<ToolRegistry.Tool>(defs.size() + 1);
         tools.add(new McpServerTool(serverName));
-        for (var def : defs) {
-            tools.add(new McpToolAdapter(serverName, def, McpConnectionManager::callTool));
-        }
+        tools.addAll(defs.stream().map(def -> new McpToolAdapter(serverName, def, McpConnectionManager::callTool))
+                .toList());
         ToolRegistry.publishExternal(serverName, tools);
         // JCLAW-32: keep the DB-authoritative allowlist in sync with the
         // in-memory ToolRegistry on every tool-list change. Idempotent —
@@ -1307,11 +1307,8 @@ public final class McpConnectionManager {
 
     private static Map<String, String> stringMap(JsonObject cfg, String key) {
         if (!cfg.has(key) || !cfg.get(key).isJsonObject()) return Map.of();
-        var map = new HashMap<String, String>();
-        for (var entry : cfg.getAsJsonObject(key).entrySet()) {
-            map.put(entry.getKey(), entry.getValue().getAsString());
-        }
-        return map;
+        return cfg.getAsJsonObject(key).entrySet().stream().collect(HashMap::new,
+                (map, entry) -> map.put(entry.getKey(), entry.getValue().getAsString()), Map::putAll);
     }
 
     /**

@@ -20,23 +20,7 @@ app/controllers/ApiAttachmentsController.java | ApiAttachmentsController.asciiSa
 app/controllers/ApiProvidersController.java | ApiProvidersController.newProviderRows | collect | 1 | adds to a map that already holds rows and whose order the card shows, so a stream would build a second ordered map to copy in
 app/jobs/TokenizerCalibrationJob.java | TokenizerCalibrationJob.applyCalibrations | fold | 1 | maybeUpdateMultiplier writes the configuration and logs
 app/llm/ImageTokens.java | ImageTokens.Chars.read | index | 1 | runs once per character of an image encoded as base64
-app/mcp/LoosenedServerPrograms.java | LoosenedServerPrograms.shells | collect | 3
-app/mcp/McpAllowlist.java | McpAllowlist.registerForAllAgents | collect | 2
-app/mcp/McpClient.java | McpClient.describeVersions | collect | 1
-app/mcp/McpClient.java | McpClient.inputKinds | collect | 1
-app/mcp/McpClient.java | McpClient.mirroredHeaders | match | 1
-app/mcp/McpConnectionManager.java | McpConnectionManager.republishTools | collect | 1
-app/mcp/McpConnectionManager.java | McpConnectionManager.stringMap | collect | 1
-app/mcp/McpConnectionManager.java | McpConnectionManager.sweepStaleGrants | collect | 1
-app/mcp/McpElicitations.java | McpElicitations.invalid | match | 1
-app/mcp/McpElicitations.java | McpElicitations.questionsForAgent | collect | 1
-app/mcp/McpElicitations.java | McpElicitations.shownOptions | collect | 1
-app/mcp/McpElicitations.java | McpElicitations.unsupported | match | 1
-app/mcp/McpParamHeaders.java | McpParamHeaders.containsAnnotation | match | 1
-app/mcp/McpServerFence.java | McpServerFence.normalize | collect | 1
-app/mcp/McpServerFence.java | McpServerFence.runningProcessesRefusal | collect | 1
-app/mcp/McpServerTool.java | McpServerTool.renderRead | fold | 1
-app/mcp/McpToolDef.java | McpToolDef.jsonToMap | collect | 1
+app/mcp/McpToolDef.java | McpToolDef.jsonToMap | collect | 1 | a JSON null maps to null, which toMap refuses
 app/services/PricingRefreshService.java | PricingRefreshService.ListedPrices.of | collect | 1 | tests and stores one instanceof binding, which a stream would look up and cast twice
 app/services/SkillVaultConverter.java | SkillVaultConverter.Run.holdsNul | match | 1 | runs once per byte of a file
 app/services/compression/CodeCompressor.java | CodeCompressor.lineStarts | index | 1 | runs once per character of the code it compresses

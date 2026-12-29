@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Form-mode elicitation (2026-07-28): an {@code elicitation/create} a server puts in an {@code input_required}
@@ -219,8 +220,8 @@ public final class McpElicitations {
      * shows. Otherwise none is asked, each is logged as handed to the agent, and this text gives the agent them all.
      */
     public static @Nullable String questionsForAgent(String server, Collection<JsonObject> forms, @Nullable Unasked unasked) {
-        var reasons = new ArrayList<@Nullable String>();
-        for (var form : forms) reasons.add(unasked != null ? unasked.logged : whyNotShown(form));
+        var reasons = forms.stream().<@Nullable String>map(form -> unasked != null ? unasked.logged : whyNotShown(form))
+                .toList();
         if (reasons.stream().allMatch(Objects::isNull)) return null;
         var lines = new ArrayList<String>();
         var i = 0;
@@ -471,8 +472,8 @@ public final class McpElicitations {
     }
 
     private static String shownOptions(List<String> options) {
-        var shown = new ArrayList<String>();
-        for (var o : options.subList(0, Math.min(options.size(), DESCRIBED_OPTIONS))) shown.add(quoted(o));
+        var shown = options.stream().limit(DESCRIBED_OPTIONS).map(McpElicitations::quoted)
+                .collect(Collectors.toCollection(ArrayList::new));
         if (options.size() > DESCRIBED_OPTIONS) shown.add("…and " + (options.size() - DESCRIBED_OPTIONS) + " more");
         return String.join(" | ", shown);
     }
@@ -510,11 +511,10 @@ public final class McpElicitations {
         var props = obj.get("properties");
         if (props != null && !(props instanceof JsonObject)) return "its properties are not an object";
         var properties = properties(obj);
-        for (var e : properties.entrySet()) {
-            if (!(e.getValue() instanceof JsonObject field) || kind(field) == null) {
-                return "field " + quoted(e.getKey()) + " is not a text, number, yes-or-no or choice field";
-            }
-        }
+        var unshown = properties.entrySet().stream()
+                .filter(e -> !(e.getValue() instanceof JsonObject field) || kind(field) == null)
+                .findFirst().map(Map.Entry::getKey).orElse(null);
+        if (unshown != null) return "field " + quoted(unshown) + " is not a text, number, yes-or-no or choice field";
         var required = obj.get("required");
         if (required == null || required.isJsonNull()) return null;
         if (!(required instanceof JsonArray names)) return "its required list is not a list";
@@ -611,9 +611,8 @@ public final class McpElicitations {
     public static @Nullable Invalid invalid(JsonObject schema, JsonElement content) {
         if (!(content instanceof JsonObject answer)) return new Invalid("content", "Field 'content' must be an object");
         var properties = properties(schema);
-        for (var key : answer.keySet()) {
-            if (!properties.has(key)) return new Invalid(key, FIELD + quotedKey(key) + " is not in the form");
-        }
+        var unknown = answer.keySet().stream().filter(key -> !properties.has(key)).findFirst().orElse(null);
+        if (unknown != null) return new Invalid(unknown, FIELD + quotedKey(unknown) + " is not in the form");
         var required = new HashSet<String>();
         if (schema.get("required") instanceof JsonArray names) {
             names.forEach(n -> { if (stringOf(n) instanceof String s) required.add(s); });

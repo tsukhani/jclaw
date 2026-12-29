@@ -15,7 +15,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -227,8 +226,7 @@ public final class McpServerFence {
      * the save is refused too, as it could miss one.
      */
     public static @Nullable String runningProcessesRefusal(String name) {
-        var agents = new ArrayList<Agent>();
-        for (Object agent : Agent.find("parentAgent is null").fetch()) agents.add((Agent) agent);
+        var agents = Agent.find("parentAgent is null").fetch().stream().map(Agent.class::cast).toList();
         var running = BackgroundProcesses.listWhole(agents);
         if (running == null) {
             return ("MCP server '%s' is not saved: JClaw could not list the programs agents' commands left running, and"
@@ -258,11 +256,7 @@ public final class McpServerFence {
 
     /** {@code paths} as stored: stripped, blank ones left out, each once, in the order given. */
     public static List<String> normalize(List<String> paths) {
-        var out = new LinkedHashSet<String>();
-        for (var p : paths) {
-            if (p != null && !p.isBlank()) out.add(p.strip());
-        }
-        return List.copyOf(out);
+        return paths.stream().filter(p -> p != null && !p.isBlank()).map(String::strip).distinct().toList();
     }
 
     /** Why {@code path} cannot be on a server's read list, or null when it can. */

@@ -596,8 +596,7 @@ public final class McpServerTool implements ToolRegistry.Tool {
             pieces.add(body);
             if (!body.isEmpty()) atLineStart = body.endsWith("\n");
         }
-        long total = 0;
-        for (var piece : pieces) total += piece.length();
+        long total = pieces.stream().mapToLong(String::length).sum();
         if (total <= READ_MAX_CHARS) return String.join("", pieces);
         var out = new StringBuilder(READ_MAX_CHARS + 80);
         for (var piece : pieces) {

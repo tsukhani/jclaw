@@ -26,7 +26,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.TreeSet;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -434,10 +433,8 @@ public class McpClient implements AutoCloseable {
     }
 
     private Map<String, String> mirroredHeaders(String toolName, JsonObject arguments) {
-        for (var tool : tools()) {
-            if (tool.name().equals(toolName)) return McpParamHeaders.headersFor(tool.inputSchema(), arguments);
-        }
-        return Map.of();
+        return tools().stream().filter(tool -> tool.name().equals(toolName)).findFirst()
+                .map(tool -> McpParamHeaders.headersFor(tool.inputSchema(), arguments)).orElseGet(Map::of);
     }
 
     @Override
@@ -681,10 +678,9 @@ public class McpClient implements AutoCloseable {
     /** {@code MCP v1 (2025-06-18, 2025-11-25) and MCP v2 (2026-07-28)}: the generation, then the exact revisions. */
     static String describeVersions(List<String> versions) {
         if (versions.isEmpty()) return "no version JClaw knows";
-        var byLabel = new LinkedHashMap<String, List<String>>();
-        for (var v : versions) byLabel.computeIfAbsent(label(v), _ -> new ArrayList<>()).add(v);
-        return byLabel.entrySet().stream()
-                .map(e -> e.getKey() + " (" + String.join(", ", e.getValue()) + ")")
+        var byLabel = versions.stream()
+                .collect(Collectors.groupingBy(McpClient::label, LinkedHashMap::new, Collectors.joining(", ")));
+        return byLabel.entrySet().stream().map(e -> e.getKey() + " (" + e.getValue() + ")")
                 .collect(Collectors.joining(" and "));
     }
 
@@ -1093,16 +1089,12 @@ public class McpClient implements AutoCloseable {
 
     /** The methods the server's input requests name, when they look like methods; never other text it sent. */
     private static String inputKinds(@Nullable JsonElement requests) {
-        var kinds = new TreeSet<String>();
         var items = new ArrayList<JsonElement>();
         if (requests instanceof JsonObject obj) obj.entrySet().forEach(e -> items.add(e.getValue()));
         if (requests instanceof JsonArray arr) arr.forEach(items::add);
-        for (var item : items) {
-            if (item instanceof JsonObject req && req.get("method") instanceof JsonElement m && m.isJsonPrimitive()
-                    && m.getAsString().matches("[a-z]{1,32}/[A-Za-z]{1,32}")) {
-                kinds.add(m.getAsString());
-            }
-        }
+        var kinds = items.stream().filter(JsonObject.class::isInstance).map(item -> ((JsonObject) item).get("method"))
+                .filter(m -> m != null && m.isJsonPrimitive()).map(JsonElement::getAsString)
+                .filter(m -> m.matches("[a-z]{1,32}/[A-Za-z]{1,32}")).distinct().sorted().toList();
         return kinds.isEmpty() ? "of an unknown kind" : String.join(", ", kinds);
     }
 

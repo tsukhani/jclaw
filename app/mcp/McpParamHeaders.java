@@ -169,11 +169,10 @@ public final class McpParamHeaders {
     /** Whether {@code x-mcp-header} appears anywhere inside {@code el}. */
     private static boolean containsAnnotation(JsonElement el) {
         if (el instanceof JsonObject obj) {
-            if (obj.has(ANNOTATION)) return true;
-            for (var entry : obj.entrySet()) {
-                if (containsAnnotation(entry.getValue())) return true;
-            }
-        } else if (el.isJsonArray()) {
+            return obj.has(ANNOTATION)
+                    || obj.entrySet().stream().anyMatch(entry -> containsAnnotation(entry.getValue()));
+        }
+        if (el.isJsonArray()) {
             for (var item : el.getAsJsonArray()) {
                 if (containsAnnotation(item)) return true;
             }
