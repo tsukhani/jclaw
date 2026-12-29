@@ -41,7 +41,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class ProviderRegistry {
 
-    private ProviderRegistry() { /* static-only utility */ }
+    private ProviderRegistry() {}
 
     private static final String CONFIG_KEY_PREFIX = "provider.";
     /** Settings &gt; LLM Providers: pins the provider {@link #getPrimary()} returns. */

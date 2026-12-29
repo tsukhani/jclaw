@@ -77,7 +77,6 @@ public final class JpqlFilter {
         return String.join(" AND ", clauses);
     }
 
-    /** Returns true if at least one filter was added. */
     public boolean hasFilters() {
         return !clauses.isEmpty();
     }
@@ -87,7 +86,6 @@ public final class JpqlFilter {
         return params.toArray();
     }
 
-    /** Returns the parameter values as a list. */
     public List<Object> paramList() {
         return List.copyOf(params);
     }

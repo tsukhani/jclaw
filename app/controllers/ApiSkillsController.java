@@ -987,9 +987,7 @@ public class ApiSkillsController extends Controller {
         }
         var folderName = skillDir.getFileName().toString();
 
-        // Return immediately — run sanitization in the background. Pass the
-        // requesting agent's id so the service can gate promotion on the
-        // skill-creator capability (see SkillPromotionService.promoteInBackground).
+        // Pass the requesting agent's id for the service's skill-creator capability gate.
         var requestingAgentId = agent.id;
         Thread.ofVirtual().name("skill-promote").start(() -> {
             try {
@@ -1235,7 +1233,6 @@ public class ApiSkillsController extends Controller {
         map.put("author", s.author() != null ? s.author() : "");
         map.put("icon", s.icon() != null ? s.icon() : "");
         map.put("version", s.version() != null ? s.version() : "0.0.0");
-        // Folder name = parent directory name of the SKILL.md file
         if (s.location() != null && s.location().getParent() != null) {
             map.put("folderName", s.location().getParent().getFileName().toString());
         } else {

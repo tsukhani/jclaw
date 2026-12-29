@@ -7,7 +7,7 @@ import java.util.Map;
 /** The reply fields of a route that runs a turn and answers with its result (JF-166). */
 final class TurnReply {
 
-    private TurnReply() { /* static-only utility */ }
+    private TurnReply() {}
 
     /**
      * Puts the turn's {@code response}. A turn that suspended on {@code subagent_yield} has no reply yet:

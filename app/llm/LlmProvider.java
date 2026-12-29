@@ -230,7 +230,6 @@ public abstract sealed class LlmProvider
      *                     provider-specific extensions)
      */
     protected void addReasoningParams(JsonObject request, String thinkingMode) {
-        // Default: no reasoning support
     }
 
     /**
@@ -270,7 +269,6 @@ public abstract sealed class LlmProvider
 
     /**
      * Extract reasoning text from a streaming chunk delta.
-     * Called for each chunk during streaming.
      *
      * @param delta the streaming chunk delta object
      * @return reasoning text fragment, or {@code null} if no reasoning in
@@ -319,7 +317,6 @@ public abstract sealed class LlmProvider
 
     /**
      * Extract reasoning token count from a usage JSON object.
-     * Called when parsing the usage block in responses.
      *
      * @param usageObj the provider's {@code usage} JSON object
      * @return the reasoning-token count, or {@code 0} when the provider
@@ -428,7 +425,6 @@ public abstract sealed class LlmProvider
      *                    deciding where to drop cache breakpoints)
      */
     protected void applyCacheDirectives(JsonObject request, ChatRequest chatRequest) {
-        // Default: no-op
     }
 
     /**

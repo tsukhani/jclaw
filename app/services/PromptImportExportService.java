@@ -24,7 +24,7 @@ public final class PromptImportExportService {
     private static final String KEY_PROMPTS = "prompts";
     private static final int EXPORT_VERSION = 1;
 
-    private PromptImportExportService() { /* static-only */ }
+    private PromptImportExportService() {}
 
     /** One prompt in the portable export document. */
     public record ExportPrompt(String title, String content, String tags, String category) {}

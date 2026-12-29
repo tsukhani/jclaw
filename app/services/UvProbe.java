@@ -30,7 +30,6 @@ public final class UvProbe {
 
     private UvProbe() {}
 
-    /** Run the probe, update cache, return result. */
     public static ProbeResult probe() {
         return CACHE.set(run());
     }

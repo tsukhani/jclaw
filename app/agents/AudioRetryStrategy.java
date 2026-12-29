@@ -65,12 +65,7 @@ public final class AudioRetryStrategy {
         return lower.contains("audio") && lower.contains("format");
     }
 
-    /**
-     * Check whether at least one of the audio attachments has a
-     * non-empty transcript persisted. Used by the rejection-retry
-     * path to decide whether to retry with text or fail with a
-     * user-visible error.
-     */
+    /** Whether any audio attachment has a nonblank persisted transcript for the rejection-retry path. */
     static boolean anyTranscriptAvailable(List<VisionAudioAssembler.AudioBearer> audioBearers) {
         if (audioBearers == null || audioBearers.isEmpty()) return false;
         return Tx.run(() -> {

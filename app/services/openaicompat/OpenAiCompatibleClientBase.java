@@ -60,7 +60,6 @@ public abstract class OpenAiCompatibleClientBase {
         return new Credentials(Strings.trimTrailingSlash(baseUrl), apiKey);
     }
 
-    /** Add {@code Authorization: Bearer {apiKey}} to a request builder and return it for chaining. */
     protected Request.Builder bearer(Request.Builder builder, String apiKey) {
         return builder.header(HttpKeys.AUTHORIZATION, HttpKeys.BEARER_PREFIX + apiKey);
     }

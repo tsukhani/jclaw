@@ -177,7 +177,6 @@ public class VideoInterpretationClient {
         return executeChat(baseUrl, buildMultiImageRequestJson(model, parts));
     }
 
-    /** Read + validate {@code provider.{name}.baseUrl}. */
     private String requireBaseUrl() {
         var baseUrl = ConfigService.get("provider." + providerName + ".baseUrl");
         if (baseUrl == null || baseUrl.isBlank()) {
@@ -186,7 +185,6 @@ public class VideoInterpretationClient {
         return baseUrl;
     }
 
-    /** Read + validate {@code video.model}. */
     private static String requireModel() {
         var model = ConfigService.get("video.model");
         if (model == null || model.isBlank()) {

@@ -126,7 +126,6 @@ public final class SlackSocketModeRunner {
         }
         CONNECTOR.want(credentials);
 
-        // Close active connections that vanished or had their app token rotated.
         for (var entry : new HashMap<>(ACTIVE).entrySet()) {
             Long bindingId = entry.getKey();
             String activeToken = entry.getValue();
@@ -135,7 +134,6 @@ public final class SlackSocketModeRunner {
                 unregister(bindingId);
             }
         }
-        // Open any desired binding not currently active.
         var now = AppClock.now();
         for (var target : desired) {
             if (!ACTIVE.containsKey(target.id)) {

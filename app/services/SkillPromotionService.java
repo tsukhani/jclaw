@@ -67,12 +67,6 @@ public final class SkillPromotionService {
 
     // --- Copy: global skill → agent workspace ---
 
-    /**
-     * Validate that the agent has every tool this skill declares it needs.
-     * Always returns a {@link ToolValidationResult}: {@code ok()} is true with a
-     * null message on success; false with a message naming the missing tool(s)
-     * on failure.
-     */
     public static ToolValidationResult validateToolRequirements(Agent agent, String skillName) {
         var globalDir = SkillLoader.globalSkillsPath().resolve(skillName);
         var skillFile = globalDir.resolve(SKILL_FILE_NAME);

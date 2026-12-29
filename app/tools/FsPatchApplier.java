@@ -308,7 +308,6 @@ final class FsPatchApplier {
      * Apply a list of patch chunks to the current file content. Each chunk's non-`+` lines
      * (context + remove) form an oldText block that must appear at least once in the file;
      * if an @@ anchor is present, the search is restricted to the region after the anchor.
-     * Returns the new file content or an error.
      */
     private static EditResult applyUpdateChunks(String original, List<PatchChunk> chunks, String path, int opIndex) {
         var working = original;
@@ -320,7 +319,6 @@ final class FsPatchApplier {
         return EditResult.ok(working);
     }
 
-    /** Apply one chunk to {@code working}, returning the new content or an error. */
     private static EditResult applySingleChunk(String working, PatchChunk chunk, String path, int opIndex, int chunkIndex) {
         var oldBlock = new StringBuilder();
         var newBlock = new StringBuilder();

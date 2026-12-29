@@ -13,7 +13,7 @@ import java.nio.charset.StandardCharsets;
 /** Shared JSON body parsing for API controllers. */
 public final class JsonBodyReader {
 
-    private JsonBodyReader() { /* static-only utility */ }
+    private JsonBodyReader() {}
 
     /**
      * Parse the current request body as a {@link JsonObject}. Returns

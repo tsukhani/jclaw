@@ -13,7 +13,7 @@ import java.util.function.BiFunction;
  */
 public final class BindingKeys {
 
-    private BindingKeys() { /* constants + static helpers */ }
+    private BindingKeys() {}
 
     /** EventLogger category shared by every binding mutation. */
     public static final String EVENT_CATEGORY_CHANNEL = "channel";

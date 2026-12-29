@@ -814,7 +814,6 @@ public class TaskTool implements ToolRegistry.Tool {
      * Inside the calling Tx: scan tasks matching (name, agent) and prepare
      * them for a manual fire. Counts the CANCELLED rows it revives and the
      * paused ones it skips, and lists LOST ids for the caller to force-remove.
-     * Returns the ids to fire.
      */
     private static RunNowScan collectRunNowTargets(Predicate<Task> reach, String name, Agent agent) {
         var tasks = findTasks(reach, "name = ?1 AND agent = ?2", name, agent);

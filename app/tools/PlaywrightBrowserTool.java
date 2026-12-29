@@ -1007,7 +1007,6 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
             }
             try {
                 EventLogger.info("tool", "Installing Chromium browser (skipping Firefox/WebKit)");
-                // Build classpath from the same JARs the server uses
                 var cp = System.getProperty("java.class.path");
                 var pb = new ProcessBuilder(
                         ProcessHandle.current().info().command().orElse("java"),

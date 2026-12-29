@@ -23,7 +23,6 @@ public class AgentRouter {
      * @return the resolved agent and how it was matched, or null if no route found
      */
     public static @Nullable RouteResult resolve(String channelType, @Nullable String peerId) {
-        // Tier 1: Exact peer match
         if (peerId != null) {
             var binding = AgentBinding.findByChannelAndPeer(channelType, peerId);
             if (binding != null && binding.agent.enabled) {
@@ -31,13 +30,11 @@ public class AgentRouter {
             }
         }
 
-        // Tier 2: Channel-wide match
         var channelBinding = AgentBinding.findByChannel(channelType);
         if (channelBinding != null && channelBinding.agent.enabled) {
             return new RouteResult(channelBinding.agent, "channel");
         }
 
-        // Tier 3: Main agent fallback
         var mainAgent = Agent.findByName(Agent.MAIN_AGENT_NAME);
         if (mainAgent != null && mainAgent.enabled) {
             return new RouteResult(mainAgent, "main");

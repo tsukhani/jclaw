@@ -27,7 +27,6 @@ public final class FfmpegProbe {
 
     private FfmpegProbe() {}
 
-    /** Run the probe, update cache, return result. */
     public static ProbeResult probe() {
         return CACHE.set(run());
     }

@@ -198,10 +198,7 @@ public class SkillLoader {
         return ScopedValue.where(AFTER_SCAN_READ_FOR_TEST, afterRead).call(body::get);
     }
 
-    /**
-     * Remove AgentSkillConfig records that reference skills no longer on disk.
-     * Called at startup to sync DB with the actual skills/ directory.
-     */
+    /** At startup, remove AgentSkillConfig rows whose skills no longer exist on disk. */
     public static void syncSkillConfigs() {
         var existingSkills = new HashSet<String>();
         collectSkillNamesUnder(globalSkillsPath(), existingSkills);

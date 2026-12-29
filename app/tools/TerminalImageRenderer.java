@@ -57,7 +57,6 @@ public final class TerminalImageRenderer {
                 result.append(line).append("\n");
             }
         }
-        // Handle block art at end of output
         flushQrBlock(qrLines, result, agent);
 
         return result.toString().stripTrailing();

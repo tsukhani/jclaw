@@ -843,7 +843,6 @@ public class ToolRegistry {
                 || (guestOfMain && (MAIN_WORKSPACE_FILE_TOOLS.contains(tool) || isDangerous(tool)));
     }
 
-    /** Get tool definitions filtered by agent's tool configuration. */
     public static List<ToolDef> getToolDefsForAgent(Agent agent) {
         return getToolDefsForAgent(agent, (Conversation) null);
     }

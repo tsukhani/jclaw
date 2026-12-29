@@ -86,7 +86,6 @@ final class TelegramAdminSender {
             builder.reactionTypes(List.<ReactionType>of(
                     ReactionTypeEmoji.builder().emoji(emoji).build()));
         } else {
-            // Empty list clears the bot's reaction.
             builder.reactionTypes(List.of());
         }
         try {

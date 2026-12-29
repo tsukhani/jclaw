@@ -177,8 +177,7 @@ public final class TelegramPollingRunner {
         var app = APP.updateAndGet(existing -> existing != null
                 ? existing : newPollingApp());
 
-        // Stop active bindings that vanished or had their token rotated. Snapshot
-        // the active map first so we can mutate it inside the loop.
+        // Snapshot ACTIVE so unregisterInternal can mutate it during the loop.
         var activeSnapshot = new HashMap<>(ACTIVE);
         for (var entry : activeSnapshot.entrySet()) {
             Long bindingId = entry.getKey();
