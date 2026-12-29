@@ -1345,7 +1345,11 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
 
             Files.delete(x11);
             Files.createDirectory(x11);
-            assertEquals(List.of(tmux, x11.toString()), underTmp(HarnessSandbox.existingServiceFolders(1000, tmp), tmp));
+            var found = HarnessSandbox.existingServiceFolders(1000, tmp);
+            assertEquals(List.of(tmux, x11.toString()), underTmp(found, tmp));
+            assertEquals(Stream.of("/run/user", "/run/screen")
+                    .filter(dir -> Files.isDirectory(Path.of(dir), LinkOption.NOFOLLOW_LINKS)).toList(),
+                    found.stream().filter(dir -> dir.startsWith("/run/")).toList(), "the fixed folders this computer has");
         } finally {
             deleteTree(tmp);
         }

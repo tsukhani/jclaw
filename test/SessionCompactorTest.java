@@ -2707,6 +2707,33 @@ class SessionCompactorTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aMergeWithNoIdentifierToDropIsToldThereIsNone() {
+        // 3% of a 1,000-token budget is 30 tokens, and the three segments' goals alone carry more.
+        ConfigService.set(SessionCompactor.SUMMARY_BUDGET_KEY, "1000");
+        ConfigService.set(SessionCompactor.FACTS_BUDGET_PERCENT_KEY, "3");
+        var conv = ConversationService.create(agent, "web", "user1");
+        var merges = new ArrayList<String>();
+        var written = new AtomicInteger();
+        SessionCompactor.Summarizer summarizer = msgs -> {
+            var asked = (String) msgs.get(1).content();
+            if (asked.startsWith("[Turns ")) {
+                merges.add(asked);
+                return CONDENSED + "\n\n### Replaced items\nNone.";
+            }
+            int k = written.getAndIncrement();
+            return "### Goals and constraints\n- Goal " + k + " " + "g".repeat(60) + "\n\n### Decisions\n- Decision " + k + " "
+                    + "d".repeat(1_500) + "\n\n### Identifiers and facts\nNone.\n\n### Open questions and errors\nNone."
+                    + "\n\n### Next steps\n- Step " + k;
+        };
+
+        IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer));
+
+        assertEquals(1, merges.size());
+        var marker = "[The carried identifiers and facts, numbered]";
+        assertEquals(marker + "\n\n### Identifiers and facts\nNone.", merges.getFirst().substring(merges.getFirst().indexOf(marker)));
+    }
+
+    @Test
     void withTheCheckOnEachDropIsReviewedAndOneItsReplacementDoesNotReplaceIsRestored() {
         ConfigService.set(SessionCompactor.SUMMARY_BUDGET_KEY, "1000");
         ConfigService.set(SessionCompactor.FACTS_BUDGET_PERCENT_KEY, "3");

@@ -1,6 +1,7 @@
 import agents.AudioRetryStrategy;
 import agents.MediaAccess;
 import agents.MediaSwitches;
+import agents.ToolContext;
 import agents.VisionAudioAssembler;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
@@ -20,11 +21,13 @@ import services.AttachmentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.transcription.PendingTranscripts;
+import tools.DiarizeAudioTool;
 
 import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -47,7 +50,8 @@ class TranscriptionPipelineTest extends TransactionalUnitTest {
             new MediaAccess(new MediaSwitches(true, true, true, false, true, true), true, true, true);
     private static final MediaAccess NO_AUDIO = new MediaAccess(MediaSwitches.ALL_ON, true, false, true);
     private static final List<String> ENGINE_KEYS =
-            List.of("transcription.provider", "provider.openrouter.baseUrl", "provider.openrouter.apiKey");
+            List.of("transcription.provider", "provider.openrouter.baseUrl", "provider.openrouter.apiKey",
+                    "transcription.diarization.provider", "transcription.diarization.model");
 
     private Agent agent;
     private Conversation conversation;
@@ -290,6 +294,27 @@ class TranscriptionPipelineTest extends TransactionalUnitTest {
                 "unknown attachment id returns empty");
         assertTrue(PendingTranscripts.lookup(null).isEmpty(),
                 "null attachment id is gracefully empty");
+    }
+
+    @Test
+    void aSpeakerTranscriptIsAskedForAtTheProvidersAddressWhetherOrNotItEndsInASlash() throws Exception {
+        persistAudioAttachment("clip.mp3", "audio/mpeg", new byte[]{1, 2, 3}, null);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        server = new MockWebServer();
+        server.start();
+        ConfigService.set("transcription.diarization.provider", "openrouter");
+        ConfigService.set("transcription.diarization.model", "hears");
+        for (var end : List.of("", "/", "//")) {
+            server.enqueue(new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+                    .body("{\"choices\":[{\"message\":{\"content\":\"Speaker 1: hello\"}}]}").build());
+            ConfigService.set("provider.openrouter.baseUrl", server.url("/v1") + end);
+
+            assertEquals("Diarized transcript of clip.mp3 (via openrouter hears):\n\nSpeaker 1: hello",
+                    ToolContext.withConversation(conversation.id, () -> new DiarizeAudioTool().execute("{}", agent)));
+            assertEquals("/v1/chat/completions", Objects.requireNonNull(server.takeRequest(5, TimeUnit.SECONDS)).getTarget(),
+                    "after '" + end + "'");
+        }
     }
 
     // ── helpers ──────────────────────────────────────────────────────
