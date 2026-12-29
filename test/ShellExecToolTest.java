@@ -395,6 +395,17 @@ class ShellExecToolTest extends TransactionalUnitTest {
         assertTrue(result.contains("How to retry: "), "got: " + result);
     }
 
+    /** Like {@code shortcuts run}, {@code cat} waits for its input to end, and {@code rg} reads a pipe, not the folder. */
+    @Test
+    void aCommandsInputIsEmptyAndNoPipe() {
+        var result = JsonParser.parseString(tool.execute("""
+                {"command": "cat && ls -lL /dev/stdin", "timeout": 5}
+                """, agent)).getAsJsonObject();
+        assertFalse(result.get("timedOut").getAsBoolean(), result.toString());
+        // The first letter is the kind of file: c for a device such as /dev/null, p for a pipe.
+        assertEquals("c", result.get("output").getAsString().substring(0, 1), result.toString());
+    }
+
     @Test
     void timeoutKillsProcess() {
         var result = tool.execute("""

@@ -962,9 +962,10 @@ public class ShellExecTool implements ToolRegistry.Tool {
         // one after a redirect failure, reaches EOF only once every process the command started is gone.
         // fd 4 holds the output file itself, which is how BackgroundProcesses finds those processes later,
         // whatever they did with their own output. The read waits for the go-ahead the Sentinel writes to stdin, on
-        // the same line so the command's errors keep the line numbers they always had.
+        // the same line so the command's errors keep the line numbers they always had. After it the command's own input
+        // is empty: on a pipe left open "shortcuts run" waits for its end, and "rg" searches a pipe, not the folder.
         var script = "read -r _; exec 3>&1 " + BackgroundProcesses.HELD_FD + "<\"$" + OUTPUT_ENV + "\" >>\"$"
-                + OUTPUT_ENV + "\" 2>&1\n" + command;
+                + OUTPUT_ENV + "\" 2>&1 </dev/null\n" + command;
         var shell = List.of("/bin/sh", "-c", script);
         var environment = new LinkedHashMap<>(env);
         var programs = LoosenedServerPrograms.current();
