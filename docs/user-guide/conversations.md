@@ -6,11 +6,11 @@ Chats that belong to a subagent are not here. Find them on [Subagents](/subagent
 
 ## Find a conversation {#filtering-and-search}
 
-Type a word in the filter bar and press Enter to search the messages. Put two or more words in quotes, or JClaw searches only for the last one. To narrow the list, type a key, a colon and a value:
+Type one or more words in the filter bar and press Enter to search the messages. To narrow the list, type a key, a colon and a value:
 
 | Key | Example | Shows |
 |---|---|---|
-| `q:` | `q:morning` | Conversations with this word in a message. A word with no key does the same. |
+| `q:` | `q:morning` | Conversations with this word in a message. Words with no key do the same. |
 | `name:` | `name:planning` | Names that contain this text |
 | `channel:` | `channel:slack` | One of `web`, `voice`, `app`, `telegram`, `slack` or `whatsapp` |
 | `agent:` | `agent:research` | One agent's conversations |

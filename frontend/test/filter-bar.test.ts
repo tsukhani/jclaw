@@ -141,6 +141,24 @@ describe('FilterBar', () => {
     expect(emitted![0]![0]).toEqual([{ key: 'name', value: 'hello world' }])
   })
 
+  it.each([
+    ['morning coffee', [{ key: 'q', value: 'morning coffee' }]],
+    ['  morning   coffee ', [{ key: 'q', value: 'morning coffee' }]],
+    ['morning agent:main coffee', [{ key: 'q', value: 'morning coffee' }, { key: 'agent', value: 'main' }]],
+    ['agent:main morning coffee', [{ key: 'agent', value: 'main' }, { key: 'q', value: 'morning coffee' }]],
+    ['"morning coffee" beans', [{ key: 'q', value: 'morning coffee beans' }]],
+    ['q:tea morning coffee', [{ key: 'q', value: 'morning coffee' }]],
+  ])('searches for every word typed without a key: %s', async (typed, expected) => {
+    const component = await mountSuspended(FilterBar, {
+      props: { storageKey: 'test-words', filterKeys: ['q', 'agent'] },
+    })
+    const input = component.find('input[type="text"]')
+    await input.setValue(typed)
+    await input.trigger('keydown', { key: 'Enter' })
+
+    expect(component.emitted('update:filters')![0]![0]).toEqual(expected)
+  })
+
   it('removes a chip when × is clicked', async () => {
     const component = await mountSuspended(FilterBar, {
       props: { storageKey: 'test-remove' },

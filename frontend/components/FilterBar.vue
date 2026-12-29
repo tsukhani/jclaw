@@ -69,21 +69,31 @@ function parseQuery(query: string): Filter[] {
   // token is an optional `key:` prefix plus a quoted span or a bare run; the
   // surrounding quotes are stripped from the stored value.
   const tokens = query.trim().match(/(?:[^\s:"]+:)?(?:"[^"]*"|[^\s"]+)/g) ?? []
-  // A bare token (no `key:` prefix) binds to the page's primary filter — the
+  // Bare tokens (no `key:` prefix) bind to the page's primary filter — the
   // first declared key, conventionally `q` (free-text search) — so typing plain
   // text searches, rather than silently binding an unsupported `name:` filter.
-  // Falls back to `name` only when a page declares no keys at all.
+  // Falls back to `name` only when a page declares no keys at all. They make one
+  // filter between them: as one each, the last would replace the others (JF-1677).
   const defaultKey = props.filterKeys[0] ?? 'name'
-  return tokens.map((token) => {
+  const parsed: Filter[] = []
+  let bare: Filter | undefined
+  for (const token of tokens) {
     const colonIdx = token.indexOf(':')
     const quoteIdx = token.indexOf('"')
     // key:value only when the colon precedes any quote, so a colon inside a
     // quoted value (or a bare quoted phrase) stays part of the value.
     if (colonIdx > 0 && (quoteIdx === -1 || colonIdx < quoteIdx)) {
-      return { key: token.slice(0, colonIdx), value: stripQuotes(token.slice(colonIdx + 1)) }
+      parsed.push({ key: token.slice(0, colonIdx), value: stripQuotes(token.slice(colonIdx + 1)) })
     }
-    return { key: defaultKey, value: stripQuotes(token) }
-  }).filter(f => f.value)
+    else if (bare) {
+      bare.value += ` ${stripQuotes(token)}`
+    }
+    else {
+      bare = { key: defaultKey, value: stripQuotes(token) }
+      parsed.push(bare)
+    }
+  }
+  return parsed.filter(f => f.value.trim())
 }
 
 function sameValue(a: string, b: string): boolean {
