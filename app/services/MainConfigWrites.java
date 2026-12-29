@@ -205,18 +205,20 @@ public final class MainConfigWrites {
      */
     private static @Nullable String harnessRejection(String provider, String model) {
         var harness = HarnessModelBinding.configuredHarness();
+        var acpAvailable = AcpCapabilityCatalog.stdioAcpLaunchCommand(harness) != null;
         var both = CODING.providerKey() + " and " + CODING.modelKey();
-        var noModel = HarnessModelBinding.rejection(harness, new HarnessModel(null, null, null, ANY_MODEL));
+        var noModel = HarnessModelBinding.rejection(harness, new HarnessModel(null, null, null, ANY_MODEL), acpAvailable);
         if (noModel != null) return noModel + " Here, only null for both " + both + " is accepted, which clears the setting.";
         if (provider.isEmpty()) {
             // A spawn takes the model alone here too, but then no provider's list could show a mistyped one.
             return HarnessModelBinding.takesProvider(harness) ? "With the " + harness + " harness, send " + both
                     + " together, since a model is checked against its provider's list, or null for both to clear the setting."
-                    : HarnessModelBinding.rejection(harness, new HarnessModel(null, null, null, model));
+                    : HarnessModelBinding.rejection(harness, new HarnessModel(null, null, null, model), acpAvailable);
         }
-        var noProvider = HarnessModelBinding.rejection(harness, new HarnessModel(provider, null, null, ANY_MODEL));
+        var noProvider = HarnessModelBinding.rejection(harness,
+                new HarnessModel(provider, null, null, ANY_MODEL), acpAvailable);
         if (noProvider != null) return noProvider + " Here, send " + CODING.providerKey() + " as null with the model.";
-        return HarnessModelBinding.rejection(harness, new HarnessModel(provider, null, null, model));
+        return HarnessModelBinding.rejection(harness, new HarnessModel(provider, null, null, model), acpAvailable);
     }
 
     // A multiplier for a model its provider does not list applies to nothing, which is how the stale ones came about.

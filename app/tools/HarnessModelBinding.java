@@ -26,8 +26,10 @@ import java.util.Objects;
  *       provider ({@code wire_api = "chat"} is refused since 0.5x).</li>
  *   <li>{@code pi}, {@code gemini} — model flag only; both resolve providers from their own
  *       registry, so an endpoint override is refused up front rather than mistranslated.</li>
- *   <li>{@code opencode}, {@code antigravity}, {@code generic} (custom commands) — no model
- *       surface JClaw can drive from a provider/model pair; any override is refused.</li>
+ *   <li>{@code opencode} — a model-only override over ACP uses the session's model select option;
+ *       providers stay in opencode's own configuration, and its wrapper has no model surface.</li>
+ *   <li>{@code antigravity}, {@code generic} (custom commands) — no model surface JClaw can drive
+ *       from a provider/model pair; any override is refused.</li>
  * </ul>
  */
 public final class HarnessModelBinding {
@@ -43,6 +45,7 @@ public final class HarnessModelBinding {
     private static final String HARNESS_CODEX = "codex";
     private static final String HARNESS_PI = "pi";
     private static final String HARNESS_GEMINI = "gemini";
+    private static final String HARNESS_OPENCODE = "opencode";
     private static final String FLAG_CONFIG = "-c";
 
     private HarnessModelBinding() {}
@@ -59,6 +62,11 @@ public final class HarnessModelBinding {
 
     /** Why {@code harnessId} cannot take {@code model}, or {@code null} when it can. */
     public static @Nullable String rejection(String harnessId, HarnessModel model) {
+        return rejection(harnessId, model, false);
+    }
+
+    /** Why {@code harnessId} cannot take {@code model} on this launch path, or {@code null} when it can. */
+    public static @Nullable String rejection(String harnessId, HarnessModel model, boolean acpAvailable) {
         return switch (harnessId) {
             case HARNESS_CLAUDE, HARNESS_CODEX -> modelIdRejection(model.modelId());
             case HARNESS_PI, HARNESS_GEMINI -> model.hasEndpoint()
@@ -66,9 +74,21 @@ public final class HarnessModelBinding {
                             + "cannot point it at provider '" + model.providerName() + "'. Override the "
                             + "model only, or use the claude or codex harness."
                     : modelIdRejection(model.modelId());
-            default -> "harness '" + harnessId + "' takes no model override from JClaw; set its model "
-                    + "in the harness's own configuration.";
+            case HARNESS_OPENCODE -> {
+                if (!acpAvailable) yield noModelOverride(harnessId);
+                if (model.hasEndpoint()) {
+                    yield "harness 'opencode' resolves providers from its own configuration, so JClaw cannot point it "
+                            + "at provider '" + model.providerName() + "'. Override the model only.";
+                }
+                yield modelIdRejection(model.modelId());
+            }
+            default -> noModelOverride(harnessId);
         };
+    }
+
+    private static String noModelOverride(String harnessId) {
+        return "harness '" + harnessId + "' takes no model override from JClaw; set its model "
+                + "in the harness's own configuration.";
     }
 
     // The id follows --model or -m on the command line: Gemini CLI 0.35.0 took "-m --version" as its own option.

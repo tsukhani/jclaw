@@ -16,6 +16,8 @@ class HarnessModelBindingTest extends UnitTest {
     private static final HarnessModel MODEL_ONLY = new HarnessModel(null, null, null, "qwen3.5:9b");
     private static final HarnessModel OLLAMA = new HarnessModel("ollama", "http://localhost:11434/v1", "", "qwen3.5:9b");
     private static final HarnessModel KEYED = new HarnessModel("openrouter", "https://openrouter.ai/api/v1/", "sk-or-1", "qwen/qwen3");
+    private static final String OPENCODE_WRAPPER_REJECTION = "harness 'opencode' takes no model override from JClaw; "
+            + "set its model in the harness's own configuration.";
 
     @Test
     void claudeTakesTheModelFlagAndTheAnthropicEnv() {
@@ -114,13 +116,37 @@ class HarnessModelBindingTest extends UnitTest {
 
     @Test
     void harnessesWithoutAModelSurfaceRefuseAnyOverride() {
-        for (var id : List.of("opencode", "antigravity", "generic")) {
+        for (var id : List.of("antigravity", "generic")) {
             var why = HarnessModelBinding.rejection(id, MODEL_ONLY);
             assertNotNull(why, id + " must refuse even a model-only override");
             assertTrue(why.contains(id), why);
             assertEquals(List.of(), HarnessModelBinding.wrapperArgs(id, OLLAMA));
             assertEquals(List.of(), HarnessModelBinding.acpArgs(id, OLLAMA));
             assertTrue(HarnessModelBinding.env(id, OLLAMA).isEmpty());
+        }
+    }
+
+    @Test
+    void opencodeTakesModelOnlyOverAcpButNoOverrideOnTheWrapper() {
+        assertNull(HarnessModelBinding.rejection("opencode", MODEL_ONLY, true));
+        assertEquals(OPENCODE_WRAPPER_REJECTION, HarnessModelBinding.rejection("opencode", MODEL_ONLY, false));
+        assertEquals(OPENCODE_WRAPPER_REJECTION, HarnessModelBinding.rejection("opencode", OLLAMA, false));
+        assertEquals(OPENCODE_WRAPPER_REJECTION, HarnessModelBinding.rejection("opencode", MODEL_ONLY));
+        assertEquals("harness 'opencode' resolves providers from its own configuration, so JClaw cannot point it at "
+                        + "provider 'ollama'. Override the model only.",
+                HarnessModelBinding.rejection("opencode", OLLAMA, true));
+        assertEquals(List.of(), HarnessModelBinding.wrapperArgs("opencode", OLLAMA));
+        assertEquals(List.of(), HarnessModelBinding.acpArgs("opencode", OLLAMA));
+        assertTrue(HarnessModelBinding.env("opencode", OLLAMA).isEmpty());
+    }
+
+    @Test
+    void theAcpPathDoesNotChangeAnotherHarnesssModelRule() {
+        for (var id : List.of("claude", "codex", "pi", "gemini", "antigravity")) {
+            for (var model : List.of(MODEL_ONLY, OLLAMA)) {
+                assertEquals(HarnessModelBinding.rejection(id, model), HarnessModelBinding.rejection(id, model, true),
+                        id + " " + model.label());
+            }
         }
     }
 

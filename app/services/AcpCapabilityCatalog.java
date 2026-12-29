@@ -33,7 +33,7 @@ public final class AcpCapabilityCatalog {
      *  app-server}). {@code installHint} names how to get a missing adapter.
      *  {@code note} is an optional caveat appended to the tooltip. {@code
      *  transport} is how the runtime speaks ACP to it — {@link #STDIO}
-     *  (subprocess) or {@link #WEBSOCKET} (a listening server, e.g. opencode). */
+     *  (subprocess) or {@link #WEBSOCKET} (a listening server). */
     private record Cap(String base, String acpCommand, @Nullable String adapterBinary, @Nullable String installHint,
                        @Nullable String note, String transport) {}
 
@@ -47,9 +47,10 @@ public final class AcpCapabilityCatalog {
             // free tier. Keep it native (it implements ACP) but warn.
             "gemini", new Cap(NATIVE, "gemini --acp", null, null,
                     "retired for personal Google accounts — needs a Gemini API key / Vertex auth", STDIO),
-            // opencode's `opencode acp` is a WebSocket SERVER (--port), not a stdio
-            // subprocess — the runtime needs the WebSocket transport for it.
-            "opencode", new Cap(NATIVE, "opencode acp", null, null, null, WEBSOCKET),
+            // opencode acp speaks JSON-RPC over stdin/stdout (verified v2.7.0); --standalone
+            // is rejected. It takes only --login, so there is no per-launch model flag:
+            // the model is the session's `model` select option.
+            "opencode", new Cap(NATIVE, "opencode acp", null, null, null, STDIO),
             "codex", new Cap(ADAPTER, "codex app-server", null, null, null, STDIO),
             // The maintained adapter (@zed-industries/claude-code-acp is deprecated +
             // has a newSession bug; the renamed package works end-to-end — verified
@@ -70,9 +71,9 @@ public final class AcpCapabilityCatalog {
     private AcpCapabilityCatalog() {}
 
     /**
-     * Test seam: {@code id}'s {@link #stdioAcpLaunchCommand} is {@code command}, or none where it is empty, until
-     * {@link #clearLaunchCommandsForTest}. Process-wide, since a coding run starts on a thread of its own, where a scoped
-     * binding would not reach; one test class runs at a time in a test JVM.
+     * Test seam: {@code id}'s installed-probe launch is {@code command}, or none where it is empty, until
+     * {@link #clearLaunchCommandsForTest}; the catalog's transport gate still applies. Process-wide, since a coding run
+     * starts on a thread of its own, where a scoped binding would not reach; one test class runs at a time in a test JVM.
      */
     public static void setLaunchCommandForTest(String id, String command) {
         LAUNCH_COMMANDS_FOR_TEST.put(id, command);
@@ -92,15 +93,15 @@ public final class AcpCapabilityCatalog {
     /**
      * The ACP launch command to drive a harness over STDIO on THIS host, or
      * {@code null} when it isn't stdio-ACP-usable: not in the catalog,
-     * WebSocket-only (opencode), or its ACP binary/adapter isn't installed.
+     * its transport isn't stdio, or its ACP binary/adapter isn't installed.
      * This is the runtime's Stage-2 gate — a non-null result means "speak real
      * ACP via this command instead of the stdin/stdout wrapper."
      */
     public static @Nullable String stdioAcpLaunchCommand(String id) {
-        var forTest = LAUNCH_COMMANDS_FOR_TEST.get(id);
-        if (forTest != null) return forTest.isEmpty() ? null : forTest;
         var cap = CATALOG.get(id);
         if (cap == null || !STDIO.equals(cap.transport())) return null;
+        var forTest = LAUNCH_COMMANDS_FOR_TEST.get(id);
+        if (forTest != null) return forTest.isEmpty() ? null : forTest;
         var binary = cap.acpCommand().strip().split("\\s+")[0];
         return ExecutableProbeSupport.probeOnPath(binary, "--version", "AcpCapabilityCatalog", "").available()
                 ? cap.acpCommand() : null;

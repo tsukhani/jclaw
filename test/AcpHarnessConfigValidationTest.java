@@ -63,6 +63,7 @@ class AcpHarnessConfigValidationTest extends TransactionalUnitTest {
 
     @AfterEach
     void teardown() throws Exception {
+        AcpCapabilityCatalog.clearLaunchCommandsForTest();
         EventLogger.clear();
         if (harness != null) Files.deleteIfExists(harness);
     }
@@ -178,6 +179,24 @@ class AcpHarnessConfigValidationTest extends TransactionalUnitTest {
                 "pi must refuse a provider override, naming both: " + reply);
         assertFalse(reply.contains("not configured"),
                 "the refusal must be the harness's, not a missing-provider one: " + reply);
+    }
+
+    @Test
+    void opencodeOverAcpRefusesAnEndpointFromJclaw() throws Exception {
+        AcpCapabilityCatalog.setLaunchCommandForTest("opencode", "opencode acp");
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
+        ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "opencode");
+        ConfigService.set("provider.acp-test-prov.baseUrl", "http://127.0.0.1:1/v1");
+        ConfigService.set("provider.acp-test-prov.apiKey", "k");
+        ProviderRegistry.refresh();
+        var parent = grantedAgent("p-acp-model-opencode-endpoint");
+        commitAndReopen();
+
+        var reply = invokeOnVirtualThread(parent.id,
+                "{\"task\":\"x\",\"runtime\":\"acp\",\"modelProvider\":\"acp-test-prov\",\"modelId\":\"m\"}");
+
+        assertEquals("Error: harness 'opencode' resolves providers from its own configuration, so JClaw cannot point it "
+                + "at provider 'acp-test-prov'. Override the model only.", reply);
     }
 
     @Test

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.mvc.Http;
 import play.test.FunctionalTest;
+import services.AcpCapabilityCatalog;
 import services.AgentService;
 import services.ConfigService;
 import services.EventLogger;
@@ -103,6 +104,7 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
 
     @AfterEach
     void cleanUp() {
+        AcpCapabilityCatalog.clearLaunchCommandsForTest();
         clearCookies();
         AuthFixture.clearAdminPassword();
         Tx.run(() -> {
@@ -263,10 +265,8 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
 
     @Test
     void aHarnessThatPicksItsOwnModelTakesNeitherAndAStaleSettingIsCleared() {
-        for (var harness : Arrays.asList(null, "generic", "opencode", "antigravity")) {
-            var noModel = ("harness '%s' takes no model override from JClaw; set its model in the harness's own configuration. "
-                    + "Here, only null for both subagent.acp.modelProvider and subagent.acp.modelId is accepted, which clears the "
-                    + "setting.").formatted(harness == null ? "generic" : harness);
+        for (var harness : Arrays.asList(null, "generic", "antigravity")) {
+            var noModel = noModelOverride(harness == null ? "generic" : harness);
             if (harness != null) store(HARNESS, harness);
             store(CODING_PROVIDER, provider);
             store(CODING_MODEL, "old-model");
@@ -279,6 +279,44 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
             assertIsOk(patch(change(CODING_PROVIDER, null, CODING_MODEL, null)));
             assertEquals(Arrays.asList(null, null), stored(CODING_PROVIDER, CODING_MODEL));
         }
+    }
+
+    @Test
+    void opencodeOnTheWrapperKeepsTheExistingConfigRefusal() {
+        AcpCapabilityCatalog.setLaunchCommandForTest("opencode", "");
+        store(HARNESS, "opencode");
+        store(CODING_PROVIDER, provider);
+        store(CODING_MODEL, "old-model");
+        var noModel = noModelOverride("opencode");
+
+        assertRefused(400, "invalid_request", noModel, patch(change(CODING_PROVIDER, provider, CODING_MODEL, "plain/m1:cloud")));
+        assertRefused(400, "invalid_request", noModel, patch(change(CODING_PROVIDER, null, CODING_MODEL, "plain/m1:cloud")));
+        assertRefused(400, "invalid_request", noModel, patch(change(CODING_MODEL, null)));
+        assertEquals(List.of(provider, "old-model"), stored(CODING_PROVIDER, CODING_MODEL));
+
+        assertIsOk(patch(change(CODING_PROVIDER, null, CODING_MODEL, null)));
+        assertEquals(Arrays.asList(null, null), stored(CODING_PROVIDER, CODING_MODEL));
+    }
+
+    @Test
+    void opencodeOverAcpAcceptsAModelOnlySettingAndRefusesAProvider() {
+        AcpCapabilityCatalog.setLaunchCommandForTest("opencode", "opencode acp");
+        store(HARNESS, "opencode");
+
+        assertIsOk(patch(change(CODING_PROVIDER, null, CODING_MODEL, "claude-haiku-4-5")));
+        assertEquals(Arrays.asList(null, "claude-haiku-4-5"), stored(CODING_PROVIDER, CODING_MODEL));
+        var refusal = "harness 'opencode' resolves providers from its own configuration, so JClaw cannot point it at "
+                + "provider '" + provider + "'. Override the model only. Here, send subagent.acp.modelProvider as null "
+                + "with the model.";
+        assertRefused(400, "invalid_request", refusal,
+                patch(change(CODING_PROVIDER, provider, CODING_MODEL, "claude-haiku-4-5")));
+        assertEquals(Arrays.asList(null, "claude-haiku-4-5"), stored(CODING_PROVIDER, CODING_MODEL));
+    }
+
+    private static String noModelOverride(String harness) {
+        return "harness '" + harness + "' takes no model override from JClaw; set its model in the harness's own "
+                + "configuration. Here, only null for both subagent.acp.modelProvider and subagent.acp.modelId is "
+                + "accepted, which clears the setting.";
     }
 
     @Test

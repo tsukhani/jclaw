@@ -87,13 +87,23 @@ class AcpCommandPreviewTest extends UnitTest {
     }
 
     @Test
-    void aHarnessThatTakesNoOverrideIsRejectedAndLaunchesUnchanged() {
+    void opencodeOnTheWrapperRejectsAModelOnlyOverrideAndLaunchesUnchanged() {
         var p = AcpCommandPreview.of("opencode", List.of("opencode", "run"),
                 new HarnessModel(null, null, null, "qwen3.5:9b"), null);
-        assertNotNull(p.rejection());
-        assertTrue(p.rejection().contains("takes no model override"), "rejection was: " + p.rejection());
+        assertEquals("harness 'opencode' takes no model override from JClaw; set its model in the harness's own configuration.",
+                p.rejection());
         assertEquals("opencode run", p.effective());
         assertEquals(List.of(), p.env());
+    }
+
+    @Test
+    void opencodeOverAcpAcceptsAModelOnlyOverrideWithoutLaunchFlags() {
+        var p = AcpCommandPreview.of("opencode", List.of("opencode", "run"),
+                new HarnessModel(null, null, null, "claude-haiku-4-5"), "opencode acp", false);
+        assertNull(p.rejection());
+        assertEquals("opencode acp", p.effective());
+        assertEquals(List.of(), p.env());
+        assertTrue(p.acpAdapter());
     }
 
     @Test

@@ -75,6 +75,20 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
     }
 
     @Test
+    void anOpencodeAcpRunMatchesAShortModelIdToItsProviderQualifiedOption() throws Exception {
+        var log = standInAgent("opencode", "opencode run", "config-option");
+        var result = spawn("jf1736-opencode-model", "claude-haiku-4-5");
+
+        assertEquals("COMPLETED", result.get("status").getAsString(), result.toString());
+        assertEquals(List.of("initialize", "session/new",
+                "session/set_config_option model=anthropic/claude-haiku-4-5", "session/prompt"),
+                Files.readAllLines(log, StandardCharsets.UTF_8));
+        assertEquals(List.of("model override claude-haiku-4-5 for harness opencode:",
+                "harness switched to model anthropic/claude-haiku-4-5 (session/set_config_option)"),
+                stepsOf(result).subList(0, 2));
+    }
+
+    @Test
     void aClaudeCodingRunWhoseHarnessOffersNoBypassFailsWithoutItsTask() throws Exception {
         var log = standInAgent("no-bypass");
         var result = spawn("jf1249-no-bypass");
@@ -110,13 +124,18 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
 
     // ==================== fixtures ====================
 
-    /** The claude harness's ACP launch, pointed at the stand-in agent in {@code variant}; returns its call log. */
     private Path standInAgent(String variant) throws Exception {
+        return standInAgent("claude", "claude -p", variant);
+    }
+
+    /** The harness's ACP launch, pointed at the stand-in agent in {@code variant}; returns its call log. */
+    private Path standInAgent(String harnessId, String command, String variant) throws Exception {
         assumeTrue(HarnessPermissionModeTest.nodeAvailable(), "node is not on PATH");
         var agent = Files.writeString(dir.resolve("agent.mjs"), HarnessPermissionModeTest.STAND_IN);
         var log = dir.resolve("calls.log");
-        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, "claude -p");
-        AcpCapabilityCatalog.setLaunchCommandForTest("claude", "node " + agent + " " + log + " " + variant);
+        ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, harnessId);
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, command);
+        AcpCapabilityCatalog.setLaunchCommandForTest(harnessId, "node " + agent + " " + log + " " + variant);
         return log;
     }
 
@@ -134,8 +153,12 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         return steps.stream().map(m -> m.content).toList();
     }
 
-    /** Spawns a coding run under a fresh acp-granted agent and returns the tool's parsed result. */
     private JsonObject spawn(String parentName) throws Exception {
+        return spawn(parentName, null);
+    }
+
+    /** Spawns a coding run under a fresh acp-granted agent and returns the tool's parsed result. */
+    private JsonObject spawn(String parentName, String modelId) throws Exception {
         var parent = AgentService.create(parentName, "test-provider", "test-model");
         parent.enabled = true;
         parent.acpAllowed = true;
@@ -145,12 +168,18 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
 
         var parentId = parent.id;
+        var args = new JsonObject();
+        args.addProperty("task", "go");
+        args.addProperty("runtime", "acp");
+        if (modelId != null) args.addProperty("modelId", modelId);
         var resultRef = new AtomicReference<String>();
         var errorRef = new AtomicReference<Exception>();
         var thread = Thread.ofVirtual().start(() -> {
             try {
                 var p = Tx.run(() -> (Agent) Agent.findById(parentId));
-                resultRef.set(new SubagentSpawnTool().execute("{\"task\":\"go\",\"runtime\":\"acp\"}", p));
+                var tool = new SubagentSpawnTool();
+                resultRef.set(modelId == null ? tool.execute(args.toString(), p)
+                        : SubagentSpawnTool.callWithModelChoiceForTest(() -> tool.execute(args.toString(), p)));
             } catch (Exception e) {
                 errorRef.set(e);
             }
@@ -158,6 +187,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         thread.join(30_000);
         assertFalse(thread.isAlive(), "the coding run must end within 30 s");
         if (errorRef.get() != null) throw errorRef.get();
+        assertTrue(resultRef.get().startsWith("{"), "spawn returned an error instead of a run: " + resultRef.get());
         return JsonParser.parseString(resultRef.get()).getAsJsonObject();
     }
 }

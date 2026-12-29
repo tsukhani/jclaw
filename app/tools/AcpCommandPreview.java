@@ -62,7 +62,7 @@ public record AcpCommandPreview(String command, String harness, String effective
                 : HarnessPermissionMode.wrapperArgs(harnessId, List.of());
         var rootEnv = base.isEmpty() ? List.<String>of()
                 : List.copyOf(HarnessPermissionMode.env(harnessId, Map.of(), runsAsRoot).keySet());
-        var rejection = model == null ? null : HarnessModelBinding.rejection(harnessId, model);
+        var rejection = model == null ? null : HarnessModelBinding.rejection(harnessId, model, acpLaunch != null);
         var argv = new ArrayList<>(launch);
         argv.addAll(modeArgs);
         var env = new ArrayList<String>();

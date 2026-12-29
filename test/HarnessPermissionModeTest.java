@@ -240,11 +240,16 @@ class HarnessPermissionModeTest extends UnitTest {
             import readline from 'node:readline'
             const [log, variant] = process.argv.slice(2)
             let mode = 'auto'
+            let model = 'openai/gpt-5.2'
             const offered = variant === 'no-bypass' ? ['default', 'acceptEdits', 'plan']
               : ['default', 'acceptEdits', 'auto', 'bypassPermissions']
+            const models = ['openai/gpt-5.2', 'anthropic/claude-haiku-4-5']
             const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n')
-            const options = () => variant === 'modes-only' ? undefined : [{ id: 'mode', name: 'Mode', category: 'mode',
-              type: 'select', currentValue: mode, options: offered.map(v => ({ value: v, name: v })) }]
+            const options = () => variant === 'modes-only' ? undefined : [
+              { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode,
+                options: offered.map(v => ({ value: v, name: v })) },
+              { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
+                options: models.map(v => ({ value: v, name: v })) }]
             const record = s => appendFileSync(log, s + '\\n')
             readline.createInterface({ input: process.stdin }).on('line', line => {
               const msg = JSON.parse(line)
@@ -262,7 +267,8 @@ class HarnessPermissionModeTest extends UnitTest {
                 case 'session/set_config_option':
                   record(`session/set_config_option ${p.configId}=${p.value}`)
                   if (variant === 'refuse') return send({ id: msg.id, error: { code: -32603, message: 'bypass disabled by policy' } })
-                  mode = p.value
+                  if (p.configId === 'model') model = p.value
+                  else mode = p.value
                   return send({ id: msg.id, result: { configOptions: options() } })
                 case 'session/set_mode':
                   record(`session/set_mode ${p.modeId}`)

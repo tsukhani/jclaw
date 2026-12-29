@@ -283,9 +283,8 @@ final class SubagentAcpRunner {
             // Stage 2: if the configured harness speaks real ACP (natively or via
             // a detected adapter) over stdio, drive it over the protocol via the
             // acp-core SDK instead of the stdin/stdout wrapper — real streaming +
-            // mid-run permission prompts through the gate. WebSocket-only harnesses
-            // (opencode) and ones whose ACP binary isn't installed fall through to
-            // the batch/streaming path below.
+            // mid-run permission prompts through the gate. Harnesses without a stdio
+            // ACP launch fall through to the batch/streaming path below.
             var acpLaunch = AcpCapabilityCatalog.stdioAcpLaunchCommand(harnessId);
             // JCLAW-657 (finding A): scope the harness's cwd to a configured
             // workdir or the child agent's workspace instead of the backend's
@@ -697,7 +696,7 @@ final class SubagentAcpRunner {
             client.initialize();
             var session = client.newSession(new AcpSchema.NewSessionRequest(place.dir().getAbsolutePath(), List.of()));
             if (model != null) {
-                var note = selectSessionModel(client, session, model.modelId());
+                var note = selectSessionModel(client, session, harnessId, model.modelId());
                 synchronized (acc) {
                     dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP, note, null), seq.getAndIncrement());
                 }
@@ -738,20 +737,25 @@ final class SubagentAcpRunner {
      * run on the wrong model.
      */
     private static String selectSessionModel(AcpSyncClient client, AcpSchema.NewSessionResponse session,
-                                             String modelId) {
+                                             String harnessId, String modelId) {
         var option = AcpEventMapper.modelOption(session.configOptions());
-        if (option == null
-                || option.options().allOptions().stream().noneMatch(o -> modelId.equals(o.value()))) {
+        var values = option == null ? List.<String>of()
+                : option.options().allOptions().stream().map(AcpSchema.SessionConfigSelectOption::value).toList();
+        var value = values.stream().filter(modelId::equals).findFirst().orElse(null);
+        if (value == null && "opencode".equals(harnessId)) {
+            value = values.stream().filter(v -> v.endsWith("/" + modelId)).findFirst().orElse(null);
+        }
+        if (option == null || value == null) {
             return "harness did not list model " + modelId + " (current: "
                     + (option == null ? "unknown" : option.currentValue()) + "); relying on the launch env and flags";
         }
         try {
             client.setSessionConfigOption(
-                    AcpSchema.SetSessionConfigOptionRequest.select(session.sessionId(), option.id(), modelId));
+                    AcpSchema.SetSessionConfigOptionRequest.select(session.sessionId(), option.id(), value));
         } catch (RuntimeException e) {
             throw new IllegalStateException("harness refused model " + modelId + ": " + e.getMessage(), e);
         }
-        return "harness switched to model " + modelId + " (session/set_config_option)";
+        return "harness switched to model " + value + " (session/set_config_option)";
     }
 
     private static List<String> concat(List<String> head, List<String> tail) {
@@ -1097,7 +1101,9 @@ final class SubagentAcpRunner {
             return "Error: model provider '" + provider + "' is not configured (Settings → LLM Providers), "
                     + "so the coding harness cannot be pointed at it.";
         }
-        var rejection = HarnessModelBinding.rejection(resolveHarnessId(), model);
+        var harnessId = resolveHarnessId();
+        var acpAvailable = AcpCapabilityCatalog.stdioAcpLaunchCommand(harnessId) != null;
+        var rejection = HarnessModelBinding.rejection(harnessId, model, acpAvailable);
         return rejection == null ? null : "Error: " + rejection;
     }
 
