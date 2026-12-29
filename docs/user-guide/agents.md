@@ -116,6 +116,7 @@ The workspace is the agent's own folder. The **Workspace** panel lists everythin
 
 | Section | What it does |
 |---|---|
+| **Folders Outside the Workspace** | Lets a custom agent [work in other folders](/guide#tools-folders) with the shell and the file tool. |
 | **ACP External Harness** | Lets a custom agent start [coding runs](/guide#coding-runs), which work outside JClaw's tool and workspace limits. |
 | **Memory Autocapture** | Saves lasting facts from conversations as [memories](/guide#memory). Starts on. |
 | **Compaction model** | Summarizes older messages in long chats. It reads them, so pick a model you trust. |

@@ -239,6 +239,18 @@ JClaw's own directories stay denied last, and `rejectionFor` refuses a value tha
 secret folder. Nothing is reopened by following a `PATH` entry's symlink or wrapper; the operator names the folder
 (the model of Claude Code's `allowRead` inside a `denyRead` and Codex's per-path `read` entries).
 
+**Folders the operator gives one custom agent (JF-1684).** `agent.<name>.folders` is a JSON list of
+`{"path", "access": "read" | "change"}`, edited on the agent's page and unseeded. `tools.AgentFolders` reads it for `exec`
+and the file tool alike, so the two cannot disagree; a subagent takes its root's. `HarnessSandbox.judgeAgentFolder` judges
+each entry when it is saved and again at every use, and refuses one that is, lies in or holds a hidden root, an agent's
+workspace, the shared skills, the program, its Java or a `DENY_READ_HOME` secret, whether or not the secret exists yet. It
+refuses a link too, rather than follow it: an agent that may change the folder a link is in would choose what it is given
+next. For the same reason a run cannot replace a folder it may change: a mount point on Linux, `macStayInPlace` on macOS.
+On Linux the folders are bound, an outer one first, right after the write root and ahead of the program lock's pins, some
+of which lie in one, and `confinedLinuxLock` keeps the locks in a folder the run may change. They count on the operator's
+own turn only (`DangerousActionGate.onOperatorsTurn`), `exec`'s included. Coding runs, stdio MCP servers and the
+`documents` tool do not take them.
+
 **Custom agents are always confined (JF-165).** `ShellExecTool.confinement` walks the agent's
 `parentAgent` chain with `WorkspaceFiles.workspaceOwner` (32 hops). Only a walk that ends at a
 parentless `main` is main-rooted and follows `shell.sandbox` byte for byte; any other agent, and a

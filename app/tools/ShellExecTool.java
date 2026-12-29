@@ -103,8 +103,9 @@ import java.util.stream.Collectors;
  *
  * <p>{@link #confinement} decides each run from the root of the agent's parent chain. Every agent
  * except {@code main} and its copies always runs through {@link HarnessSandbox#wrapCustomAgentShell}:
- * writes are limited to its resolved workspace and, on macOS, the home folder is unreadable except that
- * workspace, the home directories on JClaw's own PATH and those {@code shell.sandbox.homeReads} lists (on
+ * writes are limited to its resolved workspace and the folders the operator lets it change
+ * ({@link AgentFolders}, on the operator's own turn only) and, on macOS, the home folder is unreadable except
+ * these, the home directories on JClaw's own PATH and those {@code shell.sandbox.homeReads} lists (on
  * Linux bwrap already hides it). With the network allowed it still reaches no local service through a socket
  * file outside its workspace and its own temp folder, such as a container runtime's control socket. Where no
  * sandbox can start, its command is refused with {@link ToolErrorTemplates#shellSandboxUnavailable} and nothing
@@ -287,7 +288,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
                                 SchemaKeys.DESCRIPTION, "One sentence: why you are running this command / what it "
                                         + "accomplishes. Shown to the operator in the run log and in any approval prompt."),
                         PARAM_WORKDIR, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
-                                SchemaKeys.DESCRIPTION, "Working directory (relative to workspace, or absolute if global paths enabled)"),
+                                SchemaKeys.DESCRIPTION, "Working directory (relative to workspace, or absolute where the operator allows it)"),
                         PARAM_TIMEOUT, Map.of(SchemaKeys.TYPE, SchemaKeys.INTEGER,
                                 SchemaKeys.DESCRIPTION, "Timeout in seconds (default: 120, max: 600); not applied to a background command"),
                         PARAM_BACKGROUND, Map.of(SchemaKeys.TYPE, SchemaKeys.BOOLEAN,
@@ -381,7 +382,8 @@ public class ShellExecTool implements ToolRegistry.Tool {
         var workspace = WorkspaceFiles.followedWorkspacePath(agent.name).toAbsolutePath().normalize();
         Path workdir;
         try {
-            workdir = resolveWorkdir(args, workspace, agentAllowGlobal, agent.name);
+            var opened = workdirInOpenFolder(args, agent);
+            workdir = opened != null ? opened : resolveWorkdir(args, workspace, agentAllowGlobal, agent.name);
         } catch (IllegalArgumentException e) {
             return ToolErrorTemplates.render(
                     ToolErrorTemplates.shellWorkdirRefused(Objects.toString(e.getMessage())));
@@ -575,6 +577,13 @@ public class ShellExecTool implements ToolRegistry.Tool {
         return idx == -1 ? trimmed : trimmed.substring(0, idx);
     }
 
+    /** The working folder a call names in full inside a folder open to {@code agent} ({@link AgentFolders}), or null. */
+    private static @Nullable Path workdirInOpenFolder(JsonObject args, Agent agent) {
+        if (!args.has(PARAM_WORKDIR)) return null;
+        var resolved = AgentFolders.resolve(agent, args.get(PARAM_WORKDIR).getAsString().strip(), false);
+        return resolved == null ? null : resolved.target();
+    }
+
     public Path resolveWorkdir(JsonObject args, Path workspace, boolean allowGlobal, String agentName) {
 
         if (!args.has(PARAM_WORKDIR) || args.get(PARAM_WORKDIR).getAsString().isBlank()) {
@@ -590,8 +599,9 @@ public class ShellExecTool implements ToolRegistry.Tool {
         if (workdirPath.isAbsolute()) {
             if (!allowGlobal) {
                 throw new IllegalArgumentException(
-                        ("Working directory must be within the agent workspace. Absolute paths require "
-                                + "agent.%s.shell.allowGlobalPaths=true and are only honored for the main agent.")
+                        ("Working directory must be within the agent workspace or a folder the operator opened to the "
+                                + "agent. Any other absolute path requires agent.%s.shell.allowGlobalPaths=true, which is "
+                                + "only honored for the main agent.")
                                 .formatted(agentName));
             }
             return workdirPath;
@@ -660,6 +670,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
         boolean keepOutput = false;
         var trustedOrigin = HarnessSandbox.nativeToolTrustedOrigin();
         var confinement = confinement(agent, trustedOrigin);
+        var folders = confinement == Confinement.CUSTOM_AGENT ? AgentFolders.open(agent) : List.<AgentFolders.Folder>of();
         try {
             // Ahead of the output file, which would otherwise be made in the folder a refused command may not reach.
             if (confinement != Confinement.FENCE) {
@@ -674,8 +685,11 @@ public class ShellExecTool implements ToolRegistry.Tool {
             // By inode, before any command runs: a file anyone later moves or links into the folder is never recorded.
             BackgroundProcesses.recordOutputFile(output);
             // A background command runs as a subshell the shell does not wait for, so the call returns at once.
-            var process = startProcess(background ? "(\n" + command + "\n) &\n" : command, workdir, workspace,
-                    withGrantEnvironment(env, grant), output, confinement, trustedOrigin);
+            var script = background ? "(\n" + command + "\n) &\n" : command;
+            var environment = withGrantEnvironment(env, grant);
+            var outputFile = output;
+            var process = ScopedValue.where(OPEN_FOLDERS, folders).call(() -> startProcess(script, workdir, workspace,
+                    environment, outputFile, confinement, trustedOrigin));
             var sentinel = new Sentinel(process);
             var timedOut = startWatchdog(process, timeoutSec);
 
@@ -924,9 +938,15 @@ public class ShellExecTool implements ToolRegistry.Tool {
     }
 
     /**
+     * The folders open to a custom agent's run beside its workspace. Not a parameter of {@link #startProcess}, which has
+     * seven, and whose signature the list of process spawners in {@code archunit_store/} names.
+     */
+    private static final ScopedValue<List<AgentFolders.Folder>> OPEN_FOLDERS = ScopedValue.newInstance();
+
+    /**
      * JCLAW-1153: under {@code shell.sandbox} or a custom agent's sandbox,
-     * {@code workspace} is the single write grant, not {@code workdir} — the main
-     * agent's {@code allowGlobalPaths} can point {@code workdir} anywhere, and granting
+     * {@code workspace}, with the folders the operator opened to that agent, is the write grant,
+     * not {@code workdir} — the main agent's {@code allowGlobalPaths} can point {@code workdir} anywhere, and granting
      * writes to wherever the model asked to run would make the confinement
      * self-defeating. A
      * {@link HarnessSandbox.SandboxUnavailableException} from the wrap is left to
@@ -966,7 +986,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
             started = fenced.environment();
         } else {
             var confined = confinement == Confinement.CUSTOM_AGENT
-                    ? HarnessSandbox.wrapCustomAgentShell(shell, workspace.toFile(), environment, programs)
+                    ? HarnessSandbox.wrapCustomAgentShell(shell, workspace.toFile(), environment, programs, OPEN_FOLDERS.get())
                     : HarnessSandbox.wrapKeyConfinedShell(shell, workspace.toFile(), trustedOrigin, environment, programs);
             argv = confined.argv();
             started = confined.env();

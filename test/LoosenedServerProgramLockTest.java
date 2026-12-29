@@ -1048,7 +1048,8 @@ class LoosenedServerProgramLockTest extends UnitTest {
             var fenced = HarnessSandbox.wrapMainFence(argv, WorkspaceFiles.workspaceRoot().toFile(), env, programs);
             return processOf(fenced.argv(), fenced.environment());
         }
-        var confined = HarnessSandbox.wrapCustomAgentShell(argv, AgentService.workspacePath(who.name).toFile(), env, programs);
+        var confined = HarnessSandbox.wrapCustomAgentShell(argv, AgentService.workspacePath(who.name).toFile(), env, programs,
+                List.of());
         return processOf(confined.argv(), confined.env());
     }
 

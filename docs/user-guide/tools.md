@@ -16,7 +16,7 @@ To see what a tool can do, open its card on the Tools page and click **Functions
 |---|---|
 | `web_search` | Searches the web. Needs a [search provider](/guide#settings-providers). |
 | `web_fetch`, `web_scrape` | Read one web page, or a page and the pages it links to. |
-| `filesystem` | Reads and changes text files in the agent's workspace. |
+| `filesystem` | Reads and changes text files in the agent's workspace, and in [folders you add](/guide#tools-folders). |
 | `documents` | Reads PDF, Word, Excel, PowerPoint and EPUB files. Writes PDF, Word and HTML. |
 | `app_install` | Checks and installs [apps](/guide#apps) the agent built. |
 | `task_manager` | Creates and manages [tasks](/guide#tasks) and [reminders](/guide#reminders). |
@@ -66,6 +66,31 @@ Anyone who can message an agent can ask it to use its tools. JClaw keeps some of
 The other tools you gave the agent stay available, some with a smaller reach. For an agent that talks to other people, switch off what it does not need.
 
 Your approval can be needed too. See [Tool Approvals](/guide#settings-security-tool-approvals).
+
+## Let a custom agent work in other folders {#folders}
+
+With `exec` and `filesystem`, a custom agent works only in its workspace. To let it work in a project or a documents folder too, add the folder under **Folders Outside the Workspace** on the agent's page. The list starts empty.
+
+| Access | What the agent can do there |
+|---|---|
+| **Read** | Read the files |
+| **Read and change** | Read, change, add and delete files |
+
+Type the full path, or start it with `~/`, and press **Add**. A folder includes everything in it. Subagents get the same folders.
+
+The agent can use them when you ask, and in tasks you made. When someone else messages the agent, it stays in its workspace.
+
+JClaw refuses these folders, and any folder that holds one of them, such as your home folder:
+
+- JClaw's own folders
+- the agents' workspaces
+- secret folders, such as `~/.ssh` and `~/.aws`
+
+It also refuses a link. Add the folder that the link leads to.
+
+:::gotcha A changed file can run later
+With **Read and change**, an agent can change scripts and programs in the folder. When you run one of those yourself, it runs without the sandbox. Text on a web page or in a file may try to talk the agent into this. Give this access only for folders whose changes you check.
+:::
 
 ## Print {#printing}
 

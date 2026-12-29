@@ -360,7 +360,7 @@ class SandboxMountSwapTest extends UnitTest {
             var environment = new HashMap<>(SubprocessEnv.filteredHostEnv());
             environment.put("WORDS", "of the command");
             var confined = HarnessSandbox.wrapCustomAgentShell(List.of("/bin/sh", "-c", script, "a b", "$c"),
-                    workspace.toFile(), environment, programs);
+                    workspace.toFile(), environment, programs, List.of());
             assertEquals("built in\nread-only\nmine\nstays\nof the command a b $c\nexit 7",
                     outputOf(processOf(confined.argv(), confined.env())));
         }
@@ -456,7 +456,7 @@ class SandboxMountSwapTest extends UnitTest {
 
     private ProcessBuilder customAgents(String script, ProgramLock programs) {
         var confined = HarnessSandbox.wrapCustomAgentShell(List.of("/bin/sh", "-c", script), workspace.toFile(),
-                SubprocessEnv.filteredHostEnv(), programs);
+                SubprocessEnv.filteredHostEnv(), programs, List.of());
         return processOf(confined.argv(), confined.env());
     }
 

@@ -43,11 +43,13 @@ final class FsGlobalPaths {
                 && "true".equals(ConfigService.get("agent." + agent.name + ".shell.allowGlobalPaths", "false"));
     }
 
+    /** {@code path} with a leading {@code ~} written out. */
+    static String expanded(String path) {
+        return path.equals("~") || path.startsWith("~/") ? System.getProperty("user.home", "") + path.substring(1) : path;
+    }
+
     static Resolution resolve(Agent agent, String path, boolean mutating) {
-        var home = System.getProperty("user.home", "");
-        String expanded;
-        if (path.equals("~")) expanded = home;
-        else expanded = path.startsWith("~/") ? home + path.substring(1) : path;
+        var expanded = expanded(path);
         // Contained by the filesystem root, so the guard adds only what it does for a workspace: a dangling link
         // refused, two resolutions that must agree, and a file with a second hard link refused (JF-400).
         var root = Objects.requireNonNull(AgentService.workspacePath(agent.name).toAbsolutePath().getRoot());

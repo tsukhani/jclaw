@@ -54,8 +54,9 @@ final class FsPaths {
 
     /**
      * {@code path} for {@code agent}: inside its workspace, or anywhere {@link FsGlobalPaths} lets the Main Agent reach
-     * with its {@code allowGlobalPaths} toggle on (JF-394). The workspace returned is always the agent's own, so a path
-     * outside it meets none of the workspace's own rules, as the Main Agent's shell meets none.
+     * with its {@code allowGlobalPaths} toggle on (JF-394) or {@link AgentFolders} opens to a custom agent (JF-1684).
+     * The workspace returned is always the agent's own, so a path outside it meets none of the workspace's own rules, as
+     * the Main Agent's shell meets none.
      */
     static TargetPath resolvePath(Agent agent, String path, boolean mutating) {
         var resolved = resolveUnlocked(agent, path, mutating);
@@ -68,8 +69,9 @@ final class FsPaths {
 
     private static TargetPath resolveUnlocked(Agent agent, String path, boolean mutating) {
         var workspace = AgentService.workspacePath(agent.name);
-        if (FsGlobalPaths.isGlobal(path) && FsGlobalPaths.allowed(agent)) {
-            var global = FsGlobalPaths.resolve(agent, path, mutating);
+        var global = FsGlobalPaths.isGlobal(path) && FsGlobalPaths.allowed(agent)
+                ? FsGlobalPaths.resolve(agent, path, mutating) : AgentFolders.resolve(agent, path, mutating);
+        if (global != null) {
             var target = global.target();
             return target != null ? TargetPath.ok(workspace, target)
                     : TargetPath.err(Objects.requireNonNull(global.error()));

@@ -15,7 +15,7 @@ The JClaw app shows the same text on its User Guide page. The pages are written 
 - [Agents](agents.md): the main agent and custom agents, their settings and workspace files, and what jclaw_api lets each agent do
 - [Memories](memory.md): what agents remember about you and your work, and how to review or change it
 - [Skills](skills.md): teaching agents a job, installing and sharing skills, and the secrets a skill uses
-- [Tools](tools.md): what the built-in tools do and what they send to other services
+- [Tools](tools.md): what the built-in tools do, what they send to other services, and how to let a custom agent work in folders outside its workspace
 - [MCP Servers](mcp-servers.md): connecting agents to other systems, the fence around local servers, and what to do when a server stops answering
 - [Apps](apps.md): small web apps that JClaw hosts and an agent builds
 - [Subagents, Tasks, or Reminders?](subagents-tasks-reminders.md): how the three compare, and which one to choose

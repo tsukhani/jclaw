@@ -103,7 +103,7 @@ The sandbox limits which files and programs a command can reach. How strict it i
 
 | Commands of | What they can reach |
 |---|---|
-| **A custom agent** | Always the full sandbox. They write only in the agent's workspace and temporary folders. They cannot read the rest of your home folder. |
+| **A custom agent** | Always the full sandbox. They write only in the agent's workspace, temporary folders and [folders you add](/guide#tools-folders). They cannot read the rest of your home folder. |
 | **The Main Agent, sandbox off** | Your files, as you can. They cannot open JClaw's data, certificates or logs, or change its code. They can read its database backups, but not change them. |
 | **The Main Agent, sandbox on** | They write only in its workspace and temporary folders. On a Mac they can still read your home folder, except secrets such as `~/.ssh` and `~/.aws`. On Linux your home folder looks empty. |
 
@@ -148,9 +148,9 @@ macOS names the app you started JClaw from, such as Terminal. If you have quit t
 
 If one of these matters, do not give that agent the shell, or run JClaw in a container.
 
-### Let a custom agent read a folder
+### Let a custom agent read a tool's folder
 
-A tool installed in your home folder may not start for a custom agent. Add its folder to `shell.sandbox.homeReads`, for example `~/.local/share/uv`. Separate several folders with commas. The folders are read-only, and secret folders stay closed.
+A tool installed in your home folder may not start for a custom agent. Add its folder to `shell.sandbox.homeReads`, for example `~/.local/share/uv`. Separate several folders with commas. The folders are read-only for every custom agent, and secret folders stay closed.
 
 This setting has no control on the page. Set it through the config API, as shown in [Settings with no control](/guide#settings-security-source-only-controls).
 

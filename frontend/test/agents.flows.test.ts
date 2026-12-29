@@ -1761,6 +1761,7 @@ describe('Agents page — Shell Exec privilege switches', () => {
     await vi.waitFor(() => expect(component.find('button[aria-label="Allow global paths"]').attributes('aria-checked')).toBe('true'))
     expect(component.find('button[aria-label="Bypass allowlist"]').attributes('aria-checked')).toBe('false')
     expect(singleKeyReads).toBe(0)
+    expect(component.find('[data-testid="agent-folders"]').exists()).toBe(false)
   })
 
   it('requests no grant for an agent other than main, whose grants the server never honors', async () => {
@@ -1778,6 +1779,7 @@ describe('Agents page — Shell Exec privilege switches', () => {
 
     expect(component.find('[data-testid="agent-shell-exec"]').exists()).toBe(false)
     expect(grantReads).toBe(0)
+    expect(component.find('[data-testid="agent-folders"]').exists()).toBe(true)
   })
 
   it('shows the grant the server holds each time main is reopened, a save here or a change in another tab alike', async () => {

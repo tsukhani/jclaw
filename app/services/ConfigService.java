@@ -50,6 +50,7 @@ import services.telemetry.OtelRuntime;
 import services.tts.TtsEngine;
 import services.tts.TtsSidecarManager;
 import services.voice.VoiceSettings;
+import tools.AgentFolders;
 import tools.DocumentsTool;
 import tools.HarnessSandbox;
 import tools.SubagentSpawnTool;
@@ -448,6 +449,7 @@ public final class ConfigService {
     // In today's precedence: where two rules match one key, the earlier one answers.
     private static final List<KeyRule> NAMESPACE_RULES = List.of(
             ConfigService::rejectShellPrivilege,
+            AgentFolders::rejectionFor,
             // JCLAW-1279: a destination that cannot be dispatched would only surface when an alert fails.
             (key, value) -> key.equals(OperatorAlerts.KEY) ? OperatorAlerts.rejectionFor(value) : null,
             ConfigService::rejectTimezone,

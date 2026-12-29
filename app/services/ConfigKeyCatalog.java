@@ -29,6 +29,7 @@ public final class ConfigKeyCatalog {
 
     static final String READ = """
             agent.*.chromeBridge.*
+            agent.*.folders
             agent.*.shell.allowGlobalPaths
             agent.*.shell.bypassAllowlist
             alerts.breaker.*

@@ -26,6 +26,7 @@ import services.OperatorAlerts;
 import services.PersonaFileApprovals;
 import services.Tx;
 import services.WorkspaceFiles;
+import tools.AgentFolders;
 import utils.AppClock;
 import utils.ChannelOriginTrust;
 import utils.GsonHolder;
@@ -486,6 +487,14 @@ public class SystemPromptAssembler {
         // 5. Workspace file delivery convention
         b.startSection("Workspace File Delivery");
         appendFileDeliveryConvention(b.sb);
+
+        // 5b. Folders the operator opened beside the workspace (JF-1684), which count on the operator's turns alone.
+        var folders = DangerousActionGate.guestTurn(conversationId) ? "" : AgentFolders.promptLines(agent);
+        if (!folders.isEmpty()) {
+            b.startSection("Folders Outside Your Workspace");
+            b.sb.append("\n## Folders Outside Your Workspace\nYour operator also lets you work in these folders, with `exec` and"
+                    + " `filesystem`. Give their paths in full:\n").append(folders);
+        }
 
         // 6. Safety guardrails — terse, always-on posture that applies regardless of
         // the agent's AGENT.md or active channel. Placed in the stable prefix so the

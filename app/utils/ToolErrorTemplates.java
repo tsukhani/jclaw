@@ -50,6 +50,7 @@ public final class ToolErrorTemplates {
     public static final String FS_JCLAW_FOLDER = "fs_jclaw_folder";
     public static final String FS_PROGRAM_FILES = "fs_program_files";
     public static final String FS_SERVER_PROGRAM = "fs_server_program";
+    public static final String FS_FOLDER_READ_ONLY = "fs_folder_read_only";
     public static final String FS_NOT_FOUND = "fs_not_found";
     public static final String FS_NOT_A_DIRECTORY = "fs_not_a_directory";
     public static final String FS_TOO_LARGE = "fs_too_large";
@@ -332,6 +333,14 @@ public final class ToolErrorTemplates {
                         + " or may open apps.",
                 "Ask the operator to change the program, or to turn those settings off for the server while you work on"
                         + " it.");
+    }
+
+    /** JF-1684: a write in a folder outside the workspace that the operator opened to the agent for reading. */
+    public static ErrorTemplate fsFolderReadOnly(String path) {
+        return new ErrorTemplate(FS_FOLDER_READ_ONLY,
+                "'%s' is in a folder the operator lets you read but not change.".formatted(path),
+                "The operator sets this for each folder on the agent's page.",
+                "Do not retry. Write in your workspace, or ask the operator to set the folder to Read and change.");
     }
 
     public static ErrorTemplate fsCredentials(String path) {

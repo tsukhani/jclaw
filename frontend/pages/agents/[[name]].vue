@@ -14,6 +14,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import { Save } from '@lucide/vue'
 import { FocusScope } from 'reka-ui'
+import AgentFolders from '~/components/agents/AgentFolders.vue'
 import AgentToolDetail from '~/components/agents/AgentToolDetail.vue'
 import AgentWorkspaceManager from '~/components/agents/AgentWorkspaceManager.vue'
 import { renderMarkdown } from '~/utils/chat-markdown'
@@ -2719,6 +2720,12 @@ const agentKinds = [
           class="px-4 py-2.5 border-t border-border"
         />
       </div>
+
+      <AgentFolders
+        v-if="editing && !editing.isMain"
+        :key="editing.id"
+        :agent-name="editing.name"
+      />
 
       <!--
         Effective shell allowlist — derived view of what this agent can run via

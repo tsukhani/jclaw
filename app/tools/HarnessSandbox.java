@@ -747,16 +747,16 @@ public final class HarnessSandbox {
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
     public static ConfinedShell wrapCustomAgentShell(List<String> argv, File writeRoot, Map<String, String> environment) {
-        return wrapCustomAgentShell(argv, writeRoot, environment, ProgramLock.NONE);
+        return wrapCustomAgentShell(argv, writeRoot, environment, ProgramLock.NONE, List.of());
     }
 
     /**
      * {@link #wrapCustomAgentShell(List, File, Map)} with {@code programs} locked against the command (JF-791): on macOS
      * every path, as the fence locks it; on Linux those inside the write root ({@link #confinedLinuxLock}), each folder
-     * it pins there made first ({@link #makeMissingPinnedFolders}).
+     * it pins there made first ({@link #makeMissingPinnedFolders}). {@code folders} are open to it as well (JF-1684).
      */
     public static ConfinedShell wrapCustomAgentShell(List<String> argv, File writeRoot, Map<String, String> environment,
-                                                     ProgramLock programs) {
+                                                     ProgramLock programs, List<AgentFolders.Folder> folders) {
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
         if (override == CustomAgentOverride.PASSTHROUGH) return new ConfinedShell(argv, Map.copyOf(environment));
         if (override.unavailableReason() != null) throw new SandboxUnavailableException(override.unavailableReason());
@@ -768,7 +768,8 @@ public final class HarnessSandbox {
         var hidden = customAgentHiddenRoots();
         var root = followedWorkspace(writeRoot);
         if (ready.mechanism().equals(BWRAP)) {
-            var allowances = Allowances.of(extraReads, home).withBuiltInSkills(root.real()).withTrustFolder();
+            var allowances = Allowances.of(extraReads, home).withBuiltInSkills(root.real()).withTrustFolder()
+                    .withFolders(folders);
             var present = linuxHiddenRoots(ownSecretFolders(), hidden);
             makeMissingPinnedFolders(confinedLinuxLock(programs, root, allowances, present));
             var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
@@ -778,8 +779,9 @@ public final class HarnessSandbox {
         }
         if (home.isBlank()) throw new SandboxUnavailableException("the home folder (user.home) is not set");
         var temp = customAgentTempDir(writeRoot);
-        var profile = customAgentMacosProfile(root, home, hidden, deniesNetwork(SHELL_SANDBOX_KEY),
-                homeReadReopens(pathEnv, home, extraReads), plainFolderRealPath(temp), programs);
+        var profile = customAgentMacosProfile(root, Allowances.of(List.of(), home).withFolders(folders), hidden,
+                deniesNetwork(SHELL_SANDBOX_KEY), homeReadReopens(pathEnv, home, extraReads), plainFolderRealPath(temp),
+                programs);
         var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p",
                 profile + macTrustFolderReadOnly() + macOwnLinksStayInPlace()));
         out.addAll(argv);
@@ -809,7 +811,7 @@ public final class HarnessSandbox {
 
     /**
      * {@link #wrapKeyConfinedShell(List, File, boolean, Map)} with {@code programs} locked against the command as
-     * {@link #wrapCustomAgentShell(List, File, Map, ProgramLock)} locks them (JF-791).
+     * {@link #wrapCustomAgentShell(List, File, Map, ProgramLock, List)} locks them (JF-791).
      */
     public static ConfinedShell wrapKeyConfinedShell(List<String> argv, File writeRoot, boolean trustedOrigin,
                                                      Map<String, String> environment, ProgramLock programs) {
@@ -3751,14 +3753,69 @@ public final class HarnessSandbox {
         return homePath == null ? null : homePath.resolve(path.substring(2)).normalize().toString();
     }
 
-    /** Why one {@link #HOME_READS_KEY} entry is refused, or null when it is a folder strictly below {@code home}. */
-    static @Nullable String homeReadsRejection(String entry, String home) {
+    /** Why {@code entry} cannot name a folder in a setting, or null. */
+    private static @Nullable String folderNameRejection(String entry) {
         if (!entry.startsWith("/") && !entry.startsWith("~/")) {
             return "'%s' is not an absolute folder: start it with / or ~/".formatted(entry);
         }
-        if (entry.chars().anyMatch(Character::isISOControl) || entry.contains("\"") || entry.contains("\\")) {
-            return "'%s' has a quote, a backslash or a control character".formatted(entry);
+        return entry.chars().anyMatch(Character::isISOControl) || entry.contains("\"") || entry.contains("\\")
+                ? "'%s' has a quote, a backslash or a control character".formatted(entry) : null;
+    }
+
+    /** A folder on a custom agent's list ({@link AgentFolders}): its real path, or why it is not opened. */
+    record JudgedFolder(@Nullable Path real, @Nullable String refusal) {
+        private static JudgedFolder refused(String reason) {
+            return new JudgedFolder(null, reason);
         }
+    }
+
+    /**
+     * Whether a custom agent can be given the folder {@code entry} names (JF-1684). Never one that is, lies in or holds a
+     * folder JClaw runs from or keeps its own files in, the agents' workspaces, the shared skills or a
+     * {@link #homeSecrets home secret}, whether or not that secret is there yet. Nor one behind a link: an agent that may
+     * change the folder the link is in would choose what it is given next.
+     */
+    static JudgedFolder judgeAgentFolder(String entry, String home) {
+        var misnamed = folderNameRejection(entry);
+        if (misnamed != null) return JudgedFolder.refused(misnamed);
+        var expanded = expandHome(entry, home);
+        var folder = expanded == null ? null : Allowance.of(expanded, home);
+        if (folder == null || !Files.isDirectory(folder.real())) {
+            return JudgedFolder.refused("There is no folder at '%s'.".formatted(entry));
+        }
+        var real = folder.real();
+        if (folder.linked()) {
+            return JudgedFolder.refused("'%s' leads through a link to %s. Add that folder instead.".formatted(entry, real));
+        }
+        for (var name : DENY_READ_HOME) {
+            var secret = Way.to(Objects.requireNonNull(SandboxHiddenRoots.lexical(absHome(home, name))));
+            var how = placeOf(real, secret);
+            if (how != null) {
+                return JudgedFolder.refused("'%s' %s %s, a place for secrets that no agent's command may read."
+                        .formatted(entry, how, secret.written()));
+            }
+        }
+        // The program last: the whole install counts as it, and a folder named in it says more.
+        var own = Stream.of(customAgentHiddenRoots(), JavaRuntimeService.runtimeFolders(), OwnFolders.program())
+                .flatMap(List::stream).distinct().map(Way::to).toList();
+        for (var place : own) {
+            var how = placeOf(real, place);
+            if (how != null) {
+                return JudgedFolder.refused("'%s' %s %s, which JClaw keeps for itself.".formatted(entry, how, place.written()));
+            }
+        }
+        return new JudgedFolder(real, null);
+    }
+
+    private static @Nullable String placeOf(Path folder, Way place) {
+        if (isSame(folder, place.real()) || isSame(folder, place.written())) return "is";
+        return isIn(folder, place.real()) || isIn(folder, place.written()) ? "lies in" : place.heldBy(folder);
+    }
+
+    /** Why one {@link #HOME_READS_KEY} entry is refused, or null when it is a folder strictly below {@code home}. */
+    static @Nullable String homeReadsRejection(String entry, String home) {
+        var misnamed = folderNameRejection(entry);
+        if (misnamed != null) return misnamed;
         var homePath = SandboxHiddenRoots.lexical(home);
         var expanded = expandHome(entry, home);
         var path = expanded == null ? null : SandboxHiddenRoots.lexical(expanded);
@@ -4085,6 +4142,9 @@ public final class HarnessSandbox {
         var opened = allowances.opened(writeRoot, hidden);
         // As written, never where a link leads: a run that swapped its state for one would choose what the next writes.
         for (var a : opened) sb.append(writeAllow(a.written()));
+        for (var f : allowances.folders()) {
+            if (f.change()) sb.append(writeAllow(f.path().toString()));
+        }
         var metadata = homeReads == null ? new LinkedHashSet<String>()
                 : appendHiddenHome(sb, writeRoot.written(), home, homeReads);
         for (var root : hidden) {
@@ -4332,19 +4392,25 @@ public final class HarnessSandbox {
      */
     public static String customAgentMacosProfile(File writeRoot, String home, List<Path> hidden, boolean denyNetwork,
                                                  List<String> homeReads, String ownTemp, ProgramLock programs) {
-        return customAgentMacosProfile(Allowance.writeRoot(writeRoot), home, hidden, denyNetwork, homeReads, ownTemp,
-                programs);
+        return customAgentMacosProfile(Allowance.writeRoot(writeRoot), Allowances.of(List.of(), home), hidden, denyNetwork,
+                homeReads, ownTemp, programs);
     }
 
-    private static String customAgentMacosProfile(Allowance writeRoot, String home, List<Path> hidden, boolean denyNetwork,
-                                                  List<String> homeReads, String ownTemp, ProgramLock programs) {
+    private static String customAgentMacosProfile(Allowance writeRoot, Allowances allowances, List<Path> hidden,
+                                                  boolean denyNetwork, List<String> homeReads, String ownTemp,
+                                                  ProgramLock programs) {
+        var reads = Stream.concat(homeReads.stream(), allowances.folders().stream().map(f -> f.path().toString())).toList();
+        var changeable = allowances.folders().stream().filter(AgentFolders.Folder::change).map(AgentFolders.Folder::path)
+                .toList();
         var sockets = denyNetwork ? "" : MAC_DENY_UNIX_SOCKETS
                 + socketAllow("subpath", writeRoot.written())
                 + socketAllow("subpath", ownTemp)
                 + socketAllow("path-literal", MAC_MDNS_SOCKET);
-        return macosProfile(writeRoot, Allowances.of(List.of(), home), hidden, denyNetwork, homeReads)
+        return macosProfile(writeRoot, allowances, hidden, denyNetwork, reads)
                 + sockets + sharedTempStaysInPlace(writeRoot.written(), ownTemp)
                 + builtInSkillsReadOnly(writeRoot.real())
+                // The run could otherwise put a link where the folder is, for a call that has just judged it.
+                + macStayInPlace(changeable, List.of())
                 + macProgramLock(programs)
                 + MAC_DENY_SCREEN_FOLDERS + MAC_DENY_LAUNCH_SERVICES + MAC_DENY_SIGNALS_OUTSIDE + MAC_DENY_JVM_ATTACH;
     }
@@ -4372,8 +4438,15 @@ public final class HarnessSandbox {
      */
     public static List<String> customAgentLinuxArgv(List<String> argv, File writeRoot, List<String> extraReads, String home,
                                                     LinuxLimits limits) {
+        return customAgentLinuxArgv(argv, writeRoot, extraReads, List.of(), home, limits);
+    }
+
+    /** {@link #customAgentLinuxArgv(List, File, List, String, LinuxLimits)} with {@code folders} open as well (JF-1684). */
+    public static List<String> customAgentLinuxArgv(List<String> argv, File writeRoot, List<String> extraReads,
+                                                    List<AgentFolders.Folder> folders, String home, LinuxLimits limits) {
         var root = Allowance.writeRoot(writeRoot);
-        return customAgentLinuxArgv(argv, root, Allowances.of(extraReads, home).withBuiltInSkills(root.real()), limits);
+        return customAgentLinuxArgv(argv, root,
+                Allowances.of(extraReads, home).withBuiltInSkills(root.real()).withFolders(folders), limits);
     }
 
     private static List<String> customAgentLinuxArgv(List<String> argv, Allowance writeRoot, Allowances allowances,
@@ -4727,6 +4800,8 @@ public final class HarnessSandbox {
         var reopened = new ArrayList<String>();
         // rebind the write root read-write over the read-only root
         addBind(out, reopened, "--bind", writeRoot.real(), hidden);
+        // Ahead of the pins, some of which lie in one: a bind of the folder after them would cover them.
+        for (var f : allowances.folders()) addBind(out, reopened, f.change() ? "--bind-try" : "--ro-bind-try", f.path(), hidden);
         var afterWriteRoot = SandboxHiddenRoots.beneath(writeRoot.real(), hidden) != null ? reopened : out;
         for (var pin : lock.pinned()) afterWriteRoot.addAll(programPin(pin, lock));
         var opened = allowances.opened(writeRoot, hidden);
@@ -4746,9 +4821,9 @@ public final class HarnessSandbox {
 
     /**
      * The part of {@code lock} a run {@link #linuxArgv} confines to {@code writeRoot} could change, and so binds (JF-791):
-     * the paths at or inside the write root, the one folder it writes on the host, and each folder there it pins but the
-     * write root itself, already a mount point, unless it is sealed. A locked write root stays locked, and the run then
-     * cannot write its own output file (JF-1332). Left out, as {@link MainFence#withPrograms} leaves out a fence's own: a
+     * the paths at or inside the write root, or a folder the operator lets it change ({@link AgentFolders}), the only ones
+     * it writes on the host, and each folder there it pins but these themselves, already mount points, unless one is
+     * sealed. A locked write root stays locked, and the run then cannot write its own output file (JF-1332). Left out, as {@link MainFence#withPrograms} leaves out a fence's own: a
      * path at, in or holding a hidden folder inside the write root, whose tmpfs a bind from the host would undo; a path
      * in a read-only allowance, already read-only; and all of it where the write root is hidden, held by a hidden folder
      * it is not bound back beneath. Public so a test can pin it on any host.
@@ -4758,20 +4833,30 @@ public final class HarnessSandbox {
         return confinedLinuxLock(lock, Allowance.writeRoot(writeRoot), Allowances.of(allowances, home), hidden);
     }
 
+    /** What of {@code lock} a custom agent's run with {@code folders} open could change, with nothing hidden. */
+    public static ProgramLock confinedLinuxLock(ProgramLock lock, File writeRoot, List<AgentFolders.Folder> folders,
+                                                String home) {
+        return confinedLinuxLock(lock, Allowance.writeRoot(writeRoot), Allowances.of(List.of(), home).withFolders(folders),
+                List.of());
+    }
+
     private static ProgramLock confinedLinuxLock(ProgramLock lock, Allowance writeRoot, Allowances allowances,
                                                  List<Path> hidden) {
         if (lock.locked().isEmpty() && lock.pinned().isEmpty()) return lock;
         var root = writeRoot.real();
-        if (hidden.stream().anyMatch(root::startsWith) && SandboxHiddenRoots.beneath(root, hidden) == null) {
-            return new ProgramLock(List.of(), List.of(), lock.ownCaches());
-        }
+        var shut = hidden.stream().anyMatch(root::startsWith) && SandboxHiddenRoots.beneath(root, hidden) == null;
         var hiddenInside = hidden.stream().filter(h -> h.startsWith(root)).toList();
         var readOnly = allowances.opened(writeRoot, hidden).stream().map(Allowance::real).toList();
-        return lock.keeping(p -> p.startsWith(root)
+        // judgeAgentFolder opens no folder that holds or lies in a hidden one.
+        var changeable = allowances.folders().stream().filter(AgentFolders.Folder::change).map(AgentFolders.Folder::path)
+                .toList();
+        return lock.keeping(p -> changeable.stream().anyMatch(p::startsWith) || !shut && p.startsWith(root)
                         && hiddenInside.stream().noneMatch(h -> p.startsWith(h) || h.startsWith(p))
                         && readOnly.stream().noneMatch(p::startsWith),
-                p -> p.startsWith(root) && (!p.equals(root) || lock.seals(p))
-                        && hiddenInside.stream().noneMatch(p::startsWith) && readOnly.stream().noneMatch(p::startsWith));
+                p -> (!p.equals(root) && !changeable.contains(p) || lock.seals(p))
+                        && (changeable.stream().anyMatch(p::startsWith) || !shut && p.startsWith(root)
+                                && hiddenInside.stream().noneMatch(p::startsWith)
+                                && readOnly.stream().noneMatch(p::startsWith)));
     }
 
     /** The mount that makes {@code locked} read-only on Linux ({@link LockedPath}): none for a link or an absent path. */
@@ -4900,15 +4985,20 @@ public final class HarnessSandbox {
      * A run's allowances, each resolved once, when its launch starts (JF-1515): the path a check judges is the one the
      * binds, the macOS rules, the program lock and the secret masks take, so none of them resolves it again.
      */
-    private record Allowances(List<Allowance> all, String home) {
+    private record Allowances(List<Allowance> all, String home, List<AgentFolders.Folder> folders) {
 
         static Allowances of(List<String> allowances, String home) {
-            return new Allowances(allowances.stream().map(a -> Allowance.of(a, home)).toList(), home);
+            return new Allowances(allowances.stream().map(a -> Allowance.of(a, home)).toList(), home, List.of());
+        }
+
+        /** With the folders the operator opened to a custom agent, which {@link #judgeAgentFolder} has just judged. */
+        Allowances withFolders(List<AgentFolders.Folder> opened) {
+            return new Allowances(all, home, AgentFolders.outerFirst(opened));
         }
 
         Allowances with(List<Path> more) {
             return new Allowances(Stream.concat(all.stream(), more.stream().map(p -> Allowance.of(p.toString(), home)))
-                    .toList(), home);
+                    .toList(), home, folders);
         }
 
         /**
@@ -4919,7 +5009,7 @@ public final class HarnessSandbox {
             var there = builtInSkillFolders(root).stream().map(folder -> Allowance.of(folder, home))
                     .filter(a -> !a.real().equals(root) && a.real().startsWith(root)
                             && Files.isDirectory(a.real(), LinkOption.NOFOLLOW_LINKS));
-            return new Allowances(Stream.concat(all.stream(), there).toList(), home);
+            return new Allowances(Stream.concat(all.stream(), there).toList(), home, folders);
         }
 
         /**
