@@ -52,10 +52,10 @@ export async function listBuilds(jenkins, job, count) {
 
 /**
  * A build's test report, its suites by class or test file with their seconds, and with {@code cases} each test's
- * status and failure too, some 3.5 MB a build. Null when Jenkins holds none.
+ * seconds, status and failure too, some 5 MB a build. Null when Jenkins holds none.
  */
 export function testReport(jenkins, job, number, { cases = false } = {}) {
-  const wanted = cases ? ",cases[className,name,status,errorDetails,errorStackTrace]" : "";
+  const wanted = cases ? ",cases[className,name,duration,status,errorDetails,errorStackTrace]" : "";
   return jenkinsJson(jenkins, `/job/${job}/${number}/testReport/api/json?tree=suites[name,duration${wanted}]`);
 }
 

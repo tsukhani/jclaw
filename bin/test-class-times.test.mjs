@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { withJenkins } from "./jenkins-stub.mjs";
-import { anyFlag, classTimes, compare, comparisonBuilds, fixtureGroups, flagged, reportLines, run, slowest, THRESHOLDS, versionOf } from "./test-class-times.mjs";
+import { anyFlag, classTests, classTimes, compare, comparisonBuilds, fixtureGroups, flagged, reportLines, run, slowest, THRESHOLDS, versionOf } from "./test-class-times.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SHA = "a".repeat(40);
@@ -75,6 +75,83 @@ test("a slowdown the recent median absorbed is still flagged against the oldest,
   const f = flagged(recent, oldest);
   deepStrictEqual(f.jumped.map((c) => c.name), ["Jumped"]);
   deepStrictEqual(f.lasting.map((c) => c.name), ["Lasting"]);
+});
+
+/** Each class's tests as {@link classTests} reads them: a number is the seconds of one run, a list those of several. */
+const testsOf = (classes) => new Map(Object.entries(classes).map(([name, tests]) => [name, new Map(Object.entries(tests)
+  .map(([test, seconds]) => [test, [seconds].flat()])
+  .map(([test, runs]) => [test, { runs: runs.length, seconds: runs.reduce((total, one) => total + one, 0) }]))]));
+const compareTests = (now, before, nowTests, beforeTests, groups = []) =>
+  compare(times(now), before.map(times), THRESHOLDS, groups, { target: testsOf(nowTests), baselines: beforeTests.map(testsOf) });
+
+test("a report's tests are read by class, a parameterized one's runs together, and the frontend's left out", () => {
+  const read = classTests({ suites: [
+    { name: "ATest", duration: 4, cases: [{ name: "one()", duration: 1 }, { name: "[1] x", duration: 0.5 }, { name: "[1] x", duration: 1.5 }, { name: "untimed()" }] },
+    { name: "test_x.test.ts", duration: 9, cases: [{ name: "a", duration: 9 }] },
+    { name: "NoCases", duration: 2 }] });
+  deepStrictEqual(read, testsOf({ ATest: { "one()": 1, "[1] x": [0.5, 1.5], "untimed()": 0 } }));
+  deepStrictEqual(classTests(null), new Map());
+});
+
+test("a class that is longer through new tests alone grew and is not slower, and flags nothing", () => {
+  // OrphanJvmSweepScriptTest's shape on v1.2.0's candidate.
+  const result = compareTests({ Sweep: 21 }, [{ Sweep: 9 }, { Sweep: 9 }], { Sweep: { a: 3, b: 6, c: 3, d: 9 } }, [{ Sweep: { a: 3, b: 6 } }, { Sweep: { a: 3, b: 6 } }]);
+  deepStrictEqual(result.slower, []);
+  deepStrictEqual(result.grew, [{ name: "Sweep", before: 9, now: 21, fresh: { tests: 2, seconds: 12 } }]);
+  const recent = { builds: [B(80, 9)], result };
+  deepStrictEqual(reportLines(T, recent, null).slice(1), [
+    "No class is slower by 1.5x and 5 s or more, and no new class takes 15 s or more.",
+    "Longer than the recent median through new tests alone, so not slower: 1",
+    "  Sweep: 9.0 s -> 21.0 s (2.3x), with 2 new tests taking 12.0 s",
+    "Against the recent median: the 1 classes both ran took 21.0 s against 9.0 s (+133.3%).",
+  ]);
+  strictEqual(anyFlag(recent, null), false);
+});
+
+test("a class whose old tests got slower is flagged though it gained tests too, from 1.5 times and 5 s without them", () => {
+  const before = [{ A: 10 }];
+  const beforeTests = [{ A: { old: 10 } }];
+  const slowed = compareTests({ A: 19 }, before, { A: { old: 15, added: 4 } }, beforeTests);
+  deepStrictEqual(slowed.slower, [{ name: "A", before: 10, now: 19, fresh: { tests: 1, seconds: 4 } }]);
+  deepStrictEqual(slowed.grew, []);
+  deepStrictEqual(reportLines(T, { builds: [B(80, 9)], result: slowed }, null).slice(1, 3), [
+    "Slower than the recent median by 1.5x and 5 s or more: 1",
+    "  A: 10.0 s -> 19.0 s (1.9x), with 1 new test taking 4.0 s",
+  ]);
+  const short = compareTests({ A: 18.5 }, before, { A: { old: 14.5, added: 4 } }, beforeTests);
+  deepStrictEqual([short.slower, short.grew.length], [[], 1]);
+});
+
+test("a slower setup is the class's own, whatever tests it gained", () => {
+  const result = compareTests({ A: 20 }, [{ A: 4 }], { A: { old: 3, added: 1 } }, [{ A: { old: 3 } }]);
+  deepStrictEqual(result.slower.map((c) => c.name), ["A"]);
+});
+
+test("a parameterized test's added runs are new, by their share of its time", () => {
+  const result = compareTests({ A: 24 }, [{ A: 8 }], { A: { "[1] x": [6, 6, 6, 6] } }, [{ A: { "[1] x": [8] } }]);
+  deepStrictEqual(result.slower, []);
+  deepStrictEqual(result.grew[0].fresh, { tests: 3, seconds: 18 });
+});
+
+test("a build whose report names no tests is compared by the class's whole time", () => {
+  const before = [{ A: 9 }];
+  for (const [now, earlier] of [[{}, [{ A: { a: 9 } }]], [{ A: { a: 9, b: 12 } }, [{}]], [{}, []]]) {
+    deepStrictEqual(compareTests({ A: 21 }, before, now, earlier).slower, [{ name: "A", before: 9, now: 21 }]);
+  }
+});
+
+test("new tests that take 15 s in one class flag it, as a new class is, and 14.9 s do not", () => {
+  const judged = (seconds) => ({ builds: [B(80, 9)], result: compareTests({ A: 1 + seconds, Steady: 200 }, [{ A: 1, Steady: 200 }], { A: { a: 1, b: seconds } }, [{ A: { a: 1 } }]) });
+  strictEqual(anyFlag(judged(14.9), null), false);
+  strictEqual(anyFlag(judged(15), null), true);
+  strictEqual(reportLines(T, judged(15), null).at(-1), "To see where their time goes: /test-profile A");
+});
+
+test("classes sharing a fixture are judged together without the tests they gained", () => {
+  const shared = { name: "Shared.FIXTURE", members: ["A", "B"], allowance: 6 };
+  const result = compareTests({ A: 6, B: 13 }, [{ A: 6, B: 1 }], { A: { a: 6 }, B: { b: 1, c: 12 } }, [{ A: { a: 6 }, B: { b: 1 } }], [shared]);
+  deepStrictEqual(result.slower, []);
+  deepStrictEqual(result.grew.map((c) => [c.name, c.fresh]), [["B", { tests: 1, seconds: 12 }], ["Shared.FIXTURE", { tests: 1, seconds: 12 }]]);
 });
 
 const T = green(90, "v1.2.0-rc.2", SHA);
@@ -287,6 +364,17 @@ test("compare reads the candidate and its baselines from Jenkins, skipping a bui
       "  Slow: 3.0 s -> 30.0 s (10.0x)",
     ]);
     strictEqual(seen.some((url) => url.startsWith(`${report(40)}?`)), true);
+  });
+});
+
+test("compare reads each test's time from Jenkins, so a class that gained tests is no slowdown", async () => {
+  const withCases = (name, tests) => ({ suites: [{ name, duration: Object.values(tests).reduce((total, one) => total + one, 0),
+    cases: Object.entries(tests).map(([test, duration]) => ({ className: name, name: test, duration, status: "PASSED" })) }] });
+  const routes = { [LIST]: { builds: [T, B(80, 9)] }, [report(90)]: withCases("A", { a: 9, b: 12 }), [report(80)]: withCases("A", { a: 9 }) };
+  await withJenkins(routes, async ({ config }) => {
+    const { code, lines } = await run(["compare", SHA], config);
+    strictEqual(code, 0);
+    strictEqual(lines[3], "  A: 9.0 s -> 21.0 s (2.3x), with 1 new test taking 12.0 s");
   });
 });
 

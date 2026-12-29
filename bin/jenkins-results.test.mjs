@@ -45,7 +45,7 @@ test("a build's report is asked for with its cases only when they are wanted, an
     await rejects(testReport(jenkins, "J", 9), { message: "Jenkins answered 500 for /job/J/9/testReport/api/json" });
     deepStrictEqual(seen.slice(0, 2), [
       "/job/J/7/testReport/api/json?tree=suites[name,duration]",
-      "/job/J/7/testReport/api/json?tree=suites[name,duration,cases[className,name,status,errorDetails,errorStackTrace]]",
+      "/job/J/7/testReport/api/json?tree=suites[name,duration,cases[className,name,duration,status,errorDetails,errorStackTrace]]",
     ]);
   });
 });

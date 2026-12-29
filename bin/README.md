@@ -512,6 +512,13 @@ Those are the numbers for 20 builds, all Jenkins kept then; it keeps 60 now, and
 the suite's normal growth as a creep. Frontend suites, named by file, are left out. It reads Jenkins through
 `jenkins-results.mjs`.
 
+A class that only gained tests is not slower (JF-1688). The time of the tests a baseline did not run is taken off the
+class's time before it is judged, and what is left, the class's setup included, must still pass the thresholds. A class
+that passes them only with its new tests is listed apart, with how many it gained and what they take, and is flagged
+once they take 15 s, as a new class is. On v1.2.0's candidate five classes were longer for that reason alone. A
+parameterized test counts by how often it ran, and a renamed test counts as new. A build whose report names no tests is
+compared by the classes' whole times.
+
 Classes that share a fixture each test JVM builds once are judged as one, by the sum of their times, under the same
 thresholds (JF-1000). `ArchitectureTest.APP_CLASSES`, ArchUnit's import of `app/`, costs 3 to 5 s a JVM and lands on
 whichever of its readers the JVM runs first, so each reader's own median misses it and the reader that carried it

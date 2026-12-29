@@ -83,6 +83,33 @@ export function classTimes(report) {
   return new Map((report?.suites ?? []).filter((s) => isBackendClass(s.name)).map((s) => [s.name, s.duration]));
 }
 
+/** Each backend class's tests in a report, by name: how often one ran, as a parameterized one does, and its seconds in all. */
+export function classTests(report) {
+  const classes = new Map();
+  for (const { name, cases } of (report?.suites ?? []).filter((s) => isBackendClass(s.name) && s.cases)) {
+    const tests = new Map();
+    for (const c of cases) {
+      const { runs, seconds } = tests.get(c.name) ?? { runs: 0, seconds: 0 };
+      tests.set(c.name, { runs: runs + 1, seconds: seconds + (c.duration ?? 0) });
+    }
+    classes.set(name, tests);
+  }
+  return classes;
+}
+
+/** How many of {@code now}'s test runs {@code before} did not have, and their seconds. None when either report names no tests. */
+function gained(now, before) {
+  let tests = 0;
+  let seconds = 0;
+  for (const [name, test] of (now && before) ? now : []) {
+    const extra = test.runs - (before.get(name)?.runs ?? 0);
+    if (extra <= 0) continue;
+    tests += extra;
+    seconds += (test.seconds * extra) / test.runs;
+  }
+  return { tests, seconds };
+}
+
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = sorted.length >> 1;
@@ -93,9 +120,11 @@ function median(values) {
  * Each class of {@code target} against its median over the {@code baselines} it appears in: the slower ones, the new
  * ones already slow, and the total of the classes both sides ran. The classes of each of {@code groups} that
  * {@code target} ran are judged as one, by the sum of their times, and listed in {@code together} as well, and each
- * alone with the group's {@code allowance} added to the seconds a class must rise by.
+ * alone with the group's {@code allowance} added to the seconds a class must rise by. {@code tests} holds the
+ * {@link classTests} of both sides: a class past the thresholds only by the time of tests the baselines lacked is in
+ * {@code grew}, not slower (JF-1688). Its setup counts as its old tests' time.
  */
-export function compare(target, baselines, thresholds = THRESHOLDS, groups = []) {
+export function compare(target, baselines, thresholds = THRESHOLDS, groups = [], tests = { target: new Map(), baselines: [] }) {
   const grouped = new Set(groups.flatMap((g) => g.members));
   const subjects = [];
   for (const [name, now] of target) {
@@ -110,7 +139,19 @@ export function compare(target, baselines, thresholds = THRESHOLDS, groups = [])
     subjects.push({ name, members: ran, now: sum(target), earlier: baselines.filter((times) => members.some((m) => times.has(m))).map(sum) });
   }
   const slower = [];
+  const grew = [];
   const added = [];
+  const judge = ({ name, members, now, before, allowance = 0 }) => {
+    const isSlower = (seconds) => seconds >= thresholds.ratio * before && seconds - before >= thresholds.seconds + allowance;
+    if (!isSlower(now)) return;
+    const gains = baselines.map((times, i) => (members ?? [name]).filter((m) => times.has(m))
+      .map((m) => gained(tests.target.get(m), tests.baselines[i]?.get(m))))
+      .filter((g) => g.length > 0);
+    const typical = (field) => median(gains.map((g) => g.reduce((total, one) => total + one[field], 0)));
+    const fresh = { tests: Math.round(typical("tests")), seconds: typical("seconds") };
+    const found = { name, ...(members ? { members } : {}), before, now, ...(fresh.tests > 0 ? { fresh } : {}) };
+    (isSlower(now - fresh.seconds) ? slower : grew).push(found);
+  };
   const together = [];
   const both = { classes: 0, now: 0, before: 0 };
   for (const { name, members, now, earlier } of subjects) {
@@ -124,16 +165,15 @@ export function compare(target, baselines, thresholds = THRESHOLDS, groups = [])
     both.now += now;
     both.before += before;
     if (members) together.push({ name, members, before, now });
-    if (now >= thresholds.ratio * before && now - before >= thresholds.seconds) slower.push({ name, ...group, before, now });
+    judge({ name, members, now, before });
   }
   for (const { name, now, allowance, earlier } of alone) {
     if (earlier.length === 0) continue;
-    const before = median(earlier);
-    if (now >= thresholds.ratio * before && now - before >= thresholds.seconds + allowance) slower.push({ name, before, now });
+    judge({ name, now, before: median(earlier), allowance });
   }
-  slower.sort((a, b) => (b.now - b.before) - (a.now - a.before) || a.name.localeCompare(b.name));
+  for (const list of [slower, grew]) list.sort((a, b) => (b.now - b.before) - (a.now - a.before) || a.name.localeCompare(b.name));
   added.sort((a, b) => b.now - a.now || a.name.localeCompare(b.name));
-  return { slower, added, both, together };
+  return { slower, grew, added, both, together };
 }
 
 const s = (seconds) => `${seconds.toFixed(1)} s`;
@@ -144,14 +184,15 @@ const label = (c) => (c.members ? `The ${c.members.length} classes sharing ${c.n
 
 /**
  * What a comparison flags: the classes slower than the recent median, those slower than the oldest median that the
- * recent one no longer shows, the new classes already slow, and growth of the classes both sides ran past
- * {@code totalShare} of the oldest median.
+ * recent one no longer shows, the new classes already slow, the classes whose new tests alone take as long as such a
+ * class, and growth of the classes both sides ran past {@code totalShare} of the oldest median.
  */
 export function flagged(recent, oldest, thresholds = THRESHOLDS) {
   const jumped = new Set(recent.slower.map((c) => c.name));
   const lasting = oldest ? oldest.slower.filter((c) => !jumped.has(c.name)) : [];
   const crept = oldest !== null && growth(oldest.both) >= thresholds.totalShare;
-  return { jumped: recent.slower, lasting, added: recent.added, crept };
+  const heavier = (recent.grew ?? []).filter((c) => c.fresh.seconds >= thresholds.newSeconds);
+  return { jumped: recent.slower, lasting, added: recent.added, heavier, crept };
 }
 
 /** The report's lines. {@code oldest} is null when the oldest builds are the recent ones. */
@@ -164,8 +205,12 @@ export function reportLines(target, recent, oldest, thresholds = THRESHOLDS) {
   const lines = [`Test class times: candidate ${named(target)} against the median of ${recent.builds.map(named).join(", ")}${oldest ? `, and of the oldest candidates among the last ${LISTED_BUILDS} builds, ${oldest.builds.map(named).join(", ")}` : ""}.`];
   const list = (title, classes) => {
     lines.push(`${title}: ${classes.length}`);
-    for (const c of classes) lines.push(`  ${label(c)}: ${s(c.before)} -> ${s(c.now)} (${(c.now / c.before).toFixed(1)}x)`);
+    for (const c of classes) {
+      const fresh = c.fresh ? `, with ${c.fresh.tests} new ${c.fresh.tests === 1 ? "test" : "tests"} taking ${s(c.fresh.seconds)}` : "";
+      lines.push(`  ${label(c)}: ${s(c.before)} -> ${s(c.now)} (${(c.now / c.before).toFixed(1)}x)${fresh}`);
+    }
   };
+  const grew = recent.result.grew ?? [];
   if (flags.jumped.length) list(`Slower than the recent median by ${rule}`, flags.jumped);
   if (flags.lasting.length) list(`Slower than the oldest median by ${rule}, still unfixed`, flags.lasting);
   if (flags.added.length) {
@@ -175,6 +220,7 @@ export function reportLines(target, recent, oldest, thresholds = THRESHOLDS) {
   if (!flags.jumped.length && !flags.lasting.length && !flags.added.length) {
     lines.push(`No class is slower by ${rule}, and no new class takes ${thresholds.newSeconds} s or more.`);
   }
+  if (grew.length) list("Longer than the recent median through new tests alone, so not slower", grew);
   const total = (label, { both }) => `${label}: the ${both.classes} classes both ran took ${s(both.now)} against ${s(both.before)} (${signed(growth(both))})`;
   const shared = (title, { together = [] }) => together.map((g) => `${title}: the ${g.members.length} classes sharing ${g.name}, which each test JVM builds once for whichever runs first, took ${s(g.now)} together against ${s(g.before)} (${signed(growth(g))}).`);
   lines.push(`${total("Against the recent median", recent.result)}.`, ...shared("Against the recent median", recent.result));
@@ -182,7 +228,7 @@ export function reportLines(target, recent, oldest, thresholds = THRESHOLDS) {
     lines.push(`${total("Against the oldest median", oldest.result)}${flags.crept ? `, past the ${Math.round(100 * thresholds.totalShare)}% that flags a creep across the suite` : ""}.`);
     lines.push(...shared("Against the oldest median", oldest.result));
   }
-  const names = [...new Set([...flags.jumped, ...flags.lasting, ...flags.added].flatMap((c) => c.members ?? [c.name]))];
+  const names = [...new Set([...flags.jumped, ...flags.lasting, ...flags.added, ...flags.heavier].flatMap((c) => c.members ?? [c.name]))];
   if (names.length) lines.push(`To see where their time goes: /test-profile ${names.join(",")}`);
   else if (flags.crept) lines.push("To see where the suite's time goes: /test-profile");
   return lines;
@@ -191,19 +237,20 @@ export function reportLines(target, recent, oldest, thresholds = THRESHOLDS) {
 export function anyFlag(recent, oldest, thresholds = THRESHOLDS) {
   if (recent.builds.length === 0) return false;
   const f = flagged(recent.result, oldest?.result ?? null, thresholds);
-  return f.jumped.length > 0 || f.lasting.length > 0 || f.added.length > 0 || f.crept;
+  return [f.jumped, f.lasting, f.added, f.heavier].some((classes) => classes.length > 0) || f.crept;
 }
 
 export function slowest(times, count) {
   return [...times].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, count).map(([name]) => name);
 }
 
-/** The builds whose test report Jenkins still holds, with their class times: retention may have deleted some. */
+/** The builds whose test report Jenkins still holds, with their classes' times and tests: retention may have deleted some. */
 async function withReports(jenkins, builds) {
   const kept = [];
   for (const build of builds) {
-    const times = classTimes(await testReport(jenkins, JOB, build.number));
-    if (times.size > 0) kept.push({ build, times });
+    const report = await testReport(jenkins, JOB, build.number, { cases: true });
+    const times = classTimes(report);
+    if (times.size > 0) kept.push({ build, times, tests: classTests(report) });
   }
   return kept;
 }
@@ -227,14 +274,18 @@ export async function run(args, configPath, testDir = TEST_DIR) {
     }
     const picked = comparisonBuilds(builds, args[1]);
     if (!picked) return { code: 2, lines: [`no green ${JOB} build tested ${args[1]}`] };
-    const target = classTimes(await testReport(jenkins, JOB, picked.target.number));
+    const report = await testReport(jenkins, JOB, picked.target.number, { cases: true });
+    const target = classTimes(report);
     if (target.size === 0) return { code: 2, lines: [`candidate ${named(picked.target)} has no test report`] };
     const groups = fixtureGroups(testDir);
+    const tests = classTests(report);
+    const against = (kept) => ({ builds: kept.map((k) => k.build),
+      result: compare(target, kept.map((k) => k.times), THRESHOLDS, groups, { target: tests, baselines: kept.map((k) => k.tests) }) });
     const recentKept = await withReports(jenkins, picked.recent);
-    const recent = { builds: recentKept.map((k) => k.build), result: compare(target, recentKept.map((k) => k.times), THRESHOLDS, groups) };
+    const recent = against(recentKept);
     // With three earlier candidates or fewer, the oldest are the recent ones, and a second comparison says nothing new.
     const oldestKept = picked.recent.length <= OLDEST_BUILDS ? [] : await withReports(jenkins, picked.oldest);
-    const oldest = oldestKept.length ? { builds: oldestKept.map((k) => k.build), result: compare(target, oldestKept.map((k) => k.times), THRESHOLDS, groups) } : null;
+    const oldest = oldestKept.length ? against(oldestKept) : null;
     return { code: anyFlag(recent, oldest) ? 1 : 0, lines: reportLines(picked.target, recent, oldest) };
   } catch (error) {
     return { code: 2, lines: [`Jenkins could not be asked: ${error.message}`] };
