@@ -28,7 +28,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * JF-158: a capture case runs through {@link AgentRunner#runForTask} on a conversation that is never saved, so a
+ * JF-158: a capture case runs through {@link AgentRunner#runForCapture} on a conversation that is never saved, so a
  * tool its model calls must not stand the agent's latest chat in as the turn's own. Each test seeds a recent chat for
  * the agent and drives a real capture against a scripted model.
  */
@@ -149,7 +149,7 @@ class EvalCaptureNoParentChatTest extends TransactionalUnitTest {
         onVirtualThread(() -> {
             var agent = Tx.run(() -> (Agent) Agent.findById(agentId));
             out.set(EvalCapture.run(suite, agent, 1,
-                    (a, prompt, sink, steer) -> AgentRunner.runForTask(a, prompt, sink, steer).content()));
+                    (a, prompt, sink, steer) -> AgentRunner.runForCapture(a, prompt, sink, steer).content()));
         });
         var response = out.get().responses().get("case");
         assertNull(response.error(), "the case ran: " + response.error());

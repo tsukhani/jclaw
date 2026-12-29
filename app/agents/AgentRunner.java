@@ -742,15 +742,16 @@ public class AgentRunner {
     }
 
     /**
-     * {@link #runForTask(Agent, String, AgentExecutionSink)} whose model boundaries take the requests steered in
-     * {@code steer}'s conversation (JF-205), while its tools still see no conversation: the turn an eval capture steers
-     * a request into (JF-912).
+     * The turn of an eval capture's case: {@link #runForTask(Agent, String, AgentExecutionSink)} inside
+     * {@link DangerousActionGate#withEvalCapture}, its model boundaries taking the requests steered in {@code steer}'s
+     * conversation (JF-205) while its tools still see no conversation (JF-912).
      *
      * @param steer the conversation whose steered requests join the turn, owned on its flag; null for none
      */
-    public static ToolCallLoopRunner.LoopOutcome runForTask(Agent agent, String userPrompt, AgentExecutionSink sink,
-                                                            SteerJoin.@Nullable Source steer) {
-        return runForTask(agent, userPrompt, sink, null, null, null, null, steer);
+    public static ToolCallLoopRunner.LoopOutcome runForCapture(Agent agent, String userPrompt, AgentExecutionSink sink,
+                                                               SteerJoin.@Nullable Source steer) {
+        return DangerousActionGate.withEvalCapture(
+                () -> runForTask(agent, userPrompt, sink, null, null, null, null, steer));
     }
 
     /**
@@ -893,7 +894,8 @@ public class AgentRunner {
                         ToolRegistry.turnDisabled(agent, allowedTools, ownerTools, guestOfMain), null,
                         queryEmbedding, null, memories),
                 ToolRegistry.forTurn(TaskToolPolicy.restrict(ToolRegistry.getToolDefsForAgent(agent),
-                        allowedTools, taskName, agent.name), ownerTools, guestOfMain)));
+                        allowedTools, taskName, agent.name), ownerTools, guestOfMain,
+                        DangerousActionGate.captureOffersShell(agent))));
         var assembled = prelude.assembled();
         var tools = prelude.tools();
 

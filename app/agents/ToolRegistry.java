@@ -777,7 +777,8 @@ public class ToolRegistry {
         var fenced = fencedDisabled(agent, allowed);
         if (ownerReadsAlone && !guestOfMain) return fenced;
         var disabled = new HashSet<>(fenced != null ? fenced : loadDisabledTools(agent));
-        disabled.addAll(OPERATOR_TURN_ONLY);
+        var shell = DangerousActionGate.captureOffersShell(agent);
+        OPERATOR_TURN_ONLY.stream().filter(t -> !(shell && EXEC_TOOL.equals(t))).forEach(disabled::add);
         if (guestOfMain) {
             disabled.addAll(MAIN_WORKSPACE_FILE_TOOLS);
             disabled.addAll(tools.values().stream().filter(Tool::dangerous).map(Tool::name).toList());
@@ -815,8 +816,15 @@ public class ToolRegistry {
 
     /** {@code defs} less the tools {@link #turnDisabled} withholds from the same turn. */
     public static List<ToolDef> forTurn(List<ToolDef> defs, boolean ownerReadsAlone, boolean guestOfMain) {
+        return forTurn(defs, ownerReadsAlone, guestOfMain, false);
+    }
+
+    /** {@link #forTurn(List, boolean, boolean)} for a turn that keeps {@code exec} when {@code shell} says so (JF-1690). */
+    public static List<ToolDef> forTurn(List<ToolDef> defs, boolean ownerReadsAlone, boolean guestOfMain,
+                                        boolean shell) {
         if (ownerReadsAlone && !guestOfMain) return defs;
-        return defs.stream().filter(d -> !withheldOnTurn(d.function().name(), guestOfMain)).toList();
+        return defs.stream().filter(d -> (shell && EXEC_TOOL.equals(d.function().name()))
+                || !withheldOnTurn(d.function().name(), guestOfMain)).toList();
     }
 
     /**

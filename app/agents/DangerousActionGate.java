@@ -163,6 +163,9 @@ public final class DangerousActionGate {
      */
     private static final InheritableThreadLocal<FireScope> FIRE = new InheritableThreadLocal<>();
 
+    /** Set on an eval capture's turn (JF-1690), and inheritable for the same reason as {@link #FIRE}. */
+    private static final InheritableThreadLocal<Boolean> EVAL_CAPTURE = new InheritableThreadLocal<>();
+
     /** A fire in progress, and its TaskRun. Bound-with-null-channel is a fire whose Task recorded no origin —
      *  which the unbound (no fire at all) state must not be confused with. */
     private record FireScope(@Nullable String channel, @Nullable Long taskRunId) {}
@@ -593,6 +596,26 @@ public final class DangerousActionGate {
         }
     }
 
+    /** Run {@code body}, an eval capture's turn, so that {@link #captureOffersShell} holds in it. */
+    public static <T> T withEvalCapture(Supplier<T> body) {
+        EVAL_CAPTURE.set(true);
+        try {
+            return body.get();
+        } finally {
+            EVAL_CAPTURE.remove();
+        }
+    }
+
+    /**
+     * Whether this turn may use {@code exec} though it is not the operator's (JF-1690): an eval capture's turn of the
+     * eval agent. Only the operator can start a capture and its prompts are the suite's, so no one else chose the
+     * command, which is what JF-1058 withholds the shell for. A suite that asks for the shell gets no tool that reads
+     * outside text ({@link services.evals.EvalSuite}), and the off-channel approval policy still decides each call.
+     */
+    public static boolean captureOffersShell(Agent agent) {
+        return Boolean.TRUE.equals(EVAL_CAPTURE.get()) && agent.isEvalTest();
+    }
+
     /** The run of the task fire bound on this thread, which a chat the fire starts records; null outside a fire. */
     public static @Nullable Long boundFireTaskRunId() {
         var fire = FIRE.get();
@@ -704,6 +727,10 @@ public final class DangerousActionGate {
             EventLogger.info(LOG_CATEGORY, agent.name, originLabel(channelType),
                     "Dangerous tool %s pre-approved for this agent; skipping prompt".formatted(subject(toolName, argsJson)));
             return Ruling.PROCEED;
+        }
+
+        if (conversationId == null && ToolRegistry.EXEC_TOOL.equals(toolName) && captureOffersShell(agent)) {
+            return offChannelDecision(agent, toolName, argsJson, "eval capture", ChannelOriginTrust.Trust.OPERATOR);
         }
 
         // JCLAW-1061: the prompt exists to ask "is this really you?". When the channel's own

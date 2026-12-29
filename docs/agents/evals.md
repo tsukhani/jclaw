@@ -35,7 +35,11 @@ auto-provisioned on first capture, for which **every tool is opt-in**. Each suit
 declares its own `requiredTools` and capture grants exactly those before the
 sweep, revoking the rest, so a run is reproducible from the repo rather than from
 whatever was last clicked in the agent editor. `jclaw_api` is the exception:
-`__evaltest__` never gets it, even when a suite names it. Only `__evaltest__` is calibrated
+`__evaltest__` never gets it, even when a suite names it. `exec` is offered only
+on the operator's turns, and a capture is nobody's, so it reaches `__evaltest__`
+through `DangerousActionGate.captureOffersShell` alone, and `EvalSuite` refuses a
+suite that pairs it with anything but `filesystem` and `datetime` (JF-1690): do not
+widen that list to a tool that reads outside text. Only `__evaltest__` is calibrated
 this way — an agent you configured yourself is never rewritten. Deleting the eval
 agent cleans up everything a sweep created.
 

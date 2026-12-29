@@ -199,7 +199,7 @@ public final class EvalCapture {
     public static Capture run(EvalSuite suite, Agent agent, int maxConcurrency) {
         calibrate(suite, agent);
         return run(suite, agent, maxConcurrency, (a, prompt, sink, steer) -> {
-            ToolCallLoopRunner.LoopOutcome outcome = AgentRunner.runForTask(a, prompt, sink, steer);
+            ToolCallLoopRunner.LoopOutcome outcome = AgentRunner.runForCapture(a, prompt, sink, steer);
             Exception failure = outcome.failure();
             if (failure != null) throw failure;
             return outcome.content();

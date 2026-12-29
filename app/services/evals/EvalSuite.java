@@ -5,6 +5,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 
 /**
  * A set of {@link EvalCase}s loaded from one {@code evals/suites/<id>.json} file
@@ -31,9 +32,26 @@ public record EvalSuite(String id, String description, List<String> requiredTool
      */
     private static final char FIELD_SEP = (char) 0x1F;
 
+    // Literals: the offline CLI runs this class without the Play classes ToolRegistry needs.
+    private static final String SHELL = "exec";
+    private static final Set<String> BESIDE_THE_SHELL = Set.of(SHELL, "filesystem", "datetime");
+
+    /**
+     * @throws IllegalArgumentException when the suite asks for the shell beside a tool other than those that read only
+     *                                  the agent's own files or the clock: a page such a tool fetched could steer the
+     *                                  shell, which a capture runs unasked (JF-1690)
+     */
     public EvalSuite {
         cases = cases == null ? List.of() : List.copyOf(cases);
         requiredTools = requiredTools == null ? List.of() : List.copyOf(requiredTools);
+        if (requiredTools.contains(SHELL)) {
+            for (var tool : requiredTools) {
+                if (!BESIDE_THE_SHELL.contains(tool)) {
+                    throw new IllegalArgumentException(("suite '%s': requiredTools may pair 'exec' with filesystem and "
+                            + "datetime only, not %s").formatted(id, tool));
+                }
+            }
+        }
     }
 
     /** Convenience for suites that need no tools — grounding and structured-output. */

@@ -131,6 +131,22 @@ class EvalDatasetLoaderTest extends UnitTest {
     }
 
     @Test
+    void theShellGoesOnlyWithToolsThatReadTheAgentsOwnFiles() throws Exception {
+        // JF-1690: what a web page says must not reach a turn that holds the shell.
+        var alone = EvalDatasetLoader.loadSuite(write("sample.json", VALID.replace(
+                "\"description\": \"A sample suite\",",
+                "\"description\": \"A sample suite\", \"requiredTools\": [\"filesystem\", \"exec\", \"datetime\"],")));
+        assertEquals(List.of("filesystem", "exec", "datetime"), alone.requiredTools());
+
+        for (var other : List.of("web_search", "web_fetch", "browser", "subagent_spawn", "mcp_anything")) {
+            assertEquals("suite 'sample': requiredTools may pair 'exec' with filesystem and datetime only, not " + other,
+                    refusal("sample.json", VALID.replace(
+                            "\"description\": \"A sample suite\",",
+                            "\"description\": \"A sample suite\", \"requiredTools\": [\"exec\", \"" + other + "\"],")));
+        }
+    }
+
+    @Test
     void rejectsRequiredToolsThatIsNotAnArrayOfNames() throws Exception {
         var msg = refusal("sample.json", VALID.replace(
                 "\"description\": \"A sample suite\",",

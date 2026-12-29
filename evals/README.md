@@ -440,6 +440,15 @@ means.
 Suites whose cases are self-contained prompts declare nothing and get nothing —
 `grounding` and `structured-output` plant their sources in the prompt itself.
 
+Two tools do not follow that rule. `jclaw_api` never reaches the eval agent, even
+when a suite names it. `exec` reaches it only on a capture's turn, and a suite may
+pair it with `filesystem` and `datetime` only, so that no page a web tool fetched
+can steer the shell; the loader refuses any other pairing (JF-1690). The commands
+run for real in the eval agent's workspace, confined only when `shell.sandbox` is
+on, and `tool.approval.offChannelPolicy` still applies: at `deny` or `ask` each one
+is refused, because the eval agent has nowhere to ask. The allowlist holds `curl`,
+so write no case that sends the shell to the web.
+
 **Only `__evaltest__` is ever calibrated this way.** Point capture at an agent you
 configured yourself and your configuration is left alone; the cases then fail
 naming the tool that was missing, which is the right outcome for an agent this
