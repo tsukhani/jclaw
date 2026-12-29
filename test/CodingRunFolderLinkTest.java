@@ -62,6 +62,8 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
     private Path ordinary;
     /** Beside {@link #base}, since a run is refused a folder that holds the home folder whatever else is in it. */
     private Path home;
+    /** The channel of the chat {@link #spawn} starts a run from. */
+    private String channel = "web";
 
     @BeforeEach
     void setUp() throws Exception {
@@ -585,6 +587,19 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
                 changesTheProgram(code.resolve("no/parent/read-it"), bin.resolve("no/parent/read-it"), jclaw));
     }
 
+    /** The owner's own turn there needs no approval, and its run is still confined, since the channel is not JClaw's own. */
+    @Test
+    void aRunFromAnUntrustedChannelWhereOnlyUntrustedRunsAreConfinedIsRefusedBeforeItsFolderIsMade() throws Exception {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "untrusted");
+        channel = "telegram";
+        var bin = jclaw.resolve("bin");
+        var code = Files.createSymbolicLink(base.resolve("code"), bin);
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, code.toString());
+
+        assertRefusedMakingNothingIn(bin, inFolder("not-made-yet"),
+                changesTheProgram(code.resolve("not-made-yet"), bin.resolve("not-made-yet"), jclaw));
+    }
+
     @Test
     void aRunRefusedForWhereItsHarnesssStateLeadsCreatesNothingAndInBatchModeOpensNoState() throws Exception {
         assumeASandbox();
@@ -781,17 +796,18 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         }
     }
 
-    /** Spawns {@code request}'s run under a new agent named {@code agentName} and returns the tool's result. */
-    private static JsonObject spawn(String agentName, String request) throws Exception {
+    /** Spawns {@code request}'s run under a new agent named {@code agentName}, on its owner's turn, and returns the tool's result. */
+    private JsonObject spawn(String agentName, String request) throws Exception {
         var parent = AgentService.create(agentName, "test-provider", "test-model");
         parent.enabled = true;
         parent.acpAllowed = true;
         parent.save();
-        ConversationService.create(parent, "web", "u-" + agentName);
+        var chat = ConversationService.create(parent, channel, "u-" + agentName).id;
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
         var id = parent.id;
-        var run = CompletableFuture.supplyAsync(() -> new SubagentSpawnTool().execute(request, Tx.run(() -> (Agent) Agent.findById(id))),
+        var run = CompletableFuture.supplyAsync(() -> OwnerTagFixture.inChat(true, chat,
+                        () -> new SubagentSpawnTool().execute(request, Tx.run(() -> (Agent) Agent.findById(id)))),
                 work -> Thread.ofVirtual().start(work));
         try {
             return JsonParser.parseString(run.get(30, TimeUnit.SECONDS)).getAsJsonObject();

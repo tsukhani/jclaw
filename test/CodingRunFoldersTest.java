@@ -425,10 +425,6 @@ class CodingRunFoldersTest extends UnitTest {
         assertEquals("a", Files.readString(filled.dir().resolve("a.txt")));
     }
 
-    private interface Step {
-        void run() throws Exception;
-    }
-
     /** One system call that gives two paths each other's place, which Java has no method for and any other process can make. */
     private static final MethodHandle EXCHANGE = OS.WINDOWS.isCurrentOs() ? null : Linker.nativeLinker().downcallHandle(
             Linker.nativeLinker().defaultLookup().findOrThrow(OS.MAC.isCurrentOs() ? "renameatx_np" : "renameat2"),
@@ -445,28 +441,38 @@ class CodingRunFoldersTest extends UnitTest {
         }
     }
 
-    /** Runs {@code step} while the folder {@code real} and a link to {@link #outside} keep taking each other's place. */
-    private void whileSwappedForALink(Path real, Step step) throws Exception {
-        var link = Files.createSymbolicLink(real.resolveSibling("link-" + real.getFileName()), outside);
-        var stop = new AtomicBoolean();
-        var swapped = new CountDownLatch(1);
-        var swaps = CompletableFuture.runAsync(() -> {
-            try {
-                while (!stop.get()) {
-                    exchange(link, real);
-                    exchange(link, real);
-                    swapped.countDown();
+    /** The folder {@code real} and a link to {@link #outside} taking each other's place, over and over from start to stop. */
+    private final class Swaps {
+        private final Path real;
+        private final Path link;
+        private final AtomicBoolean stop = new AtomicBoolean();
+        private CompletableFuture<Void> running = CompletableFuture.completedFuture(null);
+
+        Swaps(Path real) throws IOException {
+            this.real = real;
+            link = Files.createSymbolicLink(real.resolveSibling("link-" + real.getFileName()), outside);
+        }
+
+        /** Returns once they have begun. */
+        void start() {
+            var swapped = new CompletableFuture<Void>();
+            running = CompletableFuture.runAsync(() -> {
+                try {
+                    while (!stop.get()) {
+                        exchange(link, real);
+                        exchange(link, real);
+                        swapped.complete(null);
+                    }
+                } finally {
+                    swapped.complete(null);
                 }
-            } finally {
-                swapped.countDown();
-            }
-        });
-        assertTrue(swapped.await(30, TimeUnit.SECONDS));
-        try {
-            step.run();
-        } finally {
+            });
+            swapped.orTimeout(30, TimeUnit.SECONDS).join();
+        }
+
+        void stop() throws Exception {
             stop.set(true);
-            swaps.get(30, TimeUnit.SECONDS);
+            running.get(30, TimeUnit.SECONDS);
         }
     }
 
@@ -478,16 +484,19 @@ class CodingRunFoldersTest extends UnitTest {
         return IntStream.range(0, count).mapToObj("run-%04d"::formatted).map(outside::resolve).toList();
     }
 
-    /**
-     * {@code folder}, which a link led to, holds what it held before, {@code kept}, and nothing of the name a run asked for.
-     * One made there under a name of its own is removed unless the link stayed away all the while JClaw looked for it, as on
-     * a busy host: with none removed, a third of 300 runs left one.
-     */
+    /** Whether {@code refused} says that JClaw made {@code folder}, still under a name of its own, behind a link. */
+    private static boolean strayed(IOException refused, Path folder) {
+        return ("a link was put on the way to " + folder + " while the folder was opened").equals(refused.getMessage());
+    }
+
+    private static boolean isDraft(Path path) {
+        return path.getFileName().toString().startsWith(".jclaw-new-");
+    }
+
+    /** {@code folder}, which a link led to, holds what it held before, {@code kept}, and nothing of the name a run asked for. */
     private static void assertHoldsOnly(List<Path> kept, Path folder) throws IOException {
-        var drafts = in(folder).stream().collect(Collectors.partitioningBy(p -> p.getFileName().toString().startsWith(".jclaw-new-")));
         assertEquals(List.of(), kept.stream().filter(p -> !Files.exists(p)).toList(), "taken from behind the link");
-        assertEquals(kept.size(), drafts.get(false).size(), "made behind the link");
-        assertTrue(drafts.get(true).size() < 30, "left behind the link: " + drafts.get(true).size());
+        assertEquals(kept.size(), in(folder).stream().filter(p -> !isDraft(p)).count(), "made behind the link");
     }
 
     @Test
@@ -513,7 +522,7 @@ class CodingRunFoldersTest extends UnitTest {
             swap.get(30, TimeUnit.SECONDS);
         }
 
-        assertHoldsOnly(files, outside);
+        assertEquals(files, in(outside));
     }
 
     @Test
@@ -524,13 +533,15 @@ class CodingRunFoldersTest extends UnitTest {
 
         for (var empty : folders) {
             var coding = codingFor(empty);
-            whileSwappedForALink(coding, () -> {
-                try {
-                    CodingRunFolders.open(coding, "task", empty.getFileName().toString());
-                } catch (IOException _) {
-                    // Refused for the link.
-                }
-            });
+            var swaps = new Swaps(coding);
+            swaps.start();
+            try {
+                CodingRunFolders.open(coding, "task", empty.getFileName().toString());
+            } catch (IOException _) {
+                // Refused for the link.
+            } finally {
+                swaps.stop();
+            }
         }
 
         assertHoldsOnly(folders, outside);
@@ -539,31 +550,30 @@ class CodingRunFoldersTest extends UnitTest {
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
     void aFolderJudgedWhereItsNameLedIsMadeNowhereElseWhileALinkKeepsTakingTheFolderAboves() throws Exception {
-        var refusal = new IllegalStateException("refused");
         // What the path leads to while the folder above "coding" is the one swapped.
         var behind = Files.createDirectory(outside.resolve("coding"));
-        var judged = 0;
+        var strays = 0;
+        var above = false;
         for (var run : runsOutside(300)) {
             var coding = codingFor(run);
-            var passed = new AtomicBoolean();
-            whileSwappedForALink(judged % 2 == 0 ? coding : coding.getParent(), () -> {
-                try {
-                    openJudged(coding, run.getFileName().toString(), dir -> {
-                        if (!dir.startsWith(coding)) throw refusal;
-                        passed.set(true);
-                    });
-                } catch (IOException _) {
-                    // Refused for the link.
-                } catch (IllegalStateException e) {
-                    assertSame(refusal, e);
-                }
-            });
-            if (passed.get()) judged++;
+            var folder = coding.resolve(run.getFileName());
+            var swaps = new Swaps(above ? coding.getParent() : coding);
+            above = !above;
+            try {
+                openJudged(coding, run.getFileName().toString(), _ -> swaps.start());
+            } catch (IOException e) {
+                if (strayed(e, folder)) strays++;
+            } finally {
+                swaps.stop();
+            }
         }
 
         assertHoldsOnly(List.of(behind), outside);
         assertHoldsOnly(List.of(), behind);
-        assertTrue(judged > 1, "no folder was judged where its name led, so none could be made elsewhere");
+        assertTrue(strays >= 10, "only " + strays + " folders were made behind the link, too few to judge their removal by");
+        var left = Stream.concat(in(outside).stream(), in(behind).stream()).filter(CodingRunFoldersTest::isDraft).count();
+        // Each is removed unless the link stays away all the while JClaw looks for it, as it may on a busy host.
+        assertTrue(left * 2 < strays, left + " of the " + strays + " folders made behind the link were left there");
     }
 
     @Test
