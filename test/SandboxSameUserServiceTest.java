@@ -1194,7 +1194,9 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var switchOff = "Tell the operator they can turn on macAutomation in Settings, Shell Execution.";
             onTurn(true, () -> assertKeptFromApps(switchOff, main(), open, control));
             ConfigService.set("shell.allowlist", "open,osascript");
-            onTurn(true, () -> assertKeptFromApps(switchOff, main(), open, control));
+            // macOS words the refusal differently for an app that is named.
+            var openByName = "open -g -j -a '" + app + "'";
+            onTurn(true, () -> assertKeptFromApps(switchOff, main(), open, openByName, control));
             ConfigService.set("shell.macAutomation", "true");
             onTurn(false, () -> assertKeptFromApps("Only the operator can have a command open or control Mac apps.",
                     main(), open, control));

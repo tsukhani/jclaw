@@ -196,10 +196,11 @@ public class ShellExecTool implements ToolRegistry.Tool {
 
     /**
      * How a command that was kept from another app says so, measured on macOS 27.3: {@code osascript} for an app that is
-     * not running, for one that is, and in the full sandbox, then {@code open} and {@code automator}.
+     * not running, for one that is, and in the full sandbox, then {@code open}, which names an app it was given by name, and
+     * {@code automator}.
      */
     private static final Pattern MAC_APPS_REFUSAL = Pattern.compile(
-            "execution error: .*\\((?:-54|-600|-10004)\\)|_LSOpenURLs\\w*\\(\\) failed with error -54|Sandboxed applications cannot use Automator");
+            "execution error: .*\\((?:-54|-600|-10004)\\)|_LSOpenURLs\\w*\\(\\) failed .*with error -54|Sandboxed applications cannot use Automator");
 
     /** Atomically cached parsed allowlist: invalidated when the raw config string changes. */
     private record AllowlistCache(String raw, Set<String> set) {}
