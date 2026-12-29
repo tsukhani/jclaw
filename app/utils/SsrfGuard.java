@@ -8,6 +8,7 @@ import org.jspecify.annotations.Nullable;
 import javax.net.SocketFactory;
 
 import java.io.IOException;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -15,7 +16,9 @@ import java.net.SocketAddress;
 import java.net.SocketException;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -346,6 +349,73 @@ public final class SsrfGuard {
     }
 
     /**
+     * Whether {@code addr} is on this machine or its home network: loopback, RFC 1918 and IPv6 unique-local. Link-local
+     * is neither, since {@code 169.254.169.254} hands out a cloud host's credentials, and nor is {@link #CLOUD_METADATA}.
+     */
+    public static boolean isLocalNetwork(InetAddress addr) {
+        return addr.isLoopbackAddress() || addr.isSiteLocalAddress()
+                || (isUniqueLocalIpv6(addr) && !CLOUD_METADATA.contains(ByteBuffer.wrap(addr.getAddress()).getInt()));
+    }
+
+    /**
+     * The first 32 bits of the unique-local addresses AWS ({@code fd00:ec2::254}), Google Cloud ({@code fd20:ce::254})
+     * and Oracle Cloud ({@code fd00:c1::a9fe:a9fe}) hand out a host's credentials on.
+     */
+    private static final Set<Integer> CLOUD_METADATA = Set.of(0xFD00_0EC2, 0xFD20_00CE, 0xFD00_00C1);
+
+    /**
+     * The {@link #isLocalNetwork} addresses of {@code host}, or none when it also has a public IPv4 one. An IPv6 address
+     * beside them is left out rather than counted: a device on the home network answers with its link-local one, and with
+     * the one its provider assigned it.
+     */
+    public static List<InetAddress> localAddresses(String host) {
+        try {
+            return localOnly(allByName(host));
+        } catch (UnknownHostException _) {
+            return List.of();
+        }
+    }
+
+    /** The rule of {@link #localAddresses} over a lookup's answer. Exposed for tests, whose host table holds one address a name. */
+    public static List<InetAddress> localOnly(InetAddress... addresses) {
+        var local = new ArrayList<InetAddress>();
+        for (var addr : addresses) {
+            if (isLocalNetwork(addr)) local.add(addr);
+            else if (addr instanceof Inet4Address) return List.of();
+        }
+        return List.copyOf(local);
+    }
+
+    /**
+     * Whether {@code url} is one {@link #assertUrlSafe} refuses only because its host is on this machine or the home
+     * network. False for a host with no answer within {@code lookupBound}.
+     */
+    public static boolean opensLocalNetwork(String url, Duration lookupBound) {
+        try {
+            var uri = screenedForm(url);
+            if (PERMITTED_ORIGIN.isBound() && PERMITTED_ORIGIN.get().equals(originOf(uri))) return false;
+            var scheme = uri.getScheme();
+            var host = uri.getHost();
+            return scheme != null && ALLOWED_SCHEMES.contains(scheme.toLowerCase(Locale.ROOT))
+                    && host != null && !localOnly(allByNameWithin(host, lookupBound)).isEmpty();
+        } catch (SecurityException | UnknownHostException _) {
+            return false;
+        }
+    }
+
+    /**
+     * An OkHttp {@link Dns} that answers with {@link #localAddresses} alone, so a client built on it reaches no public
+     * address, whatever a name that was local when it was checked answers now.
+     */
+    private static final Dns LOCAL_DNS = hostname -> {
+        var local = localAddresses(hostname);
+        if (local.isEmpty()) {
+            throw new UnknownHostException("SSRF guard: host %s is not on this machine or its network".formatted(hostname));
+        }
+        return local;
+    };
+
+    /**
      * IPv4 ranges that are not routable on the public internet and that the JDK has no
      * predicate for: {@code 240.0.0.0/4} (reserved), {@code 255.255.255.255}
      * (broadcast), {@code 192.0.2.0/24}, {@code 198.51.100.0/24} and
@@ -508,7 +578,8 @@ public final class SsrfGuard {
         checkUrl(url, lookupBound);
     }
 
-    private static void checkUrl(String url, @Nullable Duration lookupBound) {
+    /** {@code url} parsed, refused when Chromium could read another host out of it than this guard does. */
+    private static URI screenedForm(String url) {
         rejectParserDifferentialChars(url);
         var uri = parse(url);
         var authority = uri.getRawAuthority();
@@ -516,6 +587,11 @@ public final class SsrfGuard {
             throw new SecurityException(
                     "SSRF guard: URL must not contain embedded credentials (userinfo)");
         }
+        return uri;
+    }
+
+    private static void checkUrl(String url, @Nullable Duration lookupBound) {
+        var uri = screenedForm(url);
         if (PERMITTED_ORIGIN.isBound() && PERMITTED_ORIGIN.get().equals(originOf(uri))) return;
         assertSafeScheme(uri);
         var host = uri.getHost();
@@ -659,8 +735,20 @@ public final class SsrfGuard {
      */
     public static OkHttpClient buildGuardedClient(int connectTimeoutSeconds,
                                                   int callTimeoutSeconds) {
+        return client(SAFE_DNS, connectTimeoutSeconds, callTimeoutSeconds);
+    }
+
+    /**
+     * {@link #buildGuardedClient} for addresses on this machine and the home network only (JF-1682). A literal IP never
+     * reaches its resolver, so the caller asks {@link #opensLocalNetwork} about every URL it sends, redirects included.
+     */
+    public static OkHttpClient buildLocalClient(int connectTimeoutSeconds, int callTimeoutSeconds) {
+        return client(LOCAL_DNS, connectTimeoutSeconds, callTimeoutSeconds);
+    }
+
+    private static OkHttpClient client(Dns dns, int connectTimeoutSeconds, int callTimeoutSeconds) {
         return new OkHttpClient.Builder()
-                .dns(SAFE_DNS)
+                .dns(dns)
                 .followRedirects(false)
                 .followSslRedirects(false)
                 // Transient failures are retried below the redirect walk, so each hop is

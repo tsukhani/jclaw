@@ -141,6 +141,38 @@ class BrowserScreenProxyTest extends UnitTest {
         assertEquals(List.of("WARN Browser refused a request to blocked host 127.0.0.1"), lines);
     }
 
+    @Test
+    void theLocalNetworkIsReachedOnlyWhileItIsOpenAndItsTunnelsEndWithIt() throws Exception {
+        var lines = new CopyOnWriteArrayList<String>();
+        try (var echo = new EchoSite(); var proxy = new BrowserScreenProxy(sinkLog(lines))) {
+            assertFalse(proxy.openedLocalNetwork());
+            proxy.openLocalNetwork();
+            try (var client = new Socket(InetAddress.getLoopbackAddress(), proxy.port())) {
+                assertEquals(REP_OK, replyTo(client, byName(CMD_CONNECT, "127.0.0.1", echo.port())));
+                proxy.closeLocalNetwork();
+                client.setSoTimeout(5_000); // a tunnel left open fails the test here rather than hanging it
+                assertEquals(-1, client.getInputStream().read(), "an idle tunnel would serve the next page too");
+            }
+            try (var client = new Socket(InetAddress.getLoopbackAddress(), proxy.port())) {
+                assertEquals(REP_NOT_ALLOWED, replyTo(client, byName(CMD_CONNECT, "127.0.0.1", echo.port())));
+            }
+            assertTrue(proxy.openedLocalNetwork(), "the session still counts as one that was let in");
+        }
+        assertEquals(List.of("WARN Browser refused a request to blocked host 127.0.0.1"), lines);
+    }
+
+    @Test
+    void theCloudCredentialAddressIsRefusedWhileTheLocalNetworkIsOpen() throws Exception {
+        var lines = new CopyOnWriteArrayList<String>();
+        try (var proxy = new BrowserScreenProxy(sinkLog(lines))) {
+            proxy.openLocalNetwork();
+            try (var client = new Socket(InetAddress.getLoopbackAddress(), proxy.port())) {
+                assertEquals(REP_NOT_ALLOWED, replyTo(client, byName(CMD_CONNECT, "169.254.169.254", 80)));
+            }
+        }
+        assertEquals(List.of("WARN Browser refused a request to blocked host 169.254.169.254"), lines);
+    }
+
     /**
      * A destination the guard passed that will not accept. The reply is the same one every other
      * transport failure gets — telling refused from timed out would hand a page a port scan

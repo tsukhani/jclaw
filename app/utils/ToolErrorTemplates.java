@@ -471,7 +471,7 @@ public final class ToolErrorTemplates {
         return new ErrorTemplate(WEB_BLOCKED,
                 "URL rejected by SSRF guard: %s".formatted(detail),
                 "A deliberate refusal, not a network failure: the scheme or the address is one this "
-                        + "instance never fetches, such as a private or loopback address.",
+                        + "call may not fetch, such as a private or loopback address.",
                 null);
     }
 

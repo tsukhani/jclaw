@@ -53,6 +53,10 @@ import java.util.regex.Pattern;
  * legally send two origins down one connection. The method and path that gives up are what
  * {@code context.route} still provides.
  *
+ * <p>While {@link #openLocalNetwork} holds, a connection to this machine or the home network passes too
+ * (JF-1682). SOCKS5 does not say which page asked, so {@link PlaywrightBrowserTool} opens it only around a
+ * local page the operator's turn asked for, and {@link #closeLocalNetwork} ends it with that page.
+ *
  * <p>The listener is on loopback, so only a local process can reach it, and it forwards only to
  * destinations the guard already permits.
  */
@@ -86,7 +90,11 @@ public final class BrowserScreenProxy implements AutoCloseable {
     private final ServerSocket listener;
     /** The live client ends, so {@link #close} can end tunnels the listener's own close leaves running. */
     private final Set<Socket> open = ConcurrentHashMap.newKeySet();
+    /** The client ends of tunnels to a local address: Chromium keeps an idle one to use again, for any page. */
+    private final Set<Socket> local = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
+    private volatile boolean localNetworkOpen;
+    private volatile boolean openedLocalNetwork;
 
     /**
      * Bind a listener and start accepting. The launch must fail when this throws: a browser with no
@@ -115,6 +123,27 @@ public final class BrowserScreenProxy implements AutoCloseable {
     /** The loopback port Chromium is pointed at. */
     public int port() {
         return listener.getLocalPort();
+    }
+
+    /** Let connections reach this machine and the home network until {@link #closeLocalNetwork}. */
+    public void openLocalNetwork() {
+        openedLocalNetwork = true;
+        localNetworkOpen = true;
+    }
+
+    /** Refuse local addresses again, and end the tunnels that reach one. */
+    public void closeLocalNetwork() {
+        localNetworkOpen = false;
+        local.forEach(BrowserScreenProxy::closeQuietly);
+    }
+
+    public boolean localNetworkOpen() {
+        return localNetworkOpen;
+    }
+
+    /** Whether this session was ever let onto the local network, so its page and storage may hold something from it. */
+    public boolean openedLocalNetwork() {
+        return openedLocalNetwork;
     }
 
     @Override
@@ -179,19 +208,26 @@ public final class BrowserScreenProxy implements AutoCloseable {
         } catch (IOException _) { /* the client or the destination went away */
         } finally {
             open.remove(client);
+            local.remove(client);
         }
     }
 
     private void tunnel(Socket client, InputStream in, OutputStream out, String host, int port)
             throws IOException {
-        List<InetSocketAddress> destinations;
-        try {
-            destinations = destinationsFor(host, port, permittedOrigin);
-        } catch (SecurityException e) {
-            // SOCKS5 carries no scheme; the log reads the host back out of this.
-            log.refused("http://" + host + ":" + port, e instanceof SsrfGuard.BlockedAddressException);
-            reply(out, REP_NOT_ALLOWED);
-            return;
+        var destinations = localNetworkOpen ? localDestinationsFor(host, port) : List.<InetSocketAddress>of();
+        if (!destinations.isEmpty()) {
+            local.add(client);
+            // Listed before this second look, so a close in between either ends the client or is seen here.
+            if (!localNetworkOpen) return;
+        } else {
+            try {
+                destinations = destinationsFor(host, port, permittedOrigin);
+            } catch (SecurityException e) {
+                // SOCKS5 carries no scheme; the log reads the host back out of this.
+                log.refused("http://" + host + ":" + port, e instanceof SsrfGuard.BlockedAddressException);
+                reply(out, REP_NOT_ALLOWED);
+                return;
+            }
         }
         var remote = upstream == null
                 ? dial(destinations, "cannot reach host " + host)
@@ -342,6 +378,11 @@ public final class BrowserScreenProxy implements AutoCloseable {
         }
         log.screenFailed(subject, last == null ? "no address to try" : Objects.toString(last.getMessage()));
         return null;
+    }
+
+    /** {@code host}:{@code port} where it is on this machine or the home network, else none. */
+    private static List<InetSocketAddress> localDestinationsFor(String host, int port) {
+        return SsrfGuard.localAddresses(host).stream().map(address -> new InetSocketAddress(address, port)).toList();
     }
 
     /**

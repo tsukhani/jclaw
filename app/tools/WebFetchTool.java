@@ -53,7 +53,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Because this tool consumes URLs emitted by the LLM, every request goes
  * through {@link SsrfGuard}: the scheme is pinned to http/https and the DNS
  * resolver rejects loopback, link-local (cloud metadata), RFC-1918, and
- * multicast ranges before any socket is opened. Redirects are followed
+ * multicast ranges before any socket is opened. On the operator's own turn a
+ * loopback or home-network address is fetched too ({@link LocalAddresses}),
+ * unless a public site redirected there. Redirects are followed
  * manually so each hop can be re-validated — the built-in OkHttp redirect
  * path is disabled.
  *
@@ -91,6 +93,10 @@ public class WebFetchTool implements ToolRegistry.Tool {
      * guarded client is the only supported runtime path.
      */
     static OkHttpClient CLIENT = SsrfGuard.buildGuardedClient(
+            CONNECT_TIMEOUT_SECONDS, TIMEOUT_SECONDS);
+
+    /** Never through the operator's scrape proxy, whose network is not this one. */
+    private static final OkHttpClient LOCAL_CLIENT = SsrfGuard.buildLocalClient(
             CONNECT_TIMEOUT_SECONDS, TIMEOUT_SECONDS);
 
     private static final String EVENT_CATEGORY = "scrape";
@@ -220,10 +226,13 @@ public class WebFetchTool implements ToolRegistry.Tool {
             return ToolRegistry.ToolResult.error(ToolErrorTemplates.webBadArgument(Objects.toString(e.getMessage())));
         }
 
+        boolean local = LocalAddresses.mayOpen(url);
         try {
-            var fetched = WebExtraction.fetch(url, ScrapeProxy.client(CLIENT), headersFor(output));
+            var fetched = WebExtraction.fetch(url, headersFor(output),
+                    WebExtraction.okHttpTransport(ScrapeProxy.client(CLIENT)),
+                    local ? WebExtraction.okHttpTransport(LOCAL_CLIENT) : null);
             var text = WebExtraction.toText(fetched);
-            var best = climb(url, fetched, text, null, agent).best();
+            var best = climb(url, local, fetched, text, null, agent).best();
             var body = best.fetched() == null ? fetched : best.fetched();
             var extracted = best.text() == null ? text : best.text();
             return ToolRegistry.ToolResult.text(render(output, url, body, extracted, best.servedBy(), agent));
@@ -242,7 +251,7 @@ public class WebFetchTool implements ToolRegistry.Tool {
             return ToolRegistry.ToolResult.error(
                     ToolErrorTemplates.webTlsFailed(url, Objects.toString(e.getMessage())));
         } catch (Exception e) {
-            return escalateOrReport(url, output, agent, e);
+            return escalateOrReport(url, local, output, agent, e);
         }
     }
 
@@ -262,8 +271,8 @@ public class WebFetchTool implements ToolRegistry.Tool {
     }
 
     /** The failures {@link #executeRich} has no specific catch for: a wrapped TLS failure, or one to escalate. */
-    private static ToolRegistry.ToolResult escalateOrReport(String url, ScrapeOutput.Request output, Agent agent,
-                                                     Exception e) {
+    private static ToolRegistry.ToolResult escalateOrReport(String url, boolean local, ScrapeOutput.Request output,
+                                                     Agent agent, Exception e) {
         if (e.getCause() instanceof SSLException sslEx) {
             return ToolRegistry.ToolResult.error(
                     ToolErrorTemplates.webTlsFailed(url, Objects.toString(sslEx.getMessage())));
@@ -273,7 +282,7 @@ public class WebFetchTool implements ToolRegistry.Tool {
         // unreachable (JCLAW-1099). The SSRF, host-allowlist and TLS branches above
         // deliberately do NOT escalate: those are our own refusals, and retrying
         // them through a different transport would be a way around the guard.
-        var climb = climb(url, null, null, e, agent);
+        var climb = climb(url, local, null, null, e, agent);
         var escalated = climb.best();
         if (escalated.usable()) {
             var escalatedBody = escalated.fetched();
@@ -307,8 +316,9 @@ public class WebFetchTool implements ToolRegistry.Tool {
     private record Climb(ScrapeLadder.Attempt best, boolean climbed) {}
 
     /** Hand one URL to the ladder, classifying the plain attempt the way the crawler and
-     *  the harness both do so all three agree on what counts as a failure. */
-    private static Climb climb(String url, WebExtraction.@Nullable FetchResult fetched,
+     *  the harness both do so all three agree on what counts as a failure. A {@code local} one is
+     *  never handed on: every rung above this one refuses the address. */
+    private static Climb climb(String url, boolean local, WebExtraction.@Nullable FetchResult fetched,
                                @Nullable String text, @Nullable Exception failure, Agent agent) {
         var error = failure == null ? null : failure.getMessage();
         ScrapeObservation obs;
@@ -323,7 +333,9 @@ public class WebFetchTool implements ToolRegistry.Tool {
                 ScrapeRung.PLAIN, fetched, text, BlockClassifier.classify(obs), error, obs.status());
         // Ask before claiming, as the crawler does: a reason no installed rung addresses
         // would spend the budget without a request ever being issued.
-        if (plain.usable() || !ScrapeLadder.wouldAttempt(plain.reason(), plain.status())) return new Climb(plain, false);
+        if (local || plain.usable() || !ScrapeLadder.wouldAttempt(plain.reason(), plain.status())) {
+            return new Climb(plain, false);
+        }
         if (!claimEscalation(agent)) {
             EventLogger.info(EVENT_CATEGORY,
                     "%s: not escalated, this agent's budget for the minute is spent".formatted(url),

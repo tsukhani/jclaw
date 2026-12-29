@@ -10,9 +10,12 @@ import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.CDPSession;
+import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.PlaywrightException;
+import com.microsoft.playwright.Request;
+import com.microsoft.playwright.Route;
 import com.microsoft.playwright.TimeoutError;
 import com.microsoft.playwright.options.LoadState;
 import com.microsoft.playwright.options.ServiceWorkerPolicy;
@@ -292,9 +295,12 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         // An unsafe entry URL is refused here, before a browser is spun up. Every connection the
         // session then opens — this one included — is screened again by the proxy (JCLAW-1283),
         // which also holds the DNS pin.
+        boolean local = false;
         if (ACTION_NAVIGATE.equals(action) || ACTION_RUN.equals(action)) {
+            var url = args.get(ARG_URL).getAsString();
+            local = LocalAddresses.mayOpen(url);
             try {
-                SsrfGuard.assertUrlSafe(args.get(ARG_URL).getAsString(), LOOKUP_BOUND);
+                if (!local) SsrfGuard.assertUrlSafe(url, LOOKUP_BOUND);
             } catch (SecurityException e) {
                 return "Error: " + e.getMessage();
             }
@@ -311,14 +317,19 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         // A closed tab's address is opened with whichever action this engine offers.
         var openWith = jevKey != null ? ACTION_RUN : ACTION_NAVIGATE;
         try {
+            var left = holder.session;
+            if (left != null && mustNotReuse(left.proxy(), local)) {
+                destroySession(left, agent.name);
+                holder.session = null;
+            }
             session = ensureSession(holder, agent.name);
             if (ACTION_RUN.equals(action) && jevKey != null) {
-                return withNote(holder, session, run(holder, session, args.get(ARG_URL).getAsString(),
+                return withNote(holder, session, run(holder, session, args.get(ARG_URL).getAsString(), local,
                         args.get(ARG_GOAL).getAsString(), jevKey, agent), openWith);
             }
             var page = session.page();
             return withNote(holder, session, switch (action) {
-                case ACTION_NAVIGATE -> navigate(page, args.get(ARG_URL).getAsString());
+                case ACTION_NAVIGATE -> navigate(session, args.get(ARG_URL).getAsString(), local);
                 case ACTION_CLICK -> click(page, args.get(ARG_SELECTOR).getAsString());
                 case ACTION_FILL -> fill(page, args.get(ARG_SELECTOR).getAsString(),
                                     args.get("value").getAsString());
@@ -335,6 +346,15 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         } finally {
             holder.lock.unlock();
         }
+    }
+
+    /**
+     * Whether this call needs a browser of its own (JF-1682). A {@code local} address does unless a local page is open:
+     * a public page can leave a shared worker running for minutes after it, whose requests only the proxy sees. A
+     * guest's turn does after any local page, since that page and what it stored would be there to read.
+     */
+    private static boolean mustNotReuse(BrowserScreenProxy proxy, boolean local) {
+        return local ? !proxy.localNetworkOpen() : proxy.openedLocalNetwork() && !LocalAddresses.onOperatorsTurn();
     }
 
     /**
@@ -372,16 +392,22 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
     /**
      * Navigate, returning the refusal when the URL is unsafe and null once the page has loaded. With
      * {@code idleOptional}, a page that never goes network-idle (a news site's polling) counts as loaded.
+     * A {@code local} url opens the local network, which {@link #screen} closes once the page leaves for a public one.
      */
-    private static @Nullable String load(Page page, String url, boolean idleOptional) {
+    private static @Nullable String load(BrowserSession session, String url, boolean local, boolean idleOptional) {
+        var page = session.page();
         // JCLAW-116: validate the entry URL before handing it to Chromium.
         // The route interceptor installed by screen() catches subresources
         // and redirects, but the top-level URL is still checked here so we
         // can surface a clean error to the agent without spinning up the nav.
-        try {
-            SsrfGuard.assertUrlSafe(url, LOOKUP_BOUND);
-        } catch (SecurityException e) {
-            return "Error: " + e.getMessage();
+        if (local) {
+            session.proxy().openLocalNetwork();
+        } else {
+            try {
+                SsrfGuard.assertUrlSafe(url, LOOKUP_BOUND);
+            } catch (SecurityException e) {
+                return "Error: " + e.getMessage();
+            }
         }
         page.navigate(url);
         try {
@@ -392,8 +418,9 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         return null;
     }
 
-    private static String navigate(Page page, String url) {
-        var refused = load(page, url, false);
+    private static String navigate(BrowserSession session, String url, boolean local) {
+        var page = session.page();
+        var refused = load(session, url, local, false);
         if (refused != null) return refused;
         var title = page.title();
         var text = page.textContent("body");
@@ -409,14 +436,14 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * thread, and the session is closed so the next call and shutdown start clean. Runs under
      * {@code holder.lock}.
      */
-    private static String run(SessionHolder holder, BrowserSession session, String url, String goal, String apiKey,
-                              Agent agent) {
+    private static String run(SessionHolder holder, BrowserSession session, String url, boolean local, String goal,
+                              String apiKey, Agent agent) {
         var driver = session.driver();
         if (driver == null) {
             return "Error: the browser driver could not be identified, so a frozen page could not be stopped. "
                     + "Ask the operator to switch Settings → Browser to Playwright.";
         }
-        var refused = load(session.page(), url, true);
+        var refused = load(session, url, local, true);
         if (refused != null) return refused;
         var jev = new JevPage(session.cdp(), JevPage.callLimit(), () -> killDriver(driver));
         var result = JevRun.run(jev, apiKey, goal, JevRun.agentModel(agent), agent.name).format();
@@ -591,7 +618,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
             // previous {@code playwright.headless} config key is gone.
             var launchOptions = new BrowserType.LaunchOptions().setHeadless(true).setArgs(launchArgs(proxy.port()));
             browser = playwright.chromium().launch(launchOptions);
-            page = openScreenedPage(browser, log);
+            page = openScreenedPage(browser, log, proxy);
             var cdp = page.context().newCDPSession(page);
             // Chromium announces a tab while the click that opens it is still running; Playwright's page event
             // waits for the tab's first response, which can land after the tool has returned.
@@ -658,10 +685,22 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * so they exercise the wiring production uses.
      */
     public static Page openScreenedPage(Browser browser, BrowserScreenLog log) {
+        return openScreenedPage(browser, log, null);
+    }
+
+    private static Page openScreenedPage(Browser browser, BrowserScreenLog log, @Nullable BrowserScreenProxy proxy) {
         var context = browser.newContext(screenedContextOptions());
-        screen(context, log);
+        screen(context, log, proxy);
         var page = context.newPage();
         closePopups(context, page, log);
+        if (proxy != null) {
+            // The route sees a redirect's first address only, so a local page's redirect to a public one is seen here.
+            page.onFrameNavigated(frame -> {
+                if (proxy.localNetworkOpen() && frame.parentFrame() == null && !blankOrLocal(frame.url())) {
+                    proxy.closeLocalNetwork();
+                }
+            });
+        }
         return page;
     }
 
@@ -679,17 +718,72 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * see (JCLAW-1283). Exposed for tests.
      */
     public static void screen(BrowserContext context, BrowserScreenLog log) {
+        screen(context, log, null);
+    }
+
+    /**
+     * {@link #screen(BrowserContext, BrowserScreenLog)} where, while {@code proxy} has the local network open, a local
+     * page's own requests may reach it (JF-1682). The session's page leaving for a public address closes it first, and
+     * a new tab gets an empty page in place of its address, or it would run beside the local page until it is closed.
+     */
+    private static void screen(BrowserContext context, BrowserScreenLog log, @Nullable BrowserScreenProxy proxy) {
         context.route("**/*", route -> {
-            var url = route.request().url();
+            var request = route.request();
+            var url = request.url();
+            boolean open = proxy != null && proxy.localNetworkOpen();
+            boolean newTab = open && opensNewTab(context, request);
+            boolean local = open && (newTab || fromLocalPage(request)) && SsrfGuard.opensLocalNetwork(url, LOOKUP_BOUND);
             try {
-                SsrfGuard.assertUrlSafe(url, LOOKUP_BOUND);
+                if (!local) SsrfGuard.assertUrlSafe(url, LOOKUP_BOUND);
             } catch (SecurityException e) {
                 route.abort();
                 log.refused(url, e instanceof SsrfGuard.BlockedAddressException);
                 return;
             }
+            if (newTab) {
+                route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("text/html").setBody(""));
+                return;
+            }
+            if (proxy != null && open && !local && leavesThePage(request)) proxy.closeLocalNetwork();
             route.resume();
         });
+    }
+
+    /** The frame that made {@code request}, or null for a new tab's first request, which has none yet. */
+    private static @Nullable Frame frameOf(Request request) {
+        try {
+            return request.frame();
+        } catch (PlaywrightException _) {
+            return null;
+        }
+    }
+
+    private static boolean opensNewTab(BrowserContext context, Request request) {
+        if (!request.isNavigationRequest()) return false;
+        var frame = frameOf(request);
+        return frame == null || frame.page() != context.pages().getFirst();
+    }
+
+    /** Whether {@code request}, of the session's own page, navigates that page rather than a frame in it. */
+    private static boolean leavesThePage(Request request) {
+        if (!request.isNavigationRequest()) return false;
+        var frame = frameOf(request);
+        return frame != null && frame.parentFrame() == null;
+    }
+
+    /** Whether every page {@code request} came through is local, so a public frame inside a local page is refused. */
+    private static boolean fromLocalPage(Request request) {
+        var frame = frameOf(request);
+        if (frame == null) return false;
+        for (; frame != null; frame = frame.parentFrame()) {
+            if (!blankOrLocal(frame.url())) return false;
+        }
+        return true;
+    }
+
+    /** A frame with no address of its own, such as {@code about:srcdoc}, answers for the page it is in. */
+    private static boolean blankOrLocal(String url) {
+        return url.isEmpty() || url.startsWith("about:") || SsrfGuard.opensLocalNetwork(url, LOOKUP_BOUND);
     }
 
     /**

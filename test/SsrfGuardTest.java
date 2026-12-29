@@ -9,6 +9,7 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -670,5 +671,57 @@ class SsrfGuardTest extends UnitTest {
         assertSame(SsrfGuard.PROVIDER_SAFE_DNS, HttpFactories.llmSingleShotGuarded().dns());
         assertSame(SsrfGuard.PROVIDER_SAFE_DNS, HttpFactories.llmStreamingGuarded().dns());
         assertNotSame(SsrfGuard.PROVIDER_SAFE_DNS, HttpFactories.llmSingleShot().dns());
+    }
+
+    // ─── JF-1682: which URLs are on this machine or the home network ──────────────────────────────
+
+    private static boolean opensLocal(String url) {
+        return SsrfGuard.opensLocalNetwork(url, Duration.ofSeconds(5));
+    }
+
+    @Test
+    void loopbackAndPrivateAddressesAreLocal() {
+        for (var url : List.of("http://127.0.0.1:9000/", "http://[::1]:3000/", "https://10.1.2.3/", "http://172.16.0.1/",
+                "http://172.31.255.254/", "http://192.168.1.1/admin", "http://[fd12:3456::1]/", "HTTP://127.0.0.1/")) {
+            assertTrue(opensLocal(url), url);
+        }
+    }
+
+    @Test
+    void publicMetadataAndOtherRefusedAddressesAreNotLocal() {
+        for (var url : List.of("http://1.1.1.1/", "http://172.32.0.1/", "http://169.254.169.254/latest/meta-data/",
+                "http://[fd00:ec2::254]/latest/meta-data/", "http://[fd20:ce::254]/", "http://[fd00:c1::a9fe:a9fe]/",
+                "http://[fe80::1]/", "http://[2606:4700::1111]/", "http://0.0.0.0/", "http://224.0.0.1/",
+                "http://100.100.100.200/")) {
+            assertFalse(opensLocal(url), url);
+        }
+    }
+
+    @Test
+    void aLocalAddressInAFormTheGuardRefusesOutrightIsNotLocal() {
+        for (var url : List.of("ftp://127.0.0.1/", "file:///etc/hosts", "http://user:pass@127.0.0.1/",
+                "http://127.0.0.1\\@example.com/", "not a url", "")) {
+            assertFalse(opensLocal(url), url);
+        }
+    }
+
+    @Test
+    void aDevicesOtherIpv6AddressesAreLeftOutAndAPublicIpv4OneRulesTheNameOut() {
+        var lan = InetAddress.ofLiteral("192.168.1.20");
+        assertEquals(List.of(lan), SsrfGuard.localOnly(InetAddress.ofLiteral("fe80::1"), lan,
+                InetAddress.ofLiteral("2606:4700::1111")));
+        assertEquals(List.of(), SsrfGuard.localOnly(lan, InetAddress.ofLiteral("1.1.1.1")));
+        assertEquals(List.of(), SsrfGuard.localOnly(InetAddress.ofLiteral("2606:4700::1111")));
+    }
+
+    @Test
+    void aNameIsLocalByWhatItResolvesTo() {
+        SsrfGuard.callWithHostsForTest(Map.of("nas.test", "192.168.1.20", "site.test", "1.1.1.1",
+                "metadata.test", "169.254.169.254"), () -> {
+            assertTrue(opensLocal("http://nas.test/"));
+            assertFalse(opensLocal("http://site.test/"));
+            assertFalse(opensLocal("http://metadata.test/"));
+            return null;
+        });
     }
 }

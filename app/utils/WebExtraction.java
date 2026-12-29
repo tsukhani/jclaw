@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -61,6 +62,8 @@ public final class WebExtraction {
 
     public static final int MAX_TEXT_LENGTH = 50_000;
     public static final int MAX_REDIRECTS = 5;
+    /** An unanswered lookup makes a hop a public one, which the guarded client then resolves and reports itself. */
+    private static final Duration LOCAL_LOOKUP_BOUND = Duration.ofSeconds(5);
 
     /** Markdown preferred, HTML still acceptable. Sites that ignore this simply serve
      *  HTML and the existing pipeline runs unchanged. */
@@ -307,6 +310,16 @@ public final class WebExtraction {
      */
     public static FetchResult fetch(String url, Map<String, String> headers, Transport transport)
             throws IOException {
+        return fetch(url, headers, transport, null);
+    }
+
+    /**
+     * {@link #fetch(String, Map, Transport)} where {@code local} carries each hop to this machine or the home network
+     * (JF-1682), or no such hop is allowed when it is null. Once a public address has answered, its redirects may not
+     * lead to a local one.
+     */
+    public static FetchResult fetch(String url, Map<String, String> headers, Transport transport,
+                                    @Nullable Transport local) throws IOException {
         // Ask for markdown first (JCLAW-1101). A growing number of documentation sites
         // publish an agent-oriented markdown rendering alongside the HTML, and taking
         // them up on it skips the whole Readability-plus-flexmark reconstruction: one
@@ -321,11 +334,11 @@ public final class WebExtraction {
         // Strict, unlike every hop below it: this is the caller's own argument — web_fetch's `url`,
         // or a crawl seed already validated — so a typo fails here with a message naming it.
         var current = URI.create(url);
-        SsrfGuard.assertSafeScheme(current);
+        var localHop = localHop(current, local);
         assertHostAllowed(current);
 
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            var exchange = transport.exchange(current, headers);
+            var exchange = (localHop != null ? localHop : transport).exchange(current, headers);
             int code = exchange.status();
 
             // Follow 3xx here, never in the transport, so every hop re-enters SsrfGuard.
@@ -336,7 +349,7 @@ public final class WebExtraction {
                             "HTTP %d with no Location header for %s".formatted(code, current));
                 }
                 current = Urls.resolve(current, location);
-                SsrfGuard.assertSafeScheme(current);
+                localHop = localHop(current, localHop);
                 assertHostAllowed(current);
                 continue;
             }
@@ -349,6 +362,13 @@ public final class WebExtraction {
             return new FetchResult(exchange.body(), exchange.contentType(), current.toString());
         }
         throw new IOException("Too many redirects (>%d) fetching %s".formatted(MAX_REDIRECTS, url));
+    }
+
+    /** {@code local} when it may carry the hop to {@code uri}, else null with {@code uri} held to the public rule. */
+    private static @Nullable Transport localHop(URI uri, @Nullable Transport local) {
+        if (local != null && SsrfGuard.opensLocalNetwork(uri.toString(), LOCAL_LOOKUP_BOUND)) return local;
+        SsrfGuard.assertSafeScheme(uri);
+        return null;
     }
 
     /**

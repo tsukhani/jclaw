@@ -166,7 +166,7 @@ curl -X POST http://localhost:9000/api/config \
   -d '{"key": "web_fetch.allowlist", "value": "example.com"}'
 ```
 
-`web_fetch.allowlist` limits the websites that the `web_fetch` tool may read. `example.com` covers its subdomains too. When it is empty, agents can read any public website.
+`web_fetch.allowlist` limits the websites that the `web_fetch` tool may read. `example.com` covers its subdomains too. It covers addresses on your own machine and home network too. When it is empty, agents can read any public website, and local addresses [when you ask](/guide/tools#browser-network).
 
 :::gotcha A web page can trick an agent
 Text on a page can tell an agent to send your data to another site. If an agent handles private data, set this list.

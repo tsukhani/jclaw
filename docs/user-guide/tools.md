@@ -143,11 +143,21 @@ At each step it sends the goal, the page's address, its visible content and form
 
 ### What the browser can reach {#browser-network}
 
-The `browser` tool cannot open addresses on this machine or on your private network. JClaw checks each connection the browser makes, also those from pop-ups and from parts of a page. The result names the hosts it refused.
+When you ask, the `browser` and `web_fetch` tools also open addresses on this machine and on your home network, such as your router's page or an app you are building. This needs no setting.
 
-This limit does not hold for other tools:
+- **Other people cannot use this.** When someone else messages an agent, both tools refuse these addresses.
+- **A public website cannot get in by itself.** Its redirects and scripts are refused. The result names the hosts the browser refused. So a sign-in that goes through a public website cannot return to a page on your machine.
+- **A local page opened after a public one gets a fresh browser.** The browser then forgets its sign-ins.
+- **The addresses where cloud servers hand out credentials** always stay closed.
 
-- `web_fetch` and `web_scrape` refuse the same addresses. With a proxy, a website may reach what the proxy's network can reach.
+:::gotcha A page's text can still steer an agent
+Text on a page or in a file may try to talk an agent into opening an address on your network. If that happens while the agent works for you, JClaw sees it as your request. To rule this out for an agent, turn off its `browser` and `web_fetch` tools.
+:::
+
+Other tools differ:
+
+- `web_scrape` never opens addresses on this machine or on your home network.
+- With a scrape proxy, a website that `web_fetch` or `web_scrape` reads may reach what the proxy's network can reach.
 - MCP servers can reach your network. So can shell commands, unless you stop them with **sandbox.network**.
 
 A link that opens in a new tab is not followed. The agent gets its address and can open it itself. Video calls do not connect.
