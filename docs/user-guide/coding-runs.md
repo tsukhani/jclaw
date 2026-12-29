@@ -36,7 +36,7 @@ If the panel says **real ACP over stdio replaces the command above**, ignore **a
 
 If it does not, choose **json**. **rpc** does the same, and also passes on requests for approval from coding agents that can send them.
 
-With **batch**, JClaw sees nothing until the run ends. It then takes the run for idle, and stops it after five minutes by default.
+With **batch**, JClaw sees nothing until the run ends, so its log stays empty until then.
 
 An amber **ACP · adapter** badge under **detected** means that an adapter is missing. Point at the badge to see how to install it.
 
@@ -72,7 +72,7 @@ Set **acp.workdir** to a folder outside the clone, such as `~/coding-runs`. Othe
 
 ## Limits and failures {#limits}
 
-JClaw stops a run that does nothing for five minutes, or that takes 30 minutes in total. The [subagent limits](/guide#subagents-limits) set both times. Except in **batch** mode, it also stops a run that prints more than 400,000 bytes.
+JClaw stops a run that takes 30 minutes in total. Except in **batch** mode, it also stops a run that does nothing for five minutes, or that prints more than 400,000 bytes. The [subagent limits](/guide#subagents-limits) set both times.
 
 A run from your web chat or voice mode starts without asking you. From anywhere else, it follows [Tool Approvals](/guide#settings-security-tool-approvals).
 
@@ -80,7 +80,7 @@ A run from your web chat or voice mode starts without asking you. From anywhere 
 |---|---|
 | "is not permitted for agent" | Switch on **ACP External Harness** for that agent. |
 | "needs an external harness" | Set **acp.command**. |
-| "exceeded its 300-second idle budget" | Choose **json** as the mode, or raise **defaultRunTimeoutSeconds**. |
+| "exceeded its 300-second idle budget" | Raise **defaultRunTimeoutSeconds**. |
 | "exceeded the absolute 1800-second ceiling" | Split the job, or raise `subagent.maxWallClockSeconds`. |
 | "ACP harness exited" and a number | Read the rest. It is the coding agent's own error. |
 | "no folder could be created" | Check **acp.workdir** for a typing error, a drive that is not connected, or missing access. |

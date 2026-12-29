@@ -91,6 +91,42 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
                 "COMPLETED acp run's outcome is the harness reply");
     }
 
+    /** Batch mode reads nothing until the program ends, so only its running can show that it works. */
+    @Test
+    void aBatchRunThatWorksLongerThanItsIdleLimitCompletes() throws Exception {
+        var run = runHarness("p-acp-slow", "sleep 2.5\ncat\n", 30);
+
+        assertEquals(SubagentRun.Status.COMPLETED, run.status, run.outcome);
+        assertEquals("smoke-check", run.outcome);
+    }
+
+    @Test
+    void aBatchRunThatHangsIsStoppedAtTheTotalLimit() throws Exception {
+        var run = runHarness("p-acp-hung", "exec sleep 60\n", 3);
+
+        assertNotEquals(SubagentRun.Status.COMPLETED, run.status);
+        assertTrue(run.outcome.contains("3-second ceiling") || run.outcome.contains("3s ceiling"), run.outcome);
+    }
+
+    /** Runs a batch harness of {@code body} with a one-second idle limit and the given total limit. */
+    private SubagentRun runHarness(String agentName, String body, int totalLimitSeconds) throws Exception {
+        Files.writeString(harness, "#!/bin/sh\n" + body);
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
+        ConfigService.set(SubagentSpawnTool.MAX_WALLCLOCK_KEY, String.valueOf(totalLimitSeconds));
+        var parent = createAgent(agentName);
+        parent.acpAllowed = true;
+        parent.save();
+        ConversationService.create(parent, "web", "u-" + agentName);
+        commitAndReopen();
+
+        var reply = invokeOnVirtualThread(parent.id,
+                "{\"task\":\"smoke-check\",\"runtime\":\"acp\",\"runTimeoutSeconds\":1}");
+
+        JPA.em().clear();
+        return SubagentRun.findById(Long.parseLong(
+                JsonParser.parseString(reply).getAsJsonObject().get("run_id").getAsString()));
+    }
+
     private Agent createAgent(String name) {
         var agent = AgentService.create(name, "test-provider", "test-model");
         agent.enabled = true;

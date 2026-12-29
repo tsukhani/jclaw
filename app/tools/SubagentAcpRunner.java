@@ -28,6 +28,7 @@ import services.Tx;
 import services.WorkspaceFiles;
 import utils.ChannelOriginTrust;
 import utils.GsonHolder;
+import utils.RetryScheduler;
 import utils.SubprocessEnv;
 
 import java.io.File;
@@ -69,6 +70,9 @@ final class SubagentAcpRunner {
     private static final String ACP_EXIT_MSG = "ACP harness exited %d: %s";
     private static final Duration EXIT_AFTER_FAILED_WRITE = Duration.ofSeconds(2);
     private static final int ACP_MAX_OUTPUT_BYTES = 400_000;
+
+    /** Under the shortest idle limit a spawn can ask for, one second. */
+    private static final long BATCH_ACTIVITY_MS = 500;
     private static final String ACP_UNREADABLE_MSG = "JClaw could not read the coding harness's output: ";
     private static final String ACP_OVERRUN_MSG =
             "ACP harness printed more than %,d bytes and was killed.".formatted(ACP_MAX_OUTPUT_BYTES);
@@ -436,8 +440,9 @@ final class SubagentAcpRunner {
      * JCLAW-499: run an external agent harness (Codex / Claude / Gemini CLI, …)
      * one-shot ({@code subagent.acp.mode=batch}): launch the operator-configured
      * command, deliver {@code task} on stdin, and capture stdout (bounded) as the
-     * child reply. Bounded by the wall-clock ceiling — a runaway harness is
-     * force-killed. A non-zero exit raises with the harness's stderr so the spawn
+     * child reply. Bounded by the wall-clock ceiling alone — a runaway harness is
+     * force-killed there, since {@link #countAsActivity} keeps the idle limit off a
+     * program that shows nothing until it ends. A non-zero exit raises with the harness's stderr so the spawn
      * records a FAILED outcome.
      */
     private static AgentRunner.RunResult runAcpBatch(Long runId, List<String> command, String task,
@@ -461,6 +466,8 @@ final class SubagentAcpRunner {
             var out = drainAsync(proc.getInputStream());
             var err = drainAsync(proc.getErrorStream());
             writeTask(proc, task, false);
+            // Not before: a program that never reads its task is not working, and stays the idle limit's to stop.
+            countAsActivity(proc, runId);
             int ceiling = ConfigService.getInt(SubagentSpawnTool.MAX_WALLCLOCK_KEY,
                     SubagentSpawnTool.DEFAULT_MAX_WALLCLOCK_SECONDS);
             boolean done;
@@ -487,6 +494,16 @@ final class SubagentAcpRunner {
         } finally {
             SubagentRegistry.unregisterProcess(runId);
         }
+    }
+
+    /** Resets the run's idle clock for as long as {@code proc} runs, as a running shell command does. */
+    private static void countAsActivity(Process proc, Long runId) {
+        if (!proc.isAlive()) return;
+        SubagentRegistry.touch(runId);
+        RetryScheduler.schedule(() -> {
+            countAsActivity(proc, runId);
+            return null;
+        }, BATCH_ACTIVITY_MS);
     }
 
     /**
