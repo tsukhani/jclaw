@@ -80,6 +80,8 @@ public class DefaultConfigJob extends Job<Void> {
 
     @Override
     public void doJob() {
+        // First: the steps below change which models are configured, and it reads that as the last run left it.
+        Tx.run(AgentService::settleSwitchedOffAgents);
         dropRemovedProviderOnce();
         seedProviders();
         seedToolConfig();

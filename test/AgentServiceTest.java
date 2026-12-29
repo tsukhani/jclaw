@@ -743,10 +743,11 @@ class AgentServiceTest extends TransactionalUnitTest {
         ProviderRegistry.refresh();
 
         var agent = AgentService.create("svc-sync-enable", "openrouter", "sync-enable-model");
-        // create() already enabled it — force disabled to set up the divergence.
+        // create() already enabled it — force the state sync leaves without a provider to set up the divergence.
         Tx.run(() -> {
             var a = (Agent) Agent.findById(agent.id);
             a.enabled = false;
+            a.offForWantOfModel = true;
             a.save();
             return null;
         });
@@ -778,6 +779,89 @@ class AgentServiceTest extends TransactionalUnitTest {
         AgentService.syncEnabledStates();
         Agent reread = Tx.run(() -> (Agent) Agent.findById(agent.id));
         assertTrue(reread.enabled, "its turns run on the fallback, so the agent stays usable");
+    }
+
+    // --- whose switch-off it was (JF-1674) ---
+
+    private static final String SWITCH_MODEL = "[{\"id\":\"switch-model\",\"name\":\"X\",\"contextWindow\":1000,\"maxTokens\":100}]";
+
+    private static void configureSwitchProvider() {
+        ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
+        ConfigService.set("provider.openrouter.apiKey", "sk-test");
+        assertNull(ConfigService.setWithSideEffects("provider.openrouter.models", SWITCH_MODEL));
+    }
+
+    private static boolean isOn(Agent agent) {
+        return Tx.run(() -> ((Agent) Agent.findById(agent.id)).enabled);
+    }
+
+    @Test
+    void anAgentTheOperatorSwitchedOffStaysOffWhenAProviderIsSaved() {
+        configureSwitchProvider();
+        var agent = AgentService.create("svc-switched-off", "openrouter", "switch-model");
+        assertTrue(isOn(agent));
+        Tx.run(() -> AgentService.update((Agent) Agent.findById(agent.id), agent.name, "openrouter", "switch-model", false));
+
+        assertNull(ConfigService.setWithSideEffects("provider.openrouter.apiKey", "sk-other"));
+
+        assertFalse(isOn(agent));
+    }
+
+    @Test
+    void anAgentJClawSwitchedOffComesBackWithItsProvidersModel() {
+        configureSwitchProvider();
+        var agent = AgentService.create("svc-model-gone", "openrouter", "switch-model");
+
+        assertNull(ConfigService.setWithSideEffects("provider.openrouter.models", "[]"));
+        assertFalse(isOn(agent));
+
+        assertNull(ConfigService.setWithSideEffects("provider.openrouter.models", SWITCH_MODEL));
+        assertTrue(isOn(agent));
+    }
+
+    @Test
+    void savingAnAgentJClawSwitchedOffDoesNotMakeItTheOperatorsChoice() {
+        var agent = AgentService.create("svc-echo", "openrouter", "switch-model");
+        assertFalse(isOn(agent));
+        // As the agent form does: every field, the stored switch among them.
+        Tx.run(() -> AgentService.update((Agent) Agent.findById(agent.id), agent.name, "openrouter", "switch-model", false,
+                null, "a new description"));
+
+        configureSwitchProvider();
+
+        assertTrue(isOn(agent));
+    }
+
+    @Test
+    void aNewModelBringsBackAnAgentJClawSwitchedOff() {
+        configureSwitchProvider();
+        var agent = AgentService.create("svc-new-model", "removed-provider", "removed-model");
+        assertFalse(isOn(agent));
+
+        Tx.run(() -> AgentService.update((Agent) Agent.findById(agent.id), agent.name, "openrouter", "switch-model", false));
+
+        assertTrue(isOn(agent));
+    }
+
+    @Test
+    void agentsSwitchedOffBeforeTheUpgradeAreSortedByWhetherTheirModelIsConfigured() {
+        configureSwitchProvider();
+        var byOperator = offBeforeTheUpgrade("svc-old-operator", "switch-model");
+        var byJClaw = offBeforeTheUpgrade("svc-old-jclaw", "later-model");
+
+        AgentService.settleSwitchedOffAgents();
+        assertNull(ConfigService.setWithSideEffects("provider.openrouter.models",
+                SWITCH_MODEL.replace("[{", "[{\"id\":\"later-model\",\"name\":\"Y\",\"contextWindow\":1000,\"maxTokens\":100},{")));
+
+        assertFalse(isOn(byOperator));
+        assertTrue(isOn(byJClaw));
+    }
+
+    private static Agent offBeforeTheUpgrade(String name, String modelId) {
+        var agent = AgentService.create(name, "openrouter", modelId);
+        agent.enabled = false;
+        agent.offForWantOfModel = null;
+        return agent.save();
     }
 
     // --- supportsVision branch coverage ---

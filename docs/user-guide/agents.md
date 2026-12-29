@@ -198,7 +198,7 @@ With `jclaw_api`, an agent can read and change JClaw itself. The tables cover th
 
 Switch off a custom agent on its row, and you cannot connect it to a new channel. Other agents cannot hand it work. It still answers in Chat and on channels already connected. To silence a bot, switch off its binding on [Channels](/channels).
 
-When you save a provider or router setting, JClaw switches on every custom agent whose model or fallback model is available. It switches off the rest.
+JClaw switches off a custom agent when neither its model nor its fallback model is available, and on again when one is. An agent that you switched off stays off.
 
 :::gotcha Deleting an agent
 This also deletes its conversations, tasks, memories, channel connections and workspace files. You cannot undo it. To keep the files, press **Back up** first. **Delete All** does this to every custom agent.

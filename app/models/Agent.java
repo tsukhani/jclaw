@@ -54,6 +54,15 @@ public class Agent extends TimestampedModel {
     public boolean enabled = true;
 
     /**
+     * Whose switch-off a false {@link #enabled} is: true when JClaw's, for want of a configured model, which
+     * {@link services.AgentService#syncEnabledStates} undoes once there is one; false when the operator's, which it
+     * leaves alone. Null on a row older than this column, until
+     * {@link services.AgentService#settleSwitchedOffAgents} sorts it at start.
+     */
+    @Column(name = "off_for_want_of_model")
+    public Boolean offForWantOfModel;
+
+    /**
      * JCLAW-465: per-agent content-compression enable. Nullable so rows created
      * before this column carry no explicit choice — those resolve via
      * {@link #compressionEffective()} to the role default (main agent on, custom

@@ -177,6 +177,7 @@ public final class AgentService {
         // the web chat default selection. Provider misconfiguration will surface as
         // a runtime error at call time, not as a silent disabled state.
         agent.enabled = agent.isMain() || isProviderConfigured(modelProvider, modelId);
+        agent.offForWantOfModel = !agent.enabled;
         agent.thinkingMode = normalizeThinkingMode(thinkingMode, modelProvider, modelId);
         // JCLAW-465: content compression defaults on for the main agent, off for
         // custom agents.
@@ -254,7 +255,11 @@ public final class AgentService {
         // The caller's `enabled` argument is ignored for the main agent; a UI that
         // tries to toggle it off is either a bug or a pre-guard bypass, and the API
         // layer additionally rejects such requests with 409 in ApiAgentsController.
-        agent.enabled = agent.isMain() || (enabled && isProviderConfigured(modelProvider, modelId));
+        // The agent form sends the stored value with every save, so an off that was JClaw's already is no choice of the
+        // operator's: the agent comes back with the model it lacked (JF-1674).
+        boolean wantedOn = enabled || (!agent.enabled && Boolean.TRUE.equals(agent.offForWantOfModel));
+        agent.enabled = agent.isMain() || (wantedOn && isProviderConfigured(modelProvider, modelId));
+        agent.offForWantOfModel = wantedOn && !agent.enabled;
         agent.thinkingMode = normalizeThinkingMode(thinkingMode, modelProvider, modelId);
         agent.save();
 
@@ -343,8 +348,8 @@ public final class AgentService {
 
     /**
      * Syncs the enabled state of all agents based on current provider configuration.
-     * Agents whose provider+model, or whose fallback provider+model, are configured get enabled;
-     * others get disabled. The fallback counts because a turn whose provider is gone runs on it
+     * An agent with neither its provider+model nor its fallback provider+model configured gets disabled, and
+     * enabled again once one is; one the operator switched off stays off (JF-1674). The fallback counts because a turn whose provider is gone runs on it
      * ({@link llm.FallbackTurn}). The main agent is exempt — it is always enabled regardless of provider state.
      */
     public static void syncEnabledStates() {
@@ -360,26 +365,48 @@ public final class AgentService {
                 if (!agent.enabled) toEnable.add(agent.id);
                 continue;
             }
-            var shouldBeEnabled = configuredKeys.contains(agent.modelProvider + ":" + agent.modelId)
-                    || configuredKeys.contains(agent.fallbackProvider + ":" + agent.fallbackModelId);
-            if (agent.enabled != shouldBeEnabled) {
-                (shouldBeEnabled ? toEnable : toDisable).add(agent.id);
+            var hasModel = hasConfiguredModel(agent, configuredKeys);
+            if (agent.enabled && !hasModel) {
+                toDisable.add(agent.id);
+            } else if (!agent.enabled && hasModel && Boolean.TRUE.equals(agent.offForWantOfModel)) {
+                toEnable.add(agent.id);
             }
         }
 
         if (toEnable.isEmpty() && toDisable.isEmpty()) return;
         var em = JPA.em();
         if (!toEnable.isEmpty()) {
-            em.createQuery("UPDATE Agent SET enabled = true WHERE id IN :ids")
+            em.createQuery("UPDATE Agent SET enabled = true, offForWantOfModel = false WHERE id IN :ids")
                     .setParameter("ids", toEnable).executeUpdate();
         }
         if (!toDisable.isEmpty()) {
-            em.createQuery("UPDATE Agent SET enabled = false WHERE id IN :ids")
+            em.createQuery("UPDATE Agent SET enabled = false, offForWantOfModel = true WHERE id IN :ids")
                     .setParameter("ids", toDisable).executeUpdate();
         }
         // JPQL UPDATE bypasses Hibernate's entity cache — clear stale entries
         // so subsequent findByName/findById calls see the updated values.
         em.clear();
+    }
+
+    private static boolean hasConfiguredModel(Agent agent, Set<String> configuredKeys) {
+        return configuredKeys.contains(agent.modelProvider + ":" + agent.modelId)
+                || configuredKeys.contains(agent.fallbackProvider + ":" + agent.fallbackModelId);
+    }
+
+    /**
+     * Sorts the agents that were off before {@link Agent#offForWantOfModel} existed: one whose model is configured was
+     * switched off by the operator, since any provider save would have switched it on. It must run before anything
+     * changes the provider configuration, which is what tells the two apart.
+     */
+    public static void settleSwitchedOffAgents() {
+        List<Agent> unsorted = Agent.find("enabled = false AND offForWantOfModel IS NULL").fetch();
+        if (unsorted.isEmpty()) return;
+        ProviderRegistry.refresh();
+        var configuredKeys = configuredModelKeys();
+        for (var agent : unsorted) {
+            agent.offForWantOfModel = !hasConfiguredModel(agent, configuredKeys);
+            agent.save();
+        }
     }
 
     /**
