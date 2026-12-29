@@ -527,5 +527,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const configPath = process.env.JCLAW_CLAUDE_JSON ?? join(homedir(), ".claude.json");
   const { code, lines } = await run(process.argv.slice(2), { configPath, cwd: process.cwd() });
   (code === 2 ? process.stderr : process.stdout).write(`${lines.join("\n")}\n`);
-  process.exit(code);
+  // Not process.exit, which drops whatever a pipe has not taken yet (JF-1653).
+  process.exitCode = code;
 }

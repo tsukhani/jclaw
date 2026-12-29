@@ -198,6 +198,48 @@ describe("secret-scan-range refuses rather than reports nothing", () => {
   });
 });
 
+describe("secret-scan-range read through a pipe (JF-1653)", () => {
+  // The reader takes one byte once the script has written, then pauses: a script that calls process.exit is gone by then.
+  const lateReader = (cwd, ...args) => spawnSync("/bin/bash",
+    ["-c", 'set -o pipefail; "$@" | { dd bs=1 count=1 2>/dev/null; sleep 0.5; cat; }', "bash", process.execPath, SCRIPT, ...args],
+    { cwd, env, encoding: "utf8", maxBuffer: 1 << 24 });
+
+  test("a reader that falls behind still gets every line, of messages and of lines, past the 64 KB a pipe holds", () => {
+    const r = repo();
+    try {
+      r.commit("the release");
+      r.git("tag", "v1.0.0");
+      const rows = Array.from({ length: 4000 }, (_, i) => `MARK-${i} ${"x".repeat(40)}`);
+      r.write("rows.txt", `${rows.join("\n")}\n`);
+      r.write("message.txt", `subject\n\n${rows.join("\n")}\n`);
+      r.git("add", "rows.txt");
+      r.git("commit", "-q", "-F", "message.txt");
+      const [full, short] = [r.git("rev-parse", "HEAD"), r.git("rev-parse", "--short", "HEAD")];
+
+      const messages = lateReader(r.dir, "messages");
+      assert.equal(messages.stdout, ["subject", ...rows].map((row) => `${short}: ${row}\n`).join(""));
+      assert.equal(messages.status, 0);
+      const lines = lateReader(r.dir, "lines", "-P", "^MARK-\\d+");
+      assert.equal(lines.stdout, rows.map((row, i) => `${full}:rows.txt:${i + 1}:${row}\n`).join(""));
+      assert.equal(lines.status, 0);
+    } finally {
+      rmSync(r.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a scan that could not run still exits 2 with its reason", () => {
+    const r = repo();
+    try {
+      r.commit("one");
+      const result = lateReader(r.dir, "messages");
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /^secret-scan-range: fatal: No names found/);
+    } finally {
+      rmSync(r.dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("the filter on its own", () => {
   test("parseGrep splits at the first colon only, since a path may hold one", () => {
     assert.deepEqual(parseGrep("v1.0.0:a:b.txt\u00003\u0000text: with colon\n"),

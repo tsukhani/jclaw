@@ -261,5 +261,6 @@ function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exit(main(process.argv.slice(2)));
+  // Not process.exit, which drops whatever a pipe has not taken yet (JF-1653).
+  process.exitCode = main(process.argv.slice(2));
 }

@@ -125,5 +125,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { code, out = "", err = "" } = run(process.argv.slice(2), process.cwd());
   process.stdout.write(out);
   process.stderr.write(err);
-  process.exit(code);
+  // Not process.exit, which drops whatever a pipe has not taken yet (JF-1653).
+  process.exitCode = code;
 }

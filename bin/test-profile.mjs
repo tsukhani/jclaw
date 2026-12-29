@@ -324,5 +324,6 @@ export function run(args, env = process.env, cwd = process.cwd()) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { code, lines } = run(process.argv.slice(2));
   (code === 2 ? process.stderr : process.stdout).write(`${lines.join("\n")}\n`);
-  process.exit(code);
+  // Not process.exit, which drops whatever a pipe has not taken yet (JF-1653).
+  process.exitCode = code;
 }

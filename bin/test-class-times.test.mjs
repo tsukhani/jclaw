@@ -462,6 +462,22 @@ test("the CLI prints a report on stdout and exits with its code", async () => {
   strictEqual(bad.stderr, "give compare <full sha>, or slowest [count]\n");
 });
 
+test("a reader that falls behind still gets every class name, past the 64 KB a pipe holds", async () => {
+  const names = Array.from({ length: 5000 }, (_, i) => `SomeLongerClassName${i}Test`);
+  const routes = { [LIST]: { builds: [B(80, 9)] }, [report(80)]: suites(Object.fromEntries(names.map((name, i) => [name, 5000 - i]))) };
+  await withJenkins(routes, async ({ config }) => {
+    // One byte once the script has written, then a pause: a script that calls process.exit is gone by then (JF-1653).
+    const late = await new Promise((settle) => {
+      const child = spawn("/bin/bash", ["-c", 'set -o pipefail; "$@" | { dd bs=1 count=1 2>/dev/null; sleep 0.5; cat; }', "bash",
+        process.execPath, join(ROOT, "bin", "test-class-times.mjs"), "slowest", "5000"], { env: { ...process.env, JCLAW_CLAUDE_JSON: config } });
+      let out = "";
+      child.stdout.on("data", (d) => { out += d; });
+      child.on("close", (code) => settle({ code, out }));
+    });
+    deepStrictEqual(late, { code: 0, out: `${names.join(",")}\n` });
+  });
+});
+
 test("the thresholds are the measured ones", () => {
   deepStrictEqual(THRESHOLDS, { ratio: 1.5, seconds: 5, newSeconds: 15, totalShare: 0.15 });
 });

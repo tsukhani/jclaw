@@ -4,7 +4,12 @@
 // silently emptying the feed.
 
 import { deepStrictEqual, strictEqual } from "node:assert";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { backendRun, parseArchViolations, parseCompileDiagnostics, parseTestSuiteXml } from "./diagnostics.mjs";
 
@@ -216,5 +221,24 @@ test("ALL, an empty or failed selection, or one that is not a class list runs th
   for (const answer of ["ALL\n", "", undefined, "not a list of classes"]) {
     deepStrictEqual(backendRun(answer, "./gradlew"),
       { command: "./gradlew", args: ["test", "--rerun"], label: "the whole suite" }, String(answer));
+  }
+});
+
+test("a reader that falls behind still gets the whole JSON, past the 64 KB a pipe holds", () => {
+  // The real path: under macOS's symlinked temporary folder the script would not see that it is the one being run.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "diagnostics-")));
+  try {
+    mkdirSync(join(root, "bin"));
+    copyFileSync(fileURLToPath(new URL("./diagnostics.mjs", import.meta.url)), join(root, "bin", "diagnostics.mjs"));
+    const files = Array.from({ length: 1000 }, (_, i) => `/repo/app/Probe${i}.java`);
+    writeFileSync(join(root, "javac.txt"), files.map((f) => `${f}:7: error: cannot find symbol\n`).join(""));
+    writeFileSync(join(root, "gradlew"), '#!/bin/sh\ncat javac.txt >&2\nexit 1\n', { mode: 0o755 });
+    // One byte once the script has written, then a pause: a script that calls process.exit is gone by then (JF-1653).
+    const late = spawnSync("/bin/bash", ["-c", 'set -o pipefail; "$@" | { dd bs=1 count=1 2>/dev/null; sleep 0.5; cat; }', "bash",
+      process.execPath, join(root, "bin", "diagnostics.mjs")], { encoding: "utf8", maxBuffer: 1 << 24 });
+    strictEqual(late.stdout, `${JSON.stringify(files.map((file) => ({ kind: "compile", file, line: 7, message: "cannot find symbol" })), null, 2)}\n`);
+    strictEqual(late.status, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

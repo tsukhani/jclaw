@@ -229,6 +229,18 @@ test("tickets lists the keys in the subjects of the range's commits, and a range
   });
 });
 
+test("a reader that falls behind still gets every key, past the 64 KB a pipe holds", async () => {
+  await inRepo(async ({ repo, commit, tag }) => {
+    tag("v1.0.20");
+    const keys = Array.from({ length: 12_000 }, (_, i) => `JF-${i + 1}`);
+    commit(`feat: many stories (${keys.join(", ")})`);
+    // One byte once the script has written, then a pause: a script that calls process.exit is gone by then (JF-1653).
+    const late = spawnSync("/bin/bash", ["-c", 'set -o pipefail; "$@" | { dd bs=1 count=1 2>/dev/null; sleep 0.5; cat; }', "bash",
+      process.execPath, SCRIPT, "tickets", "v1.0.20", "HEAD"], { cwd: repo, encoding: "utf8", maxBuffer: 1 << 24 });
+    deepStrictEqual({ code: late.status, stdout: late.stdout, stderr: late.stderr }, { code: 0, stdout: `${keys.join(" ")}\n`, stderr: "" });
+  });
+});
+
 test("close and drop refuse with exit 1, asking Jira nothing, when a commit on a branch or a remote-tracking branch names it", async () => {
   await withJira(() => [200, {}], async ({ config, seen }) => {
     await inRepo(async ({ repo, git, commit, refTo }) => {
