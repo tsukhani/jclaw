@@ -35,7 +35,7 @@ const POLICIES = [
   {
     value: 'deny',
     label: 'Deny',
-    detail: 'Refuse it, on every origin.',
+    detail: 'Refuse it on your own turns. When someone else asks on Telegram, you are still asked.',
   },
 ] as const
 
@@ -109,8 +109,8 @@ async function save(value: string) {
       <p class="text-xs text-fg-muted">
         An agent that you have previously granted &ldquo;always allow&rdquo; for a tool
         runs it without a prompt on your own turns — the web UI, or a Telegram, Slack or
-        WhatsApp-Web message the channel proves is yours — independently of this setting. Anyone
-        else's turn still asks.
+        WhatsApp-Web message the channel proves is yours — independently of this setting. On anyone
+        else's turn, that permission does not count.
       </p>
 
       <div class="bg-surface-elevated border border-border">

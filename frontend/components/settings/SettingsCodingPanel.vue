@@ -539,7 +539,7 @@ async function saveAcpModel(value: string) {
               label="About acp.sandbox"
               content-class="w-72 font-mono"
             >
-              Confines the coding harness's writes to its session directory with the host's OS sandbox (sandbox-exec on macOS, bwrap on Linux). Untrusted channels only leaves runs from the operator's own web chat and voice mode behind JClaw's default fence.
+              Confines a coding run with the host's OS sandbox (sandbox-exec on macOS, bwrap on Linux). It can write only in its session directory and in temporary folders, and on macOS also in the harness's own settings, such as ~/.claude. Untrusted channels only leaves runs from the operator's own web chat and voice mode behind JClaw's default fence.
             </InfoTip>
           </span>
           <div class="flex-1 min-w-0 space-y-1">

@@ -51,17 +51,30 @@ async function turnOff() {
     <h2 class="text-sm font-medium text-fg-muted">
       Alerts
     </h2>
-    <p
-      class="text-xs text-fg-muted"
+    <div
+      class="text-xs text-fg-muted space-y-2"
       data-testid="alerts-summary"
     >
-      A message on a channel you choose when work that runs without you fails: an
-      LLM provider or MCP server stops answering, and again when it recovers, a
-      local sidecar or the browser fails to start, a Telegram or Slack bot cannot
-      connect, a run of a recurring task fails, or a program a feature you turned
-      on needs, such as ffmpeg, stops working, and again when it works, or a model your provider stopped listing is still in use. Alerts are sent through the
-      <span class="font-mono">main</span> agent's channel connections.
-    </p>
+      <p>
+        A message on a channel you choose when something goes wrong while you are away. Alerts are sent
+        through the <span class="font-mono">main</span> agent's channel connections.
+      </p>
+      <p>You are told when one of these stops working, and again when it works:</p>
+      <ul class="list-disc pl-4 space-y-0.5">
+        <li>an LLM provider, a decision provider or an MCP server</li>
+        <li>a Telegram or Slack bot's connection</li>
+        <li>a local sidecar or the agents' browser</li>
+        <li>a program that a feature you turned on needs, such as ffmpeg</li>
+      </ul>
+      <p>You are told once when:</p>
+      <ul class="list-disc pl-4 space-y-0.5">
+        <li>a run of a recurring task fails, a run is cut off because JClaw stopped, or JClaw pauses a task that keeps failing</li>
+        <li>JClaw turns off an MCP server that keeps failing to connect, or has to use an older protocol with one</li>
+        <li>a change to an agent's workspace file waits for your approval</li>
+        <li>a model you still use is gone from its provider's list</li>
+        <li>saved credentials cannot be decrypted</li>
+      </ul>
+    </div>
     <div class="bg-surface-elevated border border-border px-4 py-3 space-y-3">
       <p
         class="text-sm text-fg-primary"

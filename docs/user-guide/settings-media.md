@@ -84,7 +84,7 @@ Voice mode always turns your speech into text on this machine, with the **Local*
 
 OCR reads the text in pictures and scanned PDFs. It uses Tesseract, a free program on this machine, so nothing leaves it.
 
-Install Tesseract, then reload this page. If it still shows **not detected**, restart JClaw.
+Install Tesseract, then restart JClaw. The page can show **active** before the restart, but OCR starts to work only after it.
 
 | System | Command |
 |---|---|

@@ -608,7 +608,7 @@ onUnmounted(() => stopTranscriptionPolling())
         <span class="font-mono">pyannote</span> diarizer (speaker turns fused with the local ASR
         transcript, with optional per-turn emotion; no audio leaves the host). Pick a provider below
         (chat-model API keys come from <span class="text-fg-muted">LLM Providers</span> above).
-        Ordinary voice-note transcription stays local and is unaffected.
+        Voice notes do not use this: they go to the transcription provider chosen above.
       </div>
       <ApiErrorAlert
         :error="diarizationSaveError"

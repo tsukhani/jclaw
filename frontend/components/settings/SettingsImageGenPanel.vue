@@ -259,9 +259,8 @@ onUnmounted(() => stopImagegenLocalPolling())
     </h2>
     <p class="text-xs text-fg-muted">
       Let agents produce images with the <span class="font-mono">generate_image</span> tool. Pick a
-      backend below, then enable the tool per agent in the agent editor (it is off by default). Cloud
-      providers reuse the API keys configured in
-      <span class="text-fg-muted">LLM Providers</span> above. Generated images appear inline in chat
+      backend below, then enable the tool per agent in the agent editor (it is off by default). A
+      cloud provider needs an API key, which you enter beside it. Generated images appear inline in chat
       and are saved like uploaded ones.
     </p>
 

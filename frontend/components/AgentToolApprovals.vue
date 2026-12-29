@@ -68,8 +68,8 @@ defineExpose({ reload: load })
 
     <p class="px-4 py-2 text-xs text-fg-muted">
       Tools this agent may run without being challenged, from an “always allow” tap.
-      A grant has no channel dimension: it applies wherever the agent runs, including
-      group chats where guests can reach it.
+      A grant counts on your own turns, on any channel. It never counts when someone else asks,
+      such as a guest in a group chat.
     </p>
 
     <ApiErrorAlert

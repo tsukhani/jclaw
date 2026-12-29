@@ -594,7 +594,7 @@ function usageTone(fraction: number): string {
       Usage is read from each Ollama Cloud provider's quota windows, or on a monthly plan from the share of
       its included credit used. Past the downshift threshold, the
       Summarize, Agent work, Reasoning and Coding classes stop using that provider's models and fall back to
-      the Chat list; past the exhausted threshold, no class uses it. A provider that answers a call with
+      the Chat list; past the exhausted threshold, a class uses it only when no other listed model can answer. A provider that answers a call with
       "out of credit" is also benched for a while.
     </p>
     <div class="bg-surface-elevated border border-border divide-y divide-border">

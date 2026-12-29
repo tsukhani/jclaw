@@ -60,12 +60,21 @@ describe('Settings page — Alerts', () => {
     endpoints()
     const component = await mountAlerts()
 
-    expect(component.find('[data-testid="alerts-summary"]').text().replace(/\s+/g, ' ')).toBe(
-      'A message on a channel you choose when work that runs without you fails: an LLM provider or MCP server stops'
-      + ' answering, and again when it recovers, a local sidecar or the browser fails to start, a Telegram or'
-      + ' Slack bot cannot connect, a run of a recurring task fails, or a program a feature you turned on needs, such as ffmpeg, stops working, and again when it'
-      + ' works, or a model your provider stopped listing is still in use. Alerts are sent through the main agent\'s'
-      + ' channel connections.')
+    const summary = component.find('[data-testid="alerts-summary"]')
+    const [untilItWorks, once] = summary.findAll('ul').map(list => list.findAll('li').map(li => li.text()))
+    expect(untilItWorks).toEqual([
+      'an LLM provider, a decision provider or an MCP server',
+      'a Telegram or Slack bot\'s connection',
+      'a local sidecar or the agents\' browser',
+      'a program that a feature you turned on needs, such as ffmpeg',
+    ])
+    expect(once).toEqual([
+      'a run of a recurring task fails, a run is cut off because JClaw stopped, or JClaw pauses a task that keeps failing',
+      'JClaw turns off an MCP server that keeps failing to connect, or has to use an older protocol with one',
+      'a change to an agent\'s workspace file waits for your approval',
+      'a model you still use is gone from its provider\'s list',
+      'saved credentials cannot be decrypted',
+    ])
   })
 
   it('says alerts are off, and saves a channel and target as one channel:target value', async () => {

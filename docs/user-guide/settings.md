@@ -142,6 +142,7 @@ When you save, JClaw does not check that the channel is connected. If it cannot 
 |---|---|
 | A model provider, decision provider or MCP server stops answering | Yes |
 | JClaw turns an MCP server off after too many failed connections, 20 by default | No |
+| JClaw has to use an older protocol with an MCP server | No |
 | A Telegram or Slack bot cannot connect | Yes |
 | A program that a feature needs stops working, such as `ffmpeg` or a local model provider | Yes |
 | A local helper, such as speech-to-text, or the agents' browser does not start | Yes |

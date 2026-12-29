@@ -50,8 +50,8 @@ import java.util.function.Supplier;
  *
  * <p>Scope: the {@code mode} parameter selects the run shape (JCLAW-267).
  * Session mode (default) creates a fresh child Conversation and runs the
- * child there — its history persists independently and renders as a separate
- * row in the operator's sidebar. Inline mode reuses the parent Conversation
+ * child there — its history persists independently, and the parent's chat lists
+ * it under Background. Inline mode reuses the parent Conversation
  * as the child's run target; AgentRunner persists the child's messages back
  * into the parent transcript stamped with the SubagentRun id so the chat UI
  * folds them into a nested-turn collapsible block. Both modes return the
@@ -377,7 +377,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         props.put("mode", Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
                 SchemaKeys.DESCRIPTION,
                 "Spawn mode: \"session\" (default) creates a child Conversation that "
-                        + "renders as a separate row in the operator's sidebar, or "
+                        + "the operator sees under Background in the parent's chat, or "
                         + "\"inline\" to run the child within the parent's conversation "
                         + "as a collapsible nested-turn block. A task fire has no conversation, "
                         + "so there \"inline\" runs as \"session\"."));

@@ -351,7 +351,8 @@ async function testBinding(binding: TelegramBindingSummary) {
 
     <p class="text-xs text-fg-muted mb-6 max-w-2xl">
       Each binding pairs one Telegram bot with one agent and one Telegram user.
-      A bot responds only to messages from its bound user, and each agent can
+      In a private chat, a bot responds only to its bound user. In a group, a custom
+      agent's bot also responds to any member who addresses it. Each agent can
       only back one binding — agent memory is per-agent, so sharing an agent
       across users would leak memories between them.
     </p>

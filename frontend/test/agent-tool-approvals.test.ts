@@ -122,14 +122,13 @@ describe('AgentToolApprovals', () => {
     expect(component.find('[data-testid="api-error"]').text()).toContain('Agent not found')
   })
 
-  it('warns that a grant ignores which channel the agent is reached on', async () => {
-    // The hazard JCLAW-1062 exists for: a grant made while an agent was DM-only keeps
-    // applying after it joins a group, where the prompt was the only guest barrier.
+  it('says that a grant counts on the operator\'s own turns alone', async () => {
     registerEndpoint('/api/agents/10/tool-approvals', () => [{ id: 1, toolName: 'exec' }])
 
     const component = await mountSuspended(AgentToolApprovals, { props: { agentId: 10 } })
     await flushPromises()
 
-    expect(component.text()).toMatch(/no channel dimension/)
+    expect(component.text().replace(/\s+/g, ' ')).toContain('A grant counts on your own turns, on any channel. It never counts when'
+      + ' someone else asks, such as a guest in a group chat.')
   })
 })

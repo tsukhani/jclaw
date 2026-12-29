@@ -223,8 +223,9 @@ async function unpair() {
           <span class="text-sm text-fg-primary">
             Click without asking
             <span class="block text-xs text-fg-muted">
-              For every other agent, a click on anything except a plain link is refused, unless Tool
-              Approvals is set to ask, which sends a confirmation to the agent's Telegram DM.
+              Covers clicks, key presses, drags and file uploads. For every other agent, these are refused
+              on anything except a plain link, unless Tool Approvals is set to ask, which sends a confirmation to
+              the agent's Telegram DM.
             </span>
           </span>
         </label>
@@ -245,7 +246,8 @@ async function unpair() {
             Run page script
             <span class="block text-xs text-fg-muted">
               Lets the main agent run JavaScript in a page with the chrome_script tool. A script can read what the
-              page keeps and act as you, so every call still waits for your approval, which needs Tool Approvals set to ask.
+              page keeps and act as you, so each call asks you first, which needs Tool Approvals set to ask.
+              It stops asking once you answer with Session or Always.
             </span>
           </span>
         </label>
