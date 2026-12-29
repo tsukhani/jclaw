@@ -10,6 +10,7 @@ import services.evals.EvalCapture;
 import services.evals.EvalCase;
 import services.evals.EvalCheck;
 import services.evals.EvalRunner;
+import services.evals.EvalScorer;
 import services.evals.EvalSuite;
 import utils.AppClock;
 import utils.LatencyTrace;
@@ -199,6 +200,44 @@ class EvalCaptureTest extends UnitTest {
         });
 
         assertEquals(2, capture.responses().get("clock").llmCalls());
+    }
+
+    @Test
+    void capturedRecordCarriesWhatTheTurnSpent() {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (_, _, sink, _) -> {
+            sink.appendAssistantMessage(null, DATETIME_CALL, null, null, false);
+            sink.noteToolOutcome("call_1", ToolRegistry.ToolResult.Outcome.DISPATCHED);
+            sink.appendAssistantMessage("It is 11:04.", null,
+                    "{\"prompt\":900,\"completion\":420,\"reasoning\":380,\"durationMs\":5100}", null, false);
+            return "It is 11:04.";
+        });
+
+        var recorded = capture.responses().get("clock");
+        assertEquals(new EvalScorer.Usage(420, 380, 5100), recorded.usage());
+        assertEquals(List.of("datetime"), recorded.toolsAttempted(), "the reply is not a tool call");
+    }
+
+    @Test
+    void aTurnThatReportsNoUsageRecordsNone() {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (_, _, sink, _) -> {
+            sink.appendAssistantMessage("It is 11:04.", null, null, null, false);
+            return "It is 11:04.";
+        });
+
+        assertNull(capture.responses().get("clock").usage(), "unmeasured must not read as zero tokens");
+    }
+
+    @Test
+    void unreadableUsageCostsTheCountNotTheAnswer() {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (_, _, sink, _) -> {
+            sink.appendAssistantMessage("It is 11:04.", null, "{\"prompt\":900}", null, false);
+            return "It is 11:04.";
+        });
+
+        var recorded = capture.responses().get("clock");
+        assertEquals("It is 11:04.", recorded.output());
+        assertNull(recorded.usage());
+        assertNull(recorded.error());
     }
 
     @Test

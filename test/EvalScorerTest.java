@@ -179,7 +179,7 @@ class EvalScorerTest extends UnitTest {
 
     private static EvalScorer.Response callingWithArgs(String tool, String... argJsons) {
         return new EvalScorer.Response("answer", List.of(tool), List.of(tool),
-                Map.of(tool, List.of(argJsons)), Map.of(), 1, null, null, null);
+                Map.of(tool, List.of(argJsons)), Map.of(), 1, null, null, null, null);
     }
 
     private static EvalCheck argsInclude(String tool, String expectedJson) {
@@ -230,7 +230,7 @@ class EvalScorerTest extends UnitTest {
         var failures = EvalScorer.failures(
                 caseWith(argsInclude("datetime", "{\"action\":\"calculate\"}")),
                 new EvalScorer.Response("answer", List.of(), List.of(), Map.of(), Map.of(), 1, null,
-                        null, null));
+                        null, null, null));
 
         assertEquals(1, failures.size(), failures::toString);
         assertTrue(failures.getFirst().contains("recorded no dispatched call"), failures.getFirst());
@@ -240,7 +240,7 @@ class EvalScorerTest extends UnitTest {
 
     private static EvalScorer.Response returning(String tool, String... results) {
         return new EvalScorer.Response("answer", List.of(tool), List.of(tool),
-                Map.of(), Map.of(tool, List.of(results)), 1, null, null, null);
+                Map.of(), Map.of(tool, List.of(results)), 1, null, null, null, null);
     }
 
     private static EvalCheck resultIncludes(String tool, String... needles) {
@@ -499,6 +499,7 @@ class EvalScorerTest extends UnitTest {
         assertEquals(2, recorded.llmCalls());
         assertNull(recorded.turnStartedAt());
         assertNull(recorded.timezone());
+        assertNull(recorded.usage());
         assertEquals(List.of(NO_TURN_TIME), EvalScorer.failures(TELLS_THE_TIME, recorded));
     }
 }

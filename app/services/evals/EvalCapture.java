@@ -361,7 +361,7 @@ public final class EvalCapture {
                     ? turns.run(agent, testCase.input(), sink, null)
                     : sink.withRoundTexts(runSteered(testCase.input(), steer, agent, turns, sink));
             return new EvalScorer.Response(content, sink.toolsCalled(), sink.toolsAttempted(),
-                    sink.toolArgs(), sink.toolResults(), trace.llmCallCount(), null, startedAt, zone);
+                    sink.toolArgs(), sink.toolResults(), trace.llmCallCount(), null, startedAt, zone, sink.usage());
         } catch (Exception e) {
             EventLogger.warn(EVENT_CATEGORY,
                     "Eval case '%s' errored: %s".formatted(testCase.id(), e));
@@ -461,6 +461,7 @@ public final class EvalCapture {
 
         private final List<String> roundTexts = Collections.synchronizedList(new ArrayList<>());
         private final AtomicReference<@Nullable Runnable> onFirstToolCall = new AtomicReference<>();
+        private final AtomicReference<EvalScorer.@Nullable Usage> usage = new AtomicReference<>();
 
         /** Runs {@code hook} once, as the turn's first tool call is recorded, after round one's tools have run. */
         void onFirstToolCall(Runnable hook) {
@@ -486,6 +487,7 @@ public final class EvalCapture {
         public void appendAssistantMessage(@Nullable String content, @Nullable String toolCalls,
                                            @Nullable String usageJson, @Nullable String reasoning,
                                            boolean truncated) {
+            if (usageJson != null) recordUsage(usageJson);
             if (toolCalls == null) return;
             recordToolName(toolCalls);
             var hook = onFirstToolCall.getAndSet(null);
@@ -567,6 +569,22 @@ public final class EvalCapture {
             } catch (RuntimeException e) {
                 EventLogger.warn(EVENT_CATEGORY, "Unparseable tool call in eval capture: " + e);
             }
+        }
+
+        /** Usage we cannot read costs the count, never the case's answer, as with a tool name. */
+        private void recordUsage(String usageJson) {
+            try {
+                var turn = JsonParser.parseString(usageJson).getAsJsonObject();
+                usage.set(new EvalScorer.Usage(turn.get("completion").getAsInt(), turn.get("reasoning").getAsInt(),
+                        turn.get("durationMs").getAsLong()));
+            } catch (RuntimeException e) {
+                EventLogger.warn(EVENT_CATEGORY, "Unreadable usage in eval capture: " + e);
+            }
+        }
+
+        /** What the turn spent, or null when it reported nothing. */
+        EvalScorer.@Nullable Usage usage() {
+            return usage.get();
         }
 
         /** Calls a tool actually ran. */

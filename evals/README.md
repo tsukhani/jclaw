@@ -285,7 +285,8 @@ The runner scores whatever produced the responses; the file is the contract.
       "toolResults": { "web_fetch": ["The transfer lasted 209 days."] },
       "llmCalls": 2,
       "turnStartedAt": "2026-11-11T09:53:20Z",
-      "timezone": "Asia/Singapore"
+      "timezone": "Asia/Singapore",
+      "usage": { "completionTokens": 420, "reasoningTokens": 380, "durationMs": 5100 }
     },
     "cites-the-chunk-it-used": {
       "error": "provider unreachable"
@@ -301,6 +302,11 @@ recordings without it read as answered.
 turn started and the zone its clock block used, which `states_turn_time` checks
 the reply against. Capture writes both; older recordings have neither, still
 load, and fail `states_turn_time` naming the missing time.
+
+`usage` is what the turn spent over all its model calls, with `durationMs` running
+to the full answer, tools included. No check reads it: it is there to compare two
+runs of one suite, such as one model with thinking on and off (JF-1690). It is
+absent when the turn reported none and in older recordings.
 
 ### `toolsCalled` vs `toolsAttempted`
 

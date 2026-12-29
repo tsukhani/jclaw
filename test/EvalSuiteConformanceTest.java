@@ -176,7 +176,7 @@ class EvalSuiteConformanceTest extends UnitTest {
                                                    int llmCalls) {
         var calls = Collections.nCopies(args.size(), "datetime");
         return new EvalScorer.Response(output, calls, calls, Map.of("datetime", args), Map.of("datetime", results),
-                llmCalls, null, TURN_START, ZONE);
+                llmCalls, null, TURN_START, ZONE, null);
     }
 
     @Test

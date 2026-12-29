@@ -32,6 +32,14 @@ import java.util.stream.IntStream;
 public final class EvalScorer {
 
     /**
+     * What a turn spent, summed over its model calls.
+     *
+     * @param completionTokens every token the model wrote, {@code reasoningTokens} included where the provider counts it so
+     * @param durationMs       from the first model call to the full answer, tools included
+     */
+    public record Usage(int completionTokens, int reasoningTokens, long durationMs) {}
+
+    /**
      * What the agent produced for one case: the answer, the tools it reached for in
      * call order, and {@code llmCalls} — the model calls the turn spent (the
      * {@code llm_call_count} segment JCLAW-882 adds), which is what
@@ -58,11 +66,14 @@ public final class EvalScorer {
      * record when the turn started and the zone its clock block used (JF-298), which
      * {@link EvalCheck.Kind#STATES_TURN_TIME} checks the reply against. A recording made
      * before them has neither, and both deserialize to null.
+     *
+     * <p>{@code usage} is what the turn spent, null when the turn reported none and in a recording made before
+     * JF-1690.
      */
     public record Response(String output, List<String> toolsCalled, List<String> toolsAttempted,
                            Map<String, List<String>> toolArgs, Map<String, List<String>> toolResults,
                            int llmCalls, @Nullable String error,
-                           @Nullable String turnStartedAt, @Nullable String timezone) {
+                           @Nullable String turnStartedAt, @Nullable String timezone, @Nullable Usage usage) {
 
         public Response {
             output = output == null ? "" : output;
@@ -79,18 +90,18 @@ public final class EvalScorer {
 
         /** A turn that produced an answer, where every attempted call also ran. */
         public Response(String output, List<String> toolsCalled, int llmCalls) {
-            this(output, toolsCalled, toolsCalled, Map.of(), Map.of(), llmCalls, null, null, null);
+            this(output, toolsCalled, toolsCalled, Map.of(), Map.of(), llmCalls, null, null, null, null);
         }
 
         /** A turn where some attempts were refused: {@code toolsCalled} is the dispatched subset. */
         public Response(String output, List<String> toolsCalled, List<String> toolsAttempted, int llmCalls) {
-            this(output, toolsCalled, toolsAttempted, Map.of(), Map.of(), llmCalls, null, null, null);
+            this(output, toolsCalled, toolsAttempted, Map.of(), Map.of(), llmCalls, null, null, null, null);
         }
 
         /** This response, recorded for a turn that started at {@code startedAt} (an ISO-8601 instant) in {@code zone}. */
         public Response withTurn(String startedAt, String zone) {
             return new Response(output, toolsCalled, toolsAttempted, toolArgs, toolResults, llmCalls, error,
-                    startedAt, zone);
+                    startedAt, zone, usage);
         }
 
         /** Argument JSONs of the dispatched calls to {@code tool}, in call order. */
@@ -105,7 +116,7 @@ public final class EvalScorer {
 
         /** A turn that never produced an answer, and why. */
         public static Response failed(String reason) {
-            return new Response("", List.of(), List.of(), Map.of(), Map.of(), 0, reason, null, null);
+            return new Response("", List.of(), List.of(), Map.of(), Map.of(), 0, reason, null, null, null);
         }
 
         /** Names the model emitted that never reached a tool — invented, or not granted. */
