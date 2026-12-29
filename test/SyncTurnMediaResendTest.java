@@ -493,7 +493,7 @@ class SyncTurnMediaResendTest extends UnitTest {
     /** The note that names the seeded question's document where a turn that can open files finds it. */
     private static String documentPathNote(Long questionId) {
         var path = Tx.run(() -> AttachmentService.workspaceRelativePath(attachmentOf(questionId, MessageAttachment.KIND_FILE)));
-        return "\n[Attached file: media.pdf — in your workspace at \"" + path + "\"]";
+        return "\n" + AttachedFileNoteFixture.attachedFileNote("media.pdf", path);
     }
 
     /** {@code convo} with its agent's audio and transcription switches set as given, in the row and on the turn. */

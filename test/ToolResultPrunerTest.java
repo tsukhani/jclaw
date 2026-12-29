@@ -865,7 +865,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         JPA.em().flush();
         JPA.em().clear();
         Conversation fresh = Conversation.findById(conv.id);
-        var note = "\n[Attached file: notes.txt — in your workspace at \"attachments/notes.txt\"]";
+        var note = "\n" + AttachedFileNoteFixture.attachedFileNote("notes.txt", "attachments/notes.txt");
         var history = hydrated(fresh);
         assertEquals(List.of(Map.of("type", "text", "text", paste + note)), history.get(1).content());
 

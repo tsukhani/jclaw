@@ -180,7 +180,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
 
         var text = fileTurnText(MediaAccess.ALL);
 
-        assertEquals("what's in these?\n[Attached file: doc.pdf — in your workspace at \"" + workspacePath(att) + "\"]", text);
+        assertEquals("what's in these?\n" + AttachedFileNoteFixture.attachedFileNote("doc.pdf", workspacePath(att)), text);
         var named = text.substring(text.indexOf('"') + 1, text.lastIndexOf('"'));
         assertEquals("pdf", Files.readString(AgentService.acquireWorkspacePath(agent.name, named)));
     }
@@ -213,7 +213,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
     void aFileForATurnOfferingAnyOneToolThatOpensFilesKeepsItsPath() throws Exception {
         var att = persistAttachment("doc.pdf", "application/pdf", MessageAttachment.KIND_FILE, new byte[]{'p', 'd', 'f'});
         for (var open : MediaAccess.FILE_TOOLS) {
-            assertEquals("what's in these?\n[Attached file: doc.pdf — in your workspace at \"" + workspacePath(att) + "\"]",
+            assertEquals("what's in these?\n" + AttachedFileNoteFixture.attachedFileNote("doc.pdf", workspacePath(att)),
                     fileTurnText(MediaAccess.forTurn(agent, tools(open))), "only " + open + " offered");
         }
     }

@@ -138,6 +138,9 @@ public final class VisionAudioAssembler {
     /** An attached file's note for an agent with no tool that can open it (JF-1162), in place of its workspace path. */
     private static final String FILE_NOT_OPENED = "[Attached file: %s — you have no tool that can open files, so you "
             + "cannot read it; tell the sender you cannot open files rather than asking for it again]";
+    /** Closes an attached file's note: with the path alone, some models made up what the file says (JF-1680). */
+    private static final String FILE_NOT_SEEN = ". You have not seen what is in it: open it with a tool before you "
+            + "answer about it, or say that you have not opened it.]";
     private static final String VIDEO_UNINTERPRETED = "[A video was attached but could not be interpreted. To handle "
             + "videos, pick a video- or image-capable model, set a dedicated video model in Settings → Video "
             + "Interpretation, or enable Image Captioning.]";
@@ -574,7 +577,7 @@ public final class VisionAudioAssembler {
                     .append(a.originalFilename)
                     .append(" — in your workspace at \"")
                     .append(AttachmentService.workspaceRelativePath(a))
-                    .append("\"]");
+                    .append('"').append(FILE_NOT_SEEN);
         }
         return fileNotes.toString();
     }

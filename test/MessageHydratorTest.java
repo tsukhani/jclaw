@@ -145,7 +145,7 @@ class MessageHydratorTest extends TransactionalUnitTest {
         onlyExecOpensFiles();
 
         assertEquals(List.of(Map.of("type", "text", "text",
-                "read this\n[Attached file: terms.pdf — in your workspace at \"attachments/" + att.uuid + ".pdf\"]")), hydratedUserContent(conv));
+                "read this\n" + AttachedFileNoteFixture.attachedFileNote("terms.pdf", "attachments/" + att.uuid + ".pdf"))), hydratedUserContent(conv));
     }
 
     @Test
@@ -158,7 +158,7 @@ class MessageHydratorTest extends TransactionalUnitTest {
         var user = MessageHydrator.buildMessages("SP", Conversation.<Conversation>findById(conv.id)).messages().get(1);
 
         assertEquals(List.of(Map.of("type", "text", "text",
-                "read this\n[Attached file: terms.pdf — in your workspace at \"attachments/" + att.uuid + ".pdf\"]")), user.content());
+                "read this\n" + AttachedFileNoteFixture.attachedFileNote("terms.pdf", "attachments/" + att.uuid + ".pdf"))), user.content());
     }
 
     /** {@code exec} is the agent's one tool that opens files, which a guest's turn is never offered. */

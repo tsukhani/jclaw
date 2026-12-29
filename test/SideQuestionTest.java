@@ -204,7 +204,7 @@ class SideQuestionTest extends UnitTest {
 
         assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, btw(convo, ASK).responseText());
         assertFalse(requests.getFirst().has("tools"), "no tool is offered: " + requests.getFirst());
-        assertEquals(CONTRACT_QUESTION + "\n[Attached file: terms.pdf — in your workspace at \"" + upload.document() + "\"]"
+        assertEquals(CONTRACT_QUESTION + "\n" + AttachedFileNoteFixture.attachedFileNote("terms.pdf", upload.document())
                 + captionBlock(upload.picture()), firstUserText(requests.getFirst()));
     }
 
@@ -217,7 +217,7 @@ class SideQuestionTest extends UnitTest {
 
         onTelegram(convo, "/btw " + ASK);
 
-        assertEquals(CONTRACT_QUESTION + "\n[Attached file: terms.pdf — in your workspace at \"" + upload.document() + "\"]"
+        assertEquals(CONTRACT_QUESTION + "\n" + AttachedFileNoteFixture.attachedFileNote("terms.pdf", upload.document())
                 + captionBlock(upload.picture()), firstUserText(requests.getFirst()));
     }
 
