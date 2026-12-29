@@ -7,6 +7,7 @@ import models.DatabaseFileSample;
 import models.DatabaseTableSample;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,6 +17,7 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
 import services.Tx;
+import services.UpgradeService;
 import tools.PlaywrightBrowserTool;
 import utils.AppClock;
 
@@ -72,6 +74,8 @@ class DatabaseCardReadoutBrowserTest extends FunctionalTest {
 
     @BeforeEach
     void seed() {
+        // The page asks for the newest release as it loads, which would go to GitHub.
+        UpgradeService.latestVersionForTest = "1.0.0";
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword(PASSWORD);
         var today = LocalDate.now(AppClock.clock());
@@ -82,6 +86,11 @@ class DatabaseCardReadoutBrowserTest extends FunctionalTest {
             seedSample(today, 560 * MB, 425 * MB, 253 * MB);
             return null;
         });
+    }
+
+    @AfterEach
+    void askGitHubAgain() {
+        UpgradeService.latestVersionForTest = null;
     }
 
     @Test
