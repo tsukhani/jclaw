@@ -10,6 +10,9 @@ const CACHE_KEY = 'jclaw-github-stars'
 // once every six hours keeps a long-lived browser tab nowhere near that ceiling
 // while a vanity count stays fresh enough to be worth showing.
 const TTL_MS = 6 * 60 * 60 * 1000
+const FAILED_KEY = 'jclaw-github-stars-failed'
+// A spent limit refuses for up to an hour, and the browser logs each refusal as a console error.
+const RETRY_AFTER_MS = 30 * 60 * 1000
 
 interface CachedStars {
   count: number
@@ -32,11 +35,30 @@ function readCache(): CachedStars | null {
   }
 }
 
+function failedRecently(): boolean {
+  try {
+    return Date.now() - Number(localStorage.getItem(FAILED_KEY)) < RETRY_AFTER_MS
+  }
+  catch {
+    return false
+  }
+}
+
+function rememberFailure() {
+  try {
+    localStorage.setItem(FAILED_KEY, String(Date.now()))
+  }
+  catch {
+    // Private-mode localStorage throws, so the next load asks again.
+  }
+}
+
 onMounted(async () => {
   const cached = readCache()
   // Paint the cached count first so the pill doesn't visibly resize mid-load.
   if (cached) stars.value = cached.count
   if (cached && Date.now() - cached.at < TTL_MS) return
+  if (failedRecently()) return
 
   try {
     const repo = await $fetch<{ stargazers_count: number }>(`https://api.github.com/repos/${REPO}`)
@@ -47,6 +69,7 @@ onMounted(async () => {
     // Air-gapped install, offline laptop, or a rate-limited IP. The link is the
     // point; the count is decoration, so degrade to an icon-only pill instead
     // of surfacing an error the operator can do nothing about.
+    rememberFailure()
   }
 })
 

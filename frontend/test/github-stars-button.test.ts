@@ -1,10 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { mountSuspended, mockNuxtImport } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import GithubStarsButton from '~/components/GithubStarsButton.vue'
 
 const REPO_API = 'https://api.github.com/repos/tsukhani/jclaw'
 const CACHE_KEY = 'jclaw-github-stars'
+const FAILED_KEY = 'jclaw-github-stars-failed'
+const MINUTE_MS = 60 * 1000
 const PAST_TTL_MS = 7 * 60 * 60 * 1000
 
 // $fetch is auto-imported from #build/fetch.mjs, so it's a module binding —
@@ -22,6 +24,10 @@ async function mount() {
 function cache(count: number, ageMs: number) {
   localStorage.setItem(CACHE_KEY, JSON.stringify({ count, at: Date.now() - ageMs }))
 }
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 beforeEach(() => {
   localStorage.clear()
@@ -89,6 +95,44 @@ describe('GithubStarsButton', () => {
     fetchMock.mockRejectedValue(new Error('rate limited'))
 
     expect((await mount()).text()).toContain('3.3k')
+  })
+
+  it('asks GitHub once, not on every page load, while it refuses', async () => {
+    fetchMock.mockRejectedValue(new Error('rate limited'))
+    await mount()
+    const c = await mount()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(c.find('a').attributes('aria-label')).toBe('JClaw on GitHub')
+  })
+
+  it.each([
+    [29, 0],
+    [31, 1],
+  ])('%i minutes after a failure, makes %i requests', async (minutes, requests) => {
+    localStorage.setItem(FAILED_KEY, String(Date.now() - minutes * MINUTE_MS))
+    await mount()
+    expect(fetchMock).toHaveBeenCalledTimes(requests)
+  })
+
+  it('shows an old count without asking again soon after a failure', async () => {
+    cache(3300, PAST_TTL_MS)
+    fetchMock.mockRejectedValue(new Error('rate limited'))
+    await mount()
+
+    expect((await mount()).text()).toContain('3.3k')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the link when neither GitHub nor the browser storage answers', async () => {
+    const denied = () => {
+      throw new Error('denied')
+    }
+    fetchMock.mockRejectedValue(new Error('offline'))
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(denied)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(denied)
+
+    expect((await mount()).find('a').attributes('aria-label')).toBe('JClaw on GitHub')
   })
 
   it('ignores a corrupted cache entry and refetches', async () => {

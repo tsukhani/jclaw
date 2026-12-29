@@ -64,6 +64,9 @@ public final class UpgradeService {
      * want a fresh answer get one via {@code refresh=true}.
      */
     private static final Duration CHECK_TTL = Duration.ofHours(1);
+    // Every page load asks for the check. Unremembered, a refusal by GitHub's rate limit logged a warning on each, and a
+    // network that drops the packets cost each TIMEOUT_SECONDS.
+    private static final Duration RETRY_AFTER = Duration.ofMinutes(30);
 
     /**
      * The only shape a release version may have. The pinned {@code tsukhani/jclaw}
@@ -94,6 +97,7 @@ public final class UpgradeService {
     private record CachedRelease(LatestRelease release, Instant at) {}
 
     private static volatile @Nullable CachedRelease cachedRelease;
+    private static volatile @Nullable Instant checkFailedAt;
 
     /**
      * @param command        argv handed to {@link ProcessBuilder}
@@ -208,7 +212,8 @@ public final class UpgradeService {
 
     /**
      * Newest published release with its notes, or null when GitHub could not be
-     * reached. Cached for {@link #CHECK_TTL}.
+     * reached. Cached for {@link #CHECK_TTL}, and a check that failed for
+     * {@link #RETRY_AFTER}.
      *
      * @param refresh bypass the cache for an operator-initiated re-check
      */
@@ -216,19 +221,33 @@ public final class UpgradeService {
         if (latestVersionForTest != null) return new LatestRelease(latestVersionForTest, latestNotesForTest);
 
         var cached = cachedRelease;
-        if (!refresh && cached != null && Duration.between(cached.at(), AppClock.now()).compareTo(CHECK_TTL) < 0) {
-            return cached.release();
+        if (!refresh && cached != null && isWithin(CHECK_TTL, cached.at())) return cached.release();
+        var failedAt = checkFailedAt;
+        if (!refresh && failedAt != null && isWithin(RETRY_AFTER, failedAt)) {
+            return cached != null ? cached.release() : null;
         }
         try {
             var release = fetchLatestRelease();
             cachedRelease = new CachedRelease(release, AppClock.now());
+            checkFailedAt = null;
             return release;
         } catch (IOException | RuntimeException e) {
+            checkFailedAt = AppClock.now();
             EventLogger.warn(CATEGORY, "Could not check for a newer release: " + e.getMessage());
             // Serve a stale answer rather than none — an hour-old version number
             // is still more useful to the operator than an empty panel.
             return cached != null ? cached.release() : null;
         }
+    }
+
+    private static boolean isWithin(Duration window, Instant since) {
+        return Duration.between(since, AppClock.now()).compareTo(window) < 0;
+    }
+
+    /** Test seam: what the release check remembers, forgotten, as at a start. */
+    public static void forgetReleaseCheckForTest() {
+        cachedRelease = null;
+        checkFailedAt = null;
     }
 
     private static LatestRelease fetchLatestRelease() throws IOException {
@@ -351,19 +370,28 @@ public final class UpgradeService {
         }
 
         var target = targetVersion;
-        if (target == null || target.isBlank()) {
-            target = latestVersion(false);
-            if (target == null) {
-                throw new IllegalStateException(
-                        "Cannot upgrade: could not reach GitHub to resolve the latest release.");
-            }
-            if (!isNewer(target, currentVersion())) {
-                throw new IllegalStateException("Cannot upgrade: already running the latest release ("
-                        + currentVersion() + ").");
-            }
-        }
+        if (target == null || target.isBlank()) target = newestTarget();
 
         return handOff(plan(target));
+    }
+
+    /**
+     * The release {@link #requestUpgrade} installs when asked for none by name. Public because a source checkout, where
+     * the tests run, is refused before it.
+     *
+     * @throws IllegalStateException if GitHub cannot be reached, or if there is no newer release
+     */
+    public static String newestTarget() {
+        // With no release found yet, a remembered failure would refuse the operator's upgrade without asking GitHub.
+        var target = latestVersion(cachedRelease == null);
+        if (target == null) {
+            throw new IllegalStateException("Cannot upgrade: could not reach GitHub to resolve the latest release.");
+        }
+        if (!isNewer(target, currentVersion())) {
+            throw new IllegalStateException("Cannot upgrade: already running the latest release ("
+                    + currentVersion() + ").");
+        }
+        return target;
     }
 
     /**

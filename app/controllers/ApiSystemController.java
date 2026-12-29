@@ -226,7 +226,7 @@ public class ApiSystemController extends Controller {
         var current = UpgradeService.currentVersion();
         // Resolved even when this install cannot upgrade itself: without it the panel
         // can only recite a git-pull/docker instruction, including on a checkout that
-        // is already current. The hour-long cache bounds this to one GitHub call/hour.
+        // is already current. The service's cache bounds this to one GitHub call an hour, two while GitHub fails.
         var release = UpgradeService.latestRelease(Boolean.TRUE.equals(refresh));
         var latest = release == null ? null : release.version();
 
