@@ -1490,9 +1490,9 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                 .min(Map.Entry.comparingByKey());
         assumeTrue(shared.isPresent(), "JClaw's environment holds no loader variable to share");
         ConfigService.set("shell.allowlist", "printenv");
-        var fenced = run(main(), "printenv " + shared.get().getKey());
+        var fenced = run(main(), "printenv " + shared.orElseThrow().getKey());
         assertEquals(0, fenced.get("exitCode").getAsInt(), fenced.toString());
-        assertEquals(List.of(shared.get().getValue()), fenced.get("output").getAsString().lines().toList(),
+        assertEquals(List.of(shared.orElseThrow().getValue()), fenced.get("output").getAsString().lines().toList(),
                 fenced.toString());
     }
 

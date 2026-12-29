@@ -760,8 +760,8 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
     private static Map<?, ?> firstPartOfType(List<?> parts, String type) {
         return parts.stream()
                 .filter(p -> p instanceof Map<?, ?> map && type.equals(map.get("type")))
-                .map(p -> (Map<?, ?>) p)
                 .findFirst()
+                .map(p -> (Map<?, ?>) p)
                 .orElse(null);
     }
 }

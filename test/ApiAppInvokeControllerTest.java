@@ -191,7 +191,7 @@ class ApiAppInvokeControllerTest extends FunctionalTest {
     void invokeAcceptsFileUploadAndAttachesItToTheRun() throws IOException {
         // 765a: a file upload of any type is staged via the shared path and reaches the
         // agent run — it lands as a persisted attachment on the app conversation.
-        var tmp = File.createTempFile("jclaw-inv-upload-", ".txt");
+        var tmp = Files.createTempFile("jclaw-inv-upload-", ".txt").toFile();
         tmp.deleteOnExit();
         Files.writeString(tmp.toPath(), "the RFP contents");
 

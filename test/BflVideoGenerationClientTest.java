@@ -72,7 +72,7 @@ class BflVideoGenerationClientTest extends UnitTest {
 
     @Test
     void submitPostsATextToVideoTaskAndReturnsItsPollingUrl() throws IOException {
-        answers.add("{\"id\":\"task-1\",\"polling_url\":\"" + POLLING_URL + "\"}");
+        answers.addLast("{\"id\":\"task-1\",\"polling_url\":\"" + POLLING_URL + "\"}");
 
         var id = new BflVideoGenerationClient(canned())
                 .submit(new VideoGenRequest("a fox in the snow", null, 8, "9:16", 24));
@@ -92,8 +92,8 @@ class BflVideoGenerationClientTest extends UnitTest {
 
     @Test
     void submitClampsTheDurationAndLeavesAnUnsupportedAspectToAuto() throws IOException {
-        answers.add("{\"id\":\"a\",\"polling_url\":\"" + POLLING_URL + "\"}");
-        answers.add("{\"id\":\"b\",\"polling_url\":\"" + POLLING_URL + "\"}");
+        answers.addLast("{\"id\":\"a\",\"polling_url\":\"" + POLLING_URL + "\"}");
+        answers.addLast("{\"id\":\"b\",\"polling_url\":\"" + POLLING_URL + "\"}");
         var client = new BflVideoGenerationClient(canned());
 
         client.submit(new VideoGenRequest("short", null, 2, "5:4", null));
@@ -108,7 +108,7 @@ class BflVideoGenerationClientTest extends UnitTest {
     @Test
     void submitUsesTheConfiguredModel() {
         ConfigService.set("videogen.bfl.model", "flux-3-video-fast");
-        answers.add("{\"id\":\"task-1\",\"polling_url\":\"" + POLLING_URL + "\"}");
+        answers.addLast("{\"id\":\"task-1\",\"polling_url\":\"" + POLLING_URL + "\"}");
 
         new BflVideoGenerationClient(canned()).submit(new VideoGenRequest("a fox", null, null, null, null));
 
@@ -118,7 +118,7 @@ class BflVideoGenerationClientTest extends UnitTest {
     @Test
     void anUnaskedLengthIsTheShortestClipNotBflsAuto() throws IOException {
         // BFL bills per second, and auto may choose up to 20 s for a clip nobody asked to be long.
-        answers.add("{\"id\":\"task-1\",\"polling_url\":\"" + POLLING_URL + "\"}");
+        answers.addLast("{\"id\":\"task-1\",\"polling_url\":\"" + POLLING_URL + "\"}");
 
         new BflVideoGenerationClient(canned()).submit(new VideoGenRequest("a fox", null, null, null, null));
 
@@ -129,8 +129,8 @@ class BflVideoGenerationClientTest extends UnitTest {
 
     @Test
     void submitSurfacesAnHttpError() {
-        codes.add(402);
-        answers.add("insufficient credits");
+        codes.addLast(402);
+        answers.addLast("insufficient credits");
         var client = new BflVideoGenerationClient(canned());
         var request = new VideoGenRequest("a fox", null, null, null, null);
 
@@ -140,7 +140,7 @@ class BflVideoGenerationClientTest extends UnitTest {
 
     @Test
     void pollReadyReturnsTheSampleUrl() {
-        answers.add("{\"id\":\"task-1\",\"status\":\"Ready\",\"result\":{\"sample\":\"http://127.0.0.1:1/clip.mp4\"}}");
+        answers.addLast("{\"id\":\"task-1\",\"status\":\"Ready\",\"result\":{\"sample\":\"http://127.0.0.1:1/clip.mp4\"}}");
 
         var r = new BflVideoGenerationClient(canned()).poll(POLLING_URL);
 
@@ -152,7 +152,7 @@ class BflVideoGenerationClientTest extends UnitTest {
 
     @Test
     void pollWhileGeneratingIsRunning() {
-        answers.add("{\"id\":\"task-1\",\"status\":\"Generating\",\"progress\":0.4}");
+        answers.addLast("{\"id\":\"task-1\",\"status\":\"Generating\",\"progress\":0.4}");
 
         var r = new BflVideoGenerationClient(canned()).poll(POLLING_URL);
 
@@ -162,7 +162,7 @@ class BflVideoGenerationClientTest extends UnitTest {
 
     @Test
     void pollModeratedIsAFailedGenerationNotAThrow() {
-        answers.add("{\"id\":\"task-1\",\"status\":\"Content Moderated\"}");
+        answers.addLast("{\"id\":\"task-1\",\"status\":\"Content Moderated\"}");
 
         var r = new BflVideoGenerationClient(canned()).poll(POLLING_URL);
 
@@ -172,7 +172,7 @@ class BflVideoGenerationClientTest extends UnitTest {
 
     @Test
     void pollReadyWithoutASampleIsFailed() {
-        answers.add("{\"id\":\"task-1\",\"status\":\"Ready\",\"result\":{}}");
+        answers.addLast("{\"id\":\"task-1\",\"status\":\"Ready\",\"result\":{}}");
 
         var r = new BflVideoGenerationClient(canned()).poll(POLLING_URL);
 

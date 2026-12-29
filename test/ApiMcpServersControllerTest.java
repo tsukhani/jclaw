@@ -2642,8 +2642,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 () -> new ShellExecTool().execute(args.toString(), Agent.findByName(agent)))));
         return AwaitFixture.await().alias(command + " starting sleep " + seconds).atMost(Duration.ofSeconds(10))
                 .until(() -> ProcessHandle.allProcesses()
-                        .filter(h -> h.info().command().map(c -> c.endsWith("/sleep")).orElse(false)
-                                && h.info().arguments().map(a -> List.of(a).equals(List.of(seconds))).orElse(false))
+                        .filter(h -> h.info().command().filter(c -> c.endsWith("/sleep")).isPresent()
+                                && h.info().arguments().filter(a -> List.of(a).equals(List.of(seconds))).isPresent())
                         .findFirst(), Optional::isPresent)
                 .orElseThrow();
     }

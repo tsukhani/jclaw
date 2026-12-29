@@ -42,7 +42,7 @@ class ResetCommandContractTest extends UnitTest {
     private static String script() throws Exception {
         var file = new File(Play.applicationPath, "jclaw.sh");
         assertTrue(file.isFile(), "missing launcher: " + file);
-        return Files.readString(file.toPath(), StandardCharsets.UTF_8);
+        return Files.readString(file.toPath());
     }
 
     private static String shippedUrl() throws Exception {

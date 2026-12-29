@@ -1542,7 +1542,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         var current = ConversationService.findOrCreate(agent, "web", "admin");
         var result = Commands.handle("/help", agent, "web", "admin", current);
         assertTrue(result.isPresent());
-        assertEquals(Commands.Command.HELP, result.get().command());
+        assertEquals(Commands.Command.HELP, result.orElseThrow().command());
     }
 
     // --- private static helpers (reflection access) ---
@@ -1713,8 +1713,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void usageWithNoConversationSaysNothingIsUsedYet() {
         var result = Commands.handle("/usage", agent, "web", "admin", null);
         assertTrue(result.isPresent());
-        assertEquals(Commands.Command.USAGE, result.get().command());
-        assertEquals("Nothing used yet. Send a message first.", result.get().responseText());
+        assertEquals(Commands.Command.USAGE, result.orElseThrow().command());
+        assertEquals("Nothing used yet. Send a message first.", result.orElseThrow().responseText());
     }
 
     @Test
@@ -1731,7 +1731,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         });
         var result = Commands.handle("/usage", agent, "web", "admin", conv);
         assertTrue(result.isPresent());
-        var text = result.get().responseText();
+        var text = result.orElseThrow().responseText();
         assertTrue(text.contains("Input:"), "input line present: " + text);
         assertTrue(text.contains("Output:"), "output line present: " + text);
         assertTrue(text.contains("Total:"), "total line present: " + text);
@@ -1744,8 +1744,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void modelSwitchWithNoConversationReturnsFallback() {
         var result = Commands.handle("/model openrouter/gpt-4.1", agent, "web", "admin", null);
         assertTrue(result.isPresent());
-        assertTrue(result.get().responseText().contains("No active conversation"),
-                "got: " + result.get().responseText());
+        assertTrue(result.orElseThrow().responseText().contains("No active conversation"),
+                "got: " + result.orElseThrow().responseText());
     }
 
     /**
@@ -1767,8 +1767,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
         var conv = ConversationService.findOrCreate(agent, "web", "admin");
         var result = Commands.handle("/model " + arg, agent, "web", "admin", conv);
         assertTrue(result.isPresent());
-        assertTrue(result.get().responseText().contains("Unrecognized model format"),
-                "got: " + result.get().responseText());
+        assertTrue(result.orElseThrow().responseText().contains("Unrecognized model format"),
+                "got: " + result.orElseThrow().responseText());
     }
 
     // --- performModelReset branches ---
@@ -1783,7 +1783,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // No override set — fresh conversation.
         var result = Commands.handle("/model reset", agent, "web", "admin", conv);
         assertTrue(result.isPresent());
-        var text = result.get().responseText();
+        var text = result.orElseThrow().responseText();
         assertTrue(text.contains("no override"), "got: " + text);
         assertTrue(text.contains(agent.modelProvider), "must echo agent provider: " + text);
         assertTrue(text.contains(agent.modelId), "must echo agent model: " + text);
@@ -1793,8 +1793,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void modelResetWithNoActiveConversationReturnsFallback() {
         var result = Commands.handle("/model reset", agent, "web", "admin", null);
         assertTrue(result.isPresent());
-        assertTrue(result.get().responseText().contains("No active conversation"),
-                "got: " + result.get().responseText());
+        assertTrue(result.orElseThrow().responseText().contains("No active conversation"),
+                "got: " + result.orElseThrow().responseText());
     }
 
     // --- formatHistoryMessage + truncateContent branches ---
@@ -1870,9 +1870,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void stopReturnsFallbackWhenNoConversation() {
         var result = Commands.handle("/stop", agent, "web", "admin", null);
         assertTrue(result.isPresent());
-        assertEquals(Commands.Command.STOP, result.get().command());
-        assertTrue(result.get().responseText().contains("No active conversation"),
-                "got: " + result.get().responseText());
+        assertEquals(Commands.Command.STOP, result.orElseThrow().command());
+        assertTrue(result.orElseThrow().responseText().contains("No active conversation"),
+                "got: " + result.orElseThrow().responseText());
     }
 
     @Test
@@ -1881,8 +1881,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
         var conv = ConversationService.findOrCreate(agent, "web", "admin");
         var result = Commands.handle("/stop", agent, "web", "admin", conv);
         assertTrue(result.isPresent());
-        assertTrue(result.get().responseText().contains("Nothing to stop"),
-                "got: " + result.get().responseText());
+        assertTrue(result.orElseThrow().responseText().contains("Nothing to stop"),
+                "got: " + result.orElseThrow().responseText());
     }
 
     // --- renderThinkingSelection branches ---

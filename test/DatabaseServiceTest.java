@@ -52,7 +52,7 @@ class DatabaseServiceTest extends UnitTest {
         DatabaseService.dataDirForTest = data;
         DatabaseService.backupsDirForTest = Files.createDirectories(tmp.resolve("backups"));
         var queue = new ArrayDeque<>(List.of(copies));
-        DatabaseService.setOnlineCopyForTest(zip -> Files.copy(queue.remove(), zip));
+        DatabaseService.setOnlineCopyForTest(zip -> Files.copy(queue.removeFirst(), zip));
         return DatabaseService.backupsDirForTest;
     }
 

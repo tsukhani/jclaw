@@ -102,7 +102,7 @@ class SpaBuildInputsConformanceTest extends UnitTest {
                 while (m.find()) {
                     // Vite query suffixes (?raw, ?url) are not part of the path on disk.
                     var specifier = m.group(1).split("\\?", 2)[0];
-                    var resolved = file.getParent().resolve(specifier).normalize();
+                    var resolved = file.resolveSibling(specifier).normalize();
                     if (!resolved.startsWith(frontend)) {
                         escaping.add(resolved);
                     }

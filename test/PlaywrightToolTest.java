@@ -156,7 +156,7 @@ class PlaywrightToolTest extends TransactionalUnitTest {
                 .filter(c -> "browser".equals(c.toolName))
                 .findFirst();
         assertTrue(browserConfig.isPresent());
-        assertFalse(browserConfig.get().enabled);
+        assertFalse(browserConfig.orElseThrow().enabled);
 
         // Cleanup
         deleteDir(AgentService.workspacePath("non-main-agent"));
@@ -1291,7 +1291,7 @@ class PlaywrightToolTest extends TransactionalUnitTest {
                 var result = executeAt(tool, origin, navigateTo(origin + "/rtc"));
                 assertTrue(result.startsWith("Page: rtc"), "the page loaded, so the silence below means something: " + result);
                 // Generous against the control: the flag either stops the UDP or it does not.
-                var window = (int) Math.min(15_000, Math.max(5_000, controlMs * 5));
+                var window = Math.clamp(controlMs * 5, 5_000, 15_000);
                 assertEquals(-1, datagramWithin(udp, window),
                         "no UDP leaves the screened browser; the control took " + controlMs + " ms");
             } finally {

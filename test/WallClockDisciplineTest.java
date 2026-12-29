@@ -11,7 +11,6 @@ import utils.AppClock;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -47,7 +46,7 @@ class WallClockDisciplineTest extends UnitTest {
     private static final int FROZEN_INTERVAL_FILES = 17;
 
     private static JavaClasses importAppClasses() {
-        Path mainClasses = Paths.get("build/classes/java/main");
+        var mainClasses = Path.of("build/classes/java/main");
         if (!Files.isDirectory(mainClasses)) {
             throw new IllegalStateException("WallClockDisciplineTest: " + mainClasses.toAbsolutePath()
                     + " not found — it is populated by :compileJava (a :test dependency); "

@@ -207,8 +207,8 @@ class RestartProgressScriptTest extends UnitTest {
         for (var job : lines(tmp.resolve("narrator-jobs"))) {
             var narrator = ProcessHandle.of(Long.parseLong(job));
             if (narrator.isPresent()) {
-                narrator.get().destroyForcibly();
-                narrator.get().onExit().get(10, TimeUnit.SECONDS);
+                narrator.orElseThrow().destroyForcibly();
+                narrator.orElseThrow().onExit().get(10, TimeUnit.SECONDS);
             }
         }
     }
@@ -714,7 +714,7 @@ class RestartProgressScriptTest extends UnitTest {
         var run = harness(Map.of("JCLAW_AOT", "off"), false, "do_start_prod");
         assertEquals(0, run.exit(), run.out());
         assertTrue(run.out().contains("==> Stopping the restart progress server a failed restart left running (pid: " + lingering + ")"), run.out());
-        assertFalse(ProcessHandle.of(lingering).map(ProcessHandle::isAlive).orElse(false));
+        assertFalse(ProcessHandle.of(lingering).filter(ProcessHandle::isAlive).isPresent());
         assertTrue(calls().contains("port free at start"));
     }
 
@@ -751,7 +751,7 @@ class RestartProgressScriptTest extends UnitTest {
         var run = harness(Map.of(), false, "do_stop_prod");
         assertEquals(0, run.exit(), run.out());
         assertTrue(run.out().contains("==> Stopping the restart progress server a failed restart left running (pid: " + lingering + ")"), run.out());
-        assertFalse(ProcessHandle.of(lingering).map(ProcessHandle::isAlive).orElse(false));
+        assertFalse(ProcessHandle.of(lingering).filter(ProcessHandle::isAlive).isPresent());
         assertFalse(Files.exists(pidFile));
     }
 
@@ -771,7 +771,7 @@ class RestartProgressScriptTest extends UnitTest {
         assertEquals(0, run.exit(), run.out());
         assertEquals("==> Stopping the restart progress server a failed restart left running (pid: " + narrator.pid() + ")\n",
                 run.out());
-        assertFalse(ProcessHandle.of(narrator.pid()).map(ProcessHandle::isAlive).orElse(false),
+        assertFalse(ProcessHandle.of(narrator.pid()).filter(ProcessHandle::isAlive).isPresent(),
                 "the reap returned while the narrator was still exiting");
         assertFalse(Files.exists(pidFile));
     }

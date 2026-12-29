@@ -367,8 +367,7 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
 
     private static Stream<ProcessHandle> matching(int port, String cacheDir) {
         return ProcessHandle.allProcesses().filter(h -> h.info().arguments()
-                .map(args -> LocalSidecarDaemon.argvIdentifiesSidecar(args, port, cacheDir))
-                .orElse(false));
+                .filter(args -> LocalSidecarDaemon.argvIdentifiesSidecar(args, port, cacheDir)).isPresent());
     }
 
     /** JCLAW-990 AC1: an ownerless sidecar squatting the port is reaped, along with the

@@ -32,7 +32,7 @@ class TranscribeWorkerContractTest extends UnitTest {
         assertEquals(0, proc.exitValue(), "transcribe.py probe failed: " + stdout);
         var answer = stdout.lines().filter(l -> l.startsWith(MARKER)).reduce((_, b) -> b);
         assertTrue(answer.isPresent(), "transcribe.py probe printed no answer: " + stdout);
-        return JsonParser.parseString(answer.get().substring(MARKER.length())).getAsJsonObject();
+        return JsonParser.parseString(answer.orElseThrow().substring(MARKER.length())).getAsJsonObject();
     }
 
     private static List<String> strings(JsonObject out, String field) {

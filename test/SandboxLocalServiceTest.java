@@ -241,7 +241,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
             var runtime = List.of(Path.of("/run/user/" + uid), Path.of("/run")).stream()
                     .filter(dir -> Files.isDirectory(dir) && Files.isWritable(dir)).findFirst();
             assumeTrue(runtime.isPresent(), "no folder under /run that this user can put a socket in");
-            out.add(scratchDir(runtime.get(), "jf302-").resolve("docker.sock"));
+            out.add(scratchDir(runtime.orElseThrow(), "jf302-").resolve("docker.sock"));
         }
         out.add(scratchDir(home, "jclaw-jf302-").resolve("docker.sock"));
         return out;

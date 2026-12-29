@@ -803,8 +803,8 @@ class DangerousActionGateTest extends UnitTest {
     private String promptTextFor(String approvalId) {
         return server.requests().stream()
                 .filter(r -> r.method().equalsIgnoreCase("sendMessage") && r.body().contains(approvalId))
-                .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
                 .findFirst()
+                .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
                 .orElseThrow();
     }
 

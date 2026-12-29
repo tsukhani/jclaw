@@ -323,8 +323,8 @@ class ScannerDependencyInjectionTest extends UnitTest {
         // The registry seeds exactly that value, so the two paths agree.
         var seededEnabled = ScannerRegistry.defaultConfig().stream()
                 .filter(c -> c.key().equals("scanner.virustotal.enabled"))
-                .map(ScannerRegistry.ConfigDefault::value)
-                .findFirst().orElseThrow();
+                .findFirst()
+                .map(ScannerRegistry.ConfigDefault::value).orElseThrow();
         assertEquals("false", seededEnabled,
                 "registry must seed enabled=false to match the runtime fallback");
 

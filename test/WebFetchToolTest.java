@@ -139,13 +139,13 @@ class WebFetchToolTest extends UnitTest {
         private final Deque<Object> entries = new ArrayDeque<>();
         final List<Request> requests = new ArrayList<>();
 
-        void enqueue(Response.Builder b) { entries.add(b); }
-        void enqueueThrow(IOException e) { entries.add(e); }
+        void enqueue(Response.Builder b) { entries.addLast(b); }
+        void enqueueThrow(IOException e) { entries.addLast(e); }
 
         @Override
         public Response intercept(Chain chain) throws IOException {
             requests.add(chain.request());
-            var entry = entries.poll();
+            var entry = entries.pollFirst();
             if (entry == null) {
                 throw new IOException("no response enqueued for " + chain.request().url());
             }
@@ -433,11 +433,11 @@ class WebFetchToolTest extends UnitTest {
         var body = new StringBuilder("<html><head><title>The Title</title></head><body>");
         body.append("<nav>Home About Contact NAVLINK</nav>");
         body.append("<article><h2>The Headline</h2>");
-        body.append("<p>").append("Meaningful opening prose about the subject. ".repeat(8)).append("</p>");
+        body.append("<p>").repeat("Meaningful opening prose about the subject. ", 8).append("</p>");
         body.append("<p>See the <a href=\"https://example.com/x\">example link</a> for details. ")
-            .append("Additional explanatory sentence to bulk up the article body. ".repeat(6)).append("</p>");
+                .repeat("Additional explanatory sentence to bulk up the article body. ", 6).append("</p>");
         body.append("<ul><li>Alpha bullet item</li><li>Beta bullet item</li></ul>");
-        body.append("<p>").append("Closing paragraph that keeps the article substantial. ".repeat(8)).append("</p>");
+        body.append("<p>").repeat("Closing paragraph that keeps the article substantial. ", 8).append("</p>");
         body.append("</article><footer>FOOTERJUNK 2026</footer></body></html>");
 
         queue.enqueue(okHtml(body.toString()));
@@ -533,7 +533,7 @@ class WebFetchToolTest extends UnitTest {
                 + "carries the content, commas separate its clauses, and the surrounding page adds little that a "
                 + "reader came for; it keeps the prose and drops the rest.</p>";
         var html = new StringBuilder("<html><head><title>Article</title></head><body><article><h1>Heading</h1>");
-        html.append(paragraph.repeat(8)).append("</article>");
+        html.repeat(paragraph, 8).append("</article>");
         IntStream.range(0, 6).forEach(i -> html.append("<div class=\"related\"><a href=\"/r/").append(i)
                 .append("\">RELATEDTEASER story ").append(i).append("</a></div>"));
         var text = WebExtraction.extractText(html.append("</body></html>").toString(), "https://news.test/a");

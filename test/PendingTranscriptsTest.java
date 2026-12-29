@@ -34,7 +34,7 @@ class PendingTranscriptsTest extends UnitTest {
         // Consumer reads the resolved value first…
         var lookup = PendingTranscripts.lookup(7L);
         assertTrue(lookup.isPresent(), "registered future must be retrievable before consume");
-        assertEquals("hello world", lookup.get().getNow(""),
+        assertEquals("hello world", lookup.orElseThrow().getNow(""),
                 "consumer must still receive the correct transcript");
 
         // …then evicts the entry.
@@ -52,7 +52,7 @@ class PendingTranscriptsTest extends UnitTest {
 
         var lookup = PendingTranscripts.lookup(8L);
         assertTrue(lookup.isPresent(), "sentinel future must be retrievable before consume");
-        assertEquals("", lookup.get().getNow("unset"),
+        assertEquals("", lookup.orElseThrow().getNow("unset"),
                 "consumer must receive the empty-string failure sentinel");
 
         PendingTranscripts.consume(8L);

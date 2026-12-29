@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -233,7 +234,7 @@ class CompilerLintGateConformanceTest extends UnitTest {
     private static List<String> compileProblems(String compile, List<String> args) {
         var enabled = args.stream().filter(arg -> arg.equals("-Xlint") || arg.startsWith("-Xlint:"))
                 .flatMap(arg -> arg.equals("-Xlint") ? Stream.of("all")
-                        : Stream.of(arg.substring("-Xlint:".length()).split(",")))
+                        : Arrays.stream(arg.substring("-Xlint:".length()).split(",")))
                 .toList();
         var missing = LINTS.stream().filter(lint -> !enabled.contains(lint) && !enabled.contains("all")).toList();
         var problems = new ArrayList<String>();
@@ -278,7 +279,7 @@ class CompilerLintGateConformanceTest extends UnitTest {
             } else {
                 var values = quoted(ARGS_GROUPS.stream().map(added::group).filter(Objects::nonNull).findFirst()
                         .orElseThrow());
-                owner.get().compiles().stream().filter(args::containsKey)
+                owner.orElseThrow().compiles().stream().filter(args::containsKey)
                         .forEach(compile -> args.get(compile).addAll(values));
             }
         }

@@ -58,8 +58,8 @@ class TelegramSenderTest extends UnitTest {
     private String firstBodyFor(String methodName) {
         return mock.requests().stream()
                 .filter(r -> r.method().equalsIgnoreCase(methodName))
-                .map(MockTelegramServer.RecordedRequest::body)
-                .findFirst().orElse("");
+                .findFirst()
+                .map(MockTelegramServer.RecordedRequest::body).orElse("");
     }
 
     private File tempFile(String suffix) throws Exception {

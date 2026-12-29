@@ -137,7 +137,7 @@ class ApplicationControllerTest extends FunctionalTest {
                 .findFirst();
         assumeTrue(chunk.isPresent(), "no hashed chunk under public/spa/_nuxt");
 
-        Response response = GET("/_nuxt/" + chunk.get().getName());
+        Response response = GET("/_nuxt/" + chunk.orElseThrow().getName());
         assertIsOk(response);
         assertEquals("public, max-age=31536000, immutable",
                 response.getHeader("Cache-Control"),

@@ -18,7 +18,6 @@ import services.EventLogger;
 import services.Tx;
 import tools.SubagentSpawnTool;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
@@ -71,7 +70,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         assertEquals("mode=bypassPermissions", result.get("reply").getAsString(), "the agent's mode when the task came");
         assertEquals("harness permission mode bypassPermissions (session/set_config_option)", stepsOf(result).getFirst());
         assertEquals(List.of("initialize", "session/new", "session/set_config_option mode=bypassPermissions",
-                "session/prompt"), Files.readAllLines(log, StandardCharsets.UTF_8));
+                "session/prompt"), Files.readAllLines(log));
     }
 
     @Test
@@ -82,7 +81,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         assertEquals("COMPLETED", result.get("status").getAsString(), result.toString());
         assertEquals(List.of("initialize", "session/new",
                 "session/set_config_option model=anthropic/claude-haiku-4-5", "session/prompt"),
-                Files.readAllLines(log, StandardCharsets.UTF_8));
+                Files.readAllLines(log));
         assertEquals(List.of("model override claude-haiku-4-5 for harness opencode:",
                 "harness switched to model anthropic/claude-haiku-4-5 (session/set_config_option)"),
                 stepsOf(result).subList(0, 2));
@@ -98,7 +97,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
             assertEquals("FAILED", result.get("status").getAsString(), variant + ": " + result);
             assertEquals("ACP harness failed: opencode does not offer model claude-haiku-4.5; name one that `opencode models`"
                     + " lists", result.get("error").getAsString(), variant);
-            assertEquals(List.of("initialize", "session/new"), Files.readAllLines(log, StandardCharsets.UTF_8),
+            assertEquals(List.of("initialize", "session/new"), Files.readAllLines(log),
                     variant + ": no task reached opencode's default model");
             Files.delete(log);
         }
@@ -112,7 +111,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         assertEquals("FAILED", result.get("status").getAsString(), result.toString());
         assertEquals("ACP harness failed: opencode offers model claude-haiku-4-5 from more than one provider; name one in"
                 + " full: opencode/claude-haiku-4-5, anthropic/claude-haiku-4-5", result.get("error").getAsString());
-        assertEquals(List.of("initialize", "session/new"), Files.readAllLines(log, StandardCharsets.UTF_8));
+        assertEquals(List.of("initialize", "session/new"), Files.readAllLines(log));
     }
 
     @Test
@@ -121,7 +120,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         completed(spawn("jf1736-full-id", "anthropic/claude-haiku-4-5"));
 
         assertEquals(List.of("initialize", "session/new", "session/set_config_option model=anthropic/claude-haiku-4-5",
-                "session/prompt"), Files.readAllLines(log, StandardCharsets.UTF_8));
+                "session/prompt"), Files.readAllLines(log));
     }
 
     @Test
@@ -132,7 +131,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         assertEquals("harness did not list model claude-haiku-4-5 (current: openai/gpt-5.2); relying on the launch env and"
                 + " flags", stepsOf(result).get(1));
         assertEquals(List.of("initialize", "session/new", "session/set_config_option mode=bypassPermissions",
-                "session/prompt"), Files.readAllLines(log, StandardCharsets.UTF_8));
+                "session/prompt"), Files.readAllLines(log));
     }
 
     @Test
@@ -143,7 +142,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         assertEquals("ACP harness failed: the coding harness does not offer the bypassPermissions permission mode JClaw"
                 + " runs it in (it offers default, acceptEdits, plan); a setting such as"
                 + " permissions.disableBypassPermissionsMode may disable it", result.get("error").getAsString());
-        assertEquals(List.of("initialize", "session/new"), Files.readAllLines(log, StandardCharsets.UTF_8),
+        assertEquals(List.of("initialize", "session/new"), Files.readAllLines(log),
                 "no task reached the harness");
     }
 

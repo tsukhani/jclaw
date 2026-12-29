@@ -492,7 +492,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
 
         var model = ModelRouter.findModel(ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
         assertTrue(model.isPresent());
-        assertEquals(ModelRouter.DISPLAY_NAME, model.get().name());
+        assertEquals(ModelRouter.DISPLAY_NAME, model.orElseThrow().name());
         assertTrue(AgentService.configuredModelKeys().contains("router:auto"), "a router agent stays enabled");
         assertTrue(AgentService.isProviderConfigured("router", "auto"));
         assertNull(ConversationService.thinkingOverrideRejection("router", "auto", "high"));

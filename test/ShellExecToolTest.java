@@ -682,7 +682,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
         return ProcessHandle.allProcesses()
                 .filter(ProcessHandle::isAlive)
                 .filter(h -> h.info().commandLine()
-                        .map(c -> Arrays.stream(commands).anyMatch(c::endsWith)).orElse(false))
+                        .filter(c -> Arrays.stream(commands).anyMatch(c::endsWith)).isPresent())
                 .toList();
     }
 

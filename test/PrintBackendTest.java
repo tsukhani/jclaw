@@ -177,7 +177,7 @@ class PrintBackendTest extends UnitTest {
         var hostRecords = control.lines().filter(l -> l.startsWith("H")).toList();
         assertEquals(List.of("Hh"), hostRecords,
                 "exactly one H record, and not the injected one: " + control);
-        assertFalse(control.lines().anyMatch(l -> l.isEmpty()),
+        assertFalse(control.lines().anyMatch(String::isEmpty),
                 "a blank record would mean a stray newline survived: " + control);
     }
 
@@ -367,8 +367,8 @@ class PrintBackendTest extends UnitTest {
 
         // PrintProtocol is declared in capability order, so the ordinal is the
         // ranking — IPP is the only backend that can report a job id back.
-        assertTrue(ipp.protocol().ordinal() < raw.protocol().ordinal());
-        assertTrue(raw.protocol().ordinal() < lpd.protocol().ordinal());
+        assertTrue(ipp.protocol().compareTo(raw.protocol()) < 0);
+        assertTrue(raw.protocol().compareTo(lpd.protocol()) < 0);
 
         // Whichever browse returns first, the surviving row must be the IPP one:
         // the browses run in parallel, so arrival order is not deterministic and
@@ -378,7 +378,7 @@ class PrintBackendTest extends UnitTest {
             var merged = new LinkedHashMap<String, DiscoveredPrinter>();
             for (var p : order) {
                 merged.merge(p.host(), p,
-                        (a, b) -> a.protocol().ordinal() <= b.protocol().ordinal() ? a : b);
+                        (a, b) -> a.protocol().compareTo(b.protocol()) <= 0 ? a : b);
             }
             assertEquals(1, merged.size(), "one device is one row");
             assertEquals(PrintProtocol.IPP, merged.values().iterator().next().protocol(),

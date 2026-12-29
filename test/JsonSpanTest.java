@@ -14,8 +14,8 @@ class JsonSpanTest extends UnitTest {
     void findsPureJsonWithNoPrefix() {
         var span = JsonSpan.find("[{\"id\":1},{\"id\":2}]");
         assertTrue(span.isPresent());
-        assertEquals("", span.get().prefix(), "no prefix on pure JSON");
-        assertTrue(span.get().json().isJsonArray());
+        assertEquals("", span.orElseThrow().prefix(), "no prefix on pure JSON");
+        assertTrue(span.orElseThrow().json().isJsonArray());
     }
 
     @Test
@@ -23,8 +23,8 @@ class JsonSpanTest extends UnitTest {
         // The jclaw_api shape: a status line then the JSON body.
         var span = JsonSpan.find("HTTP 200\n{\"ok\":true}");
         assertTrue(span.isPresent(), "JSON after a short status prefix is detected");
-        assertEquals("HTTP 200\n", span.get().prefix());
-        assertTrue(span.get().json().isJsonObject());
+        assertEquals("HTTP 200\n", span.orElseThrow().prefix());
+        assertTrue(span.orElseThrow().json().isJsonObject());
     }
 
     @Test

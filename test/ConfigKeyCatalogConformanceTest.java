@@ -8,6 +8,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -201,7 +202,7 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
         // By segment, since a line may name one switch of a READ family, whose key a helper joins from two literals.
         var stale = ConfigKeyCatalog.booleanLines().stream()
                 .filter(line -> !ConfigKeyCatalog.isRead(line.replace("*", "x"))
-                        || !Stream.of(line.split("[.*]+")).allMatch(scan()::hasALiteralHolding))
+                        || !Arrays.stream(line.split("[.*]+")).allMatch(scan()::hasALiteralHolding))
                 .collect(Collectors.toCollection(TreeSet::new));
         assertTrue(stale.isEmpty(), "no code reads these ConfigKeyCatalog.BOOLEAN lines any more: delete them: " + stale);
     }
@@ -649,7 +650,7 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
     private static List<Path> files(Path root, String... suffixes) {
         try (Stream<Path> walk = Files.walk(root)) {
             return walk.filter(Files::isRegularFile)
-                    .filter(p -> Stream.of(suffixes).anyMatch(s -> p.toString().endsWith(s)))
+                    .filter(p -> Arrays.stream(suffixes).anyMatch(s -> p.toString().endsWith(s)))
                     .filter(p -> !p.toString().endsWith(".d.ts"))
                     .sorted()
                     .toList();

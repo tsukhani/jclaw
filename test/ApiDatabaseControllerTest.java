@@ -354,7 +354,7 @@ class ApiDatabaseControllerTest extends FunctionalTest {
     /** POST a backup whose online copies are {@code copies}, in order, and return the response's JSON. */
     private JsonObject backUpWith(Path... copies) {
         var queue = new ArrayDeque<>(List.of(copies));
-        DatabaseService.setOnlineCopyForTest(zip -> Files.copy(queue.remove(), zip));
+        DatabaseService.setOnlineCopyForTest(zip -> Files.copy(queue.removeFirst(), zip));
         try {
             var response = POST("/api/system/database/backups", "application/json", "{}");
             assertEquals(201, response.status.intValue(), getContent(response));

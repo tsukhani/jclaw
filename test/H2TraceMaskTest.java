@@ -5,7 +5,6 @@ import services.database.DatabaseHealth;
 import services.database.H2Maintenance;
 import services.database.H2TraceMask;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -44,20 +43,20 @@ class H2TraceMaskTest extends UnitTest {
     @Test
     void theValueARefusedWriteCopiedIntoTheTraceIsMaskedInPlace() throws Exception {
         refusedWrite();
-        var before = Files.readString(trace(), StandardCharsets.UTF_8);
+        var before = Files.readString(trace());
         assertTrue(before.contains(LONG_TOKEN.substring(0, 60)), "H2 copied the value into its trace: " + before);
         assertTrue(before.contains("... (" + LONG_TOKEN.length() + ")"), "cut short: " + before);
 
         assertEquals(1, H2TraceMask.maskTraces(dir));
 
-        var after = Files.readString(trace(), StandardCharsets.UTF_8);
+        var after = Files.readString(trace());
         assertEquals(before.length(), after.length(), "masked byte for byte");
         assertFalse(after.contains("fake-trace"), after);
         assertTrue(after.contains("... (" + LONG_TOKEN.length() + ")"), "H2's note of the full length stays");
         assertTrue(after.contains("Value too long for column \"ACCESS_TOKEN"), "and so does the rest of the message");
 
         assertEquals(0, H2TraceMask.maskTraces(dir), "a second pass has nothing left to mask");
-        assertEquals(after, Files.readString(trace(), StandardCharsets.UTF_8));
+        assertEquals(after, Files.readString(trace()));
     }
 
     @Test
@@ -72,13 +71,13 @@ class H2TraceMaskTest extends UnitTest {
                 2026-09-09 10:33:10.000001+08:00 database: unterminated 'fake-secret-to-the-end-of-the-line
                 2026-09-09 10:34:10.000001+08:00 database: org.h2.mvstore.MVStoreException: This store has been closed
                 """;
-        Files.writeString(trace(), text, StandardCharsets.UTF_8);
+        Files.writeString(trace(), text);
         var events = DatabaseHealth.corruptionEvents(trace());
         assertEquals(3, events.size());
 
         assertEquals(2, H2TraceMask.mask(trace()));
 
-        var after = Files.readString(trace(), StandardCharsets.UTF_8);
+        var after = Files.readString(trace());
         assertFalse(after.contains("fake-secret"), after);
         assertTrue(after.contains("'" + "*".repeat("it''s-a-fake-secret".length()) + "'"),
                 "an escaped quote inside a value is part of it: " + after);

@@ -37,7 +37,7 @@ class OkHttpLlmHttpDriverTest extends UnitTest {
     void parseRetryAfterAcceptsValidLong() throws Exception {
         var result = parseRetryAfter("42");
         assertTrue(result.isPresent());
-        assertEquals(42L, result.get());
+        assertEquals(42L, result.orElseThrow());
     }
 
     @Test
@@ -59,7 +59,7 @@ class OkHttpLlmHttpDriverTest extends UnitTest {
     void parseRetryAfterAcceptsLargeNumber() throws Exception {
         var result = parseRetryAfter("999999999");
         assertTrue(result.isPresent());
-        assertEquals(999999999L, result.get());
+        assertEquals(999999999L, result.orElseThrow());
     }
 
     // ─── An error inside a 200 stream (JF-75) ────────────────────────────

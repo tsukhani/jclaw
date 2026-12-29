@@ -5,7 +5,6 @@ import services.AgentService;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.Comparator;
 import java.util.List;
 
@@ -26,7 +25,7 @@ class SkillIconTest extends TransactionalUnitTest {
                 ---
                 Body text.
                 """;
-        var info = SkillLoader.parseSkillContent(content, Paths.get("sky-blue/SKILL.md"));
+        var info = SkillLoader.parseSkillContent(content, Path.of("sky-blue/SKILL.md"));
         assertNotNull(info);
         assertEquals("🧠", info.icon());
     }
@@ -40,14 +39,14 @@ class SkillIconTest extends TransactionalUnitTest {
                 ---
                 Body.
                 """;
-        var info = SkillLoader.parseSkillContent(content, Paths.get("no-icon-skill/SKILL.md"));
+        var info = SkillLoader.parseSkillContent(content, Path.of("no-icon-skill/SKILL.md"));
         assertNotNull(info);
         assertEquals("", info.icon(), "no icon: key → empty string, never null");
     }
 
     @Test
     void defaultIconAppearsWhenSkillHasNone() {
-        var info = new SkillLoader.SkillInfo("plain", "no icon", Paths.get("plain/SKILL.md"));
+        var info = new SkillLoader.SkillInfo("plain", "no icon", Path.of("plain/SKILL.md"));
         var xml = SkillLoader.formatSkillsXml(List.of(info), true);
         assertTrue(xml.contains("<icon>" + SkillLoader.DEFAULT_SKILL_ICON + "</icon>"),
                 "default 🎯 icon substituted into skill XML when frontmatter omits it");
@@ -56,7 +55,7 @@ class SkillIconTest extends TransactionalUnitTest {
     @Test
     void explicitIconOverridesDefault() {
         var info = new SkillLoader.SkillInfo(
-                "sky-blue", "Explain why the sky is blue", Paths.get("sky-blue/SKILL.md"),
+                "sky-blue", "Explain why the sky is blue", Path.of("sky-blue/SKILL.md"),
                 List.of(), false, "0.0.0",
                 List.of(), "", "🧠", List.of());
         var xml = SkillLoader.formatSkillsXml(List.of(info), true);
@@ -68,7 +67,7 @@ class SkillIconTest extends TransactionalUnitTest {
     void sixArgConstructorStillWorks_iconDefaultsEmpty() {
         // Backward compat: call sites that haven't been updated should compile
         // and produce a SkillInfo with icon() == "".
-        var info = new SkillLoader.SkillInfo("old", "legacy caller", Paths.get("old/SKILL.md"),
+        var info = new SkillLoader.SkillInfo("old", "legacy caller", Path.of("old/SKILL.md"),
                 List.of(), false, "0.0.0");
         assertEquals("", info.icon());
     }
@@ -105,7 +104,7 @@ class SkillIconTest extends TransactionalUnitTest {
             var skills = SkillLoader.loadSkills(agentName);
             var iconized = skills.stream().filter(s -> "iconized".equals(s.name())).findFirst();
             assertTrue(iconized.isPresent(), "skill was loaded");
-            assertEquals("🛠️", iconized.get().icon(),
+            assertEquals("🛠️", iconized.orElseThrow().icon(),
                     "icon frontmatter must survive the workspace-relativization step");
         } finally {
             deleteDir(workspace);

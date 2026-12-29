@@ -1311,7 +1311,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     private static boolean isApplet(ProcessHandle process, Path app) {
-        return process.info().command().map(c -> c.startsWith(app + "/Contents/MacOS/")).orElse(false);
+        return process.info().command().filter(c -> c.startsWith(app + "/Contents/MacOS/")).isPresent();
     }
 
     /**

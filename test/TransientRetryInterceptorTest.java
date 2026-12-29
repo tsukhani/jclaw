@@ -41,7 +41,7 @@ class TransientRetryInterceptorTest extends UnitTest {
                 .addInterceptor(new TransientRetryInterceptor())
                 .addInterceptor(chain -> {
                     attempts.incrementAndGet();
-                    var next = canned.poll();
+                    var next = canned.pollFirst();
                     if (next instanceof IOException e) throw e;
                     int code = switch (next) {
                         case null -> 200;
@@ -69,8 +69,8 @@ class TransientRetryInterceptorTest extends UnitTest {
 
     @Test
     void aTransientStatusIsRetriedAndTheRetrySucceeds() throws IOException {
-        canned.add(503);
-        canned.add(200);
+        canned.addLast(503);
+        canned.addLast(200);
         try (var r = get()) {
             assertEquals(200, r.code());
         }
@@ -83,7 +83,7 @@ class TransientRetryInterceptorTest extends UnitTest {
         // an IOException and so was indistinguishable from a transient connect failure:
         // the guard's own refusal was re-issued three times with 1.5s of sleep behind
         // it, and every NXDOMAIN link on a crawl frontier paid the same.
-        canned.add(new UnknownHostException("blocked by SsrfGuard"));
+        canned.addLast(new UnknownHostException("blocked by SsrfGuard"));
         assertThrows(UnknownHostException.class, this::get);
         assertEquals(1, attempts.get(), "a blocked address must not be retried");
     }
@@ -91,7 +91,7 @@ class TransientRetryInterceptorTest extends UnitTest {
     @Test
     void aTlsFailureIsSurfacedWithoutRetrying() {
         // A handshake the peer refused is a decision about that peer, not a blip.
-        canned.add(new SSLHandshakeException("cert rejected"));
+        canned.addLast(new SSLHandshakeException("cert rejected"));
         assertThrows(SSLException.class, this::get);
         assertEquals(1, attempts.get(), "a TLS failure must not be retried");
     }
@@ -103,8 +103,8 @@ class TransientRetryInterceptorTest extends UnitTest {
         for (int status : new int[] {429, 503, 504}) {
             attempts.set(0);
             canned.clear();
-            canned.add(status);
-            canned.add(200);
+            canned.addLast(status);
+            canned.addLast(200);
             try (var r = get()) {
                 assertEquals(200, r.code(), "status " + status);
             }
@@ -116,8 +116,8 @@ class TransientRetryInterceptorTest extends UnitTest {
     void aRetryAfterOfZeroStillWaits() throws IOException {
         // Honoring it literally means retrying instantly against a limiter that has
         // just refused us — the outcome the class's own scoping rationale rules out.
-        canned.add(new Canned(429, "0"));
-        canned.add(200);
+        canned.addLast(new Canned(429, "0"));
+        canned.addLast(200);
         long t0 = System.nanoTime();
         try (var r = get()) {
             assertEquals(200, r.code());
@@ -133,9 +133,9 @@ class TransientRetryInterceptorTest extends UnitTest {
         // too little of the 30s call timeout for the attempts themselves. A call that
         // expires classifies as TIMEOUT, which no rung escalates — so the status is
         // handed back instead, still readable as TRUST_BLOCK.
-        canned.add(new Canned(503, "3600"));
-        canned.add(new Canned(503, "3600"));
-        canned.add(200);
+        canned.addLast(new Canned(503, "3600"));
+        canned.addLast(new Canned(503, "3600"));
+        canned.addLast(200);
         long t0 = System.nanoTime();
         try (var r = get()) {
             assertEquals(503, r.code(), "the second 503 should be returned, not retried again");
@@ -147,8 +147,8 @@ class TransientRetryInterceptorTest extends UnitTest {
 
     @Test
     void aNonIdempotentMethodIsNeverReplayed() throws IOException {
-        canned.add(503);
-        canned.add(200);
+        canned.addLast(503);
+        canned.addLast(200);
         try (var r = client().newCall(new Request.Builder().url("https://example.test/")
                 .post(RequestBody.create("x", MediaType.get("text/plain")))
                 .build()).execute()) {
@@ -161,7 +161,7 @@ class TransientRetryInterceptorTest extends UnitTest {
     void aRefusalIsNotRetried() throws IOException {
         // The whole point of the scoping. 30 of 45 corpus failures were 403; retrying
         // them is volume aimed at origins that already said no.
-        canned.add(403);
+        canned.addLast(403);
         try (var r = get()) {
             assertEquals(403, r.code());
         }
@@ -170,7 +170,7 @@ class TransientRetryInterceptorTest extends UnitTest {
 
     @Test
     void anAuthRefusalIsNotRetried() throws IOException {
-        canned.add(401);
+        canned.addLast(401);
         try (var r = get()) {
             assertEquals(401, r.code());
         }
@@ -179,9 +179,9 @@ class TransientRetryInterceptorTest extends UnitTest {
 
     @Test
     void retriesAreBoundedAndTheLastResponseIsReturned() throws IOException {
-        canned.add(503);
-        canned.add(503);
-        canned.add(503);
+        canned.addLast(503);
+        canned.addLast(503);
+        canned.addLast(503);
         try (var r = get()) {
             assertEquals(503, r.code(), "the caller sees the origin's own status, not an error");
         }
@@ -190,9 +190,9 @@ class TransientRetryInterceptorTest extends UnitTest {
 
     @Test
     void aConnectionFailureIsRetriedAndThenSurfaced() {
-        canned.add(new IOException("connect failed 1"));
-        canned.add(new IOException("connect failed 2"));
-        canned.add(new IOException("connect failed 3"));
+        canned.addLast(new IOException("connect failed 1"));
+        canned.addLast(new IOException("connect failed 2"));
+        canned.addLast(new IOException("connect failed 3"));
         var boom = assertThrows(IOException.class, this::get);
         assertEquals("connect failed 3", boom.getMessage(), "the last failure is what surfaces");
         assertEquals(3, attempts.get());
@@ -200,8 +200,8 @@ class TransientRetryInterceptorTest extends UnitTest {
 
     @Test
     void aTransientFailureFollowedByASuccessRecovers() throws IOException {
-        canned.add(new IOException("connect failed"));
-        canned.add(200);
+        canned.addLast(new IOException("connect failed"));
+        canned.addLast(200);
         try (var r = get()) {
             assertEquals(200, r.code());
         }

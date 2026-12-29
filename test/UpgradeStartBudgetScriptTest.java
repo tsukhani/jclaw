@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -414,7 +415,7 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
     }
 
     private Run bash(int answersAt, String... args) throws Exception {
-        var command = Stream.concat(Stream.of("/bin/bash"), Stream.of(args)).toList();
+        var command = Stream.concat(Stream.of("/bin/bash"), Arrays.stream(args)).toList();
         var pb = new ProcessBuilder(command).directory(tmp.toFile()).redirectErrorStream(true);
         pb.environment().putAll(Map.of("ANSWERS_AT", Integer.toString(answersAt), "CALLS", tmp.resolve("calls").toString(),
                 "WAITED", tmp.resolve("waited").toString(), "HELD", tmp.resolve("held").toString(), "ANSWERING", tmp.resolve("answering").toString(),

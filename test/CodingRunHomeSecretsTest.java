@@ -28,6 +28,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,7 +37,6 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -137,7 +137,7 @@ class CodingRunHomeSecretsTest extends TransactionalUnitTest {
 
     private static String refusal(Path folder, String relation, Path secret, Path... links) {
         var way = links.length == 0 ? "" : " (links on the way: "
-                + Stream.of(links).map(Path::toString).collect(Collectors.joining(", ")) + ")";
+                + Arrays.stream(links).map(Path::toString).collect(Collectors.joining(", ")) + ")";
         return "sandbox: " + folder + ", the folder the coding run would work in, " + relation + " " + secret + way
                 + ", a place for secrets that a confined run may not read. Give the run a folder of its own, such as a project"
                 + " folder, and start it again";

@@ -24,6 +24,7 @@ import utils.AppClock;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -589,7 +590,7 @@ class PricingRefreshServiceTest extends UnitTest {
             });
 
             assertEquals(List.of(new OperatorAlerts.Sent(OperatorAlerts.unlistedModelInUseAlert("openrouter",
-                    "gone/model", T0.atZone(TimezoneResolver.appZone()).toLocalDate(),
+                    "gone/model", LocalDate.ofInstant(T0, TimezoneResolver.appZone()),
                     Tx.run(() -> ProviderModelReferences.find("openrouter", "gone/model"))), true)), alerts);
             assertEquals(JsonParser.parseString("""
                     [{"id":"gone/model","unlistedSince":"2026-12-16T19:00:00Z","unlistedReads":4,
@@ -623,7 +624,7 @@ class PricingRefreshServiceTest extends UnitTest {
                 () -> retireAt(T0.plus(Duration.ofDays(2)), LISTS_OTHER))));
 
         assertEquals(List.of(new OperatorAlerts.Sent(OperatorAlerts.unlistedModelRemovedAlert("openrouter", "gone/model",
-                T0.atZone(TimezoneResolver.appZone()).toLocalDate(), 1), false)), alerts);
+                LocalDate.ofInstant(T0, TimezoneResolver.appZone()), 1), false)), alerts);
         assertEquals(List.of(new EventLogger.Captured("INFO", "llm", null, null, "Removed model gone/model from provider "
                 + "openrouter: its own model list has not listed it since 2026-12-16T19:00:00Z", null)),
                 events.stream().filter(e -> "llm".equals(e.category())).toList());

@@ -99,7 +99,7 @@ class ScrapeLadderTest extends UnitTest {
         for (var reason : ScrapeReason.values()) {
             for (var attempted : ScrapeRung.values()) {
                 var next = BlockClassifier.nextRung(reason, attempted);
-                assertTrue(next == ScrapeRung.NONE || next.ordinal() > attempted.ordinal(),
+                assertTrue(next == ScrapeRung.NONE || next.compareTo(attempted) > 0,
                         "%s after %s answers %s, which does not advance the ladder"
                                 .formatted(reason, attempted, next));
             }

@@ -180,7 +180,7 @@ class DeprecatedApiConformanceTest extends UnitTest {
             return Optional.empty();
         }
         var name = deprecated instanceof JavaMember member ? member.getFullName() : ((JavaClass) deprecated).getName();
-        return Optional.of(name + " is deprecated" + (annotation.get().forRemoval() ? " for removal" : "") + " in "
+        return Optional.of(name + " is deprecated" + (annotation.orElseThrow().forRemoval() ? " for removal" : "") + " in "
                 + kind.label);
     }
 

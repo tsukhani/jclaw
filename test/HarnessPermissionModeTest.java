@@ -11,7 +11,6 @@ import play.test.UnitTest;
 import tools.HarnessPermissionMode;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -199,7 +198,7 @@ class HarnessPermissionModeTest extends UnitTest {
     }
 
     private static List<String> calls(Path log) throws IOException {
-        return Files.exists(log) ? new ArrayList<>(Files.readAllLines(log, StandardCharsets.UTF_8)) : List.of();
+        return Files.exists(log) ? new ArrayList<>(Files.readAllLines(log)) : List.of();
     }
 
     static boolean nodeAvailable() {

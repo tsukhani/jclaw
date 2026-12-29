@@ -60,8 +60,8 @@ class TranscriptionRouterTest extends UnitTest {
         ConfigService.set(KEY, "whisper-local");
         var svc = TranscriptionRouter.configuredService();
         assertTrue(svc.isPresent(), "whisper-local must resolve");
-        assertTrue(svc.get() instanceof WhisperLocalTranscriptionService,
-                "whisper-local must return the local service: " + svc.get().getClass());
+        assertTrue(svc.orElseThrow() instanceof WhisperLocalTranscriptionService,
+                "whisper-local must return the local service: " + svc.orElseThrow().getClass());
     }
 
     @Test
@@ -75,8 +75,8 @@ class TranscriptionRouterTest extends UnitTest {
         ConfigService.set(KEY, "openrouter");
         var svc = TranscriptionRouter.configuredService();
         assertTrue(svc.isPresent(), "openrouter must resolve");
-        assertTrue(svc.get() instanceof OpenRouterTranscriptionClient,
-                "openrouter must return the OpenRouter client: " + svc.get().getClass());
+        assertTrue(svc.orElseThrow() instanceof OpenRouterTranscriptionClient,
+                "openrouter must return the OpenRouter client: " + svc.orElseThrow().getClass());
     }
 
     @Test
@@ -85,11 +85,11 @@ class TranscriptionRouterTest extends UnitTest {
         // dispatch must observe the new selection without restart.
         ConfigService.set(KEY, "whisper-local");
         var first = TranscriptionRouter.configuredService();
-        assertTrue(first.isPresent() && first.get() instanceof WhisperLocalTranscriptionService);
+        assertTrue(first.isPresent() && first.orElseThrow() instanceof WhisperLocalTranscriptionService);
 
         ConfigService.set(KEY, "openrouter");
         var second = TranscriptionRouter.configuredService();
-        assertTrue(second.isPresent() && second.get() instanceof OpenRouterTranscriptionClient,
+        assertTrue(second.isPresent() && second.orElseThrow() instanceof OpenRouterTranscriptionClient,
                 "settings change must take effect on the next call");
     }
 }

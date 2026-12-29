@@ -3,8 +3,8 @@ import models.Task;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.util.Arrays;
 import java.util.List;
-import java.util.stream.Stream;
 
 /**
  * JCLAW-733: the guarded lifecycle transitions on {@link Task} and
@@ -20,9 +20,9 @@ class EntityStatusTransitionTest extends UnitTest {
     @Test
     void onlyIntervalAndCronTasksFireAgain() {
         assertEquals(List.of(Task.Type.INTERVAL, Task.Type.CRON),
-                Stream.of(Task.Type.values()).filter(Task.Type::recurring).toList());
+                Arrays.stream(Task.Type.values()).filter(Task.Type::recurring).toList());
         assertEquals(List.of(Task.Status.PENDING, Task.Status.PENDING, Task.Status.ACTIVE, Task.Status.ACTIVE),
-                Stream.of(Task.Type.values()).map(Task::initialStatusFor).toList());
+                Arrays.stream(Task.Type.values()).map(Task::initialStatusFor).toList());
     }
 
     @Test

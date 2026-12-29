@@ -73,7 +73,7 @@ class RestartNarratorTest extends UnitTest {
 
     private static final DescribedPredicate<JavaClass> JAVA_BASE_OR_HTTPSERVER = DescribedPredicate.describe(
             "in the java.base or jdk.httpserver module, or the narrator itself",
-            c -> c.getName().startsWith("utils.RestartNarrator") || moduleOf(c).map(m -> m.equals("java.base") || m.equals("jdk.httpserver")).orElse(false));
+            c -> c.getName().startsWith("utils.RestartNarrator") || moduleOf(c).filter(m -> m.equals("java.base") || m.equals("jdk.httpserver")).isPresent());
 
     private static Optional<String> moduleOf(JavaClass c) {
         var base = c.getBaseComponentType();

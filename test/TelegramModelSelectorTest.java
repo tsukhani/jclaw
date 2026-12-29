@@ -438,7 +438,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         assertTrue(currentMarked, "the current model's button must carry a leading ✓");
         assertEquals(1, checks, "exactly one button is marked");
         // Nav buttons (Back / Cancel) must stay unmarked.
-        var lastRow = keyboard.getKeyboard().get(keyboard.getKeyboard().size() - 1);
+        var lastRow = keyboard.getKeyboard().getLast();
         for (var btn : lastRow) {
             assertFalse(btn.getText().startsWith("✓ "),
                     "nav button must not be marked: " + btn.getText());

@@ -12,7 +12,6 @@ import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.List;
@@ -144,10 +143,10 @@ class StealthNetworkScreenTest extends UnitTest {
                 proc.destroyForcibly();
                 fail("the stealth renders did not finish in 240 s");
             }
-            var stdout = Files.readString(output, StandardCharsets.UTF_8);
+            var stdout = Files.readString(output);
             var answer = stdout.lines().filter(l -> l.startsWith("PROBE:")).reduce((_, b) -> b);
             assertTrue(answer.isPresent(), "the driver printed no answer; exit " + proc.exitValue() + ": " + stdout);
-            var result = JsonParser.parseString(answer.get().substring("PROBE:".length())).getAsJsonObject();
+            var result = JsonParser.parseString(answer.orElseThrow().substring("PROBE:".length())).getAsJsonObject();
             if (result.has("error")) {
                 var error = result.get("error").getAsString();
                 Assumptions.assumeFalse(error.contains("Executable doesn't exist"),

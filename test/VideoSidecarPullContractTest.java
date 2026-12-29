@@ -75,7 +75,7 @@ class VideoSidecarPullContractTest extends UnitTest {
 
         var answer = stdout.lines().filter(l -> l.startsWith(MARKER)).reduce((_, b) -> b);
         assertTrue(answer.isPresent(), "video sidecar probe printed no answer: " + stdout);
-        return JsonParser.parseString(answer.get().substring(MARKER.length())).getAsJsonObject();
+        return JsonParser.parseString(answer.orElseThrow().substring(MARKER.length())).getAsJsonObject();
     }
 
     @Test

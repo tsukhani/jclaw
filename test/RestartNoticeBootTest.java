@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -102,7 +103,7 @@ class RestartNoticeBootTest extends FunctionalTest {
 
     /** The operator's clock, with the date when the two instants fall on different days there. */
     private static String local(Instant at) {
-        var sameDay = before().atZone(ZONE).toLocalDate().equals(JVM_START.atZone(ZONE).toLocalDate());
+        var sameDay = LocalDate.ofInstant(before(), ZONE).equals(LocalDate.ofInstant(JVM_START, ZONE));
         return DateTimeFormatter.ofPattern(sameDay ? "HH:mm:ss" : "yyyy-MM-dd HH:mm:ss").format(at.atZone(ZONE));
     }
 

@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
@@ -191,7 +192,7 @@ class WireGuardAccessTest extends UnitTest {
         var minted = IntStream.range(0, WireGuardAccess.MAX_PENDING_NONCES).mapToObj(_ -> WireGuardAccess.mintNonce())
                 .toList();
 
-        assertEquals(16, minted.stream().distinct().filter(n -> n != null).count());
+        assertEquals(16, minted.stream().distinct().filter(Objects::nonNull).count());
         assertNull(WireGuardAccess.mintNonce());
         assertTrue(WireGuardAccess.consumeNonce(minted.getFirst()));
         assertNotNull(WireGuardAccess.mintNonce());

@@ -185,8 +185,8 @@ class TelegramWebhookRegistrarTest extends UnitTest {
             // snake_case key carrying the requested update types.
             String body = mock.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("setWebhook"))
-                    .map(MockTelegramServer.RecordedRequest::body)
                     .findFirst()
+                    .map(MockTelegramServer.RecordedRequest::body)
                     .orElseThrow(() -> new AssertionError("no setWebhook request recorded"));
 
             assertTrue(body.contains("message_reaction"),

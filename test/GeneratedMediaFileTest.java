@@ -87,7 +87,7 @@ class GeneratedMediaFileTest extends UnitTest {
                     () -> WorkspaceFiles.acquireWorkspacePath(AGENT, escape),
                     "'" + escape + "' must not resolve to a writable path");
         }
-        assertFalse(Files.exists(root.getParent().resolve("escaped.png")),
+        assertFalse(Files.exists(root.resolveSibling("escaped.png")),
                 "nothing may be written beside the workspace");
     }
 

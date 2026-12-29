@@ -116,7 +116,7 @@ class LoggerLevelServiceTest extends UnitTest {
                 .filter(l -> l.logger().equals("com.example.Foo"))
                 .findFirst();
         assertTrue(entry.isPresent(), "the persisted override must be listed");
-        assertEquals("WARN", entry.get().level());
+        assertEquals("WARN", entry.orElseThrow().level());
         assertTrue(LoggerLevelService.list().stream().noneMatch(l -> l.logger().contains("provider")),
                 "non-logging config keys must not leak into the list");
     }

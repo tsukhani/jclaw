@@ -1168,7 +1168,7 @@ class DocumentWriterTest extends UnitTest {
         var markdown = new StringBuilder("> ".repeat(40)).append("deep text\n\n");
         var expected = new StringBuilder("deep text\n");
         for (int i = 0; i < 32; i++) {
-            markdown.append("  ".repeat(i)).append("- level ").append(i).append('\n');
+            markdown.repeat("  ", i).append("- level ").append(i).append('\n');
             expected.append("• level ").append(i).append('\n');
         }
 

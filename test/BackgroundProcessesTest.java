@@ -516,7 +516,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
             var entries = BackgroundProcesses.list(List.of(owner));
             var found = entries.stream().filter(e -> e.command().endsWith(command)).findFirst();
             assertTrue(found.isPresent(), () -> command + " was never listed: " + entries);
-            listed.set(found.get());
+            listed.set(found.orElseThrow());
         });
         return listed.get();
     }
@@ -553,7 +553,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         return ProcessHandle.allProcesses()
                 .filter(ProcessHandle::isAlive)
                 .filter(h -> h.info().commandLine()
-                        .map(c -> Arrays.stream(commands).anyMatch(c::endsWith)).orElse(false))
+                        .filter(c -> Arrays.stream(commands).anyMatch(c::endsWith)).isPresent())
                 .toList();
     }
 

@@ -780,7 +780,7 @@ class McpProtocolFallbackTest extends UnitTest {
                 var parts = line.split(" ", 2);
                 var known = out.stream().filter(p -> p.pid().equals(parts[0])).findFirst();
                 if (known.isPresent()) {
-                    known.get().methods().add(parts[1]);
+                    known.orElseThrow().methods().add(parts[1]);
                 } else {
                     out.add(new Process(parts[0], new ArrayList<>(List.of(parts[1]))));
                 }

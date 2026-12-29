@@ -137,7 +137,7 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
                 var allowed = SCHEMA.relations().keySet().stream()
                         .filter(type -> SCHEMA.allows(type, from.type(), to.type())).findFirst();
                 if (allowed.isPresent()) {
-                    return new GraphCases.Relation(from.id(), allowed.get(), to.id(), GraphCases.UNASSERTED, null, null,
+                    return new GraphCases.Relation(from.id(), allowed.orElseThrow(), to.id(), GraphCases.UNASSERTED, null, null,
                             false);
                 }
             }
@@ -240,8 +240,8 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
     }
 
     private static @Nullable String dateLabel(Case c, String span) {
-        return c.dates().stream().filter(d -> d.span().equals(span) && d.value() != null)
-                .map(d -> EdtfInterval.parse(d.value()).toString()).findFirst().orElse(null);
+        return c.dates().stream().filter(d -> d.span().equals(span) && d.value() != null).findFirst()
+                .map(d -> EdtfInterval.parse(d.value()).toString()).orElse(null);
     }
 
     /** The reading of {@code span} equal to its label: upcoming when that is the second reading, else past. */
@@ -286,7 +286,7 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
             if (!request.getAsJsonObject("state").get("memory").getAsString().equals(target)) return response;
             for (var q : request.getAsJsonObject("questions").entrySet()) {
                 var rules = q.getValue().getAsJsonObject().getAsJsonObject("instructions").get("rules").getAsString();
-                var span = QUOTED.matcher(rules).results().map(m -> m.group(1)).findFirst().orElse("");
+                var span = QUOTED.matcher(rules).results().findFirst().map(m -> m.group(1)).orElse("");
                 if (q.getKey().startsWith("m") && span.equals("Larchmere House")) {
                     response.getAsJsonObject("answers").add(q.getKey(),
                             answer(q.getValue().getAsJsonObject().getAsJsonObject("criteria").keySet(), "Organization", 0.92));
@@ -791,7 +791,7 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
             if (!request.getAsJsonObject("state").get("memory").getAsString().equals(target)) return response;
             for (var q : request.getAsJsonObject("questions").entrySet()) {
                 var rules = q.getValue().getAsJsonObject().getAsJsonObject("instructions").get("rules").getAsString();
-                var span = QUOTED.matcher(rules).results().map(m -> m.group(1)).findFirst().orElse("");
+                var span = QUOTED.matcher(rules).results().findFirst().map(m -> m.group(1)).orElse("");
                 if (q.getKey().startsWith("m") && span.equals("Larchmere House")) {
                     response.getAsJsonObject("answers").add(q.getKey(), answer(
                             q.getValue().getAsJsonObject().getAsJsonObject("criteria").keySet(), "Organization", 0.99));

@@ -45,7 +45,7 @@ class AnchorResolverJpaLookupTest extends UnitTest {
     private record Seeded(long memory, long message, long superseded, long input, long foreign) {}
 
     private static LocalDate day(Instant at) {
-        return at.atZone(TimezoneResolver.appZone()).toLocalDate();
+        return LocalDate.ofInstant(at, TimezoneResolver.appZone());
     }
 
     private static <T> T at(Instant instant, Supplier<T> block) {

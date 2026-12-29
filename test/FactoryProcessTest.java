@@ -96,8 +96,8 @@ class FactoryProcessTest extends UnitTest {
         assertTrue(res.timedOut(), res::toString);
         assertFalse(res.output().isBlank(), "sh printed no child pid within 8 s, so there is no child to check");
         var child = ProcessHandle.of(Long.parseLong(res.output().trim()));
-        if (child.isPresent()) child.get().onExit().get(5, TimeUnit.SECONDS);
-        assertFalse(child.map(ProcessHandle::isAlive).orElse(false), res::toString);
+        if (child.isPresent()) child.orElseThrow().onExit().get(5, TimeUnit.SECONDS);
+        assertFalse(child.filter(ProcessHandle::isAlive).isPresent(), res::toString);
     }
 
     @Test

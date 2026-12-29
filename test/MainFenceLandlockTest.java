@@ -31,9 +31,11 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -227,7 +229,7 @@ class MainFenceLandlockTest extends TransactionalUnitTest {
         var events = EventLogger.captureForTest(() -> IntStream.range(0, 3).forEach(_ -> steps.add(
                 MainFenceLandlockFixture.withoutScopes(() -> MainFenceLandlock.step(SANDBOX)))));
 
-        assertTrue(steps.size() == 3 && steps.stream().allMatch(s -> s == null), "a step was made: " + steps);
+        assertTrue(steps.size() == 3 && steps.stream().allMatch(Objects::isNull), "a step was made: " + steps);
         assertEquals(List.of("WARN Sandbox: this kernel lacks LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and LANDLOCK_SCOPE_SIGNAL:"
                 + " its Landlock is ABI 4, so the Main Agent's commands and stdio MCP servers can still connect to an"
                 + " abstract socket outside the fence and signal a process outside it. Linux 6.12 added both scopes."),
@@ -665,7 +667,7 @@ class MainFenceLandlockTest extends TransactionalUnitTest {
 
     @SafeVarargs
     private static List<String> concat(List<String>... parts) {
-        return Stream.of(parts).flatMap(List::stream).toList();
+        return Arrays.stream(parts).flatMap(List::stream).toList();
     }
 
     private static void assumeWorkingSandbox() {

@@ -297,7 +297,7 @@ class ApiTasksControllerScheduleTimezoneTest extends FunctionalTest {
     }
 
     private List<LocalTime> scheduledLocalTimesIn(ZoneId zone) {
-        return stub.schedules.stream().map(c -> c.when.atZone(zone).toLocalTime()).toList();
+        return stub.schedules.stream().map(c -> LocalTime.ofInstant(c.when, zone)).toList();
     }
 
     private String seedTaskIn(String zone) {

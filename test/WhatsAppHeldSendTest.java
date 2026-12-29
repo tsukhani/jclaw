@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 class WhatsAppHeldSendTest extends UnitTest {
 
     private static long unusedBindingId() {
-        return 9_000_000_000L + ThreadLocalRandom.current().nextLong(1_000_000_000L);
+        return ThreadLocalRandom.current().nextLong(9_000_000_000L, 10_000_000_000L);
     }
 
     @Test

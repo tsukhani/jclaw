@@ -49,7 +49,7 @@ class ScrapeSidecarContractTest extends UnitTest {
 
         var answer = stdout.lines().filter(l -> l.startsWith(MARKER)).reduce((_, b) -> b);
         assertTrue(answer.isPresent(), sidecar + " probe printed no answer: " + stdout);
-        return JsonParser.parseString(answer.get().substring(MARKER.length())).getAsJsonObject();
+        return JsonParser.parseString(answer.orElseThrow().substring(MARKER.length())).getAsJsonObject();
     }
 
     /** The sorted key list the probe reported under {@code field}. */

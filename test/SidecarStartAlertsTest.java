@@ -218,10 +218,8 @@ class SidecarStartAlertsTest extends UnitTest {
         if (starter.getState() != Thread.State.TIMED_WAITING) return false;
         return Arrays.stream(starter.getStackTrace())
                 .filter(frame -> !frame.getClassName().startsWith("java.") && !frame.getClassName().startsWith("jdk."))
-                .findFirst()
-                .map(frame -> frame.getClassName().equals(LocalSidecarDaemon.class.getName())
-                        && frame.getMethodName().equals("awaitHealthy"))
-                .orElse(false);
+                .findFirst().filter(frame -> frame.getClassName().equals(LocalSidecarDaemon.class.getName())
+                        && frame.getMethodName().equals("awaitHealthy")).isPresent();
     }
 
     private String scriptMissing() {

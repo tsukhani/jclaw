@@ -617,7 +617,7 @@ class ToolSystemTest extends TransactionalUnitTest {
         // tries to read it via FileSystemTools.
         var workspace = AgentService.workspacePath(agent.name);
         Files.createDirectories(workspace);
-        var sibling = workspace.getParent().resolve("hardlink-test-outside");
+        var sibling = workspace.resolveSibling("hardlink-test-outside");
         Files.createDirectories(sibling);
         var outsideSecret = sibling.resolve("secret.txt");
         Files.writeString(outsideSecret, "should not leak");

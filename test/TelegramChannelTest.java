@@ -386,8 +386,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
             assertTrue(TelegramChannel.forToken(token).trySend("12345", "see https://x.test").ok());
             String body = mock.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
-                    .map(MockTelegramServer.RecordedRequest::body)
-                    .findFirst().orElse("");
+                    .findFirst()
+                    .map(MockTelegramServer.RecordedRequest::body).orElse("");
             assertTrue(body.contains("link_preview_options"),
                     "off must attach link_preview_options to the send");
             assertTrue(body.contains("is_disabled"),
@@ -408,8 +408,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
             assertTrue(TelegramChannel.forToken(token).trySend("12345", "see https://x.test").ok());
             String body = mock.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
-                    .map(MockTelegramServer.RecordedRequest::body)
-                    .findFirst().orElse("");
+                    .findFirst()
+                    .map(MockTelegramServer.RecordedRequest::body).orElse("");
             assertFalse(body.contains("link_preview_options"),
                     "default (unset) must omit link_preview_options entirely");
             assertFalse(TelegramChannel.suppressLinkPreview(),
@@ -645,8 +645,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
                     "<b>see https://x.test</b>", keyboard));
             String body = mock.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
-                    .map(MockTelegramServer.RecordedRequest::body)
-                    .findFirst().orElse("");
+                    .findFirst()
+                    .map(MockTelegramServer.RecordedRequest::body).orElse("");
             assertTrue(body.contains("link_preview_options"),
                     "off must attach link_preview_options to the keyboard send");
             assertTrue(body.contains("is_disabled"),
@@ -672,8 +672,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
                     "<b>see https://x.test</b>", keyboard));
             String body = mock.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
-                    .map(MockTelegramServer.RecordedRequest::body)
-                    .findFirst().orElse("");
+                    .findFirst()
+                    .map(MockTelegramServer.RecordedRequest::body).orElse("");
             assertFalse(body.contains("link_preview_options"),
                     "default (unset) must omit link_preview_options on the keyboard send");
         } finally {
@@ -693,8 +693,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
                     "<b>see https://x.test</b>", null));
             String body = mock.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("editMessageText"))
-                    .map(MockTelegramServer.RecordedRequest::body)
-                    .findFirst().orElse("");
+                    .findFirst()
+                    .map(MockTelegramServer.RecordedRequest::body).orElse("");
             assertTrue(body.contains("link_preview_options"),
                     "off must attach link_preview_options to the edit");
             assertTrue(body.contains("is_disabled"),
@@ -716,8 +716,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
                     "<b>see https://x.test</b>", null));
             String body = mock.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("editMessageText"))
-                    .map(MockTelegramServer.RecordedRequest::body)
-                    .findFirst().orElse("");
+                    .findFirst()
+                    .map(MockTelegramServer.RecordedRequest::body).orElse("");
             assertFalse(body.contains("link_preview_options"),
                     "default (unset) must omit link_preview_options on the edit");
         } finally {
@@ -1393,8 +1393,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
     private String firstBodyFor(String methodName) {
         return mock.requests().stream()
                 .filter(r -> r.method().equalsIgnoreCase(methodName))
-                .map(MockTelegramServer.RecordedRequest::body)
-                .findFirst().orElse("");
+                .findFirst()
+                .map(MockTelegramServer.RecordedRequest::body).orElse("");
     }
 
     private File tempFile(String suffix) throws Exception {

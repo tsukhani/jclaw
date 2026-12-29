@@ -65,7 +65,7 @@ class ProviderDisplayNameTest extends FunctionalTest {
 
     private static String stored(String name) {
         return ConfigService.entriesUnder("provider." + name + ".displayName").stream()
-                .map(ConfigService.Entry::value).findFirst().orElse(null);
+                .findFirst().map(ConfigService.Entry::value).orElse(null);
     }
 
     /** The display name the providers list answers for {@code name}: null when it has none. */

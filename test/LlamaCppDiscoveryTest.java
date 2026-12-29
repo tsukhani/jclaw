@@ -247,13 +247,13 @@ class LlamaCppDiscoveryTest extends UnitTest {
         if (name == null) return json(200, "{\"role\":\"router\",\"models_autoload\":true,\"model_alias\":\"llama-server\"}");
         var model = Arrays.stream(models).filter(m -> m.id().equals(name)).findFirst();
         if (model.isEmpty()) return json(400, "{\"error\":{\"code\":400,\"message\":\"model '%s' not found\"}}".formatted(name));
-        if (!model.get().isRunning()) {
+        if (!model.orElseThrow().isRunning()) {
             if ("false".equals(request.getUrl().queryParameter("autoload"))) {
                 return json(400, "{\"error\":{\"code\":400,\"message\":\"model is not loaded\"}}");
             }
             log.loads().add(name);
         }
-        return model.get().props();
+        return model.orElseThrow().props();
     }
 
     /** Each discovered model's {@code thinkingLevels}, {@code "none"} for a model stored without any. */

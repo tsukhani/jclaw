@@ -78,8 +78,8 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
 
         var fileSegment = segments.stream()
                 .filter(TelegramOutboundPlanner.FileSegment.class::isInstance)
-                .map(TelegramOutboundPlanner.FileSegment.class::cast)
                 .findFirst()
+                .map(TelegramOutboundPlanner.FileSegment.class::cast)
                 .orElseThrow(() -> new AssertionError("expected a FileSegment; got " + segments));
 
         assertEquals("screenshot", fileSegment.displayName());

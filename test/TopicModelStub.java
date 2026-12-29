@@ -65,7 +65,7 @@ public final class TopicModelStub implements AutoCloseable {
                 }
                 String answer;
                 synchronized (answers) {
-                    answer = answers.get(provider).isEmpty() ? DEFAULT_ANSWER : answers.get(provider).poll();
+                    answer = answers.get(provider).isEmpty() ? DEFAULT_ANSWER : answers.get(provider).pollFirst();
                 }
                 var content = new JsonObject();
                 content.addProperty("content", answer);

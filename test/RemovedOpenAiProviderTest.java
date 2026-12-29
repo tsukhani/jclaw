@@ -42,7 +42,7 @@ class RemovedOpenAiProviderTest extends UnitTest {
             "skillsPromotion.provider", "skillsPromotion.model", RouterPolicy.CLASSIFIER_PROVIDER,
             RouterPolicy.CLASSIFIER_MODEL, MemoryVectorSettings.KEY_ENABLED, MemoryVectorSettings.KEY_PROVIDER,
             MemoryVectorSettings.KEY_MODEL, ProviderRegistry.PRIMARY_PROVIDER_KEY, MARKER),
-            Stream.of(TaskClass.values()).map(RouterPolicy::modelsKey)).toList();
+            Arrays.stream(TaskClass.values()).map(RouterPolicy::modelsKey)).toList();
 
     @BeforeEach
     void setUp() {

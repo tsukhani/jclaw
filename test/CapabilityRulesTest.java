@@ -453,11 +453,11 @@ class CapabilityRulesTest extends UnitTest {
         var seen = new HashSet<String>();
         var parent = new HashMap<String, String>();
         var queue = new ArrayDeque<JavaMethod>();
-        queue.add(root);
+        queue.addLast(root);
         seen.add(root.getFullName());
 
         while (!queue.isEmpty()) {
-            JavaMethod current = queue.poll();
+            JavaMethod current = queue.pollFirst();
             if (guardsOnShutdownFlag(current)) continue;
             for (var call : current.getCallsFromSelf()) {
                 String owner = call.getTargetOwner().getName();
@@ -470,7 +470,7 @@ class CapabilityRulesTest extends UnitTest {
                 if (member.isEmpty() || !(member.get() instanceof JavaMethod next)) continue;
                 if (seen.add(next.getFullName())) {
                     parent.put(next.getFullName(), current.getFullName());
-                    queue.add(next);
+                    queue.addLast(next);
                 }
             }
         }
@@ -697,11 +697,11 @@ class CapabilityRulesTest extends UnitTest {
     private static boolean reachesOwnershipCheck(JavaMethod method) {
         var seen = new HashSet<String>();
         var queue = new ArrayDeque<JavaMethod>();
-        queue.add(method);
+        queue.addLast(method);
         seen.add(method.getFullName());
 
         while (!queue.isEmpty()) {
-            for (var call : queue.poll().getCallsFromSelf()) {
+            for (var call : queue.pollFirst().getCallsFromSelf()) {
                 if (PRINCIPAL_CLASS.equals(call.getTargetOwner().getName())
                         && OWNERSHIP_CHECKS.contains(call.getTarget().getName())) {
                     return true;
@@ -709,7 +709,7 @@ class CapabilityRulesTest extends UnitTest {
                 if (!call.getTargetOwner().equals(method.getOwner())) continue;
                 var member = call.getTarget().resolveMember();
                 if (member.isPresent() && member.get() instanceof JavaMethod next && seen.add(next.getFullName())) {
-                    queue.add(next);
+                    queue.addLast(next);
                 }
             }
         }

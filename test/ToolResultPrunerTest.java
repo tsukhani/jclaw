@@ -132,7 +132,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     void aStubOfTextEqualToCompressedOutputNamesItsOwnHandle() {
         var compressed = (String) CompressionPipeline.compressMessages(
                 List.of(tool("c1", "web_search", bigJsonArray())), "gpt-4o", 250).getFirst().content();
-        var sameText = String.valueOf(compressed.toCharArray());
+        var sameText = new String(compressed.toCharArray());
         var messages = List.of(
                 ChatMessage.system("sys"),
                 ChatMessage.user("first ask"),

@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -61,8 +60,7 @@ class YoutubeTranscriptSkillScriptTest extends UnitTest {
         var out = runSkillScript("[{\"start\": 0.0, \"text\": \"" + "x".repeat(3993) + "\"}]");
 
         assertEquals("SAVED:youtube-transcript/" + VIDEO_ID + "-transcript.txt LINES:1 CHARS:4001\n", out);
-        assertEquals(line + "\n", Files.readString(
-                dir.resolve("work/youtube-transcript/" + VIDEO_ID + "-transcript.txt"), StandardCharsets.UTF_8));
+        assertEquals(line + "\n", Files.readString(dir.resolve("work/youtube-transcript/" + VIDEO_ID + "-transcript.txt")));
     }
 
     @Test
@@ -98,7 +96,7 @@ class YoutubeTranscriptSkillScriptTest extends UnitTest {
         var p = pb.start();
         assertTrue(p.waitFor(Duration.ofSeconds(60)), "the skill's script finished");
         assertEquals(0, p.exitValue(), Files.readString(dir.resolve("stderr.txt")));
-        return Files.readString(dir.resolve("stdout.txt"), StandardCharsets.UTF_8);
+        return Files.readString(dir.resolve("stdout.txt"));
     }
 
     /** The command block in SKILL.md's fetch step, from its {@code python3 -} line to the heredoc's closing line. */

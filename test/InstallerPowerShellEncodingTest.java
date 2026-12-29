@@ -19,7 +19,7 @@ class InstallerPowerShellEncodingTest extends UnitTest {
     @Test
     void installPs1IsPlainAsciiSoWindowsPowerShellReadsASavedCopyAsWritten() throws IOException {
         var script = Path.of(Play.applicationPath.getAbsolutePath(), "install.ps1");
-        var lines = Files.readAllLines(script, StandardCharsets.UTF_8);
+        var lines = Files.readAllLines(script);
         var nonAscii = new ArrayList<String>();
         for (int i = 0; i < lines.size(); i++) {
             if (!StandardCharsets.US_ASCII.newEncoder().canEncode(lines.get(i))) {

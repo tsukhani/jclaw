@@ -14,13 +14,13 @@ import services.Tx;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
-import java.util.stream.Stream;
 
 class ApiLogsControllerTest extends FunctionalTest {
 
@@ -359,7 +359,7 @@ class ApiLogsControllerTest extends FunctionalTest {
     private static long timestampIndexWalks() {
         var stats = Tx.run(() -> JPA.em().getEntityManagerFactory()).unwrap(SessionFactory.class).getStatistics();
         assertTrue(stats.isStatisticsEnabled(), "precondition: hibernate.generate_statistics counts each query");
-        return Stream.of(stats.getQueries()).filter(sql -> sql.contains("USE INDEX (" + EventLog.TIMESTAMP_INDEX + ")"))
+        return Arrays.stream(stats.getQueries()).filter(sql -> sql.contains("USE INDEX (" + EventLog.TIMESTAMP_INDEX + ")"))
                 .mapToLong(sql -> stats.getQueryStatistics(sql).getExecutionCount()).sum();
     }
 

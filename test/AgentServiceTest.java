@@ -680,7 +680,7 @@ class AgentServiceTest extends TransactionalUnitTest {
         var ws = AgentService.workspacePath("svc-write-trav");
         // The legitimate workspace dir gets created lazily, but no escaped.txt
         // should exist at its parent.
-        var escapeTarget = ws.getParent().resolve("escaped.txt");
+        var escapeTarget = ws.resolveSibling("escaped.txt");
         assertFalse(Files.exists(escapeTarget),
                 "escape attempt must not produce a file at: " + escapeTarget);
     }

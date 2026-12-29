@@ -305,11 +305,11 @@ class JobLifecycleTest extends TransactionalUnitTest {
                     .findFirst();
             assertTrue(match.isPresent(),
                     "missing BotCommand for enum " + cmd.name());
-            assertEquals(cmd.shortDescription, match.get().getDescription());
+            assertEquals(cmd.shortDescription, match.orElseThrow().getDescription());
             // Telegram's BotCommand.command field must NOT include the
             // leading slash — the client adds it at display time. Bugs
             // here would produce broken "//new" entries in autocomplete.
-            assertFalse(match.get().getCommand().startsWith("/"),
+            assertFalse(match.orElseThrow().getCommand().startsWith("/"),
                     "BotCommand.command must be bare, without leading /");
         }
     }

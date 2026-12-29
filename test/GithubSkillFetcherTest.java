@@ -310,9 +310,9 @@ class GithubSkillFetcherTest extends UnitTest {
 
         assertTrue(result.ok(), "escape attempt must be skipped, not fail the fetch: " + result.message());
         assertEquals(1, result.fileCount());
-        assertFalse(Files.exists(stagedDir.getParent().resolve("evil.txt")),
+        assertFalse(Files.exists(stagedDir.resolveSibling("evil.txt")),
                 "traversal path must never be written outside the staged dir");
-        assertFalse(Files.exists(stagedDir.getParent().getParent().resolve("evil.txt")));
+        assertFalse(Files.exists(stagedDir.getParent().resolveSibling("evil.txt")));
         assertEquals(3, server.getRequestCount(), "the escaping path must be skipped before any download");
     }
 

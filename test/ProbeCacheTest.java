@@ -36,7 +36,7 @@ class ProbeCacheTest extends UnitTest {
         @Override
         public Result get() {
             runs.incrementAndGet();
-            return results.size() > 1 ? results.poll() : results.peek();
+            return results.size() > 1 ? results.pollFirst() : results.peekFirst();
         }
     }
 

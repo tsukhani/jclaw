@@ -204,7 +204,7 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
                 """);
         assertTrue(result.startsWith("Error"), "got: " + result);
         assertTrue(result.contains("escapes the workspace"), "got: " + result);
-        assertFalse(Files.exists(workspace.getParent().resolve("patch-escape.txt")),
+        assertFalse(Files.exists(workspace.resolveSibling("patch-escape.txt")),
                 "escaped path must never be created on disk");
     }
 
@@ -224,7 +224,7 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
         assertTrue(result.contains("escapes the workspace"), "got: " + result);
         assertEquals("content\n", Files.readString(workspace.resolve("moveme.txt")),
                 "source file must be untouched when the move target escapes");
-        assertFalse(Files.exists(workspace.getParent().resolve("stolen.txt")));
+        assertFalse(Files.exists(workspace.resolveSibling("stolen.txt")));
     }
 
     @Test

@@ -49,6 +49,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -555,7 +556,7 @@ class RoutedTurnHandoverTest extends UnitTest {
 
     /** The calls of a turn: {@code toolCall} once for each of its {@code toolRounds}, then {@code rest}. */
     private static List<String> afterToolRounds(int toolRounds, String toolCall, String... rest) {
-        return Stream.concat(Stream.generate(() -> toolCall).limit(toolRounds), Arrays.stream(rest)).toList();
+        return Stream.concat(Collections.nCopies(toolRounds, toolCall).stream(), Arrays.stream(rest)).toList();
     }
 
     // --- a stop or a kill while the next model's request is built ---

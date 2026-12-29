@@ -91,7 +91,7 @@ class SherpaNativeTest extends UnitTest {
         var jar = Arrays.stream(System.getProperty("java.class.path").split(File.pathSeparator))
                 .map(Path::of).filter(p -> p.getFileName().toString().equals(name)).findFirst();
         assertTrue(jar.isPresent(), name + " is not on the test classpath; update SherpaNative.VERSION and its hashes");
-        assertEquals(SherpaNative.build(host).sha256(), PinnedDownload.sha256(jar.get()));
+        assertEquals(SherpaNative.build(host).sha256(), PinnedDownload.sha256(jar.orElseThrow()));
     }
 
     @Test

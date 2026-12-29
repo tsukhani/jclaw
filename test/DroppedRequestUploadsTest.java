@@ -32,6 +32,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -43,7 +44,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
-import java.util.stream.Stream;
 
 /**
  * JF-792: a request that leaves the queue without running takes the files staged for it out of the agent's
@@ -507,7 +507,7 @@ class DroppedRequestUploadsTest extends FunctionalTest {
 
     private static QueuedMessage message(Conversation convo, String text, Staged... files) {
         return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent, false,
-                Stream.of(files).map(Staged::input).toList());
+                Arrays.stream(files).map(Staged::input).toList());
     }
 
     /** {@code text} takes the conversation as a running turn does, on a flag the test holds. */

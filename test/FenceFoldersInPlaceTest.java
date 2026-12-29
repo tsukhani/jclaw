@@ -22,6 +22,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -180,8 +181,8 @@ class FenceFoldersInPlaceTest extends UnitTest {
 
     /** {@code folders}, after those above them that only root could rename, shallowest first. */
     private List<Path> aboveRoot(Path... folders) {
-        var roots = UID == 0 ? Stream.iterate(root.getParent(), p -> p.getParent() != null, Path::getParent) : Stream.<Path>of();
-        return Stream.concat(roots, Stream.of(folders)).sorted(Comparator.comparingInt(Path::getNameCount)).toList();
+        var roots = UID == 0 ? Stream.iterate(root.getParent(), p -> p.getParent() != null, Path::getParent) : Stream.<Path>empty();
+        return Stream.concat(roots, Arrays.stream(folders)).sorted(Comparator.comparingInt(Path::getNameCount)).toList();
     }
 
     // ===== the mounts that keep them there, on any host =====

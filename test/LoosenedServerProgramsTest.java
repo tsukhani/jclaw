@@ -26,6 +26,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -1708,12 +1709,12 @@ class LoosenedServerProgramsTest extends UnitTest {
             var real = executable(root.resolve("tools").resolve(named.getValue()), ELF);
             var link = Files.createSymbolicLink(links.resolve(named.getKey()), real);
             var args = words.get(named.getValue());
-            var asUv = new HashSet<>(commandLock(host(), path, Stream.concat(Stream.of(real.toString()), Stream.of(args))
+            var asUv = new HashSet<>(commandLock(host(), path, Stream.concat(Stream.of(real.toString()), Arrays.stream(args))
                     .toArray(String[]::new)).locked());
             asUv.add(new LockedPath(link, Shape.LINK));
             expected.put(named.getKey(), Set.copyOf(asUv));
             locked.put(named.getKey(), Set.copyOf(commandLock(host(), path, Stream.concat(Stream.of(link.toString()),
-                    Stream.of(args)).toArray(String[]::new)).locked()));
+                    Arrays.stream(args)).toArray(String[]::new)).locked()));
 
             asUv.addAll(List.of(present(script), present(root.resolve("sys"))));
             expected.put(named.getKey() + " on a line", asUv);

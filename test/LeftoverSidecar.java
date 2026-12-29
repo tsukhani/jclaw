@@ -69,7 +69,7 @@ final class LeftoverSidecar implements AutoCloseable {
 
     private static boolean replacementLaunched(int port) {
         return ProcessHandle.current().children().anyMatch(child -> child.info().arguments()
-                .map(args -> List.of(args).contains(String.valueOf(port))).orElse(false));
+                .filter(args -> List.of(args).contains(String.valueOf(port))).isPresent());
     }
 
     /** Whether it answered a health check, once asked to shut down, while a {@link #launchCommand} for its port ran. */

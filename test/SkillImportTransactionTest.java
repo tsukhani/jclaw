@@ -26,9 +26,9 @@ import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -116,7 +116,7 @@ class SkillImportTransactionTest extends UnitTest {
 
     @Test
     void theImportRoutesOpenNoTransactionOfTheirOwn() {
-        assertEquals(List.of("catalogImport", "importZip"), Stream.of(ApiSkillsController.class.getDeclaredMethods())
+        assertEquals(List.of("catalogImport", "importZip"), Arrays.stream(ApiSkillsController.class.getDeclaredMethods())
                 .filter(m -> m.isAnnotationPresent(NoTransaction.class)).map(Method::getName).sorted().toList());
     }
 
