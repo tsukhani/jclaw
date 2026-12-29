@@ -4,6 +4,7 @@ import mcp.McpToolDef;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -119,6 +120,8 @@ class McpToolDefTest extends UnitTest {
         var appOnly = McpToolDef.fromJson(parse("""
                 {"name":"refresh","_meta":{"ui":{"resourceUri":"ui://t.html","visibility":["app"]}}}"""));
         assertEquals(List.of("app"), appOnly.visibility());
+        assertEquals(List.of("app"), McpToolDef.fromJson(parse("""
+                {"name":"t","_meta":{"ui":{"visibility":[{},"app",null]}}}""")).visibility(), "no name in an object or a null");
         assertFalse(appOnly.visibleToModel());
         assertTrue(appOnly.visibleToApp());
         var none = McpToolDef.fromJson(parse("""
@@ -220,6 +223,13 @@ class McpToolDefTest extends UnitTest {
         @SuppressWarnings("unchecked")
         var opt = (Map<String, Object>) props.get("opt");
         assertNull(opt.get("default"));
+    }
+
+    @Test
+    void parametersAsMapKeepsANullInsideAnArray() {
+        var def = defWithSchema("""
+                {"type":"object","enum":["a",null,"b"]}""");
+        assertEquals(Arrays.asList("a", null, "b"), def.parametersAsMap().get("enum"));
     }
 
     // ==================== parametersAsMap — required & optional tracking ====================

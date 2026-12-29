@@ -138,7 +138,9 @@ class ReleaseSigningConformanceTest extends UnitTest {
     @Test
     void theReleaseStagePublishesTheListsUnderTheSignedSums() throws IOException {
         var jenkinsfile = read("Jenkinsfile");
-        assertTrue(Pattern.compile("shasum -a 256 [^\\n]*jclaw-\\?bom\\.\\*[^\\n]*> SHA256SUMS").matcher(jenkinsfile).find(),
+        assertTrue(jenkinsfile.lines().anyMatch(line -> line.contains("shasum -a 256 ")
+                        && line.substring(line.indexOf("shasum -a 256 ")).contains("jclaw-?bom.*")
+                        && line.substring(line.lastIndexOf("jclaw-?bom.*")).contains("> SHA256SUMS")),
                 "SHA256SUMS no longer lists jclaw-?bom.*, so its signature does not cover the component and cryptography "
                         + "lists: name them in the Release stage's shasum line (JF-1199, JF-1623)");
         assertTrue(Pattern.compile("gh release create (?:[^\\n]*\\\\\\n)*[^\\n]*dist/jclaw-\\?bom\\.\\*").matcher(jenkinsfile).find(),

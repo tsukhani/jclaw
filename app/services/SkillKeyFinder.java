@@ -4,6 +4,7 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
 import utils.SecretRedactor;
+import utils.Strings;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1064,8 +1065,8 @@ final class SkillKeyFinder {
         // The line's start is looked for in the window alone: a file on one line would be reread for each value.
         var window = text.substring(Math.max(0, start - 160), start);
         var before = window.substring(window.lastIndexOf('\n') + 1);
-        var trimmed = before.replaceFirst("(?i)(?:bearer|basic|token|digest)\\s++$", "")
-                .replaceFirst("[\\s\"'`:=\\\\]++$", "");
+        var trimmed = Strings.trimTrailing(before.replaceFirst("(?i)(?:bearer|basic|token|digest)\\s++$", ""),
+                " \t\n\013\f\r\"'`:=\\");
         var m = BESIDE.matcher(trimmed);
         if (!m.find() || SkillValueFiles.keyHoldsAValue(m.group(1))) return null;
         var name = SkillValueFiles.name(m.group(1).replaceFirst("^-++", ""));

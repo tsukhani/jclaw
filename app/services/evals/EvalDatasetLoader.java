@@ -83,11 +83,7 @@ public final class EvalDatasetLoader {
         } catch (IOException e) {
             throw new UncheckedIOException("Cannot list eval suites in " + dir, e);
         }
-        var suites = new ArrayList<EvalSuite>(files.size());
-        for (var file : files) {
-            suites.add(loadSuite(file));
-        }
-        return List.copyOf(suites);
+        return files.stream().map(EvalDatasetLoader::loadSuite).toList();
     }
 
     /** One suite file, fully validated. Throws {@link IllegalArgumentException} naming the offending case. */

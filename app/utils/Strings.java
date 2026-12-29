@@ -93,4 +93,11 @@ public final class Strings {
     public static String trimTrailingSlash(String s) {
         return s.endsWith("/") ? s.substring(0, s.length() - 1) : s;
     }
+
+    /** {@code s} without the run of {@code chars} it ends in; as a pattern this rereads every run it does not end in. */
+    public static String trimTrailing(String s, String chars) {
+        int end = s.length();
+        while (end > 0 && chars.indexOf(s.charAt(end - 1)) >= 0) end--;
+        return s.substring(0, end);
+    }
 }

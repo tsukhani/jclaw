@@ -396,12 +396,9 @@ public final class LoosenedServerPrograms {
      * folder named for its id, as the Main Agent's commands do while such files are locked. Public so a test can pin it.
      */
     public static List<Start> asTheyRun(List<Loosened> servers, Host host, Path ownRoot) {
-        var running = new ArrayList<Start>();
-        for (var server : servers) {
-            running.add(sharesRunnerFiles(server, servers, host)
-                    ? withRunnerFiles(server, ownRunnerFiles(ownRoot.resolve(String.valueOf(server.id())))) : server.start());
-        }
-        return running;
+        return servers.stream().map(server -> sharesRunnerFiles(server, servers, host)
+                ? withRunnerFiles(server, ownRunnerFiles(ownRoot.resolve(String.valueOf(server.id())))) : server.start())
+                .toList();
     }
 
     /**
@@ -1825,14 +1822,11 @@ public final class LoosenedServerPrograms {
 
         private ProgramLock build(Predicate<Path> mayLock) {
             var lockable = locked.entrySet().stream().filter(e -> mayLock.test(e.getKey())).toList();
-            var kept = new ArrayList<LockedPath>();
-            for (var e : lockable) {
-                // One in a locked folder is locked with it, and on Linux a placeholder inside a read-only bind fails.
-                if (lockable.stream().noneMatch(other -> !other.getKey().equals(e.getKey())
-                        && e.getKey().startsWith(other.getKey()))) {
-                    kept.add(new LockedPath(e.getKey(), e.getValue()));
-                }
-            }
+            // One in a locked folder is locked with it, and on Linux a placeholder inside a read-only bind fails.
+            var kept = lockable.stream()
+                    .filter(e -> lockable.stream().noneMatch(other -> !other.getKey().equals(e.getKey())
+                            && e.getKey().startsWith(other.getKey())))
+                    .map(e -> new LockedPath(e.getKey(), e.getValue())).toList();
             var pinned = new TreeSet<Path>(Comparator.comparingInt(Path::getNameCount).thenComparing(Path::toString));
             var held = Stream.concat(kept.stream().map(LockedPath::path), heldLinks.stream().filter(mayLock)).toList();
             for (var path : held) {
@@ -1844,7 +1838,7 @@ public final class LoosenedServerPrograms {
             var sealed = kept.stream().filter(l -> l.shape() != Shape.PRESENT).map(l -> l.path().getParent())
                     .filter(Objects::nonNull).distinct().filter(this::heldByModeAlone)
                     .map(folder -> new SealedFolder(folder, subfolders(folder))).toList();
-            return new ProgramLock(List.copyOf(kept), List.copyOf(pinned), sealed, ownCaches);
+            return new ProgramLock(kept, List.copyOf(pinned), sealed, ownCaches);
         }
 
         /** Whether a process of JClaw's user could rename {@code folder}, or make it where it is missing. */

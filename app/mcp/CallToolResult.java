@@ -8,7 +8,6 @@ import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -149,13 +148,10 @@ public record CallToolResult(String content, boolean isError, JsonObject raw, St
 
     public List<ImagePart> imageParts() {
         if (!(raw.get(FIELD_CONTENT) instanceof JsonArray parts)) return List.of();
-        var images = new ArrayList<ImagePart>();
-        for (var part : parts) {
-            if (part instanceof JsonObject p && isImage(p)) {
-                images.add(new ImagePart(stringOr(p, "mimeType", "unknown"), stringOr(p, "data", "")));
-            }
-        }
-        return images;
+        return parts.asList().stream().filter(JsonObject.class::isInstance).map(JsonObject.class::cast)
+                .filter(CallToolResult::isImage)
+                .map(p -> new ImagePart(stringOr(p, "mimeType", "unknown"), stringOr(p, "data", "")))
+                .toList();
     }
 
     private static boolean isImage(JsonObject part) {

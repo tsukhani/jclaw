@@ -235,10 +235,7 @@ public class ConversationListTool implements ToolRegistry.Tool {
         boolean hasMore = rows.size() > parsed.limit();
         if (hasMore) rows = rows.subList(0, parsed.limit());
 
-        var runsJson = new ArrayList<Map<String, Object>>(rows.size());
-        for (var run : rows) {
-            runsJson.add(runRow(run));
-        }
+        var runsJson = rows.stream().map(ConversationListTool::runRow).toList();
         var payload = new LinkedHashMap<String, Object>();
         payload.put("count", runsJson.size());
         payload.put("has_more", hasMore);

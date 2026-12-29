@@ -303,13 +303,9 @@ final class SecretCapture {
         }
         var fields = BodyFields.jsonFields(text);
         if (fields == null) return null;
-        var out = new ArrayList<@Nullable String>();
-        for (var field : fields) {
-            if (field.getKey().equals(METHOD_PARAMETER) && field.getValue() instanceof JsonPrimitive p && p.isString()) {
-                out.add(p.getAsString());
-            }
-        }
-        return out;
+        return fields.stream()
+                .filter(f -> f.getKey().equals(METHOD_PARAMETER) && f.getValue() instanceof JsonPrimitive p && p.isString())
+                .map(f -> f.getValue().getAsString()).toList();
     }
 
     /** A server answers a HEAD from its GET route. */

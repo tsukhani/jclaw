@@ -15,6 +15,7 @@ import tools.HarnessSandbox;
 import utils.NoFollowWrite;
 import utils.OwnFolders;
 import utils.SandboxHiddenRoots;
+import utils.Strings;
 import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
 
@@ -31,6 +32,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -534,8 +536,8 @@ public final class WorkspaceFiles {
             }
             var name = base.relativize(child).toString().replace('\\', '/');
             if (attrs.isDirectory()) {
+                // It has no content to write, and the next entry or the archive's end closes it.
                 zip.putNextEntry(new ZipEntry(name + "/"));
-                zip.closeEntry();
                 zipInto(root, base, child, zip);
             }
             else if (attrs.isRegularFile()) {
@@ -1046,7 +1048,7 @@ public final class WorkspaceFiles {
     // Only the part above the first "##" heading is read, so a "Name:" in a later section
     // (a child's, a contact's) is never taken for the owner's.
     private static final Pattern NAME_LINE =
-            Pattern.compile("(?im)^[ \\t]*(?:[-*][ \\t]+)?[*_]*name[*_]*[ \\t]*:[ \\t]*(.*)$");
+            Pattern.compile("(?im)^[ \\t]*+(?:[-*][ \\t]++)?+[*_]*+name[*_]*+[ \\t]*+:[ \\t]*+(.*)$");
 
     /**
      * The owner's name from the agent's USER.md, or null when the file is missing, its Name line is empty, or
@@ -1067,7 +1069,7 @@ public final class WorkspaceFiles {
         return name.isEmpty() || name.startsWith("<") ? null : name;
     }
 
-    private static final Pattern ALSO_KNOWN_AS = Pattern.compile("(?im)^[ \\t]*also known as[ \\t]*:[ \\t]*(.*)$");
+    private static final Pattern ALSO_KNOWN_AS = Pattern.compile("(?im)^[ \\t]*+also known as[ \\t]*+:[ \\t]*+(.*)$");
 
     /**
      * Writes {@code name} on the Name line of the agent's USER.md, adding the line when it is missing. A different
@@ -1092,7 +1094,7 @@ public final class WorkspaceFiles {
 
     /** The value with surrounding Markdown emphasis removed: **Priya** and _Priya_ both read as Priya. */
     private static String withoutEmphasis(String value) {
-        return value.strip().replaceAll("^[*_]+", "").replaceAll("[*_]+$", "").strip();
+        return Strings.trimTrailing(value.strip().replaceAll("^[*_]+", ""), "*_").strip();
     }
 
     static String withOwnerName(String text, String name) {
@@ -1112,7 +1114,7 @@ public final class WorkspaceFiles {
             return out.substring(0, nameLineEnd) + "\nAlso known as: " + previous + out.substring(nameLineEnd);
         }
         var known = aka.group(1).strip();
-        if (List.of(known.split("\\s*,\\s*")).contains(previous)) return out;
+        if (Arrays.stream(known.split(",")).map(String::strip).anyMatch(previous::equals)) return out;
         return out.substring(0, aka.start(1)) + (known.isEmpty() ? previous : known + ", " + previous) + out.substring(aka.end(1));
     }
 

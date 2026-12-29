@@ -85,7 +85,7 @@ public final class WireGuardReconnect {
     /** {@code * (Connected)  <id> VPN (com.wireguard.macos) "office"  [VPN:com.wireguard.macos]}: status, id, kind
      *  and type, name. */
     private static final Pattern SERVICE_LINE =
-            Pattern.compile("^\\s*\\*?\\s*\\(([^)]*)\\)\\s+(\\S+)\\s+(.*?)\\s*\"(.*)\"\\s+\\[[^\\]]*\\]\\s*$");
+            Pattern.compile("\\s*+(?:\\*\\s*+)?+\\(([^)]*+)\\)\\s++(\\S++)\\s++([^\"]*+)\"(.*)\"\\s++\\[[^\\]\"]*+\\]\\s*+");
     // [ \t], not \s: under MULTILINE \s crosses a newline, so an empty RemoteAddress would take the next line's token.
     private static final Pattern REMOTE_ADDRESS = Pattern.compile("^[ \\t]*RemoteAddress[ \\t]*:[ \\t]*(\\S+)[ \\t]*$",
             Pattern.MULTILINE);
@@ -409,7 +409,7 @@ public final class WireGuardReconnect {
         var services = new ArrayList<Service>();
         for (var line : listOutput.lines().toList()) {
             var m = SERVICE_LINE.matcher(line);
-            if (m.matches()) services.add(new Service(m.group(1).strip(), m.group(3), m.group(4)));
+            if (m.matches()) services.add(new Service(m.group(1).strip(), m.group(3).strip(), m.group(4)));
         }
         return services;
     }

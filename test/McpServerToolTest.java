@@ -390,6 +390,8 @@ class McpServerToolTest extends UnitTest {
         assertTrue(tool.verbatimResult("{\"describe\":[\"create_issue\"]}"), "the schemas of chosen actions");
         assertFalse(tool.verbatimResult("{\"tool\":\"create_issue\",\"args\":{}}"), "an action's own output");
         assertFalse(tool.verbatimResult("not json"), "unreadable arguments make no claim");
+        assertTrue(tool.verbatimResult("{\"describe\":[{},\"create_issue\"],\"tool\":\"x\"}"), "one name beside an object");
+        assertFalse(tool.verbatimResult("{\"describe\":[\" \"],\"tool\":\"x\"}"), "a blank name describes nothing");
     }
 
     // ==================== resources: the listing ====================

@@ -46,4 +46,13 @@ class UtilsStringsTest extends UnitTest {
         assertEquals("http://x/", Strings.trimTrailingSlash("http://x//"),
                 "only a single trailing slash is stripped");
     }
+
+    @Test
+    void trimTrailingStripsTheWholeRunAtTheEndAndNothingElse() {
+        assertEquals("http://x", Strings.trimTrailing("http://x//", "/"));
+        assertEquals("*Priya* B", Strings.trimTrailing("*Priya* B_*_", "*_"));
+        assertEquals("none", Strings.trimTrailing("none", "/"));
+        assertEquals("", Strings.trimTrailing("///", "/"));
+        assertEquals("", Strings.trimTrailing("", "/"));
+    }
 }

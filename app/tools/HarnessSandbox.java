@@ -3071,14 +3071,11 @@ public final class HarnessSandbox {
         } catch (IOException _) {
             // Already there, or /tmp refuses it, in which case no tmux server can listen there either.
         }
-        var out = new LinkedHashSet<String>();
-        for (var dir : LINUX_SAME_USER_SERVICE_DIRS) {
-            if (Files.isDirectory(Objects.requireNonNull(SandboxHiddenRoots.lexical(dir)), LinkOption.NOFOLLOW_LINKS)) out.add(dir);
-        }
-        for (var dir : List.of(tmux, tmp.resolve(X11_SOCKETS))) {
-            if (Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) out.add(dir.toString());
-        }
-        return out;
+        var fixed = LINUX_SAME_USER_SERVICE_DIRS.stream().filter(dir ->
+                Files.isDirectory(Objects.requireNonNull(SandboxHiddenRoots.lexical(dir)), LinkOption.NOFOLLOW_LINKS));
+        var inTmp = Stream.of(tmux, tmp.resolve(X11_SOCKETS))
+                .filter(dir -> Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)).map(Path::toString);
+        return Stream.concat(fixed, inTmp).collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     /**

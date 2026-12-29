@@ -1467,6 +1467,17 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         assertEquals(List.of(), missed);
     }
 
+    /** Only {@code _method} names a method in a JSON body: a rule for a PUT leaves a POST whose other field says "put". */
+    @Test
+    void aJsonFieldOfAnotherNameIsNoMethodParameter() throws Exception {
+        saveRule(NAME, "PUT", SIGN_IN, "json", "session", PASSWORD_NAME, "json password");
+        try (var grant = running("bash skills/backoffice/run.sh")) {
+            assertEquals("201 {\"session\":\"" + KEY + "\",\"user\":\"admin\"}", call(grant, toSignIn(SIGN_IN)
+                    .post(json("{\"action\":\"put\",\"password\":\"" + passwordStandIn(grant) + "\"}"))));
+        }
+        assertEquals("", stored());
+    }
+
     /** A refresh-style sign-in sends the renewed key itself: a rule naming it as the credential captures the next one. */
     @Test
     void aRefreshSignInThatSendsTheRenewedSecretItselfIsCaptured() throws Exception {

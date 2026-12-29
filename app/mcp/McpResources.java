@@ -5,7 +5,6 @@ import com.google.gson.JsonObject;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -114,12 +113,10 @@ public final class McpResources {
     }
 
     static List<Content> contents(@Nullable JsonElement contents, String requestedUri) {
-        var out = new ArrayList<Content>();
-        if (contents == null || !contents.isJsonArray()) return out;
-        for (var el : contents.getAsJsonArray()) {
-            if (el instanceof JsonObject obj) out.add(Content.fromJson(obj, requestedUri));
-        }
-        return out;
+        if (contents == null || !contents.isJsonArray()) return List.of();
+        return contents.getAsJsonArray().asList().stream()
+                .filter(JsonObject.class::isInstance).map(JsonObject.class::cast)
+                .map(obj -> Content.fromJson(obj, requestedUri)).toList();
     }
 
     /** Counted rather than decoded: every four base64 characters carry three bytes, and padding carries none. */

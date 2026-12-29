@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * JF-339: a coding run that edits JClaw's own files ({@code subagent_spawn} with {@code editJclaw=true}) starts only
@@ -647,11 +648,8 @@ public final class JclawEditApprovals {
 
     /** The records of the requests waiting in this process, which a sweep for a restart must leave alone. */
     public static Set<Long> liveRecordIds() {
-        var live = new HashSet<Long>();
-        for (var w : WAITING.values()) {
-            if (w.request().recordId() != null) live.add(w.request().recordId());
-        }
-        return live;
+        return WAITING.values().stream().map(w -> w.request().recordId()).filter(Objects::nonNull)
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     /**

@@ -245,7 +245,10 @@ public final class CodeCompressor implements ContentCompressor {
     private static final Pattern CSHARP_DECLARATION = Pattern.compile(
             "^(?:namespace|public|private|protected|internal|static|sealed|abstract|partial|override|virtual|async)\\b");
     private static final String NOT_A_CSHARP_STATEMENT = "(?!(?:return|await|throw|new|yield|else|goto)\\b)";
-    private static final String CSHARP_GENERICS = "(?:<[^()=;]*>)?";
+    // The generic groups backtrack quadratically on a crafted line, and tool output can be a fetched
+    // page: 50,000 chars took a second. The longest line in 23 real C# files was 213.
+    private static final int MEMBER_MAX_CHARS = 500;
+    private static final String CSHARP_GENERICS = "(?:<[^()=;]{0," + MEMBER_MAX_CHARS + "}>)?";
     private static final Pattern CSHARP_INTERFACE_MEMBER = Pattern.compile(
             "^" + NOT_A_CSHARP_STATEMENT
                     + "[\\w.?\\[\\]]++" + CSHARP_GENERICS + " ++\\w++" + CSHARP_GENERICS + "\\([^)]*\\) *;?$");
@@ -267,10 +270,6 @@ public final class CodeCompressor implements ContentCompressor {
             Pattern.compile("^" + NOT_A_JS_STATEMENT + JS_CALLABLE + TS_RETURN_TYPE + ";$"),
             Pattern.compile("^(?:const|let|var)\\s++[\\w$]++\\s*+" + TS_OPTIONAL_TYPE + "=\\s*+(?:async\\s++)?"
                     + JS_ARROW_PARAMETERS + "\\s*+" + TS_OPTIONAL_TYPE + "=>"));
-
-    // The generic groups backtrack quadratically on a crafted line, and tool output can be a fetched
-    // page: 50,000 chars took a second. The longest line in 23 real C# files was 213.
-    private static final int MEMBER_MAX_CHARS = 500;
 
     private static @Nullable String compressByRegex(String code, Language language) {
         String marker = (language == Language.PYTHON ? "# [...]" : "// [...]");

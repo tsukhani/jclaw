@@ -72,6 +72,19 @@ class WorkspaceZipTest extends UnitTest {
     }
 
     @Test
+    void anEmptyFolderInsideIsAnEntryOfItsOwnTheLastOneIncluded() throws IOException {
+        Files.createDirectories(root.resolve("data/a"));
+        Files.writeString(root.resolve("data/b.txt"), "hello");
+        Files.createDirectories(root.resolve("data/y"));
+        Files.createDirectories(root.resolve("data/z"));
+
+        var entries = zipOf("data");
+
+        assertEquals(List.of("a/", "b.txt", "y/", "z/"), List.copyOf(entries.keySet()));
+        assertEquals(List.of("", "hello", "", ""), List.copyOf(entries.values()));
+    }
+
+    @Test
     void theWholeWorkspaceZipsWithRootRelativePaths() throws IOException {
         Files.writeString(root.resolve("AGENT.md"), "standing orders");
         Files.createDirectories(root.resolve("notes"));

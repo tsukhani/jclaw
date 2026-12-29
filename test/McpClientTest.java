@@ -833,9 +833,9 @@ class McpClientTest extends UnitTest {
     }
 
     @Test
-    void versionsOfOneGenerationAreListedTogetherInTheOrderTheyWereGiven() {
+    void versionsOfOneGenerationAreListedTogetherInTheOrderTheyWereGivenAndAnUnknownOneIsLeftOut() {
         Script none = (_, r) -> "server/discover".equals(r.method())
-                ? ok(r, "{\"supportedVersions\":[\"2025-11-25\",\"2024-11-05\"]}")
+                ? ok(r, "{\"supportedVersions\":[\"2025-11-25\",\"text of the server's own\",\"2024-11-05\"]}")
                 : err(r, -32022, "Unsupported protocol version", "{\"supported\":[\"2025-03-26\",\"2024-11-05\"]}");
         assertEquals("MCP server 'fake' shares no protocol version with JClaw: it offers MCP v1 (2025-11-25, 2024-11-05,"
                 + " 2025-03-26), and JClaw speaks MCP v2 (2026-07-28), or MCP v1 (2025-06-18) through the handshake,"
@@ -1983,6 +1983,26 @@ class McpClientTest extends UnitTest {
             var sent = transports.getFirst().requests.getLast();
             assertEquals("resources/read", sent.method());
             assertEquals("serpapi://engines/google_flights", param(sent, "uri"));
+        }
+    }
+
+    @Test
+    void anEntryOfTheWrongTypeIsLeftOutOfEachListAServerSends() throws Exception {
+        var transports = new CopyOnWriteArrayList<ScriptedTransport>();
+        Script server = (_, r) -> switch (r.method()) {
+            case "server/discover" -> ok(r, "{\"supportedVersions\":[{},\"2026-07-28\",null],\"capabilities\":" + RESOURCE_CAPS + "}");
+            case "tools/list" -> ok(r, "{\"tools\":[\"x\",{\"name\":\"echo\"},null]}");
+            case "resources/list" -> ok(r, "{\"resources\":[7,{\"uri\":\"x://a\"},null]}");
+            case "resources/templates/list" -> ok(r, "{\"resourceTemplates\":[[],{\"uriTemplate\":\"x://{id}\"}]}");
+            default -> ok(r, "{\"contents\":[\"x\",{\"uri\":\"x://a\",\"text\":\"a\"},null]}");
+        };
+        try (var client = McpEraDetection.open("fake", McpServer.Protocol.AUTOMATIC, false,
+                clients(transports, () -> server, Duration.ofSeconds(5))).client()) {
+            assertEquals(List.of("echo"), client.tools().stream().map(McpToolDef::name).toList());
+            var listing = client.listResources();
+            assertEquals(List.of("x://a"), listing.resources().stream().map(McpResources.Resource::uri).toList());
+            assertEquals(List.of("x://{id}"), listing.templates().stream().map(McpResources.Template::uriTemplate).toList());
+            assertEquals(List.of(new McpResources.Content("x://a", null, "a", 0)), client.readResource("x://a"));
         }
     }
 

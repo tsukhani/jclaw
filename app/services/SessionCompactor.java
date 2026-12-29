@@ -35,6 +35,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static utils.GsonHolder.GSON;
@@ -1370,10 +1371,10 @@ public final class SessionCompactor {
      * goals, constraints and facts about people are never offered for dropping.
      */
     private static String numbered(Map<String, List<String>> carried) {
-        var lines = new ArrayList<String>();
-        int n = 0;
-        for (var item : carried.getOrDefault(DROPPABLE_SECTION, List.of())) lines.add("[" + ++n + "] " + itemKey(item));
-        return "### " + DROPPABLE_SECTION + "\n" + (lines.isEmpty() ? "None." : String.join("\n", lines));
+        var items = carried.getOrDefault(DROPPABLE_SECTION, List.of());
+        return "### " + DROPPABLE_SECTION + "\n" + (items.isEmpty() ? "None."
+                : IntStream.range(0, items.size()).mapToObj(i -> "[" + (i + 1) + "] " + itemKey(items.get(i)))
+                        .collect(Collectors.joining("\n")));
     }
 
     private static final Pattern REPLACED_PAIR = Pattern.compile("\\[?(\\d{1,6})]?\\s+by\\s+\\[?(\\d{1,6})",
@@ -1403,12 +1404,9 @@ public final class SessionCompactor {
     private static Map<String, List<String>> without(Map<String, List<String>> carried, Set<Integer> dropped) {
         if (dropped.isEmpty()) return carried;
         var out = new LinkedHashMap<>(carried);
-        var kept = new ArrayList<String>();
-        int n = 0;
-        for (var item : carried.getOrDefault(DROPPABLE_SECTION, List.of())) {
-            if (!dropped.contains(++n)) kept.add(item);
-        }
-        out.put(DROPPABLE_SECTION, kept);
+        var items = carried.getOrDefault(DROPPABLE_SECTION, List.of());
+        out.put(DROPPABLE_SECTION, IntStream.range(0, items.size()).filter(i -> !dropped.contains(i + 1))
+                .mapToObj(items::get).toList());
         return out;
     }
 

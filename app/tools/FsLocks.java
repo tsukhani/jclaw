@@ -2,7 +2,6 @@ package tools;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -47,11 +46,7 @@ final class FsLocks {
      * run {@code block} inside that critical section. Duplicate paths collapse to one lock.
      */
     static <T> T runUnderFileLocks(List<Path> targets, Supplier<T> block) {
-        var lockKeys = new LinkedHashSet<String>();
-        for (var t : targets) {
-            lockKeys.add(lockKey(t));
-        }
-        var sortedKeys = lockKeys.stream().sorted().toList();
+        var sortedKeys = targets.stream().map(FsLocks::lockKey).distinct().sorted().toList();
 
         // Resolve all locks first (allocation only, nothing acquired yet) so a
         // late OOM during ArrayList growth can't leave a held lock outside the

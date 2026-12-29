@@ -4,9 +4,6 @@
 # brings is, one an upgrade removed that is not here as removed, and one listed here that is on. One reason a line: rule
 # keys, then " | ", then the reason, which for a removed rule starts with "removed" and says what covers it now.
 
-# Approved, and on once their last hits are fixed or marked: most are in files JF-1567, JF-1609 and JF-1425 change (JF-1436)
-S8786 S9342 S9391 | waiting for JF-1567, JF-1609 and JF-1425; delete this line when the rules go on
-
 # Measured over app/ and test/ in December 2026
 S1449 | the default locale is pinned to Locale.ROOT at boot (JF-1434), so no call names one for its own sake (the operator's ruling, JF-1331, kept on 2026-12-28)
 S3437 | it would make the database fields transient, so they would no longer be saved

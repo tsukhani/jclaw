@@ -311,11 +311,7 @@ public class TaskTool implements ToolRegistry.Tool {
     @SuppressWarnings("unchecked")
     private static List<Task> findTasks(Predicate<Task> reach, String query, Object... params) {
         var raw = (List<Object>) (List<?>) Task.find(query, params).fetch();
-        var tasks = new ArrayList<Task>(raw.size());
-        for (var row : raw) {
-            if (reach.test((Task) row)) tasks.add((Task) row);
-        }
-        return tasks;
+        return raw.stream().map(Task.class::cast).filter(reach).toList();
     }
 
     /**
@@ -340,9 +336,7 @@ public class TaskTool implements ToolRegistry.Tool {
         return Tx.run(() -> {
             var tasks = findTasks(reach, "name = ?1 AND agent = ?2 AND status != ?3",
                     name, agent, Task.Status.CANCELLED);
-            var ids = new ArrayList<Long>(tasks.size());
-            for (var task : tasks) ids.add(task.id);
-            return ids;
+            return tasks.stream().map(task -> task.id).toList();
         });
     }
 

@@ -550,7 +550,7 @@ class McpStreamableHttpTransportTest extends UnitTest {
     @Test
     void aJsonRpcErrorBodyGivesItsCodeAndKnownVersionsButNeverItsMessage() throws Exception {
         serveMcp(null, (_, id) -> json(400, rpcError(id, -32022,
-                "{\"supported\":[\"2026-07-28\",\"" + MARKER + "\",\"2025-06-18\",7]}")).build());
+                "{\"supported\":[\"2026-07-28\",\"" + MARKER + "\",\"2025-06-18\",7,{}]}")).build());
         var breakerName = "mcp-test-" + UUID.randomUUID();
         var breaker = CircuitBreakers.get(breakerName, McpConnectionManager.BREAKER_CONFIG);
         try (var client = newClient()) {

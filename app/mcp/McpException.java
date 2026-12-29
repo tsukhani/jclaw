@@ -88,13 +88,8 @@ public class McpException extends RuntimeException {
         if (data == null || !data.isJsonObject()) return List.of();
         var supported = data.getAsJsonObject().get("supported");
         if (supported == null || !supported.isJsonArray()) return List.of();
-        var out = new ArrayList<String>();
-        for (var el : supported.getAsJsonArray()) {
-            if (el.isJsonPrimitive() && McpClient.KNOWN_PROTOCOL_VERSIONS.contains(el.getAsString())) {
-                out.add(el.getAsString());
-            }
-        }
-        return out;
+        return supported.getAsJsonArray().asList().stream().filter(JsonElement::isJsonPrimitive)
+                .map(JsonElement::getAsString).filter(McpClient.KNOWN_PROTOCOL_VERSIONS::contains).toList();
     }
 
     private static List<String> requiredCapabilities(@Nullable JsonElement data) {

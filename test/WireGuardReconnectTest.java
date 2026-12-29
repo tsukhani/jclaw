@@ -82,6 +82,18 @@ class WireGuardReconnectTest extends UnitTest {
     // ----- the matrix -----
 
     @Test
+    void aListLineOfSpacesHoldsUpNoReconnect() {
+        answers.put("list", ok(list("* (Connected)      id " + " ".repeat(3_000), service("Connected", "office"))));
+
+        assertTimeout(Duration.ofSeconds(5), () -> {
+            afterCheck(failed());
+            afterCheck(failed());
+        });
+
+        assertEquals(RECONNECT, ran);
+    }
+
+    @Test
     void aTunnelWhoseServerMovedIsStoppedAndStartedOnceTheSecondCheckFails() {
         var first = afterCheck(failed());
         assertEquals(List.of(), ran);

@@ -175,6 +175,21 @@ class WorkspaceScaffoldTest extends TransactionalUnitTest {
         WorkspaceFiles.setOwnerName(name, "P");
         assertEquals("# User Information\n\nName: P\nAlso known as: Priya, Pia\n\n## Movies\n\n- Likes sci-fi\n", read(name, "USER.md"));
         assertEquals("P", WorkspaceFiles.ownerName(name));
+
+        WorkspaceFiles.setOwnerName(name, "Pia");
+        WorkspaceFiles.setOwnerName(name, "Priya");
+        assertEquals("# User Information\n\nName: Priya\nAlso known as: Priya, Pia, P\n\n## Movies\n\n- Likes sci-fi\n", read(name, "USER.md"),
+                "a name already listed is not listed again");
+    }
+
+    @Test
+    void theOwnerNameIsReadFromALineWithMarkdownAroundItsLabelOrItsValue() throws Exception {
+        var name = "owner-name-markdown";
+        WorkspaceFiles.resetWorkspace(name);
+        for (var line : List.of("**Name**: Ada", "**Name:** Ada", "- __name__ : *Ada*", "Name:\t_Ada_ ")) {
+            WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\n" + line + "\n");
+            assertEquals("Ada", WorkspaceFiles.ownerName(name), line);
+        }
     }
 
     @Test

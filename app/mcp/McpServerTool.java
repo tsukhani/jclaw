@@ -29,6 +29,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /**
  * JCLAW-281: server-level handle that exposes an entire MCP server as ONE
@@ -164,9 +165,7 @@ public final class McpServerTool implements ToolRegistry.Tool {
     public List<ToolAction> actions() {
         var defs = McpConnectionManager.tools(serverName);
         if (defs == null || defs.isEmpty()) return List.of();
-        var out = new ArrayList<ToolAction>(defs.size());
-        for (var def : defs) out.add(new ToolAction(def.name(), def.description()));
-        return out;
+        return defs.stream().map(def -> new ToolAction(def.name(), def.description())).toList();
     }
 
     /** Network-bound and stateless from this Tool's perspective; concurrent
@@ -356,12 +355,9 @@ public final class McpServerTool implements ToolRegistry.Tool {
         var el = args.get(ARG_DESCRIBE);
         if (el == null || el.isJsonNull()) return List.of();
         // Models send one name as a bare string as often as a one-element list.
-        Iterable<JsonElement> items = el.isJsonArray() ? el.getAsJsonArray() : List.of(el);
-        var names = new ArrayList<String>();
-        for (var item : items) {
-            if (item.isJsonPrimitive() && !item.getAsString().isBlank()) names.add(item.getAsString());
-        }
-        return names;
+        var items = el.isJsonArray() ? el.getAsJsonArray().asList() : List.of(el);
+        return items.stream().filter(JsonElement::isJsonPrimitive).map(JsonElement::getAsString)
+                .filter(name -> !name.isBlank()).toList();
     }
 
     /**
@@ -682,8 +678,6 @@ public final class McpServerTool implements ToolRegistry.Tool {
             return actionsKeptForWebChat() ? "(none here: this server offers its actions in " + WEB_CHAT_ONLY + ")"
                     : "(none — server not connected or advertises no actions)";
         }
-        var names = new ArrayList<String>(defs.size());
-        for (var def : defs) names.add(def.name());
-        return String.join(", ", names);
+        return defs.stream().map(McpToolDef::name).collect(Collectors.joining(", "));
     }
 }

@@ -419,12 +419,9 @@ public class McpClient implements AutoCloseable {
     }
 
     private static List<JsonObject> objects(@Nullable JsonElement array) {
-        var out = new ArrayList<JsonObject>();
-        if (array == null || !array.isJsonArray()) return out;
-        for (var el : array.getAsJsonArray()) {
-            if (el instanceof JsonObject obj) out.add(obj);
-        }
-        return out;
+        if (array == null || !array.isJsonArray()) return List.of();
+        return array.getAsJsonArray().asList().stream()
+                .filter(JsonObject.class::isInstance).map(JsonObject.class::cast).toList();
     }
 
     /** Parameters are mirrored into headers only on 2026-07-28 over a transport that sends headers. */
@@ -658,11 +655,8 @@ public class McpClient implements AutoCloseable {
 
     private static List<String> knownVersions(@Nullable JsonElement versions) {
         if (versions == null || !versions.isJsonArray()) return List.of();
-        var out = new ArrayList<String>();
-        for (var el : versions.getAsJsonArray()) {
-            if (el.isJsonPrimitive() && KNOWN_PROTOCOL_VERSIONS.contains(el.getAsString())) out.add(el.getAsString());
-        }
-        return out;
+        return versions.getAsJsonArray().asList().stream().filter(JsonElement::isJsonPrimitive)
+                .map(JsonElement::getAsString).filter(KNOWN_PROTOCOL_VERSIONS::contains).toList();
     }
 
     /** 1 for every handshake-era revision, 2 from 2026-07-28 on (ISO dates sort as strings): what an operator reads. */
@@ -963,11 +957,8 @@ public class McpClient implements AutoCloseable {
     }
 
     private static List<McpToolDef> toolDefs(JsonArray arr) {
-        var out = new ArrayList<McpToolDef>(arr.size());
-        for (var el : arr) {
-            if (el.isJsonObject()) out.add(McpToolDef.fromJson(el.getAsJsonObject()));
-        }
-        return out;
+        return arr.asList().stream().filter(JsonElement::isJsonObject)
+                .map(el -> McpToolDef.fromJson(el.getAsJsonObject())).toList();
     }
 
     /** One request and its answer, declaring elicitation when {@code elicit}; {@link #untilComplete} repeats it with new params. */

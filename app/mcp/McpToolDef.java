@@ -4,7 +4,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -74,11 +73,8 @@ public record McpToolDef(String name, String description, JsonObject inputSchema
     /** The default applies only when the field is absent; an empty list hides the tool from both. */
     private static List<String> visibility(@Nullable JsonElement el) {
         if (el == null || !el.isJsonArray()) return DEFAULT_VISIBILITY;
-        var out = new ArrayList<String>();
-        for (var item : el.getAsJsonArray()) {
-            if (item.isJsonPrimitive()) out.add(item.getAsString());
-        }
-        return out;
+        return el.getAsJsonArray().asList().stream().filter(JsonElement::isJsonPrimitive)
+                .map(JsonElement::getAsString).toList();
     }
 
     public Map<String, Object> parametersAsMap() {
@@ -101,9 +97,8 @@ public record McpToolDef(String name, String description, JsonObject inputSchema
         if (el == null || el.isJsonNull()) return null;
         if (el.isJsonObject()) return jsonToMap(el.getAsJsonObject());
         if (el.isJsonArray()) {
-            var list = new ArrayList<Object>();
-            for (var e : el.getAsJsonArray()) list.add(jsonToJava(e));
-            return list;
+            // toList takes the null a JSON null maps to, which toUnmodifiableList refuses.
+            return el.getAsJsonArray().asList().stream().map(McpToolDef::jsonToJava).toList();
         }
         var p = el.getAsJsonPrimitive();
         if (p.isBoolean()) return p.getAsBoolean();

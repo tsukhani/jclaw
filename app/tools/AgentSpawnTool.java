@@ -15,13 +15,13 @@ import services.SubagentRegistry;
 import services.Tx;
 import utils.LatencyTrace;
 
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 /**
  * JF-164: hands a task to another of the operator's agents and waits for its reply. The callee runs as itself, with
@@ -93,11 +93,9 @@ public class AgentSpawnTool implements ToolRegistry.Tool {
         // McpDiscoveryTest builds defs for no agent; such a list excludes no caller.
         var reachable = reachableFrom(caller);
         if (reachable.isEmpty()) return DESCRIPTION + "none";
-        var lines = new ArrayList<String>();
-        for (var agent : reachable) {
-            lines.add("- " + agent.name() + ": " + (agent.purpose() != null ? agent.purpose() : "(no purpose given)"));
-        }
-        return DESCRIPTION + String.join("\n", lines);
+        return DESCRIPTION + reachable.stream()
+                .map(a -> "- " + a.name() + ": " + (a.purpose() != null ? a.purpose() : "(no purpose given)"))
+                .collect(Collectors.joining("\n"));
     }
 
     @Override

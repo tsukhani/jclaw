@@ -515,11 +515,8 @@ public class ShellExecTool implements ToolRegistry.Tool {
 
             // Build disabled-skill filter from AgentSkillConfig. Absent config row
             // means enabled-by-default, matching SkillLoader's existing semantics.
-            var configs = AgentSkillConfig.findByAgent(managed);
-            var disabledSkills = new HashSet<String>();
-            for (var c : configs) {
-                if (!c.enabled) disabledSkills.add(c.skillName);
-            }
+            var disabledSkills = AgentSkillConfig.findByAgent(managed).stream()
+                    .filter(c -> !c.enabled).map(c -> c.skillName).collect(Collectors.toUnmodifiableSet());
 
             var union = new HashSet<>(global);
             union.addAll(AgentSkillAllowedTool.findShellGrantsByAgent(managed).stream()

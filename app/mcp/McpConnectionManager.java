@@ -31,7 +31,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -437,9 +436,7 @@ public final class McpConnectionManager {
         if (server == null) return null;
         var defs = tools(server);
         if (defs.isEmpty()) return null;
-        var names = new HashSet<String>();
-        for (var def : defs) names.add(def.name());
-        return names;
+        return defs.stream().map(McpToolDef::name).collect(Collectors.toUnmodifiableSet());
     }
 
     /**

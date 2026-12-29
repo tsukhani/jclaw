@@ -30,6 +30,7 @@ import utils.GsonHolder;
 import utils.HttpFactories;
 import utils.HttpKeys;
 import utils.JsonArgs;
+import utils.Strings;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -416,7 +417,7 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
 
         var apiKey = ConfigService.get(PROVIDER_PREFIX + provider + ".apiKey", "");
         var request = new Request.Builder()
-                .url(baseUrl.replaceAll("/++$", "") + HttpKeys.CHAT_COMPLETIONS_PATH)
+                .url(Strings.trimTrailing(baseUrl, "/") + HttpKeys.CHAT_COMPLETIONS_PATH)
                 .post(RequestBody.create(body.toString(), MediaType.get(HttpKeys.APPLICATION_JSON)));
         if (!apiKey.isBlank()) request.header("Authorization", "Bearer " + apiKey);
 
