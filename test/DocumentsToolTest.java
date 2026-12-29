@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.List;
@@ -152,6 +153,35 @@ class DocumentsToolTest extends TransactionalUnitTest {
         // already proof OCR fired (a no-op parser would return empty text).
         assertTrue(result.toLowerCase().contains("hello"),
                 "Expected OCR to extract 'Hello' from rendered image, got: " + result);
+    }
+
+    /** A parser looks for tesseract once, when it is built, so each folder needs a parser of its own (JF-1679). */
+    @Test
+    void ocrRunsTheTesseractInTheConfiguredFolderAndNoOther() throws Exception {
+        var folder = Files.createDirectory(tmp.resolve("tesseract-folder"));
+        var program = folder.resolve("tesseract");
+        // Tesseract writes what it read to its second argument plus .txt.
+        Files.writeString(program, "#!/bin/sh\n[ \"$#\" -gt 1 ] && printf 'read by the configured one' > \"$2.txt\"\nexit 0\n");
+        Files.setPosixFilePermissions(program, PosixFilePermissions.fromString("rwx------"));
+        var picture = tmp.resolve("sign.png");
+        ImageIO.write(renderTextPng("STOP", 400, 200), "png", picture.toFile());
+
+        assertEquals("read by the configured one",
+                DocumentsTool.readDocument(picture, TikaHolder.parser(folder.toString())).strip());
+
+        var empty = Files.createDirectory(tmp.resolve("no-tesseract-here"));
+        assertTrue(DocumentsTool.readDocument(picture, TikaHolder.parser(empty.toString()))
+                .startsWith("(Document parsed but contained no extractable text: sign.png)"));
+    }
+
+    @Test
+    void aTesseractFolderThatIsNoneLeavesOcrToThePath() throws Exception {
+        var picture = tmp.resolve("sign.png");
+        ImageIO.write(renderTextPng("STOP", 400, 200), "png", picture.toFile());
+        var onPath = DocumentsTool.readDocument(picture, TikaHolder.parser(null));
+
+        assertEquals(onPath, DocumentsTool.readDocument(picture, TikaHolder.parser(tmp.resolve("missing").toString())));
+        assertEquals(onPath, DocumentsTool.readDocument(picture, TikaHolder.parser(" ")));
     }
 
     @Test

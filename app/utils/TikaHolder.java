@@ -3,6 +3,7 @@ package utils;
 import org.apache.tika.Tika;
 import org.apache.tika.config.ServiceLoader;
 import org.apache.tika.detect.DefaultDetector;
+import org.apache.tika.exception.TikaConfigException;
 import org.apache.tika.exception.TikaException;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.Metadata;
@@ -11,9 +12,14 @@ import org.apache.tika.parser.AutoDetectParser;
 import org.apache.tika.parser.DefaultParser;
 import org.apache.tika.parser.ParseContext;
 import org.apache.tika.parser.Parser;
+import org.apache.tika.parser.ocr.TesseractOCRParser;
+import org.jspecify.annotations.Nullable;
 import org.xml.sax.ContentHandler;
 import org.xml.sax.SAXException;
+import play.Logger;
+import play.Play;
 
+import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -53,13 +59,42 @@ public final class TikaHolder {
      */
     private static final List<String> STRUCTURE_LOSING_PARSERS = List.of("org.apache.tika.parser.json.JsonParser");
 
-    public static final AutoDetectParser PARSER = new EnglishDatesParser(new DefaultParser(
-            MediaTypeRegistry.getDefaultRegistry(), new ServiceLoader(), excludedParsers()));
+    public static final AutoDetectParser PARSER = parser(
+            Play.configuration == null ? null : Play.configuration.getProperty(OCR_PATH_KEY));
 
     /** Built from PARSER — a bare {@code new Tika()} would walk the parser registry again. */
     public static final Tika TIKA = new Tika(new DefaultDetector(), PARSER);
 
     private TikaHolder() {}
+
+    /**
+     * A parser whose OCR runs the tesseract in {@code tesseractFolder}, or the one on PATH when that is blank or no
+     * folder. Tika looks for the program once, as the parser is built, and runs it from the parser's own configuration
+     * alone: a folder named in a {@link ParseContext} changes neither (JF-1679).
+     */
+    public static AutoDetectParser parser(@Nullable String tesseractFolder) {
+        var parsers = new DefaultParser(MediaTypeRegistry.getDefaultRegistry(), new ServiceLoader(), excludedParsers());
+        if (tesseractFolder != null && !tesseractFolder.isBlank()) useTesseractIn(tesseractFolder.trim(), parsers);
+        return new EnglishDatesParser(parsers);
+    }
+
+    private static void useTesseractIn(String folder, DefaultParser parsers) {
+        // Checked first: Tika refuses a path that is no folder only after it has taken it, and would run OCR from there.
+        if (!new File(folder).isDirectory()) {
+            Logger.warn("OCR: %s=%s is not a folder; looking for tesseract on the PATH instead", OCR_PATH_KEY, folder);
+            return;
+        }
+        for (var parser : parsers.getAllComponentParsers()) {
+            if (parser instanceof TesseractOCRParser ocr) {
+                try {
+                    ocr.getDefaultConfig().setTesseractPath(folder);
+                    ocr.initialize();
+                } catch (TikaConfigException e) {
+                    Logger.warn("OCR: %s=%s could not be applied: %s", OCR_PATH_KEY, folder, e.getMessage());
+                }
+            }
+        }
+    }
 
     /**
      * Tika formats a spreadsheet's cells in the context's locale, or in the JVM's when it names none: under

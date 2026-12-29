@@ -6,7 +6,6 @@ import agents.ToolRegistry;
 import com.google.gson.JsonParser;
 import mcp.LoosenedServerPrograms;
 import models.Agent;
-import org.apache.tika.exception.TikaConfigException;
 import org.apache.tika.exception.TikaException;
 import org.apache.tika.parser.AutoDetectParser;
 import org.apache.tika.parser.ParseContext;
@@ -16,8 +15,6 @@ import org.apache.tika.parser.pages.TextPolicy;
 import org.apache.tika.parser.pdf.PDFParserConfig;
 import org.jspecify.annotations.Nullable;
 import org.xml.sax.SAXException;
-import play.Logger;
-import play.Play;
 import services.AgentService;
 import services.ConfigService;
 import services.DocumentWriter;
@@ -491,7 +488,6 @@ public class DocumentsTool implements ToolRegistry.Tool {
         var ocr = new TesseractOCRConfig();
         ocr.setLanguage(configOrDefault(KEY_OCR_LANGUAGES, "eng"));
         ocr.setTimeoutMillis(1000L * positiveIntOrDefault(KEY_OCR_TIMEOUT, 60));
-        applyTesseractPath(ocr);
         ocr.setSkipOcr(false);
         ctx.set(TesseractOCRConfig.class, ocr);
 
@@ -501,12 +497,6 @@ public class DocumentsTool implements ToolRegistry.Tool {
         ctx.set(PDFParserConfig.class, pdf);
 
         return ctx;
-    }
-
-    private static String stringOrDefault(String key, String fallback) {
-        var raw = Play.configuration != null
-                ? Play.configuration.getProperty(key) : null;
-        return (raw == null || raw.isBlank()) ? fallback : raw.trim();
     }
 
     private static String configOrDefault(String key, String fallback) {
@@ -533,23 +523,6 @@ public class DocumentsTool implements ToolRegistry.Tool {
             case "ocr_and_text_extraction" -> TextPolicy.EXTRACT_AND_OCR;
             default -> TextPolicy.AUTO;
         };
-    }
-
-    /**
-     * JCLAW-1107: honor {@code ocr.tesseract.path} so OCR works when tesseract is installed
-     * somewhere other than PATH — the default on Windows, whose installer does not add itself.
-     * setTesseractPath normalizes the value and rejects a non-directory, so a typo degrades to
-     * a PATH lookup with a WARN rather than silently disabling OCR.
-     */
-    private static void applyTesseractPath(TesseractOCRConfig ocr) {
-        var dir = stringOrDefault(TikaHolder.OCR_PATH_KEY, "");
-        if (dir.isEmpty()) return;
-        try {
-            ocr.setTesseractPath(dir);
-        } catch (TikaConfigException e) {
-            Logger.warn("OCR: %s=%s could not be applied (%s); falling back to a PATH lookup",
-                    TikaHolder.OCR_PATH_KEY, dir, e.getMessage());
-        }
     }
 
     /**
