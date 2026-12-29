@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach, afterAll, beforeEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import { readBody } from 'h3'
 import Chat from '~/pages/chat.vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import type { ChatShellFrame } from '~/composables/useChatShell'
@@ -2131,6 +2132,71 @@ describe('Chat page — composer error chips', () => {
     expect(chip.text()).toContain('/api/conversations/5/messages/11')
     await chip.find('button[title="Dismiss"]').trigger('click')
     expect(component.find('[data-testid="action-error"]').exists()).toBe(false)
+  })
+})
+
+describe('Chat page — Regenerate on a message with files (JF-1673)', () => {
+  const REPORT = { uuid: 'att-report', originalFilename: 'report.pdf', mimeType: 'application/pdf', sizeBytes: 4, kind: 'FILE' }
+
+  /** Conversation 1673: one request with REPORT and `content`, and its reply. Records what the page then sends. */
+  async function openTurn(content: string) {
+    setupBaseChatApi()
+    registerEndpoint('/api/conversations', () => [{
+      id: 1673, agentId: 1, agentName: 'streaming-agent', channelType: 'web', peerId: 'admin', messageCount: 2,
+      preview: content, createdAt: '2026-12-05T08:00:00Z', updatedAt: '2026-12-05T08:00:00Z',
+    }])
+    serveConversation(1673, [
+      { id: 10, role: 'user', content, createdAt: '2026-12-05T08:00:00Z', attachments: [REPORT] },
+      { id: 11, role: 'assistant', content: 'It has four pages.', createdAt: '2026-12-05T08:00:01Z' },
+    ])
+    const calls: string[] = []
+    for (const id of [10, 11]) {
+      registerEndpoint(`/api/conversations/1673/messages/${id}`, {
+        method: 'DELETE',
+        handler: () => {
+          calls.push(`delete ${id}`)
+          return {}
+        },
+      })
+    }
+    registerEndpoint('/api/attachments/att-report', () => {
+      calls.push('read report.pdf')
+      return new Blob(['%PDF'], { type: 'application/pdf' })
+    })
+    registerEndpoint('/api/chat/upload', {
+      method: 'POST',
+      handler: () => {
+        calls.push('upload')
+        return { files: [{ attachmentId: 'att-again', originalFilename: 'report.pdf', mimeType: 'application/pdf', sizeBytes: 4, kind: 'FILE' }] }
+      },
+    })
+    const turns: Array<{ message: string, attachments: Array<{ attachmentId: string }> }> = []
+    registerEndpoint('/api/chat/turn', {
+      method: 'POST',
+      handler: async (event) => {
+        turns.push(await readBody(event))
+        return { conversationId: 1673 }
+      },
+    })
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+    await (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(1673)
+    await flushPromises()
+    return { component, calls, turns }
+  }
+
+  it.each(['Summarize this report.', ''])('sends the words "%s" and the file again, and leaves the box alone', async (words) => {
+    const { component, calls, turns } = await openTurn(words)
+    const box = component.get<HTMLTextAreaElement>('textarea')
+    await box.setValue('a draft')
+
+    await component.get('[data-message-id="11"] button[title="Regenerate response"]').trigger('click')
+
+    await vi.waitFor(() => expect(turns).toHaveLength(1))
+    expect(turns[0]!.message).toBe(words)
+    expect(turns[0]!.attachments.map(a => a.attachmentId)).toEqual(['att-again'])
+    expect(calls).toEqual(['read report.pdf', 'delete 11', 'delete 10', 'upload'])
+    expect(box.element.value).toBe('a draft')
   })
 })
 

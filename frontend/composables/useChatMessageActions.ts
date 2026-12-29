@@ -10,7 +10,7 @@ import { isSteered, wordsOf } from '~/utils/steered-message'
  * Mutates the conversation's messages shallowRef in place (with triggerRef,
  * since it's shallow) and talks to the message/attachment DELETE endpoints;
  * regenerate/edit reach into the composer (input + autoResize) and the stream
- * (sendMessage), which are injected.
+ * (resendMessage), which are injected.
  */
 export interface UseChatMessageActionsDeps {
   messages: ShallowRef<Message[]>
@@ -18,7 +18,7 @@ export interface UseChatMessageActionsDeps {
   streaming: Ref<boolean>
   input: Ref<string>
   chatInput: Ref<HTMLTextAreaElement | null>
-  sendMessage: () => void
+  resendMessage: (text: string, files: File[]) => void
   autoResize: () => void
 }
 
@@ -39,7 +39,7 @@ export interface UseChatMessageActions {
 }
 
 export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatMessageActions {
-  const { messages, selectedConvoId, streaming, input, chatInput, sendMessage, autoResize } = deps
+  const { messages, selectedConvoId, streaming, input, chatInput, resendMessage, autoResize } = deps
 
   // Per-bubble collapse toggle handler. Header label + default-collapse rules
   // live in ~/utils/thinking.ts (thinkingHeaderLabel, initCollapsedState) so
@@ -156,11 +156,33 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
   }
 
   /**
+   * The files sent with {@code request}, read back from the server, or null with {@code actionError} set when one could
+   * not be. One the operator deleted from the workspace is left out.
+   */
+  async function filesOf(request: Message): Promise<File[] | null> {
+    const files: File[] = []
+    for (const att of request.attachments ?? []) {
+      if (att.deleted) continue
+      try {
+        const bytes = await $fetch<Blob>(`/api/attachments/${att.uuid}`, { responseType: 'blob' })
+        files.push(new File([bytes], att.originalFilename, { type: att.mimeType }))
+      }
+      catch (e) {
+        console.error('Failed to read an attachment:', e)
+        actionError.value = `“${att.originalFilename}” could not be read, so nothing was sent again.`
+        return null
+      }
+    }
+    return files
+  }
+
+  /**
    * Regenerate the assistant's response to the last user prompt. Semantically
    * equivalent to "rewind to the user message, re-send it". Deletes the user +
    * assistant pair (and anything after) both server-side and locally, then
-   * calls sendMessage() with the user's original text so the backend runs a
-   * fresh turn against the pre-existing conversation history.
+   * sends the user's original text and files again so the backend runs a
+   * fresh turn against the pre-existing conversation history. The files are read
+   * first, since the server deletes them with the message.
    *
    * An included side answer, queued or steered into a reply, is sent again by the server from its own row instead, so
    * the request keeps its kind and the transcript its label (JF-692): Chat's send would save the answer alone as the
@@ -192,12 +214,20 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
       chatInput.value?.focus()
       return
     }
-    const userContent = wordsOf(request)
-    if (convoId && !(await deleteServerMessagesFrom(convoId, userIdx))) return
-    messages.value = messages.value.slice(0, userIdx)
-    input.value = userContent
+    const words = wordsOf(request)
+    const files = await filesOf(request)
+    if (!files) return
+    if (!words.trim() && !files.length) {
+      actionError.value = 'The files of this message were deleted, so there is nothing to send again.'
+      return
+    }
+    // Reading the files takes time, in which the operator can open another chat or a merge can move the rows.
+    const startIdx = messages.value.findIndex(m => m === request || (m.id != null && m.id === request.id))
+    if (startIdx < 0 || streaming.value || selectedConvoId.value !== convoId) return
+    if (convoId && !(await deleteServerMessagesFrom(convoId, startIdx))) return
+    messages.value = messages.value.slice(0, startIdx)
     await nextTick()
-    sendMessage()
+    resendMessage(words, files)
   }
 
   // Per-message hover state for the tok/s statistics popover. Stores the

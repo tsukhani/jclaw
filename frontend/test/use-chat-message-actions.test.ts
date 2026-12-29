@@ -33,7 +33,7 @@ async function mountActions(over: Partial<UseChatMessageActionsDeps> = {}) {
     streaming: ref(false),
     input: ref(''),
     chatInput: ref<HTMLTextAreaElement | null>(null),
-    sendMessage: vi.fn(),
+    resendMessage: vi.fn(),
     autoResize: vi.fn(),
     ...over,
   }
@@ -143,13 +143,11 @@ describe('useChatMessageActions', () => {
       msg({ id: 10, role: 'user', content: 'question' }),
       msg({ id: 11, role: 'assistant', content: 'answer' }),
     ])
-    const input = ref('')
-    const sendMessage = vi.fn()
-    const { api } = await mountActions({ messages, input, sendMessage })
+    const resendMessage = vi.fn()
+    const { api } = await mountActions({ messages, resendMessage })
     await api.regenerateMessage(messages.value[1]!) // regenerate the assistant turn
     expect(messages.value).toHaveLength(0) // truncated to before the user turn
-    expect(input.value).toBe('question')
-    expect(sendMessage).toHaveBeenCalledOnce()
+    expect(resendMessage.mock.calls).toEqual([['question', []]])
   })
 
   // A steered request joined the turn of the request before it: regenerating its reply runs that whole turn again from
@@ -176,16 +174,14 @@ describe('useChatMessageActions', () => {
         steered,
         msg({ id: 10, role: 'assistant', content: 'Only staging, then. Staging is fine.' }),
       ])
-      const input = ref('')
-      const sendMessage = vi.fn()
-      const { api } = await mountActions({ messages, input, sendMessage })
+      const resendMessage = vi.fn()
+      const { api } = await mountActions({ messages, resendMessage })
 
       await api.regenerateMessage(messages.value[4]!)
 
       expect(deleted).toEqual([10, 9, 12, 8])
       expect(messages.value.map(m => m.id)).toEqual([7])
-      expect(input.value).toBe('Check the three configs, then summarise them.')
-      expect(sendMessage).toHaveBeenCalledOnce()
+      expect(resendMessage.mock.calls).toEqual([['Check the three configs, then summarise them.', []]])
     })
 
   it('regenerateMessage re-sends the first steered request\'s words once the turn\'s own request is deleted', async () => {
@@ -205,16 +201,14 @@ describe('useChatMessageActions', () => {
         content: 'Skip production.' }),
       msg({ id: 10, role: 'assistant', content: 'Only staging, then. Staging is fine.' }),
     ])
-    const input = ref('')
-    const sendMessage = vi.fn()
-    const { api } = await mountActions({ messages, input, sendMessage })
+    const resendMessage = vi.fn()
+    const { api } = await mountActions({ messages, resendMessage })
 
     await api.regenerateMessage(messages.value[3]!)
 
     expect(deleted).toEqual([10, 13, 9])
     expect(messages.value.map(m => m.id)).toEqual([7])
-    expect(input.value).toBe('Only staging, skip production.')
-    expect(sendMessage).toHaveBeenCalledOnce()
+    expect(resendMessage.mock.calls).toEqual([['Only staging, skip production.', []]])
   })
 
   it('regenerateMessage with the turn\'s own request deleted stops at the turn before it, which it leaves whole',
@@ -236,16 +230,14 @@ describe('useChatMessageActions', () => {
         FRAMED_ASK,
         msg({ id: 10, role: 'assistant', content: 'Only staging, then. Staging is fine.' }),
       ])
-      const input = ref('')
-      const sendMessage = vi.fn()
-      const { api } = await mountActions({ messages, input, sendMessage })
+      const resendMessage = vi.fn()
+      const { api } = await mountActions({ messages, resendMessage })
 
       await api.regenerateMessage(messages.value[5]!)
 
       expect(deleted).toEqual([10, 9])
       expect(messages.value.map(m => m.id)).toEqual([3, 4, 5, 6])
-      expect(input.value).toBe('Only staging, skip production.')
-      expect(sendMessage).toHaveBeenCalledOnce()
+      expect(resendMessage.mock.calls).toEqual([['Only staging, skip production.', []]])
     })
 
   // A synchronous inline spawn saves the child's rows into the parent's turn, stamped with its run: the child's request
@@ -276,24 +268,84 @@ describe('useChatMessageActions', () => {
       ...steered,
       msg({ id: 10, role: 'assistant', content: 'Staging uses /etc/ssl/staging.pem.' }),
     ])
-    const input = ref('')
-    const sendMessage = vi.fn()
-    const { api } = await mountActions({ messages, input, sendMessage })
+    const resendMessage = vi.fn()
+    const { api } = await mountActions({ messages, resendMessage })
 
     await api.regenerateMessage(messages.value.at(-1)!)
 
     expect(deleted).toEqual(expected)
     expect(messages.value.map(m => m.id)).toEqual([7])
-    expect(input.value).toBe('Check the three configs, then summarise them.')
-    expect(sendMessage).toHaveBeenCalledOnce()
+    expect(resendMessage.mock.calls).toEqual([['Check the three configs, then summarise them.', []]])
+  })
+
+  const attached = (uuid: string, over = {}) => ({ uuid, originalFilename: `${uuid}.pdf`, mimeType: 'application/pdf',
+    sizeBytes: 4, kind: 'FILE' as const, ...over })
+
+  it('regenerateMessage sends the files again, and leaves out one deleted from the workspace', async () => {
+    onTestFinished(registerEndpoint('/api/attachments/kept', () => new Blob(['%PDF'], { type: 'application/pdf' })))
+    const messages = shallowRef<Message[]>([
+      msg({ id: 10, role: 'user', content: 'question', attachments: [attached('kept'), attached('gone', { deleted: true })] }),
+      msg({ id: 11, role: 'assistant', content: 'answer' }),
+    ])
+    const resendMessage = vi.fn()
+    const { api } = await mountActions({ messages, resendMessage })
+
+    await api.regenerateMessage(messages.value[1]!)
+
+    expect(resendMessage).toHaveBeenCalledOnce()
+    const [words, files] = resendMessage.mock.calls[0]! as [string, File[]]
+    expect(words).toBe('question')
+    expect(files.map(f => [f.name, f.type])).toEqual([['kept.pdf', 'application/pdf']])
+  })
+
+  it.each([
+    ['cannot be read', 'question', attached('lost'), '“lost.pdf” could not be read, so nothing was sent again.'],
+    ['is all the message had, and was deleted', '', attached('gone', { deleted: true }),
+      'The files of this message were deleted, so there is nothing to send again.'],
+  ])('regenerateMessage deletes and sends nothing when a file %s', async (_case, content, file, reason) => {
+    onTestFinished(registerEndpoint('/api/attachments/lost', (event: H3Event) => {
+      setResponseStatus(event, 404)
+      return { type: 'error', code: 'not_found', message: 'Not found' }
+    }))
+    const messages = shallowRef<Message[]>([
+      msg({ id: 10, role: 'user', content, attachments: [file] }),
+      msg({ id: 11, role: 'assistant', content: 'answer' }),
+    ])
+    const resendMessage = vi.fn()
+    const { api } = await mountActions({ messages, resendMessage })
+
+    await api.regenerateMessage(messages.value[1]!)
+
+    expect(messages.value.map(m => m.id)).toEqual([10, 11])
+    expect(resendMessage).not.toHaveBeenCalled()
+    expect(api.actionError.value).toBe(reason)
+  })
+
+  it('regenerateMessage deletes nothing when another chat was opened while it read the files', async () => {
+    const selectedConvoId = ref<number | null>(5)
+    onTestFinished(registerEndpoint('/api/attachments/slow', () => {
+      selectedConvoId.value = 6
+      return new Blob(['%PDF'], { type: 'application/pdf' })
+    }))
+    const messages = shallowRef<Message[]>([
+      msg({ id: 10, role: 'user', content: 'question', attachments: [attached('slow')] }),
+      msg({ id: 11, role: 'assistant', content: 'answer' }),
+    ])
+    const resendMessage = vi.fn()
+    const { api } = await mountActions({ messages, selectedConvoId, resendMessage })
+
+    await api.regenerateMessage(messages.value[1]!)
+
+    expect(messages.value.map(m => m.id)).toEqual([10, 11])
+    expect(resendMessage).not.toHaveBeenCalled()
   })
 
   it('regenerateMessage is a no-op while streaming', async () => {
     const messages = shallowRef<Message[]>([msg({ id: 10, role: 'user' }), msg({ id: 11 })])
-    const sendMessage = vi.fn()
-    const { api } = await mountActions({ messages, streaming: ref(true), sendMessage })
+    const resendMessage = vi.fn()
+    const { api } = await mountActions({ messages, streaming: ref(true), resendMessage })
     await api.regenerateMessage(messages.value[1]!)
-    expect(sendMessage).not.toHaveBeenCalled()
+    expect(resendMessage).not.toHaveBeenCalled()
     expect(messages.value).toHaveLength(2)
   })
 })
@@ -326,14 +378,14 @@ describe('useChatMessageActions — regenerate when the server keeps a message (
   it('keeps the whole turn, re-sends nothing and names the request when the reply cannot be deleted', async () => {
     answer('/api/conversations/5/messages/11', 502)
     const messages = turn()
-    const sendMessage = vi.fn()
+    const resendMessage = vi.fn()
     const input = ref('')
-    const { api } = await mountActions({ messages, sendMessage, input })
+    const { api } = await mountActions({ messages, resendMessage, input })
 
     await api.regenerateMessage(messages.value[1]!)
 
     expect(messages.value.map(m => m.id)).toEqual([10, 11])
-    expect(sendMessage).not.toHaveBeenCalled()
+    expect(resendMessage).not.toHaveBeenCalled()
     expect(input.value).toBe('')
     expect(api.actionError.value).toContain('/api/conversations/5/messages/11')
   })
@@ -341,26 +393,26 @@ describe('useChatMessageActions — regenerate when the server keeps a message (
   it('shows only what the server still holds when the prompt cannot be deleted after the reply was', async () => {
     answer('/api/conversations/5/messages/10', 502)
     const messages = turn()
-    const sendMessage = vi.fn()
-    const { api } = await mountActions({ messages, sendMessage })
+    const resendMessage = vi.fn()
+    const { api } = await mountActions({ messages, resendMessage })
 
     await api.regenerateMessage(messages.value[1]!)
 
     expect(messages.value.map(m => m.id)).toEqual([10])
-    expect(sendMessage).not.toHaveBeenCalled()
+    expect(resendMessage).not.toHaveBeenCalled()
     expect(api.actionError.value).toContain('/api/conversations/5/messages/10')
   })
 
   it('treats a message that is already gone as deleted and regenerates', async () => {
     answer('/api/conversations/5/messages/11', 404)
     const messages = turn()
-    const sendMessage = vi.fn()
-    const { api } = await mountActions({ messages, sendMessage })
+    const resendMessage = vi.fn()
+    const { api } = await mountActions({ messages, resendMessage })
 
     await api.regenerateMessage(messages.value[1]!)
 
     expect(messages.value).toHaveLength(0)
-    expect(sendMessage).toHaveBeenCalledOnce()
+    expect(resendMessage).toHaveBeenCalledOnce()
     expect(api.actionError.value).toBeNull()
   })
 })
@@ -449,16 +501,16 @@ describe('useChatMessageActions — an included side answer', () => {
     requeue(() => ({ result: 'started' }))
     const messages = turn()
     const input = ref('')
-    const sendMessage = vi.fn()
+    const resendMessage = vi.fn()
     const { composer } = focusables()
-    const { api } = await mountActions({ messages, input, sendMessage, chatInput: ref(composer) })
+    const { api } = await mountActions({ messages, input, resendMessage, chatInput: ref(composer) })
 
     await api.regenerateMessage(messages.value[3]!)
 
     expect([deleted, requeues]).toEqual([[], ['/api/conversations/5/messages/20/requeue']])
     expect(messages.value.map(m => m.id)).toEqual([7])
     expect(document.activeElement).toBe(composer)
-    expect(sendMessage).not.toHaveBeenCalled()
+    expect(resendMessage).not.toHaveBeenCalled()
     expect(input.value).toBe('')
     expect(api.actionError.value).toBeNull()
   })
@@ -469,16 +521,16 @@ describe('useChatMessageActions — an included side answer', () => {
       return { type: 'error', code: 'queue_full', message: '20 messages are waiting.' }
     })
     const messages = turn()
-    const sendMessage = vi.fn()
+    const resendMessage = vi.fn()
     const { composer, regenerate } = focusables()
-    const { api } = await mountActions({ messages, sendMessage, chatInput: ref(composer) })
+    const { api } = await mountActions({ messages, resendMessage, chatInput: ref(composer) })
 
     await api.regenerateMessage(messages.value[3]!)
 
     expect([deleted, requeues]).toEqual([[], ['/api/conversations/5/messages/20/requeue']])
     expect(messages.value.map(m => m.id)).toEqual([7, 20, 21, 22])
     expect(document.activeElement).toBe(regenerate)
-    expect(sendMessage).not.toHaveBeenCalled()
+    expect(resendMessage).not.toHaveBeenCalled()
     expect(api.actionError.value).toBe('20 messages are waiting. Cancel or run one first.')
   })
 
@@ -521,16 +573,14 @@ describe('useChatMessageActions — an included side answer', () => {
       { ...included(), messageKind: kind },
       msg({ id: 22, role: 'assistant', content: 'So the deploy hook reloads it.' }),
     ])
-    const input = ref('')
-    const sendMessage = vi.fn()
-    const { api } = await mountActions({ messages, input, sendMessage })
+    const resendMessage = vi.fn()
+    const { api } = await mountActions({ messages, resendMessage })
 
     await api.regenerateMessage(messages.value[2]!)
 
     expect([deleted, requeues]).toEqual([[], ['/api/conversations/5/messages/20/requeue']])
     expect(messages.value.map(m => m.id)).toEqual([7])
-    expect(input.value).toBe('')
-    expect(sendMessage).not.toHaveBeenCalled()
+    expect(resendMessage).not.toHaveBeenCalled()
     expect(api.actionError.value).toBeNull()
   })
 })

@@ -245,6 +245,8 @@ export interface UseChatStream {
   /** Epoch ms the open turn started, from its `init`, for the progress timer. */
   streamStartedAt: Ref<number | null>
   sendMessage: () => Promise<void>
+  /** Sends an earlier message again, and leaves the message box, its files and its quote alone. */
+  resendMessage: (text: string, files: File[]) => Promise<void>
   stopStreaming: () => void
   /** New Chat or an agent change: an answer, read or merge for the view being left changes nothing. */
   leaveView: () => void
@@ -1247,7 +1249,16 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     if (turn) await settleIfIdle()
   }
 
-  async function sendMessage() {
+  function sendMessage() {
+    return send(null)
+  }
+
+  function resendMessage(text: string, files: File[]) {
+    return send({ text, files })
+  }
+
+  /** Sends `again`, or what the box holds when it is null. */
+  async function send(again: { text: string, files: File[] } | null) {
     // The message goes out as the agent it was typed under.
     const agentId = selectedAgentId.value
     if (!agentId) return
@@ -1255,17 +1266,18 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     // "View transcript" link, and there's no well-defined target agent to
     // post to (the dropdown shows a top-level agent, not the subagent).
     if (subagentTranscript.value) return
-    const rawText = input.value.trim()
-    if (!rawText && !attachedFiles.value.length) return
+    const rawText = (again?.text ?? input.value).trim()
+    const pending = again?.files ?? attachedFiles.value.slice()
+    if (!rawText && !pending.length) return
     // A side question or side conversation never enters this conversation, so the box gives up its text only:
     // attachments and a quote wait for the next message.
-    if (deps.askSide?.(rawText)) {
+    if (!again && deps.askSide?.(rawText)) {
       input.value = ''
       if (chatInput.value) chatInput.value.style.height = 'auto'
       focusInput()
       return
     }
-    const quote = deps.quote?.value ?? null
+    const quote = again ? null : deps.quote?.value ?? null
     // The turn shown as the operator typed: the uploads and a stop in flight can outlast it.
     const stopTurn = STOP_COMMAND.test(rawText) ? shownTurnId : null
 
@@ -1279,11 +1291,12 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     // and the message shows in the chat at once rather than nowhere while its files upload.
     attachError.value = null
     queueFull.value = false
-    const pending = attachedFiles.value.slice()
-    input.value = ''
-    if (deps.quote) deps.quote.value = null
-    attachedFiles.value = []
-    if (chatInput.value) chatInput.value.style.height = 'auto'
+    if (!again) {
+      input.value = ''
+      if (deps.quote) deps.quote.value = null
+      attachedFiles.value = []
+      if (chatInput.value) chatInput.value.style.height = 'auto'
+    }
     const sent: Message = { _key: crypto.randomUUID(), role: 'user', content: text, createdAt: new Date().toISOString(), ...(quote ? { _quote: quote } : {}), _sending: true }
     messages.value.push(sent)
     triggerRef(messages)
@@ -1461,6 +1474,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     streamReasoningHtml,
     streamStartedAt,
     sendMessage,
+    resendMessage,
     stopStreaming,
     leaveView,
   }

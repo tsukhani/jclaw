@@ -968,6 +968,7 @@ const {
   streamReasoningHtml,
   streamStartedAt,
   sendMessage,
+  resendMessage,
   stopStreaming,
   leaveView,
 } = useChatStream({
@@ -1386,7 +1387,7 @@ const voiceWaiting = computed(() => {
 // Per-message user actions (copy/delete/edit/regenerate + the collapse toggles)
 // live in useChatMessageActions. Placed after the composer + stream composables
 // since regenerate/edit reach into the composer (autoResize) and stream
-// (sendMessage). Its refs (copiedMessageId, tokStatsHoverKey) + handlers wire
+// (resendMessage). Its refs (copiedMessageId, tokStatsHoverKey) + handlers wire
 // straight into the ChatMessage rows.
 const {
   actionError,
@@ -1407,7 +1408,7 @@ const {
   streaming,
   input,
   chatInput,
-  sendMessage,
+  resendMessage,
   autoResize,
 })
 

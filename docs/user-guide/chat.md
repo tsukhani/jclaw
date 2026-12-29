@@ -64,7 +64,7 @@ Point at a message to see its buttons. Edit, regenerate and delete are off while
 | **Delete message** | Deletes that one message at once, without asking. |
 
 :::gotcha Regenerate deletes what follows
-**Regenerate response** deletes your message, the reply, and everything after them. Then it sends your words again, without the files you attached. On an older reply, you lose the rest of the conversation.
+**Regenerate response** deletes your message, the reply, and everything after them. Then it sends your words and files again. On an older reply, you lose the rest of the conversation.
 :::
 
 ## Attachments {#attachments}
