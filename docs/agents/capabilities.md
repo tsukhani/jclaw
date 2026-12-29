@@ -93,6 +93,9 @@ test's own, over a `proc` of its own whose reads a test can hold up (JF-826).
 probes behind `availability`, whose bwrap success stays until `availabilityNow` outside it launches the host's own
 again, and `UvProbe.callWithStandInForTest` runs a stand-in for `uv`, so a test has the sandbox or uv stop working and
 work again under `DependencyHealth`'s checks (JF-1053).
+`SidecarCapabilityProbe.callWithCommandForTest` runs a stand-in for a sidecar's capability probe, whose own first run
+downloads its packages, and `PrinterDiscovery.setFoundForTest` sets what a printer browse finds, on any thread until it
+is set back to `null`, as a request's browse runs on another thread than its test.
 `MainFenceSignalFilter.callWithSourceForTest` builds the fence's signal
 filter for another architecture and writes it to another folder, so a test takes the fence's refusal where there is
 no program or no file (JF-686). `MainFenceLandlock.callWithHelperForTest` has the fence's Landlock step use the helper,

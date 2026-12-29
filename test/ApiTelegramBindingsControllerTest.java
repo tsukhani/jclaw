@@ -23,31 +23,40 @@ import java.util.List;
  * Covers the CRUD surface behind {@code /api/channels/telegram/bindings},
  * including the auth boundary, body-validation matrix, and the 409 conflict
  * paths (duplicate bot token, agent already bound). The controller calls
- * {@link TelegramPollingRunner#reconcile} after each mutation; we drain
- * any sessions it stood up in {@code @AfterEach} so the SDK's background
- * scheduler doesn't leak between tests.
+ * {@link TelegramPollingRunner#reconcile} after each mutation, which registers
+ * its sessions with an {@link InMemoryPollingApp}; its Bot API calls go to a
+ * {@link MockTelegramServer}.
  *
  * <p>Companion to {@code WebhookControllerTest} (webhook side) — this file
  * owns the admin API side.
  */
 class ApiTelegramBindingsControllerTest extends FunctionalTest {
 
+    /** The tokens a save or a delete calls Telegram with, but for the tests that count the calls on a mock of their own. */
+    private static final List<String> TOKENS = List.of("111:tok", "200:tok", "300:tok", "378:tok", "378b:tok",
+            "378c:tok", "400:tok");
+
+    private InMemoryPollingApp pollingApp;
+    private MockTelegramServer telegram;
+
     @BeforeEach
-    void setup() {
+    void setup() throws Exception {
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
+        pollingApp = new InMemoryPollingApp();
+        TelegramPollingRunnerTestHooks.setApp(pollingApp);
+        telegram = new MockTelegramServer();
+        telegram.start();
+        TOKENS.forEach(token -> TelegramChannel.installForTest(token, telegram.telegramUrl()));
     }
 
     @AfterEach
     void teardown() {
-        // reconcile() may have stood up live polling sessions against
-        // api.telegram.org. Clear the runner's static state via the
-        // JCLAW-316 test seam so the SDK scheduler doesn't carry state
-        // across tests. Do NOT call TelegramPollingRunner.stop() — that
-        // terminates the singleton SCHEDULER (final field, can't be
-        // replaced) and poisons subsequent test classes that rely on
-        // scheduled cooldown re-reconciles (TelegramPollingRunnerTest).
-        try { TelegramPollingRunnerTestHooks.clear(); } catch (Exception _) { /* best-effort */ }
+        // Not TelegramPollingRunner.stop(): it ends the one SCHEDULER, which a later class's re-reconciles need.
+        TelegramPollingRunnerTestHooks.clear();
+        pollingApp.shutdownExecutors();
+        TOKENS.forEach(TelegramChannel::clearForTest);
+        telegram.close();
     }
 
     private void login() {

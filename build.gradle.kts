@@ -293,9 +293,10 @@ tasks.named<Test>("test") {
     inputs.property("JCLAW_PLAYWRIGHT_TEST", providers.environmentVariable("JCLAW_PLAYWRIGHT_TEST").orElse(""))
     // JF-1457: test/SlackRefusalGuard fails a test in which a Slack call was refused in test mode. Jupiter registers
     // it for every class through test/META-INF/services (the sourceSets block below); the include keeps an extension
-    // a jar on the classpath registers the same way from joining every class unseen.
+    // a jar on the classpath registers the same way from joining every class unseen. test/OutsideCallGuard, registered
+    // the same way, fails a test that contacts a host outside this machine.
     systemProperty("junit.jupiter.extensions.autodetection.enabled", "true")
-    systemProperty("junit.jupiter.extensions.autodetection.include", "SlackRefusalGuard")
+    systemProperty("junit.jupiter.extensions.autodetection.include", "SlackRefusalGuard,OutsideCallGuard")
     addTestListener(ClassPlacement(layout.projectDirectory.file("logs/test-class-placement.tsv").asFile))
 }
 

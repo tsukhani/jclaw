@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <p>Live-browser, so it runs only under {@code JCLAW_PLAYWRIGHT_TEST}.
  */
+@ContactsOutsideHosts("the real browser's own traffic goes through the screen it tests")
 class StealthNetworkScreenTest extends UnitTest {
 
     private static final String REFUSED_LOOPBACK = "WARN Browser refused a request to blocked host 127.0.0.1";

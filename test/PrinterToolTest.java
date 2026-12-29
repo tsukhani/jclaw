@@ -1,11 +1,15 @@
 import agents.ToolRegistry;
 import jobs.ToolRegistrationJob;
 import models.Agent;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
+import services.printing.DiscoveredPrinter;
+import services.printing.PrintProtocol;
 import services.printing.PrinterDefaults;
+import services.printing.PrinterDiscovery;
 import tools.PrinterTool;
 import utils.ToolErrorTemplates;
 
@@ -20,7 +24,7 @@ import java.util.Map;
  * the guards that stop a physical, irreversible action from firing on a
  * half-specified request.
  *
- * <p>Nothing here reaches a printer. Every case asserted below is one the tool
+ * <p>Nothing here reaches a printer: a browse finds what the test sets. Every case asserted below is one the tool
  * must reject or answer BEFORE any network I/O, which is exactly the set that can
  * be pinned without hardware. The one exception is
  * {@link #anUnreachableDefaultOffersWhatIsOnTheNetworkInstead}, which needs a
@@ -41,6 +45,12 @@ class PrinterToolTest extends TransactionalUnitTest {
         // leak in and satisfy the very "no target" checks below. Clear it so these assert the tool, not the order.
         PrinterDefaults.clear();
         agent = AgentService.create("printer-test", "openrouter", "gpt-4.1");
+        PrinterDiscovery.setFoundForTest(List.of());
+    }
+
+    @AfterEach
+    void browseForReal() {
+        PrinterDiscovery.setFoundForTest(null);
     }
 
     private String run(String argsJson) {
@@ -188,15 +198,15 @@ class PrinterToolTest extends TransactionalUnitTest {
         PrinterDefaults.save(new PrinterDefaults.Defaults(
                 "Ghost printer", "127.0.0.1", deadPort, "IPP", Map.of()));
 
-        var out = run("{\"action\":\"print\",\"text\":\"hi\"}");
+        assertEquals("Error: the default printer (127.0.0.1 at 127.0.0.1:" + deadPort + ") is not answering, and no "
+                + "other printer answered an mDNS browse. Check it is powered on and on this network, or save a new "
+                + "default under Settings -> Printers.", run("{\"action\":\"print\",\"text\":\"hi\"}"));
 
-        assertTrue(out.startsWith("Error:"), out);
-        assertTrue(out.contains("not answering"), out);
-        // Names the stale target: "the default is unreachable" is only actionable if
-        // the operator can see which address was tried.
-        assertTrue(out.contains("127.0.0.1:" + deadPort), out);
-        // Asserted on the shared prefix only — whether an mDNS browse finds anything
-        // depends on the machine running the suite, and both branches must say this.
+        PrinterDiscovery.setFoundForTest(List.of(
+                new DiscoveredPrinter("Front Desk", "192.0.2.11", 631, PrintProtocol.IPP, Map.of())));
+        assertEquals("Error: the default printer (127.0.0.1 at 127.0.0.1:" + deadPort + ") is not answering. These are "
+                + "on the network now — ask the user which to use, then pass it as 'host':\n"
+                + "- Front Desk — 192.0.2.11:631 (IPP)", run("{\"action\":\"print\",\"text\":\"hi\"}"));
     }
 
     @Test
@@ -243,8 +253,12 @@ class PrinterToolTest extends TransactionalUnitTest {
         // TEST-NET-1: well-formed and routable-looking, so it is not refused — but
         // nobody chose it, and the aggregated backend failures used to answer whether
         // a port was open there. That decision belongs to the operator.
-        assertTrue(new PrinterTool().dangerous(
-                "{\"action\":\"print\",\"host\":\"192.0.2.10\",\"text\":\"hi\"}"));
+        var print = "{\"action\":\"print\",\"host\":\"192.0.2.10\",\"text\":\"hi\"}";
+        assertTrue(new PrinterTool().dangerous(print));
+
+        PrinterDiscovery.setFoundForTest(List.of(
+                new DiscoveredPrinter("Front Desk", "192.0.2.10", 631, PrintProtocol.IPP, Map.of())));
+        assertFalse(new PrinterTool().dangerous(print), "a printer the browse finds there vouches for it");
     }
 
     @Test

@@ -89,18 +89,23 @@ class VideoGenerationJobServiceTest extends TransactionalUnitTest {
     }
 
     @Test
-    void tickTransitionsRunningToSucceeded() {
+    void tickTransitionsRunningToSucceededAndDownloadsTheVideo() throws Exception {
         server.enqueue(json("{\"id\":\"pred_2\",\"status\":\"starting\"}"));     // submit
         var job = VideoGenerationJobService.submit(seedAgent().id, null, req());
         assertEquals(State.RUNNING, job.state);
 
-        server.enqueue(json("{\"status\":\"succeeded\",\"output\":[\"https://cdn/v.mp4\"]}")); // poll
+        server.enqueue(json("{\"status\":\"succeeded\",\"output\":[\"" + server.url("/v.mp4") + "\"]}")); // poll
+        server.enqueue(new MockResponse.Builder().code(200).body(buf("the video")).build()); // download
         VideoGenerationJobService.tickOnce();
 
         VideoGenerationJob reloaded = VideoGenerationJob.findById(job.id);
         assertEquals(State.SUCCEEDED, reloaded.state);
         assertNotNull(reloaded.completedAt);
         assertEquals(100, reloaded.percent, "a finished job reads 100%");
+        assertEquals(3, server.getRequestCount(), "the submit, the poll and the download");
+        server.takeRequest();
+        server.takeRequest();
+        assertEquals("/v.mp4", server.takeRequest().getUrl().encodedPath());
     }
 
     @Test

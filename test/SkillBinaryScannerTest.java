@@ -28,6 +28,7 @@ import java.util.List;
  * file name {@code jew.m68k}) for the positive case. The hash alone is safe to
  * commit; no malware bytes ever touch the repo.
  */
+@ContactsOutsideHosts("the scanners' real services, when their keys are set")
 class SkillBinaryScannerTest extends UnitTest {
 
     /**

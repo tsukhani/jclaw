@@ -1,15 +1,22 @@
+import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import play.test.UnitTest;
 import services.SidecarCapabilityProbe;
+import services.SidecarCapabilityProbe.Snapshot;
 import services.SidecarCapabilityProbe.State;
+import services.UvProbe;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The shared host-capability probe behind the imagegen and videogen Settings gates.
  *
- * <p>Every case here runs against a sidecar directory that does not exist, which is the
+ * <p>Most cases run against a sidecar directory that does not exist, which is the
  * situation the probe is written for: a fresh install has no sidecar, and the panel needs
  * a definite verdict rather than an exception or a spinner that never resolves. The
  * contract is that a missing sidecar reaches a terminal state carrying a reason.
@@ -85,6 +92,30 @@ class SidecarCapabilityProbeTest extends UnitTest {
         var terminal = awaitTerminal(p);
 
         assertTrue(terminal == State.UNAVAILABLE || terminal == State.ERROR, terminal.name());
+    }
+
+    @Test
+    void aProbeReadsAsProbingUntilTheSidecarAnswersAndThenCarriesItsAnswer(@TempDir Path tmp) throws Exception {
+        var answered = tmp.resolve("answered");
+        var sidecar = List.of("sh", "-c",
+                "until [ -e \"$0\" ]; do sleep 0.02; done; echo '{\"gpu\":\"stand-in\",\"free_vram_gb\":24}'",
+                answered.toString());
+        UvProbe.setForTest(new UvProbe.ProbeResult(true, "available"));
+        try {
+            var p = new SidecarCapabilityProbe("sidecar/image", "probe-test", "test");
+            SidecarCapabilityProbe.callWithCommandForTest(sidecar, () -> {
+                p.probe();
+                return null;
+            });
+            assertEquals(new Snapshot(true, "available", State.PROBING, null, null), p.snapshot());
+
+            Files.createFile(answered);
+            assertEquals(State.READY, awaitTerminal(p));
+            assertEquals(new Snapshot(true, "available", State.READY,
+                    JsonParser.parseString("{\"gpu\":\"stand-in\",\"free_vram_gb\":24}").getAsJsonObject(), null), p.snapshot());
+        } finally {
+            UvProbe.setForTest(null);
+        }
     }
 
     @Test

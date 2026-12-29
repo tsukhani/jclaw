@@ -404,7 +404,7 @@ class OllamaDecisionTest extends UnitTest {
             assertTrue(verdict.reason().contains("did not answer within 1 s"), verdict.reason());
             assertEquals(1, callsInFlight(), "the load outlives the classifier's timeout");
 
-            var again = OllamaDecision.pin(BASE, "tev1:latest");
+            var again = HttpFactories.callWith(client, () -> OllamaDecision.pin(BASE, "tev1:latest"));
             assertFalse(again.isDone(), "a second pin joins the one in flight");
             assertEquals(1, callsInFlight(), "and sends nothing of its own");
 

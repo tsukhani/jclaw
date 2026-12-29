@@ -2,6 +2,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.UvProbe;
 
 /**
  * The imagegen and videogen read endpoints (JCLAW-226 / JCLAW-232), which back the
@@ -83,12 +84,21 @@ class ApiMediaGenControllersTest extends FunctionalTest {
     }
 
     @Test
-    void probingImageCapabilityIsAcceptedAndLeavesAReadableState() {
+    void probingImageCapabilityWithoutUvIsAcceptedAndReportsItUnavailable() {
         login();
-        assertIsOk(POST("/api/imagegen/capability/probe", "application/json", "{}"));
-        // The probe is asynchronous; what matters is that the snapshot stays readable
-        // straight afterwards rather than 500-ing while a probe is in flight.
-        assertIsOk(GET("/api/imagegen/capability"));
+        assertProbeWithoutUvReportsUnavailable("/api/imagegen/capability");
+    }
+
+    /** uv is off because a probe that finds it downloads the sidecar's packages; SidecarCapabilityProbeTest runs one. */
+    private static void assertProbeWithoutUvReportsUnavailable(String capabilityUrl) {
+        UvProbe.setForTest(new UvProbe.ProbeResult(false, "forced off in test"));
+        try {
+            assertIsOk(POST(capabilityUrl + "/probe", "application/json", "{}"));
+            assertEquals("{\"uvAvailable\":false,\"uvReason\":\"forced off in test\",\"state\":\"UNAVAILABLE\","
+                    + "\"capability\":null,\"error\":null}", getContent(GET(capabilityUrl)));
+        } finally {
+            UvProbe.setForTest(null);
+        }
     }
 
     // --- videogen ---
@@ -128,9 +138,8 @@ class ApiMediaGenControllersTest extends FunctionalTest {
     }
 
     @Test
-    void probingVideoCapabilityIsAcceptedAndLeavesAReadableState() {
+    void probingVideoCapabilityWithoutUvIsAcceptedAndReportsItUnavailable() {
         login();
-        assertIsOk(POST("/api/videogen/capability/probe", "application/json", "{}"));
-        assertIsOk(GET("/api/videogen/capability"));
+        assertProbeWithoutUvReportsUnavailable("/api/videogen/capability");
     }
 }

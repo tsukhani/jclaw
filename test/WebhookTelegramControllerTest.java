@@ -2,8 +2,10 @@ import channels.ChannelTransport;
 import channels.TelegramBotIdentityTestHooks;
 import channels.TelegramChannel;
 import channels.TelegramReactionNotifier;
+import channels.TelegramSettings;
 import channels.TelegramWebhookRateLimiter;
 import models.Agent;
+import models.Conversation;
 import models.TelegramBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -183,11 +185,10 @@ class WebhookTelegramControllerTest extends FunctionalTest {
     // ===== JCLAW-387 B1: forwarded-message coalescing lane =====
 
     @Test
-    void acceptsForwardedMessageFromOwner() {
-        // A forwarded message from the binding owner passes the access gate and
-        // is routed through the forward-coalesce lane (which buffers it for the
-        // idle window). The webhook returns 200 immediately — dispatch happens
-        // off-thread after the window, so we assert ingress acceptance here.
+    void acceptsForwardedMessageFromOwnerAndAnswersItAfterTheCoalesceWindow() {
+        // The webhook returns 200 at once; the forward-coalesce lane holds the message for its idle window and
+        // starts the turn off-thread, which has no provider here and says so.
+        Tx.run(() -> ConfigService.set(TelegramSettings.FORWARD_COALESCE_WINDOW_MS, "50"));
         var bindingId = seedBinding(true);
         var body = "{"
                 + "\"update_id\":1,"
@@ -200,8 +201,17 @@ class WebhookTelegramControllerTest extends FunctionalTest {
                 + "  \"text\":\"a forwarded note\""
                 + "}"
                 + "}";
-        var response = postWithSecretHeader(bindingId, SECRET, body);
-        assertEquals(200, response.status.intValue());
+        try {
+            var response = postWithSecretHeader(bindingId, SECRET, body);
+            assertEquals(200, response.status.intValue());
+            // To its end, or the turn outlives this test's server and answers through Telegram's own.
+            AwaitFixture.await().untilAsserted(() -> assertEquals(1, server.answered().stream()
+                    .filter(r -> "sendmessage".equalsIgnoreCase(r.method())).count()));
+            Conversation conversation = Tx.run(() -> Conversation.find("channelType", "telegram").first());
+            AwaitFixture.awaitIdle(conversation.id);
+        } finally {
+            Tx.run(() -> ConfigService.delete(TelegramSettings.FORWARD_COALESCE_WINDOW_MS));
+        }
     }
 
     @Test

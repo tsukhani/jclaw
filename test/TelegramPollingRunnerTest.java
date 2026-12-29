@@ -376,19 +376,25 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     // ===== JCLAW-361: offset persistence + seeding wiring =====
 
     @Test
-    void consumingAnUpdatePersistsItsOffset() {
+    void consumingAnUpdatePersistsItsOffset() throws Exception {
         String token = "987:tokOffset";
         seedPollingBinding("agent-offset", token, "9", true);
         TelegramPollingRunner.reconcile();
 
         // Drive the consumer the runner registered with a bare Update carrying
-        // only an update_id. dispatch() short-circuits (no message/callback) so
-        // no agent/DB path runs; the runner's wrapper then records the offset.
+        // only an update_id. dispatch() asks getMe who the bot is, finds no
+        // message and stops there; the runner's wrapper then records the offset.
         var consumer = fakeApp.consumerFor(token);
         assertNotNull(consumer, "runner should have registered a consumer for the token");
         var update = new Update();
         update.setUpdateId(4242);
-        ((LongPollingSingleThreadUpdateConsumer) consumer).consume(update);
+        try (var telegram = new MockTelegramServer()) {
+            telegram.start();
+            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            ((LongPollingSingleThreadUpdateConsumer) consumer).consume(update);
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
 
         assertEquals(4242, TelegramOffsetStore.load(token),
                 "consuming an update should persist its update_id as the new offset");

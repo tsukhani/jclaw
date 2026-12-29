@@ -788,6 +788,8 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("tools.HarnessSandbox", Set.of("callWithMainFenceProbeForTest", "callWithDisplayEnvironmentForTest",
                     "callWithSandboxProgramForTest")),
             Map.entry("services.UvProbe", Set.of("callWithStandInForTest")),
+            Map.entry("services.SidecarCapabilityProbe", Set.of("callWithCommandForTest")),
+            Map.entry("services.printing.PrinterDiscovery", Set.of("setFoundForTest")),
             Map.entry("services.AcpCapabilityCatalog", Set.of("setLaunchCommandForTest", "clearLaunchCommandsForTest")),
             Map.entry("tools.MainFenceSignalFilter", Set.of("callWithSourceForTest")),
             Map.entry("tools.MainFenceLandlock",

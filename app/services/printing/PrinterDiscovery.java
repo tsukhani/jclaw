@@ -47,7 +47,18 @@ public final class PrinterDiscovery {
      */
     static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(2);
 
+    /** Set only by {@link #setFoundForTest}: what a browse finds in place of asking the network. */
+    private static volatile @Nullable List<DiscoveredPrinter> foundForTest;
+
     private PrinterDiscovery() {}
+
+    /**
+     * Test seam: every browse finds {@code printers} at once, on any thread, until {@code null} puts the real one
+     * back. {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     */
+    public static void setFoundForTest(@Nullable List<DiscoveredPrinter> printers) {
+        foundForTest = printers;
+    }
 
     /** Browse every supported service type with the default window. */
     public static List<DiscoveredPrinter> discover() {
@@ -64,6 +75,8 @@ public final class PrinterDiscovery {
      * is what the tool surfaces; a stack trace would suggest a bug that isn't one.
      */
     public static List<DiscoveredPrinter> discover(Duration timeout) {
+        var standIn = foundForTest;
+        if (standIn != null) return standIn;
         var addresses = multicastAddresses();
         if (addresses.isEmpty()) {
             EventLogger.warn(CATEGORY, "No multicast-capable network interface — mDNS discovery skipped");

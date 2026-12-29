@@ -1,5 +1,6 @@
-import { afterEach, vi } from 'vitest'
+import { afterAll, afterEach, vi } from 'vitest'
 import { enableAutoUnmount } from '@vue/test-utils'
+import { failOnOutsideCalls } from './outside-calls'
 
 // Every component a test mounts is unmounted after it (mountSuspended mounts through Vue Test Utils too). One left
 // mounted lives on into the file's later tests: it keeps watching the shared router and event bus, keeps its fetch keys
@@ -93,3 +94,7 @@ globalThis.fetch = (input, init) => {
   if (url.startsWith('https://api.github.com/')) return Promise.resolve(Response.json({ stargazers_count: 1234 }))
   return routedFetch(input, init)
 }
+
+// A connection to a host outside this machine is refused, and fails its test even when the code under test swallows it.
+afterEach(failOnOutsideCalls)
+afterAll(failOnOutsideCalls)

@@ -2,7 +2,9 @@ import channels.TelegramChannel;
 import channels.TelegramStreamingSink;
 import channels.TelegramStreamingSinkTestHooks;
 import models.TelegramBinding;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -16,6 +18,7 @@ import services.Tx;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -26,14 +29,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 /**
- * Unit tests for {@link TelegramStreamingSink}. We exercise the pure-logic
- * paths — image stripping, state transitions, cap detection, sealed-idempotence
- * — without making Telegram HTTP calls. End-to-end edit-loop tests that need
- * a live Telegram API are deferred to a follow-up functional test; the
- * network seams here are thin enough that unit-level tests give us most of
- * the confidence with none of the flakiness.
+ * Unit tests for {@link TelegramStreamingSink}'s logic: image stripping, state
+ * transitions, cap detection, sealed-idempotence. What a sink sends on the way
+ * goes to a {@link MockTelegramServer}; {@code MockTelegramSinkIntegrationTest}
+ * holds the edit loop's own tests.
  */
 class TelegramStreamingSinkTest extends UnitTest {
+
+    private static MockTelegramServer telegram;
+
+    @BeforeAll
+    static void startTelegram() throws Exception {
+        telegram = new MockTelegramServer();
+        telegram.start();
+        TelegramChannel.installForTest("tok", telegram.telegramUrl());
+    }
+
+    /** The token stays on the closed server: a flush still on its way must not find the real Telegram instead. */
+    @AfterAll
+    static void stopTelegram() {
+        telegram.close();
+    }
 
     // === stripImageRefs — the live-preview image filter ===
 
@@ -172,14 +188,15 @@ class TelegramStreamingSinkTest extends UnitTest {
     void errorFallbackIsIdempotent() {
         // Two error callbacks shouldn't double-delete a placeholder or
         // double-send the user-facing error. Same CAS guarantee as seal.
-        var sink = new TelegramStreamingSink("tok", "chat", null);
-        // Calling errorFallback without any prior activity — messageId is
-        // null so no delete attempt, no network call; flips the sealed flag.
+        var sink = new TelegramStreamingSink("tok", "erring-chat", null);
         sink.errorFallback(new RuntimeException("first"));
         assertTrue(TelegramStreamingSinkTestHooks.sealed(sink));
-        // Second call: no-op.
         sink.errorFallback(new RuntimeException("second"));
         assertTrue(TelegramStreamingSinkTestHooks.sealed(sink));
+        // No placeholder was ever sent, so there is none to delete.
+        assertEquals(List.of("sendmessage"), telegram.requests().stream()
+                .filter(r -> r.body().contains("erring-chat")).map(r -> r.method().toLowerCase()).toList(),
+                "the error goes out once, and nothing else does");
     }
 
     @Test

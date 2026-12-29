@@ -6,25 +6,28 @@ import com.hp.jipp.encoding.Tag;
 import com.hp.jipp.model.Status;
 import com.hp.jipp.model.Types;
 import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.printing.DiscoveredPrinter;
+import services.printing.PrintProtocol;
+import services.printing.PrinterDiscovery;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 
 
 /**
- * JCLAW-911's printer endpoints. Everything here runs without a printer on the network:
- * discovery is a live mDNS browse that legitimately finds nothing on a test host, and
- * reachability probes legitimately fail — those are real branches, not degraded ones, and
- * the contract each has to honor is that an absent printer is reported as absent rather
- * than as an error.
+ * JCLAW-911's printer endpoints, with no printer on the network: a browse finds what the
+ * test sets, and {@code PrintBackendTest} runs the real one. The contract each has to honor
+ * is that an absent printer is reported as absent rather than as an error.
  */
 class ApiPrintersControllerTest extends FunctionalTest {
 
@@ -34,6 +37,12 @@ class ApiPrintersControllerTest extends FunctionalTest {
         // explicit clear() is needed.
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
+        PrinterDiscovery.setFoundForTest(List.of());
+    }
+
+    @AfterEach
+    void browseForReal() {
+        PrinterDiscovery.setFoundForTest(null);
     }
 
     private void login() {
@@ -188,11 +197,25 @@ class ApiPrintersControllerTest extends FunctionalTest {
     // --- discovery and options ---
 
     @Test
-    void discoveryReturnsAJsonArrayEvenWhenNoPrinterAnswers() {
+    void discoveryReturnsAnEmptyArrayWhenNoPrinterAnswers() {
         login();
         var resp = GET("/api/printers");
         assertIsOk(resp);
-        assertTrue(getContent(resp).trim().startsWith("["), getContent(resp));
+        assertEquals("[]", getContent(resp));
+    }
+
+    @Test
+    void discoveryListsWhatAnsweredAndFlagsTheSavedDefault() {
+        login();
+        assertIsOk(putJson("/api/printers/default", "{\"host\":\"192.0.2.10\",\"port\":631,\"protocol\":\"IPP\"}"));
+        PrinterDiscovery.setFoundForTest(List.of(
+                new DiscoveredPrinter("Front Desk", "192.0.2.10", 631, PrintProtocol.IPP, Map.of("pdl", "application/pdf")),
+                new DiscoveredPrinter("Warehouse", "192.0.2.11", 9100, PrintProtocol.RAW, Map.of())));
+
+        assertEquals("[{\"name\":\"Front Desk\",\"host\":\"192.0.2.10\",\"port\":631,\"protocol\":\"IPP\","
+                + "\"formats\":\"application/pdf\",\"isDefault\":true},"
+                + "{\"name\":\"Warehouse\",\"host\":\"192.0.2.11\",\"port\":9100,\"protocol\":\"RAW\","
+                + "\"formats\":null,\"isDefault\":false}]", getContent(GET("/api/printers")));
     }
 
     @Test
