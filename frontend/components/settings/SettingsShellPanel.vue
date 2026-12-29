@@ -111,7 +111,7 @@ async function stopProcess(pid: number) {
     <p class="text-xs text-fg-muted">
       Allowlist and timeout for the shell tool. Per-agent enable/disable lives on each agent's page;
       this section configures the shared execution policy. Custom agents' commands always run in the OS sandbox
-      and cannot read the home folder outside their workspace.
+      and cannot read the home folder outside their workspace and the folders on the agent's page.
       <span class="font-mono">sandbox</span> sets the same confinement for the
       main agent's commands, and
       <span class="font-mono">sandbox.network</span> can take away a confined

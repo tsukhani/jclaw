@@ -492,8 +492,11 @@ public class SystemPromptAssembler {
         var folders = DangerousActionGate.guestTurn(conversationId) ? "" : AgentFolders.promptLines(agent);
         if (!folders.isEmpty()) {
             b.startSection("Folders Outside Your Workspace");
-            b.sb.append("\n## Folders Outside Your Workspace\nYour operator also lets you work in these folders, with `exec` and"
-                    + " `filesystem`. Give their paths in full:\n").append(folders);
+            b.sb.append("""
+
+                    ## Folders Outside Your Workspace
+                    Your operator also lets you work in these folders, with `exec` and `filesystem`. Give their paths in full:
+                    """).append(folders);
         }
 
         // 6. Safety guardrails — terse, always-on posture that applies regardless of

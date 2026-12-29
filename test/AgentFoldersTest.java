@@ -139,7 +139,7 @@ class AgentFoldersTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aSubagentHasTheFoldersOfTheAgentItWasCopiedFrom() throws IOException {
+    void aSubagentHasTheFoldersOfTheAgentItWasCopiedFrom() {
         assumeWorkingSandbox();
         list(entry(site, "change"));
         var copy = new Agent();
