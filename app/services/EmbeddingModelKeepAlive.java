@@ -10,6 +10,7 @@ import org.jspecify.annotations.Nullable;
 import play.Logger;
 import utils.HttpFactories;
 import utils.HttpKeys;
+import utils.Strings;
 
 import java.util.Locale;
 
@@ -128,7 +129,7 @@ public final class EmbeddingModelKeepAlive {
 
         var url = strategy == Strategy.OLLAMA_KEEP_ALIVE
                 ? nativeRoot(baseUrl) + "/api/embed"
-                : trimSlash(baseUrl) + "/embeddings";
+                : Strings.trimTrailingSlash(baseUrl) + "/embeddings";
         var body = strategy == Strategy.OLLAMA_KEEP_ALIVE
                 ? """
                   {"model":"%s","input":"%s","keep_alive":%s}""".formatted(model, PIN_INPUT, OLLAMA_FOREVER)
@@ -159,11 +160,7 @@ public final class EmbeddingModelKeepAlive {
      * the native API that honors {@code keep_alive} sits at the root.
      */
     public static String nativeRoot(String baseUrl) {
-        var trimmed = trimSlash(baseUrl);
+        var trimmed = Strings.trimTrailingSlash(baseUrl);
         return trimmed.endsWith("/v1") ? trimmed.substring(0, trimmed.length() - "/v1".length()) : trimmed;
-    }
-
-    private static String trimSlash(String url) {
-        return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
     }
 }

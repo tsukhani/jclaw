@@ -18,6 +18,7 @@ import utils.CircuitBreaker;
 import utils.HttpFactories;
 import utils.HttpKeys;
 import utils.SsrfGuard;
+import utils.Strings;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -85,7 +86,7 @@ public final class OllamaDecision {
     /** The operator's address, else the Ollama Local LLM provider's server without its {@code /v1}. */
     public static String baseUrl() {
         var own = ConfigService.get(BASE_URL_KEY);
-        if (own != null && !own.isBlank()) return trimSlash(own.strip());
+        if (own != null && !own.isBlank()) return Strings.trimTrailingSlash(own.strip());
         var local = ConfigService.get(LOCAL_BASE_URL_KEY);
         return local == null || local.isBlank() ? DEFAULT_BASE_URL : ModelCatalogParser.stripV1Suffix(local.strip());
     }
@@ -127,7 +128,7 @@ public final class OllamaDecision {
         addKeepAlive(body);
         // A keep_alive of zero unloads the model as soon as it has loaded.
         if (NO_RESIDENCY.matcher(body.get(KEEP_ALIVE_FIELD).getAsString()).matches()) return CompletableFuture.completedFuture(false);
-        var base = trimSlash(baseUrl);
+        var base = Strings.trimTrailingSlash(baseUrl);
         Request request;
         try {
             SsrfGuard.assertProviderUrlSafe(base);
@@ -178,7 +179,7 @@ public final class OllamaDecision {
     public static JevApi.Target target(String baseUrl, String model) {
         // The guarded client's DNS screen never sees an IP literal, and a stored row can predate the write check.
         SsrfGuard.assertProviderUrlSafe(baseUrl);
-        var base = trimSlash(baseUrl);
+        var base = Strings.trimTrailingSlash(baseUrl);
         // A cold load outlasts the classifier's timeout without the server being any less healthy (JCLAW-1338).
         return unscreened(base, outage -> outage.timedOut() && stillLoading(base, model));
     }
@@ -189,8 +190,8 @@ public final class OllamaDecision {
     }
 
     private static JevApi.Target unscreened(String baseUrl, Predicate<JevException.Outage> uncounted) {
-        return new JevApi.Target("Ollama", "Ollama", "the Ollama server", trimSlash(baseUrl) + "/v1/systemone",
-                null, BREAKER_NAME, true, uncounted);
+        return new JevApi.Target("Ollama", "Ollama", "the Ollama server",
+                Strings.trimTrailingSlash(baseUrl) + "/v1/systemone", null, BREAKER_NAME, true, uncounted);
     }
 
     /**
@@ -225,7 +226,7 @@ public final class OllamaDecision {
      */
     public static boolean pinAfresh(String baseUrl, String model) {
         try {
-            var running = PINNING.get(trimSlash(baseUrl) + " " + model);
+            var running = PINNING.get(Strings.trimTrailingSlash(baseUrl) + " " + model);
             if (running != null) running.get(PIN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             return pin(baseUrl, model).get(PIN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException _) {
@@ -245,7 +246,7 @@ public final class OllamaDecision {
      * @return the models Ollama accepted an unload for
      */
     public static List<String> unloadUnused(String baseUrl, @Nullable String keep) {
-        var base = trimSlash(baseUrl);
+        var base = Strings.trimTrailingSlash(baseUrl);
         try {
             SsrfGuard.assertProviderUrlSafe(base);
         } catch (SecurityException _) {
@@ -320,7 +321,7 @@ public final class OllamaDecision {
 
     /** {@code GET /api/tags} at {@code baseUrl}, keeping only models whose capabilities include {@code decision}. */
     public static Status status(String baseUrl) {
-        var base = trimSlash(baseUrl);
+        var base = Strings.trimTrailingSlash(baseUrl);
         var tags = tags(base);
         var error = tags.error();
         if (error != null) return unreachable(base, error);
@@ -338,7 +339,7 @@ public final class OllamaDecision {
 
     /** {@link #status}'s one {@code /api/tags} read, without the {@code /api/show} it makes for each model. */
     public static Listing listing(String baseUrl) {
-        var base = trimSlash(baseUrl);
+        var base = Strings.trimTrailingSlash(baseUrl);
         var tags = tags(base);
         if (tags.error() != null) return new Listing(base, false, tags.error(), List.of());
         var models = tags.entries().stream()
@@ -429,7 +430,7 @@ public final class OllamaDecision {
      * list it, cannot be reached or is refused.
      */
     public static @Nullable String digest(String baseUrl, String model) {
-        var base = trimSlash(baseUrl);
+        var base = Strings.trimTrailingSlash(baseUrl);
         try {
             SsrfGuard.assertProviderUrlSafe(base);
             var entry = listed(base, model, TAGS_TIMEOUT_SECONDS);
@@ -487,9 +488,5 @@ public final class OllamaDecision {
 
     private static Status unreachable(String base, @Nullable String error) {
         return new Status(base, false, error, List.of());
-    }
-
-    private static String trimSlash(String url) {
-        return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
     }
 }

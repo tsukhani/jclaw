@@ -27,6 +27,7 @@ import tools.scrape.ScrapeOutput;
 import tools.scrape.ScrapeProxy;
 import tools.scrape.SitemapSeeder;
 import tools.scrape.WebScrapeSettings;
+import utils.ApiResponses;
 import utils.AppClock;
 import utils.GsonHolder;
 import utils.RobotsCache;
@@ -688,10 +689,9 @@ public class WebScrapeTool implements ToolRegistry.Tool {
                 state.stoppedBecause = INTERRUPTED;
                 return fetched;
             } catch (ExecutionException e) {
-                state.pages.add(new Page(uri.toString(),
-                        "[Not retrieved \u2014 %s]".formatted(reason(e)), ScrapeRung.PLAIN,
-                        state.output.json() ? ScrapeOutput.failedRecord(uri.toString(), ScrapeRung.PLAIN, reason(e))
-                                : null));
+                var why = ApiResponses.messageOf(e);
+                state.pages.add(new Page(uri.toString(), "[Not retrieved \u2014 %s]".formatted(why), ScrapeRung.PLAIN,
+                        state.output.json() ? ScrapeOutput.failedRecord(uri.toString(), ScrapeRung.PLAIN, why) : null));
                 notifyPage(state, uri, uri.toString(), depth, ScrapeRung.PLAIN, ScrapeReason.ERROR, null, null);
             }
         }
@@ -982,7 +982,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
             // Our own refusal, not the origin's. The browser rung reaches the network
             // without consulting the allowlist, so escalating this would walk around the
             // guard rather than fall back to it — the same reason web_fetch returns here.
-            return classified(uri, null, ScrapeObservation.failed(uri.toString(), reason(e)));
+            return classified(uri, null, ScrapeObservation.failed(uri.toString(), ApiResponses.messageOf(e)));
         } catch (Exception e) {
             // One unreachable page must not end the crawl — the caller asked for a
             // site, and a broken link on it is the site's problem, not the run's.
@@ -1108,11 +1108,6 @@ public class WebScrapeTool implements ToolRegistry.Tool {
         return Math.clamp(
                 ConfigService.getInt(WebScrapeSettings.CONCURRENCY, DEFAULT_CONCURRENCY),
                 1, WebScrapeSettings.MAX_CONCURRENCY);
-    }
-
-    private static String reason(Exception e) {
-        var m = e.getMessage();
-        return m == null || m.isBlank() ? e.getClass().getSimpleName() : m;
     }
 
     /** The crawl's result: inline, or written to the workspace with only the summary returned. */

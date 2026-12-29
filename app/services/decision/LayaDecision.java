@@ -10,6 +10,7 @@ import utils.CircuitBreaker;
 import utils.HttpFactories;
 import utils.HttpKeys;
 import utils.SsrfGuard;
+import utils.Strings;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -58,7 +59,7 @@ public final class LayaDecision {
     /** The operator's address, else {@link #DEFAULT_BASE_URL}. */
     public static String baseUrl() {
         var own = ConfigService.get(BASE_URL_KEY);
-        return own == null || own.isBlank() ? DEFAULT_BASE_URL : trimSlash(own.strip());
+        return own == null || own.isBlank() ? DEFAULT_BASE_URL : Strings.trimTrailingSlash(own.strip());
     }
 
     /** The key the server was started with; null when unset. */
@@ -85,8 +86,8 @@ public final class LayaDecision {
     }
 
     private static JevApi.Target unscreened(String baseUrl, @Nullable String apiKey) {
-        return new JevApi.Target("Laya", "Laya", "the Laya server", trimSlash(baseUrl) + "/v1/systemone",
-                apiKey, BREAKER_NAME, true, _ -> false);
+        return new JevApi.Target("Laya", "Laya", "the Laya server",
+                Strings.trimTrailingSlash(baseUrl) + "/v1/systemone", apiKey, BREAKER_NAME, true, _ -> false);
     }
 
     /**
@@ -94,7 +95,7 @@ public final class LayaDecision {
      * is up, so {@code apiKey} is sent when there is one.
      */
     public static Status status(String baseUrl, @Nullable String apiKey) {
-        var base = trimSlash(baseUrl);
+        var base = Strings.trimTrailingSlash(baseUrl);
         try {
             SsrfGuard.assertProviderUrlSafe(base);
         } catch (SecurityException e) {
@@ -142,9 +143,5 @@ public final class LayaDecision {
 
     private static Status unreachable(String base, @Nullable String error) {
         return new Status(base, false, error, List.of(), null);
-    }
-
-    private static String trimSlash(String url) {
-        return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
     }
 }
