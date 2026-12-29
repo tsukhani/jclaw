@@ -222,8 +222,8 @@ importers:
         specifier: ^1.8.0
         version: 1.14.0
       katex:
-        specifier: 0.19.1
-        version: 0.19.1
+        specifier: 0.19.2
+        version: 0.19.2
       marked:
         specifier: ^18.0.6
         version: 18.4.4
@@ -3863,8 +3863,8 @@ packages:
     engines: {node: '>=6'}
     hasBin: true
 
-  katex@0.19.1:
-    resolution: {integrity: sha512-jG8uKntjSEcm2EpQOh0XturpPuuC9r3Sq5HLHdsFdWZT27E672SF19QEi+of0/YeOy15lDgRhKvr5614uRrEfA==}
+  katex@0.19.2:
+    resolution: {integrity: sha512-4r4PIvWU9ocypqm5oshBhZlpaXLcZe0Xij7w8bdryFC0XPpa2iBt6RrojtnrcpeWMQeMKTjscLRzsMnj6LMl3g==}
     hasBin: true
 
   keyv@5.6.0:
@@ -9184,7 +9184,7 @@ snapshots:
 
   json5@2.2.3: {}
 
-  katex@0.19.1:
+  katex@0.19.2:
     dependencies:
       commander: 15.1.0
 
