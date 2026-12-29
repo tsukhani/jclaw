@@ -259,11 +259,11 @@ test("a read of os.name acts on the OS unless it is only an argument of .formatt
   strictEqual(readsOsName(""), false);
 });
 
-test("in this tree, the live-browser classes of the Mac set are the five docs/agents/browser-runtime.md names", () => {
+test("in this tree, the live-browser classes of the Mac set are the six docs/agents/browser-runtime.md names", () => {
   const sources = readTestSources();
   const { reasons } = macSelect({ edges: new Map(), tests: [...sources.keys()], testSources: sources, routes: "" }, new Map());
   deepStrictEqual(Object.keys(reasons).filter((t) => reasons[t] === "reads JCLAW_PLAYWRIGHT_TEST"),
-    ["DatabaseCardReadoutBrowserTest", "JevRunTest", "PlaywrightToolTest", "StealthFingerprintTest", "StealthNetworkScreenTest"]);
+    ["DatabaseCardReadoutBrowserTest", "JevRunTest", "LocalNetworkToolsTest", "PlaywrightToolTest", "StealthFingerprintTest", "StealthNetworkScreenTest"]);
 });
 
 test("in this tree, the sandbox reads the OS to act on it, and the system prompt only prints it", () => {
