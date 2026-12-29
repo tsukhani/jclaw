@@ -178,19 +178,21 @@ Goal: upgrade stale syntax to modern Java 25 in `app/` and `test/`, behavior-pre
         dependencies.add("errorprone", "${contrib.group}:refaster-runner:${contrib.version}")
         tasks.withType(JavaCompile).configureEach {
             options.compilerArgs.remove("-Werror")
+            // The compiler is a process of its own: over test/ the rules need more than its default heap.
+            options.forkOptions.memoryMaximumSize = '4g'
             options.errorprone.errorproneArgs.addAll("-XepPatchChecks:Refaster", "-XepPatchLocation:IN_PLACE",
                 '-XepOpt:Refaster:NamePattern=^(BigDecimal|CharSequence|Class|Collection|Comparator|Deque|DoubleStream|' +
                 'Equality|File|InputStream|IntStream|LongStream|Map|Null|Optional|Pattern|Primitive|RandomGenerator|' +
-                'Stream|String|StringBuilder|Time)Rules.(?!.*(Immutable|Disjoint|CollectionIsEmpty|ComparatorsM|' +
+                'Stream|String|StringBuilder|Time)Rules.(?!(Less|Greater)Than|.*(Immutable|Disjoint|CollectionIsEmpty|ComparatorsM|' +
                 'Greatest|Least|StreamsStream|StreamsConcat|FlatMapOptional|StringsIs|Utf8|NaturalOrder|ReverseOrder|' +
                 'Comparing$|RequireNonNull|Joining|NotStringIsEmpty|StringValueOf|MathClamp|WithCharset|Utc$|' +
-                'EmitComment|FlatMapFlatMap)).*')
+                'EmitComment|FlatMapFlatMap|CollectionRemoveAllBlock|StreamFlatMapStream)).*')
         }
     } }
     EOF
     ./gradlew -I "$init" compileJava --rerun compileTestJava --rerun --no-build-cache
     ```
-    The pattern leaves out the rules that write Guava or a static import, and those whose patches changed behavior or did not compile: `MathClamp` (`Math.clamp` throws where the upper bound falls below the lower), `WithCharset` (`Files.readString` throws on malformed bytes that `new String` replaces), `Utc` (it renames the zone `Z`), `StringValueOf` (it undoes the `Objects.toString` rule above), `EmitComment` and `FlatMapFlatMap`. Read every patch as a suggestion and revert what lies outside the scope or reads worse. Then run `./gradlew spotlessApply` and the compile as two commands, since in one start javac can read a file while Spotless rewrites it; the compile names the few patches left to finish by hand, such as `("%06d").formatted(i)`.
+    The pattern leaves out the rules that write Guava or a static import, and those whose patches changed behavior or did not compile: `MathClamp` (`Math.clamp` throws where the upper bound falls below the lower), `WithCharset` (`Files.readString` throws on malformed bytes that `new String` replaces), `Utc` (it renames the zone `Z`), `StringValueOf` (it undoes the `Objects.toString` rule above), `LessThan…` and `GreaterThan…` (`!(x > 0)` refuses NaN, which `x <= 0` lets through), `CollectionRemoveAllBlock` (`forEach(list::remove)` removes one element for each, where `removeAll` removes every equal one), `StreamFlatMapStream` (it drops the element on which `orElseThrow` would throw), `EmitComment` and `FlatMapFlatMap`. Read every patch as a suggestion and revert what lies outside the scope or reads worse. Then run `./gradlew spotlessApply` and the compile as two commands, since in one start javac can read a file while Spotless rewrites it; the compile names the few patches left to finish by hand, such as `("%06d").formatted(i)`.
 
     Then apply the rest per file, `./gradlew compileJava compileTestJava` frequently (catch a bad rewrite early), then across the scope `./gradlew spotlessApply` and `./gradlew test --rerun` — a modernization that changes a test outcome changed behavior and must be reverted. Commit:
     ```
