@@ -176,6 +176,18 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
     return files
   }
 
+  /** What {@code request} said and the files it carried, or null with {@code actionError} set when it cannot be sent again. */
+  async function contentsOf(request: Message): Promise<{ words: string, files: File[] } | null> {
+    const words = wordsOf(request)
+    const files = await filesOf(request)
+    if (!files) return null
+    if (!words.trim() && !files.length) {
+      actionError.value = 'The files of this message were deleted, so there is nothing to send again.'
+      return null
+    }
+    return { words, files }
+  }
+
   /**
    * Regenerate the assistant's response to the last user prompt. Semantically
    * equivalent to "rewind to the user message, re-send it". Deletes the user +
@@ -214,20 +226,15 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
       chatInput.value?.focus()
       return
     }
-    const words = wordsOf(request)
-    const files = await filesOf(request)
-    if (!files) return
-    if (!words.trim() && !files.length) {
-      actionError.value = 'The files of this message were deleted, so there is nothing to send again.'
-      return
-    }
+    const contents = await contentsOf(request)
+    if (!contents) return
     // Reading the files takes time, in which the operator can open another chat or a merge can move the rows.
     const startIdx = messages.value.findIndex(m => m === request || (m.id != null && m.id === request.id))
     if (startIdx < 0 || streaming.value || selectedConvoId.value !== convoId) return
     if (convoId && !(await deleteServerMessagesFrom(convoId, startIdx))) return
     messages.value = messages.value.slice(0, startIdx)
     await nextTick()
-    resendMessage(words, files)
+    resendMessage(contents.words, contents.files)
   }
 
   // Per-message hover state for the tok/s statistics popover. Stores the

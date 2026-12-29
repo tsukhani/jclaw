@@ -1249,54 +1249,58 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     if (turn) await settleIfIdle()
   }
 
-  function sendMessage() {
-    return send(null)
-  }
-
-  function resendMessage(text: string, files: File[]) {
-    return send({ text, files })
-  }
-
-  /** Sends `again`, or what the box holds when it is null. */
-  async function send(again: { text: string, files: File[] } | null) {
-    // The message goes out as the agent it was typed under.
-    const agentId = selectedAgentId.value
-    if (!agentId) return
+  /** The agent a message goes out as, or null where none can be sent. */
+  function sendingAgent(): number | null {
     // Subagent transcripts are read-only — the user reached this view via a
     // "View transcript" link, and there's no well-defined target agent to
     // post to (the dropdown shows a top-level agent, not the subagent).
-    if (subagentTranscript.value) return
-    const rawText = (again?.text ?? input.value).trim()
-    const pending = again?.files ?? attachedFiles.value.slice()
-    if (!rawText && !pending.length) return
+    return subagentTranscript.value ? null : selectedAgentId.value
+  }
+
+  function emptyTextBox() {
+    input.value = ''
+    if (chatInput.value) chatInput.value.style.height = 'auto'
+  }
+
+  async function sendMessage() {
+    // The message goes out as the agent it was typed under.
+    const agentId = sendingAgent()
+    if (!agentId) return
+    const text = input.value.trim()
+    const files = attachedFiles.value.slice()
+    if (!text && !files.length) return
     // A side question or side conversation never enters this conversation, so the box gives up its text only:
     // attachments and a quote wait for the next message.
-    if (!again && deps.askSide?.(rawText)) {
-      input.value = ''
-      if (chatInput.value) chatInput.value.style.height = 'auto'
+    if (deps.askSide?.(text)) {
+      emptyTextBox()
       focusInput()
       return
     }
-    const quote = again ? null : deps.quote?.value ?? null
+    const quote = deps.quote?.value ?? null
+    // The box gives up what it sends before the upload, so an Enter during the upload finds only what was typed since.
+    emptyTextBox()
+    if (deps.quote) deps.quote.value = null
+    attachedFiles.value = []
+    await send(agentId, text, quote, files)
+  }
+
+  async function resendMessage(text: string, files: File[]) {
+    const agentId = sendingAgent()
+    if (agentId) await send(agentId, text.trim(), null, files)
+  }
+
+  /**
+   * Sends one message to the conversation in view. JCLAW-25: {@code text} is the user's raw text. Attachment metadata
+   * rides in the `attachments` field; the backend persists chat_message_attachment rows and synthesizes the LLM content
+   * parts (image_url for images, bracketed file references for non-images) from those rows on every turn.
+   */
+  async function send(agentId: number, text: string, quote: ChatQuote | null, pending: File[]) {
     // The turn shown as the operator typed: the uploads and a stop in flight can outlast it.
-    const stopTurn = STOP_COMMAND.test(rawText) ? shownTurnId : null
+    const stopTurn = STOP_COMMAND.test(text) ? shownTurnId : null
 
-    // JCLAW-25: message.content is the user's raw text. Attachment metadata
-    // rides in the `attachments` field; the backend persists chat_message_attachment
-    // rows and synthesizes the LLM content parts (image_url for images, bracketed
-    // file references for non-images) from those rows on every turn.
-    const text = rawText
-
-    // The box gives up what it sends before the upload, so an Enter during the upload finds only what was typed since,
-    // and the message shows in the chat at once rather than nowhere while its files upload.
+    // The message shows in the chat at once rather than nowhere while its files upload.
     attachError.value = null
     queueFull.value = false
-    if (!again) {
-      input.value = ''
-      if (deps.quote) deps.quote.value = null
-      attachedFiles.value = []
-      if (chatInput.value) chatInput.value.style.height = 'auto'
-    }
     const sent: Message = { _key: crypto.randomUUID(), role: 'user', content: text, createdAt: new Date().toISOString(), ...(quote ? { _quote: quote } : {}), _sending: true }
     messages.value.push(sent)
     triggerRef(messages)
