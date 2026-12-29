@@ -101,7 +101,5 @@ test/CompressionTotalsPropertyTest.java | CompressionTotalsPropertyTest.groupedN
 test/ConversationTopicsTest.java | ConversationTopicsTest.aModelThatStaysDownIsAskedByTheTimerThreeTimesThenOnlyOnTheNextNudge | index | 1 | waits for each hour's summary to end
 test/ConversationTurnStreamTest.java | ConversationTurnStreamTest.aSubscriberWatchingLiveGetsEveryDeltaOfALongTurn | index | 1 | waits for the subscriber every thousand deltas
 test/DatabaseCardReadoutBrowserTest.java | DatabaseCardReadoutBrowserTest.aHoveredPartOrTableRowStaysUnderThePointerInANarrowWindow | index | 1 | waits 80 ms between its samples of the page
-test/LoosenedServerProgramsTest.java | LoosenedServerProgramsTest.anEnvLinesProgramIsToldOnlyWhereEveryEnvStartsTheSameOne | collect | 4
-test/LoosenedServerProgramsTest.java | LoosenedServerProgramsTest.interpretersAreFollowedFourDeep | index | 1
 test/MainGuestTaskToolTest.java | MainGuestTaskToolTest.aGuestsPauseResumeUpdateRunCancelAndDeleteOfAnotherChatsTaskAnswerNotFoundAndChangeNothing | collect | 1 | each round runs an action on a task
 test/McpParamHeadersTest.java | McpParamHeadersTest.anAnnotationReachedThroughAnythingButPropertiesIsInvalid | collect | 2 | puts a few keys into a map the lines around it fill too

@@ -26,6 +26,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -894,8 +896,7 @@ class LoosenedServerProgramsTest extends UnitTest {
     /** Interpreters are followed four {@code #!} lines deep: the fourth is locked, the fifth is not. */
     @Test
     void interpretersAreFollowedFourDeep() throws IOException {
-        var scripts = new ArrayList<Path>();
-        for (int i = 0; i <= 5; i++) scripts.add(root.resolve("c" + i + "/s" + i));
+        var scripts = IntStream.rangeClosed(0, 5).mapToObj(i -> root.resolve("c" + i + "/s" + i)).toList();
         executable(scripts.get(5), ELF);
         for (int i = 4; i >= 0; i--) executable(scripts.get(i), "#!" + scripts.get(i + 1) + "\n");
 
@@ -1094,6 +1095,11 @@ class LoosenedServerProgramsTest extends UnitTest {
         }
     }
 
+    /** Each of {@code keys}, in their order, with the value {@code value} gives it. */
+    private static <V> Map<String, V> each(Collection<String> keys, Function<String, V> value) {
+        return keys.stream().collect(Collectors.toMap(Function.identity(), value, (_, last) -> last, LinkedHashMap::new));
+    }
+
     /**
      * JF-859: the program an env line names is told only where every env that starts the line starts that one, and is
      * else {@code ?}: a {@code -S} string is split as macOS 27.3's env, GNU's 9.7 and uutils 0.10.0's split it, quotes,
@@ -1105,20 +1111,15 @@ class LoosenedServerProgramsTest extends UnitTest {
      */
     @Test
     void anEnvLinesProgramIsToldOnlyWhereEveryEnvStartsTheSameOne() {
-        var cases = new LinkedHashMap<String, List<String>>();
-        for (var line : List.of("-S python3 -u", "-Spython3 -u", "-S'python3' -u", "-S \"py\"thon3", "-S python3\\_-u",
+        var cases = each(List.of("-S python3 -u", "-Spython3 -u", "-S'python3' -u", "-S \"py\"thon3", "-S python3\\_-u",
                 "-S python3\\c -u", "-S \\_python3", "-vS python3", "-vvS python3", "-S python3 -S", "--split-string=python3 -u", "-S -- python3 -u",
                 "-S - python3", "-S A=1 python3", "-S A='$x' python3", "-S -v --debug --default-signal=PIPE --ch /c python3",
-                "-S python3\r")) {
-            cases.put(line, List.of("python3", "python3"));
-        }
-        for (var line : List.of("-S ${T} serve", "-S \"${T}\" serve", "-S $T", "-S \\python3", "-S \"python3", "-S 'python3",
+                "-S python3\r"), _ -> List.of("python3", "python3"));
+        cases.putAll(each(List.of("-S ${T} serve", "-S \"${T}\" serve", "-S $T", "-S \\python3", "-S \"python3", "-S 'python3",
                 "-S python3\\", "-S python3\\ -u", "-S -S python3", "-S A=1 -u B python3", "-S -Z python3",
                 "-S -- - python3", "-S - - python3", "-S - -- python3", "-S - -u B python3", "-iS python3", "-vvvS python3", "--split=python3", "-S --ig python3",
                 "-S --jf859 python3", "-S -f /srv/env python3", "-S --file=/srv/env python3", "-S env python3",
-                "-S /bin/env python3", "-S A=1", "-S", "-u", "", "-S \"\\c\" python3")) {
-            cases.put(line, List.of("?", "?"));
-        }
+                "-S /bin/env python3", "-S A=1", "-S", "-u", "", "-S \"\\c\" python3"), _ -> List.of("?", "?")));
         // Linux's kernel hands env the rest of the line as one word, macOS's each word of it.
         cases.put("-S python3 ${X}", List.of("python3", "?"));
         cases.put("-S \"my tool\" x", List.of("?", "my tool"));
@@ -1131,12 +1132,9 @@ class LoosenedServerProgramsTest extends UnitTest {
         cases.put("-i python3", List.of("python3", "?"));
         cases.put("env python3", List.of("?", "env python3"));
 
-        var told = new LinkedHashMap<String, List<String>>();
-        for (var line : cases.keySet()) {
-            told.put(line, Stream.of(true, false).map(mac -> shebang("#!/usr/bin/env " + line + "\n", mac))
-                    .map(s -> s != null && s.exact() ? s.words().getFirst() : "?").toList());
-        }
-        assertEquals(cases, told);
+        assertEquals(cases, each(cases.keySet(), line -> Stream.of(true, false)
+                .map(mac -> shebang("#!/usr/bin/env " + line + "\n", mac))
+                .map(s -> s != null && s.exact() ? s.words().getFirst() : "?").toList()));
 
         var makes = new LinkedHashMap<String, Boolean>();
         makes.put("/usr/bin/env", true);
@@ -1146,11 +1144,8 @@ class LoosenedServerProgramsTest extends UnitTest {
         makes.put("/opt/homebrew/bin/uenv", false);
         makes.put("/opt/tools/bin/env", false);
         for (var later : List.of("-S", "-S/srv/y.js", "-S${X}", "-vS x", "--split-string=x")) {
-            var read = new LinkedHashMap<String, Boolean>();
-            for (var name : makes.keySet()) {
-                read.put(name, Objects.requireNonNull(shebang("#!" + name + " -S python3 " + later + "\n", true)).exact());
-            }
-            assertEquals(makes, read, later);
+            assertEquals(makes, each(makes.keySet(), name ->
+                    Objects.requireNonNull(shebang("#!" + name + " -S python3 " + later + "\n", true)).exact()), later);
         }
         assertTrue(Objects.requireNonNull(shebang("#!/opt/homebrew/bin/uu-env -S python3 -u\n", true)).exact());
     }
