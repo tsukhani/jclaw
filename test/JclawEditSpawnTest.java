@@ -114,6 +114,8 @@ class JclawEditSpawnTest extends UnitTest {
         DangerousActionGate.clearGrantsForTest();
         // Only the tests of the real sandbox need it; with this stand-in the rest ask on any host, Linux included.
         ShellSandboxDefaults.resetUnconfined();
+        // The fence names it only where it exists, and a class in another JVM that installs an app creates it (JF-1685).
+        Files.createDirectories(Play.getFile("public/apps").toPath());
         dir = Files.createTempDirectory(Path.of("/var/tmp"), "jclaw-jf339-").toRealPath();
         results = Files.createDirectories(Play.applicationPath.toPath()
                 .resolve("test-result/test-jclaw-edit/" + TestJvm.number() + "/" + UUID.randomUUID())).toRealPath();

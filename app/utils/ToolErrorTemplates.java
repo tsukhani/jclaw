@@ -51,6 +51,7 @@ public final class ToolErrorTemplates {
     public static final String FS_PROGRAM_FILES = "fs_program_files";
     public static final String FS_SERVER_PROGRAM = "fs_server_program";
     public static final String FS_FOLDER_READ_ONLY = "fs_folder_read_only";
+    public static final String FS_FOLDER_LINK = "fs_folder_link";
     public static final String FS_NOT_FOUND = "fs_not_found";
     public static final String FS_NOT_A_DIRECTORY = "fs_not_a_directory";
     public static final String FS_TOO_LARGE = "fs_too_large";
@@ -341,6 +342,15 @@ public final class ToolErrorTemplates {
                 "'%s' is in a folder the operator lets you read but not change.".formatted(path),
                 "The operator sets this for each folder on the agent's page.",
                 "Do not retry. Write in your workspace, or ask the operator to set the folder to Read and change.");
+    }
+
+    /** JF-1685: a path in such a folder that could be a file from outside it. */
+    public static ErrorTemplate fsFolderLink(String path) {
+        return new ErrorTemplate(FS_FOLDER_LINK,
+                "'%s' is in a folder the operator opened to you, but may lead out of it.".formatted(path),
+                "This tool opens no link there that leads out of the folder or nowhere, and no file with a second name (a "
+                        + "hard link), which can also be in a folder the operator did not open.",
+                "Do not retry. Use another file, or ask the operator for a copy of this one.");
     }
 
     public static ErrorTemplate fsCredentials(String path) {

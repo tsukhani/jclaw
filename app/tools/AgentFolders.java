@@ -82,9 +82,13 @@ public final class AgentFolders {
      */
     static FsGlobalPaths.@Nullable Resolution resolve(Agent agent, String path, boolean mutating) {
         if (!FsGlobalPaths.isGlobal(path)) return null;
-        var full = SandboxHiddenRoots.lexical(FsGlobalPaths.expanded(path));
-        if (full == null) return null;
-        var holding = open(agent).stream().filter(f -> full.startsWith(f.path())).toList();
+        var written = SandboxHiddenRoots.lexical(FsGlobalPaths.expanded(path));
+        if (written == null) return null;
+        var open = open(agent);
+        if (open.isEmpty()) return null;
+        // A folder's own path is spelled as the disk lists it, and macOS opens a name in any letter case (JF-1685).
+        var full = SandboxHiddenRoots.spelled(written);
+        var holding = open.stream().filter(f -> full.startsWith(f.path())).toList();
         if (holding.isEmpty()) return null;
         var folder = holding.stream().filter(f -> f.change() || !mutating).findFirst().orElse(null);
         if (folder == null) return FsGlobalPaths.Resolution.refused(ToolErrorTemplates.fsFolderReadOnly(path));
@@ -92,10 +96,10 @@ public final class AgentFolders {
             var target = WorkspacePathGuard.acquireContained(folder.path(), full.toString());
             // The guard follows a link that took the folder's own place since it was judged.
             if (target.startsWith(folder.path())) return FsGlobalPaths.Resolution.ok(target);
-            return FsGlobalPaths.Resolution.refused(ToolErrorTemplates.fsPathRefused(null));
-        } catch (SecurityException e) {
-            return FsGlobalPaths.Resolution.refused(ToolErrorTemplates.fsPathRefused(e.getMessage()));
+        } catch (SecurityException _) {
+            // The guard's own message speaks of the workspace.
         }
+        return FsGlobalPaths.Resolution.refused(ToolErrorTemplates.fsFolderLink(path));
     }
 
     /** Why a write of {@code value} under {@code key} is refused, or null when it is no agent's list or a good one. */

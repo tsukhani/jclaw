@@ -232,9 +232,54 @@ class AgentFoldersTest extends TransactionalUnitTest {
         var secret = Files.writeString(base.resolve("secret.txt"), "secret");
         Files.createSymbolicLink(site.resolve("link.txt"), secret);
 
-        assertTrue(files(agent, "readFile", site.resolve("link.txt"), null).startsWith("Error: "));
-        assertTrue(files(agent, "writeFile", site.resolve("link.txt"), "no").startsWith("Error: "));
+        var refused = ToolErrorTemplates.render(ToolErrorTemplates.fsFolderLink(site.resolve("link.txt").toString()));
+        assertEquals(refused, files(agent, "readFile", site.resolve("link.txt"), null));
+        assertEquals(refused, files(agent, "writeFile", site.resolve("link.txt"), "no"));
         assertEquals("secret", Files.readString(secret));
+    }
+
+    /** Its other name can lie in a folder the operator did not open. */
+    @Test
+    void theFileToolOpensNoFileWithASecondNameAndSaysWhy() throws IOException {
+        list(entry(site, "change"));
+        var secret = Files.writeString(base.resolve("secret.txt"), "secret");
+        var second = Files.createLink(site.resolve("second.txt"), secret);
+
+        var refused = ToolErrorTemplates.render(ToolErrorTemplates.fsFolderLink(second.toString()));
+        assertEquals(refused, files(agent, "readFile", second, null));
+        assertEquals(refused, files(agent, "writeFile", second, "no"));
+        assertEquals("secret", Files.readString(secret));
+    }
+
+    // --- How a path is spelled ---
+
+    @Test
+    void whereTheDiskIgnoresLetterCaseSoDoTheFolders() throws IOException {
+        assumeWorkingSandbox();
+        var shouted = base.resolve("SITE");
+        assumeTrue(Files.exists(shouted), "this disk tells letter cases apart");
+        list(entry(site, "change"));
+
+        assertEquals("one\n", files(agent, "readFile", shouted.resolve("NOTES.md"), null));
+        assertEquals("File written successfully", files(agent, "writeFile", shouted.resolve("new.md"), "new").substring(0, 25));
+        assertEquals("new", Files.readString(site.resolve("new.md")));
+        assertEquals(site.toString(), stdout(json(onTurn(true, () -> exec.execute(command("pwd", shouted), agent)))));
+
+        list(entry(site, "read"));
+        assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.fsFolderReadOnly(shouted.resolve("new.md").toString())),
+                files(agent, "writeFile", shouted.resolve("new.md"), "no"));
+    }
+
+    @Test
+    void whereTheDiskTellsLetterCasesApartAFolderInAnotherCaseStaysClosed() throws IOException {
+        var shouted = base.resolve("SITE");
+        assumeTrue(!Files.exists(shouted), "this disk ignores letter case");
+        Files.writeString(Files.createDirectory(shouted).resolve("notes.md"), "other");
+        list(entry(site, "change"));
+
+        assertTrue(files(agent, "readFile", shouted.resolve("notes.md"), null).startsWith("Error: "));
+        assertTrue(files(agent, "writeFile", shouted.resolve("notes.md"), "no").startsWith("Error: "));
+        assertEquals("other", Files.readString(shouted.resolve("notes.md")));
     }
 
     // --- What the prompt says ---
