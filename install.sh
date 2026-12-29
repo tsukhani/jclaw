@@ -379,7 +379,7 @@ record_unrunnable_jre() {
         || warn "couldn't write $APP_DIR/data/java-runtime.unrunnable, so Settings may offer a switch to $JRE_UNRUNNABLE."
 }
 
-# Whether the installed jclaw.sh starts on the Java inside the install, which no agent's command can change (JF-1641).
+# Whether the installed jclaw.sh starts on the Java inside the install (JF-1641).
 # Releases up to v1.1.22 start on the one beside it.
 java_goes_inside() {
     grep -q '^jre_parent()' "$APP_DIR/jclaw.sh" 2>/dev/null
