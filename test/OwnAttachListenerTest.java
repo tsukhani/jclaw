@@ -296,16 +296,26 @@ class OwnAttachListenerTest extends UnitTest {
         var inode = Files.getAttribute(socket, "unix:ino");
 
         try (var _ = SocketChannel.open(UnixDomainSocketAddress.of(socket))) {
+            awaitFullQueue(socket);
             for (int i = 0; i < 10; i++) {
                 assertEquals(socket, OwnAttachListener.startListening(jvm.pid(), WAIT), "start " + i);
             }
-            assertEquals(Probe.BUSY, OwnAttachListener.probe(socket), "the queue is full, or this test proves nothing");
+            awaitFullQueue(socket);
             assertEquals(inode, Files.getAttribute(socket, "unix:ino"));
         }
 
         assertEquals("ready " + jvm.pid(), Files.readString(jvm.log()).strip(), "no SIGQUIT, so no thread dump");
         AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(Probe.ANSWERS,
                 OwnAttachListener.probe(socket), "the listener serves again once its client leaves"));
+    }
+
+    /**
+     * Probes until the queue turns one away; each probe that gets in fills a place. A wait, because on a busy host the
+     * listener takes the client it serves out of the queue only after the queue was full, which frees that place.
+     */
+    private static void awaitFullQueue(Path socket) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(Probe.BUSY,
+                OwnAttachListener.probe(socket), "the queue never filled"));
     }
 
     @Test
