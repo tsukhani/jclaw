@@ -1,6 +1,8 @@
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.Task;
+import models.TaskRun;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.mvc.Http;
@@ -63,6 +65,41 @@ class ApiTasksListFilterTest extends FunctionalTest {
         assertIsOk(resp);
         assertEquals(List.of(ids[0]), listedIds(resp));
         assertEquals("1", resp.getHeader("X-Total-Count"));
+    }
+
+    @Test
+    void aTaskSaysWhyItsLastRunWasNotDeliveredUntilOneIs() {
+        var id = Tx.run(() -> {
+            var task = newTask(newAgent("undelivered-agent"), "weekly nudge", Task.Type.CRON, "reminder");
+            run(task, "2026-01-05T09:00:00Z", TaskRun.DeliveryStatus.DELIVERED, null);
+            run(task, "2026-01-12T09:00:00Z", TaskRun.DeliveryStatus.NOT_DELIVERED, "The bot is disabled.");
+            return task;
+        });
+        assertEquals("The bot is disabled.", undeliveredReason(id));
+
+        Tx.run(() -> run(id, "2026-01-19T09:00:00Z", TaskRun.DeliveryStatus.DELIVERED, null));
+        assertNull(undeliveredReason(id));
+    }
+
+    private static void run(long taskId, String completedAt, TaskRun.DeliveryStatus delivery, @Nullable String error) {
+        var run = new TaskRun();
+        run.task = Task.findById(taskId);
+        run.startedAt = Instant.parse(completedAt);
+        run.completedAt = run.startedAt;
+        run.status = TaskRun.Status.COMPLETED;
+        run.deliveryStatus = delivery;
+        run.deliveryError = error;
+        run.save();
+    }
+
+    /** The reason the list and the single read both give, or null when both give none. */
+    private static @Nullable String undeliveredReason(long taskId) {
+        var listed = JsonParser.parseString(getContent(GET("/api/tasks?payloadType=reminder"))).getAsJsonArray()
+                .get(0).getAsJsonObject().get("undeliveredReason");
+        var single = JsonParser.parseString(getContent(GET("/api/tasks/" + taskId))).getAsJsonObject()
+                .get("undeliveredReason");
+        assertEquals(listed, single);
+        return listed == null || listed.isJsonNull() ? null : listed.getAsString();
     }
 
     private static List<Long> listedIds(Http.Response resp) {

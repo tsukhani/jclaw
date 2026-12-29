@@ -58,9 +58,9 @@ Deleting a reminder here also deletes its past notifications. You cannot undo it
 
 ### Keep a one-time reminder {#auto-delete}
 
-JClaw deletes a one-time reminder once its time has come. A notification you got stays until you close it. To keep the reminder, clear its box in the **Auto-delete** column.
+JClaw deletes a one-time reminder once it has reached you. A notification you got stays until you close it. To keep the reminder, clear its box in the **Auto-delete** column.
 
-JClaw deletes it even when it could not be delivered. See [When a reminder does not arrive](/guide#reminders-problems).
+A reminder that could not be delivered stays. Its **Fired** column then says **Not delivered**. Open the row to read why.
 
 Repeating reminders stay until you delete them.
 
@@ -83,7 +83,7 @@ A paused reminder still shows `ACTIVE` or `PENDING` here. Type `status:PAUSED` i
 |---|---|
 | **Channel** says `web (auto)` | The reminder has no place to go. Delete it, and ask for it again in chat. |
 | **Channel** says `slack` or `whatsapp` | Ask for it again, for the web app or Telegram. |
-| The reminder is gone, and nothing came | Look on the [Logs](/logs) page for `TASK_DELIVERY_FAILED`. It gives the reason. |
+| **Fired** says **Not delivered** | Open the row to read the reason. |
 | **Channel** says `telegram`, and nothing came | Check the agent's Telegram connection on the [Channels](/channels) page. |
 | **Fired** shows "—" | It has not run yet. Check **When**, and whether it is paused. |
 | It came at the wrong hour | Check the [timezone](/guide#tasks-timezones). |

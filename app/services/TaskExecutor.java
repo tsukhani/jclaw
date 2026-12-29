@@ -546,15 +546,15 @@ public final class TaskExecutor {
             }
             TaskLifecycleEvents.recordCompleted(task, closed,
                     closed.durationMs != null ? closed.durationMs : 0L);
+            boolean delivered;
             try {
-                dispatchDelivery(task, closed, resolved.deliveredViaMessageTool());
+                delivered = dispatchDelivery(task, closed, resolved.deliveredViaMessageTool());
             } finally {
                 TaskLifecycleEvents.publishDeliverySettled(task, closed);
             }
-            // Auto-delete a one-shot reminder that opted in — the fire delivered,
-            // so the reminder has served its purpose. Runs after delivery so the
-            // nudge is sent first; the Notification row survives (not a FK).
-            autoDeleteIfRequested(task);
+            // A delivered one-shot reminder that opted in has served its purpose; the Notification row survives
+            // (not a FK). One that did not arrive stays, since nothing else on the Reminders page would say so (JF-1672).
+            if (delivered) autoDeleteIfRequested(task);
         }
         return closed;
     }
@@ -583,12 +583,21 @@ public final class TaskExecutor {
      * and operators can see the delivery breakdown via the TaskRun's
      * {@link TaskRun#deliveryStatus} / {@link TaskRun#deliveryError}
      * columns plus the TASK_DELIVERY_FAILED lifecycle event.
+     *
+     * @return whether this sent the output
      */
-    private static void dispatchDelivery(Task task, TaskRun closed, boolean deliveredViaMessageTool) {
+    private static boolean dispatchDelivery(Task task, TaskRun closed, boolean deliveredViaMessageTool) {
         var spec = task.delivery;
         if (spec == null || spec.isBlank()) {
-            stampDelivery(closed.id, TaskRun.DeliveryStatus.NOT_REQUESTED, null, null);
-            return;
+            // A task's output stays in its run; a reminder with nowhere to go has reached nobody.
+            if (isReminder(task)) {
+                var reason = "The reminder names no place to deliver it.";
+                stampDelivery(closed.id, TaskRun.DeliveryStatus.NOT_DELIVERED, null, reason);
+                TaskLifecycleEvents.recordDeliveryFailed(task, closed, "none", reason);
+            } else {
+                stampDelivery(closed.id, TaskRun.DeliveryStatus.NOT_REQUESTED, null, null);
+            }
+            return false;
         }
         // JCLAW-419: only CHANNEL delivery is routed through the dispatcher.
         // TOOL delivery is performed by the agent in-run (resolveAgentPrompt
@@ -597,7 +606,7 @@ public final class TaskExecutor {
         // tool: spec never reaches the channel switch and mis-dispatches.
         if (DeliverySpec.parse(spec).kind() != DeliverySpec.Kind.CHANNEL) {
             stampDelivery(closed.id, TaskRun.DeliveryStatus.NOT_REQUESTED, null, null);
-            return;
+            return false;
         }
         // Dedup: if the fire-time agent already pushed via the `message` tool
         // (e.g. a Radarr-monitor-style progress update), the assistant's final
@@ -620,7 +629,7 @@ public final class TaskExecutor {
         if (deliveredViaMessageTool) {
             stampDelivery(closed.id, TaskRun.DeliveryStatus.NOT_REQUESTED, spec,
                     "Skipped auto-delivery: the fire already delivered it via the 'message' tool");
-            return;
+            return false;
         }
         var content = closed.outputSummary;
         if (content == null || content.isBlank()) {
@@ -628,7 +637,7 @@ public final class TaskExecutor {
                     "TaskRun produced no output to deliver");
             TaskLifecycleEvents.recordDeliveryFailed(task, closed, spec,
                     "TaskRun produced no output to deliver");
-            return;
+            return false;
         }
         // Route through ReminderDispatcher for reminder tasks (writes a
         // Notification row on web, frames the body for telegram).
@@ -648,6 +657,7 @@ public final class TaskExecutor {
             stampDelivery(closed.id, TaskRun.DeliveryStatus.NOT_DELIVERED, spec, result.reason());
             TaskLifecycleEvents.recordDeliveryFailed(task, closed, spec, result.reason());
         }
+        return result.ok();
     }
 
     /**
@@ -719,7 +729,7 @@ public final class TaskExecutor {
     }
 
     /**
-     * JCLAW: auto-delete a one-shot reminder after a successful fire when it
+     * JCLAW: auto-delete a one-shot reminder once it was delivered when it
      * opted in ({@link Task#autoDeleteOnComplete}). Hard-deletes the task and
      * its run history; the user-visible {@link models.Notification} (the nudge)
      * is left intact because {@code Notification.sourceTaskId} is a plain id,
@@ -765,7 +775,7 @@ public final class TaskExecutor {
             // cancel always fails "currently executing"; the OnCompleteRemove the fire returns reaps it.
             EventLogger.info("TASK_MGMT_AUTO_DELETE",
                     task.agent != null ? task.agent.name : null, null,
-                    "Reminder '%s' (id=%d) auto-deleted after a successful fire"
+                    "Reminder '%s' (id=%d) auto-deleted after it was delivered"
                             .formatted(task.name, task.id));
         } catch (Exception e) {
             EventLogger.warn("task", null, null,

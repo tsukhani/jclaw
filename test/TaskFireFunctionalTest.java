@@ -381,14 +381,38 @@ class TaskFireFunctionalTest extends TransactionalUnitTest {
     void oneShotReminderAutoDeletesWhenOptedIn() throws Exception {
         var agent = createAgent("autodel-agent", "test-provider", "test-model");
         var task = persistReminder(agent, "Visit Bamboo Hills", Task.Type.SCHEDULED, true, null);
+        task.delivery = "web:1";
+        task.save();
 
         var completion = fireViaHandler(task);
 
         assertEquals(0L, (long) Tx.run(() -> Task.count("id = ?1", task.id)),
-                "a one-off reminder that opted in is auto-deleted after a successful fire");
+                "a one-off reminder that opted in is auto-deleted once it was delivered");
         assertTrue(listRunsForTask(task.id).isEmpty(), "its run history is removed too");
         assertTrue(completion instanceof CompletionHandler.OnCompleteRemove,
                 "the fire's own completion reaps the scheduled_tasks row the auto-delete leaves; got: " + completion);
+    }
+
+    /** Deleting it would leave nothing on the Reminders page to say that it never arrived (JF-1672). */
+    @Test
+    void oneShotReminderThatWasNotDeliveredIsKeptWithTheReason() throws Exception {
+        var agent = createAgent("undelivered-agent", "test-provider", "test-model");
+        var onSlack = persistReminder(agent, "Pay salaries", Task.Type.SCHEDULED, true, null);
+        onSlack.delivery = "slack:C042";
+        onSlack.save();
+        var nowhere = persistReminder(agent, "Water the plants", Task.Type.SCHEDULED, true, null);
+
+        assertEquals("NOT_DELIVERED: Reminders arrive in the web app or on Telegram, not on slack.", keptWith(onSlack));
+        assertEquals("NOT_DELIVERED: The reminder names no place to deliver it.", keptWith(nowhere));
+    }
+
+    /** Fires {@code reminder}, and returns the delivery result its one kept run shows. */
+    private String keptWith(Task reminder) throws Exception {
+        fireViaHandler(reminder);
+        assertEquals(1L, (long) Tx.run(() -> Task.count("id = ?1", reminder.id)), reminder.name);
+        var runs = listRunsForTask(reminder.id);
+        assertEquals(1, runs.size());
+        return runs.getFirst().deliveryStatus + ": " + runs.getFirst().deliveryError;
     }
 
     @Test

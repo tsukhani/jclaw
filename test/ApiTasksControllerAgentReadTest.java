@@ -33,7 +33,8 @@ class ApiTasksControllerAgentReadTest extends FunctionalTest {
             "paused", "delivery", "deliverySetByOperator", "payloadType", "modelProvider", "modelId",
             "enabledToolNames", "workdir",
             "preCheck", "script", "noAgent", "autoDeleteOnComplete", "contextFromTaskIds", "repeatLimit",
-            "timezone", "effectiveTimezone", "runningRunId", "originChannel", "failedOccurrences", "pauseReason");
+            "timezone", "effectiveTimezone", "runningRunId", "originChannel", "failedOccurrences", "pauseReason",
+            "undeliveredReason");
 
     private Long agentId;
 

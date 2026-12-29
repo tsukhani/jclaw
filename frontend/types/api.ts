@@ -1323,7 +1323,7 @@ export interface Task {
    */
   paused: boolean
   /**
-   * When true, a one-shot reminder is auto-deleted after a successful fire.
+   * When true, a one-shot reminder is auto-deleted once it was delivered.
    * Defaults true for reminders, false for regular tasks; only one-shot
    * reminders are ever auto-deleted (recurring reminders and regular tasks
    * keep their history).
@@ -1340,6 +1340,8 @@ export interface Task {
   maxRetries: number
   /** Why JClaw paused the task after failed runs; null when it is not paused or was paused by hand. */
   pauseReason?: string | null
+  /** Why the last run's output did not arrive; absent when it did, or when no delivery was asked for. */
+  undeliveredReason?: string | null
   /**
    * JCLAW-414: id of this task's currently-RUNNING TaskRun, or null when none
    * is in flight. Drives the Actions column's Run-now ↔ Cancel-run icon swap.

@@ -551,6 +551,10 @@ const statusColors: Record<string, string> = {
               </td>
               <td class="px-4 py-2.5 whitespace-nowrap text-fg-muted text-xs">
                 {{ firedAtLabel(r) }}
+                <span
+                  v-if="r.undeliveredReason"
+                  class="block text-red-700 dark:text-red-400"
+                >Not delivered</span>
               </td>
               <td class="px-4 py-2.5 whitespace-nowrap">
                 <input
@@ -559,8 +563,8 @@ const statusColors: Record<string, string> = {
                   class="accent-emerald-500 cursor-pointer align-middle"
                   :checked="r.autoDeleteOnComplete"
                   name="auto-delete"
-                  :aria-label="`Auto-delete ${r.name} after it fires`"
-                  title="Auto-delete this reminder after a successful fire"
+                  :aria-label="`Auto-delete ${r.name} after it is delivered`"
+                  title="Auto-delete this reminder after it is delivered"
                   @change="toggleAutoDelete(r, $event.target as HTMLInputElement)"
                 >
                 <span
@@ -591,6 +595,12 @@ const statusColors: Record<string, string> = {
                 :colspan="reminderColspan"
                 class="px-4 py-3"
               >
+                <p
+                  v-if="r.undeliveredReason"
+                  class="mb-2 max-w-3xl break-words text-sm text-red-700 dark:text-red-400"
+                >
+                  Not delivered: {{ r.undeliveredReason }}
+                </p>
                 <!-- Linkify-only render (NOT markdown): the reminder text is
                      shown verbatim, but bare http(s) URLs become clickable
                      anchors. -->

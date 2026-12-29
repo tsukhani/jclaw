@@ -96,6 +96,25 @@ describe('reminders page (JCLAW-438)', () => {
     expect(component.text()).toContain('Meeting with Ibrahim at 2:30 PM')
   })
 
+  it('says which reminder was not delivered, and why once its row is open', async () => {
+    const off = registerEndpoint('/api/tasks', () => reminderRows().map(r => r.id === 1
+      ? { ...r, status: 'COMPLETED', lastFiredAt: '2026-01-05T09:00:00Z', undeliveredReason: 'The bot is disabled.' }
+      : r))
+    try {
+      const component = await mountSuspended(Reminders)
+      const row = (name: string) => component.findAll('tbody tr').find(tr => tr.text().includes(name))!
+      expect(row('meeting-ibrahim').text()).toContain('Not delivered')
+      expect(row('weekly-standup').text()).not.toContain('Not delivered')
+      expect(component.text()).not.toContain('The bot is disabled.')
+
+      await component.get('button[aria-label="Toggle details for meeting-ibrahim"]').trigger('click')
+      expect(component.text()).toContain('Not delivered: The bot is disabled.')
+    }
+    finally {
+      off()
+    }
+  })
+
   it('renders bare URLs in the reminder body as clickable anchors', async () => {
     const component = await mountSuspended(Reminders)
     const toggle = component.findAll('button')
@@ -153,7 +172,7 @@ describe('reminders page — auto-delete checkbox (JCLAW-1221)', () => {
       },
     }))
     const component = await mountSuspended(Reminders)
-    const box = () => component.find('input[aria-label="Auto-delete meeting-ibrahim after it fires"]')
+    const box = () => component.find('input[aria-label="Auto-delete meeting-ibrahim after it is delivered"]')
 
     await box().setValue(false)
     await vi.waitFor(() => expect(component.find('[data-testid="api-error"]').exists()).toBe(true))

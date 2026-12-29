@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * JCLAW-676: TaskRun / TaskRunMessage read queries and the {@code list()} bulk
@@ -111,6 +112,26 @@ public final class TaskRunQueryService {
             map.put((Long) row[0], (Instant) row[1]);
         }
         return map;
+    }
+
+    /**
+     * Why the last finished run of each task was not delivered. A task whose last run was delivered, or asked for no
+     * delivery, is absent.
+     */
+    public static Map<Long, String> undeliveredReasonByTask(List<Long> taskIds) {
+        if (taskIds.isEmpty()) return Map.of();
+        var rows = JPA.em().createQuery(
+                "SELECT r FROM TaskRun r WHERE r.task.id IN :ids AND r.deliveryStatus = :notDelivered "
+                        + "AND r.completedAt = (SELECT MAX(l.completedAt) FROM TaskRun l WHERE l.task = r.task)",
+                TaskRun.class)
+                .setParameter("ids", taskIds)
+                .setParameter("notDelivered", TaskRun.DeliveryStatus.NOT_DELIVERED)
+                .getResultList();
+        var reasons = HashMap.<Long, String>newHashMap(rows.size());
+        for (var run : rows) {
+            reasons.put(run.task.id, Objects.requireNonNullElse(run.deliveryError, "No reason was recorded."));
+        }
+        return reasons;
     }
 
     /**

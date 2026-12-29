@@ -73,7 +73,8 @@ public final class ReminderDispatcher {
         return switch (channel) {
             case "web" -> dispatchWeb(task, run, content);
             case TELEGRAM -> dispatchTelegram(task, target, content);
-            default -> DeliveryDispatcher.DispatchResult.unsupported(channel);
+            default -> DeliveryDispatcher.DispatchResult.failedDelivery(
+                    "Reminders arrive in the web app or on Telegram, not on %s.".formatted(channel));
         };
     }
 

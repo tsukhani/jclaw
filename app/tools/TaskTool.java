@@ -222,7 +222,7 @@ public class TaskTool implements ToolRegistry.Tool {
                                 + "subagents:<name> (e.g. subagents:exec) gives a tool to the task's subagents only: "
                                 + "the task's own run is not offered it.")),
                 Map.entry(KEY_AUTO_DELETE, Map.of(SchemaKeys.TYPE, SchemaKeys.BOOLEAN,
-                        SchemaKeys.DESCRIPTION, "Auto-delete a one-shot reminder after it fires successfully. Defaults true for reminders, false for regular tasks; set false to KEEP a fired reminder. Recurring reminders and regular tasks are never auto-deleted.")),
+                        SchemaKeys.DESCRIPTION, "Auto-delete a one-shot reminder once it was delivered. Defaults true for reminders, false for regular tasks; set false to KEEP a fired reminder. Recurring reminders and regular tasks are never auto-deleted.")),
                 Map.entry(KEY_TIMEZONE, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
                         SchemaKeys.DESCRIPTION,
                         "IANA timezone (e.g. 'America/New_York', 'Asia/Tokyo') for CRON / SCHEDULED "

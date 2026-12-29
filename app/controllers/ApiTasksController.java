@@ -103,13 +103,14 @@ public class ApiTasksController extends Controller {
                             // it decides fire-time trust, and a null reads as UNKNOWN and
                             // fails closed, which the Tasks page surfaces rather than hides.
                             String originChannel,
-                            int failedOccurrences, @Nullable String pauseReason) {
+                            int failedOccurrences, @Nullable String pauseReason,
+                            @Nullable String undeliveredReason) {
         static TaskView of(Task t) {
-            return of(t, null, null);
+            return of(t, null, null, null);
         }
 
         /**
-         * Fullest variant, populated by {@link #list} via two single bulk SQL
+         * Fullest variant, populated by {@link #list} via three single bulk SQL
          * passes:
          * <ul>
          *   <li>{@code lastFiredAt} — the latest {@link TaskRun#completedAt} for
@@ -120,9 +121,12 @@ public class ApiTasksController extends Controller {
          *       in flight. Lets the Tasks Actions column swap the "Run now" bolt
          *       for a cancel control (POST /api/task-runs/{id}/cancel) whether
          *       the row is collapsed or expanded.</li>
+         *   <li>{@code undeliveredReason} — why the last run's output did not arrive, or {@code null}
+         *       when it did or no delivery was asked for.</li>
          * </ul>
          */
-        static TaskView of(Task t, @Nullable Instant lastFiredAt, @Nullable Long runningRunId) {
+        static TaskView of(Task t, @Nullable Instant lastFiredAt, @Nullable Long runningRunId,
+                           @Nullable String undeliveredReason) {
             return new TaskView(t.id, t.name, t.description, t.type.name(), t.status.name(),
                     t.cronExpression, t.intervalSeconds, t.scheduleDisplay,
                     t.retryCount, t.maxRetries, t.lastError,
@@ -147,7 +151,7 @@ public class ApiTasksController extends Controller {
                     TimezoneResolver.browserId(TimezoneResolver.resolve(t)),
                     runningRunId,
                     t.originChannel,
-                    t.failedOccurrences, t.pauseReason);
+                    t.failedOccurrences, t.pauseReason, undeliveredReason);
         }
 
     }
@@ -240,7 +244,9 @@ public class ApiTasksController extends Controller {
         var taskIds = tasks.stream().map(t -> t.id).filter(Objects::nonNull).toList();
         final var fired = TaskRunQueryService.lastFiredAtByTask(taskIds);
         final var running = TaskRunQueryService.runningRunIdByTask(taskIds);
-        var views = tasks.stream().map(t -> TaskView.of(t, fired.get(t.id), running.get(t.id))).toList();
+        final var undelivered = TaskRunQueryService.undeliveredReasonByTask(taskIds);
+        var views = tasks.stream()
+                .map(t -> TaskView.of(t, fired.get(t.id), running.get(t.id), undelivered.get(t.id))).toList();
         // The operator's rows stay whole: the Reminders page shows a task's description as the reminder's text (JF-144).
         renderJSON(RequestPrincipal.isAgentOriginated() ? gson.toJson(agentRows(views)) : gson.toJson(views));
     }
@@ -269,7 +275,8 @@ public class ApiTasksController extends Controller {
         var ids = List.of(task.id);
         renderJSON(gson.toJson(TaskView.of(task,
                 TaskRunQueryService.lastFiredAtByTask(ids).get(task.id),
-                TaskRunQueryService.runningRunIdByTask(ids).get(task.id))));
+                TaskRunQueryService.runningRunIdByTask(ids).get(task.id),
+                TaskRunQueryService.undeliveredReasonByTask(ids).get(task.id))));
     }
 
     @SuppressWarnings("java:S2259")
