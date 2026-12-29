@@ -575,7 +575,7 @@ final class SubagentChildBootstrap {
         // calling spawn nests under its own child conversation, which is itself an existing
         // Conversation row, so no special case is needed. A turn with no parent chat (ToolContext.noParentChat) never reaches here.
         var calling = DeliveryResolver.callingConversation(parent);
-        if (calling.isPresent()) return calling.get();
+        if (calling.isPresent()) return calling.orElseThrow();
         var host = inlineHostConversation(parent);
         return host != null ? host : DeliveryResolver.operatingConversation(parent).orElse(null);
     }

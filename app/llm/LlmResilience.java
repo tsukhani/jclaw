@@ -273,7 +273,7 @@ public final class LlmResilience {
         for (var other : failure.getSuppressed()) {
             var otherReopens = refusedUntil(other);
             if (otherReopens.isEmpty()) return Optional.empty();
-            if (otherReopens.get().isBefore(earliest)) earliest = otherReopens.get();
+            if (otherReopens.orElseThrow().isBefore(earliest)) earliest = otherReopens.orElseThrow();
         }
         return Optional.of(earliest);
     }

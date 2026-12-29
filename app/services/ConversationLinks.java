@@ -10,6 +10,7 @@ import play.db.jpa.JPA;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -224,9 +225,8 @@ public final class ConversationLinks {
         for (var cluster : clusters) {
             var members = cluster.stream().map(byId::get).filter(Objects::nonNull).sorted(NEWEST_ACTIVITY_FIRST).toList();
             if (members.isEmpty()) continue;
-            var oldest = members.stream()
-                    .min(Comparator.comparing((Conversation c) -> c.createdAt).thenComparing(c -> c.id))
-                    .orElseThrow();
+            var oldest = Collections.min(members,
+                    Comparator.comparing((Conversation c) -> c.createdAt).thenComparing(c -> c.id));
             out.add(new Group(members, oldest));
         }
         out.sort(Comparator.comparing(Group::lastActivity).reversed()

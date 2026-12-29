@@ -162,7 +162,7 @@ public class WebhookWhatsAppController extends Controller {
                                 .formatted(msg.messageId(), number, binding.id));
                 continue;
             }
-            var target = owner.get();
+            var target = owner.orElseThrow();
             if (Boolean.TRUE.equals(Tx.run(() -> WhatsAppAcceptedMessage.isRecorded(msg.messageId())))) {
                 EventLogger.info(CATEGORY_CHANNEL, null, CHANNEL_WHATSAPP,
                         "Duplicate WhatsApp event %s dropped".formatted(msg.messageId()));

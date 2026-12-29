@@ -6,7 +6,6 @@ import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -35,7 +34,7 @@ public final class SplitUses {
         var file = root.resolve(FILE);
         if (!Files.exists(file)) return null;
         Latest latest = null;
-        for (var line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+        for (var line : Files.readAllLines(file)) {
             if (line.isBlank()) continue;
             JsonObject o;
             try {
@@ -76,8 +75,7 @@ public final class SplitUses {
         o.addProperty("digest", digest);
         o.addProperty("state", state);
         Files.createDirectories(root);
-        Files.writeString(root.resolve(FILE), o + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE,
-                StandardOpenOption.APPEND);
+        Files.writeString(root.resolve(FILE), o + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 
     private static @Nullable String string(JsonObject o, String key) {

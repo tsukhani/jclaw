@@ -234,8 +234,8 @@ final class ApprovalRegistry<D, O> {
     void expire(CompletableFuture<O> future, O outcome) {
         pending.entrySet().stream()
                 .filter(en -> en.getValue().future() == future)
-                .map(Map.Entry::getKey)
                 .findFirst()
+                .map(Map.Entry::getKey)
                 .ifPresent(id -> expire(id, outcome));
         future.complete(outcome);
     }

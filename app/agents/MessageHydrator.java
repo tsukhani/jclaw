@@ -142,7 +142,7 @@ public final class MessageHydrator {
         // compaction moved onto the floor and no turn has read yet (JF-732), which is left out below.
         var opening = history.stream().filter(m -> !untaken.contains(m.id)).findFirst();
         if (conversation.compactionSince != null && opening.isPresent()
-                && !MessageRole.USER.value.equals(opening.get().role)) {
+                && !MessageRole.USER.value.equals(opening.orElseThrow().role)) {
             messages.add(ChatMessage.user(SessionCompactor.LEADING_USER_NOTE));
         }
         for (var msg : history) {

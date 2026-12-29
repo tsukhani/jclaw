@@ -68,7 +68,7 @@ public final class PrivilegedConfig {
     /** The tightening rule for {@code key}, or null when the key carries no privilege. */
     public static @Nullable Tightening ruleFor(String key) {
         if (key == null) return null;
-        return RULES.stream().filter(r -> r.matches().test(key)).map(Rule::how).findFirst().orElse(null);
+        return RULES.stream().filter(r -> r.matches().test(key)).findFirst().map(Rule::how).orElse(null);
     }
 
     /**

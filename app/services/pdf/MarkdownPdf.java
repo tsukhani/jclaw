@@ -510,7 +510,7 @@ public final class MarkdownPdf {
         private final Map<String, Integer> counts = new HashMap<>();
 
         void push(String name, Style before) {
-            stack.push(Map.entry(name, before));
+            stack.addFirst(Map.entry(name, before));
             counts.merge(name, 1, Integer::sum);
         }
 
@@ -519,7 +519,7 @@ public final class MarkdownPdf {
         @Nullable Style close(String name) {
             if (!counts.containsKey(name)) return null;
             while (true) {
-                var entry = stack.pop();
+                var entry = stack.removeFirst();
                 counts.computeIfPresent(entry.getKey(), (_, n) -> n == 1 ? null : n - 1);
                 if (entry.getKey().equals(name)) return entry.getValue();
             }
@@ -545,7 +545,7 @@ public final class MarkdownPdf {
     private void image(String url, String alt, float widthPx, float heightPx, Style style, List<Object> out) {
         var loaded = images.load(url);
         if (loaded.isPresent()) {
-            var image = loaded.get();
+            var image = loaded.orElseThrow();
             float w = image.getWidth();
             float h = image.getHeight();
             if (widthPx > 0 && heightPx > 0) {

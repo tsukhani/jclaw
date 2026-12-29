@@ -87,7 +87,7 @@ public final class ScrapeCorpus {
     }
 
     public static Corpus load(Path path) throws IOException {
-        var root = JsonParser.parseString(Files.readString(path, StandardCharsets.UTF_8))
+        var root = JsonParser.parseString(Files.readString(path))
                 .getAsJsonObject();
         var entries = new ArrayList<Entry>();
         for (var el : root.getAsJsonArray("entries")) {

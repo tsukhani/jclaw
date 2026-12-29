@@ -204,7 +204,7 @@ public final class EvalScorer {
         }
         LocalTime turn;
         try {
-            turn = Instant.parse(startedAt).atZone(ZoneId.of(zone)).toLocalTime();
+            turn = LocalTime.ofInstant(Instant.parse(startedAt), ZoneId.of(zone));
         } catch (DateTimeException _) {
             failures.add("states_turn_time: the recorded turn time " + startedAt + " in " + zone + " does not parse");
             return;

@@ -628,7 +628,7 @@ public final class H2Maintenance {
 
         var rebuild = new Rebuild(reference.counts());
         try (var connection = DriverManager.getConnection(url(dataDir), "", "")) {
-            try (var reader = new ScriptReader(Files.newBufferedReader(script, StandardCharsets.UTF_8))) {
+            try (var reader = new ScriptReader(Files.newBufferedReader(script))) {
                 reader.setSkipRemarks(true);
                 String statement;
                 while ((statement = reader.readStatement()) != null) {
@@ -656,8 +656,7 @@ public final class H2Maintenance {
                 damaged, damagedTrace, List.copyOf(files), tables,
                 reference.error() == null, reference.error(),
                 unrecovered, scriptErrors, List.copyOf(rebuild.failures), Files.size(dataFile));
-        Files.writeString(dataDir.resolve(MANIFEST_PREFIX + stamp + MANIFEST_SUFFIX), GSON.toJson(manifest),
-                StandardCharsets.UTF_8);
+        Files.writeString(dataDir.resolve(MANIFEST_PREFIX + stamp + MANIFEST_SUFFIX), GSON.toJson(manifest));
         return manifest;
     }
 
@@ -897,7 +896,7 @@ public final class H2Maintenance {
 
     private static int countMarkers(Path script) throws IOException {
         var count = 0;
-        try (BufferedReader reader = Files.newBufferedReader(script, StandardCharsets.UTF_8)) {
+        try (BufferedReader reader = Files.newBufferedReader(script)) {
             String line;
             while ((line = reader.readLine()) != null) {
                 if (line.contains(RECOVER_ERROR_MARKER)) {
@@ -962,7 +961,7 @@ public final class H2Maintenance {
     }
 
     public static Manifest readManifest(Path manifest) throws IOException {
-        var parsed = GSON.fromJson(Files.readString(manifest, StandardCharsets.UTF_8), Manifest.class);
+        var parsed = GSON.fromJson(Files.readString(manifest), Manifest.class);
         if (parsed == null) {
             throw new IOException("empty manifest " + manifest.getFileName());
         }

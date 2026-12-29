@@ -103,7 +103,7 @@ public final class ScrapeJobFiles {
 
     private static @Nullable String read(String agentName, String path) throws IOException {
         var file = existing(agentName, path);
-        return file == null ? null : Files.readString(file, StandardCharsets.UTF_8);
+        return file == null ? null : Files.readString(file);
     }
 
     /** Best-effort: the job's rows are already gone, and a folder left behind is only disk. */

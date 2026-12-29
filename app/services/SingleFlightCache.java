@@ -74,7 +74,7 @@ public final class SingleFlightCache<K, V> {
                     .filter(e -> !e.getKey().equals(newest) && e.getValue().value().isDone())
                     .min(Comparator.comparing(e -> e.getValue().builtAt()));
             if (oldest.isEmpty()) return;
-            answers.remove(oldest.get().getKey(), oldest.get().getValue());
+            answers.remove(oldest.orElseThrow().getKey(), oldest.orElseThrow().getValue());
         }
     }
 

@@ -626,7 +626,7 @@ public class ApiMetricsController extends Controller {
                     "The configured DataSource is not a HikariCP pool, so occupancy cannot be read.");
             throw ApiResponses.unreachable();
         }
-        renderJSON(GSON.toJson(stats.get()));
+        renderJSON(GSON.toJson(stats.orElseThrow()));
     }
 
     /**

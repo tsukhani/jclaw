@@ -122,13 +122,13 @@ final class FsPatchApplier {
             var newPathOpt = (op instanceof FileOp.Update u) ? u.newPath() : Optional.<String>empty();
             Path moveTarget = null;
             if (newPathOpt.isPresent()) {
-                var resolvedMove = FsPaths.resolvePath(agent, newPathOpt.get(), true);
+                var resolvedMove = FsPaths.resolvePath(agent, newPathOpt.orElseThrow(), true);
                 if (resolvedMove.error() != null) return PatchResolution.err(resolvedMove.resolvedError());
                 moveTarget = resolvedMove.resolvedTarget();
                 var moveGuard = FsPaths.checkBuiltInSkillReadOnly(agent, workspace, moveTarget);
                 if (moveGuard != null) return PatchResolution.err(moveGuard);
                 if (WorkspacePathGuard.isInSkillCredentials(workspace, moveTarget)) {
-                    return PatchResolution.err(ToolErrorTemplates.fsCredentials(newPathOpt.get()));
+                    return PatchResolution.err(ToolErrorTemplates.fsCredentials(newPathOpt.orElseThrow()));
                 }
             }
             resolved.add(new ResolvedOp(op, target, moveTarget));
@@ -336,8 +336,8 @@ final class FsPatchApplier {
 
         var anchorOpt = chunk.anchor();
         int searchStart = 0;
-        if (anchorOpt.isPresent() && !anchorOpt.get().isEmpty()) {
-            var anchor = anchorOpt.get();
+        if (anchorOpt.isPresent() && !anchorOpt.orElseThrow().isEmpty()) {
+            var anchor = anchorOpt.orElseThrow();
             var anchorIdx = working.indexOf(anchor);
             if (anchorIdx < 0) {
                 return EditResult.err(ToolErrorTemplates.fsPatchRejected(

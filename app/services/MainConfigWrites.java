@@ -244,7 +244,8 @@ public final class MainConfigWrites {
             return "Provider '" + provider + "' lists no model '" + model + "'. GET /api/providers/" + provider
                     + "/models lists the ones it has.";
         }
-        if (setting == null || setting.needs() == null || JsonArgs.optBool(listed.get(), setting.needs())) return null;
+        if (setting == null || setting.needs() == null
+                || JsonArgs.optBool(listed.orElseThrow(), setting.needs())) return null;
         return setting.modelKey() + " needs a model marked " + setting.needs() + ", and '" + model + "' of provider '"
                 + provider + "' is not. If it has that ability, mark it first with PUT /api/providers/" + provider
                 + "/models/" + model + ".";

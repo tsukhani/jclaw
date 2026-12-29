@@ -818,7 +818,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
             var playwright = Playwright.create(new Playwright.CreateOptions().setEnv(env));
             var drivers = ProcessHandle.current().children()
                     .filter(p -> !before.contains(p.pid()))
-                    .filter(p -> p.info().arguments().map(a -> List.of(a).contains("run-driver")).orElse(false))
+                    .filter(p -> p.info().arguments().filter(a -> List.of(a).contains("run-driver")).isPresent())
                     .toList();
             return new Driver(playwright, drivers.size() == 1 ? drivers.getFirst() : null);
         } finally {

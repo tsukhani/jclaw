@@ -203,13 +203,13 @@ final class PdfCanvas {
         doc.getDocumentCatalog().setDocumentOutline(root);
         var open = new ArrayDeque<Map.Entry<Integer, PDOutlineNode>>();
         for (var anchor : anchors) {
-            while (!open.isEmpty() && open.peek().getKey() >= anchor.level()) open.pop();
-            PDOutlineNode parent = open.isEmpty() ? root : open.peek().getValue();
+            while (!open.isEmpty() && open.peekFirst().getKey() >= anchor.level()) open.removeFirst();
+            PDOutlineNode parent = open.isEmpty() ? root : open.peekFirst().getValue();
             var item = new PDOutlineItem();
             item.setTitle(anchor.title());
             item.setDestination(destination(anchor));
             parent.addLast(item);
-            open.push(Map.entry(anchor.level(), item));
+            open.addFirst(Map.entry(anchor.level(), item));
         }
         openAll(root);
     }
@@ -294,11 +294,11 @@ final class PdfCanvas {
     }
 
     void pushBar(float x, Color color) {
-        bars.push(new Bar(x, color));
+        bars.addFirst(new Bar(x, color));
     }
 
     void popBar() throws IOException {
-        var bar = bars.pop();
+        var bar = bars.removeFirst();
         if (!Float.isNaN(bar.startY)) line(bar.x, bar.startY, bar.x, y, 2.25f, bar.color);
     }
 

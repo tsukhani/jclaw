@@ -56,7 +56,8 @@ public record ScrapeProxy(Kind kind, String host, int port,
         // On a DataImpulse gateway the active plan's credentials replace the generic keys (JCLAW-1334).
         var plan = DataImpulsePlans.active(url);
         return plan.isPresent()
-                ? parse(url, enabled, plan.get().username(), plan.get().password()).map(p -> p.withPlan(plan.get().plan()))
+                ? parse(url, enabled, plan.orElseThrow().username(), plan.orElseThrow().password())
+                        .map(p -> p.withPlan(plan.orElseThrow().plan()))
                 : parse(url, enabled, ConfigService.get(WebScrapeSettings.PROXY_USERNAME, ""),
                         ConfigService.get(WebScrapeSettings.PROXY_PASSWORD, ""));
     }

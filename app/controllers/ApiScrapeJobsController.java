@@ -22,7 +22,6 @@ import utils.ApiResponses;
 import utils.JpqlFilter;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Instant;
 import java.util.List;
@@ -168,7 +167,7 @@ public class ApiScrapeJobsController extends Controller {
         }
         String content;
         try {
-            content = Files.readString(file, StandardCharsets.UTF_8);
+            content = Files.readString(file);
         } catch (IOException e) {
             ApiResponses.error(500, ApiResponses.IO_ERROR, "Could not read page %d: %s".formatted(pageId, e.getMessage()));
             throw ApiResponses.unreachable();

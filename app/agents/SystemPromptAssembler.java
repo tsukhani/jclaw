@@ -612,7 +612,7 @@ public class SystemPromptAssembler {
         var guidance = channelGuidanceFor(channelType);
         if (guidance.isEmpty()) return;
         b.startSection("Channel Guidance (" + channelType.toLowerCase() + ")");
-        appendChannelGuidanceSection(b.sb, channelType, guidance.get());
+        appendChannelGuidanceSection(b.sb, channelType, guidance.orElseThrow());
     }
 
     /**

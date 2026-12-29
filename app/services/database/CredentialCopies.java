@@ -6,7 +6,6 @@ import com.google.gson.JsonParseException;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -99,7 +98,7 @@ public record CredentialCopies(@Nullable String encryptedAt, List<Window> plaint
         var file = dataDir.resolve(FILE);
         if (!Files.isRegularFile(file)) return NONE;
         try {
-            var parsed = GSON.fromJson(Files.readString(file, StandardCharsets.UTF_8), CredentialCopies.class);
+            var parsed = GSON.fromJson(Files.readString(file), CredentialCopies.class);
             return parsed == null ? NONE : parsed;
         } catch (IOException | JsonParseException _) {
             return NONE;
@@ -110,7 +109,7 @@ public record CredentialCopies(@Nullable String encryptedAt, List<Window> plaint
     public void write(Path dataDir) throws IOException {
         var file = dataDir.resolve(FILE);
         var tmp = dataDir.resolve(FILE + ".tmp");
-        Files.writeString(tmp, GSON.toJson(this), StandardCharsets.UTF_8);
+        Files.writeString(tmp, GSON.toJson(this));
         Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 

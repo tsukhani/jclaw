@@ -82,7 +82,7 @@ public final class OntologyValidator {
             }
             shared.forEach(run::check);
         });
-        return run.violations.stream().sorted(ORDER).distinct().toList();
+        return run.violations.stream().distinct().sorted(ORDER).toList();
     }
 
     private static final class Run {

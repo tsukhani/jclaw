@@ -386,7 +386,7 @@ public final class DependencyHealth {
         var id = PROVIDER_CHECK_PREFIX + name;
         var breakerName = LlmResilience.breakerName(name);
         var breaker = CircuitBreakers.find(breakerName);
-        if (breaker.isPresent() && breaker.get().state() != CircuitBreaker.State.CLOSED) {
+        if (breaker.isPresent() && breaker.orElseThrow().state() != CircuitBreaker.State.CLOSED) {
             leaveToBreaker(id);
             return;
         }

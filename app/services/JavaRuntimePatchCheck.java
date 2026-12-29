@@ -12,7 +12,6 @@ import services.JavaRuntimeService.Stager;
 import utils.AppClock;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -143,7 +142,7 @@ public final class JavaRuntimePatchCheck {
     /** The builds this check has handled, oldest first. */
     public static List<String> handled(Path app) {
         try {
-            return Files.readAllLines(app.resolve("data").resolve(HANDLED_FILE), StandardCharsets.UTF_8).stream()
+            return Files.readAllLines(app.resolve("data").resolve(HANDLED_FILE)).stream()
                     .map(String::strip).filter(line -> !line.isEmpty()).toList();
         } catch (IOException _) {
             return List.of();
@@ -302,7 +301,7 @@ public final class JavaRuntimePatchCheck {
         var dir = app.resolve("data");
         Files.createDirectories(dir);
         var part = dir.resolve(file + ".part");
-        Files.writeString(part, content, StandardCharsets.UTF_8);
+        Files.writeString(part, content);
         Files.move(part, dir.resolve(file), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
@@ -374,7 +373,7 @@ public final class JavaRuntimePatchCheck {
             var f = new Failures();
             var fields = new HashMap<String, String>();
             try {
-                for (var l : Files.readAllLines(app.resolve("data").resolve(FAILURES_FILE), StandardCharsets.UTF_8)) {
+                for (var l : Files.readAllLines(app.resolve("data").resolve(FAILURES_FILE))) {
                     int eq = l.indexOf('=');
                     if (eq > 0) fields.putIfAbsent(l.substring(0, eq), l.substring(eq + 1));
                 }

@@ -40,7 +40,7 @@ public final class BasetenDecision {
 
     /** What Baseten calls the model with {@code id}, or {@code id} itself when it is none of {@link #MODELS}. */
     public static String name(String id) {
-        return MODELS.stream().filter(m -> m.id().equals(id)).map(Model::name).findFirst().orElse(id);
+        return MODELS.stream().filter(m -> m.id().equals(id)).findFirst().map(Model::name).orElse(id);
     }
 
     /** Baseten's endpoint with {@code apiKey}, on the plain client: the address is Baseten's, never the operator's. */

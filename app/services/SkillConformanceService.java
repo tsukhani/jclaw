@@ -180,7 +180,7 @@ public final class SkillConformanceService {
             if (proposedOpt.isEmpty()) {
                 return ConformanceResult.fail("conformance pass failed (LLM unavailable or returned an invalid response)");
             }
-            proposed = proposedOpt.get();
+            proposed = proposedOpt.orElseThrow();
         }
         proposed = keepUpstream(proposed, upstream);
         var upstreamAuthor = upstream != null ? upstream.author() : null;
@@ -299,13 +299,13 @@ public final class SkillConformanceService {
             EventLogger.warn(CATEGORY, "Conformance skipped: no LLM provider resolved");
             return Optional.empty();
         }
-        var provider = providerOpt.get();
+        var provider = providerOpt.orElseThrow();
         var modelOpt = resolveModel();
         if (modelOpt.isEmpty()) {
             EventLogger.warn(CATEGORY, "Conformance skipped: no model resolved");
             return Optional.empty();
         }
-        var modelId = modelOpt.get();
+        var modelId = modelOpt.orElseThrow();
         var catalog = ToolCatalog.formatCatalogForPrompt(Set.of());
         var messages = List.of(
                 ChatMessage.system(conformanceSystemPrompt(catalog)),

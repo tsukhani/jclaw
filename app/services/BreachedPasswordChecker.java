@@ -155,7 +155,7 @@ public final class BreachedPasswordChecker {
             try {
                 File f = Play.getFile(OFFLINE_LIST_PATH);
                 if (f != null && f.exists()) {
-                    for (String line : Files.readAllLines(f.toPath(), StandardCharsets.UTF_8)) {
+                    for (String line : Files.readAllLines(f.toPath())) {
                         String t = line.trim();
                         if (t.isEmpty() || t.startsWith("#")) continue;
                         set.add(t.toLowerCase(Locale.ROOT));

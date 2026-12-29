@@ -27,6 +27,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.stream.Stream;
@@ -111,7 +112,7 @@ public final class CaseMeasurement {
         before.forEach((caseId, snapshot) -> {
             if (snapshot == null || !snapshot.equals(after.get(caseId))) changed.add(caseId);
         });
-        var deleted = (int) snapshot(memoryIds).values().stream().filter(s -> s == null).count();
+        var deleted = (int) snapshot(memoryIds).values().stream().filter(Objects::isNull).count();
         return new MeasuredCases(measured, spotChecks, new MemoryIntegrity(before.size(),
                 before.size() - changed.size(), List.copyOf(changed), deleted));
     }

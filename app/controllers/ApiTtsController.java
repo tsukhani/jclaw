@@ -252,7 +252,7 @@ public class ApiTtsController extends Controller {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Unknown TTS model id: " + id);
             throw ApiResponses.unreachable();
         }
-        if (model.get().engine() != TtsEngine.JVM) {
+        if (model.orElseThrow().engine() != TtsEngine.JVM) {
             renderJSON(gson.toJson(new DownloadStartedResponse("managed", id)));
             return;
         }

@@ -131,7 +131,7 @@ public final class InterruptedRequests {
             over.forEach(InterruptedRequests::discardStaged);
             return kindsOf(over);
         } finally {
-            claimed.forEach(CLAIMED::remove);
+            CLAIMED.removeAll(claimed);
         }
     }
 
@@ -174,7 +174,7 @@ public final class InterruptedRequests {
             SideConversations.takenOut(conversationId, kindsOf(rows));
             return rows.size();
         } finally {
-            claimed.forEach(CLAIMED::remove);
+            CLAIMED.removeAll(claimed);
         }
     }
 

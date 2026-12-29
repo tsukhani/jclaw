@@ -213,7 +213,7 @@ public class DateTimeTool implements ToolRegistry.Tool {
         try {
             var startStr = args.has(ARG_TIMESTAMP)
                     ? args.get(ARG_TIMESTAMP).getAsString()
-                    : AppClock.now().atZone(zone).toLocalDateTime().toString();
+                    : LocalDateTime.ofInstant(AppClock.now(), zone).toString();
             var endStr = args.get(ARG_END_TIMESTAMP).getAsString();
 
             var start = LocalDateTime.parse(startStr).atZone(zone).toInstant();

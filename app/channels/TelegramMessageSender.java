@@ -220,37 +220,36 @@ final class TelegramMessageSender {
                                     AtomicBoolean firstChunk,
                                     String mode,
                                     List<CompletableFuture<Void>> backgroundCopies) {
-        if (segment instanceof TelegramOutboundPlanner.TextSegment(String markdown)) {
-            return sendTextSegment(chatId, markdown, replyToMessageId, threadId, firstChunk, mode);
-        }
-        if (segment instanceof TelegramOutboundPlanner.MediaGroupSegment mg) {
-            return sendMediaGroupSegment(chatId, mg, replyToMessageId, threadId, firstChunk, mode);
-        }
-        if (segment instanceof TelegramOutboundPlanner.FileSegment fs) {
-            // JCLAW-126: the quality-duplicate document emit (same file as
-            // a just-sent photo) fires on a virtual thread so slow Telegram
-            // document uploads — which we've observed stalling 2+ minutes
-            // for a 1.5 MB screenshot right after the photo sent in 65 s —
-            // don't block text or subsequent segments from reaching the user.
-            // sendTurn still waits for it, bounded, before returning.
-            // Failures there log at warn and never regress allOk; the reply
-            // has already been delivered by the time the background upload
-            // might fail, so a late error can't retroactively fail the turn.
-            if (fs.isBackground()) {
-                // JCLAW-369: snapshot whether this background segment owns the
-                // first chunk before the VT detaches — the AtomicBoolean is
-                // shared turn state and would otherwise race with later
-                // foreground segments.
-                boolean ownsFirst = firstChunk.getAndSet(false);
-                backgroundCopies.add(CompletableFuture.runAsync(TelegramSentIds.carried(
-                                () -> backgroundSendFile(chatId, fs, replyToMessageId, threadId, ownsFirst, mode)),
-                        r -> Thread.ofVirtual().name("telegram-bg-send").start(r)));
-                return true;
+        return switch (segment) {
+            case TelegramOutboundPlanner.TextSegment(String markdown) ->
+                    sendTextSegment(chatId, markdown, replyToMessageId, threadId, firstChunk, mode);
+            case TelegramOutboundPlanner.MediaGroupSegment mg ->
+                    sendMediaGroupSegment(chatId, mg, replyToMessageId, threadId, firstChunk, mode);
+            case TelegramOutboundPlanner.FileSegment fs -> {
+                // JCLAW-126: the quality-duplicate document emit (same file as
+                // a just-sent photo) fires on a virtual thread so slow Telegram
+                // document uploads — which we've observed stalling 2+ minutes
+                // for a 1.5 MB screenshot right after the photo sent in 65 s —
+                // don't block text or subsequent segments from reaching the user.
+                // sendTurn still waits for it, bounded, before returning.
+                // Failures there log at warn and never regress allOk; the reply
+                // has already been delivered by the time the background upload
+                // might fail, so a late error can't retroactively fail the turn.
+                if (fs.isBackground()) {
+                    // JCLAW-369: snapshot whether this background segment owns the
+                    // first chunk before the VT detaches — the AtomicBoolean is
+                    // shared turn state and would otherwise race with later
+                    // foreground segments.
+                    boolean ownsFirst = firstChunk.getAndSet(false);
+                    backgroundCopies.add(CompletableFuture.runAsync(TelegramSentIds.carried(
+                                    () -> backgroundSendFile(chatId, fs, replyToMessageId, threadId, ownsFirst, mode)),
+                            r -> Thread.ofVirtual().name("telegram-bg-send").start(r)));
+                    yield true;
+                }
+                yield sendFileSegment(chatId, fs, replyToMessageId, threadId,
+                        firstChunk.getAndSet(false), mode);
             }
-            return sendFileSegment(chatId, fs, replyToMessageId, threadId,
-                    firstChunk.getAndSet(false), mode);
-        }
-        return true;
+        };
     }
 
     // Catches Throwable on purpose: this runs at a virtual-thread root, so an

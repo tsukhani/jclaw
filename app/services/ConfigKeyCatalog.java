@@ -520,8 +520,9 @@ public final class ConfigKeyCatalog {
     public static @Nullable String booleanLine(String key) {
         return BOOLEAN_LINES.entrySet().stream()
                 .filter(line -> line.getValue().matcher(key).matches())
+                .findFirst()
                 .map(Map.Entry::getKey)
-                .findFirst().orElse(null);
+                .orElse(null);
     }
 
     public static List<String> booleanLines() {

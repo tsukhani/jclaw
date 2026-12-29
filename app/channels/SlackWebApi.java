@@ -459,7 +459,7 @@ public final class SlackWebApi {
         var profile = user.getProfile();
         var name = Stream.of(profile == null ? null : profile.getDisplayName(),
                         profile == null ? null : profile.getRealName(), user.getRealName())
-                .filter(n -> n != null && !n.isBlank()).map(String::strip).findFirst().orElse(null);
+                .filter(n -> n != null && !n.isBlank()).findFirst().map(String::strip).orElse(null);
         return new UserNameLookup(name, null);
     }
 

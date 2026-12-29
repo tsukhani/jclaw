@@ -204,7 +204,7 @@ public final class BlockClassifier {
     public static ScrapeRung nextRung(ScrapeReason reason, ScrapeRung attempted) {
         var suggested = nextRung(reason);
         if (suggested == ScrapeRung.NONE) return ScrapeRung.NONE;
-        if (suggested.ordinal() > attempted.ordinal()) return suggested;
+        if (suggested.compareTo(attempted) > 0) return suggested;
         int next = attempted.ordinal() + 1;
         return next < ScrapeRung.NONE.ordinal() ? ScrapeRung.values()[next] : ScrapeRung.NONE;
     }

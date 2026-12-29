@@ -61,7 +61,7 @@ public enum TtsModel {
 
     /** Whether {@code modelId} names a cloning-capable model; false for unknown ids. */
     public static boolean cloningById(String modelId) {
-        return byId(modelId).map(TtsModel::supportsCloning).orElse(false);
+        return byId(modelId).filter(TtsModel::supportsCloning).isPresent();
     }
 
     public static Optional<TtsModel> byId(String id) {

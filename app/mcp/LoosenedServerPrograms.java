@@ -443,9 +443,10 @@ public final class LoosenedServerPrograms {
                 .filter(file -> Files.isSymbolicLink(file) && Files.exists(file.resolveSibling("../pyvenv.cfg")))
                 .filter(file -> links.stream().anyMatch(link -> SandboxHiddenRoots.canonical(file)
                         .startsWith(SandboxHiddenRoots.canonical(link))))
+                .findFirst()
                 .map(file -> (" For this Python virtual environment, put a copy of %s in place of %s: Python run by its real"
                         + " path does not find the environment's packages.").formatted(SandboxHiddenRoots.canonical(file), file))
-                .findFirst().orElse("");
+                .orElse("");
         return ("MCP server '%s' is not started: what it starts goes through a link the Main Agent's commands could"
                 + " replace, and on Linux the fence cannot hold a link in place: %s. Name the real path in the server's"
                 + " command, arguments or environment, or on the #! line of a script it starts through, instead, or put"
@@ -1629,7 +1630,7 @@ public final class LoosenedServerPrograms {
             // npm's own npmrc, beside its package.json, is where Homebrew's node names its prefix.
             if (command != null && command.getParent() != null && command.getParent().getParent() != null
                     && "bin".equals(String.valueOf(command.getParent().getFileName()))) {
-                addPrefix(prefixes, command.getParent().getParent().resolve("npmrc"), base);
+                addPrefix(prefixes, command.getParent().resolveSibling("npmrc"), base);
             }
             for (var config : userConfigs) addPrefix(prefixes, config, base);
             var node = found("node", run.inherited(), base);
@@ -2004,7 +2005,7 @@ public final class LoosenedServerPrograms {
         /** The file {@code run}'s program leads to where that is env, or its name where it is found nowhere; else null. */
         private static @Nullable String envFile(Run run) {
             if (nameOnAny(run, ENV_NAMES) == null) return null;
-            return filesLedTo(run).map(Path::toString).findFirst().orElseGet(run::program);
+            return filesLedTo(run).findFirst().map(Path::toString).orElseGet(run::program);
         }
 
         /** The {@code #!} line at the start of {@code file}, which {@code run} starts: null where it is no script. */

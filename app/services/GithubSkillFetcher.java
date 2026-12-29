@@ -95,7 +95,7 @@ public final class GithubSkillFetcher {
             return new FetchResult(false, 0,
                     "could not find skill '%s' in %s/%s".formatted(skillId, owner, repo));
         }
-        var prefix = prefixOpt.get();
+        var prefix = prefixOpt.orElseThrow();
 
         // Clutter the converter would leave out is never fetched, and the limits are checked before the first request.
         var wanted = new ArrayList<Blob>();

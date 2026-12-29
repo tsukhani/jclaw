@@ -398,7 +398,7 @@ public final class SystemEventDelivery {
         if (read.isEmpty() || startedAt < event.occurredAt().getEpochSecond()) {
             return unrecorded();
         }
-        var progress = read.get();
+        var progress = read.orElseThrow();
         return switch (progress.state()) {
             case "done" -> new Result(Outcome.SUCCEEDED,
                     restartSucceeded(event, startedAt, progress.finishedAt()));

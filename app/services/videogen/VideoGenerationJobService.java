@@ -64,7 +64,7 @@ public final class VideoGenerationJobService {
             return fail(job, "video generation is not configured (videogen.provider=" + provider + ")");
         }
         try {
-            job.providerJobId = svc.get().submit(request);
+            job.providerJobId = svc.orElseThrow().submit(request);
             job.state = State.RUNNING;
             job.save();
         } catch (VideoGenerationException e) {
@@ -104,7 +104,7 @@ public final class VideoGenerationJobService {
             fail(job, "no video provider for '" + job.provider + "'");
             return;
         }
-        PollResult r = svc.get().poll(job.providerJobId);
+        PollResult r = svc.orElseThrow().poll(job.providerJobId);
         switch (r.state()) {
             case SUCCEEDED -> completeSucceeded(job, r.resultUrl());
             case FAILED -> fail(job, r.error());

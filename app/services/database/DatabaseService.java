@@ -19,7 +19,6 @@ import utils.DbPoolStats;
 import utils.OwnFolders;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -377,7 +376,7 @@ public final class DatabaseService {
         var at = LocalTime.parse(schedule);
         return backups.stream()
                 .filter(b -> b.id().startsWith(BACKUP_PREFIX))
-                .map(b -> ZonedDateTime.ofInstant(Instant.parse(b.createdAt()), now.getZone()))
+                .map(b -> Instant.parse(b.createdAt()).atZone(now.getZone()))
                 .filter(t -> t.toLocalDate().equals(now.toLocalDate()) && !t.toLocalTime().isBefore(at))
                 .findFirst()
                 .orElse(null);
@@ -404,7 +403,7 @@ public final class DatabaseService {
 
     /** Called every minute by {@code DatabaseBackupScheduleJob}; runs the backup when it is due. */
     public static void runScheduledBackupIfDue() {
-        var now = ZonedDateTime.ofInstant(AppClock.now(), TimezoneResolver.appZone());
+        var now = AppClock.now().atZone(TimezoneResolver.appZone());
         var schedule = schedule();
         if (!isDue(schedule, now, lastScheduledRun)) {
             return;
@@ -655,7 +654,7 @@ public final class DatabaseService {
             return null;
         }
         try {
-            var json = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8)).getAsJsonObject();
+            var json = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
             return new LastOperation(str(json, "op"), str(json, "phase"), str(json, "message"),
                     str(json, "startedAt"), str(json, "backup"));
         } catch (IOException | RuntimeException _) {

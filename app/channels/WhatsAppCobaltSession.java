@@ -249,7 +249,7 @@ public final class WhatsAppCobaltSession {
                 connect(binding, qrConsumer);
                 return;
             }
-            var wa = registered.get();
+            var wa = registered.orElseThrow();
             wireListeners(bindingId, wa);
             this.whatsapp = wa;
             wa.connect();

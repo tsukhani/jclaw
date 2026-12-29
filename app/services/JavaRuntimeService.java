@@ -13,7 +13,6 @@ import utils.SandboxHiddenRoots;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -550,7 +549,7 @@ public final class JavaRuntimeService {
 
     private static @Nullable String kernelRelease() {
         try {
-            return Files.readString(Path.of("/proc/sys/kernel/osrelease"), StandardCharsets.UTF_8).strip();
+            return Files.readString(Path.of("/proc/sys/kernel/osrelease")).strip();
         } catch (IOException | RuntimeException _) {
             return null;
         }
@@ -679,7 +678,7 @@ public final class JavaRuntimeService {
     private static @Nullable String cannotRun(Environment env, Vendor vendor) {
         if (vendor == running(env) && kind(env) == Kind.BUILT_IN) return null;
         try {
-            var lines = Files.readAllLines(env.app().resolve("data").resolve(UNRUNNABLE_FILE), StandardCharsets.UTF_8);
+            var lines = Files.readAllLines(env.app().resolve("data").resolve(UNRUNNABLE_FILE));
             if (lines.stream().noneMatch(l -> Vendor.named(l) == vendor)) return null;
         } catch (IOException _) {
             return null;
@@ -1278,7 +1277,7 @@ public final class JavaRuntimeService {
             var manifest = dir.resolve(MANIFEST + ".part");
             Files.writeString(manifest, "version=" + release.version() + "\nsha256=" + sha + "\narchive="
                     + release.archive() + "\n" + (release.build() == null ? "" : "build=" + release.build() + "\n")
-                    + "vendor=" + vendor.label + "\n", StandardCharsets.UTF_8);
+                    + "vendor=" + vendor.label + "\n");
             Files.move(manifest, dir.resolve(MANIFEST), StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException | RuntimeException e) {
             try {

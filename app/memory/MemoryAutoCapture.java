@@ -235,8 +235,8 @@ public final class MemoryAutoCapture {
      */
     public static boolean providerIsProbing(LlmProvider provider) {
         return CircuitBreakers.find(LlmResilience.breakerName(provider.config().name()))
-                .map(b -> b.state() == CircuitBreaker.State.HALF_OPEN)
-                .orElse(false);
+                .filter(b -> b.state() == CircuitBreaker.State.HALF_OPEN)
+                .isPresent();
     }
 
     /** One extraction or judge call under the context's provider, failing over when its breaker refuses. */
@@ -805,7 +805,7 @@ public final class MemoryAutoCapture {
                 return source == null ? null : source.createdAt;
             });
         }
-        return (said != null ? said : AppClock.now()).atZone(TimezoneResolver.appZone()).toLocalDate();
+        return LocalDate.ofInstant(said != null ? said : AppClock.now(), TimezoneResolver.appZone());
     }
 
     /** Writes a name the turn states to USER.md and drops the candidates stating the owner's old or new name. */

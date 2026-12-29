@@ -64,9 +64,11 @@ public final class MatroskaTracks {
     }
 
     private static @Nullable String audioVariantOf(String mime) {
-        if ("video/webm".equals(mime)) return "audio/webm";
-        if ("video/x-matroska".equals(mime)) return "audio/x-matroska";
-        return null;
+        return switch (mime) {
+            case "video/webm" -> "audio/webm";
+            case "video/x-matroska" -> "audio/x-matroska";
+            default -> null;
+        };
     }
 
     /**

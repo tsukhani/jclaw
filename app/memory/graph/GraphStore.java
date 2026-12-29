@@ -15,7 +15,6 @@ import utils.TestJvm;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -311,7 +310,7 @@ public final class GraphStore {
         var out = new TreeMap<String, RunLedger.Entry>();
         var file = agentDir(agentId).resolve(RunLedger.FILE_NAME);
         if (!Files.isRegularFile(file)) return out;
-        for (var e : RunLedger.parse(Files.readString(file, StandardCharsets.UTF_8), agentId + "/" + RunLedger.FILE_NAME)) {
+        for (var e : RunLedger.parse(Files.readString(file), agentId + "/" + RunLedger.FILE_NAME)) {
             out.put(e.runId(), e);
         }
         return out;
@@ -503,7 +502,7 @@ public final class GraphStore {
             for (var family : Family.values()) {
                 var file = dir.resolve(family.fileName());
                 if (!Files.isRegularFile(file)) continue;
-                records.addAll(GraphCodec.parseDocument(family, Files.readString(file, StandardCharsets.UTF_8),
+                records.addAll(GraphCodec.parseDocument(family, Files.readString(file),
                         agentId + "/" + family.fileName()));
             }
         }
@@ -554,11 +553,11 @@ public final class GraphStore {
         AtomicDirSwap.stageAndSwap(target, staging(agentId), previous(agentId), replacing, dir -> {
             var written = 0;
             for (var entry : documents.entrySet()) {
-                Files.writeString(dir.resolve(entry.getKey().fileName()), entry.getValue(), StandardCharsets.UTF_8);
+                Files.writeString(dir.resolve(entry.getKey().fileName()), entry.getValue());
                 if (++written == failAfter) throw new IOException("staging failed after " + written + " files");
             }
             if (ledgerDocument != null) {
-                Files.writeString(dir.resolve(RunLedger.FILE_NAME), ledgerDocument, StandardCharsets.UTF_8);
+                Files.writeString(dir.resolve(RunLedger.FILE_NAME), ledgerDocument);
             }
             for (var file : unknown) {
                 Files.copy(file, dir.resolve(file.getFileName()), StandardCopyOption.COPY_ATTRIBUTES);

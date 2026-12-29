@@ -511,7 +511,7 @@ public final class RestartService {
     public static RestartNarrator.Progress progress() {
         var read = RestartNarrator.readProgress(statusFile(), AppClock.now().getEpochSecond());
         if (read.isEmpty()) return NO_RESTART;
-        var progress = read.get();
+        var progress = read.orElseThrow();
         if (!"running".equals(progress.state()) && progress.finishedAt() < Play.startedAt / 1000) return NO_RESTART;
         return progress;
     }

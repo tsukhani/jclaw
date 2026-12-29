@@ -4,7 +4,7 @@ import org.jspecify.annotations.Nullable;
 import play.Play;
 import utils.TikaHolder;
 
-import java.nio.file.Paths;
+import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -48,7 +48,7 @@ public class OcrHealthProbe {
     public static String tesseractCommand(String osName, @Nullable String configuredDir) {
         var prog = osName != null && osName.startsWith("Windows") ? "tesseract.exe" : "tesseract";
         if (configuredDir == null || configuredDir.isBlank()) return prog;
-        return Paths.get(configuredDir.trim()).resolve(prog).toString();
+        return Path.of(configuredDir.trim()).resolve(prog).toString();
     }
 
     /** Set while a test has forced a result, so {@link #refresh} serves it instead of forking. */

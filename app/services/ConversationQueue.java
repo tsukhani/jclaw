@@ -877,8 +877,8 @@ public class ConversationQueue {
             while (!ChannelType.WEB.value.equals(conversationChannel) && state.pending.size() > MAX_QUEUE_SIZE) {
                 var oldest = state.pending.stream().filter(Waiting::droppable).findFirst();
                 if (oldest.isEmpty()) break;
-                state.pending.remove(oldest.get());
-                dropped.add(oldest.get());
+                state.pending.remove(oldest.orElseThrow());
+                dropped.add(oldest.orElseThrow());
             }
             return new RestoredLine(started, state.processing);
         });

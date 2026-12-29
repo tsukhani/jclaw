@@ -247,7 +247,7 @@ final class StreamingAgentRunner {
                 var conversationOpt = resolveConversationAndAcquireQueue(turn, isCancelled, tracedCb,
                         conversationIdRef, generationRef, sinkRef, broadcast, terminal);
                 if (conversationOpt.isEmpty()) return; // queued, not-found, or error — already handled
-                var conversation = conversationOpt.get();
+                var conversation = conversationOpt.orElseThrow();
                 trace.conversationId(conversation.id);
 
                 trace.mark(LatencyTrace.PROLOGUE_CONV_RESOLVED);

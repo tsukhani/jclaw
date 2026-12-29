@@ -574,7 +574,7 @@ public class VoiceController extends WebSocketController {
 
             var input = resolveInput(agent, engines.stt(), wav, plan.nativeAudio(), cancel, turnId, sink);
             if (input.isEmpty()) return; // canceled, or nothing was said
-            overlay.heard.set(new Heard(cancel, input.get().heard()));
+            overlay.heard.set(new Heard(cancel, input.orElseThrow().heard()));
 
             long inputMs = (System.nanoTime() - t0) / 1_000_000L; // STT / attachment staging
             metrics.sttDone();
@@ -594,8 +594,8 @@ public class VoiceController extends WebSocketController {
                 offerReply(reply, sentences, maxRunOn);
             }, () -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN), floor::release);
             AgentRunner.runStreamingWithWaiter(agent, plan.conversationId(), VOICE_CHANNEL, username,
-                    input.get().userMessage(), sentenceChunking(sentences, maxRunOn, waiter),
-                    System.nanoTime(), input.get().attachments(), waiter);
+                    input.orElseThrow().userMessage(), sentenceChunking(sentences, maxRunOn, waiter),
+                    System.nanoTime(), input.orElseThrow().attachments(), waiter);
 
             // Consumer: speak each sentence as it arrives. The loop and its
             // degradation rules live in VoiceTurnSpeaker (JCLAW-869), where they are
@@ -987,8 +987,7 @@ public class VoiceController extends WebSocketController {
     private static boolean modelHearsAudio(Agent agent, Conversation conv) {
         var provider = ProviderRegistry.get(ModelResolver.effectiveModelProvider(agent, conv));
         if (provider == null) return false;
-        return ModelResolver.resolveModelInfo(agent, conv, provider)
-                .map(ModelInfo::supportsAudio).orElse(false);
+        return ModelResolver.resolveModelInfo(agent, conv, provider).filter(ModelInfo::supportsAudio).isPresent();
     }
 
     /**

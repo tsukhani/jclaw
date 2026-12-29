@@ -112,7 +112,7 @@ public final class PrinterDiscovery {
                     // by discarding the others, because PrintDispatcher falls back
                     // through RAW and LPD on its own using their standard ports.
                     found.merge(printer.host(), printer,
-                            (a, b) -> a.protocol().ordinal() <= b.protocol().ordinal() ? a : b);
+                            (a, b) -> a.protocol().compareTo(b.protocol()) <= 0 ? a : b);
                 }
             }
         } catch (InterruptedException _) {

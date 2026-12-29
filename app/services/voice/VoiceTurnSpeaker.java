@@ -174,10 +174,10 @@ public final class VoiceTurnSpeaker {
         if (cancel.get()) return false;
 
         sink.send(Map.of("type", "audio", "turn", turnId, "index", chunks++,
-                "audio", enc.encodeToString(synth.get().audio()),
+                "audio", enc.encodeToString(synth.orElseThrow().audio()),
                 // Which engine actually spoke, so downgraded audio is identifiable on
                 // the wire rather than passed off as the operator's choice (JCLAW-861).
-                "engine", synth.get().engine().id(), "degraded", synth.get().fellBack()));
+                "engine", synth.orElseThrow().engine().id(), "degraded", synth.orElseThrow().fellBack()));
         if (chunks == 1) onFirstAudio.accept(synthMs);
         return true;
     }

@@ -10,6 +10,7 @@ import services.Tx;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -70,7 +71,7 @@ public final class AnchorResolver {
         if (!visited.add(memoryId)) return Optional.empty();
         var found = lookup.node(memoryId);
         if (found.isEmpty()) return Optional.empty();
-        var node = found.get();
+        var node = found.orElseThrow();
         var source = node.sourceText();
         if (source != null && span.matcher(source).find()) return Optional.of(node.anchor());
 
@@ -83,7 +84,7 @@ public final class AnchorResolver {
             if (text != null && span.matcher(text).find()) stating.add(p);
         }
         if (!stating.isEmpty()) {
-            return switch (stating.stream().min(EARLIEST).orElseThrow()) {
+            return switch (Collections.min(stating, EARLIEST)) {
                 case MemoryPred m -> base(m.id(), span, visited);
                 case MessagePred m -> Optional.of(m.base());
             };
@@ -139,7 +140,7 @@ public final class AnchorResolver {
         }
 
         private static LocalDate day(Instant at) {
-            return at.atZone(TimezoneResolver.appZone()).toLocalDate();
+            return LocalDate.ofInstant(at, TimezoneResolver.appZone());
         }
     }
 }

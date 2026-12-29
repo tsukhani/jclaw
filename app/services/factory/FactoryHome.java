@@ -5,7 +5,6 @@ import play.Play;
 import services.ConfigService;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -125,7 +124,7 @@ public final class FactoryHome {
     public static Map<String, String> readSettings(Path file) throws IOException {
         var out = new LinkedHashMap<String, String>();
         if (!Files.isRegularFile(file)) return out;
-        for (var raw : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+        for (var raw : Files.readAllLines(file)) {
             var entry = parseLine(raw);
             if (entry != null) out.put(entry[0], entry[1]);
         }
@@ -220,7 +219,7 @@ public final class FactoryHome {
     private static void rewrite(Path file, Map<String, String> updates, Set<String> remove, String tmpPrefix)
             throws IOException {
         var lines = Files.isRegularFile(file)
-                ? new ArrayList<>(Files.readAllLines(file, StandardCharsets.UTF_8))
+                ? new ArrayList<>(Files.readAllLines(file))
                 : new ArrayList<String>();
         var pending = new LinkedHashSet<>(updates.keySet());
         var out = new ArrayList<String>(lines.size() + pending.size());
@@ -242,7 +241,7 @@ public final class FactoryHome {
                 : new FileAttribute<?>[0];
         var tmp = Files.createTempFile(dir, tmpPrefix, ".tmp", ownerOnly);
         try {
-            Files.writeString(tmp, String.join("\n", out) + "\n", StandardCharsets.UTF_8);
+            Files.writeString(tmp, String.join("\n", out) + "\n");
             Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(tmp);

@@ -86,7 +86,7 @@ final class ChannelInboundDispatcher {
         // current conversation and short-circuit. Unknown /foo falls through.
         var slashCmd = Commands.parse(text);
         if (slashCmd.isPresent()) {
-            var cmd = slashCmd.get();
+            var cmd = slashCmd.orElseThrow();
             Conversation current = cmd == Commands.Command.NEW
                     ? null
                     : Tx.run(() -> ConversationService.findOrCreate(agent, channelType, peerId));
@@ -197,7 +197,7 @@ final class ChannelInboundDispatcher {
         // sendTurn, which keeps the bot-token / chat-id routing owned by the caller.
         var slashCmd = Commands.parse(text);
         if (slashCmd.isPresent()) {
-            var cmd = slashCmd.get();
+            var cmd = slashCmd.orElseThrow();
             var args = Commands.extractArgs(text);
             boolean ownerInitiated = DangerousActionGate.ownerInitiatedIn(channelType, peerId);
             // A refusal is all a non-owner's owner-only command gets, so it starts no conversation and no typing cue.

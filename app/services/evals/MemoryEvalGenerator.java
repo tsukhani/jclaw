@@ -644,7 +644,7 @@ public final class MemoryEvalGenerator {
             var match = groups.stream().filter(g -> MemorySimilarity.isDuplicate(
                     tokens, MemorySimilarity.Tokens.of(g.getFirst().text()), 0.85, 0.82, 0.5)).findFirst();
             if (match.isPresent()) {
-                match.get().add(row);
+                match.orElseThrow().add(row);
             } else {
                 var g = new ArrayList<Row>();
                 g.add(row);

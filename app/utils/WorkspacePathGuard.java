@@ -207,7 +207,7 @@ public final class WorkspacePathGuard {
         // A dangling link is an entry, not a missing name: kept as written, a write through it created its target
         // wherever it pointed (JF-400). Not followed here, toRealPath below throws on it and every caller fails closed.
         while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
-            missingSuffix.push(existing.getFileName());
+            missingSuffix.addFirst(existing.getFileName());
             existing = existing.getParent();
         }
         if (existing == null) return null;

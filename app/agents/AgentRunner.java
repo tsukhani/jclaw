@@ -1137,7 +1137,7 @@ public class AgentRunner {
             return new RunResult(missingProviderError(ModelResolver.effectiveModelProvider(agent, conversation)),
                     Tx.run(() -> ConversationService.findById(conversationId)));
         }
-        var prepared = preparedOpt.get();
+        var prepared = preparedOpt.orElseThrow();
 
         trace.mark(LatencyTrace.PROLOGUE_PROMPT_BUILT);
 

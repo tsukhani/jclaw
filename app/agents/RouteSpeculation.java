@@ -103,7 +103,7 @@ final class RouteSpeculation {
         if (SubscriptionUsage.isMarkedUnavailable(target.provider(), target.modelId())) return null;
         // A breaker that is not closed admits only probes, and a call the router may discard must not spend one.
         var breaker = CircuitBreakers.find(LlmResilience.breakerName(target.provider()));
-        if (breaker.isPresent() && breaker.get().state() != CircuitBreaker.State.CLOSED) return null;
+        if (breaker.isPresent() && breaker.orElseThrow().state() != CircuitBreaker.State.CLOSED) return null;
         return switch (RouterPolicy.speculation()) {
             case OFF -> null;
             case ALL -> target;

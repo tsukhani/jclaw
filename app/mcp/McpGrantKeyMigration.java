@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.stream.Gatherers;
 
 /**
  * One-time migration of per-agent MCP grants from name keying to id keying (JCLAW-983).
@@ -107,8 +108,7 @@ public final class McpGrantKeyMigration {
     /** Chunked because a single server can span every agent — 489 here, 280 actions each. */
     private static int deleteByToolName(List<String> toolNames) {
         int n = 0;
-        for (int i = 0; i < toolNames.size(); i += 200) {
-            var chunk = toolNames.subList(i, Math.min(i + 200, toolNames.size()));
+        for (var chunk : toolNames.stream().gather(Gatherers.windowFixed(200)).toList()) {
             n += JPA.em().createQuery("delete from AgentToolConfig c where c.toolName in :names")
                     .setParameter("names", chunk)
                     .executeUpdate();

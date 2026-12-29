@@ -521,7 +521,7 @@ public final class OperatorAlerts {
      */
     public static void onUnlistedModelInUse(String provider, String modelId, Instant unlistedSince,
                                             List<ProviderModelReferences.Reference> uses) {
-        send(unlistedModelInUseAlert(provider, modelId, unlistedSince.atZone(TimezoneResolver.appZone()).toLocalDate(),
+        send(unlistedModelInUseAlert(provider, modelId, LocalDate.ofInstant(unlistedSince, TimezoneResolver.appZone()),
                 uses), true);
     }
 
@@ -538,7 +538,8 @@ public final class OperatorAlerts {
      * chosen it went back to their agents' models (JF-1268).
      */
     public static void onUnlistedModelRemoved(String provider, String modelId, Instant unlistedSince, int chats) {
-        send(unlistedModelRemovedAlert(provider, modelId, unlistedSince.atZone(TimezoneResolver.appZone()).toLocalDate(),
+        send(unlistedModelRemovedAlert(provider, modelId,
+                LocalDate.ofInstant(unlistedSince, TimezoneResolver.appZone()),
                 chats), false);
     }
 

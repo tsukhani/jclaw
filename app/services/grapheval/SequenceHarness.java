@@ -387,11 +387,11 @@ public final class SequenceHarness {
         for (var span : TemporalExpressions.find(text, anchor).found()) {
             var base = resolver.base(id, span.span());
             if (base.isEmpty()) continue;
-            if (base.get().equals(anchor)) {
+            if (base.orElseThrow().equals(anchor)) {
                 out.add(span);
                 continue;
             }
-            TemporalExpressions.find(text, base.get()).found().stream()
+            TemporalExpressions.find(text, base.orElseThrow()).found().stream()
                     .filter(s -> s.start() == span.start() && s.end() == span.end()).findFirst().ifPresent(out::add);
         }
         return out;

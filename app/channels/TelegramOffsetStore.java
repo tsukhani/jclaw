@@ -6,7 +6,6 @@ import play.Play;
 import services.EventLogger;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.ConcurrentHashMap;
@@ -134,7 +133,7 @@ public final class TelegramOffsetStore {
     private static AtomicInteger readFromDisk(String botId, Path file) {
         if (!Files.isRegularFile(file)) return new AtomicInteger(0);
         try {
-            String raw = Files.readString(file, StandardCharsets.UTF_8).trim();
+            String raw = Files.readString(file).trim();
             if (raw.isEmpty()) return new AtomicInteger(0);
             return new AtomicInteger(Integer.parseInt(raw));
         } catch (IOException | NumberFormatException e) {
@@ -150,8 +149,7 @@ public final class TelegramOffsetStore {
         try {
             Path dir = offsetDir();
             Files.createDirectories(dir);
-            Files.writeString(dir.resolve(botId + ".offset"),
-                    Integer.toString(updateId), StandardCharsets.UTF_8);
+            Files.writeString(dir.resolve(botId + ".offset"), Integer.toString(updateId));
         } catch (IOException e) {
             EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
                     "Failed to persist Telegram offset %d for bot %s: %s".formatted(

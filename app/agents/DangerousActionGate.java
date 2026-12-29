@@ -759,7 +759,7 @@ public final class DangerousActionGate {
                     && binding.ownerUserId != null && !binding.ownerUserId.isBlank()) {
                 var channelIdOpt = resolvePeerId(conversationId);
                 if (channelIdOpt.isPresent()) {
-                    return promptAndAwaitSlack(agent, toolName, argsJson, binding, channelIdOpt.get());
+                    return promptAndAwaitSlack(agent, toolName, argsJson, binding, channelIdOpt.orElseThrow());
                 }
             }
         }

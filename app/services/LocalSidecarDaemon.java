@@ -558,9 +558,8 @@ public final class LocalSidecarDaemon {
     /** Whether {@code h} is unambiguously this daemon's sidecar. Reads {@code arguments()},
      *  never {@code command()}: for a process launched through a shim the latter is the shim. */
     private boolean matchesThisSidecar(ProcessHandle h) {
-        return h.info().arguments()
-                .map(args -> argvIdentifiesSidecar(args, port(), cacheDir()))
-                .orElse(false); // unreadable argv — never kill what cannot be identified
+        // unreadable argv — never kill what cannot be identified
+        return h.info().arguments().filter(args -> argvIdentifiesSidecar(args, port(), cacheDir())).isPresent();
     }
 
     /**

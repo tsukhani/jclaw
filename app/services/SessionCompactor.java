@@ -509,7 +509,7 @@ public final class SessionCompactor {
                 reachedTail = true;
                 break;
             }
-            var plan = planOpt.get();
+            var plan = planOpt.orElseThrow();
             if (first) {
                 int total = Tx.run(() -> rowsBeforeTail(conversationId, force, callTokens));
                 rowsTotal = total;
@@ -802,9 +802,9 @@ public final class SessionCompactor {
         while (calls < callsLeft) {
             var plan = Tx.run(() -> oldestToMerge(conversationId, budget, maxOut, ceiling));
             if (plan.isEmpty()) break;
-            CompactionProgress.merging(plan.get().ids().size());
-            var merge = mergeAndStore(conversationId, modelLabel, plan.get(), merger, check, callsLeft - calls, cap,
-                    ceiling);
+            CompactionProgress.merging(plan.orElseThrow().ids().size());
+            var merge = mergeAndStore(conversationId, modelLabel, plan.orElseThrow(), merger, check,
+                    callsLeft - calls, cap, ceiling);
             calls += merge.calls();
             if (!merge.stored()) break;
         }
@@ -1992,7 +1992,7 @@ public final class SessionCompactor {
         if (sent.content() instanceof String body) return body.equals(text);
         if (!(sent.content() instanceof List<?> parts)) return text.isEmpty();
         return parts.stream().filter(SessionCompactor::isTextPart).map(part -> ((Map<?, ?>) part).get("text"))
-                .filter(String.class::isInstance).map(String.class::cast).findFirst()
+                .filter(String.class::isInstance).findFirst().map(String.class::cast)
                 .map(t -> t.startsWith(text)).orElseGet(text::isEmpty);
     }
 

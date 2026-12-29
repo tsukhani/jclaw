@@ -228,8 +228,8 @@ public final class ConversationService {
         }
         var model = ModelRouter.findModel(provider, modelId);
         if (model.isEmpty()) return "Provider '" + provider + "' has no model with id '" + modelId + "'.";
-        if (!model.get().supportsThinking()) return "Model '" + modelId + "' does not support thinking.";
-        var levels = model.get().effectiveThinkingLevels();
+        if (!model.orElseThrow().supportsThinking()) return "Model '" + modelId + "' does not support thinking.";
+        var levels = model.orElseThrow().effectiveThinkingLevels();
         if (!levels.contains(mode)) {
             return "Model '" + modelId + "' advertises thinking levels " + levels + ", not '" + mode + "'.";
         }
@@ -1013,7 +1013,7 @@ public final class ConversationService {
     static void dispatchTranscription(MessageAttachment attachment) {
         var serviceOpt = TranscriptionRouter.configuredService();
         if (serviceOpt.isEmpty()) return;
-        var service = serviceOpt.get();
+        var service = serviceOpt.orElseThrow();
         var attId = attachment.id;
         if (attId == null) return; // attachment not yet persisted — shouldn't happen
         var future = new CompletableFuture<String>();
@@ -1207,7 +1207,7 @@ public final class ConversationService {
                 conversation, MessageRole.USER.value).fetch(held.size() + 1);
         var newestRequest = newest.stream().filter(m -> !held.contains(m.id)).findFirst();
         if (newestRequest.isEmpty()) return false;
-        Message request = newestRequest.get();
+        Message request = newestRequest.orElseThrow();
         List<Message> closers = Message.find(
                 "conversation = ?1 AND (createdAt > ?2 OR (createdAt = ?2 AND id > ?3))"
                         + " AND (messageKind = ?4 OR (role = ?5 AND subagentRunId IS NULL"

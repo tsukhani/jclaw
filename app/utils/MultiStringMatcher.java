@@ -162,12 +162,12 @@ public final class MultiStringMatcher<L> {
     /** Breadth first, so a state's failure link, and the row it inherits, are done before the state. */
     private void linkFailuresAndFillRows() {
         var queue = new ArrayDeque<Integer>();
-        queue.add(0);
+        queue.addLast(0);
         while (!queue.isEmpty()) {
-            int state = queue.poll();
+            int state = queue.pollFirst();
             for (int k = childStart[state]; k < childStart[state + 1]; k++) {
                 linkFailure(state, childTarget[k], childClass[k]);
-                queue.add(childTarget[k]);
+                queue.addLast(childTarget[k]);
             }
             if (denseRow[state] >= 0) fillDenseRow(state);
         }

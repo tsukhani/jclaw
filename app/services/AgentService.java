@@ -39,9 +39,7 @@ public final class AgentService {
      */
     public static boolean supportsVision(Agent agent) {
         if (agent == null) return false;
-        return findModel(agent.modelProvider, agent.modelId)
-                .map(LlmTypes.ModelInfo::supportsVision)
-                .orElse(false);
+        return findModel(agent.modelProvider, agent.modelId).filter(LlmTypes.ModelInfo::supportsVision).isPresent();
     }
 
     /**
@@ -51,9 +49,7 @@ public final class AgentService {
      */
     public static boolean supportsVideo(Agent agent) {
         if (agent == null) return false;
-        return findModel(agent.modelProvider, agent.modelId)
-                .map(LlmTypes.ModelInfo::supportsVideo)
-                .orElse(false);
+        return findModel(agent.modelProvider, agent.modelId).filter(LlmTypes.ModelInfo::supportsVideo).isPresent();
     }
 
     /**

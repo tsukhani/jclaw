@@ -248,7 +248,7 @@ public final class TokenUsageEstimator {
         if (!modelKey.isEmpty()) {
             var direct = REGISTRY.getEncodingForModel(modelKey);
             if (direct.isPresent()) {
-                return new ResolvedEncoding(direct.get(), direct.get().getName(), true);
+                return new ResolvedEncoding(direct.orElseThrow(), direct.orElseThrow().getName(), true);
             }
         }
 

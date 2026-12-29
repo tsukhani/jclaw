@@ -30,7 +30,7 @@ public final class TtsRouter {
     public static String modelFor(TtsEngine engine) {
         var configured = ConfigService.get("tts." + engine.id() + ".model");
         if (configured != null && !configured.isBlank()
-                && TtsModel.byId(configured).map(m -> m.engine() == engine).orElse(false)) {
+                && TtsModel.byId(configured).filter(m -> m.engine() == engine).isPresent()) {
             return configured;
         }
         return TtsModel.defaultFor(engine).id();

@@ -1314,12 +1314,12 @@ public final class Commands {
         var model = resolveModel(agent, current);
         var effective = ModelOverrideResolver.thinkingMode(current, agent);
         var sb = new StringBuilder("Thinking: ");
-        if (model.isEmpty() || !model.get().supportsThinking()) {
+        if (model.isEmpty() || !model.orElseThrow().supportsThinking()) {
             sb.append("not supported by ").append(effectiveProviderName(agent, current))
                     .append('/').append(effectiveModelIdFor(agent, current));
         } else {
             sb.append(effective == null ? "off" : "effort " + effective);
-            var levels = model.get().effectiveThinkingLevels();
+            var levels = model.orElseThrow().effectiveThinkingLevels();
             if (!levels.isEmpty()) sb.append("\nLevels: ").append(String.join(", ", levels));
         }
         if (ModelOverrideResolver.hasThinkingOverride(current)) {
@@ -1427,7 +1427,7 @@ public final class Commands {
                     + "return to the agent default (%s/%s) with `/model reset`, or restore the provider entry.")
                     .formatted(providerName, modelId, whose, agent.modelProvider, agent.modelId);
         }
-        var m = model.get();
+        var m = model.orElseThrow();
         var thinkingScope = CONVERSATION_OVERRIDE.equals(overridden)
                 ? ", conversation override" : ", picked for this New conversation";
         var thinkingLine = m.supportsThinking()
@@ -1510,7 +1510,7 @@ public final class Commands {
                     .formatted(provider, modelId)
                     + "or check Settings → Providers for the available list.");
         }
-        return new ChosenModel(provider, modelId, resolved.get());
+        return new ChosenModel(provider, modelId, resolved.orElseThrow());
     }
 
     private static String switchModel(Agent agent, Conversation current, String newProvider, String newModelId,
@@ -1573,7 +1573,7 @@ public final class Commands {
         var messages = ConversationService.loadRecentMessages(current);
         var latest = findLatestAssistantUsage(messages);
         if (latest.isEmpty()) return null;
-        int currentInput = latest.get().prompt();
+        int currentInput = latest.orElseThrow().prompt();
         if (currentInput <= newWindow) return null;
         return "Warning: %s's %s context window is smaller than the current context (%s estimated). "
                 .formatted(newModel.id(), formatTokenCapacity(newWindow), formatTokens(currentInput))

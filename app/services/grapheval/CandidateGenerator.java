@@ -422,7 +422,7 @@ public final class CandidateGenerator {
             if (best == null || r[0] < best[0]) best = r;
         }
         if (best != null) return text.substring(best[0], best[1]);
-        return operators.stream().filter(Candidate::implicit).map(Candidate::span).findFirst().orElse(null);
+        return operators.stream().filter(Candidate::implicit).findFirst().map(Candidate::span).orElse(null);
     }
 
     private static boolean onlyFrameWords(String between) {

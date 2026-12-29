@@ -593,7 +593,7 @@ public record OntologySchema(
 
     private static void changeIdentifier(List<String> changes, Identifier x, Identifier y) {
         change(changes, "standard", x.standard(), y.standard());
-        if (!Objects.equals(x.match(), y.match())) changes.add("match: " + matchName(x) + " -> " + matchName(y));
+        if (x.match() != y.match()) changes.add("match: " + matchName(x) + " -> " + matchName(y));
     }
 
     private static String matchName(Identifier identifier) {

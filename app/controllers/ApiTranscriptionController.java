@@ -121,7 +121,7 @@ public class ApiTranscriptionController extends Controller {
         // Single-flight per model id; concurrent calls from the polling UI
         // attach to the same in-flight prefetch, no harm done (JCLAW-650:
         // downloads the HOST engine's weights via the sidecar).
-        AsrModelStore.prefetch(model.get());
+        AsrModelStore.prefetch(model.orElseThrow());
         EventLogger.info("transcription",
                 "ASR model download requested: %s".formatted(id));
         renderJSON(gson.toJson(new DownloadStartedResponse("downloading", id)));

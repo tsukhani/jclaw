@@ -12,7 +12,6 @@ import services.grapheval.Configuration.ClassSetting;
 import services.grapheval.SequenceScorer.Timeline;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -225,7 +224,7 @@ public record CertificateDocument(JsonObject json) {
     public void write(Path root) throws IOException {
         var file = path(root, model());
         Files.createDirectories(file.getParent());
-        Files.writeString(file, text(), StandardCharsets.UTF_8);
+        Files.writeString(file, text());
     }
 
     /** The certificate, or why it was refused; exactly one is non-null. */
@@ -241,7 +240,7 @@ public record CertificateDocument(JsonObject json) {
         if (!Files.exists(file)) return new Read(null, "no certificate for " + model);
         CertificateDocument doc;
         try {
-            doc = parse(Files.readString(file, StandardCharsets.UTF_8));
+            doc = parse(Files.readString(file));
         } catch (IllegalArgumentException e) {
             return new Read(null, e.getMessage());
         }

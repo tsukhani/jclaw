@@ -135,7 +135,8 @@ public final class Statements {
                 if (positive.isPresent()) {
                     conflict[0]++;
                     // A denial beside an ended positive reads as "not any more", which the positive already says.
-                    if (positive.get().status() != OntologyRecord.Status.ENDED) positives.remove(positive.get());
+                    var held = positive.orElseThrow();
+                    if (held.status() != OntologyRecord.Status.ENDED) positives.remove(held);
                     continue;
                 }
                 var fromType = types.get(from);

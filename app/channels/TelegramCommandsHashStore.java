@@ -148,7 +148,7 @@ public final class TelegramCommandsHashStore {
         Path file = hashFile(botId);
         if (!Files.isRegularFile(file)) return null;
         try {
-            String raw = Files.readString(file, StandardCharsets.UTF_8).trim();
+            String raw = Files.readString(file).trim();
             return raw.isEmpty() ? null : raw;
         } catch (IOException e) {
             EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
@@ -171,7 +171,7 @@ public final class TelegramCommandsHashStore {
         try {
             Path dir = hashDir();
             Files.createDirectories(dir);
-            Files.writeString(dir.resolve(botId + ".hash"), hash, StandardCharsets.UTF_8);
+            Files.writeString(dir.resolve(botId + ".hash"), hash);
         } catch (IOException e) {
             EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
                     "Failed to persist Telegram command hash for bot %s: %s".formatted(

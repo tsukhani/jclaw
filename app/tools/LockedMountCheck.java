@@ -22,6 +22,7 @@ import java.nio.file.SecureDirectoryStream;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -244,7 +245,7 @@ public final class LockedMountCheck {
 
     private static String program(String name) {
         return program(name, List.of("/usr/bin", "/bin"),
-                Objects.requireNonNullElse(SubprocessEnv.filteredHostEnv().get("PATH"), ""));
+                SubprocessEnv.filteredHostEnv().getOrDefault("PATH", ""));
     }
 
     /**
@@ -254,9 +255,9 @@ public final class LockedMountCheck {
      */
     private static String program(String name, List<String> system, String pathEnv) {
         var ofSystem = system.stream().flatMap(folder -> executable(name, folder));
-        var onPath = Stream.of(pathEnv.split(File.pathSeparator)).filter(folder -> folder.startsWith("/"))
+        var onPath = Arrays.stream(pathEnv.split(File.pathSeparator)).filter(folder -> folder.startsWith("/"))
                 .flatMap(folder -> executable(name, folder)).filter(LockedMountCheck::keptFromJclawsUser);
-        return Stream.concat(ofSystem, onPath).map(Path::toString).findFirst()
+        return Stream.concat(ofSystem, onPath).findFirst().map(Path::toString)
                 .orElseThrow(() -> new SandboxUnavailableException(("the sandbox needs %s, and this host has none in %s, nor"
                         + " on JClaw's PATH where JClaw's user could not replace it").formatted(name, String.join(" or ", system))));
     }
@@ -297,14 +298,14 @@ public final class LockedMountCheck {
 
     private static List<Mount> reached(String mountinfo) {
         // Not lines(): a name may hold a carriage return, which the table does not escape.
-        var mounts = Stream.of(mountinfo.split("\n")).filter(l -> !l.isEmpty()).map(l -> l.split(" ", 6))
+        var mounts = Arrays.stream(mountinfo.split("\n")).filter(l -> !l.isEmpty()).map(l -> l.split(" ", 6))
                 .map(f -> new Mount(f[0], f[1], f[2], f[3], f[4], f[5].contains(" - nfs"))).toList();
         var ids = mounts.stream().map(Mount::id).collect(Collectors.toUnmodifiableSet());
         var top = mounts.stream().filter(m -> m.at().equals("/") && (!ids.contains(m.parent()) || m.ontoItself())).findFirst();
         if (top.isEmpty()) return List.of();
         var onto = mounts.stream().filter(m -> !m.ontoItself())
                 .collect(Collectors.toUnmodifiableMap(m -> m.parent() + " " + m.at(), Function.identity(), (_, later) -> later));
-        return mounts.stream().filter(m -> leadsTo(m.at(), top.get(), onto) == m).toList();
+        return mounts.stream().filter(m -> leadsTo(m.at(), top.orElseThrow(), onto) == m).toList();
     }
 
     /** Whether {@code path} lies on NFS, by the mounts of the host's a path leads to. */

@@ -61,7 +61,7 @@ public final class ScrapeProxyCheck {
             return failed(0, "No proxy configured, so nothing was sent. Save one and switch it on first.");
         }
         var override = echoUrlForTest;
-        return through(proxy.get(), override != null ? override : ECHO_URL);
+        return through(proxy.orElseThrow(), override != null ? override : ECHO_URL);
     }
 
     private static ProxyCheckResult through(ScrapeProxy proxy, String echoUrl) {

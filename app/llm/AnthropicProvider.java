@@ -58,7 +58,7 @@ public final class AnthropicProvider extends LlmProvider {
 
     /** Whether the catalog says {@code model} can think, the one case where turning thinking off needs saying. */
     boolean modelThinks(String model) {
-        return modelInfo(model).map(ModelInfo::supportsThinking).orElse(false);
+        return modelInfo(model).filter(ModelInfo::supportsThinking).isPresent();
     }
 
     /**

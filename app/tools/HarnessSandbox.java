@@ -2772,7 +2772,7 @@ public final class HarnessSandbox {
         var path = folder.toString();
         var sealed = lock.sealed().stream().filter(s -> s.folder().equals(folder)).findFirst();
         if (sealed.isEmpty()) return List.of("--bind", path, path);
-        return Stream.concat(Stream.of("--ro-bind", path, path), sealed.get().subfolders().stream()
+        return Stream.concat(Stream.of("--ro-bind", path, path), sealed.orElseThrow().subfolders().stream()
                 .flatMap(inside -> Stream.of("--bind", inside.toString(), inside.toString()))).toList();
     }
 
@@ -3126,7 +3126,7 @@ public final class HarnessSandbox {
             var value = jclawEnvironment.get(variable);
             if (value != null) named.add(SandboxHiddenRoots.lexical(value));
         }
-        for (var home : List.of(Objects.requireNonNullElse(jclawEnvironment.get("HOME"), ""), userHome)) {
+        for (var home : List.of(jclawEnvironment.getOrDefault("HOME", ""), userHome)) {
             named.add(cookieIn(home, XAUTHORITY_FILE));
             named.add(cookieIn(home, ICEAUTHORITY_FILE));
         }
@@ -4703,7 +4703,7 @@ public final class HarnessSandbox {
         var inTheWay = Stream.concat(Stream.of(folder), above.stream())
                 .filter(p -> Files.exists(p, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(p)).findFirst();
         if (inTheWay.isPresent()) {
-            var entry = inTheWay.get();
+            var entry = inTheWay.orElseThrow();
             return entry + (Files.isSymbolicLink(entry) ? " is a link that leads to no folder JClaw's user can open. Make it lead"
                     + " to one, or put a folder in its place" : " is not a folder. Put a folder in its place");
         }

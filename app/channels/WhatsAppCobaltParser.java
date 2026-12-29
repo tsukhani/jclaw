@@ -255,9 +255,7 @@ public final class WhatsAppCobaltParser {
      *  is "addressed" in a group only by an explicit @-mention. */
     static boolean mentionsBot(Message content, @Nullable Jid botJid) {
         if (botJid == null) return false;
-        return contextInfo(content)
-                .map(ctx -> mentionsContain(ctx, botJid))
-                .orElse(false);
+        return contextInfo(content).filter(ctx -> mentionsContain(ctx, botJid)).isPresent();
     }
 
     private static boolean mentionsContain(ContextInfo ctx, Jid botJid) {

@@ -56,7 +56,7 @@ public final class TelegramCallbackDispatcher {
         // selector. Resolution gates on the bound user id internally.
         var approval = TelegramApprovalCallback.parse(cb.data());
         if (approval.isPresent()) {
-            handleApproval(botToken, cb, approval.get());
+            handleApproval(botToken, cb, approval.orElseThrow());
             return;
         }
 
@@ -69,7 +69,7 @@ public final class TelegramCallbackDispatcher {
                     "This button is no longer available. Send /model to refresh.", true);
             return;
         }
-        var payload = parsed.get();
+        var payload = parsed.orElseThrow();
 
         // Conversation look-up + binding-scope check. Prevents a leaked
         // callback_data from one conversation from mutating another.
@@ -229,7 +229,7 @@ public final class TelegramCallbackDispatcher {
                     "That model is no longer in the provider config. Send /model to refresh.", true);
             return;
         }
-        var target = resolved.get();
+        var target = resolved.orElseThrow();
         // Ack immediately — override write is quick but a 500ms DB hiccup
         // shouldn't push us past the three-second SLA.
         TelegramChannel.answerCallbackQuery(botToken, cb.callbackId(), "Switching…", false);

@@ -237,7 +237,7 @@ public final class FactoryStatus {
             if (Files.size(file) > BOARD_MAX_BYTES) {
                 return new BoardRead(null, "board.json is larger than " + BOARD_MAX_BYTES / (1024 * 1024) + " MB.");
             }
-            text = Files.readString(file, StandardCharsets.UTF_8);
+            text = Files.readString(file);
         } catch (IOException e) {
             return new BoardRead(null, "board.json could not be read: " + e.getMessage());
         }

@@ -122,7 +122,7 @@ public final class TaskExecutor {
                             .formatted(task.id));
             return null;
         }
-        final TaskRun run = runOpt.get();
+        final TaskRun run = runOpt.orElseThrow();
 
         // After the run commits, so a prune hiccup never fails the fire that just opened.
         pruneRunHistory(task.id);

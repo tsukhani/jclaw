@@ -566,7 +566,7 @@ public final class AttachmentService {
                 }
                 var moved = findStagedFile(conversationDir, id);
                 if (moved.isEmpty()) return dropCopies(agentName, made, name);
-                var leaf = moved.get().getFileName().toString();
+                var leaf = moved.orElseThrow().getFileName().toString();
                 var source = ownFile(conversationDir, leaf);
                 if (source == null) {
                     EventLogger.warn("queue", agentName, null,

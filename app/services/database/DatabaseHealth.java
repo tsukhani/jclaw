@@ -4,7 +4,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -52,7 +51,7 @@ public final class DatabaseHealth {
             return List.of();
         }
         var events = new ArrayList<CorruptionEvent>();
-        try (BufferedReader reader = Files.newBufferedReader(traceFile, StandardCharsets.UTF_8)) {
+        try (BufferedReader reader = Files.newBufferedReader(traceFile)) {
             Instant current = null;
             String line;
             while ((line = reader.readLine()) != null) {

@@ -167,7 +167,7 @@ public class GenerateImageTool implements ToolRegistry.Tool {
         try {
             // Null unless modelRefusal admitted a Replicate slug: each client otherwise resolves its
             // own provider-scoped key, because one shared key once sent a Replicate slug to another backend.
-            var image = serviceOpt.get().generate(prompt, model, dims[0], dims[1], reference);
+            var image = serviceOpt.orElseThrow().generate(prompt, model, dims[0], dims[1], reference);
             var metadata = buildMetadata(prompt, image.generatedBy(), dims[0], dims[1]);
 
             // Optional workspace copy, for callers that need the file afterwards — a

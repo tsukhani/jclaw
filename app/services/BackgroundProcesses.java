@@ -199,7 +199,7 @@ public final class BackgroundProcesses {
         recordLoaded = true;
         try {
             if (!Files.exists(recordFile())) return;
-            for (var line : Files.readAllLines(recordFile(), StandardCharsets.UTF_8)) {
+            for (var line : Files.readAllLines(recordFile())) {
                 int tab = line.indexOf('\t');
                 if (tab > 0) RECORDED.put(line.substring(0, tab), Path.of(line.substring(tab + 1)));
             }
@@ -214,7 +214,7 @@ public final class BackgroundProcesses {
         var tmp = recordFile().resolveSibling(recordFile().getFileName() + ".tmp");
         try {
             Files.createDirectories(recordFile().getParent());
-            Files.write(tmp, lines, StandardCharsets.UTF_8);
+            Files.write(tmp, lines);
             Files.move(tmp, recordFile(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
             EventLogger.warn("tool", null, "exec", "Could not write %s: %s".formatted(recordFile(), e.getMessage()));

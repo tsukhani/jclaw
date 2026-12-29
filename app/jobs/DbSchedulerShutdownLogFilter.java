@@ -98,9 +98,9 @@ public final class DbSchedulerShutdownLogFilter extends AbstractFilter {
     private static @Nullable SQLException closedDatabase(Throwable thrown) {
         var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
         var pending = new ArrayDeque<Throwable>();
-        pending.push(thrown);
+        pending.addFirst(thrown);
         while (!pending.isEmpty()) {
-            var next = pending.pop();
+            var next = pending.removeFirst();
             if (!seen.add(next)) continue;
             if (next instanceof SQLException sql && sql.getErrorCode() == ErrorCode.DATABASE_CALLED_AT_SHUTDOWN) return sql;
             var cause = next.getCause();

@@ -350,8 +350,8 @@ public final class ModelRouter {
 
     private static boolean breakerCoolingDown(String provider) {
         return CircuitBreakers.find(LlmResilience.breakerName(provider))
-                .map(CircuitBreaker::isCoolingDown)
-                .orElse(false);
+                .filter(CircuitBreaker::isCoolingDown)
+                .isPresent();
     }
 
     /** Keep the choices {@code test} accepts, unless that would leave none. */

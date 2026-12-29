@@ -1123,7 +1123,7 @@ public final class VisionAudioAssembler {
             // the map; interrupt bails before consuming.
             // orTimeout's delay runs on the JDK's scheduler, so this thread parks untimed (JDK-8373224); the copy
             // keeps the timeout off the future the dispatcher completes.
-            future.get().copy().orTimeout(TRANSCRIPT_AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS).get();
+            future.orElseThrow().copy().orTimeout(TRANSCRIPT_AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS).get();
             PendingTranscripts.consume(attId);
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();

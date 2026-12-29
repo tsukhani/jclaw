@@ -1086,7 +1086,7 @@ final class SkillKeyFinder {
     /** The name the shape of {@code value}, the whole of it, gives it, {@code ghp_…} giving GITHUB_TOKEN; else null. */
     static @Nullable String shapeOf(String value) {
         var v = value.strip();
-        return SHAPES.stream().filter(s -> s.pattern().matcher(v).matches()).map(Shape::name).findFirst().orElse(null);
+        return SHAPES.stream().filter(s -> s.pattern().matcher(v).matches()).findFirst().map(Shape::name).orElse(null);
     }
 
     /** {@code text} with each found key replaced by {@code $NAME}, {@code names} holding each one's name in order. */

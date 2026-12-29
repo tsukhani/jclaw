@@ -67,20 +67,15 @@ public final class FactoryInstallJob {
     /** The newest job's id (the running one, when one runs), or null before the first install. */
     public static @Nullable String latestId() {
         synchronized (JOBS) {
-            String last = null;
-            for (var id : JOBS.keySet()) last = id;
-            return last;
+            var last = JOBS.lastEntry();
+            return last != null ? last.getKey() : null;
         }
     }
 
     private static void register(Job job) {
         synchronized (JOBS) {
             JOBS.put(job.id, job);
-            var it = JOBS.keySet().iterator();
-            while (JOBS.size() > KEEP) {
-                it.next();
-                it.remove();
-            }
+            while (JOBS.size() > KEEP) JOBS.pollFirstEntry();
         }
     }
 

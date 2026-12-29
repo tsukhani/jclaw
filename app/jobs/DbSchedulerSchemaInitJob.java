@@ -12,7 +12,6 @@ import utils.StartupErrorTemplates;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -101,7 +100,7 @@ public class DbSchedulerSchemaInitJob extends Job<Void> {
         if (!path.isFile()) {
             throw new FileNotFoundException("Missing DDL file: " + path);
         }
-        return Files.readString(path.toPath(), StandardCharsets.UTF_8);
+        return Files.readString(path.toPath());
     }
 
     /**

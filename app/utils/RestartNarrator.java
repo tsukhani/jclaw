@@ -132,7 +132,7 @@ public final class RestartNarrator {
         // Before the PEM loads: jclaw.sh reads a listener with no "bound" under it as something else on the port.
         writePidFile(options, true);
         if (options.httpsPort() >= 0 && options.cert().isPresent() && options.key().isPresent()) {
-            narrator.tls = tlsContext(options.cert().get(), options.key().get(), out);
+            narrator.tls = tlsContext(options.cert().orElseThrow(), options.key().orElseThrow(), out);
             narrator.tryHttps(out);
         }
         return narrator;
@@ -161,7 +161,7 @@ public final class RestartNarrator {
         if (https.isPresent() || tls.isEmpty()) return;
         try {
             var server = HttpsServer.create(options.listen(options.httpsPort()), 0);
-            server.setHttpsConfigurator(new HttpsConfigurator(tls.get()));
+            server.setHttpsConfigurator(new HttpsConfigurator(tls.orElseThrow()));
             server.createContext("/", this::handle);
             server.start();
             https = Optional.of(server);
@@ -303,7 +303,7 @@ public final class RestartNarrator {
      */
     public static Optional<Progress> readProgress(Path statusFile, long nowSeconds) {
         try {
-            if (!(Json.parse(Files.readString(statusFile, StandardCharsets.UTF_8)) instanceof Map<?, ?> root)) {
+            if (!(Json.parse(Files.readString(statusFile)) instanceof Map<?, ?> root)) {
                 return Optional.empty();
             }
             var state = switch (text(root, "state")) {
@@ -327,7 +327,7 @@ public final class RestartNarrator {
     /** True when the status file records a restart still running that began at or after {@code sinceSeconds}; false when it is missing or not whole. */
     public static boolean runningSince(Path statusFile, long sinceSeconds) {
         try {
-            return Json.parse(Files.readString(statusFile, StandardCharsets.UTF_8)) instanceof Map<?, ?> root
+            return Json.parse(Files.readString(statusFile)) instanceof Map<?, ?> root
                     && "running".equals(text(root, "state"))
                     && number(root, "startedAt") >= sinceSeconds;
         } catch (IOException | IllegalArgumentException _) {
@@ -338,7 +338,7 @@ public final class RestartNarrator {
     /** When the restart the status file records began, in epoch seconds; 0 when it is missing or not whole. */
     public static long startedAt(Path statusFile) {
         try {
-            return Json.parse(Files.readString(statusFile, StandardCharsets.UTF_8)) instanceof Map<?, ?> root
+            return Json.parse(Files.readString(statusFile)) instanceof Map<?, ?> root
                     ? number(root, "startedAt") : 0;
         } catch (IOException | IllegalArgumentException _) {
             return 0;
@@ -573,7 +573,7 @@ public final class RestartNarrator {
                     + " [--https PORT --cert PEM --key PEM], with the secret in " + SECRET_ENV);
             return 2;
         }
-        var options = parsed.get();
+        var options = parsed.orElseThrow();
         // jclaw.sh may delete these class files mid-restart (a source checkout's precompile): load them all now.
         var _ = RestartNarrator.class.getNestMembers();
         long started = System.nanoTime();
@@ -587,8 +587,8 @@ public final class RestartNarrator {
             try {
                 narrator = start(options, secret.getBytes(StandardCharsets.UTF_8), out);
             } catch (IOException e) {
-                boolean abandoned = watchParent && !parent.map(ProcessHandle::isAlive).orElse(false)
-                        && !readProgress(options.statusFile(), 0).map(p -> "failed".equals(p.state())).orElse(false);
+                boolean abandoned = watchParent && parent.filter(ProcessHandle::isAlive).isEmpty()
+                        && readProgress(options.statusFile(), 0).filter(p -> "failed".equals(p.state())).isEmpty();
                 if (System.nanoTime() - started >= BIND_WINDOW_NANOS || abandoned) {
                     out.println("Restart progress: port " + options.httpPort() + " stayed busy (" + e.getMessage() + "); the panel counts instead");
                     deletePidFile(options);
@@ -610,7 +610,7 @@ public final class RestartNarrator {
             serving.tryHttps(out);
             long now = System.nanoTime();
             if (failedSince < 0 && "failed".equals(serving.current().state())) failedSince = now;
-            boolean parentAlive = !watchParent || parent.map(ProcessHandle::isAlive).orElse(false);
+            boolean parentAlive = !watchParent || parent.filter(ProcessHandle::isAlive).isPresent();
             if (!keepServing(parentAlive, now - started, failedSince < 0 ? -1 : now - failedSince)) break;
         }
         serving.stop();

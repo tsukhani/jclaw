@@ -20,8 +20,8 @@ import play.db.jpa.JPA;
 import services.search.LuceneIndexer;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
-import java.util.stream.Stream;
 
 @Entity
 @Table(name = "task", indexes = {
@@ -40,7 +40,7 @@ public class Task extends TimestampedModel {
         IMMEDIATE(false), SCHEDULED(false), INTERVAL(true), CRON(true);
 
         /** The types that fire again after a fire. */
-        public static final List<Type> REPEATING = Stream.of(values()).filter(Type::recurring).toList();
+        public static final List<Type> REPEATING = Arrays.stream(values()).filter(Type::recurring).toList();
 
         private final boolean recurring;
 

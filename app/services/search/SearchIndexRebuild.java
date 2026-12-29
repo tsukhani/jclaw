@@ -344,7 +344,7 @@ public final class SearchIndexRebuild {
         }
         for (var source : run.due) LuceneIndexer.endRebuild(source.scope());
         var at = state;
-        var where = at.scopes().stream().filter(part -> !part.done()).map(part -> part.scope().name()).findFirst()
+        var where = at.scopes().stream().filter(part -> !part.done()).findFirst().map(part -> part.scope().name())
                 .orElse("its last step");
         state = new SearchIndexState(SearchIndexState.Phase.FAILED, at.scopes(), at.startedAt(), null, null, null,
                 reason(e), at.memoryError());

@@ -152,7 +152,7 @@ public final class VideoUnderstandingDispatcher {
         var dedicated = VideoInterpretationRouter.configuredService();
         if (dedicated.isEmpty()) return null;
         try {
-            return dedicatedInterpretation(video, dedicated.get());
+            return dedicatedInterpretation(video, dedicated.orElseThrow());
         } catch (RuntimeException e) {
             EventLogger.warn(EVENT_CATEGORY, "dedicated video model failed (%s); falling back to the chat model for attachment %s"
                     .formatted(e.getMessage(), video.uuid));

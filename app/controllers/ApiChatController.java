@@ -649,12 +649,13 @@ public class ApiChatController extends Controller {
         var command = Commands.parse(ctx.message());
         if (command.isEmpty()) return null;
         var picked = ctx.overrides();
-        if (command.get() == Commands.Command.NEW && picked != null) {
+        if (command.orElseThrow() == Commands.Command.NEW && picked != null) {
             rejectInvalidOverrides(ctx.agent(), picked);
             return Commands.executeNewWith(ctx.agent(), ctx.username(), picked);
         }
         // JCLAW-1228: web chat sits behind AuthCheck, so the sender is the operator.
-        return Commands.executeInNewChat(command.get(), ctx.agent(), ctx.username(), Commands.extractArgs(ctx.message()),
+        return Commands.executeInNewChat(command.orElseThrow(), ctx.agent(), ctx.username(),
+                Commands.extractArgs(ctx.message()),
                 picked == null ? Commands.Picks.NONE : picked, true);
     }
 
@@ -671,12 +672,12 @@ public class ApiChatController extends Controller {
                                                              @Nullable Long stopTurn) {
         var slashCmd = Commands.parse(messageText);
         if (slashCmd.isEmpty()) return null;
-        var slashConv = resolveSlashConversation(slashCmd.get(), agent, conversationId, username);
+        var slashConv = resolveSlashConversation(slashCmd.orElseThrow(), agent, conversationId, username);
         // JCLAW-111: the typed arguments go through the args-aware execute overload, so /model status, /model reset
         // and /model NAME don't fall through to the no-args summary branch on web, as JCLAW-109 fixed for Telegram.
         // JCLAW-1228: web chat sits behind AuthCheck, so the sender is the operator.
-        ScopedValue.CallableOp<Commands.Result, RuntimeException> execute = () -> Commands.execute(slashCmd.get(),
-                agent, "web", username, slashConv, Commands.extractArgs(messageText), true, stopTurn);
+        ScopedValue.CallableOp<Commands.Result, RuntimeException> execute = () -> Commands.execute(
+                slashCmd.orElseThrow(), agent, "web", username, slashConv, Commands.extractArgs(messageText), true, stopTurn);
         if (slashConv == null) return execute.call();
         // No stream carries a command's frames, so a /compact's card follows them on the bus (JF-429).
         return ScopedValue.where(CompactionProgress.SINK, CompactionProgress.onBus(slashConv.id)).call(execute);
