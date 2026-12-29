@@ -183,7 +183,7 @@ class WorkspaceScaffoldTest extends TransactionalUnitTest {
     }
 
     @Test
-    void theOwnerNameIsReadFromALineWithMarkdownAroundItsLabelOrItsValue() throws Exception {
+    void theOwnerNameIsReadFromALineWithMarkdownAroundItsLabelOrItsValue() {
         var name = "owner-name-markdown";
         WorkspaceFiles.resetWorkspace(name);
         for (var line : List.of("**Name**: Ada", "**Name:** Ada", "- __name__ : *Ada*", "Name:\t_Ada_ ")) {

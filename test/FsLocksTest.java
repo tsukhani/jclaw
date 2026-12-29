@@ -8,8 +8,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-
 /** The order {@code tools.FsLocks} takes several files' locks in, which keeps two patches of the same files from a deadlock. */
 class FsLocksTest extends UnitTest {
 
