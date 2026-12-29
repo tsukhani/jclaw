@@ -117,7 +117,8 @@ final class SubagentAttachments {
             }
             message.discardFiles();
             return new Staged(ChildMessage.of(task),
-                    "Error: attachment '" + file + "' cannot be delivered: " + refusal + "." + NOT_STARTED);
+                    "Error: attachment '" + file + "' cannot be delivered: " + refusal
+                            + (refusal.endsWith(".") ? "" : ".") + NOT_STARTED);
         }
         return new Staged(files.isEmpty() ? ChildMessage.of(task) : message, null);
     }

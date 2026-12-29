@@ -434,7 +434,7 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
             Files.createLink(workspace().resolve(stored), outside);
 
             assertRefused(upload.uuid, "reading it failed: Path '" + stored
-                    + "' is a hardlink (nlink=2); rejected to prevent cross-sandbox inode aliasing.", NO_FILE_TOOLS);
+                    + "' is a hardlink (nlink=2); rejected to prevent cross-sandbox inode aliasing", NO_FILE_TOOLS);
         } finally {
             Files.delete(outside);
         }
