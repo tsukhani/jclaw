@@ -59,7 +59,7 @@ public final class TikaHolder {
      */
     private static final List<String> STRUCTURE_LOSING_PARSERS = List.of("org.apache.tika.parser.json.JsonParser");
 
-    public static final AutoDetectParser PARSER = parser(
+    public static final AutoDetectParser PARSER = withTesseractIn(
             Play.configuration == null ? null : Play.configuration.getProperty(OCR_PATH_KEY));
 
     /** Built from PARSER — a bare {@code new Tika()} would walk the parser registry again. */
@@ -68,17 +68,17 @@ public final class TikaHolder {
     private TikaHolder() {}
 
     /**
-     * A parser whose OCR runs the tesseract in {@code tesseractFolder}, or the one on PATH when that is blank or no
+     * A parser whose OCR runs the tesseract in {@code folder}, or the one on PATH when that is blank or no
      * folder. Tika looks for the program once, as the parser is built, and runs it from the parser's own configuration
      * alone: a folder named in a {@link ParseContext} changes neither (JF-1679).
      */
-    public static AutoDetectParser parser(@Nullable String tesseractFolder) {
+    public static AutoDetectParser withTesseractIn(@Nullable String folder) {
         var parsers = new DefaultParser(MediaTypeRegistry.getDefaultRegistry(), new ServiceLoader(), excludedParsers());
-        if (tesseractFolder != null && !tesseractFolder.isBlank()) useTesseractIn(tesseractFolder.trim(), parsers);
+        if (folder != null && !folder.isBlank()) pointOcrAt(folder.trim(), parsers);
         return new EnglishDatesParser(parsers);
     }
 
-    private static void useTesseractIn(String folder, DefaultParser parsers) {
+    private static void pointOcrAt(String folder, DefaultParser parsers) {
         // Checked first: Tika refuses a path that is no folder only after it has taken it, and would run OCR from there.
         if (!new File(folder).isDirectory()) {
             Logger.warn("OCR: %s=%s is not a folder; looking for tesseract on the PATH instead", OCR_PATH_KEY, folder);

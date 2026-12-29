@@ -167,10 +167,10 @@ class DocumentsToolTest extends TransactionalUnitTest {
         ImageIO.write(renderTextPng("STOP", 400, 200), "png", picture.toFile());
 
         assertEquals("read by the configured one",
-                DocumentsTool.readDocument(picture, TikaHolder.parser(folder.toString())).strip());
+                DocumentsTool.readDocument(picture, TikaHolder.withTesseractIn(folder.toString())).strip());
 
         var empty = Files.createDirectory(tmp.resolve("no-tesseract-here"));
-        assertTrue(DocumentsTool.readDocument(picture, TikaHolder.parser(empty.toString()))
+        assertTrue(DocumentsTool.readDocument(picture, TikaHolder.withTesseractIn(empty.toString()))
                 .startsWith("(Document parsed but contained no extractable text: sign.png)"));
     }
 
@@ -178,10 +178,10 @@ class DocumentsToolTest extends TransactionalUnitTest {
     void aTesseractFolderThatIsNoneLeavesOcrToThePath() throws Exception {
         var picture = tmp.resolve("sign.png");
         ImageIO.write(renderTextPng("STOP", 400, 200), "png", picture.toFile());
-        var onPath = DocumentsTool.readDocument(picture, TikaHolder.parser(null));
+        var onPath = DocumentsTool.readDocument(picture, TikaHolder.withTesseractIn(null));
 
-        assertEquals(onPath, DocumentsTool.readDocument(picture, TikaHolder.parser(tmp.resolve("missing").toString())));
-        assertEquals(onPath, DocumentsTool.readDocument(picture, TikaHolder.parser(" ")));
+        assertEquals(onPath, DocumentsTool.readDocument(picture, TikaHolder.withTesseractIn(tmp.resolve("missing").toString())));
+        assertEquals(onPath, DocumentsTool.readDocument(picture, TikaHolder.withTesseractIn(" ")));
     }
 
     @Test
