@@ -23,8 +23,8 @@
   },
   "dependencies": {
     "3dmol": "^3.0.0",
-    "@fontsource-variable/inter": "^5.3.0",
-    "@fontsource/caveat": "^5.3.0",
+    "@fontsource-variable/inter": "^6.0.0",
+    "@fontsource/caveat": "^6.0.0",
     "@heroicons/vue": "^2.2.0",
     "@lucide/vue": "^1.25.0",
     "@tanstack/vue-table": "^9.2.4",
