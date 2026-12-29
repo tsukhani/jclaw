@@ -12,6 +12,13 @@ export interface UseSentPromptsDeps {
   autoResize: () => void
 }
 
+/** From the first line, up puts the caret at the start on macOS and nowhere elsewhere, where no press would get past it. */
+function toStartFromFirstLine(el: HTMLTextAreaElement, caret: number) {
+  setTimeout(() => {
+    if (el.selectionStart === caret && el.selectionEnd === caret) el.setSelectionRange(0, 0)
+  })
+}
+
 /**
  * The messages sent in the open conversation, brought back into the message box (JF-1740): by the up and down arrow
  * keys, as a shell's history is, and from the `/history` list. A message sent more than once is held once, where it was
@@ -139,13 +146,6 @@ export function useSentPrompts(deps: UseSentPromptsDeps) {
       event.preventDefault()
       steps = steps.then(newer)
     }
-  }
-
-  /** From the first line, up puts the caret at the start on macOS and nowhere elsewhere, where no press would get past it. */
-  function toStartFromFirstLine(el: HTMLTextAreaElement, caret: number) {
-    setTimeout(() => {
-      if (el.selectionStart === caret && el.selectionEnd === caret) el.setSelectionRange(0, 0)
-    })
   }
 
   return { prompts, loading, onArrow, recalled }
