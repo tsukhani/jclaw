@@ -737,7 +737,7 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
             }
             assertEquals(1, report.cases());
             var sections = report.coverage().sections();
-            assertEquals(new CoverageReport.Labelled(1, 0), sections.labelled());
+            assertEquals(new CoverageReport.Labeled(1, 0), sections.labelled());
             assertEquals(List.of(new CoverageReport.QuestionCount("q01", null, 1, null)), sections.questions());
             assertEquals(1, sections.notRepresentable().byKind().get("instruction"));
             var confusions = report.coverage().confusions();

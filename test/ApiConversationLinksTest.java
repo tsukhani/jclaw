@@ -147,7 +147,7 @@ class ApiConversationLinksTest extends FunctionalTest {
     // ── groups ────────────────────────────────────────────────────────
 
     @Test
-    void aBToCAndAToBMakeOneGroupLabelledByItsOldestMemberWithMembersNewestFirst() {
+    void aBToCAndAToBMakeOneGroupLabeledByItsOldestMemberWithMembersNewestFirst() {
         login();
         long[] ids = Tx.run(() -> {
             var agent = newAgent("links-chain");

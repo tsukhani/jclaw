@@ -62,11 +62,11 @@ public final class CoverageReport {
     public record Share(int count, @Nullable Double share) {}
 
     /** Labeled cases counted, and those left out for lacking the three coverage fields. */
-    public record Labelled(int counted, int lackingFields) {}
+    public record Labeled(int counted, int lackingFields) {}
 
     /** {@code questions} is null when there is no question file. */
     public record Sections(@Nullable List<QuestionCount> questions, Grid grid, Kinds notRepresentable, Kinds numbers,
-                           Share backReference, Map<String, Share> strata, Labelled labelled) {}
+                           Share backReference, Map<String, Share> strata, Labeled labelled) {}
 
     /** One model's gold Project, System and Artifact spans against what its typing stage chose. */
     public record Confusion(String model, Map<String, Map<String, Integer>> rows) {}
@@ -83,7 +83,7 @@ public final class CoverageReport {
                 kinds(counted, CompetencyQuestions.NOT_REPRESENTABLE, h -> coverage(h).notRepresentable()),
                 kinds(counted, CompetencyQuestions.NUMBER_KINDS, h -> coverage(h).numbers()),
                 share(count(counted, h -> coverage(h).backReference()), n), strata(counted),
-                new Labelled(n, cases.size() - n));
+                new Labeled(n, cases.size() - n));
     }
 
     /**

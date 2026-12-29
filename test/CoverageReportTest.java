@@ -174,7 +174,7 @@ class CoverageReportTest extends UnitTest {
         assertEquals(0.5, numbers.share());
 
         assertEquals(new CoverageReport.Share(1, 0.25), s.backReference());
-        assertEquals(new CoverageReport.Labelled(4, 1), s.labelled());
+        assertEquals(new CoverageReport.Labeled(4, 1), s.labelled());
     }
 
     @Test
@@ -218,7 +218,7 @@ class CoverageReportTest extends UnitTest {
     void noCountedCaseCountsZeroAndSharesNothing() {
         var s = CoverageReport.sections(List.of(C4), null, SCHEMA);
         assertNull(s.questions());
-        assertEquals(new CoverageReport.Labelled(0, 1), s.labelled());
+        assertEquals(new CoverageReport.Labeled(0, 1), s.labelled());
         assertEquals(0, s.grid().covered());
         assertTrue(s.grid().cells().stream().allMatch(c -> c.memories() == 0 && c.questions().isEmpty()));
         assertEquals(0, s.notRepresentable().any());
