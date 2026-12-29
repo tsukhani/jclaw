@@ -19,6 +19,8 @@ export interface CompletionOption {
   label?: string
   /** Secondary row text — a command's description, a prompt's category. */
   detail?: string
+  /** The label is running text: it takes the row and is cut to its width, with the detail at the row's end. */
+  prose?: boolean
   /** A status row ("Loading…", "No matches"): shown, never accepted. */
   disabled?: boolean
 }

@@ -14,6 +14,14 @@ To start over, click **New conversation**, the pencil icon below the message box
 
 Type `/` to see the built-in commands. See [Slash Commands](/guide#slash-commands).
 
+### Send a message again {#send-again}
+
+Press <kbd>↑</kbd> in an empty message box to bring back the last message you sent in this conversation. Press it again for the one before. <kbd>↓</kbd> goes the other way, and ends with what you had typed.
+
+If the box already holds text, <kbd>↑</kbd> moves the cursor first. From the start of the text, it brings back your messages.
+
+To search your messages, type `/history` and a space. See [Find an earlier message with /history](/guide#slash-commands-history).
+
 ### When a notice shows above the chat {#notices}
 
 | Notice | What it means | What to do |

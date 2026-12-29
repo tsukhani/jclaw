@@ -28,6 +28,7 @@ The commands also work on Telegram, Slack and WhatsApp. **On Slack, type `!` ins
 | `/side` | Starts a side conversation next to this one. Web chat only. |
 | `/subagent` | Lists, checks or stops the subagents of this conversation. |
 | `/prompt` | Finds a saved prompt from your [Prompts](/guide#prompts). |
+| `/history` | Finds a message you sent in this conversation. Web chat only. |
 
 On Telegram, `/start` opens a new conversation, and the agent introduces itself.
 
@@ -95,6 +96,16 @@ Nothing comes back until you press **Include**. That sends its latest answer to 
 
 It works only in conversations that began in web chat. Service agents take neither `/btw` nor `/side`.
 
+## Find an earlier message with /history {#history}
+
+Type `/history` and a space in web chat. A list shows the messages you sent in this conversation, the newest first, up to 100. A message you sent more than once shows once.
+
+Type some words to search the messages. Each one must hold every word you type. Pick a message, and its text goes into the message box. Change it if you want, then send it.
+
+The list also holds your messages that are still waiting. It leaves out commands and messages with only files.
+
+To step through the same messages without a list, use the <kbd>↑</kbd> key. See [Send a message again](/guide#chat-send-again).
+
 ## Check on subagents {#subagent}
 
 `/subagent` lists the subagent runs of this conversation, with their numbers. Then use a number:
@@ -117,7 +128,7 @@ In web chat, you can use them all. On a channel, some answer only the owner. Eve
 | `/subagent`, `/prompt`, `/btw` | Owner only |
 | `/model` with a new model or `reset`, `/interrupt on`, `/interrupt off` | Owner only |
 | `/new`, `/reset`, `/compact`, `/think` | Everyone, but only the owner in a Telegram or WhatsApp group |
-| `/side` | Nobody. It works only in web chat. |
+| `/side`, `/history` | Nobody. They work only in web chat. |
 | All others | Everyone |
 
 The owner is the person whose user id or phone number is saved on the [channel](/guide#channels) connection.

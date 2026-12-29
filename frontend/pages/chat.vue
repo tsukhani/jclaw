@@ -1254,6 +1254,9 @@ const {
   prompts,
   promptsLoading,
   loadPrompts,
+  conversationId: selectedConvoId,
+  messages,
+  timezone: queueTimezone,
   chatInput,
   subagentTranscript,
   isEmptyChat,
@@ -1967,13 +1970,14 @@ function exportConversation() {
                  separate label — the provider/model id is the whole row). -->
               <span
                 v-if="!opt.disabled"
-                class="font-mono"
+                :class="opt.prose ? 'flex-1 truncate' : 'font-mono'"
               >{{ opt.label ?? opt.value }}</span>
               <!-- Description truncates rather than wrapping: a wrapped row would
                  shift every row below it as the filter narrows. -->
               <span
                 v-if="opt.detail"
-                class="text-fg-muted truncate"
+                class="text-fg-muted"
+                :class="opt.prose ? 'shrink-0' : 'truncate'"
               >{{ opt.detail }}</span>
             </button>
           </div>

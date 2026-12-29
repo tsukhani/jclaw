@@ -3,8 +3,10 @@ import { useComposerCompleter, type CompletionOption } from '~/composables/useCo
 import { modelCompletionSource } from '~/composables/modelCompletionSource'
 import { slashCommandSource } from '~/composables/slashCommandSource'
 import { promptCompletionSource } from '~/composables/promptCompletionSource'
+import { historyCompletionSource } from '~/composables/historyCompletionSource'
+import { useSentPrompts } from '~/composables/useSentPrompts'
 import type { Provider } from '~/composables/useProviders'
-import type { Prompt, SlashCommand } from '~/types/api'
+import type { Message, Prompt, SlashCommand } from '~/types/api'
 
 /**
  * Composer-local interaction logic (JCLAW-690 stage 5c; behaviour extracted
@@ -27,6 +29,11 @@ export interface UseChatComposerDeps {
   promptsLoading: Ref<boolean>
   /** Idempotent; fired on first entry into /prompt context, not on page load. */
   loadPrompts: () => void
+  /** The conversation whose sent messages the arrow keys and /history bring back; null in a new chat. */
+  conversationId: Readonly<Ref<number | null>>
+  messages: Readonly<Ref<Message[]>>
+  /** The zone Settings shows times in; null until the server says. */
+  timezone: Ref<string | null>
   chatInput: Ref<HTMLTextAreaElement | null>
   subagentTranscript: Ref<{ agentId: number, agentName: string } | null>
   isEmptyChat: Ref<boolean>
@@ -49,12 +56,14 @@ export interface UseChatComposer {
 export function useChatComposer(deps: UseChatComposerDeps): UseChatComposer {
   const {
     input, providers, slashCommands, prompts, promptsLoading, loadPrompts,
-    chatInput, subagentTranscript, isEmptyChat, addAttachments, sendMessage,
+    conversationId, messages, timezone, chatInput, subagentTranscript, isEmptyChat, addAttachments, sendMessage,
   } = deps
 
   // Owned here (only the FLIP watcher below reads it); the page binds it via
   // ref="composerEl" on the composer wrapper div.
   const composerEl = ref<HTMLElement | null>(null)
+
+  const history = useSentPrompts({ input, chatInput, conversationId, messages, slashCommands, autoResize })
 
   /**
    * Composer typeahead (JCLAW-1071). One popup fed by ordered sources: the "/"
@@ -70,23 +79,32 @@ export function useChatComposer(deps: UseChatComposerDeps): UseChatComposer {
     slashCommandSource(slashCommands),
     modelCompletionSource(providers),
     promptCompletionSource({ prompts, loading: promptsLoading, ensureLoaded: loadPrompts }),
+    historyCompletionSource({ prompts: history.prompts, loading: history.loading, timezone }),
   ])
 
   watch(input, (text) => {
     completer.update(text)
+    // A message brought back that reads like a command would open the menu, which takes the arrow keys.
+    if (history.recalled()) completer.close()
   })
 
-  // The prompt library resolves after the keystroke that opened the picker, and
-  // the completer only recomputes on input — without this the popup sits on its
-  // "Loading prompts…" snapshot until the user happens to type again.
-  watch([prompts, promptsLoading], () => {
+  // The history runs to 100 rows, more than the popup shows.
+  watch(completer.highlightedIndex, () => {
+    void nextTick(() => composerEl.value?.querySelector('[role="option"][aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }))
+  })
+
+  // The prompt library and the history resolve after the keystroke that opened the
+  // picker, and the completer only recomputes on input — without this the popup sits
+  // on its "Loading prompts…" snapshot until the user happens to type again.
+  watch([prompts, promptsLoading, history.prompts, history.loading], () => {
     completer.refresh()
   })
 
   function onInputKeydown(event: KeyboardEvent) {
-    // Only steal keys while the popup is open — when it's closed, the textarea
-    // behaves exactly as before (Enter sends, everything else is text input).
-    if (!completer.open.value) return
+    if (!completer.open.value) {
+      history.onArrow(event)
+      return
+    }
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       completer.moveHighlight('down')

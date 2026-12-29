@@ -44,6 +44,7 @@ import services.ConversationTurnStream;
 import services.EventLogger;
 import services.InterruptedRequests;
 import services.ModelOverrideResolver;
+import services.SentPrompts;
 import services.SideThreads;
 import services.TimezoneResolver;
 import services.Tx;
@@ -911,6 +912,19 @@ public class ApiConversationsController extends Controller {
         var asked = request.headers.get("if-none-match");
         if (asked != null && names(asked.value(), version)) notModified();
         renderJSON(gson.toJson(ConversationOutline.of(conversation)));
+    }
+
+    /** GET /api/conversations/{id}/prompts — what the operator sent here, for the chat's message box to bring back. */
+    @ApiResponse(responseCode = "200",
+            content = @Content(array = @ArraySchema(schema = @Schema(implementation = SentPrompts.SentPrompt.class))))
+    @Operation(summary = "List the newest 100 messages the operator sent in a conversation, whole, the newest first and "
+            + "those still waiting in its queue included")
+    @AgentAccess(value = OPERATOR_ONLY,
+            reason = "the history behind the chat's message box; an agent reads the rows themselves from /messages")
+    public static void getSentPrompts(Long id) {
+        Conversation conversation = requireConversation(id);
+        response.setHeader("Cache-Control", "no-store");
+        renderJSON(gson.toJson(SentPrompts.of(conversation)));
     }
 
     /** Whether an {@code If-None-Match} list names {@code tag}, compared weakly as RFC 9110 has it. */

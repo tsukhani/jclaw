@@ -2016,6 +2016,7 @@ describe('Chat page — completion popup rendering', () => {
     { literal: '/model', name: 'model', description: 'Show current model and its capabilities' },
     { literal: '/prompt', name: 'prompt', description: 'Use a saved prompt from your library' },
   ]
+  const CONVERSATION = 1740
 
   function setupCompleterApi() {
     setupBaseChatApi()
@@ -2098,6 +2099,46 @@ describe('Chat page — completion popup rendering', () => {
     expect(rows).toEqual([['No matching prompts']])
     expect(popup.find('[role="option"]').attributes('disabled')).toBeDefined()
     expect(component.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+  })
+
+  /** The page on a conversation where two messages were sent, the newest one of two lines. */
+  async function mountWithHistory() {
+    setupCompleterApi()
+    registerEndpoint(`/api/conversations/${CONVERSATION}/messages`, () => [])
+    registerEndpoint(`/api/conversations/${CONVERSATION}/prompts`, () => [
+      { text: 'Rotate the token\nand restart the webhook', sentAt: '2024-03-05T01:00:00Z' },
+      { text: 'Why does the webhook 404?', sentAt: '2024-03-04T01:00:00Z' },
+    ])
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+    await (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(CONVERSATION)
+    await flushPromises()
+    return { component, textarea: component.find<HTMLTextAreaElement>('#chat-message-input') }
+  }
+
+  it('lists the messages sent in the open conversation for /history, and puts the clicked one in the box', async () => {
+    const { component, textarea } = await mountWithHistory()
+    await textarea.setValue('/history webhook')
+    const popup = () => component.find('[data-testid="composer-completer"]')
+    await vi.waitFor(() => expect(popup().findAll('[role="option"]').map(r => r.findAll('span').map(s => s.text()))).toEqual([
+      ['and restart the webhook', '5 Mar 2024'],
+      ['Why does the webhook 404?', '4 Mar 2024'],
+    ]))
+    expect(popup().attributes('aria-label')).toBe('Messages sent in this conversation')
+
+    await popup().findAll('[role="option"]')[0]!.trigger('mousedown')
+    expect(textarea.element.value).toBe('Rotate the token\nand restart the webhook')
+    expect(popup().exists()).toBe(false)
+  })
+
+  it('brings back the messages sent in the open conversation with the arrow keys', async () => {
+    const { textarea } = await mountWithHistory()
+    await textarea.trigger('keydown', { key: 'ArrowUp' })
+    await vi.waitFor(() => expect(textarea.element.value).toBe('Rotate the token\nand restart the webhook'))
+    await textarea.trigger('keydown', { key: 'ArrowUp' })
+    await vi.waitFor(() => expect(textarea.element.value).toBe('Why does the webhook 404?'))
+    await textarea.trigger('keydown', { key: 'ArrowDown' })
+    await vi.waitFor(() => expect(textarea.element.value).toBe('Rotate the token\nand restart the webhook'))
   })
 
   it('does not open for ordinary text containing a slash', async () => {

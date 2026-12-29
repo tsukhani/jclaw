@@ -64,7 +64,7 @@ class ApiSlashCommandsControllerTest extends FunctionalTest {
         body.forEach(e -> literals.add(e.getAsJsonObject().get("literal").getAsString()));
 
         assertEquals(List.of("/new", "/reset", "/compact", "/help", "/model", "/think", "/usage", "/stop",
-                "/queue", "/interrupt", "/btw", "/side", "/subagent", "/prompt"), literals);
+                "/queue", "/interrupt", "/btw", "/side", "/subagent", "/prompt", "/history"), literals);
         assertEquals(JsonParser.parseString(
                         "{\"literal\":\"/queue\",\"name\":\"queue\",\"description\":\"Show or clear your waiting messages\"}"),
                 body.get(literals.indexOf("/queue")));

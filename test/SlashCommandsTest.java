@@ -1360,7 +1360,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
     @Test
     void theTelegramMenuListsEveryCommandInOrderQueueAmongThem() {
         assertEquals(List.of("new", "reset", "compact", "help", "model", "think", "usage", "stop", "queue",
-                        "interrupt", "btw", "side", "subagent", "prompt"),
+                        "interrupt", "btw", "side", "subagent", "prompt", "history"),
                 TelegramCommandsRegistrationJob.toBotCommands().stream()
                         .map(BotCommand::getCommand).toList());
     }
@@ -1392,6 +1392,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
                 • !side — Start a side conversation in web chat
                 • !subagent — Inspect, kill, or read transcripts of subagent runs
                 • !prompt — Use a saved prompt from your library
+                • !history — Find a message you sent in this conversation, in web chat
                 """, Commands.helpTextFor("slack"));
     }
 
@@ -2336,6 +2337,22 @@ class SlashCommandsTest extends TransactionalUnitTest {
         return JPA.em()
                 .createQuery("SELECT c.readOutsideContent FROM Conversation c WHERE c.id = :id", Boolean.class)
                 .setParameter("id", conversationId).getSingleResult();
+    }
+
+    @Test
+    void historySaysItWorksInWebChatAndSavesNothing() {
+        // JF-1740: the chat's message box lists the messages itself, so only another channel gets this answer.
+        for (var channel : List.of("telegram", "slack", "whatsapp")) {
+            var conversation = ConversationService.create(agent, channel, "peer-history-" + channel);
+
+            var result = Commands.execute(Commands.parse("/history webhook").orElseThrow(), agent, channel,
+                    conversation.peerId, conversation, "webhook", false);
+
+            assertEquals("`/history` works in web chat. Type it in the message box there to find a message you sent in "
+                    + "that conversation.", result.responseText());
+            assertFalse(result.saved());
+            assertEquals(0, Message.count("conversation = ?1", conversation));
+        }
     }
 
     @Test

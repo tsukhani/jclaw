@@ -692,6 +692,13 @@ export interface ConversationOutline {
   unavailable: OutlineUnavailable | null
 }
 
+/** `GET /api/conversations/{id}/prompts` (SentPrompts.SentPrompt): a message the operator sent, whole, the newest first. */
+export interface SentPrompt {
+  text: string
+  /** For one that waited in the queue, before it ran. */
+  sentAt: string
+}
+
 /** A single message within a conversation. */
 export interface Message {
   /** Server-assigned id. Absent on optimistic/streaming placeholders until the backend persists the row. */

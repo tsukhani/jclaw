@@ -146,7 +146,8 @@ public final class Commands {
         // Deliberately channel-neutral: the web composer inserts the text for
         // editing, every other channel replies with it to copy — a bot cannot
         // prefill a message box on Telegram or Slack (JCLAW-1073).
-        PROMPT("/prompt", "Use a saved prompt from your library");
+        PROMPT("/prompt", "Use a saved prompt from your library"),
+        HISTORY("/history", "Find a message you sent in this conversation, in web chat");
 
         public final String literal;
         public final String shortDescription;
@@ -175,7 +176,8 @@ public final class Commands {
             • /btw — ask a side question; the answer is not saved to the conversation (/btw your-question)
             • /side — start a side conversation beside this one, in web chat (/side your-prompt)
             • /subagent — inspect, kill, or read transcripts (list, info ID, log ID, kill ID, history ID)
-            • /prompt — use a saved prompt from your library (/prompt search-words)""";
+            • /prompt — use a saved prompt from your library (/prompt search-words)
+            • /history — find a message you sent in this conversation, in web chat (/history search-words)""";
 
     /**
      * Canned response for {@link Command#NEW}. The leading {@code >} line
@@ -197,6 +199,9 @@ public final class Commands {
             I no longer remember our earlier exchange in this conversation.""";
 
     private static final String NO_SUBAGENT_RUNS = "No subagent runs in this conversation.";
+
+    public static final String HISTORY_WEB_ONLY = "`/history` works in web chat. Type it in the message box there to "
+            + "find a message you sent in that conversation.";
 
     /** {@code /stop}'s reply when the conversation runs no turn. */
     public static final String NOTHING_TO_STOP = "Nothing to stop.";
@@ -501,6 +506,8 @@ public final class Commands {
             case SIDE -> executeSide(agent, channelType, peerId, current, args);
             case SUBAGENT -> executeSubagent(agent, channelType, current, args);
             case PROMPT -> executePrompt(agent, channelType, current, args);
+            // Chat's message box answers /history itself, with a list to pick from, so only another channel gets here.
+            case HISTORY -> new Result(current, HISTORY_WEB_ONLY, cmd);
         };
     }
 
@@ -605,7 +612,7 @@ public final class Commands {
             case SUBAGENT, PROMPT, BTW, SIDE -> true;
             case MODEL -> args != null && !args.isBlank() && !args.equalsIgnoreCase("status");
             case INTERRUPT -> args != null && !args.isBlank();
-            case NEW, RESET, COMPACT, HELP, THINK, USAGE, STOP, QUEUE -> false;
+            case NEW, RESET, COMPACT, HELP, THINK, USAGE, STOP, QUEUE, HISTORY -> false;
         };
     }
 
@@ -618,7 +625,7 @@ public final class Commands {
         return switch (cmd) {
             case NEW, RESET, COMPACT, THINK -> (ChannelType.TELEGRAM.value.equals(channelType)
                     || ChannelType.WHATSAPP.value.equals(channelType)) && isGroupChat(channelType, peerId);
-            case HELP, USAGE, MODEL, STOP, QUEUE, INTERRUPT, BTW, SIDE, SUBAGENT, PROMPT -> false;
+            case HELP, USAGE, MODEL, STOP, QUEUE, INTERRUPT, BTW, SIDE, SUBAGENT, PROMPT, HISTORY -> false;
         };
     }
 
