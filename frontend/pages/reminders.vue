@@ -457,7 +457,7 @@ const statusColors: Record<string, string> = {
          so the rows read consistently with the rest of the app. -->
     <section
       v-else-if="view === 'table' && !listError"
-      class="bg-surface-elevated border border-border overflow-x-auto"
+      class="@container bg-surface-elevated border border-border overflow-x-auto"
     >
       <table class="w-full text-sm">
         <thead>
@@ -595,21 +595,24 @@ const statusColors: Record<string, string> = {
                 :colspan="reminderColspan"
                 class="px-4 py-3"
               >
-                <p
-                  v-if="r.undeliveredReason"
-                  class="mb-2 max-w-3xl break-words text-sm text-red-700 dark:text-red-400"
-                >
-                  Not delivered: {{ r.undeliveredReason }}
-                </p>
-                <!-- Linkify-only render (NOT markdown): the reminder text is
-                     shown verbatim, but bare http(s) URLs become clickable
-                     anchors. -->
-                <!-- eslint-disable vue/no-v-html -- linkify() HTML-escapes then DOMPurify-sanitizes -->
-                <div
-                  class="reminder-body max-w-3xl whitespace-pre-wrap break-words text-sm text-fg-primary"
-                  v-html="linkify(reminderBody(r))"
-                />
-                <!-- eslint-enable vue/no-v-html -->
+                <!-- As wide as the part of the table in view, which scrolls sideways on a phone. -->
+                <div class="sticky left-4 w-[calc(100cqw-2rem)] max-w-3xl">
+                  <p
+                    v-if="r.undeliveredReason"
+                    class="mb-2 break-words text-sm text-red-700 dark:text-red-400"
+                  >
+                    Not delivered: {{ r.undeliveredReason }}
+                  </p>
+                  <!-- Linkify-only render (NOT markdown): the reminder text is
+                       shown verbatim, but bare http(s) URLs become clickable
+                       anchors. -->
+                  <!-- eslint-disable vue/no-v-html -- linkify() HTML-escapes then DOMPurify-sanitizes -->
+                  <div
+                    class="reminder-body whitespace-pre-wrap break-words text-sm text-fg-primary"
+                    v-html="linkify(reminderBody(r))"
+                  />
+                  <!-- eslint-enable vue/no-v-html -->
+                </div>
               </td>
             </tr>
           </template>
