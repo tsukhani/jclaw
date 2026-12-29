@@ -1,7 +1,12 @@
+import agents.ConversationSink;
+import agents.ParallelToolExecutor;
 import agents.SystemPromptAssembler;
 import agents.ToolContext;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.FunctionCall;
+import llm.LlmTypes.ToolCall;
 import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,10 +30,13 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -67,6 +75,7 @@ class AgentFoldersTest extends TransactionalUnitTest {
     @AfterEach
     void tearDown() throws IOException {
         ConfigService.delete(key(AGENT));
+        ConfigService.delete("shell.sandbox.homeReads");
         ShellSandboxDefaults.reset();
         deleteTree(HarnessSandbox.customAgentTempDir(AgentService.workspacePath(AGENT).toFile()));
         deleteTree(AgentService.workspacePath(AGENT));
@@ -149,6 +158,34 @@ class AgentFoldersTest extends TransactionalUnitTest {
 
         assertEquals(0, run(copy, "echo copy >> '%s'".formatted(site.resolve("notes.md"))).get("exitCode").getAsInt());
         assertEquals("one\ncopy\n", files(copy, "readFile", site.resolve("notes.md"), null));
+    }
+
+    /** JF-136: what a file there says may come from anyone, so an edit of the agent's own files after it waits. */
+    @Test
+    void aFileReadInAListedFolderCountsAsOutsideText() {
+        list(entry(site, "read"));
+        var chat = ConversationService.create(agent, "web", "operator");
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        var messages = new ArrayList<ChatMessage>();
+
+        ParallelToolExecutor.executeToolsParallel(List.of(new ToolCall("c1", "function",
+                        new FunctionCall("filesystem", file("readFile", site.resolve("notes.md"), null)))),
+                agent, chat.id, messages, null, null, null, new AtomicBoolean(false), new ConversationSink(chat), null);
+
+        assertEquals("one\n", messages.getLast().content());
+        assertTrue(ConversationService.hasReadOutsideContent(chat.id));
+    }
+
+    /** {@code shell.sandbox.homeReads} opens a folder to every custom agent for reading only. */
+    @Test
+    void aFolderToChangeInsideOneOpenToEveryAgentIsChanged() throws IOException {
+        assumeWorkingSandbox();
+        ConfigService.set("shell.sandbox.homeReads", base.toString());
+        list(entry(site, "change"));
+
+        assertEquals("one\ntwo", stdout(run(agent, "echo two >> '%1$s'; cat '%1$s'".formatted(site.resolve("notes.md")))));
+        assertNotEquals(0, run(agent, "echo no > '%s'".formatted(base.resolve("no.md"))).get("exitCode").getAsInt());
     }
 
     // --- When it does not count ---
@@ -331,6 +368,18 @@ class AgentFoldersTest extends TransactionalUnitTest {
         assertEquals(List.of("--bind", own, own,
                 "--ro-bind-try", base.toString(), base.toString(),
                 "--bind-try", site.toString(), site.toString()), argv.subList(at, at + 9));
+    }
+
+    @Test
+    void linuxArgvBindsAFolderToChangeOverTheOneOpenToEveryAgent() {
+        var argv = HarnessSandbox.customAgentLinuxArgv(List.of("true"), AgentService.workspacePath(AGENT).toFile(),
+                List.of(base.toString()), List.of(new AgentFolders.Folder(site, true)), "/home/op",
+                new HarnessSandbox.LinuxLimits(List.of(), false, false, List.of(), HarnessSandbox.LinuxPids.OWN,
+                        HarnessSandbox.ProgramLock.NONE));
+
+        var everyAgents = Collections.lastIndexOfSubList(argv, List.of("--ro-bind-try", base.toString(), base.toString()));
+        var changed = Collections.indexOfSubList(argv, List.of("--bind-try", site.toString(), site.toString()));
+        assertTrue(everyAgents >= 0 && everyAgents < changed, argv.toString());
     }
 
     /** What an MCP server outside the fence starts is locked on Linux by a bind, which only a folder a run writes in needs. */

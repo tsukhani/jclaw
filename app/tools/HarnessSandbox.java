@@ -4800,12 +4800,18 @@ public final class HarnessSandbox {
         var reopened = new ArrayList<String>();
         // rebind the write root read-write over the read-only root
         addBind(out, reopened, "--bind", writeRoot.real(), hidden);
+        var opened = allowances.opened(writeRoot, hidden);
+        // An allowance that holds one of the agent's folders goes in first, or it would cover that folder read-only.
+        var holding = opened.stream()
+                .filter(a -> allowances.folders().stream().anyMatch(f -> f.path().startsWith(a.real()))).toList();
+        for (var a : holding) addBind(out, reopened, "--ro-bind-try", a.real(), hidden);
         // Ahead of the pins, some of which lie in one: a bind of the folder after them would cover them.
         for (var f : allowances.folders()) addBind(out, reopened, f.change() ? "--bind-try" : "--ro-bind-try", f.path(), hidden);
         var afterWriteRoot = SandboxHiddenRoots.beneath(writeRoot.real(), hidden) != null ? reopened : out;
         for (var pin : lock.pinned()) afterWriteRoot.addAll(programPin(pin, lock));
-        var opened = allowances.opened(writeRoot, hidden);
-        for (var a : opened) addBind(out, reopened, "--ro-bind-try", a.real(), hidden);
+        for (var a : opened) {
+            if (!holding.contains(a)) addBind(out, reopened, "--ro-bind-try", a.real(), hidden);
+        }
         for (var root : hidden) {
             out.add("--tmpfs");
             out.add(root.toString());
@@ -4823,8 +4829,9 @@ public final class HarnessSandbox {
      * The part of {@code lock} a run {@link #linuxArgv} confines to {@code writeRoot} could change, and so binds (JF-791):
      * the paths at or inside the write root, or a folder the operator lets it change ({@link AgentFolders}), the only ones
      * it writes on the host, and each folder there it pins but these themselves, already mount points, unless one is
-     * sealed. A locked write root stays locked, and the run then cannot write its own output file (JF-1332). Left out, as {@link MainFence#withPrograms} leaves out a fence's own: a
-     * path at, in or holding a hidden folder inside the write root, whose tmpfs a bind from the host would undo; a path
+     * sealed. A locked write root stays locked, and the run then cannot write its own output file (JF-1332). Left out, as
+     * {@link MainFence#withPrograms} leaves out a fence's own: a path at, in or holding a hidden folder inside the write
+     * root, whose tmpfs a bind from the host would undo; a path
      * in a read-only allowance, already read-only; and all of it where the write root is hidden, held by a hidden folder
      * it is not bound back beneath. Public so a test can pin it on any host.
      */

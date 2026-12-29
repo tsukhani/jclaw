@@ -123,11 +123,6 @@ public final class ParallelToolExecutor {
         if (refused != null) {
             return ToolRegistry.ToolResult.text(refused);
         }
-        // JF-136: the model reads the whole conversation, so once outside text is in it, persona-file edits wait.
-        // Only noted here: this may be a call's own thread, whose write would wait on the row the turn holds.
-        if (conversationId != null && ToolRegistry.readsOutsideContent(rawName, rawArgs, agent)) {
-            ConversationService.noteReadOutsideContent(conversationId);
-        }
         // JCLAW-170: use the rich-output path so search-style tools can emit a
         // structured JSON payload alongside the LLM-visible text. Non-rich
         // tools fall through the default and return a text-only ToolResult.
@@ -136,7 +131,15 @@ public final class ParallelToolExecutor {
         // ToolContext, set on this tool's own VT.
         var scope = new ToolContext.Scope(conversationId, requestId, taskRunId, cancelled, turnCancel, toolCall.id(),
                 readOutsideBefore, offeredTools);
-        var result = ToolContext.withScope(scope, () -> ToolRegistry.executeRich(rawName, rawArgs, agent, offeredTools));
+        var result = ToolContext.withScope(scope, () -> {
+            // JF-136: the model reads the whole conversation, so once outside text is in it, persona-file edits wait.
+            // Only noted here: this may be a call's own thread, whose write would wait on the row the turn holds.
+            // Asked in the call's own scope: whose turn it is decides which files the call can read (JF-1684).
+            if (conversationId != null && ToolRegistry.readsOutsideContent(rawName, rawArgs, agent)) {
+                ConversationService.noteReadOutsideContent(conversationId);
+            }
+            return ToolRegistry.executeRich(rawName, rawArgs, agent, offeredTools);
+        });
         logResult(agent, displayName, result.text());
         return result;
     }

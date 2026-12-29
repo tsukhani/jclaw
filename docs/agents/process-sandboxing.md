@@ -247,7 +247,8 @@ workspace, the shared skills, the program, its Java or a `DENY_READ_HOME` secret
 refuses a link too, rather than follow it: an agent that may change the folder a link is in would choose what it is given
 next. For the same reason a run cannot replace a folder it may change: a mount point on Linux, `macStayInPlace` on macOS.
 On Linux the folders are bound, an outer one first, right after the write root and ahead of the program lock's pins, some
-of which lie in one, and `confinedLinuxLock` keeps the locks in a folder the run may change. They count on the operator's
+of which lie in one, and `confinedLinuxLock` keeps the locks in a folder the run may change. An allowance that holds one,
+such as a `shell.sandbox.homeReads` folder, goes in ahead of it, or it would cover that folder read-only. They count on the operator's
 own turn only (`DangerousActionGate.onOperatorsTurn`), `exec`'s included. Coding runs, stdio MCP servers and the
 `documents` tool do not take them.
 
