@@ -50,6 +50,7 @@ class JavaBesideTheInstallTest extends UnitTest {
 
     @BeforeEach
     void setUp() {
+        ShellSandboxDefaults.reset();
         checkout = Play.applicationPath;
         root = SandboxHiddenRoots.canonical(Path.of("/var/tmp")).resolve("jf1641-" + UUID.randomUUID());
         home = root.resolve("home");
@@ -61,6 +62,7 @@ class JavaBesideTheInstallTest extends UnitTest {
         Play.applicationPath = checkout;
         JavaRuntimeService.setEnvironmentForTest(null);
         ConfigService.delete(KEY);
+        ShellSandboxDefaults.reset();
         delete(root);
     }
 

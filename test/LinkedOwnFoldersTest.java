@@ -72,6 +72,7 @@ class LinkedOwnFoldersTest extends UnitTest {
 
     @BeforeEach
     void setUp() throws IOException {
+        ShellSandboxDefaults.reset();
         checkout = Play.applicationPath;
         framework = Play.frameworkPath;
         savedHome = System.getProperty("user.home");
@@ -110,6 +111,7 @@ class LinkedOwnFoldersTest extends UnitTest {
         putBack(KEPT_PATH_KEY, savedKept);
         SkillsPathFixture.restore();
         DatabaseService.backupsDirForTest = null;
+        ShellSandboxDefaults.reset();
         delete(root);
     }
 

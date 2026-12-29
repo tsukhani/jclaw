@@ -107,9 +107,11 @@ class DangerousActionGateTest extends UnitTest {
         DangerousActionGate.clearGrantsForTest();
         if (server != null) server.close();
         TelegramChannel.clearForTest(BOT_TOKEN);
-        // The next class in this JVM reads this key's default, as a self-edit request's wait does (JF-1378).
+        // The next class in this JVM reads this key's default, as a self-edit request's wait does (JF-1378), and sends
+        // an operator alert through the bot main is bound to, by then to the real Telegram (JF-1737).
         Tx.run(() -> {
             ConfigService.delete(DangerousActionGate.APPROVAL_TIMEOUT_KEY);
+            TelegramBinding.delete("telegramUserId = ?1", TG_USER);
             return null;
         });
         ConfigService.clearCache();

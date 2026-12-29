@@ -1,6 +1,8 @@
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -79,6 +81,12 @@ class InstallerJavaScriptTest extends UnitTest {
         public Path createTempDirectory(AnnotatedElementContext element, ExtensionContext extension) throws IOException {
             return Files.createTempDirectory(SandboxHiddenRoots.canonical(Path.of("/var/tmp")), "jclaw-installer-");
         }
+    }
+
+    @BeforeEach
+    @AfterEach
+    void sandboxAsShipped() {
+        ShellSandboxDefaults.reset();
     }
 
     @Test

@@ -70,6 +70,7 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         EventLogger.clear();
         ConfigService.clearCache();
+        ShellSandboxDefaults.reset();
         ProviderRegistry.refresh();
         new ToolRegistrationJob().doJob();
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
@@ -102,6 +103,7 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         System.setProperty("user.home", userHome);
         AcpCapabilityCatalog.clearLaunchCommandsForTest();
         for (var key : List.of(HarnessSandbox.ACP_SANDBOX_KEY, SubagentSpawnTool.ACP_WORKDIR_KEY)) ConfigService.set(key, "");
+        ShellSandboxDefaults.reset();
         EventLogger.clear();
         deleteTree(base.getParent());
     }

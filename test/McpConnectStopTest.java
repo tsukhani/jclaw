@@ -4,6 +4,7 @@ import mcp.McpConnectionManager;
 import models.Agent;
 import models.McpServer;
 import models.Message;
+import models.TelegramBinding;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -137,6 +138,8 @@ class McpConnectStopTest extends UnitTest {
             var found = Agent.findByName(Agent.MAIN_AGENT_NAME);
             return found != null ? found : AgentService.create(Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1");
         });
+        // With no bot the alert cannot be sent; a class before this one in the JVM may have bound main to one.
+        Tx.run(() -> TelegramBinding.delete("agent = ?1", main));
         var conversation = Tx.run(() -> ConversationService.create(main, "web", "admin"));
         var unbound = "telegram:" + System.nanoTime();
         ConfigService.set(OperatorAlerts.KEY, unbound);

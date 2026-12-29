@@ -92,6 +92,7 @@ class EvalCaptureShellTest extends UnitTest {
             else ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, policyBefore);
         });
         ProviderRegistry.refresh();
+        ShellSandboxDefaults.reset();
         ToolRegistryFixture.release();
     }
 
