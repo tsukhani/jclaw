@@ -379,6 +379,7 @@ app/services/discovery/OllamaDiscoveryStrategy.java | java:S1168 | OllamaDiscove
 app/services/discovery/OllamaDiscoveryStrategy.java | java:S1193 | OllamaDiscoveryStrategy.discover | 1
 app/services/evals/MemoryEvalGenerator.java | java:S112 | MemoryEvalGenerator.QuestionWriter.write | 1
 app/services/imagegen/ImageModelManager.java | java:S1181 | ImageModelManager.ensureAvailable | 1
+app/services/printing/PrinterDiscovery.java | java:S3077 | PrinterDiscovery.foundForTest | 1
 app/services/search/MessageSearch.java | java:S3077 | MessageSearch.repo | 1
 app/services/search/SearchIndexRebuild.java | java:S1181 | SearchIndexRebuild.rebuild | 1
 app/services/search/SearchIndexRebuild.java | java:S3077 | SearchIndexRebuild.Run.thread | 1
@@ -447,6 +448,7 @@ test/McpRedirectSavedHeadersTest.java | MustBeClosed | McpRedirectSavedHeadersTe
 test/McpStreamableHttpTransportTest.java | MustBeClosed | McpStreamableHttpTransportTest.newClient | 1
 test/ModelDiscoveryServiceTest.java | java:S125 | ModelDiscoveryServiceTest.parseModelsHandlesBareJsonArray | 1
 test/OpenAiCompatibleTranscriptionClientTest.java | unused | OpenAiCompatibleTranscriptionClientTest._UNUSED_IO_HOLDER | 1
+test/OutsideCallGuard.java | java:S1872 | OutsideCallGuard.beforeAll | 1
 test/PlaywrightToolTest.java | MustBeClosed | PlaywrightToolTest.newProxy | 1
 test/RenewedSecretCaptureTest.java | MustBeClosed | RenewedSecretCaptureTest.running | 3
 test/RenewedSecretCaptureTest.java | MustBeClosed | RenewedSecretCaptureTest.runningFor | 1

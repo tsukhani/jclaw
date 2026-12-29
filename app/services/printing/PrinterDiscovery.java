@@ -48,6 +48,7 @@ public final class PrinterDiscovery {
     static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(2);
 
     /** Set only by {@link #setFoundForTest}: what a browse finds in place of asking the network. */
+    @SuppressWarnings("java:S3077") // a list replaced whole, never changed in place
     private static volatile @Nullable List<DiscoveredPrinter> foundForTest;
 
     private PrinterDiscovery() {}

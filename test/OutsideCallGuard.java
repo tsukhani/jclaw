@@ -39,11 +39,11 @@ public final class OutsideCallGuard implements BeforeAllCallback, BeforeEachCall
         AfterAllCallback {
 
     /** Names reserved never to exist (RFC 2606), and text no host name can hold: neither is worth asking a server. */
-    private static final Pattern NO_SUCH_NAME = Pattern.compile("(?i).*\\.(test|invalid|example)\\.?|.*[^\\w.-].*");
+    private static final Pattern NO_SUCH_NAME = Pattern.compile("(?i)\\.(test|invalid|example)\\.?\\z|[^\\w.-]");
     /** The addresses reserved for documentation (RFC 5737, RFC 3849), which nothing answers at. */
     private static final Pattern NO_SUCH_ADDRESS =
             Pattern.compile("(192\\.0\\.2|198\\.51\\.100|203\\.0\\.113)\\..*|2001:db8:.*");
-    private static final Pattern IP_LITERAL = Pattern.compile("[\\d.]+|.*:.*");
+    private static final Pattern IP_LITERAL = Pattern.compile("[\\d.]+|[^:]*:.*");
 
     private static final Queue<String> CALLS = new ConcurrentLinkedQueue<>();
     private static volatile boolean allowed;
@@ -54,8 +54,8 @@ public final class OutsideCallGuard implements BeforeAllCallback, BeforeEachCall
     }
 
     @Override
+    @SuppressWarnings("java:S1872") // by name on purpose: Play's loader gives the test class its own copy of the annotation
     public void beforeAll(ExtensionContext context) {
-        // By name: the test class comes from Play's loader, whose copy of the annotation is not this class's.
         allowed = Arrays.stream(context.getRequiredTestClass().getAnnotations())
                 .anyMatch(a -> a.annotationType().getName().equals(ContactsOutsideHosts.class.getName()));
         moment = "in " + context.getDisplayName() + " outside its tests";
@@ -121,7 +121,7 @@ public final class OutsideCallGuard implements BeforeAllCallback, BeforeEachCall
                             || host.equalsIgnoreCase(configuration.lookupLocalHostName())) {
                         return system.lookupByName(host, policy);
                     }
-                    if (!NO_SUCH_NAME.matcher(host).matches()) refuse(host);
+                    if (!NO_SUCH_NAME.matcher(host).find()) refuse(host);
                     throw new UnknownHostException(host);
                 }
 
