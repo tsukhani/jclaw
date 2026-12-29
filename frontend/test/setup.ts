@@ -84,3 +84,12 @@ if (typeof globalThis.EventSource === 'undefined') {
   }
   globalThis.EventSource = EventSourceStub as unknown as typeof EventSource
 }
+
+// GitHub: the layout's star button asks api.github.com for its count, and GitHub allows 60 such calls an hour per
+// address, a limit the test runs would share with JClaw's own release check.
+const routedFetch = globalThis.fetch
+globalThis.fetch = (input, init) => {
+  const url = input instanceof Request ? input.url : String(input)
+  if (url.startsWith('https://api.github.com/')) return Promise.resolve(Response.json({ stargazers_count: 1234 }))
+  return routedFetch(input, init)
+}
