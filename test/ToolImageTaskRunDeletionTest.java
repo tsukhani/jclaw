@@ -178,13 +178,14 @@ class ToolImageTaskRunDeletionTest extends FunctionalTest {
     }
 
     @Test
-    void aReminderThatDeletesItselfOnceItFiredTakesTheImagesOfItsRunsAndKeepsAnotherTasks() throws IOException {
+    void aReminderThatDeletesItselfOnceDeliveredTakesTheImagesOfItsRunsAndKeepsAnotherTasks() throws IOException {
         var agent = agent();
         var reminder = task(agent, Task.Status.PENDING);
         Tx.run(() -> {
             Task row = Task.findById(reminder);
             row.payloadType = "reminder";
             row.autoDeleteOnComplete = true;
+            row.delivery = "web";
             row.save();
         });
         savedImage(agent, run(reminder, TaskRun.Status.FAILED, 0));
