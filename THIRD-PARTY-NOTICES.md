@@ -318,7 +318,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | org.telegram:telegrambots-meta | 9.5.0 | MIT | below | https://github.com/rubenlagus/TelegramBots |
 | org.tukaani:xz | 1.12 | 0BSD | below | https://tukaani.org/xz/java.html |
 | org.yaml:snakeyaml | 2.7 | Apache-2.0 | below | https://codeberg.org/snakeyaml/snakeyaml |
-| Play Framework 1.x (tsukhani/play1 fork) | 1.13.141 | Apache-2.0 | below | https://github.com/tsukhani/play1 |
+| Play Framework 1.x (tsukhani/play1 fork) | 1.13.143 | Apache-2.0 | below | https://github.com/tsukhani/play1 |
 | tools.jackson.core:jackson-core | 3.3.1 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-core |
 | tools.jackson.core:jackson-databind | 3.3.1 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson |
 | tools.jackson.dataformat:jackson-dataformat-cbor | 3.3.1 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-dataformats-binary |
@@ -334,13 +334,13 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | @floating-ui/dom | 1.8.1 | MIT | https://floating-ui.com |
 | @floating-ui/utils | 0.2.13 | MIT | https://floating-ui.com |
 | @floating-ui/vue | 2.0.2 | MIT | https://floating-ui.com/docs/vue |
-| @fontsource-variable/inter | 5.3.2 | OFL-1.1 | https://fontsource.org/fonts/inter |
-| @fontsource/caveat | 5.3.1 | OFL-1.1 | https://fontsource.org/fonts/caveat |
+| @fontsource-variable/inter | 6.0.1 | OFL-1.1 | https://fontsource.org/fonts/inter |
+| @fontsource/caveat | 6.0.1 | OFL-1.1 | https://fontsource.org/fonts/caveat |
 | @heroicons/vue | 2.2.0 | MIT | https://github.com/tailwindlabs/heroicons#readme |
 | @lucide/vue | 1.96.0 | ISC | https://lucide.dev |
 | @tanstack/store | 0.11.3 | MIT | https://tanstack.com/store |
-| @tanstack/table-core | 9.3.7 | MIT | https://tanstack.com/table |
-| @tanstack/vue-table | 9.3.7 | MIT | https://tanstack.com/table |
+| @tanstack/table-core | 9.3.8 | MIT | https://tanstack.com/table |
+| @tanstack/vue-table | 9.3.8 | MIT | https://tanstack.com/table |
 | @unhead/vue | 3.5.5 | MIT | https://unhead.unjs.io |
 | @vitejs/plugin-vue | 6.1.2 | MIT | https://github.com/vitejs/vite-plugin-vue/tree/main/packages/plugin-vue#readme |
 | @vue/reactivity | 3.5.48 | MIT | https://github.com/vuejs/core/tree/main/packages/reactivity#readme |
@@ -361,16 +361,16 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | fnv1a-64 | 0.1.2 | MIT | danielroe/fnv1a-64 |
 | h3 | 1.15.11 | MIT | h3js/h3 |
 | hookable | 6.1.2 | MIT | unjs/hookable |
-| katex | 0.19.1 | MIT | https://katex.org |
+| katex | 0.19.2 | MIT | https://katex.org |
 | marked | 18.4.4 | MIT | https://marked.js.org |
 | nostics | 1.4.0 | MIT | https://github.com/vercel-labs/nostics#readme |
-| nuxt | 4.7.0 | MIT | https://nuxt.com |
+| nuxt | 4.7.1 | MIT | https://nuxt.com |
 | object-identity | 0.2.3 | MIT | https://github.com/maraisr/object-identity |
 | ofetch | 1.5.1 | MIT | unjs/ofetch |
 | ohash | 2.0.12 | MIT | unjs/ohash |
 | qrcode | 1.5.4 | MIT | http://github.com/soldair/node-qrcode |
-| reka-ui | 2.12.0 | MIT | https://github.com/unovue/reka-ui |
-| rolldown | 1.2.19, 1.5.1 | MIT | https://rolldown.rs/ |
+| reka-ui | 2.13.0 | MIT | https://github.com/unovue/reka-ui |
+| rolldown | 1.3.4, 1.5.1 | MIT | https://rolldown.rs/ |
 | smiles-drawer | 2.4.2 | MIT | https://github.com/reymond-group/smilesDrawer |
 | tailwind-merge | 3.7.3 | MIT | https://github.com/dcastil/tailwind-merge |
 | tailwindcss | 4.3.5 | MIT | https://tailwindcss.com |
@@ -6918,7 +6918,102 @@ Full text: https://spdx.org/licenses/LGPL-2.1.html
 
 ### OFL-1.1
 
-- @fontsource-variable/inter: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter) Inter-Italic[opsz,wght].ttf: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+- @fontsource-variable/inter: Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+
+``` text
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+https://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded, 
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+```
+
 - @fontsource/caveat: Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
 
 ``` text
@@ -6940,7 +7035,7 @@ with others.
 
 The OFL allows the licensed fonts to be used, studied, modified and
 redistributed freely as long as they are not sold by themselves. The
-fonts, including any derivative works, can be bundled, embedded,
+fonts, including any derivative works, can be bundled, embedded, 
 redistributed and/or sold with any software provided that any reserved
 names are not used by derivative works. The fonts and derivatives,
 however, cannot be released under any other type of license. The
