@@ -17,7 +17,6 @@ import services.tts.TtsSidecarManager;
 
 import java.io.IOException;
 import java.net.ConnectException;
-import java.time.Duration;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -77,7 +76,7 @@ class SidecarReplacementTest extends UnitTest {
     @ParameterizedTest
     @EnumSource
     void aLeftoverSidecarHasStoppedAnsweringBeforeItsReplacementIsLaunched(Manager manager) throws Exception {
-        try (var leftover = new LeftoverSidecar(port, "an-earlier-release", 200, Duration.ofMillis(1_500))) {
+        try (var leftover = new LeftoverSidecar(port, "an-earlier-release", 200, 3)) {
             var baseUrl = new AtomicReference<String>();
 
             var launches = launchesDuring(() -> baseUrl.set(ensureRunning(manager)));
@@ -86,6 +85,7 @@ class SidecarReplacementTest extends UnitTest {
             assertEquals(manager.identity, LeftoverSidecar.servedModel(port), "what answers once ensureRunning returns");
             assertEquals(1, launches);
             assertEquals(1, leftover.shutdowns());
+            assertFalse(leftover.answeredBesideReplacement(), "launched before the old one had stopped answering");
         }
     }
 
@@ -128,7 +128,7 @@ class SidecarReplacementTest extends UnitTest {
 
     @Test
     void askingWhetherTheVoiceSidecarRunsStopsNothing() throws Exception {
-        try (var leftover = new LeftoverSidecar(port, "an-earlier-release", 200, Duration.ZERO)) {
+        try (var leftover = new LeftoverSidecar(port, "an-earlier-release", 200, 0)) {
             assertFalse(TtsSidecarManager.isRunning());
             assertEquals(0, leftover.shutdowns());
         }

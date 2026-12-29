@@ -83,8 +83,11 @@ class McpProtocolFallbackTest extends UnitTest {
               if (m.method === 'server/discover') {
                 if (SCENARIO.includes('silent-probe')) return;
                 era = era || 'modern';
-                return ok(m, { supportedVersions: ['2026-07-28'], capabilities: { tools: {} },
-                               serverInfo: { name: 'dual', version: '1' } });
+                const discovered = () => ok(m, { supportedVersions: ['2026-07-28'], capabilities: { tools: {} },
+                                                 serverInfo: { name: 'dual', version: '1' } });
+                // A reconnect's: answered once the refused call has opened its handshake.
+                return SCENARIO.includes('reconnect-held') && logged('server/discover') > 1
+                    ? when(() => logged('initialize') > 0, discovered) : discovered();
               }
               if (m.method === 'initialize') {
                 if (era === 'modern') return err(m, -32022, 'Unsupported protocol version', { supported: ['2026-07-28'] });
@@ -132,9 +135,13 @@ class McpProtocolFallbackTest extends UnitTest {
               send({ jsonrpc: '2.0', id: m.id, error: data ? { code, message, data } : { code, message } });
             }
             function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
-            function whenReleased(f) {
-              if (fs.existsSync(process.env.RELEASE)) return f();
-              setTimeout(() => whenReleased(f), 20);
+            function whenReleased(f) { when(() => fs.existsSync(process.env.RELEASE), f); }
+            function when(ready, f) {
+              if (ready()) return f();
+              setTimeout(() => when(ready, f), 20);
+            }
+            function logged(method) {
+              return fs.readFileSync(process.env.MCP_LOG, 'utf8').split('\\n').filter((l) => l.endsWith(' ' + method)).length;
             }
             """;
 
@@ -504,9 +511,7 @@ class McpProtocolFallbackTest extends UnitTest {
     /** The refused connection died too, and its reconnect is up before the handshake fails. */
     @Test
     void aHandshakeThatFailsAfterTheServerWasReconnectedLeavesTheNewConnectionAlone() throws Exception {
-        // Long enough for the refused call to open its handshake before the reconnect replaces the connection.
-        McpConnectionManager.setBackoff(3_000, 3_000);
-        var server = seed("both-die", "handshake-dies,handshake-held,refuser-dies", McpServer.Protocol.AUTOMATIC);
+        var server = seed("both-die", "handshake-dies,handshake-held,refuser-dies,reconnect-held", McpServer.Protocol.AUTOMATIC);
         McpConnectionManager.connect(server);
         awaitState("both-die", McpServer.Status.CONNECTED);
 
@@ -516,7 +521,6 @@ class McpProtocolFallbackTest extends UnitTest {
                 task -> Thread.ofVirtual().start(task));
         await(() -> processes().size() == 3 && McpConnectionManager.status("both-die") == McpServer.Status.CONNECTED,
                 "the dead connection is replaced while the handshake is held");
-        McpConnectionManager.setBackoff(50, 200);
         Files.createFile(released);
 
         var message = call.get(20, TimeUnit.SECONDS);
@@ -530,8 +534,8 @@ class McpProtocolFallbackTest extends UnitTest {
                 "the server is reconnected");
         // A second reconnect would start its process in this window: its backoff is 50 ms.
         AwaitFixture.await().during(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(5)).untilAsserted(() ->
-                assertEquals(List.of("server/discover", "initialize", "server/discover"),
-                        processes().stream().map(p -> p.methods().getFirst()).toList()));
+                assertEquals(List.of("initialize", "server/discover", "server/discover"),
+                        processes().stream().map(p -> p.methods().getFirst()).sorted().toList()));
         assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name));
         assertEquals("modern:echo", McpConnectionManager.callTool(name, "echo", new JsonObject()).content());
     }

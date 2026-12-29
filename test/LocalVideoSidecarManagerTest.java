@@ -10,7 +10,6 @@ import services.videogen.LocalVideoSidecarManager;
 import services.videogen.VideoGenerationException;
 
 import java.io.IOException;
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -143,6 +142,6 @@ class LocalVideoSidecarManagerTest extends UnitTest {
 
     /** Answers /shutdown with {@code shutdownStatus}, then exits if {@code exits}. */
     private void startOrphan(String engine, int shutdownStatus, boolean exits) throws IOException {
-        orphan = new LeftoverSidecar(port, engine, shutdownStatus, exits ? Duration.ZERO : null);
+        orphan = new LeftoverSidecar(port, engine, shutdownStatus, exits ? 0 : null);
     }
 }

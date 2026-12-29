@@ -11,8 +11,8 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -41,29 +41,40 @@ final class LeftoverSidecar implements AutoCloseable {
     private final HttpServer server;
     private final AtomicInteger shutdowns = new AtomicInteger();
     private final AtomicReference<String> shutdownToken = new AtomicReference<>();
+    private final AtomicInteger answersSinceShutdown = new AtomicInteger();
+    private final AtomicBoolean answeredBesideReplacement = new AtomicBoolean();
 
-    /** @param exitsAfter how long it goes on answering once asked to shut down; null for ever */
-    LeftoverSidecar(int port, String model, int shutdownStatus, @Nullable Duration exitsAfter) throws IOException {
+    /** @param exitsAfter how many more health checks it answers once asked to shut down; null for ever */
+    LeftoverSidecar(int port, String model, int shutdownStatus, @Nullable Integer exitsAfter) throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
-        server.createContext("/health", exchange ->
-                answer(exchange, 200, "{\"status\":\"ok\",\"model\":\"" + model + "\"}"));
+        server.createContext("/health", exchange -> {
+            var asked = shutdowns.get() > 0;
+            if (asked && replacementLaunched(port)) answeredBesideReplacement.set(true);
+            answer(exchange, 200, "{\"status\":\"ok\",\"model\":\"" + model + "\"}");
+            if (asked && exitsAfter != null && answersSinceShutdown.incrementAndGet() == exitsAfter) stopSoon();
+        });
         server.createContext("/shutdown", exchange -> {
             shutdowns.incrementAndGet();
             shutdownToken.set(exchange.getRequestHeaders().getFirst(LocalSidecarDaemon.AUTH_HEADER));
             answer(exchange, shutdownStatus, "{}");
-            if (exitsAfter != null) Thread.ofVirtual().start(() -> stopAfter(exitsAfter));
+            if (exitsAfter != null && exitsAfter == 0) stopSoon();
         });
         server.start();
     }
 
-    private void stopAfter(Duration delay) {
-        try {
-            // Real, since what is under test is whether the port is polled until this has passed.
-            SimulatedDelay.of(delay.toMillis());
-        } catch (InterruptedException _) {
-            Thread.currentThread().interrupt();
-        }
-        server.stop(0);
+    /** On a thread of its own: stop waits for the exchange that calls this. */
+    private void stopSoon() {
+        Thread.ofVirtual().start(() -> server.stop(0));
+    }
+
+    private static boolean replacementLaunched(int port) {
+        return ProcessHandle.current().children().anyMatch(child -> child.info().arguments()
+                .map(args -> List.of(args).contains(String.valueOf(port))).orElse(false));
+    }
+
+    /** Whether it answered a health check, once asked to shut down, while a {@link #launchCommand} for its port ran. */
+    boolean answeredBesideReplacement() {
+        return answeredBesideReplacement.get();
     }
 
     /** How often it was asked to shut down. */
