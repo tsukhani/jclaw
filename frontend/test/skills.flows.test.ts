@@ -276,12 +276,15 @@ describe('Skills page — promote flow opens ConfirmDialog when global already e
 })
 
 describe('Skills page — delete a global custom skill', () => {
-  it('issues DELETE /api/skills/{name} when the trash icon is clicked', async () => {
-    let deletedName: string | null = null
+  it.each([
+    { answer: true, deletes: 1 },
+    { answer: false, deletes: 0 },
+  ])('the trash icon asks first, and the answer $answer sends $deletes DELETE', async ({ answer, deletes }) => {
+    let sent = 0
     registerEndpoint('/api/skills/code-review', {
       method: 'DELETE',
       handler: () => {
-        deletedName = 'code-review'
+        sent++
         return { status: 'ok' }
       },
     })
@@ -299,9 +302,17 @@ describe('Skills page — delete a global custom skill', () => {
     const trashBtn = codeReviewRow!.findAll('button[title="Delete skill"]')[0]
     expect(trashBtn).toBeTruthy()
     await trashBtn!.trigger('click')
-    // vi.waitFor for the async DELETE handler to land — see the comment
-    // on the promote-confirm test above for the rationale.
-    await vi.waitFor(() => expect(deletedName).toBe('code-review'))
+
+    const { _state, _resolve } = useConfirm()
+    await vi.waitFor(() => expect(_state.open).toBe(true))
+    expect(_state.message).toBe('Delete \'code-review\' from Global Skills? Agents that have it keep their own copies.')
+    expect(sent).toBe(0)
+    _resolve(answer)
+
+    await vi.waitFor(() => expect(sent).toBe(deletes))
+    await flushPromises()
+    await flushPromises()
+    expect(sent).toBe(deletes)
   })
 })
 
@@ -702,6 +713,8 @@ describe('Skills page — a write JClaw refuses', () => {
     try {
       const { component, row } = await codeReviewRow()
       await row.find('button[title="Delete skill"]').trigger('click')
+      await vi.waitFor(() => expect(useConfirm()._state.open).toBe(true))
+      useConfirm()._resolve(true)
 
       await vi.waitFor(() => expect(component.find('[role="alert"]').text())
         .toContain('The code-review skill is a built-in skill and cannot be deleted.'))

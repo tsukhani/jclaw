@@ -74,7 +74,7 @@ If a scanner is off or does not answer, JClaw adds the skill without that check.
 
 - **View**: point at the skill and press the eye. You can read its files, but not change them there. To change one, ask an agent.
 - **Rename**: double-click the name in **Global Skills**.
-- **Delete**: press the trash icon in **Global Skills**. JClaw does not ask first. The agents keep their own copies.
+- **Delete**: press the trash icon in **Global Skills** and confirm. The agents keep their own copies.
 
 You cannot rename or delete the built-in skills **skill-creator**, **jclaw-api** and **task-creator** in the library.
 

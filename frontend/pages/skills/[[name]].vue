@@ -1090,6 +1090,13 @@ async function selectFile(file: SkillFile) {
 
 async function deleteSkill(skill: Skill | AgentSkill) {
   const folderName = (skill.folderName as string) || skill.name
+  const ok = await confirm({
+    title: 'Delete skill',
+    message: `Delete '${folderName}' from Global Skills? Agents that have it keep their own copies.`,
+    confirmText: 'Delete',
+    variant: 'danger',
+  })
+  if (!ok) return
   if (await mutateSkill(`/api/skills/${folderName}`, { method: 'DELETE' }) === null) return
   editing.value = null
   skillFiles.value = []
