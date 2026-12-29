@@ -2,7 +2,9 @@ import models.ChromeBridgeToken;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import services.ChromeBridgePairing;
+import utils.AppClock;
 import utils.TokenHasher;
 
 import java.util.List;
@@ -80,5 +82,24 @@ class ChromeBridgePairingTest extends TransactionalUnitTest {
     @Test
     void nothingIsPairedToStartWith() {
         assertFalse(ChromeBridgePairing.isPaired());
+    }
+
+    /** A connect that read the pairing before the revoke committed must not write it back as active. */
+    @Test
+    void aConnectThatOverlapsTheRevokeDoesNotBringThePairingBack() {
+        var token = SeparateTx.run(ChromeBridgePairing::mint);
+        try {
+            var connecting = ChromeBridgeToken.findActiveByPlaintext(token);
+            SeparateTx.run(ChromeBridgePairing::revoke);
+
+            connecting.lastConnectedAt = AppClock.now();
+            connecting.save();
+            JPA.em().flush();
+
+            JPA.em().refresh(connecting);
+            assertNotNull(connecting.revokedAt);
+        } finally {
+            JPA.em().clear();
+        }
     }
 }

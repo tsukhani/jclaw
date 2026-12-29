@@ -1,11 +1,17 @@
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.ChromeBridgeToken;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.FunctionalTest;
+import services.ChromeBridge;
 import services.Tx;
 import utils.TokenHasher;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 
 class ApiChromeBridgeControllerTest extends FunctionalTest {
@@ -80,5 +86,29 @@ class ApiChromeBridgeControllerTest extends FunctionalTest {
 
         assertEquals("{\"paired\":false}", getContent(response));
         assertFalse(tokenIsActive(token));
+    }
+
+    @Test
+    void unpairingDisconnectsTheBrowserAndFailsTheCallWaitingOnIt() throws Exception {
+        login();
+        assertIsOk(POST("/api/chrome-bridge/pairing", "application/json", "{}"));
+        var browser = ChromeBridgeFixture.Fake.silent();
+        ChromeBridgeFixture.with(browser, () -> {
+            var answer = new CompletableFuture<String>();
+            Thread.ofPlatform().start(() -> {
+                try {
+                    answer.complete(ChromeBridge.call("tabs_list", new JsonObject()).toString());
+                } catch (ChromeBridge.BridgeException e) {
+                    answer.complete(e.getMessage());
+                }
+            });
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("tabs_list"), browser.actions()));
+
+            assertIsOk(DELETE("/api/chrome-bridge/pairing"));
+
+            assertFalse(ChromeBridge.isConnected());
+            assertTrue(browser.closed);
+            assertEquals("The Chrome extension was unpaired.", answer.get(5, TimeUnit.SECONDS));
+        });
     }
 }

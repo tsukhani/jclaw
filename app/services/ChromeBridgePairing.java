@@ -6,7 +6,8 @@ import utils.TokenHasher;
 
 /**
  * Pairs one browser extension with this instance. A new pairing revokes the previous one, so
- * there is never more than one credential that can open the bridge socket.
+ * there is never more than one credential that can open the bridge socket. A revoke also closes
+ * the open connection, whose token was checked only when it connected.
  */
 public final class ChromeBridgePairing {
 
@@ -22,6 +23,7 @@ public final class ChromeBridgePairing {
             var row = new ChromeBridgeToken();
             row.secretHash = TokenHasher.hash(plaintext);
             row.save();
+            Tx.afterCommit(ChromeBridge::unpaired);
         });
         EventLogger.info(CATEGORY, "Chrome bridge paired; any earlier pairing revoked");
         return plaintext;
@@ -29,13 +31,22 @@ public final class ChromeBridgePairing {
 
     /** Revokes every active pairing; returns how many there were. */
     public static int revoke() {
-        int revoked = Tx.run(ChromeBridgePairing::revokeActive);
+        int revoked = Tx.run(() -> {
+            // After the commit: the extension reconnects within a second, and must find the token revoked.
+            Tx.afterCommit(ChromeBridge::unpaired);
+            return revokeActive();
+        });
         if (revoked > 0) EventLogger.info(CATEGORY, "Chrome bridge pairing revoked");
         return revoked;
     }
 
     public static boolean isPaired() {
         return Tx.run(() -> ChromeBridgeToken.count("revokedAt IS NULL") > 0);
+    }
+
+    /** Whether {@code plaintext} is the active credential. */
+    static boolean isActive(String plaintext) {
+        return Tx.run(() -> ChromeBridgeToken.findActiveByPlaintext(plaintext) != null);
     }
 
     /** True when {@code plaintext} is the active credential; records the connect time. */

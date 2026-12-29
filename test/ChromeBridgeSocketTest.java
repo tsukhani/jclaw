@@ -95,6 +95,38 @@ class ChromeBridgeSocketTest extends FunctionalTest {
     }
 
     @Test
+    void unpairingClosesTheBrowserThatIsConnected() throws Exception {
+        var token = Tx.run(ChromeBridgePairing::mint);
+        var frames = new Frames();
+        connect(token, frames);
+
+        assertEquals(1, ChromeBridgePairing.revoke());
+
+        assertEquals(CLOSED, frames.next(10));
+        assertFalse(ChromeBridge.isConnected());
+    }
+
+    @Test
+    void aNewPairingClosesTheBrowserPairedBefore() throws Exception {
+        var token = Tx.run(ChromeBridgePairing::mint);
+        var frames = new Frames();
+        connect(token, frames);
+
+        ChromeBridgePairing.mint();
+
+        assertEquals(CLOSED, frames.next(10));
+        assertFalse(ChromeBridge.isConnected());
+    }
+
+    private static void connect(String token, Frames frames) throws InterruptedException {
+        var ws = open("chrome-extension://abcdefghijklmnop", frames);
+        ws.request(1);
+        ws.sendText("{\"type\":\"hello\",\"token\":\"" + token + "\"}", true);
+        assertEquals("{\"type\":\"ready\"}", frames.next(10));
+        assertTrue(ChromeBridge.isConnected());
+    }
+
+    @Test
     void aWrongTokenIsRefusedAndTheSocketClosed() throws Exception {
         Tx.run(ChromeBridgePairing::mint);
         var frames = new Frames();

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import services.ChromeBridge;
 import services.ChromeBridgePairing;
 import services.ChromeBridgeSession;
+import utils.AppClock;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -20,7 +21,7 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
     private static final String REFUSED = "{\"type\":\"error\",\"message\":\"pairing token refused\"}";
 
     /** Records every frame the server writes, so a test reads exactly what the extension would. */
-    private static final class Recording implements ChromeBridge.Transport {
+    private static class Recording implements ChromeBridge.Transport {
         final List<String> frames = new CopyOnWriteArrayList<>();
         volatile boolean closed;
 
@@ -85,6 +86,30 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
 
         assertEquals(List.of(REFUSED), wire.frames);
         assertTrue(wire.closed);
+    }
+
+    /** The revoke lands after the token passed its check and before the connection is up, so nothing is there to close. */
+    @Test
+    void aPairingRevokedWhileItsBrowserConnectsDoesNotLeaveItConnected() {
+        var token = ChromeBridgePairing.mint();
+        var earlier = new Recording() {
+            @Override
+            public void close() {
+                var row = ChromeBridgeToken.findActiveByPlaintext(token);
+                row.revokedAt = AppClock.now();
+                row.save();
+            }
+        };
+        ChromeBridge.attach(earlier);
+        var wire = new Recording();
+        var session = new ChromeBridgeSession(wire);
+
+        session.onText(hello(token));
+
+        assertFalse(session.authenticated());
+        assertEquals(List.of(REFUSED), wire.frames);
+        assertTrue(wire.closed);
+        assertFalse(ChromeBridge.isConnected());
     }
 
     @Test

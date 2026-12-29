@@ -66,6 +66,15 @@ public final class ChromeBridge {
         EventLogger.info(CATEGORY, "Chrome extension disconnected");
     }
 
+    /** Closes the live connection, if there is one, and fails what waits on it; its pairing is gone. */
+    static void unpaired() {
+        var old = CURRENT.getAndSet(null);
+        if (old == null) return;
+        failAll("The Chrome extension was unpaired.");
+        old.close();
+        EventLogger.info(CATEGORY, "Chrome extension disconnected: its pairing was revoked");
+    }
+
     /** Delivers an extension reply; ignored unless it came from the live connection. */
     public static void onResult(Transport from, JsonObject msg) {
         if (CURRENT.get() != from || !msg.has("id") || !msg.get("id").isJsonPrimitive()) return;

@@ -202,7 +202,7 @@ If you choose a **find model**, it gets the labels of the page's links, buttons 
 
 - **Stop everything now:** turn off **JClaw Bridge** in `chrome://extensions`.
 - **Stop one agent:** empty its site list and press **Save**. For the Main Agent, also turn off **Allow any site**.
-- **End the pairing:** press **Unpair**. This cancels the token, but does not close a connection that is already open. Turn off the extension too.
+- **End the pairing:** press **Unpair**. This cancels the token and disconnects the browser at once.
 
 ## Tasks
 

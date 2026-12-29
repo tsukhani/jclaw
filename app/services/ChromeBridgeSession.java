@@ -57,14 +57,24 @@ public final class ChromeBridgeSession {
     private void hello(JsonObject msg, @Nullable String type) {
         var token = stringOf(msg, "token");
         if (!"hello".equals(type) || token == null || !ChromeBridgePairing.verify(token)) {
-            EventLogger.warn(CATEGORY, "Chrome bridge connection refused: no valid pairing token");
-            transport.send("{\"type\":\"error\",\"message\":\"pairing token refused\"}");
-            transport.close();
+            refuse();
+            return;
+        }
+        ChromeBridge.attach(transport);
+        // A revoke that committed since the check above found no connection to close.
+        if (!ChromeBridgePairing.isActive(token)) {
+            ChromeBridge.detach(transport);
+            refuse();
             return;
         }
         authenticated = true;
-        ChromeBridge.attach(transport);
         transport.send("{\"type\":\"ready\"}");
+    }
+
+    private void refuse() {
+        EventLogger.warn(CATEGORY, "Chrome bridge connection refused: no valid pairing token");
+        transport.send("{\"type\":\"error\",\"message\":\"pairing token refused\"}");
+        transport.close();
     }
 
     private static @Nullable String stringOf(JsonObject msg, String key) {
