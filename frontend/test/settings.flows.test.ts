@@ -1383,6 +1383,40 @@ describe('Settings page — Shell Execution', () => {
     ])
   })
 
+  it('offers macAutomation only on a Mac, off until it is turned on', async () => {
+    const captured: Array<{ key?: string, value?: string }> = []
+    setupDefaultApi({ capturePost: b => captured.push(b) })
+    let component = await mountSettingsSection('shell')
+    expect(component.find('select[aria-label="Mac automation"]').exists()).toBe(false)
+
+    clearNuxtData()
+    registerEndpoint('/api/sandbox', () => ({ available: true, mechanism: 'sandbox-exec', reason: '' }))
+    component = await mountSettingsSection('shell')
+    const select = component.find<HTMLSelectElement>('select[aria-label="Mac automation"]')
+    expect(select.element.value).toBe('false')
+    expect(component.find('[data-testid="mac-automation-note"]').exists()).toBe(false)
+
+    await select.setValue('true')
+    await flushPromises()
+    expect(captured).toEqual([{ key: 'shell.macAutomation', value: 'true' }])
+  })
+
+  it('says what macAutomation opens while it is on, and that Every run overrides it', async () => {
+    setupDefaultApi()
+    registerEndpoint('/api/sandbox', () => ({ available: true, mechanism: 'sandbox-exec', reason: '' }))
+    withShellSandbox('true', 'shell.macAutomation')
+    let component = await mountSettingsSection('shell')
+    expect(component.find('[data-testid="mac-automation-note"]').text()).toBe('AppleScript, shortcuts and the apps the main agent opens run outside the sandbox. They can read everything you can, including JClaw\'s data and saved keys.')
+
+    clearNuxtData()
+    registerEndpoint('/api/config', {
+      method: 'GET',
+      handler: () => ({ entries: [...defaultConfigEntries(), ...['shell.macAutomation', 'shell.sandbox'].map(key => ({ key, value: 'true', updatedAt: '2026-10-06T10:00:00Z' }))] }),
+    })
+    component = await mountSettingsSection('shell')
+    expect(component.find('[data-testid="mac-automation-note"]').text()).toBe('This does nothing while sandbox is set to Every run.')
+  })
+
   it('says when the host has no sandbox mechanism, and only then', async () => {
     setupDefaultApi()
     let component = await mountSettingsSection('shell')

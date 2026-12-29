@@ -36,6 +36,7 @@ public final class ToolErrorTemplates {
     public static final String SHELL_SANDBOX_UNAVAILABLE = "shell_sandbox_unavailable";
     public static final String SHELL_FENCE_HELD_UP = "shell_fence_held_up";
     public static final String SHELL_SANDBOX_DISTURBED = "shell_sandbox_disturbed";
+    public static final String SHELL_MAC_APPS_CLOSED = "shell_mac_apps_closed";
     public static final String SHELL_SERVER_FILES_UNPROTECTED = "shell_server_files_unprotected";
     public static final String SHELL_OWN_FOLDER_UNCOVERED = "shell_own_folder_uncovered";
     public static final String SHELL_WORKSPACE_LINKED = "shell_workspace_linked";
@@ -131,6 +132,11 @@ public final class ToolErrorTemplates {
                 "The allowlist matches the first token of the command line, by full path or basename. "
                         + "Only the operator can widen it.",
                 "Use one of the allowed commands, or ask the operator to add '%s'.".formatted(firstToken));
+    }
+
+    public static ErrorTemplate shellMacAppsClosed(String command, String reason, String fix) {
+        return new ErrorTemplate(SHELL_MAC_APPS_CLOSED,
+                "`%s` was kept from opening or controlling another Mac app.".formatted(command), reason, fix);
     }
 
     public static ErrorTemplate shellWorkdirRefused(String detail) {

@@ -1,3 +1,4 @@
+import agents.ToolContext;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
@@ -14,7 +15,9 @@ import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import services.AgentService;
 import services.ConfigService;
+import services.ConversationService;
 import services.EventLogger;
+import services.Tx;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import tools.SessionCookieScan;
@@ -49,6 +52,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -1157,6 +1161,119 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         assertEquals(expected, output(fenced));
         unfenced();
         assertEquals(expected, output(run(command, Map.of())));
+    }
+
+    /**
+     * JF-1683: with the operator's switch on, the Main Agent's command opens an app and has it act, though neither
+     * program is on the allowlist, and every other command stays behind the fence. The applet needs no consent, as above.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacTheOperatorsSwitchLetsTheMainAgentsCommandsOpenAndControlAnApp() throws Exception {
+        assumeWorkingSandbox();
+        ConfigService.set("shell.macAutomation", "true");
+        withClosedApplet((open, control, copy, app) -> onTurn(true, () -> {
+            assertRan("", open);
+            assertTrue(appletRunning(app, Duration.ofSeconds(15)), "the applet did not start");
+            assertRan("sent", control);
+            assertSecretWritten(copy, "the applet acted on the command's event");
+            assertRan("5", "osascript -e 'return 2 + 3'");
+            var cat = JsonParser.parseString(execute("cat '" + secret + "'", main())).getAsJsonObject();
+            assertEquals(1, exit(cat), "another command reads no more than before: " + cat);
+        }));
+    }
+
+    /** JF-1683: whoever or whatever keeps a command from the Mac's apps, the refusal says so, and nothing starts. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacACommandKeptFromOtherAppsIsToldWhy() throws Exception {
+        assumeWorkingSandbox();
+        var custom = new Agent();
+        custom.name = "jf1683-custom";
+        withClosedApplet((open, control, copy, app) -> {
+            var switchOff = "Tell the operator they can turn on macAutomation in Settings, Shell Execution.";
+            onTurn(true, () -> assertKeptFromApps(switchOff, main(), open, control));
+            ConfigService.set("shell.allowlist", "open,osascript");
+            onTurn(true, () -> assertKeptFromApps(switchOff, main(), open, control));
+            ConfigService.set("shell.macAutomation", "true");
+            onTurn(false, () -> assertKeptFromApps("Only the operator can have a command open or control Mac apps.",
+                    main(), open, control));
+            onTurn(true, () -> assertKeptFromApps("Only the Main Agent's commands can open or control Mac apps.",
+                    custom, open));
+            ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+            onTurn(true, () -> assertKeptFromApps("The sandbox setting confines this command", main(), open));
+            assertFalse(appletRunning(app, Duration.ofSeconds(2)), "a refused command started the applet");
+            assertFalse(Files.exists(copy));
+        });
+    }
+
+    /** A switch the operator did not turn on widens nothing for a command that names no Mac automation. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacTheSwitchLeavesTheRestOfTheAllowlistAlone() {
+        ConfigService.set("shell.macAutomation", "true");
+
+        var refused = Objects.requireNonNull(onTurnGet(true, () -> execute("launchctl list", main())));
+
+        assertTrue(refused.contains("Command 'launchctl' is not in the allowed commands list."), refused);
+    }
+
+    private interface AppletCase {
+        void run(String open, String control, Path copy, Path app) throws Exception;
+    }
+
+    /** {@code body} with a command that opens {@link #probeApplet}, not running yet, and one that has it copy the hidden file. */
+    private void withClosedApplet(AppletCase body) throws Exception {
+        var folder = Files.createTempDirectory("jf1683-").toRealPath();
+        var id = "com.jclaw.jf1683.probe" + UUID.randomUUID().toString().substring(0, 8);
+        var copy = AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve(id + ".txt");
+        var app = probeApplet(folder, id, copy);
+        var document = Files.writeString(folder.resolve("probe.txt"), "probe\n");
+        try {
+            body.run("open -g -j '" + app + "'", ("osascript -e 'tell application \"%s\" to open POSIX file \"%s\"' "
+                    + "-e 'return \"sent\"'").formatted(app, document), copy, app);
+        } finally {
+            ProcessHandle.allProcesses().filter(p -> isApplet(p, app)).forEach(ProcessHandle::destroy);
+            new ProcessBuilder(LSREGISTER, "-u", app.toString()).start().waitFor(Duration.ofSeconds(10));
+            Files.deleteIfExists(copy);
+            deleteTree(folder);
+        }
+    }
+
+    private void assertRan(String expected, String command) {
+        var result = JsonParser.parseString(execute(command, main())).getAsJsonObject();
+        assertEquals(0, exit(result), result.toString());
+        assertEquals(expected, output(result));
+    }
+
+    private void assertKeptFromApps(String why, Agent agent, String... commands) {
+        for (var command : commands) {
+            var refused = execute(command, agent);
+            assertTrue(refused.contains("was kept from opening or controlling another Mac app.") && refused.contains(why), command + ": " + refused);
+        }
+    }
+
+    private String execute(String command, Agent agent) {
+        var args = new JsonObject();
+        args.addProperty("command", command);
+        return tool.execute(args.toString(), agent);
+    }
+
+    private static void onTurn(boolean operator, Runnable body) {
+        onTurnGet(operator, () -> {
+            body.run();
+            return "";
+        });
+    }
+
+    /** {@code body} on a turn of the operator's web chat, or of a stranger's Telegram chat. */
+    private static <T> T onTurnGet(boolean operator, Supplier<T> body) {
+        var chat = Tx.run(() -> {
+            var found = Agent.findByName("jf1683-chat");
+            var agent = found != null ? found : AgentService.create("jf1683-chat", "openrouter", "gpt-4.1");
+            return ConversationService.create(agent, operator ? "web" : "telegram", operator ? "operator" : "6262").id;
+        });
+        return OwnerTagFixture.inChat(operator, chat, () -> ToolContext.withConversation(chat, body));
     }
 
     private static final String LSREGISTER =

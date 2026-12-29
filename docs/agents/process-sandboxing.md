@@ -1128,6 +1128,21 @@ also take Docker Desktop's, the ssh-agent's, gpg-agent's and the operator's own 
 a loopback port taking a key the fence can read, standing in for Remote Login's taking the operator's key in `~/.ssh`,
 which the fence leaves readable. Remote Login is off by default, and off on the Mac measured, and hiding `~/.ssh` would
 cost the Main Agent ssh, scp and git over ssh with the operator's identity (both costs inferred).
+`shell.macAutomation`, off by default, lifts the two rules for the operator (the operator's ruling of 2026-12-29,
+JF-1683): the Main Agent may have full access to the Mac's apps and automation tools. `ShellExecTool.macApps` decides per
+run: only behind the fence, so `shell.sandbox` wins where it confines, and only on the operator's own turn, since on a
+guest's it would hand a stranger what the fence hides. The fence then leaves LaunchServices open, which `open` needs, and
+runs `osascript`, `automator` and `shortcuts` outside it (`MAC_AUTOMATION`), by the `no-sandbox` rule the process viewers
+have. Nothing less works for the first two: macOS refuses a sandboxed sender's events under any profile, and a sandboxed
+`automator` answers "Sandboxed applications cannot use Automator.framework to run workflows". `screencapture` and
+`shortcuts list` worked behind the fence as it was. Every other program stays fenced, which guards against a mistake, not
+against intent: `do shell script` runs anything outside. The five commands pass the allowlist while the switch counts, or
+a standard install would refuse them, and such a run has a tmux folder of its own, so no other fence's command reaches a
+server it started. macOS asks the operator's consent in the name of the app JClaw was started from (the live JVM's
+responsible process was the terminal app), and a process whose starting app has quit is responsible for itself, so macOS
+would then name Java (measured with a `sleep` an applet left behind; the dialog itself was not seen). All measured on
+macOS 27.3. `SandboxSameUserServiceTest`'s `onMacTheOperatorsSwitchLetsTheMainAgentsCommandsOpenAndControlAnApp` and
+`onMacACommandKeptFromOtherAppsIsToldWhy` pin both sides.
 As on Linux, the home folder stays writable (JF-325), so a command can also leave something that runs later outside the
 fence: a plist in `~/Library/LaunchAgents`, which launchd loads at the next login, a shell's startup file (`~/.zshrc`,
 `~/.zprofile`, `~/.bash_profile`, `~/.profile`), a program on the `PATH` or a git hook. By the same ruling these stay

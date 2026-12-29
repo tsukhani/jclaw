@@ -80,6 +80,7 @@ These settings apply to every agent that has the shell. Give an agent the shell,
 | **defaultTimeoutSeconds** | 120 | How long a command may run when the agent sets no time. An agent can ask for up to 600 seconds. |
 | **sandbox** | Off | Which of the Main Agent's commands get the full sandbox. **Untrusted channels only** means every message that does not come from the web chat or voice mode. |
 | **sandbox.network** | Allow | Whether commands in the full sandbox can use the network. |
+| **macAutomation** | Off | Whether the Main Agent's commands can open and control apps. Shown only on a Mac. See [Control Mac apps](/guide#settings-security-mac-automation). |
 | **backgroundLifetimeHours** | 24 | How long a program may keep running after its command ends. 0 means no limit. |
 
 :::gotcha The allowlist is broad
@@ -114,7 +115,27 @@ Commands in the full sandbox also cannot:
 - reach Docker or your SSH agent through their usual sockets
 - open apps with `open` on a Mac
 
-On a Mac, the Main Agent's commands cannot open apps, control other apps with AppleScript, or use `sudo`, even with the sandbox off.
+On a Mac, the Main Agent's commands cannot use `sudo`, even with the sandbox off. They cannot open or control apps either, unless you turn on **macAutomation**.
+
+### Control Mac apps {#mac-automation}
+
+Turn on **macAutomation** to let the Main Agent open apps, run AppleScript, shortcuts and Automator workflows, and take screenshots. The commands `open`, `osascript`, `shortcuts`, `automator` and `screencapture` then work without being on the allowlist.
+
+:::gotcha This also opens JClaw's own files
+AppleScript, shortcuts and Automator workflows run outside the sandbox. So does every app the agent opens. They can read everything you can, including JClaw's data and saved keys. Text on a web page or in a file may try to talk the agent into using them.
+:::
+
+It works only when you ask, and in tasks you made. It does nothing when someone else messages the agent, for custom agents, or for a command that **sandbox** confines. With **sandbox** on **Untrusted channels only**, that leaves the web chat and voice mode.
+
+macOS asks for your permission the first time:
+
+| The agent wants to | Give permission in |
+|---|---|
+| Control an app | The question macOS shows. Click **Allow**. |
+| Click and type in apps | **System Settings**, **Privacy & Security**, **Accessibility** |
+| Take screenshots | **System Settings**, **Privacy & Security**, **Screen & System Audio Recording** |
+
+macOS names the app you started JClaw from, such as Terminal. If you have quit that app since, it may name Java instead. The question appears on the Mac's own screen, and the command waits until someone answers it.
 
 ### What the sandbox does not stop
 

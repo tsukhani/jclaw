@@ -240,6 +240,7 @@ public final class ConfigKeyCatalog {
             shell.allowlist
             shell.backgroundLifetimeHours
             shell.defaultTimeoutSeconds
+            shell.macAutomation
             shell.maxOutputBytes
             shell.maxTimeoutSeconds
             shell.sandbox
@@ -401,6 +402,7 @@ public final class ConfigKeyCatalog {
             scanner.metadefender.enabled
             scanner.virustotal.enabled
             search.*.enabled
+            shell.macAutomation
             subagent.wakeOnCompletion
             tailscale.funnel.enabled
             telegram.actions.*

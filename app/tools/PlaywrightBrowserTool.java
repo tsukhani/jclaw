@@ -1,5 +1,6 @@
 package tools;
 
+import agents.DangerousActionGate;
 import agents.ToolAction;
 import agents.ToolImage;
 import agents.ToolImages;
@@ -354,7 +355,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * guest's turn does after any local page, since that page and what it stored would be there to read.
      */
     private static boolean mustNotReuse(BrowserScreenProxy proxy, boolean local) {
-        return local ? !proxy.localNetworkOpen() : proxy.openedLocalNetwork() && !LocalAddresses.onOperatorsTurn();
+        return local ? !proxy.localNetworkOpen() : proxy.openedLocalNetwork() && !DangerousActionGate.onOperatorsTurn();
     }
 
     /**

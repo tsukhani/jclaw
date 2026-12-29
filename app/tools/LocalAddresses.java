@@ -1,7 +1,6 @@
 package tools;
 
 import agents.DangerousActionGate;
-import agents.ToolContext;
 import utils.SsrfGuard;
 
 import java.time.Duration;
@@ -20,13 +19,6 @@ final class LocalAddresses {
 
     /** Whether this call may open {@code url} as a local address. The turn is asked only about a local one. */
     static boolean mayOpen(String url) {
-        return SsrfGuard.opensLocalNetwork(url, LOOKUP_BOUND) && onOperatorsTurn();
-    }
-
-    /** False with neither a conversation nor a task fire, since nothing then says who asked. */
-    static boolean onOperatorsTurn() {
-        var conversationId = ToolContext.conversationId();
-        return (conversationId != null || DangerousActionGate.boundFireTaskRunId() != null)
-                && !DangerousActionGate.guestTurn(conversationId);
+        return SsrfGuard.opensLocalNetwork(url, LOOKUP_BOUND) && DangerousActionGate.onOperatorsTurn();
     }
 }

@@ -18,7 +18,7 @@ const { configData, saving, refresh } = useSettingsConfig()
 // Shell allowlist + timeouts remain operator-tunable below.
 
 // Shell execution config
-const SHELL_KEYS = ['shell.allowlist', 'shell.defaultTimeoutSeconds', 'shell.maxTimeoutSeconds', 'shell.maxOutputBytes', 'shell.sandbox', 'shell.sandbox.network', 'shell.backgroundLifetimeHours'] as const
+const SHELL_KEYS = ['shell.allowlist', 'shell.defaultTimeoutSeconds', 'shell.maxTimeoutSeconds', 'shell.maxOutputBytes', 'shell.sandbox', 'shell.sandbox.network', 'shell.macAutomation', 'shell.backgroundLifetimeHours'] as const
 
 const shellConfig = computed(() => {
   const entries = configData.value?.entries ?? []
@@ -35,6 +35,7 @@ const shellConfig = computed(() => {
     maxOutput: map.get('shell.maxOutputBytes') ?? '102400',
     sandbox: sandboxChoice(map.get('shell.sandbox')),
     network: networkChoice(map.get('shell.sandbox.network')),
+    macAutomation: (map.get('shell.macAutomation') ?? '').trim().toLowerCase() === 'true' ? 'true' : 'false',
     lifetime: map.get('shell.backgroundLifetimeHours') ?? '24',
   }
 })
@@ -276,6 +277,49 @@ async function stopProcess(pid: number) {
                 Deny
               </option>
             </select>
+          </div>
+        </div>
+        <!-- Mac automation -->
+        <div
+          v-if="sandboxData?.mechanism === 'sandbox-exec'"
+          class="px-4 py-2.5 flex max-sm:flex-wrap items-start gap-3"
+        >
+          <span class="text-xs font-mono text-fg-muted w-48 max-sm:w-full shrink-0 flex items-center gap-1.5 pt-1">
+            macAutomation
+            <InfoTip
+              label="About macAutomation"
+              content-class="w-72 font-mono"
+            >
+              Whether the main agent's commands can open and control Mac apps when you ask: open, AppleScript, Automator, shortcuts and screenshots. macOS asks for your permission the first time. Custom agents and people who message an agent never get this.
+            </InfoTip>
+          </span>
+          <div class="flex-1 min-w-0 space-y-1">
+            <select
+              :value="shellConfig.macAutomation"
+              name="shell-mac-automation"
+              aria-label="Mac automation"
+              class="w-full px-2 py-1 bg-muted border border-input text-sm text-fg-strong font-mono focus:outline-hidden"
+              @change="saveShellField('shell.macAutomation', ($event.target as HTMLSelectElement).value)"
+            >
+              <option value="false">
+                Off
+              </option>
+              <option value="true">
+                On
+              </option>
+            </select>
+            <p
+              v-if="shellConfig.macAutomation === 'true'"
+              data-testid="mac-automation-note"
+              class="text-xs text-amber-800 dark:text-amber-400"
+            >
+              <template v-if="shellConfig.sandbox === 'true'">
+                This does nothing while sandbox is set to Every run.
+              </template>
+              <template v-else>
+                AppleScript, shortcuts and the apps the main agent opens run outside the sandbox. They can read everything you can, including JClaw's data and saved keys.
+              </template>
+            </p>
           </div>
         </div>
         <!-- Background lifetime -->

@@ -13,7 +13,8 @@ import java.util.List;
 
 /**
  * Puts the {@code exec} sandbox back to its shipped state (JCLAW-1153): {@code shell.sandbox} {@code false},
- * {@code shell.network} {@code allow}, the shipped {@code shell.allowlist}, the Main Agent's global paths off and the real
+ * {@code shell.network} {@code allow}, the shipped {@code shell.allowlist}, {@code shell.macAutomation} off, the Main
+ * Agent's global paths off and the real
  * sandbox for custom agents. The keys are Config-DB state read on every {@code ShellExecTool.execute}, and the JVM's
  * database outlives a class, as {@code ConfigService}'s cache outlives a deleted row, so a class that turns the sandbox on
  * would confine the {@code exec} runs of the classes its JVM runs after it. Few of their assertions would notice:
@@ -38,6 +39,7 @@ public final class ShellSandboxDefaults {
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "");
         ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "");
         ConfigService.set("shell.allowlist", ShellExecTool.DEFAULT_ALLOWLIST);
+        ConfigService.delete("shell.macAutomation");
         ConfigService.delete("agent.main.shell.allowGlobalPaths");
         HarnessSandbox.recordAttachFoldersForTest(RUN_FOLDERS);
         List<String> made;

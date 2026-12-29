@@ -490,6 +490,15 @@ public final class DangerousActionGate {
     }
 
     /**
+     * Whether the tool call on this thread answers the operator, a fire of a task the operator made included. False
+     * with neither a conversation nor a task fire, since nothing then says who asked.
+     */
+    public static boolean onOperatorsTurn() {
+        var conversationId = ToolContext.conversationId();
+        return (conversationId != null || boundFireTaskRunId() != null) && !guestTurn(conversationId);
+    }
+
+    /**
      * Whether {@code fire}'s run started the tree of chats {@code conversationId} belongs to, as
      * {@link Conversation#fireTaskRunId} records it (a fire's child and every chat below it copy it; null when no fire
      * started it). A fire with no run started none.

@@ -288,6 +288,14 @@ public final class HarnessSandbox {
     private static final List<String> MAC_SETUID_VIEWERS = List.of("/bin/ps", "/usr/bin/top");
 
     /**
+     * What runs outside the Main Agent's fence while the operator lets its commands control apps (JF-1683). macOS refuses
+     * a sandboxed sender's Apple Events whatever the profile allows, and a sandboxed {@code automator} runs no workflow
+     * (measured on 27.3). {@code shortcuts} is here so a shortcut runs as it does from a terminal.
+     */
+    private static final List<String> MAC_AUTOMATION =
+            List.of("/usr/bin/osascript", "/usr/bin/automator", "/usr/bin/shortcuts");
+
+    /**
      * Where a tmux server and a screen session started outside the Main Agent's fence take a client's request to run
      * a command, which they run with none of the fence's limits (JF-697): tmux's default folder and GNU screen's
      * built-in one, anchored because root owns {@code /private/tmp} and the rule keeps each folder from moving, and
@@ -1023,7 +1031,7 @@ public final class HarnessSandbox {
         else if (!onMac()) throw noSandboxHere(ACP_SANDBOX_KEY);
     }
 
-    private static boolean onMac() {
+    static boolean onMac() {
         var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         return os.contains("mac") || os.contains("darwin");
     }
@@ -1342,7 +1350,18 @@ public final class HarnessSandbox {
      */
     public static FencedStart wrapMainFence(List<String> argv, File workspaceRoot, Map<String, String> environment,
                                             ProgramLock programs) {
-        return wrapFenced(FenceShape.MAIN, argv, workspaceRoot, List.of(), false, environment, programs, List.of());
+        return wrapMainFence(argv, workspaceRoot, environment, programs, false);
+    }
+
+    /**
+     * {@link #wrapMainFence(List, File, Map, ProgramLock)} where, with {@code macAutomation}, the command may open and
+     * control Mac apps (JF-1683): LaunchServices is open to it and {@link #MAC_AUTOMATION} runs outside the fence, which
+     * holds for every other program it runs. Linux has neither, so there it changes nothing.
+     */
+    static FencedStart wrapMainFence(List<String> argv, File workspaceRoot, Map<String, String> environment,
+                                     ProgramLock programs, boolean macAutomation) {
+        return wrapFenced(macAutomation ? FenceShape.MAIN_MAC_AUTOMATION : FenceShape.MAIN, argv, workspaceRoot, List.of(),
+                macAutomation, environment, programs, List.of());
     }
 
     /**
@@ -1408,6 +1427,8 @@ public final class HarnessSandbox {
     private enum FenceShape {
         /** The Main Agent's commands (JF-325). */
         MAIN(List.of()),
+        /** The Main Agent's commands while the operator lets them control Mac apps (JF-1683). */
+        MAIN_MAC_AUTOMATION(List.of("mac-automation")),
         /** A stdio MCP server (JF-396), its sandbox on, so JClaw's own {@code .git} and {@code .claude} hidden (JF-1241). */
         MCP_SERVER(List.of("hides-repository")),
         /** A coding run the ACP sandbox leaves unconfined (JF-1241). */
@@ -1425,7 +1446,7 @@ public final class HarnessSandbox {
 
         MainFence fence(File workspaceRoot) {
             return switch (this) {
-                case MAIN -> MainFence.current(workspaceRoot);
+                case MAIN, MAIN_MAC_AUTOMATION -> MainFence.current(workspaceRoot);
                 case MCP_SERVER -> MainFence.current(workspaceRoot).withHidden(SandboxHiddenRoots.repository());
                 case CODING_RUN -> MainFence.codingRun(workspaceRoot);
             };
@@ -1475,7 +1496,8 @@ public final class HarnessSandbox {
         var tmux = fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid(), extraReadable, launchServices,
                 shape.tmuxGrants);
         // sandbox-exec is a platform binary: dyld loads no DYLD_ library into it and passes none on (measured, JF-707).
-        var profile = mainFenceMacosProfile(fence, tmux) + macOwnLinksStayInPlace();
+        var profile = mainFenceMacosProfile(fence, tmux) + macOwnLinksStayInPlace()
+                + (shape == FenceShape.MAIN_MAC_AUTOMATION ? macOutsideSandbox(MAC_AUTOMATION) : "");
         return new FencedStart(mainFenceMacosArgv(argv, profile, tmux), Map.copyOf(environment));
     }
 
@@ -2557,10 +2579,13 @@ public final class HarnessSandbox {
         sb.append(MAC_DENY_SAME_USER_SERVICES).append(macDenyOtherFenceFolders(tmuxFolder));
         if (!fence.launchServices()) sb.append(MAC_DENY_LAUNCH_SERVICES);
         sb.append(MAC_DENY_APPLE_EVENTS);
-        for (var viewer : MAC_SETUID_VIEWERS) {
-            sb.append("(allow process-exec (literal \"").append(viewer).append("\") (with no-sandbox))\n");
-        }
-        return sb.append(macDenyOwnJvmAttach(fence.jvmPid())).toString();
+        return sb.append(macOutsideSandbox(MAC_SETUID_VIEWERS)).append(macDenyOwnJvmAttach(fence.jvmPid())).toString();
+    }
+
+    /** The rules that start each of {@code programs}, and so all it starts, with no sandbox. */
+    private static String macOutsideSandbox(List<String> programs) {
+        return programs.stream().map("(allow process-exec (literal \"%s\") (with no-sandbox))\n"::formatted)
+                .collect(Collectors.joining());
     }
 
     /**

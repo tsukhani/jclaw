@@ -1,5 +1,6 @@
 package tools;
 
+import agents.DangerousActionGate;
 import agents.ToolAction;
 import agents.ToolContext;
 import agents.ToolRegistry;
@@ -125,6 +126,10 @@ import java.util.stream.Collectors;
  * {@link HarnessSandbox.SandboxUnavailableException} and the run aborts rather than falling back to an
  * unconfined process.
  *
+ * <p>On a Mac no command opens or controls another app, unless the operator turned {@link #MAC_AUTOMATION_KEY} on and
+ * asked for this one, and it is {@code main}'s and runs in its fence (JF-1683). What controls an app runs outside the
+ * fence, so it can read what the fence hides.
+ *
  * <p>The sandbox bounds <em>reach</em>, not grammar. {@code echo hi; rm -rf ~/Documents}
  * still passes the allowlist and still runs both statements; the {@code rm} fails on every path
  * outside the workspace. {@code shell.sandbox.network=deny} also takes a confined run's network, so a
@@ -180,6 +185,20 @@ public class ShellExecTool implements ToolRegistry.Tool {
     private static final String FIELD_TIMED_OUT = "timedOut";
     private static final String FIELD_STOPPED = "stopped";
     private static final String FIELD_ERROR = "error";
+
+    /** Whether the Main Agent's commands may open and control Mac apps when the operator asks; off unless set (JF-1683). */
+    public static final String MAC_AUTOMATION_KEY = "shell.macAutomation";
+
+    /** The commands {@link #MAC_AUTOMATION_KEY} is about, which it lets past the allowlist. */
+    private static final Set<String> MAC_AUTOMATION_COMMANDS =
+            Set.of("open", "osascript", "automator", "shortcuts", "screencapture");
+
+    /**
+     * How a command that was kept from another app says so, measured on macOS 27.3: {@code osascript} for an app that is
+     * not running, for one that is, and in the full sandbox, then {@code open} and {@code automator}.
+     */
+    private static final Pattern MAC_APPS_REFUSAL = Pattern.compile(
+            "execution error: .*\\((?:-54|-600|-10004)\\)|_LSOpenURLs\\w*\\(\\) failed with error -54|Sandboxed applications cannot use Automator");
 
     /** Atomically cached parsed allowlist: invalidated when the raw config string changes. */
     private record AllowlistCache(String raw, Set<String> set) {}
@@ -351,6 +370,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
                 ConfigService.get("agent." + agent.name + ".shell.bypassAllowlist", "false"));
         if (!bypassAllowlist) {
             var allowlistError = validateAllowlist(command, agent);
+            if (allowlistError != null) allowlistError = besideMacAutomation(allowlistError, command, agent);
             if (allowlistError != null) return ToolErrorTemplates.render(allowlistError);
         }
 
@@ -612,7 +632,8 @@ public class ShellExecTool implements ToolRegistry.Tool {
     /** The call's result: the exit code, the output with any kill note, and the remedy when the run failed. */
     @SuppressWarnings("java:S107") // one call's whole environment, resolved by execute
     private static String resultEnvelope(String command, Process process, String output, long durationMs, boolean truncated,
-                                  boolean timedOut, boolean stopped, int timeoutSec, boolean background) {
+                                  boolean timedOut, boolean stopped, int timeoutSec, boolean background,
+                                  @Nullable ErrorTemplate keptFromApps) {
         boolean wasStopped = stopped && !timedOut;
         int exitCode = timedOut || wasStopped ? -1 : process.exitValue();
         var result = new JsonObject();
@@ -626,7 +647,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
 
         // Inside the envelope, not replacing it — the model needs the output as well as the remedy.
         var failure = wasStopped ? ToolErrorTemplates.shellStopped(command)
-                : failureTemplate(command, exitCode, output, timedOut, timeoutSec);
+                : failureTemplate(command, exitCode, output, timedOut, timeoutSec, keptFromApps);
         if (failure != null) result.add(FIELD_ERROR, ToolErrorTemplates.asJsonObject(failure));
         return result.toString();
     }
@@ -686,7 +707,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
             long durationMs = System.currentTimeMillis() - startTime;
             var processedOutput = shownOutput(readResult.output().toString(), command, workdir, agent, background, grant);
             return resultEnvelope(command, process, processedOutput, durationMs, readResult.truncated(), timedOut.get(),
-                    stopped.get(), timeoutSec, background);
+                    stopped.get(), timeoutSec, background, keptFromApps(command, confinement, processedOutput));
 
         } catch (IOException e) {
             return ToolErrorTemplates.render(
@@ -799,6 +820,60 @@ public class ShellExecTool implements ToolRegistry.Tool {
                 ? Confinement.KEY : Confinement.FENCE;
     }
 
+    /** Whether a run may open and control Mac apps, or what keeps it from them. */
+    private enum MacApps { OPEN, SWITCHED_OFF, SANDBOXED, NOT_THE_OPERATOR, CUSTOM_AGENT }
+
+    private static MacApps macApps(Confinement confinement) {
+        if (confinement == Confinement.CUSTOM_AGENT) return MacApps.CUSTOM_AGENT;
+        if (!DangerousActionGate.onOperatorsTurn()) return MacApps.NOT_THE_OPERATOR;
+        if (confinement == Confinement.KEY) return MacApps.SANDBOXED;
+        return macAutomationOn() ? MacApps.OPEN : MacApps.SWITCHED_OFF;
+    }
+
+    private static boolean macAutomationOn() {
+        return HarnessSandbox.onMac() && ConfigService.getBoolean(MAC_AUTOMATION_KEY, false);
+    }
+
+    /**
+     * The allowlist's {@code refusal} of {@code command}, but for a Mac automation command that only
+     * {@link #MAC_AUTOMATION_KEY} decides on: null while it is on, and what turns it on while it is off.
+     */
+    private static @Nullable ErrorTemplate besideMacAutomation(ErrorTemplate refusal, String command, Agent agent) {
+        if (!HarnessSandbox.onMac() || !MAC_AUTOMATION_COMMANDS.contains(commandBasename(extractFirstToken(command)))) {
+            return refusal;
+        }
+        var apps = macApps(confinement(agent, HarnessSandbox.nativeToolTrustedOrigin()));
+        return switch (apps) {
+            case OPEN -> null;
+            case SWITCHED_OFF -> macAppsClosed(command, apps);
+            case SANDBOXED, NOT_THE_OPERATOR, CUSTOM_AGENT -> refusal;
+        };
+    }
+
+    /** What to say of {@code output} when it shows macOS or the sandbox kept the command from another app, else null. */
+    private static @Nullable ErrorTemplate keptFromApps(String command, Confinement confinement, String output) {
+        if (!HarnessSandbox.onMac() || !MAC_APPS_REFUSAL.matcher(output).find()) return null;
+        var apps = macApps(confinement);
+        return apps == MacApps.OPEN ? null : macAppsClosed(command, apps);
+    }
+
+    private static ErrorTemplate macAppsClosed(String command, MacApps apps) {
+        var again = "Do not send it again.";
+        return switch (apps) {
+            case SWITCHED_OFF -> ToolErrorTemplates.shellMacAppsClosed(command,
+                    "The operator has not let your commands open or control Mac apps.",
+                    again + " Tell the operator they can turn on macAutomation in Settings, Shell Execution.");
+            case SANDBOXED -> ToolErrorTemplates.shellMacAppsClosed(command,
+                    "The sandbox setting confines this command, and a confined command opens and controls no other app.",
+                    again + " Tell the operator that sandbox in Settings, Shell Execution, is what stops it.");
+            case NOT_THE_OPERATOR -> ToolErrorTemplates.shellMacAppsClosed(command,
+                    "Only the operator can have a command open or control Mac apps.", again);
+            case CUSTOM_AGENT -> ToolErrorTemplates.shellMacAppsClosed(command,
+                    "Only the Main Agent's commands can open or control Mac apps.", again);
+            case OPEN -> throw new IllegalArgumentException("nothing keeps this command from Mac apps");
+        };
+    }
+
     private static boolean mainRooted(Agent agent) {
         var root = WorkspaceFiles.workspaceOwner(agent);
         return root.parentAgent == null && root.isMain();
@@ -837,13 +912,15 @@ public class ShellExecTool implements ToolRegistry.Tool {
      * positive status is a failure — the same split {@link #postConditionFailure} makes.
      */
     private static @Nullable ErrorTemplate failureTemplate(String command, int exitCode, String output,
-                                                           boolean timedOut, int timeoutSec) {
+                                                           boolean timedOut, int timeoutSec,
+                                                           @Nullable ErrorTemplate keptFromApps) {
         if (timedOut) return ToolErrorTemplates.shellTimedOut(command, timeoutSec);
         // A command the check ahead of it did not start printed nothing of its own before the check's reason.
         if (exitCode == LockedMountCheck.EXIT_STATUS && output.stripLeading().startsWith(LockedMountCheck.REFUSAL)) {
             return ToolErrorTemplates.shellSandboxDisturbed(command);
         }
-        return exitCode > 0 ? ToolErrorTemplates.shellExitNonZero(command, exitCode) : null;
+        if (exitCode <= 0) return null;
+        return keptFromApps != null ? keptFromApps : ToolErrorTemplates.shellExitNonZero(command, exitCode);
     }
 
     /**
@@ -884,7 +961,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
         Map<String, String> started;
         if (confinement == Confinement.FENCE) {
             var fenced = HarnessSandbox.wrapMainFence(shell, WorkspaceFiles.workspaceRoot().toFile(), environment,
-                    programs);
+                    programs, macAutomationOn() && macApps(confinement) == MacApps.OPEN);
             argv = fenced.argv();
             started = fenced.environment();
         } else {
