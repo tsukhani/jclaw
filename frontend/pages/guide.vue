@@ -13,15 +13,16 @@
  * Vite's `?raw` markdown imports.
  *
  * Anchor scheme: each section's `id` becomes the URL-fragment prefix for
- * every heading inside that section (e.g. `subagents-spawn-modes`). Deep
- * links like `/guide#subagents-async-yield` jump straight to the right
+ * every heading inside that section (e.g. `subagents-modes`). Deep
+ * links like `/guide#subagents-background-results` jump straight to the right
  * place; the onMounted hash handler below re-jumps after hydration so
  * hard refreshes work.
  */
-import { computed, onMounted, onUnmounted, ref, nextTick, watch } from 'vue'
+import { onMounted, onUnmounted, ref, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from '#imports'
 import { Bars3Icon, XMarkIcon } from '@heroicons/vue/24/outline'
-import { sections } from '~/components/guide/sections'
+import { resolveGuideAnchor } from '~/components/guide/moved-anchors'
+import { guideGroups, sections } from '~/components/guide/sections'
 import GuideRenderer from '~/components/guide/GuideRenderer.vue'
 import ScrollJumpButton, { SCROLL_JUMP_CLEARANCE } from '~/components/ScrollJumpButton.vue'
 
@@ -143,7 +144,7 @@ function sectionIdForHash(bare: string): string | undefined {
 
 function jumpToHash(hash: string, behavior: ScrollBehavior = 'auto') {
   if (!hash) return
-  const bare = hash.replace(/^#/, '')
+  const bare = resolveGuideAnchor(hash.replace(/^#/, ''))
   if (!bare) return
   const el = document.getElementById(bare)
   if (el) {
@@ -185,11 +186,19 @@ onUnmounted(() => {
   scroller.value?.classList.remove(SCROLL_JUMP_CLEARANCE)
 })
 
-const tocItems = computed(() => sections.map(s => ({
-  id: s.id,
-  title: s.title,
-  icon: s.icon,
-})))
+// Scroll-spy can move the highlight to an entry the rail has scrolled out of view. Only the rail is scrolled:
+// scrollIntoView would also move <main>, which the reader is scrolling.
+const tocNav = ref<HTMLElement | null>(null)
+watch(activeSectionId, async () => {
+  await nextTick()
+  const nav = tocNav.value
+  const item = nav?.querySelector<HTMLElement>('[aria-current="true"]')
+  if (!nav || !item) return
+  const box = nav.getBoundingClientRect()
+  const at = item.getBoundingClientRect()
+  if (at.top < box.top) nav.scrollTop -= box.top - at.top
+  else if (at.bottom > box.bottom) nav.scrollTop += at.bottom - box.bottom
+})
 </script>
 
 <template>
@@ -249,36 +258,46 @@ const tocItems = computed(() => sections.map(s => ({
           ]"
           aria-label="User guide table of contents"
         >
-          <nav class="border border-border rounded-xl bg-surface-elevated overflow-hidden">
-            <div class="px-3 py-2 border-b border-border text-xs font-medium uppercase tracking-wide text-fg-muted">
-              Sections
-            </div>
-            <ul class="py-1">
-              <li
-                v-for="item in tocItems"
-                :key="item.id"
-              >
-                <button
-                  type="button"
-                  :class="[
-                    'w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors',
-                    activeSectionId === item.id
-                      ? 'bg-emerald-50/60 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300 font-medium'
-                      : 'text-fg-strong hover:bg-muted/40',
-                  ]"
-                  :aria-current="activeSectionId === item.id ? 'true' : undefined"
-                  :data-testid="`guide-toc-item-${item.id}`"
-                  @click="jumpTo(item.id)"
+          <!-- 7.5rem: the layout's header, <main>'s padding above and below, and the rail's top-4, so the last entries stay on a short screen. -->
+          <nav
+            ref="tocNav"
+            class="border border-border rounded-xl bg-surface-elevated overflow-hidden md:max-h-[calc(100dvh-7.5rem)] md:overflow-y-auto"
+          >
+            <div
+              v-for="(group, gi) in guideGroups"
+              :key="group.label"
+              :class="gi > 0 ? 'border-t border-border' : ''"
+            >
+              <div class="px-3 pt-2.5 pb-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">
+                {{ group.label }}
+              </div>
+              <ul class="pb-1.5">
+                <li
+                  v-for="item in group.sections"
+                  :key="item.id"
                 >
-                  <component
-                    :is="item.icon"
-                    class="w-3.5 h-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span class="truncate">{{ item.title }}</span>
-                </button>
-              </li>
-            </ul>
+                  <button
+                    type="button"
+                    :class="[
+                      'w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left transition-colors',
+                      activeSectionId === item.id
+                        ? 'bg-emerald-50/60 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300 font-medium'
+                        : 'text-fg-strong hover:bg-muted/40',
+                    ]"
+                    :aria-current="activeSectionId === item.id ? 'true' : undefined"
+                    :data-testid="`guide-toc-item-${item.id}`"
+                    @click="jumpTo(item.id)"
+                  >
+                    <component
+                      :is="item.icon"
+                      class="w-3.5 h-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span class="truncate">{{ item.navTitle ?? item.title }}</span>
+                  </button>
+                </li>
+              </ul>
+            </div>
           </nav>
         </aside>
 

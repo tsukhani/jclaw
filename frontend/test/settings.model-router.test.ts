@@ -617,7 +617,7 @@ describe('SettingsModelRouterPanel', () => {
     // The limits of running the server are in the user guide, where the hint links.
     expect(text).not.toContain('LAYA_')
     for (const li of hint.findAll('li')) expect(li.text().trim()).toMatch(/\)$/)
-    expect(hint.find('a').attributes('href')).toBe('/guide#settings-laya-limits')
+    expect(hint.find('a').attributes('href')).toBe('/guide#settings-providers-laya-limits')
 
     entries = entries.map(e => e.key === 'router.classifier.model' ? { key: e.key, value: 'multilingual' } : e)
     clearNuxtData()
@@ -686,7 +686,7 @@ describe('SettingsModelRouterPanel', () => {
       'JEV sends them to TypeSafe AI, which may record or retain them, and a Baseten model sends them to Baseten.')
     expect(text).toContain('An Ollama cloud model, such as clef:cloud, sends them to ollama.com: read Ollama\'s cloud models '
       + 'in the user guide before you choose one.')
-    expect(c.find('[data-testid="router-ollama-cloud-link"]').attributes('href')).toBe('/guide#settings-ollama-cloud')
+    expect(c.find('[data-testid="router-ollama-cloud-link"]').attributes('href')).toBe('/guide#settings-providers-ollama-cloud')
   })
 
   it('shows the classifier timeout only once a classifier is picked, at the default until one is stored', async () => {

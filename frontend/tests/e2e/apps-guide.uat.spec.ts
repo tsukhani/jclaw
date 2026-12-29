@@ -59,9 +59,11 @@ test.describe('UAT-13 hosted apps', () => {
 
 test.describe('UAT-14 user guide', () => {
   const CHAPTERS = [
-    'getting-started', 'chat', 'prompts', 'agents', 'conversations-and-channels',
-    'subagents', 'tasks', 'reminders', 'skills-tools-mcp', 'apps', 'settings',
-    'memory', 'logs-and-dashboard',
+    'getting-started', 'chat', 'slash-commands', 'prompts', 'conversations',
+    'channels', 'agents', 'memory', 'skills', 'tools',
+    'mcp-servers', 'apps', 'subagents-tasks-reminders', 'subagents', 'coding-runs',
+    'tasks', 'reminders', 'scrapes', 'settings', 'settings-database',
+    'settings-providers', 'settings-media', 'settings-agents', 'settings-security', 'logs-and-dashboard',
   ]
 
   test('every chapter is listed in the contents', async ({ page }) => {

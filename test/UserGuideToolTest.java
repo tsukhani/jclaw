@@ -78,8 +78,8 @@ class UserGuideToolTest extends UnitTest {
         var result = tool.execute("{\"query\": \"how do I create a task?\"}", null);
         assertTrue(result.contains("/guide#tasks"),
                 "should cite the tasks section with its in-app deep link: " + result);
-        assertTrue(result.toLowerCase().contains("creating a task"),
-                "should surface the creating-a-task section heading: " + result);
+        assertTrue(result.toLowerCase().contains("create a task"),
+                "should surface the create-a-task section heading: " + result);
         assertTrue(result.toLowerCase().contains("cron"), "should include the section body: " + result);
     }
 

@@ -308,7 +308,7 @@ describe('Settings page — Decision Providers', () => {
         + 'One with cloud in its name, such as clef:cloud, runs on ollama.com instead: read Ollama\'s cloud models in '
         + 'the user guide before you choose one. The Model Router\'s classifier sends the first 4000 characters of each '
         + 'prompt to the model it uses.')
-      expect(note.find('[data-testid="decision-ollama-cloud-link"]').attributes('href')).toBe('/guide#settings-ollama-cloud')
+      expect(note.find('[data-testid="decision-ollama-cloud-link"]').attributes('href')).toBe('/guide#settings-providers-ollama-cloud')
       expect(card.text()).not.toContain('record or retain')
     })
 
@@ -568,7 +568,7 @@ describe('Settings page — Decision Providers', () => {
       const component = await mountDecisionProviders()
       const card = component.find('[data-testid="decision-provider-laya"]')
       const link = card.find('[data-testid="decision-laya-limits-link"]')
-      expect(link.attributes('href')).toBe('/guide#settings-laya-limits')
+      expect(link.attributes('href')).toBe('/guide#settings-providers-laya-limits')
       expect(words(component.find('[data-testid="decision-laya-about"]').text()))
         .toContain('Read Laya\'s limits in the user guide before you rely on it.')
       for (const fact of ['zero-shot', 'Over-confident', 'English only', 'LAYA_HOST', 'LAYA_MAX_LOADED', '2.4 s']) {
@@ -768,7 +768,7 @@ describe('Settings page — Decision Providers', () => {
         + 'Baseten runs them; JClaw calls Baseten\'s own address with the key below. The Model Router\'s classifier '
         + 'sends the first 4000 characters of each prompt to Baseten. Read Baseten\'s data and billing in the user '
         + 'guide before you choose one.')
-      expect(about.find('[data-testid="decision-baseten-data-link"]').attributes('href')).toBe('/guide#settings-baseten-data')
+      expect(about.find('[data-testid="decision-baseten-data-link"]').attributes('href')).toBe('/guide#settings-providers-baseten-data')
       const card = component.find('[data-testid="decision-provider-baseten"]')
       expect(card.text()).not.toContain('record or retain')
       expect(card.find('[data-testid="decision-baseten-address"]').exists()).toBe(false)

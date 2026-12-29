@@ -1,55 +1,61 @@
 # Scrapes
 
-A **scrape** reads a website: a starting page, then the pages it links to, and so on, to a depth you choose. A small scrape runs inside a chat turn and comes back as the agent's answer. A large one (dozens or hundreds of pages) runs as a **background scrape**. It keeps going after the turn ends, and it writes each page to the agent's workspace as it reads it. The **Scrapes** page in the sidebar is where you start one, watch it, and read what it found.
+A scrape reads a website: one page, then the pages it links to, as deep as you choose. An agent can read a few pages during a chat. For more pages, use a **background scrape**, which keeps going after the chat turn ends.
 
-A background scrape starts one of two ways:
+## Start a background scrape
 
-- **An agent starts it.** Ask for a large scrape, and the agent passes `background: true` to `web_scrape`. The chat shows a card for the job that updates as it runs, and links to its page here. When the job ends, a message in the chat says so, and the agent replies to it.
-- **You start it**, with **New scrape** on this page.
+- **From a chat**, ask an agent for a large scrape. A card in the chat shows the progress, and the agent replies when it ends.
+- **From the [Scrapes](/scrapes) page**, press **New scrape**. Enter a starting address and pick the agent whose workspace gets the pages.
 
-## The Scrapes page
+The form starts with the values from your Settings, and your changes apply to this scrape only:
 
-Every background scrape is listed, newest first. Each row shows: the site, the agent whose workspace receives the pages, its state, how many pages it has read out of those it can reach, and how long it has been running. A scrape that went through a proxy is marked **proxy**. Hover over the mark to see which one. Filter by agent or by state. While any listed scrape is waiting or running, the list refreshes itself every few seconds. It stops once none is.
+| Option | What it does |
+|---|---|
+| **Pages**, **Links deep**, **Time limit** | How much to read. The limits in Settings hold for agents. You can go higher here. |
+| **Crawl** | Stay on the same site, follow the site's `robots.txt`, add pages from its sitemap, and set a language. |
+| **Output** | Markdown, plain text or JSON. |
+| **Fields to extract** | Collect named values from every page with CSS selectors, such as `h1` or `.price`. The output is then JSON. |
 
-| State | Meaning |
-| --- | --- |
-| Waiting | Queued. At most two scrapes run at once unless Settings says otherwise. The rest wait their turn. |
-| Running | Reading pages. |
-| Paused | Stopped on request, keeping its place. |
-| Interrupted | JClaw restarted while it ran three times over. So it waits for you instead of continuing on its own. |
-| Finished | Read at least one page and ended. |
-| Failed | Read no page at all, or the crawl itself failed. The scrape says why. |
-| Stopped | Ended on request before it finished. |
+If a value is wrong, the reason appears beside the field and no scrape starts.
 
-Each row offers what its state allows:
+## Follow a scrape
 
-- **Pause** a waiting or running scrape. The pages being fetched finish, no new one starts, and the scrape keeps everything it has read.
-- **Resume** a paused or interrupted scrape. It continues from the pages it already has. None of them is read again.
-- **Stop** ends a scrape for good. It keeps its pages but cannot be resumed. It asks first.
-- **Delete** removes a scrape that is not waiting or running, with its pages and its workspace folder. It asks first.
+The page lists every background scrape, newest first, and updates by itself.
 
-A scrape that was running when JClaw stopped continues on its own once JClaw is back. It continues from where it left off. Its time limit counts only the time it spends running, not the time paused or while JClaw was down.
+| State | What it means |
+|---|---|
+| Waiting | It waits for its turn. By default, two scrapes run at once. |
+| Running | It is reading pages. |
+| Paused | You stopped it for now. It keeps its place. |
+| Interrupted | JClaw restarted three times while it ran. Press **Resume** to go on. |
+| Finished | It ended and read at least one page. |
+| Failed | It read no page, or the scrape itself failed. It shows the reason. |
+| Stopped | You ended it early. |
 
-## A scrape's page
+If JClaw stops while a scrape runs, the scrape continues when JClaw is back.
 
-Open a scrape to see its state and why it stopped, the limits and options it runs with, the proxy it went through, and every page it has tried in the order it read them. Each page entry shows: the address, whether it was read or blocked (and by what), which fetcher read it, and how much text it kept. New pages appear as the scrape reads them.
+## Pause, stop or delete a scrape
 
-A scrape reads the proxy setting once, when it starts, and keeps it to the end. Switching the proxy off, or changing it in Settings, applies to the next scrape. **Proxy** names the proxy (DataImpulse, when it recognizes the address, and also the plan when one was used, as in *DataImpulse Mobile plan, gw.dataimpulse.com:823*). Otherwise it says *none, connected directly*. For a scrape that ran before JClaw kept track, it says *not recorded*. A scrape resumed after a restart reads the setting again. So, a scrape that went out two ways lists both, in order.
+- **Pause** finishes the pages it is reading and starts no more.
+- **Resume** continues from the pages it already has.
+- **Stop** ends it for good. You keep the pages, but you cannot resume it.
+- **Delete** removes the scrape, its pages and its folder. You cannot undo this.
 
-**Choosing a DataImpulse plan from chat.** You can ask the agent to run a background scrape through one of your DataImpulse plans. Example request: "scrape this site in the background through the mobile plan". The agent passes `proxy: {"provider": "dataimpulse", "plan": "mobile"}` to `web_scrape`. That job then goes through the plan for its whole run (a resumed run included), even while the scrape proxy is switched off in Settings. The Settings switch and the active plan are never changed. Only you, in the web chat, or a binding's owner can choose a plan. A guest's request is refused, and no scrape starts. The plan needs a saved login and password in [Settings → Proxy Providers](/guide#settings-proxy-providers). If you name one without them, the agent is told which plans have credentials. A plan whose credentials are removed before the job runs fails the job, rather than letting it connect directly. The choice applies only to background scrapes. It does not apply to a scrape inside a chat turn, `web_fetch`, or **New scrape**.
+## Read the results
 
-Select a page to read what the scrape kept of it: Markdown rendered, plain text as it is, or a JSON record laid out for reading. **The viewer loads nothing from the site.** Images and embedded media in a page appear as links. So, reading a scraped page never contacts that site from your browser, which does not go through a scraping proxy.
+Open a scrape to see every page it tried, and whether the page was read or blocked. Select a page to read its text.
 
-**Download all pages** gives you the file that combines every page, in the scrape's format. That file also sits in the agent's workspace, beside one file per page, under `scrapes/` followed by the scrape's number.
+The viewer loads nothing from the website, so the site cannot see that you are reading. Images appear as links.
 
-## New scrape
+**Download all pages** gives you one file with everything. The same file is in the agent's workspace, in the `scrapes/` folder, next to one file for each page.
 
-Give a starting URL and the agent whose workspace receives the pages. Everything else starts from your current Settings, and it applies to this scrape only. The form never changes Settings.
+## Use a proxy
 
-- **Pages**, **Links deep**, and **Time limit** show the most an agent may ask for. Those limits bound agents, not you, so you can go higher.
-- **Crawl** options: stay on the starting URL's host, honor the site's `robots.txt`, add pages from its sitemaps, and set the preferred language on sites that publish translations.
-- **Output**: Markdown, plain text, or JSON with one record per page, optionally with each page's metadata. **Fields to extract** collects named values from every page with CSS selectors (`h1`, `.price`, or `a.next@href` for an attribute). This makes the output JSON.
+A proxy hides your own address from the website. Set one up in [Settings: Providers](/guide#settings-providers). A scrape reads that setting when it starts, so a later change applies to the next scrape.
 
-The number of pages fetched at once is machine-wide, and it stays in [Settings → Web Scraping](/guide#settings-web-scraping). The proxy stays in [Settings → Proxy Providers](/guide#settings-proxy-providers).
+With DataImpulse, you can also choose a plan for one background scrape in a chat. For example: "scrape this site in the background through the mobile plan". The plan needs a saved login in Settings. Only you can choose a plan: JClaw refuses when someone else asks.
 
-If the server refuses a value (a selector that does not parse, for example), the reason appears beside that field, and no scrape starts. Otherwise, the new scrape's page opens.
+## Where to go next
+
+- [Settings: Agents & Automation](/guide#settings-agents): the limits for agents, and how many pages JClaw reads at once.
+- [Tools](/guide#tools): how agents read single web pages.

@@ -26,9 +26,9 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
- * The permission table on the user guide's Agents page ("What jclaw_api lets each agent do", JF-315)
- * stays true to the code. Each row is pinned here with its three cells and one example route, so an
- * edit to the table fails here until the pin moves with it, and a change to a route's access fails
+ * The permission tables on the user guide's Agents page ("What jclaw_api lets each agent do", JF-315)
+ * stay true to the code. Each row is pinned here with its three cells and one example route, so an
+ * edit to a table fails here until the pin moves with it, and a change to a route's access fails
  * here until the table does.
  *
  * <p>The operator's and the custom agent's columns are driven over HTTP: the custom agent with the
@@ -57,38 +57,39 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
                 "GET", "/api/conversations", null);
         pin("Change a conversation's model or thinking level", "Yes", "Yes", "No",
                 "PUT", "/api/conversations/" + NO_SUCH_ID + "/model-override", "{}");
-        pin("Delete a conversation or a message, stop a running reply, or send a chat message through the API",
+        pin("Delete a conversation or message, stop a reply, or send a chat message through the API",
                 "Yes", "No", "No", "DELETE", "/api/conversations/" + NO_SUCH_ID, null);
-        pin("Run now, pause, resume, reorder, steer or cancel the messages waiting in a conversation's Queue", "Yes",
+        pin("Run now, pause, resume, reorder, steer or cancel messages waiting in a Queue", "Yes",
                 "No", "No", "POST", "/api/conversations/" + NO_SUCH_ID + "/queue/1/pause", "{}");
         pin("Create, change, run, pause or delete tasks, and read their runs", "All", "Every agent's",
                 "Its own, without choosing the model", "GET", "/api/tasks", null);
         pin("Mark a task as trusted, or clear the task run history", "Yes", "No", "No",
                 "POST", "/api/tasks/" + NO_SUCH_ID + "/trust", "{}");
-        pin("Subagent runs, scrape jobs and background programs: read, stop or delete", "All", "Every agent's",
+        pin("Read, stop or delete subagent runs, scrape jobs and background programs", "All", "Every agent's",
                 "Its own", "GET", "/api/subagent-runs", null);
         pin("Notifications, video jobs, and cost and latency figures", "All", "Every agent's", "Its own",
                 "GET", "/api/notifications", null);
         pin("Read an agent's settings, tools and skills", "All", "Every agent's", "Its own",
                 "GET", "/api/agents/" + AGENT_ID + "/tools", null);
-        pin("Create an agent, or change an agent's model, prompt or other settings", "Yes", "Yes",
+        pin("Create an agent, or change its model, prompt or other settings", "Yes", "Yes",
                 "No, not even its own", "PUT", "/api/agents/" + NO_SUCH_ID, "{}");
-        pin("Delete an agent, switch its tools or skills on or off, give it `jclaw_api`, or manage its workspace "
-                + "files, skill secrets and approvals", "Yes", "No", "No",
+        pin("Delete an agent, switch its tools or skills, give it `jclaw_api`, or manage its files, skill secrets "
+                + "and approvals", "Yes", "No", "No",
                 "PUT", "/api/agents/" + NO_SUCH_ID + "/tools/jclaw_api", "{\"enabled\":true}");
         pin("List and read saved prompts", "Yes", "Yes", "Yes", "GET", "/api/prompts", null);
         pin("Create, change, delete, generate or export prompts", "Yes", "Yes", "No",
                 "DELETE", "/api/prompts/" + NO_SUCH_ID, null);
         pin("Import prompts", "Yes", "No", "No", "POST", "/api/prompts/import", "{}");
-        pin("Read skills, tools, slash commands, prompt categories, time zones, hosted apps, JClaw's status, and "
-                + "speech, image, video, OCR and printer status", "Yes", "Yes", "Yes", "GET", "/api/skills", null);
-        pin("Add a skill to **Global Skills** (from a catalog, a zip or an agent's workspace), rename or delete one, "
-                + "or install one on an agent", "Yes", "No", "No", "DELETE", "/api/skills/jf315-no-such-skill", null);
-        pin("MCP servers: read, add, change, remove or test", "Yes", "Yes", "No", "GET", "/api/mcp-servers", null);
-        pin("Read the configuration, providers and model router; create, rename or delete a provider; add, change or remove a "
-                + "provider's model, set the router's lists, refresh prices", "Yes", "Yes", "No", "GET", "/api/config", null);
-        pin("Set the model that captions images, labels speakers, finds page elements in Chrome, cleans a skill you "
-                + "promote, or runs subagents and coding agents, and the multipliers of JClaw's token estimates",
+        pin("Read skills, tools, slash commands, prompt categories, time zones, hosted apps, and the status of JClaw, "
+                + "speech, image, video, OCR and printers", "Yes", "Yes", "Yes", "GET", "/api/skills", null);
+        pin("Add, rename or delete a skill in **Global Skills**, or install one on an agent", "Yes", "No", "No",
+                "DELETE", "/api/skills/jf315-no-such-skill", null);
+        pin("Read, add, change, remove or test MCP servers", "Yes", "Yes", "No", "GET", "/api/mcp-servers", null);
+        pin("Read the configuration, providers and model router; create, rename or delete a provider; add, change or "
+                + "remove its models; set the router's lists; refresh prices", "Yes", "Yes", "No",
+                "GET", "/api/config", null);
+        pin("Set the model for image captions, speaker labels, Chrome page search, skill cleaning, subagents or coding "
+                + "agents, and the multipliers for token estimates",
                 "Yes", "Yes", "No", "PATCH", "/api/config", "{}");
         pin("Change any other configuration key, or a log level", "Yes", "No", "No",
                 "DELETE", "/api/config/jf315.no.such.key", null);
@@ -193,21 +194,16 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
 
     // --- helpers ------------------------------------------------------------------------
 
-    /** The guide table's rows as {@code what | you | main | custom}, read from the Agents page. */
+    /** The rows of every table in the guide's section as {@code what | you | main | custom}, read from the Agents page. */
     private static List<String> guideRows() throws IOException {
         // One string, so bin/select-tests.mjs finds this test when the page changes.
         var lines = Files.readAllLines(Path.of(Play.applicationPath.getAbsolutePath(), "docs/user-guide/agents.md"));
         int start = lines.indexOf(SECTION_HEADING);
         assertTrue(start >= 0, "the Agents page has no heading " + SECTION_HEADING);
         var rows = new ArrayList<String>();
-        boolean inTable = false;
         for (int i = start + 1; i < lines.size() && !lines.get(i).startsWith("## "); i++) {
             var line = lines.get(i).strip();
-            if (!line.startsWith("|")) {
-                if (inTable) break;
-                continue;
-            }
-            inTable = true;
+            if (!line.startsWith("|")) continue;
             var cells = Arrays.stream(line.substring(1, line.length() - 1).split("\\|")).map(String::strip).toList();
             if (cells.getFirst().equals("What") || cells.getFirst().startsWith("---")) continue;
             rows.add(String.join(" | ", cells));

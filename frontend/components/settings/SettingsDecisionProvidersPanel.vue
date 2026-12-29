@@ -384,7 +384,7 @@ function playClip(audio: HTMLAudioElement | undefined) {
           You run its server, <code class="whitespace-nowrap">laya-serve</code>, yourself; JClaw calls the address below and starts nothing.
           The Model Router's classifier sends the first 4000 characters of each prompt, only to this server. Read
           <NuxtLink
-            to="/guide#settings-laya-limits"
+            to="/guide#settings-providers-laya-limits"
             class="text-fg-strong underline"
             data-testid="decision-laya-limits-link"
           >Laya's limits</NuxtLink> in the user guide before you rely on it.
@@ -626,7 +626,7 @@ function playClip(audio: HTMLAudioElement | undefined) {
           JEV does. A model that runs on this server keeps what it is sent there, so no third party sees or keeps
           it. One with cloud in its name, such as clef:cloud, runs on ollama.com instead: read
           <NuxtLink
-            to="/guide#settings-ollama-cloud"
+            to="/guide#settings-providers-ollama-cloud"
             class="text-fg-strong underline"
             data-testid="decision-ollama-cloud-link"
           >Ollama's cloud models</NuxtLink> in the user guide before you choose one. The Model Router's classifier
@@ -835,7 +835,7 @@ function playClip(audio: HTMLAudioElement | undefined) {
           Baseten runs them; JClaw calls Baseten's own address with the key below. The Model Router's classifier
           sends the first 4000 characters of each prompt to Baseten. Read
           <NuxtLink
-            to="/guide#settings-baseten-data"
+            to="/guide#settings-providers-baseten-data"
             class="text-fg-strong underline"
             data-testid="decision-baseten-data-link"
           >Baseten's data and billing</NuxtLink> in the user guide before you choose one.

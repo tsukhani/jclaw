@@ -3,7 +3,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import Guide from '~/pages/guide.vue'
 import GuideRenderer from '~/components/guide/GuideRenderer.vue'
-import { sections } from '~/components/guide/sections'
+import { guideGroups, sections } from '~/components/guide/sections'
 
 /**
  * In-app User Guide coverage.
@@ -72,8 +72,18 @@ describe('User Guide page', () => {
     for (const s of sections) {
       const item = component.find(`[data-testid="guide-toc-item-${s.id}"]`)
       expect(item.exists()).toBe(true)
-      expect(item.text()).toContain(s.title)
+      expect(item.text()).toBe(s.navTitle ?? s.title)
     }
+  })
+
+  it('groups the contents list under the same headings, in the same order, as the registry', async () => {
+    const component = await mountSuspended(Guide)
+    await flushPromises()
+    const lists = component.findAll('nav ul').map(ul => ({
+      label: ul.element.previousElementSibling?.textContent?.trim(),
+      ids: ul.findAll('button').map(b => b.attributes('data-testid')!.replace('guide-toc-item-', '')),
+    }))
+    expect(lists).toEqual(guideGroups.map(g => ({ label: g.label, ids: g.sections.map(s => s.id) })))
   })
 
   it('writes the section into the URL when a TOC entry is picked', async () => {
@@ -145,7 +155,7 @@ describe('User Guide page', () => {
   })
 
   it('highlights the owning section when the URL names a heading inside it', async () => {
-    const component = await mountSuspended(Guide, { route: '/guide#subagents-async-yield' })
+    const component = await mountSuspended(Guide, { route: '/guide#subagents-background-results' })
     await flushPromises()
 
     const active = component.findAll('[aria-current="true"]').map(el => el.attributes('data-testid'))
@@ -180,17 +190,14 @@ describe('User Guide page', () => {
     const component = await mountSuspended(Guide)
     await flushPromises()
     const html = component.html()
-    // Subagents section anchors — the explicit `{#async-yield}` marker
-    // in subagents.md becomes `#subagents-async-yield`, matching the
-    // stable deep-link surface operators reference.
-    expect(html).toContain('id="subagents-async-yield"')
-    // Other sections' top-level h2 anchors follow the same scheme.
-    expect(html).toContain('id="chat-slash-commands"')
-    expect(html).toContain('id="agents-creating-or-editing-an-agent"')
+    // The explicit `{#background-results}` marker in subagents.md.
+    expect(html).toContain('id="subagents-background-results"')
+    // A heading with no marker takes its slug.
+    expect(html).toContain('id="agents-create-an-agent"')
     // The Laya card and the Model Router's Laya hint both link here.
-    expect(html).toContain('id="settings-laya-limits"')
+    expect(html).toContain('id="settings-providers-laya-limits"')
     // The Baseten card links here.
-    expect(html).toContain('id="settings-baseten-data"')
+    expect(html).toContain('id="settings-providers-baseten-data"')
   })
 
   it('emits a font-weight rule for guide links', async () => {
@@ -236,10 +243,10 @@ describe('User Guide page', () => {
     // probe targets only line-leading ATX-heading-shape text that got
     // through the parser unrendered.
     expect(html).not.toMatch(/(^|>)\s*##\s+\w/m)
-    // Spot-check the specific anchors that broke in the bug report.
-    expect(html).toContain('id="settings-ocr"')
-    expect(html).toContain('id="chat-tool-calls-and-reasoning"')
-    expect(html).toContain('id="settings-malware-and-virus-scanners"')
+    // Each of these headings comes right after a callout in its page.
+    expect(html).toContain('id="chat-attachments"')
+    expect(html).toContain('id="settings-security-shell-execution"')
+    expect(html).toContain('id="tasks-timezones"')
   })
 
   it('renders callouts as styled chips with their variant class', async () => {
@@ -260,7 +267,7 @@ describe('User Guide page', () => {
     const text = component.text()
     // A representative line from each .md source — guards against an
     // import path going wrong without anyone noticing.
-    expect(text).toContain('Welcome to JClaw')
+    expect(text).toContain('JClaw lets you build AI agents')
     expect(text).toContain('Reply was truncated by the model')
     expect(text).toContain('task_manager')
   })

@@ -453,7 +453,7 @@ function usageTone(fraction: number): string {
       of the prompt, so a remote classifier is one more place your prompts go: JEV sends them to TypeSafe
       AI, which may record or retain them, and a Baseten model sends them to Baseten. An Ollama cloud model, such as
       clef:cloud, sends them to ollama.com: read <NuxtLink
-        to="/guide#settings-ollama-cloud"
+        to="/guide#settings-providers-ollama-cloud"
         class="text-fg-strong underline"
         data-testid="router-ollama-cloud-link"
       >Ollama's cloud models</NuxtLink> in the user guide before you choose one. If the classifier is
@@ -525,7 +525,7 @@ function usageTone(fraction: number): string {
           </ul>
           <p>
             The limits of running its server are under <NuxtLink
-              to="/guide#settings-laya-limits"
+              to="/guide#settings-providers-laya-limits"
               class="text-fg-strong underline"
             >Laya's limits</NuxtLink> in the user guide.
           </p>
