@@ -4512,11 +4512,20 @@ kill_orphan_jvms() {
         orphans="${orphans:+$orphans }$pid"
     done
     [[ -z "$orphans" ]] && return 0
+    local polls=0 left
     for pid in $orphans; do
         echo "Warning: orphan JClaw JVM (pid $pid) found by process signature — terminating."
         kill "$pid" 2>/dev/null || true
     done
-    sleep 3
+    while [[ $polls -lt 30 ]]; do   # 3 s
+        left=""
+        for pid in $orphans; do
+            if kill -0 "$pid" 2>/dev/null; then left=1; fi
+        done
+        [[ -z "$left" ]] && return 0
+        sleep 0.1
+        polls=$((polls + 1))
+    done
     for pid in $orphans; do
         if kill -0 "$pid" 2>/dev/null; then
             echo "         pid $pid ignored SIGTERM — escalating to kill -9."

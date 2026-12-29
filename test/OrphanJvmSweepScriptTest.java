@@ -3,6 +3,7 @@ import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.UnitTest;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,9 +22,15 @@ class OrphanJvmSweepScriptTest extends UnitTest {
 
     private static final String EXITS_ON_SIGTERM = "trap 'exit 0' TERM; while :; do sleep 0.1; done";
     private static final String IGNORES_SIGTERM = "trap '' TERM; while :; do sleep 0.1; done";
+    private static final String LOGGED_SLEEP = "sleep() { echo \"$1\" >> \"$SLEEPS\"; command sleep \"$1\"; }\n";
+
+    /** What a server gets to stop before kill -9. */
+    private static final BigDecimal GRACE = new BigDecimal("3");
 
     private final String checkout = "/nonexistent/jf620-" + UUID.randomUUID();
     private final List<Process> started = new ArrayList<>();
+    /** Seconds the last sweep slept in all. */
+    private BigDecimal slept = BigDecimal.ZERO;
 
     @AfterEach
     void stopWhatTheTestStarted() {
@@ -37,6 +44,7 @@ class OrphanJvmSweepScriptTest extends UnitTest {
 
         assertEquals(terminating(server), sweep());
         assertTrue(server.waitFor(Duration.ofSeconds(5)), "the server outlived the sweep");
+        assertTrue(slept.compareTo(GRACE) < 0, "the sweep slept " + slept + " s for a server that ends at once");
     }
 
     @Test
@@ -68,6 +76,7 @@ class OrphanJvmSweepScriptTest extends UnitTest {
         assertEquals(terminating(server) + "         pid " + server.pid()
                 + " ignored SIGTERM — escalating to kill -9.\n", sweep());
         assertTrue(server.waitFor(Duration.ofSeconds(5)), "the server outlived kill -9");
+        assertEquals(GRACE, slept.stripTrailingZeros(), "seconds the server had to stop by itself");
     }
 
     @Test
@@ -117,18 +126,22 @@ class OrphanJvmSweepScriptTest extends UnitTest {
         return sweep(checkout, checkout);
     }
 
-    private static String sweep(String realDir, String installPath) throws Exception {
+    private String sweep(String realDir, String installPath) throws Exception {
         var script = Files.readString(Path.of(Play.applicationPath.getAbsolutePath(), "jclaw.sh"));
         var m = Pattern.compile("(?ms)^kill_orphan_jvms\\(\\) \\{\\n.*?^\\}\\n").matcher(script);
         assertTrue(m.find(), "jclaw.sh no longer defines kill_orphan_jvms");
-        var pb = new ProcessBuilder("/bin/bash", "-c", "set -euo pipefail\n" + m.group() + "kill_orphan_jvms\n")
+        var sleeps = Files.createTempFile("jf1687-sleeps", ".txt");
+        var pb = new ProcessBuilder("/bin/bash", "-c", "set -euo pipefail\n" + LOGGED_SLEEP + m.group() + "kill_orphan_jvms\n")
                 .redirectErrorStream(true);
+        pb.environment().put("SLEEPS", sleeps.toString());
         pb.environment().put("REAL_DIR", realDir);
         pb.environment().put("INSTALL_PATH", installPath);
         var p = pb.start();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertTrue(p.waitFor(Duration.ofSeconds(30)), "the sweep hung");
         assertEquals(0, p.exitValue(), out);
+        slept = Files.readAllLines(sleeps).stream().map(BigDecimal::new).reduce(BigDecimal.ZERO, BigDecimal::add);
+        Files.delete(sleeps);
         return out;
     }
 }

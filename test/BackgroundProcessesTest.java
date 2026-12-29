@@ -65,7 +65,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         sleepers("sleep 4751", "sleep 4752", "sleep 4753", "sleep 4754", "sleep 4755", "sleep 4756", "sleep 4757",
                 "sleep 4758", "sleep 4759", "sleep 4760", "sleep 4761", "sleep 4762", "sleep 4763", "sleep 4764",
                 "sleep 4765", "sleep 4766", "sleep 4767", "sleep 4768", "sleep 4769", "sleep 4770", "sleep 4775",
-                "sleep 4776", "sleep 4777", "sleep 4778", "sleep 4779", "sleep 4780")
+                "sleep 4776", "sleep 4777", "sleep 4778", "sleep 4779", "sleep 4780", "sleep 4781")
                 .forEach(ProcessHandle::destroyForcibly);
         ConfigService.delete(BackgroundProcesses.LIFETIME_KEY);
         ShellSandboxDefaults.reset();
@@ -109,6 +109,36 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         assertFalse(BackgroundProcesses.stop(agent, 1), "never a process the workspace did not start");
         assertTrue(BackgroundProcesses.stop(agent, shell.pid()));
         awaitGone("sleep 4753");
+    }
+
+    /** The JDK looks once at a process it did not start itself, then not again for 300 ms. The quickest of five, for a busy machine. */
+    @Test
+    void stoppingAProcessThatEndsAtOnceDoesNotWaitForTheJdkToReportItsExit() throws Exception {
+        var quickest = Duration.ofDays(1);
+        for (int i = 0; i < 5; i++) {
+            var orphan = startedByAShellThatEnded("sleep 4781");
+            long from = System.nanoTime();
+            BackgroundProcesses.terminate(orphan);
+            var took = Duration.ofNanos(System.nanoTime() - from);
+            assertFalse(orphan.isAlive(), "stopped once terminate returns");
+            if (took.compareTo(quickest) < 0) quickest = took;
+        }
+        assertTrue(quickest.compareTo(Duration.ofMillis(300)) < 0, "the quickest stop took " + quickest.toMillis() + " ms");
+    }
+
+    @Test
+    void aProcessThatIgnoresSigtermIsKilledOnceItsHalfSecondIsOver() throws Exception {
+        var stubborn = new ProcessBuilder("/bin/sh", "-c", "trap '' TERM; echo ready; while :; do sleep 0.05; done").start();
+        try (var out = stubborn.inputReader()) {
+            assertEquals("ready", out.readLine());
+            long from = System.nanoTime();
+            BackgroundProcesses.terminate(stubborn.toHandle());
+            var took = Duration.ofNanos(System.nanoTime() - from);
+            assertTrue(took.compareTo(Duration.ofMillis(500)) >= 0, "it had only " + took.toMillis() + " ms to stop");
+            assertEquals(128 + 9, stubborn.waitFor(), "ended by SIGKILL");
+        } finally {
+            stubborn.destroyForcibly();
+        }
     }
 
     @Test
@@ -500,6 +530,15 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         conversation.parentConversation = parent;
         conversation.save();
         return conversation;
+    }
+
+    private static ProcessHandle startedByAShellThatEnded(String command) throws Exception {
+        var shell = new ProcessBuilder("/bin/sh", "-c", command + " > /dev/null 2>&1 & echo $!").start();
+        try (var out = shell.inputReader()) {
+            var process = ProcessHandle.of(Long.parseLong(out.readLine())).orElseThrow();
+            shell.waitFor();
+            return process;
+        }
     }
 
     private static void awaitGone(String command) {

@@ -32,10 +32,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -84,7 +80,8 @@ public final class BackgroundProcesses {
     /** An output file nothing holds and nothing has written to for this long is deleted. */
     static final Duration OUTPUT_RETENTION = Duration.ofDays(1);
 
-    private static final long TERMINATE_GRACE_MS = 500;
+    private static final Duration TERMINATE_GRACE = Duration.ofMillis(500);
+    private static final Duration TERMINATE_POLL = Duration.ofMillis(10);
     private static final Duration LSOF_TIMEOUT = Duration.ofSeconds(10);
     private static final Path LSOF = Path.of("/usr/sbin/lsof");
     private static final ScopedValue<Path> LSOF_FOR_TEST = ScopedValue.newInstance();
@@ -301,7 +298,7 @@ public final class BackgroundProcesses {
     }
 
     /**
-     * End {@code process} and every descendant: SIGTERM the tree, give it {@link #TERMINATE_GRACE_MS} to exit,
+     * End {@code process} and every descendant: SIGTERM the tree, give it {@link #TERMINATE_GRACE} to exit,
      * then SIGKILL whatever survives. Descendants are captured first, because a child whose parent dies is
      * reparented and no longer reachable from the handle.
      */
@@ -309,13 +306,14 @@ public final class BackgroundProcesses {
         var tree = new ArrayList<ProcessHandle>(process.descendants().toList());
         tree.add(process);
         tree.forEach(ProcessHandle::destroy);
-        var exits = tree.stream().map(ProcessHandle::onExit).toArray(CompletableFuture[]::new);
+        // Not onExit(): the JDK looks once at a process it did not start itself, then not again for 300 ms.
+        long deadline = System.nanoTime() + TERMINATE_GRACE.toNanos();
         try {
-            CompletableFuture.allOf(exits).get(TERMINATE_GRACE_MS, TimeUnit.MILLISECONDS);
+            while (tree.stream().anyMatch(ProcessHandle::isAlive) && System.nanoTime() < deadline) {
+                Thread.sleep(TERMINATE_POLL);
+            }
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
-        } catch (ExecutionException | TimeoutException _) {
-            // Survivors are force-killed below.
         }
         for (var h : tree) {
             if (h.isAlive()) h.destroyForcibly();

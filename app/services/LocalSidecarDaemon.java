@@ -134,6 +134,8 @@ public final class LocalSidecarDaemon {
     /** How long a child that exited may take to hand its last stderr lines to the drain. */
     private static final Duration STDERR_FLUSH = Duration.ofSeconds(1);
 
+    private static final Duration POLL = Duration.ofMillis(100);
+
     /** A stand-in's command, and variables its environment starts with as if the JVM's own carried them. */
     private record LaunchForTest(List<String> command, Map<String, String> inherited) {}
 
@@ -425,7 +427,7 @@ public final class LocalSidecarDaemon {
             }
             if (isServing(expectedModel)) return;
             try {
-                Thread.sleep(Duration.ofSeconds(1));
+                Thread.sleep(POLL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw cfg.fail().apply("interrupted while waiting for " + cfg.displayName(), e);
@@ -598,7 +600,7 @@ public final class LocalSidecarDaemon {
         while (System.nanoTime() < deadline) {
             if (done.getAsBoolean()) return true;
             try {
-                Thread.sleep(Duration.ofMillis(100));
+                Thread.sleep(POLL);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 return false;

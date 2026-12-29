@@ -1,3 +1,5 @@
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import play.Play;
@@ -24,6 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /** JCLAW-637: the /health identity-parsing path. JCLAW-830: the single-flight /
@@ -446,19 +449,47 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
         assertEquals(List.of("/health old"), requestsWhileAwaiting(null));
     }
 
+    /** The shortest gap, since a busy machine can stretch any of them. */
+    @Test
+    void awaitHealthyAsksAStartingSidecarAgainInWellUnderASecond() throws Exception {
+        var asked = new CopyOnWriteArrayList<Long>();
+        awaitingHealth(null, exchange -> {
+            asked.add(System.nanoTime());
+            exchange.sendResponseHeaders(asked.size() < 5 ? 503 : 200, -1);
+            exchange.close();
+        });
+
+        assertEquals(5, asked.size(), "asked until it answered, and no more");
+        var shortestMs = IntStream.range(1, 5).mapToLong(i -> (asked.get(i) - asked.get(i - 1)) / 1_000_000).min().orElseThrow();
+        assertTrue(shortestMs < 500, "asked again after " + shortestMs + " ms at the soonest");
+    }
+
     /** What reaches a port whose sidecar reports "old" once and then "new", from when a start begins to wait for {@code expected}. */
     private static List<String> requestsWhileAwaiting(String expected) throws Exception {
         var requests = new CopyOnWriteArrayList<String>();
+        awaitingHealth(expected, exchange -> {
+            var model = requests.isEmpty() ? "old" : "new";
+            requests.add(exchange.getRequestURI().getPath() + " " + model);
+            answerServing(exchange, model);
+        });
+        return List.copyOf(requests);
+    }
+
+    private static void answerServing(HttpExchange exchange, String model) throws IOException {
+        var body = "{\"status\":\"ok\",\"model\":\"%s\"}".formatted(model).getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(200, body.length);
+        try (var out = exchange.getResponseBody()) {
+            out.write(body);
+        }
+    }
+
+    /** A start that waits for {@code expected}, with {@code sidecar} answering its port from when the wait begins. */
+    private static void awaitingHealth(String expected, HttpHandler sidecar) throws Exception {
         var awaiting = new AtomicBoolean(false);
         var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/", exchange -> {
-            var model = awaiting.get() && requests.isEmpty() ? "old" : "new";
-            if (awaiting.get()) requests.add(exchange.getRequestURI().getPath() + " " + model);
-            var body = "{\"status\":\"ok\",\"model\":\"%s\"}".formatted(model).getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, body.length);
-            try (var out = exchange.getResponseBody()) {
-                out.write(body);
-            }
+            if (awaiting.get()) sidecar.handle(exchange);
+            else answerServing(exchange, "new");
         });
         server.start();
         var daemon = new LocalSidecarDaemon(new LocalSidecarDaemon.Config(
@@ -472,7 +503,6 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
                         daemon.awaitHealthy(expected);
                         return null;
                     }));
-            return List.copyOf(requests);
         } finally {
             daemon.stop();
             server.stop(0);
