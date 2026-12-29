@@ -1035,6 +1035,22 @@ class ShellExecToolTest extends TransactionalUnitTest {
         assertEquals(Color.WHITE.getRGB(), png.getRGB(0, 0), "corner pixel is not white");
     }
 
+    @Test
+    void renderedBlockArtPaintsEachHalfOfEachCharacterInItsPlace() throws IOException {
+        var lines = List.of("\u2588\u2580\u2584 \u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588",
+                " \u2584\u2580\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588 ");
+        var solid = ("\u2588".repeat(12) + "\n").repeat(4);
+        var md = TerminalImageRenderer.replaceTerminalImagesInOutput(String.join("\n", lines) + "\n" + solid, agent);
+        var name = md.substring(md.lastIndexOf('/') + 1, md.lastIndexOf(')'));
+        var png = ImageIO.read(AgentService.workspacePath(agent.name).resolve(name).toFile());
+
+        // Each half of a character is 8 x 8 pixels, inside a margin of 32.
+        var drawn = IntStream.range(0, 4).mapToObj(half -> IntStream.range(0, 12)
+                .mapToObj(col -> png.getRGB(32 + col * 8 + 4, 32 + half * 8 + 4) == Color.BLACK.getRGB() ? "#" : ".")
+                .collect(Collectors.joining())).toList();
+        assertEquals(List.of("##..########", "#.#.########", "..#########.", ".#.########."), drawn);
+    }
+
     // ==================== Helpers ====================
 
     private static void deleteDir(Path dir) {

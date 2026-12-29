@@ -65,6 +65,13 @@ class AcpEventMapperTest extends UnitTest {
         assertNull(AcpEventMapper.modelOption(null));
     }
 
+    @Test
+    void theFirstOfTwoModelOptionsIsTheModelOption() {
+        var first = select("model", SessionConfigOptionCategory.MODEL, "sonnet");
+        assertSame(first, AcpEventMapper.modelOption(
+                List.of(first, select("small-model", SessionConfigOptionCategory.MODEL, "haiku"))));
+    }
+
     private static SessionConfigSelect select(String id, String category, String current) {
         return new SessionConfigSelect("select", id, id, null, category, current,
                 SessionConfigSelectOptions.ungrouped(List.of(new SessionConfigSelectOption(current, current))), null);

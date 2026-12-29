@@ -592,6 +592,13 @@ class McpElicitationsTest extends UnitTest {
         }
     }
 
+    @Test
+    void theFirstOfSeveralFieldsJClawCannotShowIsNamed() {
+        assertEquals("field \"z\" is not a text, number, yes-or-no or choice field",
+                McpElicitations.unsupported(JsonParser.parseString("{\"type\":\"object\",\"properties\":"
+                        + "{\"ok\":{\"type\":\"string\"},\"z\":{\"type\":\"object\"},\"a\":{\"type\":\"object\"}}}")));
+    }
+
     // ==================== how an answer is checked ====================
 
     private static String invalid(String content) {
@@ -618,6 +625,12 @@ class McpElicitationsTest extends UnitTest {
         assertNull(invalid(with("color", "null")), "null is no value for an optional field");
         assertNull(invalid(with("site", "\"mailto:ops@example.com\"")));
         assertNull(invalid(with("at", "\"2026-10-25T10:00:00+08:00\"")));
+    }
+
+    @Test
+    void theFirstOfSeveralFieldsNotInTheFormIsNamed() {
+        assertEquals("zeta: Field 'zeta' is not in the form",
+                invalid("{\"email\":\"a@b.co\",\"zeta\":1,\"plan\":\"free\",\"alpha\":2}"));
     }
 
     @Test

@@ -105,6 +105,16 @@ class HarnessPermissionModeTest extends UnitTest {
     }
 
     @Test
+    void everyModeOptionIsSearchedAndARefusalListsTheirValuesInOrder() {
+        var session = new AcpSchema.NewSessionResponse("s1", null, List.of(modeOption("mode", "plan", "default"),
+                modelOption("glm-5.4"), modeOption("mode-2", "auto", "bypassPermissions")));
+        assertEquals("mode-2", HarnessPermissionMode.switchFor(session, "bypassPermissions"));
+        assertEquals(REFUSAL.replace("bypassPermissions permission", "dontAsk permission")
+                .formatted("plan, default, auto, bypassPermissions"), assertThrows(IllegalStateException.class,
+                () -> HarnessPermissionMode.switchFor(session, "dontAsk")).getMessage());
+    }
+
+    @Test
     void aValueInAnOptionOfAnotherCategoryIsNotTheMode() {
         var session = new AcpSchema.NewSessionResponse("s1", null, List.of(modelOption("bypassPermissions")));
         assertEquals(REFUSAL.formatted("none"), assertThrows(IllegalStateException.class,

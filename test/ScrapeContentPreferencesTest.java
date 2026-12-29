@@ -231,6 +231,35 @@ class ScrapeContentPreferencesTest extends UnitTest {
         assertEquals(1, kept, "exactly one variant survives when none matches: " + routes.hits);
     }
 
+    @Test
+    void aSiteWithNoPreferredVariantKeepsThePageItAlreadyHolds() {
+        routes.put(HOST + "/", withAlternates("Accueil", "de", "/de", "fr", "/"));
+        routes.put(HOST + "/de", withAlternates("DE", "de", "/de", "fr", "/"));
+
+        scrape("{\"url\":\"" + HOST + "/\",\"maxDepth\":1}");
+        assertFalse(routes.hits.contains(HOST + "/de"), "the French page at the root is the one kept: " + routes.hits);
+    }
+
+    @Test
+    void onlyAPageUnderADroppedTranslationsFolderIsSkipped() {
+        routes.put(HOST + "/", withAlternates("Home", "en", "/", "de", "/de").replace("</article>",
+                "<a href=\"" + HOST + "/de/guide\">g</a><a href=\"" + HOST + "/design\">d</a></article>"));
+        for (var path : List.of("/de/guide", "/design")) routes.put(HOST + path, withAlternates(path));
+
+        scrape("{\"url\":\"" + HOST + "/\",\"maxDepth\":1}");
+        assertTrue(routes.hits.contains(HOST + "/design"), "/design is no German page: " + routes.hits);
+        assertFalse(routes.hits.contains(HOST + "/de/guide"), "a page under /de/ is: " + routes.hits);
+    }
+
+    @Test
+    void aFormatIsReadWhateverItsCaseAndTheSpacesAroundIt() {
+        routes.put(HOST + "/", withAlternates("Home"));
+        var call = "{\"url\":\"" + HOST + "/\",\"maxDepth\":0,\"format\":\"%s\"}";
+        var text = scrape(call.formatted("text"));
+        assertFalse(text.startsWith("Error"), text);
+        assertEquals(text, scrape(call.formatted(" Text ")));
+    }
+
     // ==================== Helper ====================
 
     static final class RouteInterceptor implements Interceptor {

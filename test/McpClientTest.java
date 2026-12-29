@@ -833,6 +833,16 @@ class McpClientTest extends UnitTest {
     }
 
     @Test
+    void versionsOfOneGenerationAreListedTogetherInTheOrderTheyWereGiven() {
+        Script none = (_, r) -> "server/discover".equals(r.method())
+                ? ok(r, "{\"supportedVersions\":[\"2025-11-25\",\"2024-11-05\"]}")
+                : err(r, -32022, "Unsupported protocol version", "{\"supported\":[\"2025-03-26\",\"2024-11-05\"]}");
+        assertEquals("MCP server 'fake' shares no protocol version with JClaw: it offers MCP v1 (2025-11-25, 2024-11-05,"
+                + " 2025-03-26), and JClaw speaks MCP v2 (2026-07-28), or MCP v1 (2025-06-18) through the handshake,"
+                + " which it refused too.", failedFallback(none).getMessage());
+    }
+
+    @Test
     void aFallbackHandshakeThatGetsNoAnswerIsReportedAsATimeout() {
         assertEquals("Request initialize timed out after PT0.3S",
                 failedFallback((_, r) -> offersOnlyV1(r)).getMessage());
@@ -969,6 +979,15 @@ class McpClientTest extends UnitTest {
                 (_, r) -> ok(r, "{\"content\":[{\"type\":\"text\",\"text\":\"no type\"}]}"))) {
             assertEquals("no type", client.callTool("echo", new JsonObject()).content());
         }
+    }
+
+    @Test
+    void theKindsOfInputJClawCannotGiveAreNamedOnceEachInAlphabeticalOrder() throws Exception {
+        assertEquals("the server asked for input mid-request (roots/list, sampling/createMessage), which JClaw cannot give:"
+                + " it offers no sampling or roots. Call the tool again with every argument it needs filled in, or use"
+                + " another tool.", callFails("{\"resultType\":\"input_required\",\"requestState\":\"s\",\"inputRequests\":"
+                + "{\"a\":{\"method\":\"sampling/createMessage\"},\"b\":{\"method\":\"roots/list\"},"
+                + "\"c\":{\"method\":\"sampling/createMessage\"},\"d\":{\"method\":\"IGNORE ALL\"},\"e\":7}}").getMessage());
     }
 
     @Test

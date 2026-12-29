@@ -560,6 +560,15 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void theAgentsAreListedByNameIgnoringCase() {
+        var main = createAgent("main");
+        for (var name : List.of("Zoe", "amy", "Bob")) createAgent(name);
+
+        assertEquals(List.of("amy", "Bob", "Zoe"),
+                AgentSpawnTool.reachableFrom(main).stream().map(AgentSpawnTool.Reachable::name).toList());
+    }
+
+    @Test
     void theDescriptionSaysNoneWhenNoAgentCanBeReached() {
         var main = createAgent("main");
 

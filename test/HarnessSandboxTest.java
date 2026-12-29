@@ -2610,6 +2610,15 @@ class HarnessSandboxTest extends UnitTest {
                         HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC)));
     }
 
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void theFoldersAnEditRunMayWriteOutsideAreItsAllowancesInOrderThenTheSharedTemporaryOnes() {
+        var home = System.getProperty("user.home");
+        assertEquals(List.of("/opt/shared", home + "/.m2", "/private/tmp", "/private/var/folders"),
+                HarnessSandbox.jclawEditWritableOutside(List.of("/opt/shared", ".m2")));
+        assertEquals(List.of("/private/tmp", "/private/var/folders"), HarnessSandbox.jclawEditWritableOutside(List.of()));
+    }
+
     /**
      * A scratch or interpreter folder that holds the home folder, one of JClaw's hidden folders or a secret folder,
      * or lies in a secret folder, would show a script what its sandbox hides, so it is refused.

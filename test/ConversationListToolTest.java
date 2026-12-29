@@ -156,6 +156,12 @@ class ConversationListToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aGlobsStarsBecomePercentSignsAndWhatLikeReadsSpeciallyIsEscapedInPlace() {
+        assertEquals("%a\\%b\\_c\\\\d%", ConversationListTool.globToLike("*a%b_c\\d*"));
+        assertEquals("", ConversationListTool.globToLike(""));
+    }
+
+    @Test
     void filterByAgentId() throws Exception {
         seedRun(parentAgent, childAgentA, "via-a", SubagentRun.Status.RUNNING);
         seedRun(parentAgent, childAgentB, "via-b", SubagentRun.Status.RUNNING);

@@ -217,6 +217,29 @@ class JevClientTest extends UnitTest {
     }
 
     @Test
+    void onlyTheLatestStepsAreSentOldestFirst() {
+        var space = JevActionSpace.of(page().getAsJsonArray("actions"));
+        for (var steps : List.of(0, 6, 7, 10, 11)) {
+            var history = new JsonArray();
+            IntStream.range(0, steps).forEach(i -> history.add(JsonParser.parseString("{\"action\":\"s" + i + "\"}")));
+            assertEquals(steps(Math.max(0, steps - 10), steps),
+                    sentSteps(space.request(page(), "Find a book", history).getAsJsonObject("state")), steps + " steps");
+            history.add(JsonParser.parseString("{\"action\":\"refused\",\"refused\":\"covered\"}"));
+            assertEquals(steps(Math.max(0, steps - 6), steps), sentSteps(JevActionSpace.fieldContext("Find a book",
+                    page().getAsJsonArray("actions").get(0).getAsJsonObject(), page(), history)), steps + " steps typed");
+        }
+    }
+
+    private static List<String> steps(int from, int to) {
+        return IntStream.range(from, to).mapToObj(i -> "s" + i).toList();
+    }
+
+    private static List<String> sentSteps(JsonObject sent) {
+        return sent.getAsJsonArray("recent_actions").asList().stream()
+                .map(step -> step.getAsJsonObject().get("action").getAsString()).toList();
+    }
+
+    @Test
     void onlyADropdownOptionLabelIsCutAtTheArrow() {
         var space = JevActionSpace.of(JsonParser.parseString("""
                 [{"id":"e1","kind":"click","label":"Continue → Checkout","role":"button","value":"","node":1},

@@ -17,6 +17,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Edge-case and error-path coverage for {@link FileSystemTools}: argument
@@ -580,6 +582,26 @@ class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
         assertTrue(result.contains("1 | ln 1"), "head must be line-numbered: " + result);
         assertTrue(result.contains("more lines)"),
                 "45-line file shows only 40 lines plus a more-lines marker: " + result);
+    }
+
+    @Test
+    void editFileHeadShowsFortyLinesAndMarksOnlyWhatIsLeftOut() throws Exception {
+        var forty = IntStream.rangeClosed(1, 40).mapToObj(i -> i + " | ln " + i).collect(Collectors.joining("\n"));
+        for (var lines : List.of(1, 40, 41)) {
+            Files.writeString(workspace.resolve("head.txt"),
+                    IntStream.rangeClosed(1, lines).mapToObj(i -> "ln " + i).collect(Collectors.joining("\n")));
+            var result = tool.execute("""
+                    {"action": "editFile", "path": "head.txt",
+                     "edits": [{"oldText": "zzz-not-there", "newText": "x"}]}
+                    """, agent);
+            var head = switch (lines) {
+                case 1 -> "1 | ln 1";
+                case 40 -> forty;
+                default -> forty + "\n… (1 more lines)";
+            };
+            assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.fsEditRejected("edit #1 oldText not found in file.\n"
+                    + "No partial match found. File begins with:\n" + head)), result, lines + " lines");
+        }
     }
 
     @Test

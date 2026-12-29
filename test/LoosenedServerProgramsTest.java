@@ -3000,6 +3000,18 @@ class LoosenedServerProgramsTest extends UnitTest {
                 List.of()));
     }
 
+    @Test
+    void aServersOwnFoldersAreOpenedInTheOrderGiven() {
+        var data = Path.of("/srv/jclaw/data");
+        var fence = new HarnessSandbox.MainFence(List.of(Path.of("/srv/jclaw")), Path.of("/srv/jclaw/workspace"),
+                List.of(data), List.of(), 4242L);
+        var own = List.of(data.resolve("z"), data.resolve("a"), data.resolve("m"));
+
+        assertEquals(own, fence.withOwnFolders(own).ownFolders());
+        assertEquals(own, fence.withOwnFolders(own.subList(0, 1)).withOwnFolders(own.subList(1, 3)).ownFolders());
+        assertSame(fence, fence.withOwnFolders(List.of()));
+    }
+
     /**
      * On Linux a sealed folder is bound onto itself read-only in the pins' order, outside the workspaces, inside them and
      * at their own folder alike, and each folder in it is bound back writable right after, ahead of any deeper bind. On

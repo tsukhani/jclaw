@@ -2760,6 +2760,33 @@ class McpConnectionManagerTest extends UnitTest {
     }
 
     @Test
+    void theBootKeepsTheGrantsOfEveryServerItKnowsAndDropsThoseOfARemovedOne() throws Exception {
+        var prefix = "swept-" + UUID.randomUUID().toString().substring(0, 8);
+        var known = List.of(seedStdioServer(prefix + "-a", FIXTURE_SCRIPT), seedStdioServer(prefix + "-b", FIXTURE_SCRIPT));
+        Tx.run(() -> {
+            var agent = AgentService.create(prefix, "openrouter", "gpt-4.1");
+            for (var name : List.of(prefix + "-a", prefix + "-b", prefix + "-removed")) {
+                var grant = new AgentSkillAllowedTool();
+                grant.agent = agent;
+                grant.skillName = "mcp:" + name;
+                grant.toolName = "echo";
+                grant.save();
+            }
+            for (var server : known) {
+                McpServer row = McpServer.findById(server.id);
+                row.enabled = false;
+                row.save();
+            }
+        });
+
+        keepingTheBootsFirstConnects(McpConnectionManager::startAll);
+
+        assertEquals(List.of("mcp:" + prefix + "-a", "mcp:" + prefix + "-b"), Tx.run(() -> AgentSkillAllowedTool
+                .find("skillName like ?1 order by skillName", "mcp:" + prefix + "%").<AgentSkillAllowedTool>fetch().stream()
+                .map(grant -> grant.skillName).toList()));
+    }
+
+    @Test
     void aConnectReplacedMidHandshakeClosesItsOwnProcessAndLogsNothing() throws Exception {
         var name = "replaced-" + UUID.randomUUID().toString().substring(0, 8);
         var held = seedHeldServer(name);

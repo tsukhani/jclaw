@@ -340,6 +340,19 @@ class CheckListToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void theLastOfTwoChecklistCallsInOneMessageIsTheLatest() {
+        var openedLast = new ArrayList<>(List.of(ChatMessage.user("publish it"),
+                ChatMessage.assistant("", List.of(call("c1", "checklist", DONE), call("c2", "checklist", OPEN)))));
+        addRounds(openedLast, 8);
+        assertEquals(CheckListTool.STALE_NOTE.formatted(8), CheckListTool.staleNote(openedLast));
+
+        var closedLast = new ArrayList<>(List.of(ChatMessage.user("publish it"),
+                ChatMessage.assistant("", List.of(call("c1", "checklist", OPEN), call("c2", "checklist", DONE)))));
+        addRounds(closedLast, 8);
+        assertNull(CheckListTool.staleNote(closedLast));
+    }
+
+    @Test
     void aChecklistCallWithArgumentsTheToolWouldRefuseGetsNoNote() {
         for (var args : List.of("not json", "[]", "{\"items\":\"Draft\"}", "{\"items\":[\"Draft\"]}")) {
             assertNull(CheckListTool.staleNote(turnAfter(args, 8)), args);

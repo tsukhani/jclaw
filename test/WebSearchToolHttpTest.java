@@ -691,6 +691,45 @@ class WebSearchToolHttpTest extends UnitTest {
     }
 
     @Test
+    void resultsAreNumberedFromOneInTheProvidersOrder() {
+        enableExaAtMock();
+        server.enqueue(new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body("""
+                {"results":[
+                  {"title":"A","url":"https://example.test/a","highlights":["h-1"," h-2 "]},
+                  {"title":"B","url":"https://example.test/b"}
+                ]}""").build());
+        assertEquals("""
+                Found 2 results (via Exa):
+
+                ### 1. A
+                URL: https://example.test/a
+                > h-1
+                > h-2
+
+                ### 2. B
+                URL: https://example.test/b""", tool.execute("{\"query\":\"x\"}", null));
+    }
+
+    @Test
+    void theSharedMarkdownNumbersResultsFromOneInTheProvidersOrder() {
+        enableBraveAtMock();
+        server.enqueue(new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body("""
+                {"web":{"results":[
+                  {"title":"A","url":"https://example.test/a","description":"first"},
+                  {"title":"B","url":"https://example.test/b"}
+                ]}}""").build());
+        assertEquals("""
+                Found 2 results (via Brave):
+
+                ### 1. A
+                URL: https://example.test/a
+                > first
+
+                ### 2. B
+                URL: https://example.test/b""", tool.execute("{\"query\":\"x\"}", null));
+    }
+
+    @Test
     void exaEmptyResultsArrayYieldsNoResultsFound() {
         // topLevelArray returns null on empty-array, which routes through to
         // the empty-results envelope rather than NPE'ing on a missing key.
