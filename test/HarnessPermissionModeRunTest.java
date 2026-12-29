@@ -135,6 +135,13 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
     }
 
     @Test
+    void anAntigravityRunSpeaksAcpInItsOwnModeThoughThePipedCommandIsStillSaved() throws Exception {
+        var log = standInAgent("antigravity", "agy -p", "config-option");
+        assertEquals("mode=auto", completed(spawn("jf1741-antigravity")).get("reply").getAsString());
+        assertEquals(List.of("initialize", "session/new", "session/prompt"), Files.readAllLines(log));
+    }
+
+    @Test
     void aClaudeCodingRunWhoseHarnessOffersNoBypassFailsWithoutItsTask() throws Exception {
         var log = standInAgent("no-bypass");
         var result = spawn("jf1249-no-bypass");

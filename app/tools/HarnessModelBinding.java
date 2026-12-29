@@ -28,8 +28,8 @@ import java.util.Objects;
  *       registry, so an endpoint override is refused up front rather than mistranslated.</li>
  *   <li>{@code opencode} — a model-only override over ACP uses the session's model select option;
  *       providers stay in opencode's own configuration, and its wrapper has no model surface.</li>
- *   <li>{@code antigravity}, {@code generic} (custom commands) — no model surface JClaw can drive
- *       from a provider/model pair; any override is refused.</li>
+ *   <li>{@code antigravity}, {@code generic} (custom commands) — any override is refused. An
+ *       {@code agy acp} session does offer a model option, which JClaw does not set.</li>
  * </ul>
  */
 public final class HarnessModelBinding {

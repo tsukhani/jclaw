@@ -14,8 +14,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>The classification is a hand-maintained catalog, NOT derived from
  * {@code HarnessAdapter.capabilities().bidirectional()} — that flag describes a
  * harness's own line protocol (e.g. Pi's JSONL), which is unrelated to ACP and
- * would mislabel. Verified against the installed CLIs: {@code gemini --acp} and
- * {@code opencode acp} are native ACP servers; {@code codex app-server} is
+ * would mislabel. Verified against the installed CLIs: {@code gemini --acp},
+ * {@code opencode acp} and {@code agy acp} are native ACP servers; {@code codex app-server} is
  * Codex's near-ACP JSON-RPC (drivable via a shim); Claude Code and Pi need a
  * separate adapter binary ({@code claude-agent-acp} / {@code pi-acp}).
  */
@@ -51,6 +51,8 @@ public final class AcpCapabilityCatalog {
             // is rejected. It takes only --login, so there is no per-launch model flag:
             // the model is the session's `model` select option.
             "opencode", new Cap(NATIVE, "opencode acp", null, null, null, STDIO),
+            // agy acp speaks JSON-RPC over stdin/stdout (verified v1.6.5).
+            "antigravity", new Cap(NATIVE, "agy acp", null, null, null, STDIO),
             "codex", new Cap(ADAPTER, "codex app-server", null, null, null, STDIO),
             // The maintained adapter (@zed-industries/claude-code-acp is deprecated +
             // has a newSession bug; the renamed package works end-to-end — verified
