@@ -12,10 +12,13 @@ import services.evals.MemoryEvalGenerator.QuestionWriter;
 import utils.AppClock;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.IntStream;
 
 /**
@@ -356,6 +359,127 @@ class MemoryEvalGeneratorTest extends TransactionalUnitTest {
                 "a broad question needs every fact it is meant to cover: " + prompt);
     }
 
+    // --- a limited suite draws on the whole store, not on its oldest memories ---
+
+    private static final List<String> SUBJECTS = List.of("Sailing", "Baking", "Welding", "Chess", "Pottery", "Archery",
+            "Beekeeping", "Origami", "Falconry", "Juggling");
+
+    /** Ten groups of three related facts, oldest first, no group reaching another. */
+    private void seedTenSubjects() {
+        for (var subject : SUBJECTS) {
+            var own = subject.toLowerCase(Locale.ROOT);
+            seed("%s needs %sa %sb".formatted(subject, own, own));
+            seed("%s needs %sc %sd".formatted(subject, own, own));
+            seed("%s needs %se %sf".formatted(subject, own, own));
+        }
+    }
+
+    /** The subjects the writer was asked about, in the order it was asked. */
+    private static List<String> subjectsOf(List<String> prompts) {
+        return prompts.stream().map(p -> SUBJECTS.stream().filter(p::contains).findFirst().orElseThrow()).toList();
+    }
+
+    @Test
+    void aLimitedCoverageSuiteDrawsOnTheWholeStoreNotItsOldestMemories() {
+        seedTenSubjects();
+        var seen = new ArrayList<String>();
+
+        MemoryEvalGenerator.generateCoverage(agent, "cov", 3, new Clustering("lexical", 0.3, 3, 12),
+                writerReturning("broad?", seen));
+
+        assertEquals(List.of("Sailing", "Origami", "Pottery"), subjectsOf(seen));
+    }
+
+    @Test
+    void anUnlimitedCoverageSuiteAsksAboutEveryGroupOnce() {
+        seedTenSubjects();
+        var seen = new ArrayList<String>();
+
+        var suite = MemoryEvalGenerator.generateCoverage(agent, "cov", 50, new Clustering("lexical", 0.3, 3, 12),
+                writerReturning("broad?", seen));
+
+        assertEquals(10, suite.cases().size());
+        assertEquals(new HashSet<>(SUBJECTS), new HashSet<>(subjectsOf(seen)));
+    }
+
+    @Test
+    void aLimitedTemporalSuiteDrawsOnTheWholeStore() {
+        IntStream.range(0, 10).forEach(i -> {
+            var day = Instant.parse("2026-01-01T12:00:00Z").plus(Duration.ofDays(30L * i));
+            var subject = SUBJECTS.get(i);
+            AppClock.runWith(Clock.fixed(day, ZoneOffset.UTC), () -> {
+                seed(subject + " concerns the mainsail rigging");
+                seed("The " + subject + " club meets on weekday evenings");
+            });
+        });
+        var seen = new ArrayList<String>();
+
+        MemoryEvalGenerator.generateTemporal(agent, "t", 3, new Clustering("temporal", 1, 2, 5),
+                writerReturning("back then?", seen));
+
+        assertEquals(List.of("Sailing", "Origami", "Pottery"), subjectsOf(seen));
+    }
+
+    @Test
+    void aTemporalGroupHoldsNothingFromBeforeTheDatesItsQuestionNames() {
+        for (int hour : List.of(0, 20, 30, 40)) {
+            AppClock.runWith(Clock.fixed(Instant.parse("2026-03-01T00:00:00Z").plus(Duration.ofHours(hour)), ZoneOffset.UTC),
+                    () -> seed(SUBJECTS.get(hour / 10) + " happened at hour " + hour));
+        }
+        var seen = new ArrayList<String>();
+
+        MemoryEvalGenerator.generateTemporal(agent, "t", 5, new Clustering("temporal", 1, 2, 5),
+                writerReturning("back then?", seen));
+
+        assertEquals(List.of("""
+                DATES: 1 March 2026 to 1 March 2026
+                FACTS:
+                Sailing happened at hour 0
+                Welding happened at hour 20""", """
+                DATES: 2 March 2026 to 2 March 2026
+                FACTS:
+                Chess happened at hour 30
+                Pottery happened at hour 40"""), seen);
+    }
+
+    // --- generateMultiHop ---
+
+    /** Pairs of groups, each pair linked by one word of its own that no other memory holds. */
+    private void seedLinkedGroups(int pairs) {
+        IntStream.range(0, 2 * pairs).forEach(i -> {
+            var subject = SUBJECTS.get(i);
+            var own = subject.toLowerCase(Locale.ROOT);
+            var verb = i % 2 == 0 ? "needs" : "wants";
+            seed("%s %s zephyr%c %sa".formatted(subject, verb, 'a' + i / 2, own));
+            seed("%s %s %sb %sc".formatted(subject, verb, own, own));
+        });
+    }
+
+    @Test
+    void aLimitedMultiHopSuiteDrawsOnTheWholeStore() {
+        seedLinkedGroups(5);
+        var seen = new ArrayList<String>();
+
+        MemoryEvalGenerator.generateMultiHop(agent, "hop", 2, new Clustering("lexical", 0.3, 1, 12),
+                writerReturning("both?", seen));
+
+        assertEquals(List.of("Sailing", "Beekeeping"), subjectsOf(seen));
+    }
+
+    @Test
+    void aGroupAboveMaxFactsIsNoEndOfAMultiHopQuestion() {
+        seed("Sailing concerns the mainsail zephyra");
+        seed("Sailing concerns the keel ballast");
+        seed("Sailing concerns the rudder linkage");
+        seed("Baking needs precise zephyra");
+        seed("Baking needs accurate hydration");
+
+        assertEquals(0, MemoryEvalGenerator.generateMultiHop(agent, "hop", 5, new Clustering("lexical", 0.3, 1, 2),
+                writerReturning("both?", new ArrayList<>())).cases().size());
+        assertEquals(1, MemoryEvalGenerator.generateMultiHop(agent, "hop", 5, new Clustering("lexical", 0.3, 1, 3),
+                writerReturning("both?", new ArrayList<>())).cases().size());
+    }
+
     // --- generateBridge: the query asks through a relation stored in another memory ---
 
     /** The shape the mode exists for: relation in one row, answer in another. */
@@ -432,6 +556,19 @@ class MemoryEvalGeneratorTest extends TransactionalUnitTest {
 
         assertTrue(suite.cases().isEmpty());
         assertTrue(suite.corpusFingerprint().startsWith("0:"), suite.corpusFingerprint());
+    }
+
+    @Test
+    void aLimitedBridgeSuiteDrawsOnTheWholeStore() {
+        for (var subject : SUBJECTS) {
+            seed("The user has a friend named " + subject + "son");
+            seed(subject + "son plays the cello on weekends");
+        }
+        var seen = new ArrayList<String>();
+
+        MemoryEvalGenerator.generateBridge(agent, "b", 2, writerReturning("what does my friend play?", seen));
+
+        assertEquals(List.of("Sailing", "Origami"), subjectsOf(seen));
     }
 
     // --- generateTemporal ---

@@ -14,6 +14,7 @@ import services.EventLogger;
 import services.SessionCompactor;
 import services.Tx;
 
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -26,7 +27,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Builds a memory-recall eval suite from an agent's own corpus (JCLAW-529).
@@ -46,7 +49,8 @@ import java.util.stream.Collectors;
  * merely the scores they earn. Nothing tracked is affected (these suites live outside the
  * repo by design), but a recall baseline measured on an older generated suite should be
  * re-generated rather than compared across the change. The suite fingerprint will not warn
- * about it: it covers case content, not the generator's inputs.
+ * about it: it covers case content, not the generator's inputs. The same holds for every mode but
+ * {@code single} across JF-1691, which changed which clusters and relation memories a limited suite picks.
  */
 public final class MemoryEvalGenerator {
 
@@ -185,36 +189,30 @@ public final class MemoryEvalGenerator {
                                                    Clustering clustering, QuestionWriter writer) {
         var rows = corpus(agent);
         var cases = new ArrayList<MemoryEvalCase>();
-        var used = new HashSet<Long>();
+        // Fewer than three distinct facts is not a coverage question — there is
+        // nothing for the budget to have to choose between. Past a ceiling it stops being a
+        // question too: measured on this corpus, clusters of 13 and 21 facts produced
+        // "what is JClaw and how do I use it in my work?" — a topic, whose retrieval is
+        // diffuse enough to add noise to a comparison rather than signal.
+        var usable = clusters(rows, seed -> clusterAround(agent, seed, rows, clustering)).stream()
+                .filter(c -> c.holdsBetween(clustering.minFacts(), clustering.maxFacts())).toList();
 
-        for (var seed : rows) {
+        for (var cluster : spread(usable)) {
             if (cases.size() >= maxCases) break;
-            if (used.contains(seed.id())) continue;
-            var cluster = clusterAround(agent, seed, rows, clustering);
-            var groups = distinctFacts(cluster);
-            // Fewer than three distinct facts is not a coverage question — there is
-            // nothing for the budget to have to choose between. Past a ceiling it stops being a
-            // question too: measured on this corpus, clusters of 13 and 21 facts produced
-            // "what is JClaw and how do I use it in my work?" — a topic, whose retrieval is
-            // diffuse enough to add noise to a comparison rather than signal.
-            if (groups.size() < clustering.minFacts() || groups.size() > clustering.maxFacts()) continue;
-
             String question;
             try {
                 question = writer.write(List.of(
                         ChatMessage.system(COVERAGE_INSTRUCTIONS),
-                        ChatMessage.user(cluster.stream().map(Row::text)
-                                .reduce("", (a, b) -> a.isEmpty() ? b : a + "\n" + b)))).strip();
+                        ChatMessage.user(cluster.text()))).strip();
             } catch (Exception e) {
                 EventLogger.warn(EVENT_CATEGORY,
-                        "Coverage question generation failed near memory %d: %s".formatted(seed.id(), e.getMessage()));
+                        "Coverage question generation failed near memory %d: %s".formatted(cluster.seed().id(), e.getMessage()));
                 continue;
             }
             if (question.isBlank() || question.lines().count() > 1) continue;
 
-            cases.add(new MemoryEvalCase("cov-" + seed.id(), question,
-                    MemoryEvalCase.SHAPE_COVERAGE, groups));
-            cluster.forEach(r -> used.add(r.id()));
+            cases.add(new MemoryEvalCase("cov-" + cluster.seed().id(), question,
+                    MemoryEvalCase.SHAPE_COVERAGE, cluster.facts()));
         }
         return new MemoryEvalSuite(suiteId,
                 "Coverage suite: %d clusters over %d memories of agent %s"
@@ -272,7 +270,8 @@ public final class MemoryEvalGenerator {
 
         var cases = new ArrayList<MemoryEvalCase>();
         var usedTargets = new HashSet<Long>();
-        for (var relation : rows) {
+        var relations = rows.stream().filter(MemoryEvalGenerator::carriesARelation).toList();
+        for (var relation : spread(relations)) {
             if (cases.size() >= maxCases) break;
             cases.addAll(bridgeCasesFor(relation, rows, docFreq, writer,
                     maxCases - cases.size(), usedTargets));
@@ -292,6 +291,10 @@ public final class MemoryEvalGenerator {
         return docFreq;
     }
 
+    private static boolean carriesARelation(Row row) {
+        return MemorySimilarity.contentTokens(row.text()).stream().anyMatch(RELATION_WORDS::contains);
+    }
+
     /**
      * At most {@code limit} bridge cases pairing {@code relation} with targets it can bridge
      * to. Adds every target it uses to {@code usedTargets}, so no memory becomes the gold of
@@ -300,8 +303,6 @@ public final class MemoryEvalGenerator {
     private static List<MemoryEvalCase> bridgeCasesFor(Row relation, List<Row> rows,
             Map<String, Integer> docFreq, QuestionWriter writer, int limit, Set<Long> usedTargets) {
         var relationTokens = MemorySimilarity.contentTokens(relation.text());
-        if (relationTokens.stream().noneMatch(RELATION_WORDS::contains)) return List.of();
-
         var out = new ArrayList<MemoryEvalCase>();
         for (var target : rows) {
             if (out.size() >= limit) break;
@@ -321,7 +322,7 @@ public final class MemoryEvalGenerator {
         var targetTokens = MemorySimilarity.contentTokens(target.text());
         // The target must NOT already carry the relation, or there is no gap to bridge
         // and the case would measure ordinary recall under a bridge case's name.
-        if (targetTokens.stream().anyMatch(RELATION_WORDS::contains)) return null;
+        if (carriesARelation(target)) return null;
         if (relationTokens.stream().noneMatch(t ->
                 targetTokens.contains(t) && docFreq.getOrDefault(t, 0) <= RARE_TOKEN_MAX_DOCS)) {
             return null;
@@ -395,22 +396,19 @@ public final class MemoryEvalGenerator {
                                                    Clustering clustering, QuestionWriter writer) {
         var rows = corpus(agent).stream().filter(r -> r.createdAt() != null).toList();
         var cases = new ArrayList<MemoryEvalCase>();
-        var used = new HashSet<Long>();
-        for (var seed : rows) {
+        var usable = clusters(rows, seed -> temporalCluster(seed, rows, clustering.threshold())).stream()
+                .filter(c -> c.holdsBetween(clustering.minFacts(), clustering.maxFacts())).toList();
+        for (var cluster : spread(usable)) {
             if (cases.size() >= maxCases) break;
-            if (used.contains(seed.id())) continue;
-            var cluster = temporalCluster(seed, rows, clustering.threshold());
-            var groups = distinctFacts(cluster);
-            if (groups.size() < clustering.minFacts() || groups.size() > clustering.maxFacts()) continue;
-
-            var last = cluster.stream().map(Row::createdAt).max(Instant::compareTo).orElseGet(seed::createdAt);
+            var seed = cluster.seed();
+            var last = cluster.rows().stream().map(Row::createdAt).max(Instant::compareTo).orElseGet(seed::createdAt);
             String question;
             try {
                 question = writer.write(List.of(
                         ChatMessage.system(TEMPORAL_INSTRUCTIONS),
                         ChatMessage.user("DATES: %s to %s\nFACTS:\n%s".formatted(
                                 SPAN_FORMAT.format(seed.createdAt()), SPAN_FORMAT.format(last),
-                                cluster.stream().map(Row::text).reduce("", (a, b) -> a.isEmpty() ? b : a + "\n" + b))))).strip();
+                                cluster.text())))).strip();
             } catch (Exception e) {
                 EventLogger.warn(EVENT_CATEGORY,
                         "Temporal question generation failed near memory %d: %s".formatted(seed.id(), e.getMessage()));
@@ -419,8 +417,7 @@ public final class MemoryEvalGenerator {
             if (question.isBlank() || question.lines().count() > 1) continue;
 
             cases.add(new MemoryEvalCase("temp-" + seed.id(), question,
-                    MemoryEvalCase.SHAPE_TEMPORAL, groups));
-            cluster.forEach(r -> used.add(r.id()));
+                    MemoryEvalCase.SHAPE_TEMPORAL, cluster.facts()));
         }
         return new MemoryEvalSuite(suiteId,
                 "Temporal suite: %d spans of %.0f day(s) over %d memories of agent %s"
@@ -458,14 +455,9 @@ public final class MemoryEvalGenerator {
                                                    Clustering clustering, QuestionWriter writer) {
         var rows = corpus(agent);
         var docFreq = docFrequencies(rows);
-        var clusters = new ArrayList<List<Row>>();
-        var seen = new HashSet<Long>();
-        for (var seed : rows) {
-            if (seen.contains(seed.id())) continue;
-            var cluster = clusterAround(agent, seed, rows, clustering);
-            cluster.forEach(r -> seen.add(r.id()));
-            if (cluster.size() >= 2) clusters.add(cluster);
-        }
+        // Past the ceiling an end is a topic, as in generateCoverage, and its facts alone would outnumber the recall budget.
+        var clusters = spread(clusters(rows, seed -> clusterAround(agent, seed, rows, clustering)).stream()
+                .filter(c -> c.rows().size() >= 2 && c.facts().size() <= clustering.maxFacts()).toList());
 
         var cases = new ArrayList<MemoryEvalCase>();
         var usedClusters = new HashSet<Integer>();
@@ -473,14 +465,14 @@ public final class MemoryEvalGenerator {
             if (usedClusters.contains(i)) continue;
             for (int j = i + 1; j < clusters.size() && cases.size() < maxCases; j++) {
                 if (usedClusters.contains(j)) continue;
-                var link = sharedRareToken(clusters.get(i), clusters.get(j), docFreq);
+                var link = sharedRareToken(clusters.get(i).rows(), clusters.get(j).rows(), docFreq);
                 if (link == null) continue;
                 var question = multiHopQuestion(clusters.get(i), clusters.get(j), writer);
                 if (question == null) continue;
-                var groups = new ArrayList<>(distinctFacts(clusters.get(i)));
-                groups.addAll(distinctFacts(clusters.get(j)));
+                var groups = new ArrayList<>(clusters.get(i).facts());
+                groups.addAll(clusters.get(j).facts());
                 cases.add(new MemoryEvalCase("hop-%d-%d".formatted(
-                        clusters.get(i).getFirst().id(), clusters.get(j).getFirst().id()),
+                        clusters.get(i).seed().id(), clusters.get(j).seed().id()),
                         question, MemoryEvalCase.SHAPE_MULTIHOP, groups));
                 usedClusters.add(i);
                 usedClusters.add(j);
@@ -506,14 +498,13 @@ public final class MemoryEvalGenerator {
                 .orElse(null);
     }
 
-    private static @Nullable String multiHopQuestion(List<Row> first, List<Row> second, QuestionWriter writer) {
+    private static @Nullable String multiHopQuestion(Cluster first, Cluster second, QuestionWriter writer) {
         String question;
         try {
             question = writer.write(List.of(
                     ChatMessage.system(MULTIHOP_INSTRUCTIONS),
                     ChatMessage.user("FIRST GROUP:\n%s\n\nSECOND GROUP:\n%s".formatted(
-                            first.stream().map(Row::text).reduce("", (a, b) -> a.isEmpty() ? b : a + "\n" + b),
-                            second.stream().map(Row::text).reduce("", (a, b) -> a.isEmpty() ? b : a + "\n" + b))))).strip();
+                            first.text(), second.text())))).strip();
         } catch (Exception e) {
             EventLogger.warn(EVENT_CATEGORY, "Multi-hop question generation failed: " + e.getMessage());
             return null;
@@ -533,15 +524,49 @@ public final class MemoryEvalGenerator {
      */
     public static List<Integer> clusterSizes(Agent agent, Clustering clustering) {
         var rows = corpus(agent);
-        var sizes = new ArrayList<Integer>();
+        return clusters(rows, seed -> clusterAround(agent, seed, rows, clustering)).stream()
+                .map(c -> c.facts().size()).toList();
+    }
+
+    /** Memories asked about together, {@code seed} first, and the distinct facts they hold. */
+    private record Cluster(List<Row> rows, List<List<Long>> facts) {
+        Row seed() {
+            return rows.getFirst();
+        }
+
+        String text() {
+            return rows.stream().map(Row::text).collect(Collectors.joining("\n"));
+        }
+
+        boolean holdsBetween(int minFacts, int maxFacts) {
+            return facts.size() >= minFacts && facts.size() <= maxFacts;
+        }
+    }
+
+    /** The store split into clusters, oldest seed first; a memory in one cluster seeds no other, whatever its size. */
+    private static List<Cluster> clusters(List<Row> rows, Function<Row, List<Row>> around) {
+        var out = new ArrayList<Cluster>();
         var used = new HashSet<Long>();
         for (var seed : rows) {
             if (used.contains(seed.id())) continue;
-            var cluster = clusterAround(agent, seed, rows, clustering);
-            sizes.add(distinctFacts(cluster).size());
+            var cluster = around.apply(seed);
+            out.add(new Cluster(cluster, distinctFacts(cluster)));
             cluster.forEach(r -> used.add(r.id()));
         }
-        return sizes;
+        return out;
+    }
+
+    /**
+     * {@code items} in an order whose every prefix covers the whole list, so a suite that stops at its case limit
+     * draws on the whole store: in id order, 12 coverage cases over 1,315 memories asked only about the oldest
+     * (JF-1691). The order is fixed, for the reason {@link #generate} strides.
+     */
+    private static <T> List<T> spread(List<T> items) {
+        int n = items.size();
+        int step = Math.max(1, (int) Math.ceil(n * 0.618));
+        while (n > 1 && BigInteger.valueOf(step).gcd(BigInteger.valueOf(n)).intValue() != 1) step++;
+        final long stride = step;
+        return IntStream.range(0, n).mapToObj(i -> items.get((int) (i * stride % n))).toList();
     }
 
     /** Memories related to the seed, by whichever signal {@code clustering} names. */
@@ -553,7 +578,8 @@ public final class MemoryEvalGenerator {
     }
 
     /**
-     * Memories written within {@code spanDays} of the seed (JCLAW-943).
+     * Memories written in the {@code spanDays} from the seed on (JCLAW-943). None from before it: the question
+     * names the dates from the seed's to the last one's.
      *
      * <p>Groups on {@code createdAt} — when the memory was written — which is the only time
      * axis the store actually has. It is not when the fact became true, so a temporal case
@@ -566,7 +592,8 @@ public final class MemoryEvalGenerator {
         cluster.add(seed);
         for (var other : all) {
             if (other.id().equals(seed.id()) || other.createdAt() == null) continue;
-            if (Duration.between(seed.createdAt(), other.createdAt()).abs().compareTo(span) <= 0) {
+            var after = Duration.between(seed.createdAt(), other.createdAt());
+            if (!after.isNegative() && after.compareTo(span) <= 0) {
                 cluster.add(other);
             }
         }
@@ -661,7 +688,10 @@ public final class MemoryEvalGenerator {
         return "%d:%08x".formatted(rows.size(), sum & 0xFFFFFFFFL);
     }
 
-    /** Production question writer: the agent's own model, which is local on this install. */
+    /**
+     * Production question writer: the agent's own model, or for a router agent the router's pick for a chat, so
+     * the sampled memories go wherever that model runs.
+     */
     public static @Nullable QuestionWriter writerFor(Agent agent) {
         var target = ModelRouter.concrete(agent.modelProvider, agent.modelId);
         var provider = target != null ? ProviderRegistry.get(target.provider()) : null;

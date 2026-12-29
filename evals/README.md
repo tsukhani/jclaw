@@ -551,6 +551,11 @@ pointer to a secret, it *is* the secret: the query "what is my NAS IP" is the th
 worth protecting, and the gold answers are the memories themselves. This repository
 is mirrored publicly.
 
+`clusterThreshold` decides which memories a `coverage` or `multihop` question asks about together, and it has to be
+measured again as the store grows: `"dryRun": true` answers with the size of every group and calls no model. On 1,315
+memories the default 0.62 put 225 of 281 groups past `maxFacts`, too broad for one question, while 0.76 gave the most
+usable ones (171).
+
 ### Bridge cases
 
 `generate()` writes each question *from the gold memory's own text*. That is
