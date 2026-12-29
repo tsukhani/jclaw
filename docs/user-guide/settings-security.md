@@ -122,6 +122,8 @@ On a Mac, the Main Agent's commands cannot open apps, control other apps with Ap
 - **Files outside your home folder** that your account can read.
 - **Some local programs.** On Linux, a command may still reach a program such as LXD or Incus when your account may use it. On a Mac, it can still change app preferences and ask your keychain for items.
 - **Harmful commands inside the workspace.** `rm -rf` still deletes files there.
+- **Files that run later**, while the Main Agent's sandbox is off. Its commands can change your startup files, such as `~/.zshrc`, your login items, and programs in folders such as `~/.local/bin`. What they leave there runs later without a sandbox, and can then read JClaw's data. Turn the sandbox on to stop this.
+- **An external disk or disk image on a Mac.** The sandbox protects JClaw's own folders less well there. Keep JClaw on your startup disk.
 
 If one of these matters, do not give that agent the shell, or run JClaw in a container.
 

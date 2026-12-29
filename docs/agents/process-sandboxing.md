@@ -1030,8 +1030,11 @@ Comment 17508 also measured what would close more, at a cost the ruling declined
 own (the network, and with it the secrets proxy on loopback), and hiding `~/.ssh` (`ssh` and `git` over SSH). Not
 measured: a service of another user that admits JClaw's, such as Docker's socket for a member of its group, and a
 command still running when tmux's folder is removed outside, which then finds a server made in the new one. The home
-folder stays writable, so a command can also leave something a program of the operator's runs later, outside the fence,
-such as a shell's startup file (JF-709).
+folder stays writable, so a command can also leave something a program of the operator's runs later, outside the fence:
+a shell's startup file (`~/.bashrc`, `~/.profile`), a systemd user unit or an autostart entry under `~/.config`, a program
+in a folder on the `PATH` (`~/.local/bin`, `~/bin`), or a git hook. The operator's ruling of 2026-12-29 leaves these
+writable (JF-709): no such list is complete, and the Main Agent could no longer edit them for the operator. So the fence
+hides JClaw's own files from a command while it runs, not from what it leaves behind; `shell.sandbox` closes this.
 
 On macOS the same kind of route was open (JF-697), measured on 27.2 with a profile of the fence's shape
 (`(allow default)` and the deny of a stand-in hidden folder) and the same call outside as the control: a screen session
@@ -1126,9 +1129,9 @@ a loopback port taking a key the fence can read, standing in for Remote Login's 
 which the fence leaves readable. Remote Login is off by default, and off on the Mac measured, and hiding `~/.ssh` would
 cost the Main Agent ssh, scp and git over ssh with the operator's identity (both costs inferred).
 As on Linux, the home folder stays writable (JF-325), so a command can also leave something that runs later outside the
-fence, such as a plist in `~/Library/LaunchAgents`, which launchd loads at the next login, or a shell's startup file
-(`~/.zshrc`, `~/.zprofile`); closing that changes what the Main Agent may edit for the operator, so it is the
-operator's call, not a rule here.
+fence: a plist in `~/Library/LaunchAgents`, which launchd loads at the next login, a shell's startup file (`~/.zshrc`,
+`~/.zprofile`, `~/.bash_profile`, `~/.profile`), a program on the `PATH` or a git hook. By the same ruling these stay
+writable (JF-709).
 
 **Claude Code inside a coding run asks before nothing (JF-1249).** JClaw starts it in `bypassPermissions`
 (`HarnessPermissionMode`), so the sandbox each case below gives the run is the only thing limiting what an
@@ -2157,6 +2160,20 @@ rm -rf ~/Documents` still passes it and still runs both statements — but with 
 on, the `rm` fails on every path outside the workspace. Do not "harden" the allowlist into
 per-token gating; `ShellExecToolTest.commandCompositionRunsBothCommands` pins that posture
 deliberately.
+
+**Known limits nobody is to file again (JF-709).** On 2026-12-29 the operator judged the open sandbox tickets by the bar for
+security work ([AGENTS.md](../../AGENTS.md), Policy) and closed those below it. Each closed ticket holds its reason. File
+one again only with something that changes the judgment: a way in for somebody else, on a standard install.
+- **What only gets past the Main Agent's fence.** Its commands can already leave something that runs outside it, so a new
+  way past gains nothing (JF-794, JF-796, JF-1473, JF-1667).
+- **What needs a link the operator made**, at an agent's workspace or skills folder, or at a harness's settings (JF-467,
+  JF-1529, JF-1532, JF-1631, JF-1648, JF-1659).
+- **What needs a STDIO MCP server with fewer limits** whose program lies where an agent's command may write (JF-1481,
+  JF-1489, JF-1537, JF-1618).
+- **What needs an unusual folder or moment**: an install on a volume of its own, a coding run in the home folder or in a
+  skills folder, a moved skills library, or a forced reinstall or a delete under way (JF-1571, JF-1617, JF-1629, JF-1630,
+  JF-1638, JF-1665).
+- **A custom agent changing its own copies of the built-in skills** (JF-1660), since it can add skills of its own anyway.
 
 **The `browser` tool sits outside the boundary**, and this is a measured verdict rather than an
 omission. Two independent reasons, either sufficient:

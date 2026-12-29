@@ -136,6 +136,7 @@ JClaw opens the settings of Claude Code and Pi only, such as `~/.claude`, and no
 - **Reading your other files.** On a Mac, a run can read the rest of your home folder.
 - **Changes to the coding agent's settings.** On a Mac, a Claude Code run can add a hook to `~/.claude/settings.json`. Your own Claude Code sessions then run it.
 - **Harm in the run's own folder.** A run can delete the files there.
+- **New secrets in a run's folder on Linux.** If a run works in your home folder, it can read a secret that another program saves there meanwhile. Give runs a folder of their own.
 
 ### When the sandbox refuses a run {#sandbox-refusals}
 
