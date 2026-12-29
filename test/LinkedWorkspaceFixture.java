@@ -1,6 +1,7 @@
 import models.Agent;
 import play.Play;
 import services.AgentService;
+import services.WorkspaceFiles;
 import utils.TestJvm;
 
 import java.io.IOException;
@@ -31,6 +32,7 @@ final class LinkedWorkspaceFixture implements AutoCloseable {
         Play.configuration.setProperty(WORKSPACE_PATH_KEY, savedRoot);
         System.setProperty("user.home", savedHome);
         for (var folder : made) deleteTree(folder);
+        rereadTheMainAgentsFiles();
     }
 
     Path workspaces() {
@@ -48,7 +50,16 @@ final class LinkedWorkspaceFixture implements AutoCloseable {
         Files.createDirectories(root);
         Play.configuration.setProperty(WORKSPACE_PATH_KEY, root.toString());
         workspaces = root.toRealPath();
+        rereadTheMainAgentsFiles();
         return workspaces;
+    }
+
+    // JClaw keeps a file's text for 30 seconds under its agent's name, and every class's Main Agent has the same name:
+    // without this, a class reads the SOUL.md another one left in the folder this fixture moved away from.
+    private static void rereadTheMainAgentsFiles() {
+        for (var file : WorkspaceFiles.PROTECTED_ROOT_FILES) {
+            WorkspaceFiles.readWorkspaceFileFresh(Agent.MAIN_AGENT_NAME, file);
+        }
     }
 
     /** Deletes a link as a link, never what it leads to. */
