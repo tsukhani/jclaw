@@ -395,6 +395,22 @@ class AgentFoldersTest extends TransactionalUnitTest {
                 List.of(new AgentFolders.Folder(site, false)), "/home/op"));
     }
 
+    /** The folder open to every agent is read-only, the one to change inside it is not, so a program there stays locked. */
+    @Test
+    void linuxLocksAProgramInAFolderToChangeInsideOneOpenToEveryAgent() throws IOException {
+        var program = Files.writeString(site.resolve("server.py"), "original").toString();
+        var lock = new HarnessSandbox.ProgramLock(List.of(new HarnessSandbox.LockedPath(Path.of(program),
+                HarnessSandbox.LockedPath.Shape.PRESENT)), List.of(), false);
+
+        var argv = HarnessSandbox.customAgentLinuxArgv(List.of("true"), AgentService.workspacePath(AGENT).toFile(),
+                List.of(base.toString()), List.of(new AgentFolders.Folder(site, true)), "/home/op",
+                new HarnessSandbox.LinuxLimits(List.of(), false, false, List.of(), HarnessSandbox.LinuxPids.OWN, lock));
+
+        var changed = Collections.indexOfSubList(argv, List.of("--bind-try", site.toString(), site.toString()));
+        var locked = Collections.lastIndexOfSubList(argv, List.of("--ro-bind", program, program));
+        assertTrue(changed >= 0 && changed < locked, argv.toString());
+    }
+
     // --- Helpers ---
 
     private static void assumeWorkingSandbox() {
