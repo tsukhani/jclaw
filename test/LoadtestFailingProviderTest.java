@@ -139,8 +139,8 @@ class LoadtestFailingProviderTest extends FunctionalTest {
     }
 
     @Test
-    void aProviderRefusingConnectionsIsReportedFromTheWarmupAsNotReachedNamingTheProvider() throws IOException {
-        var closedPort = LoadtestUnreachableProviderTest.closedPort();
+    void aProviderRefusingConnectionsIsReportedFromTheWarmupAsNotReachedNamingTheProvider() {
+        var closedPort = LoadtestUnreachableProviderTest.CLOSED_PORT;
         pointProviderAt("http://127.0.0.1:" + closedPort);
 
         var run = loadtest();

@@ -48,6 +48,12 @@ import java.util.UUID;
  */
 class LoadtestUnreachableProviderTest extends UnitTest {
 
+    /**
+     * A loopback port nothing listens on, and one the system never hands out: a port only bound and let go was another
+     * test JVM's stub 21 ms later, which answered the call.
+     */
+    static final int CLOSED_PORT = 1;
+
     private static final String MODEL = "jf1453-model";
     /** Short, so a connect or read that is never answered fails within the test rather than after the tier's 10 s. */
     private static final Duration TIMEOUT = Duration.ofMillis(250);
@@ -75,12 +81,10 @@ class LoadtestUnreachableProviderTest extends UnitTest {
     @ParameterizedTest
     @EnumSource(Wire.class)
     void aRefusedConnectionIsReportedAsNotReachedNamingTheProvider(Wire wire) throws Exception {
-        var closedPort = closedPort();
+        var failure = readStreamFailure(wire, "http://127.0.0.1:" + CLOSED_PORT, shortTimeouts());
 
-        var failure = readStreamFailure(wire, "http://127.0.0.1:" + closedPort, shortTimeouts());
-
-        assertEquals(provider + " could not be reached: Failed to connect to /127.0.0.1:" + closedPort + ": "
-                + refusalAt(closedPort), reported(failure));
+        assertEquals(provider + " could not be reached: Failed to connect to /127.0.0.1:" + CLOSED_PORT + ": "
+                + refusalAt(CLOSED_PORT), reported(failure));
     }
 
     @ParameterizedTest
@@ -110,10 +114,8 @@ class LoadtestUnreachableProviderTest extends UnitTest {
     @ParameterizedTest
     @EnumSource(Wire.class)
     void theOperatorsChatErrorForAProviderThatCannotBeReachedNamesIt(Wire wire) throws Exception {
-        var closedPort = closedPort();
-
         var template = ChannelErrorTemplates.forTurnFailure(
-                readStreamFailure(wire, "http://127.0.0.1:" + closedPort, shortTimeouts()));
+                readStreamFailure(wire, "http://127.0.0.1:" + CLOSED_PORT, shortTimeouts()));
 
         assertEquals("llm_call_failed", template.code());
         assertEquals("The call to " + provider + " for model " + MODEL + " failed.", template.whatBroke());
@@ -176,13 +178,6 @@ class LoadtestUnreachableProviderTest extends UnitTest {
         assertEquals("the warmup turn", run.firstFailureIn());
         assertEquals(0, run.breakerRefusedCount(), run::toString);
         return run.firstFailure();
-    }
-
-    /** A loopback port nothing listens on: it was bound, then let go. */
-    static int closedPort() throws IOException {
-        try (var socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
-        }
     }
 
     /** What the JDK says when a timed connect to {@code port} is refused, as OkHttp's is: the wording is the platform's. */
