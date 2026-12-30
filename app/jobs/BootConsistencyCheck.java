@@ -4,7 +4,6 @@ import com.github.kagkarlsson.scheduler.SchedulerClient;
 import models.Task;
 import models.TaskRun;
 import org.jspecify.annotations.Nullable;
-import play.jobs.Job;
 import services.EventLogger;
 import services.LostTaskDetector;
 import services.RestartCutOff;
@@ -67,23 +66,10 @@ import java.util.stream.Collectors;
  * immediately after {@code scheduler.start()}, not by its own
  * {@code @OnApplicationStart}: a sweep that runs with no live scheduler skips,
  * stranding pre-existing PENDING Tasks until the next restart.
- *
- * <p>The class is still a Play {@link Job} for the test hook
- * {@link #runForTest} that exists so test classes can re-trigger
- * the sweep without restarting the JVM.
  */
-public class BootConsistencyCheck extends Job<Void> {
+public final class BootConsistencyCheck {
 
-    @Override
-    public void doJob() {
-        var scheduler = DbSchedulerBootstrapJob.scheduler();
-        if (scheduler == null) {
-            EventLogger.warn("task", null, null,
-                    "BootConsistencyCheck: scheduler not bootstrapped; skipping sweep");
-            return;
-        }
-        sweep(scheduler);
-    }
+    private BootConsistencyCheck() {}
 
     /**
      * The sweep itself, extracted so functional tests can drive it
@@ -322,15 +308,5 @@ public class BootConsistencyCheck extends Job<Void> {
                             .formatted(registered, skippedAlreadyScheduled));
         }
         return registered;
-    }
-
-    /**
-     * Test hook: re-run the sweep against the live scheduler.
-     * Production callers should not use this — it's the same
-     * {@code doJob} entry point under a different name so
-     * tests can re-trigger without restarting the JVM.
-     */
-    public static void runForTest() {
-        new BootConsistencyCheck().doJob();
     }
 }

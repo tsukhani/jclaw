@@ -28,17 +28,6 @@ public interface MemoryStore {
             Instant recencyAt
     ) {
         /**
-         * Non-recall paths (list, single fetch) carry no search relevance, so this
-         * convenience constructor defaults {@code relevance} to 1.0. The recall
-         * blend (JCLAW-532) reads {@link #relevance()}; a constant 1.0 makes it
-         * degrade to importance ordering when a backend can't supply real scores.
-         */
-        public MemoryEntry(String id, String agentId, String text, String category,
-                           double importance, Instant createdAt) {
-            this(id, agentId, text, category, importance, createdAt, 1.0);
-        }
-
-        /**
          * Source-compatible with the pre-JCLAW-526 canonical form: defaults the
          * decay anchor ({@code recencyAt}) to {@code createdAt}. The store's
          * recall paths pass the real anchor ({@code Memory.recencyAnchor()} —

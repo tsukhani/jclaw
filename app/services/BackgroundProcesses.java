@@ -601,15 +601,10 @@ public final class BackgroundProcesses {
     }
 
     /**
-     * Test seam: a listing on this thread inside {@code body} runs {@code lsof} in place of {@code /usr/sbin/lsof}, so a
-     * test can have it fail to start or outlast its timeout. {@code CapabilityRulesTest} fails the build if anything in
-     * {@code app/} calls it.
+     * Test seam: a listing on this thread inside {@code body} runs {@code lsof} in place of {@code /usr/sbin/lsof}, with
+     * {@code timeout} in place of its 10 s, so a test can have it fail to start or outlast its timeout.
+     * {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
      */
-    public static <T, X extends Throwable> T callWithLsofForTest(Path lsof, CallableOp<T, X> body) throws X {
-        return ScopedValue.where(LSOF_FOR_TEST, lsof).call(body);
-    }
-
-    /** As {@link #callWithLsofForTest(Path, CallableOp)}, with {@code timeout} in place of lsof's 10 s. */
     public static <T, X extends Throwable> T callWithLsofForTest(Path lsof, Duration timeout, CallableOp<T, X> body)
             throws X {
         return ScopedValue.where(LSOF_FOR_TEST, lsof).where(LSOF_TIMEOUT_FOR_TEST, timeout).call(body);

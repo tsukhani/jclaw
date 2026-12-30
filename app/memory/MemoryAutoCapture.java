@@ -144,11 +144,7 @@ public final class MemoryAutoCapture {
         @Nullable String judge(List<ChatMessage> messages) throws Exception;
     }
 
-    public record Candidate(String text, String category, double importance, @Nullable String retrievalKey) {
-        public Candidate(String text, String category, double importance) {
-            this(text, category, importance, null);
-        }
-    }
+    public record Candidate(String text, String category, double importance, @Nullable String retrievalKey) {}
 
     /** Snapshot of a stored memory the consolidation judge may pair against. */
     public record Existing(Long id, String text) {}

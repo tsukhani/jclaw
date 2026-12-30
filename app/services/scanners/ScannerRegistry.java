@@ -17,10 +17,6 @@ public final class ScannerRegistry {
             Function<ScannerDependencies, Scanner> factory,
             List<ConfigDefault> configDefaults
     ) {
-        public Scanner create() {
-            return create(ScannerDependencies.production());
-        }
-
         public Scanner create(ScannerDependencies dependencies) {
             return factory.apply(dependencies);
         }
