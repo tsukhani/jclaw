@@ -20,6 +20,7 @@ import utils.ToolErrorTemplates;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -343,11 +344,11 @@ class RootSystemFoldersTest extends UnitTest {
     }
 
     private static List<Path> below(Path top, String... names) {
-        return Stream.of(names).map(top::resolve).toList();
+        return Arrays.stream(names).map(top::resolve).toList();
     }
 
     @SafeVarargs
     private static List<String> concat(List<String>... parts) {
-        return Stream.of(parts).flatMap(List::stream).toList();
+        return Arrays.stream(parts).flatMap(List::stream).toList();
     }
 }
