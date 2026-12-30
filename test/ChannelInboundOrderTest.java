@@ -135,6 +135,8 @@ class ChannelInboundOrderTest extends UnitTest {
             binding.save();
             return binding.id;
         });
+        // Never cleared: a turn's typing pulse and the notice of a queued message can come after the test, when a
+        // cleared token would build the real client.
         TelegramChannel.installForTest(token, telegram.telegramUrl());
     }
 
@@ -154,7 +156,6 @@ class ChannelInboundOrderTest extends UnitTest {
             ProviderRegistry.refresh();
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         } finally {
-            TelegramChannel.clearForTest(token);
             Tx.run(() -> {
                 TelegramBinding b = TelegramBinding.findById(bindingId);
                 if (b != null) b.delete();

@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Unit tests for {@link CompactionGate} (JCLAW-309). An embedded HTTP server stands
@@ -204,50 +205,24 @@ class CompactionGateTest extends TransactionalUnitTest {
 
     @Test
     void toolCallTokensCountTowardBudget() {
-        // The gate counts with TokenUsageEstimator, which tokenizes tool-call
-        // function names and arguments alongside content. Pinned here so a
-        // regression to content-only estimation fails the sanity checks.
         ConfigService.set("chat.compactionReserveTokens", "100");
         ConfigService.set("chat.compactionReserveTokensFloor", "100");
         configureProviderWithModel("test-model", 400, 256);
-        // Budget = 400 - 100 = 300 tokens.
-        var primary = ProviderRegistry.get("test-provider");
-        var conv = ConversationService.create(agent, "web", "user1");
-        commitAndReopen();
-
-        // Content alone is a few tokens; a tool call with about 500 tokens of
-        // arguments puts the list over. Prose, not one repeated character, which
-        // the tokenizer packs several to a token (2000 x's count 291).
+        // About 450 tokens of arguments, past the 300 the reserve leaves; the messages' own text is a few tokens.
         var fatToolCall = new ToolCall("call_1", "function",
                 new FunctionCall("big_tool", "the quick brown fox jumps over the lazy dog ".repeat(50)));
-        var asstWithFatTool = ChatMessage.assistant("brief", List.of(fatToolCall));
-        var listWithFatTool = List.of(
-                ChatMessage.system("SP"),
-                ChatMessage.user("hi"),
-                asstWithFatTool);
-        // Sanity: the gate's estimator counts the arguments, so the list is over budget.
-        int tokens = TokenUsageEstimator.estimateChatRequest("test-model", listWithFatTool, null).promptTokens();
-        assertTrue(tokens > 300,
-                "sanity: tool-call args must push estimate above the 300-token budget; got " + tokens);
+        var asked = List.of(ChatMessage.system("SP"), ChatMessage.user("hi"));
 
-        // Gate triggers shouldCompact=true; compact() bails at boundary; result == current.
-        var result = CompactionGate.maybeCompactAndRebuild(
-                agent, conv.id, Set.of(), primary, listWithFatTool);
-        assertSame(listWithFatTool, result,
-                "compact() skipped on no-safe-boundary, but the shouldCompact branch ran (tool-call tokens counted toward budget)");
+        // The conversation has no stored rows, so a compaction that starts finds no cut and says so.
+        assertEquals(List.of("Compaction skipped (" + SessionCompactor.NO_CUT_REASON + "); "
+                        + "the context-window trim is left to fit the prompt"),
+                compactionLinesOn("test-model", append(asked, ChatMessage.assistant("brief", List.of(fatToolCall)))));
+        assertEquals(List.of(), compactionLinesOn("test-model", append(asked, ChatMessage.assistant("brief"))),
+                "the same messages without the call");
+    }
 
-        // Now strip the tool call. Same content (3 messages, ~100 chars total)
-        // is under budget; gate must take the early-return branch instead.
-        var listWithoutTool = List.of(
-                ChatMessage.system("SP"),
-                ChatMessage.user("hi"),
-                ChatMessage.assistant("brief"));
-        int tokensNoTool = TokenUsageEstimator.estimateChatRequest("test-model", listWithoutTool, null).promptTokens();
-        assertTrue(tokensNoTool < 300,
-                "sanity: without tool-call, estimate must be under budget; got " + tokensNoTool);
-        var resultNoTool = CompactionGate.maybeCompactAndRebuild(
-                agent, conv.id, Set.of(), primary, listWithoutTool);
-        assertSame(listWithoutTool, resultNoTool, "under-budget early-return branch");
+    private static List<ChatMessage> append(List<ChatMessage> messages, ChatMessage last) {
+        return Stream.concat(messages.stream(), Stream.of(last)).toList();
     }
 
     // ─── A turn's pictures (JF-839) ─────────────────────────────────────
@@ -288,35 +263,36 @@ class CompactionGateTest extends TransactionalUnitTest {
 
     @Test
     void triggersCompactionButFallsBackWhenSummarizerSkips() throws Exception {
-        // Force the gate over threshold AND give it enough seeded history
-        // for a summary to have rows to end on — but make the
-        // summarizer return an empty string so compact() reports
-        // a "The summary failed" skip and the gate falls back to `current`.
-        ConfigService.set("chat.compactionReserveTokens", "500");
-        ConfigService.set("chat.compactionReserveTokensFloor", "500");
-
-        startLlmServer(emptySummaryHandler());
-        configureProviderWithModel("test-model", 2000, 1024);
-        var primary = ProviderRegistry.get("test-provider");
-
-        var conv = ConversationService.create(agent, "web", "user1");
-        // Seed 25 turns with USER roles on the even indices so the summary
-        // ends on a user row.
-        IntStream.range(0, 25).forEach(i -> {
-            var role = (i % 2 == 0) ? MessageRole.USER : MessageRole.ASSISTANT;
-            ConversationService.appendMessage(conv, role, "turn " + i, null, null, null);
+        var requests = new AtomicInteger();
+        var empty = simpleResponse("");
+        startLlmServer(exchange -> {
+            requests.incrementAndGet();
+            empty.handle(exchange);
         });
-        commitAndReopen();
+        var provider = ownProvider(20_000);
+        try {
+            var conv = ConversationService.create(agent, "web", "user1");
+            IntStream.range(0, 25).forEach(i -> ConversationService.appendMessage(conv,
+                    i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, "turn " + i, null, null, null));
+            commitAndReopen();
+            // About 26,000 tokens, past the window, so the turn waits for the summary.
+            var current = List.of(ChatMessage.system("SP"), ChatMessage.user(
+                    " alpha bravo charlie delta echo foxtrot golf hotel india juliet".repeat(2_000)));
 
-        // Fat current list to clearly exceed budget (1500 tokens = 6000 chars).
-        var current = List.of(
-                ChatMessage.system("SP"),
-                ChatMessage.user("a".repeat(8000)));
-        var result = CompactionGate.maybeCompactAndRebuild(
-                agent, conv.id, Set.of(), primary, current);
+            var lines = compactionLinesWhile(() -> assertSame(current, CompactionGate.maybeCompactAndRebuild(agent,
+                    conv.id, Set.of(), ProviderRegistry.get(provider), current)));
 
-        assertSame(current, result,
-                "summarizer returned empty → compact() skip-reason='empty summary' → gate falls back to current");
+            // The rows to summarize, then without their tool output, then the oldest half of them.
+            assertEquals(3, requests.get());
+            assertEquals(List.of("Compaction skipped (The summary failed on 3 tries (last: an empty reply). The older "
+                    + "messages are kept as they are.); the context-window trim is left to fit the prompt"), lines);
+            commitAndReopen();
+            Conversation after = Conversation.findById(conv.id);
+            assertNull(SessionCompaction.findLatest(after), "no summary is stored");
+            assertNull(after.compactionSince, "and the next turn still loads every message");
+        } finally {
+            removeProvider(provider);
+        }
     }
 
     @Test
@@ -775,10 +751,6 @@ class CompactionGateTest extends TransactionalUnitTest {
                     .formatted(content.replace("\"", "\\\""));
             LlmReplyFixture.send(exchange, body);
         };
-    }
-
-    private static HttpHandler emptySummaryHandler() {
-        return simpleResponse("");
     }
 
     private static Map<String, Object> pngPart(int width, int height) throws IOException {

@@ -435,6 +435,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         };
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
+            // Never cleared: the turn's typing pulse runs on a thread nothing tracks and can come after the test, when a
+            // cleared token would build the real client.
             TelegramChannel.installForTest(token, telegram.telegramUrl());
             try {
                 var generation = ConversationQueue.tryAcquireOwnership(convo.id,
@@ -463,7 +465,6 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 assertEquals(List.of("user " + NEXT, "assistant " + REPLY), rows(convo.id), "and no stop marker");
             } finally {
                 release.countDown();
-                TelegramChannel.clearForTest(token);
             }
         }
     }
@@ -3086,37 +3087,35 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         first = exchange -> LlmReplyFixture.send(exchange, oneCall("slow_step"));
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
+            // Never cleared: the turn's typing pulse runs on a thread nothing tracks and can come after the test, when a
+            // cleared token would build the real client.
             TelegramChannel.installForTest(token, telegram.telegramUrl());
-            try {
-                EventLogger.captureMatchingForTest(e -> convo.agent.name.equals(e.agentId()), heard -> {
+            EventLogger.captureMatchingForTest(e -> convo.agent.name.equals(e.agentId()), heard -> {
+                try {
+                    streamOnChannel(convo, ASK, new TelegramStreamingSink(token, convo.peerId, convo.agent,
+                            convo.id, "private", 4321, null));
+                    assertTrue(entered.await(30, TimeUnit.SECONDS), "test precondition: the slow step runs");
+                    var queued = new RecordingSink();
+                    streamOnChannel(convo, NEXT, queued, new TelegramStreamingSink(token, convo.peerId,
+                            convo.agent, convo.id, "private", 4322, null));
+                    queued.awaitEnd();
                     try {
-                        streamOnChannel(convo, ASK, new TelegramStreamingSink(token, convo.peerId, convo.agent,
-                                convo.id, "private", 4321, null));
-                        assertTrue(entered.await(30, TimeUnit.SECONDS), "test precondition: the slow step runs");
-                        var queued = new RecordingSink();
-                        streamOnChannel(convo, NEXT, queued, new TelegramStreamingSink(token, convo.peerId,
-                                convo.agent, convo.id, "private", 4322, null));
-                        queued.awaitEnd();
-                        try {
-                            assertEquals(ConversationQueue.OperatorStop.STOPPED,
-                                    stopFromTheChatPage(convo.id, "telegram"));
-                            awaitSentTexts(telegram, 2);
-                            assertEquals(List.of(NOTICE, REPLY), sentTexts(telegram),
-                                    "while the stopped turn is still in its slow step");
-                        } finally {
-                            release.countDown();
-                        }
-                        awaitLogged(heard, CANCEL_CHECK_LOG);
-                        sendsNothingMore(() -> assertEquals(List.of(NOTICE, REPLY), sentTexts(telegram),
-                                "the stopped turn sent nothing more"));
-                    } catch (InterruptedException e) {
-                        throw new AssertionError(e);
+                        assertEquals(ConversationQueue.OperatorStop.STOPPED,
+                                stopFromTheChatPage(convo.id, "telegram"));
+                        awaitSentTexts(telegram, 2);
+                        assertEquals(List.of(NOTICE, REPLY), sentTexts(telegram),
+                                "while the stopped turn is still in its slow step");
+                    } finally {
+                        release.countDown();
                     }
-                });
-                assertEquals(List.of(NOTICE, REPLY), sentTexts(telegram), "the stopped turn sent nothing more");
-            } finally {
-                TelegramChannel.clearForTest(token);
-            }
+                    awaitLogged(heard, CANCEL_CHECK_LOG);
+                    sendsNothingMore(() -> assertEquals(List.of(NOTICE, REPLY), sentTexts(telegram),
+                            "the stopped turn sent nothing more"));
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+            });
+            assertEquals(List.of(NOTICE, REPLY), sentTexts(telegram), "the stopped turn sent nothing more");
         }
     }
 

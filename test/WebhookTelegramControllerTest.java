@@ -58,6 +58,8 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         server.respondWith("getMe", 200,
                 "{\"ok\":true,\"result\":{\"id\":999,\"is_bot\":true,"
                         + "\"first_name\":\"Fixture Bot\",\"username\":\"fixture_bot\"}}");
+        // Never cleared: a turn's typing pulse runs on a thread nothing tracks and can come after the turn, when a
+        // cleared token would build the real client. No other class uses this one.
         TelegramChannel.installForTest(BOT_TOKEN, server.telegramUrl());
         TelegramBotIdentityTestHooks.clear(BOT_TOKEN);
     }
@@ -65,7 +67,6 @@ class WebhookTelegramControllerTest extends FunctionalTest {
     @AfterEach
     void teardown() {
         if (server != null) server.close();
-        TelegramChannel.clearForTest(BOT_TOKEN);
         TelegramBotIdentityTestHooks.clear(BOT_TOKEN);
     }
 
@@ -193,7 +194,7 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         try {
             var response = postWithSecretHeader(bindingId, SECRET, body);
             assertEquals(200, response.status.intValue());
-            // To its end, or the turn outlives this test's server and answers through Telegram's own.
+            // To its end, or the turn outlives this test's server and answers on the next test's.
             AwaitFixture.await().untilAsserted(() -> assertEquals(1, server.answered().stream()
                     .filter(r -> "sendmessage".equalsIgnoreCase(r.method())).count()));
             Conversation conversation = Tx.run(() -> Conversation.find("channelType", "telegram").first());

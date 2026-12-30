@@ -172,19 +172,9 @@ class AgentServiceTest extends TransactionalUnitTest {
 
     @Test
     void createDoesNotAutoDisableBrowserForMainAgent() {
-        // Main agent must NOT receive the auto-disable row — it owns the
-        // browser session lifecycle for support workflows.
-        var main = new Agent();
-        main.name = Agent.MAIN_AGENT_NAME;
-        main.modelProvider = "openrouter";
-        main.modelId = "gpt-4.1";
-        main.enabled = true;
-        main.save();
-        AgentService.createWorkspace(Agent.MAIN_AGENT_NAME);
+        var main = AgentService.create(Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1");
 
-        AgentToolConfig browser = AgentToolConfig.find("agent.id = ?1 AND toolName = ?2",
-                main.id, "browser").first();
-        assertNull(browser, "main agent should not receive a default-off browser row");
+        assertNull(AgentToolConfig.findByAgentAndTool(main, "browser"), "no row, so the main agent keeps the browser tool");
     }
 
     @Test

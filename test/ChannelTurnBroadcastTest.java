@@ -113,6 +113,8 @@ class ChannelTurnBroadcastTest extends UnitTest {
         var token = "broadcast-" + System.nanoTime();
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
+            // Never cleared: the turn's typing pulse runs on a thread nothing tracks and can come after the test, when a
+            // cleared token would build the real client.
             TelegramChannel.installForTest(token, telegram.telegramUrl());
             try {
                 AgentRunner.processInboundForAgentStreaming(agent(), "telegram", PEER, ASK,
@@ -138,7 +140,6 @@ class ChannelTurnBroadcastTest extends UnitTest {
                         ConversationTurnStreamTest.data(healthy.awaitData(json(TurnFrames.complete(REPLY))))));
             } finally {
                 release.countDown();
-                TelegramChannel.clearForTest(token);
             }
         } finally {
             unsubscribeStalled.run();

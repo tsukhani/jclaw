@@ -292,40 +292,36 @@ class ChannelReplyOrderTest extends UnitTest {
         try (var telegram = new MockTelegramServer()) {
             var token = bindTelegram(telegram);
             waiting = 2;
+            var conversationId = conversation("telegram", PEER);
+            slowly(telegram, conversationId);
+            AgentRunner.processInboundForAgentStreaming(agent(), "telegram", PEER, ASK,
+                    id -> new TelegramStreamingSink(token, PEER, agent(), id, "private", null, null));
+            ConversationQueue.OperatorStop stop;
             try {
-                var conversationId = conversation("telegram", PEER);
-                slowly(telegram, conversationId);
-                AgentRunner.processInboundForAgentStreaming(agent(), "telegram", PEER, ASK,
-                        id -> new TelegramStreamingSink(token, PEER, agent(), id, "private", null, null));
-                ConversationQueue.OperatorStop stop;
-                try {
-                    assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the first turn reached the model");
-                    // Saved while the turn runs, so the turn's reply lands after it and the rows read it answered.
-                    reportTheRunsResult(conversationId);
-                    assertFalse(ConversationQueue.tryAcquire(conversationId,
-                            new ConversationQueue.QueuedMessage(NEXT, "telegram", PEER, agent())));
-                    assertEquals(2, ConversationQueue.getQueueSize(conversationId),
-                            "test precondition: the resumed turn and the message wait behind the running turn");
-                    release.countDown();
-                    assertTrue(resumedReached.await(30, TimeUnit.SECONDS),
-                            "test precondition: the resumed turn reached the model");
-                    waiting = 1;
-                    stop = ConversationQueue.stopOperatorTurn(conversationId, "telegram");
-                } finally {
-                    release.countDown();
-                    resumedRelease.countDown();
-                }
-                awaitSent(telegram, 4);
-                AwaitFixture.awaitIdle(conversationId);
-
-                assertEquals(ConversationQueue.OperatorStop.STOPPED, stop, "the resumed turn had saved no reply");
-                assertEquals(List.of("(1/2)", "(2/2)", AgentRunner.STOP_NOTICE, REPLY),
-                        sentTexts(telegram).stream().map(ChannelReplyOrderTest::label).toList());
-                assertEquals(List.of("user " + ASK, "user " + ANNOUNCE, "assistant " + STORY, "user " + NEXT,
-                        "assistant " + REPLY), rows(conversationId));
+                assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the first turn reached the model");
+                // Saved while the turn runs, so the turn's reply lands after it and the rows read it answered.
+                reportTheRunsResult(conversationId);
+                assertFalse(ConversationQueue.tryAcquire(conversationId,
+                        new ConversationQueue.QueuedMessage(NEXT, "telegram", PEER, agent())));
+                assertEquals(2, ConversationQueue.getQueueSize(conversationId),
+                        "test precondition: the resumed turn and the message wait behind the running turn");
+                release.countDown();
+                assertTrue(resumedReached.await(30, TimeUnit.SECONDS),
+                        "test precondition: the resumed turn reached the model");
+                waiting = 1;
+                stop = ConversationQueue.stopOperatorTurn(conversationId, "telegram");
             } finally {
-                TelegramChannel.clearForTest(token);
+                release.countDown();
+                resumedRelease.countDown();
             }
+            awaitSent(telegram, 4);
+            AwaitFixture.awaitIdle(conversationId);
+
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stop, "the resumed turn had saved no reply");
+            assertEquals(List.of("(1/2)", "(2/2)", AgentRunner.STOP_NOTICE, REPLY),
+                    sentTexts(telegram).stream().map(ChannelReplyOrderTest::label).toList());
+            assertEquals(List.of("user " + ASK, "user " + ANNOUNCE, "assistant " + STORY, "user " + NEXT,
+                    "assistant " + REPLY), rows(conversationId));
         }
     }
 
@@ -500,31 +496,27 @@ class ChannelReplyOrderTest extends UnitTest {
     private List<String> onTelegram(FirstTurn first, @Nullable Runnable enqueue, ChatRead read) throws Exception {
         try (var telegram = new MockTelegramServer()) {
             var token = bindTelegram(telegram);
-            try {
-                var conversationId = conversation("telegram", PEER);
-                slowly(telegram, conversationId);
-                var failure = new AtomicReference<Throwable>();
-                var turn = Thread.ofVirtual().start(() -> {
-                    try {
-                        first.run(token, conversationId);
-                    } catch (Throwable t) {
-                        failure.set(t);
-                    }
-                });
-                if (enqueue == null) {
-                    queueBehindTheModelCall(conversationId, "telegram", PEER);
-                } else {
-                    queueBehindTheModelCall(conversationId, enqueue);
+            var conversationId = conversation("telegram", PEER);
+            slowly(telegram, conversationId);
+            var failure = new AtomicReference<Throwable>();
+            var turn = Thread.ofVirtual().start(() -> {
+                try {
+                    first.run(token, conversationId);
+                } catch (Throwable t) {
+                    failure.set(t);
                 }
-                turn.join(30_000);
-                assertFalse(turn.isAlive(), "the first turn's call never returned");
-                if (failure.get() != null) throw new AssertionError(failure.get());
-                var chat = read.read(telegram);
-                AwaitFixture.awaitIdle(conversationId);
-                return chat;
-            } finally {
-                TelegramChannel.clearForTest(token);
+            });
+            if (enqueue == null) {
+                queueBehindTheModelCall(conversationId, "telegram", PEER);
+            } else {
+                queueBehindTheModelCall(conversationId, enqueue);
             }
+            turn.join(30_000);
+            assertFalse(turn.isAlive(), "the first turn's call never returned");
+            if (failure.get() != null) throw new AssertionError(failure.get());
+            var chat = read.read(telegram);
+            AwaitFixture.awaitIdle(conversationId);
+            return chat;
         }
     }
 
@@ -840,6 +832,10 @@ class ChannelReplyOrderTest extends UnitTest {
         });
     }
 
+    /**
+     * A test whose turn streams leaves the returned token's stand-in installed: the turn's typing pulse runs on a thread
+     * nothing tracks and can come after the test, when a cleared token would build the real client.
+     */
     private String bindTelegram(MockTelegramServer telegram) {
         var token = "reply-order-" + System.nanoTime();
         Tx.run(() -> {
