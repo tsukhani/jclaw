@@ -21,7 +21,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 
@@ -505,7 +504,4 @@ class ScannerTest extends UnitTest {
                         + "scheme/host gating; if this fails, the allowlist "
                         + "has been added and the admin-trust model shifted");
     }
-
-    // silence unused-import on Consumer when tests evolve
-    @SuppressWarnings("unused") private Consumer<Object> suppress;
 }

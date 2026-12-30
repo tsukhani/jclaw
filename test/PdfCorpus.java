@@ -1,5 +1,3 @@
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -98,8 +96,6 @@ public final class PdfCorpus {
     public static final String CJK = "我能吞下玻璃而不伤身体";
     public static final String ARABIC = "أنا قادر على أكل الزجاج";
 
-    public static final String SCRIPTS = String.join("\n\n", LATIN, LATIN_EXTENDED, CYRILLIC, GREEK, CJK, ARABIC) + "\n";
-
     /** One image by workspace-relative path; the file is written by the caller. */
     public static final String IMAGE_RELATIVE = "![chart](images/chart.png)\n";
     public static final String IMAGE_HTTPS = "![python](https://www.python.org/static/img/python-logo.png)\n";
@@ -124,20 +120,5 @@ public final class PdfCorpus {
                 .collect(Collectors.joining("\n"));
         return "# Long document\n\n" + paragraphs + "\n\n| Row | Value |\n|-----|-------|\n" + rows
                 + "\n\n```\n" + code + "\n```\n";
-    }
-
-    /** Every fixed document by name, the image ones aside since they need files placed first. */
-    public static Map<String, String> fixed() {
-        var docs = new LinkedHashMap<String, String>();
-        docs.put("headings", HEADINGS);
-        docs.put("inline", INLINE);
-        docs.put("lists", LISTS);
-        docs.put("quote", QUOTE);
-        docs.put("code", CODE);
-        docs.put("table", TABLE);
-        docs.put("rule", RULE);
-        docs.put("scripts", SCRIPTS);
-        docs.put("long", longDocument());
-        return docs;
     }
 }

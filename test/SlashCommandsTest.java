@@ -70,7 +70,6 @@ class SlashCommandsTest extends TransactionalUnitTest {
      * when queried, for the {@code /model} and {@code /usage} tests that need {@code resolveModel} to
      * return non-empty.
      */
-    @SuppressWarnings("java:S1172") // modelId is a documentation parameter at call sites
     private static void seedProvider(String provider, String modelJson) {
         ConfigService.set("provider." + provider + ".baseUrl",
                 "http://127.0.0.1:9999/v1");

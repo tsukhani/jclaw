@@ -507,7 +507,6 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         throw new IllegalStateException("provider '" + name + "' not in registry");
     }
 
-    @SuppressWarnings("java:S1172") // modelId is a documentation parameter at call sites
     private static void seedProvider(String provider, String modelJson) {
         ConfigService.set("provider." + provider + ".baseUrl",
                 "http://127.0.0.1:9999/v1");

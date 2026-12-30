@@ -25,8 +25,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.TreeSet;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 /**
  * What a rendered PDF holds, read back with PDFBox: the text, link targets, images, the size each image
@@ -113,12 +111,6 @@ public record PdfProbe(String text, List<String> linkUris, int imageCount, List<
     /** The extracted text with runs of whitespace collapsed to one space, for comparing wording across layouts. */
     public String words() {
         return text.replaceAll("\\s+", " ").strip();
-    }
-
-    /** The text of each page, as {@link #text} extracts it page by page. */
-    public List<String> pageTexts() {
-        return IntStream.rangeClosed(1, pageCount).mapToObj(p -> lines.stream().filter(line -> line.page() == p)
-                .map(line -> line.text() + "\n").collect(Collectors.joining())).toList();
     }
 
     /** The first line whose text is {@code text}. */

@@ -12,7 +12,6 @@ import services.transcription.OpenAiCompatibleTranscriptionClient;
 import services.transcription.OpenRouterTranscriptionClient;
 import services.transcription.TranscriptionException;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -150,7 +149,4 @@ class OpenAiCompatibleTranscriptionClientTest extends UnitTest {
                 .body(body)
                 .build();
     }
-
-    @SuppressWarnings("unused")
-    private static final Class<?> _UNUSED_IO_HOLDER = IOException.class;
 }
