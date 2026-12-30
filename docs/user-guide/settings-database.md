@@ -48,7 +48,7 @@ A restore replaces the whole database. Everything after the backup is lost. Your
 1. Download the backup that you want to restore, if it is the oldest in the list. The next step can delete it.
 2. Press **Back up now**, so that you can return to today's data.
 3. Press **Restore** beside a backup, or **Restore from a file…** for a `.zip` that you kept elsewhere.
-4. Confirm. JClaw restarts, and the page reconnects on its own. The confirmation names each chat whose reply [the restart stops](#restart-chats).
+4. Confirm. JClaw restarts, which [stops replies](#restart-chats), and the page reconnects on its own.
 
 JClaw checks the backup first. If the check or the restore fails, your current database stays as it was.
 
@@ -141,15 +141,15 @@ In a container, JClaw starts again only if the container has a restart policy. J
 
 ### What a chat sees {#restart-chats}
 
-A restart does not wait for replies to finish. Each chat that is still writing one, on the web, Telegram, Slack or WhatsApp, keeps what it already shows and gets this message:
+A restart does not wait for replies. Each chat that is still writing one, on the web or a channel, keeps what it already shows and gets this message:
 
 > The system is restarting, so this reply stops here. Please send your message again in a minute.
 
-The person then sends their message again. Messages that were still waiting are not lost: JClaw answers them once it is back.
+JClaw answers messages that were still waiting once it is back.
 
-A restart takes nothing back. If the agent was in the middle of a step, such as sending an email, the message adds "Its last step may already be done." The agent sees which step it was, and is told to check before doing it again.
+If a step such as sending an email was under way, the message adds "Its last step may already be done." The agent then checks before doing it again.
 
-An upgrade, a restore, a repair or a compaction does the same. If JClaw stops without warning, such as in a power cut, the chat gets a similar message once JClaw is back.
+An upgrade, a restore, a repair or a compaction does the same. After a power cut, the chat gets a similar message once JClaw is back.
 
 ### When a restart goes wrong {#restart-problems}
 
