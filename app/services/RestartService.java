@@ -5,7 +5,6 @@ import models.Conversation;
 import models.McpServer;
 import org.jspecify.annotations.Nullable;
 import play.Play;
-import play.db.jpa.JPA;
 import utils.AppClock;
 import utils.HandoffShell;
 import utils.JvmShutdown;
@@ -172,15 +171,13 @@ public final class RestartService {
      *
      * @param requesting the conversation asking for the restart, left out; null for none
      */
-    @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
     public static List<LiveChat> liveChats(@Nullable Long requesting) {
         var ids = new HashSet<>(ConversationQueue.busyIds());
         if (requesting != null) ids.remove(requesting);
         if (ids.isEmpty()) return List.of();
-        return JPA.em().createQuery("SELECT c FROM Conversation c WHERE c.id IN :ids AND "
-                        + ConversationService.TOP_LEVEL + " ORDER BY c.id", Conversation.class)
-                .setParameter("ids", ids)
-                .getResultList().stream().map(RestartService::liveChat).toList();
+        List<Conversation> chats = Conversation.find("FROM Conversation c WHERE c.id IN (?1) AND "
+                + ConversationService.TOP_LEVEL + " ORDER BY c.id", ids).fetch();
+        return chats.stream().map(RestartService::liveChat).toList();
     }
 
     /** The asking conversation as a {@link LiveChat} row, or null when there is none or its row is gone. */
