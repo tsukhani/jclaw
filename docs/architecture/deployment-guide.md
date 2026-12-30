@@ -108,7 +108,7 @@ On first boot the entrypoint generates a 64-char `PLAY_SECRET` (persisted to `./
 
 All environment-specific config lives in the single `conf/application.conf` via Play's `%prod.` / `%test.` line prefixes — there is no separate `application.prod.conf`. The only operator-managed value outside the file is `application.secret`, which resolves from the `PLAY_SECRET` env var (`./jclaw.sh secret` / the container entrypoint writes it).
 
-- Production runs on the H2 file, as the shipped `application.conf` sets it. PostgreSQL is not supported yet: its template (`%prod.db.url=jdbc:postgresql://…`) is commented out, and on it finding memories by meaning fails and falls back to keywords (JCLAW-1241).
+- Production runs on the H2 file, as the shipped `application.conf` sets it. PostgreSQL is not supported yet: its template (`%prod.db.url=jdbc:postgresql://…`) is commented out, and on it finding memories by meaning fails and falls back to keywords (JCLAW-1653).
 - `jpa.ddl=update` in prod (`%prod.jpa.ddl=update`). Explicit tradeoff — additive schema only; renames/type changes need manual intervention.
 - Pool: `%prod.db.pool.maxSize=64`, `%prod.db.pool.timeout=5000` (raised for SSE chat streams that hold a JPA connection).
 - Logging: `%prod.application.log.path=/log4j2-prod.xml`.
