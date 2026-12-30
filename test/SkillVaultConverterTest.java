@@ -406,7 +406,7 @@ class SkillVaultConverterTest extends UnitTest {
     void thirtyTwoValuesAreDeclaredAndTheThirtyThirdIsNamedInAWarning() throws Exception {
         var env = new StringBuilder();
         IntStream.rangeClosed(1, 33).forEach(i ->
-                env.append("TOKEN_%02d=%s%02d\n".formatted(i, "9f8e7d6c5b4a392817", i)));
+                env.append("TOKEN_%02d=%s%02d".formatted(i, "9f8e7d6c5b4a392817", i)).append('\n'));
         var exactly = skill("SKILL.md", HEAD, "credentials/many.env", env.toString().lines().limit(32)
                 .map(l -> l + "\n").reduce("", String::concat));
         var thirtyTwo = SkillVaultConverter.convert(exactly).conversion();
