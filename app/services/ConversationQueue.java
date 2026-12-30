@@ -1143,6 +1143,14 @@ public class ConversationQueue {
         return ChannelType.VOICE.value.equals(channelType);
     }
 
+    /** What a stop that owes its channel {@code owed} leaves the stopped turn to tell, once the stop sent its own notice. */
+    private static @Nullable ChannelStop stillOwed(@Nullable ChannelStop owed, boolean sent, boolean warns) {
+        if (owed != ChannelStop.NOTICE) return owed;
+        if (sent) return ChannelStop.SENT;
+        // With nowhere to send it, the turn's own notice would say a person stopped it: the next boot's note tells.
+        return warns ? ChannelStop.SILENT : ChannelStop.NOTICE;
+    }
+
     /**
      * @param channelType the conversation's, which decides whether the queue is dropped; null keeps it
      * @param words       what the stop leaves in the chat and owes its channel
@@ -1183,7 +1191,7 @@ public class ConversationQueue {
             // next message's reply would land among that reply's messages. Ahead of the marker and the stream's hold,
             // since this stop changes nothing.
             if (owed != null && state.ownerReplySaved) return OperatorStop.IDLE;
-            if (words.warning() != null) state.holdAtTurnEnd = true;
+            state.holdAtTurnEnd |= words.warning() != null;
             // Committed before the release, so the next turn's request cannot land ahead of it. The reply's commit
             // takes this lock too, so it either landed already, and no marker is due, or will be refused.
             @Nullable Long marker = null;
@@ -1194,13 +1202,8 @@ public class ConversationQueue {
             } catch (RuntimeException e) {
                 markerFailure = e;
             }
-            var stop = owed;
-            if (owed == ChannelStop.NOTICE && state.ownerNotice != null) {
-                notice = state.ownerNotice;
-                stop = ChannelStop.SENT;
-            }
-            // With nowhere to send it, the turn's own notice would say a person stopped it: the next boot's note tells.
-            if (words.warning() != null && stop == ChannelStop.NOTICE) stop = ChannelStop.SILENT;
+            notice = owed == ChannelStop.NOTICE ? state.ownerNotice : null;
+            var stop = stillOwed(owed, notice != null, words.warning() != null);
             // Before the flag: a turn that sees it set must find what the stop owes its channel.
             if (stop != null) CHANNEL_STOPS.put(stopped, stop);
             stopped.set(true);

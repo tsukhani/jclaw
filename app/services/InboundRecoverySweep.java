@@ -323,12 +323,11 @@ public final class InboundRecoverySweep {
         // An app's conversation is read by its code, which asks again itself, and a voice one ends with its session.
         // A side (/side) shows it ended without a reply, and would offer the note to its parent as its answer.
         List<Long> candidates = Tx.run(() -> JPA.em().createQuery(
-                        "SELECT DISTINCT m.conversation.id FROM Message m WHERE m.role = :user"
+                        "SELECT DISTINCT c.id FROM Message m JOIN m.conversation c WHERE m.role = :user"
                                 + " AND m.createdAt >= :since AND m.createdAt < :cutoff"
-                                + " AND m.conversation.channelType IN :channels"
-                                + " AND " + ConversationService.topLevel("m.conversation")
-                                + " AND m.conversation.peerId IS NOT NULL AND m.conversation.sideOfId IS NULL"
-                                + " AND NOT EXISTS (SELECT n.id FROM Message n WHERE n.conversation = m.conversation"
+                                + " AND c.channelType IN :channels AND " + ConversationService.TOP_LEVEL
+                                + " AND c.peerId IS NOT NULL AND c.sideOfId IS NULL"
+                                + " AND NOT EXISTS (SELECT n.id FROM Message n WHERE n.conversation = c"
                                 + " AND n.role = :user AND n.createdAt >= :cutoff)", Long.class)
                 .setParameter("user", MessageRole.USER.value)
                 .setParameter("since", since)

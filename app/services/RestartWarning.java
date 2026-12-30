@@ -165,7 +165,7 @@ public final class RestartWarning {
             try {
                 var sent = ConversationQueue.stopForRestart(id, channel, warning);
                 if (sent == null) outcome.complete(Outcome.ENDED);
-                else sent.thenAccept(told -> outcome.complete(told ? Outcome.TOLD : Outcome.UNTOLD));
+                else sent.thenAccept(told -> outcome.complete(Boolean.TRUE.equals(told) ? Outcome.TOLD : Outcome.UNTOLD));
             } catch (RuntimeException e) {
                 EventLogger.warn(CATEGORY, "Conversation %d was not warned that JClaw is going down".formatted(id),
                         e.toString());

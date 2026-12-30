@@ -383,17 +383,20 @@ public final class ConversationService {
         return Conversation.count("pinned = true AND parentConversation IS NULL");
     }
 
+    private static final String NO_PARENT = ".parentConversation IS NULL AND NOT EXISTS (SELECT 1 FROM SubagentRun sr WHERE "
+            + "sr.childConversation = ";
+    private static final String NO_PARENT_RUN = " AND sr.parentConversation IS NULL)";
+
     /**
      * JPQL predicate over alias {@code c}: a conversation the lists show. A subagent's child is
      * out either way — started from a chat it names its parent, started by a task fire its run
      * names no conversation.
      */
-    public static final String TOP_LEVEL = topLevel("c");
+    public static final String TOP_LEVEL = "c" + NO_PARENT + "c" + NO_PARENT_RUN;
 
     /** {@link #TOP_LEVEL} over conversation alias {@code alias}. */
     public static String topLevel(String alias) {
-        return alias + ".parentConversation IS NULL AND NOT EXISTS (SELECT 1 FROM SubagentRun sr WHERE "
-                + "sr.childConversation = " + alias + " AND sr.parentConversation IS NULL)";
+        return alias + NO_PARENT + alias + NO_PARENT_RUN;
     }
 
     /** Whether the conversation is one {@link #TOP_LEVEL} admits; false for a missing id. */
