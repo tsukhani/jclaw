@@ -20,6 +20,7 @@ import com.microsoft.playwright.Route;
 import com.microsoft.playwright.TimeoutError;
 import com.microsoft.playwright.options.LoadState;
 import com.microsoft.playwright.options.ServiceWorkerPolicy;
+import com.microsoft.playwright.options.WaitUntilState;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import services.EventLogger;
@@ -396,7 +397,8 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
     }
 
     /**
-     * Navigate, returning the refusal when the URL is unsafe and null once the page has loaded.
+     * Navigate, returning the refusal when the URL is unsafe and null once the page's HTML is there; {@link #settle}
+     * waits for the rest.
      * A {@code local} url opens the local network, which {@link #screen} closes once the page leaves for a public one.
      */
     private static @Nullable String load(BrowserSession session, String url, boolean local) {
@@ -414,7 +416,8 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
                 return "Error: " + e.getMessage();
             }
         }
-        page.navigate(url);
+        // The load event waits for every picture and advert, and one that never answers failed a readable page (JF-1775).
+        page.navigate(url, new Page.NavigateOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
         return null;
     }
 

@@ -1615,6 +1615,61 @@ class PlaywrightToolTest extends TransactionalUnitTest {
         }
     }
 
+    @Test
+    void aPageWhoseAdvertNeverAnswersIsReadAndSaidToBeStillLoading() throws IOException {
+        Assumptions.assumeTrue(isPlaywrightTestEnabled(), "JCLAW_PLAYWRIGHT_TEST is not set");
+        var testOver = new CountDownLatch(1);
+        assertEquals("Page: Front page\n\nToday's news\n[The page was still loading after 10 seconds, so more may follow.]",
+                readOfPageWithPicture("<title>Front page</title><body><h1>Today's news</h1><img src='/picture'></body>",
+                        testOver::await, testOver::countDown));
+    }
+
+    @Test
+    void whatAPageAddsOnceItHasLoadedIsRead() throws IOException {
+        Assumptions.assumeTrue(isPlaywrightTestEnabled(), "JCLAW_PLAYWRIGHT_TEST is not set");
+        // The picture must really take a while: it is what holds the load event back once the HTML is there.
+        assertEquals("Page: Shop\n\n3 offers", readOfPageWithPicture("""
+                <title>Shop</title><body><p></p><img src='/picture'><script>addEventListener('load',
+                () => setTimeout(() => document.body.replaceChildren('3 offers'), 200))</script></body>""",
+                () -> SimulatedDelay.of(1_000), () -> {}));
+    }
+
+    private interface PictureWait {
+        void run() throws InterruptedException;
+    }
+
+    /** What navigate answers for {@code html}, whose {@code /picture} is sent once {@code beforePicture} returns. */
+    private String readOfPageWithPicture(String html, PictureWait beforePicture, Runnable afterRead) throws IOException {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var pool = Executors.newCachedThreadPool();
+        server.setExecutor(pool);
+        server.createContext("/", exchange -> {
+            var picture = exchange.getRequestURI().getPath().equals("/picture");
+            if (picture) {
+                try {
+                    beforePicture.run();
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            var body = (picture ? "" : "<!doctype html>" + html).getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", picture ? "image/png" : "text/html");
+            exchange.sendResponseHeaders(200, body.length == 0 ? -1 : body.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        });
+        server.start();
+        try {
+            return executeAt(new PlaywrightBrowserTool(), origin(server), navigateTo(origin(server) + "/"));
+        } finally {
+            afterRead.run();
+            PlaywrightBrowserTool.closeSession(agent.name);
+            server.stop(0);
+            pool.shutdownNow();
+        }
+    }
+
     /**
      * Fail closed: with the session's proxy gone, Chromium reports a failure rather than dialing the
      * destination itself. Every response from this fixture closes its connection, so the navigation
