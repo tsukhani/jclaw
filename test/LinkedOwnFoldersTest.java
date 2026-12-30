@@ -171,13 +171,14 @@ class LinkedOwnFoldersTest extends UnitTest {
     @Test
     void inAContainerACodingRunChangesACheckoutAndOnlyReadsAnInstalledJClaw() throws IOException {
         var workspaces = WorkspaceFiles.workspaceRoot().toFile();
-        assertEquals(List.of(), MainFence.codingRun(workspaces, true).readOnly(), "a checkout");
+        assertEquals(proxyTrust(), MainFence.codingRun(workspaces, true).readOnly(), "a checkout");
 
         Files.delete(real(Own.INSTALL).resolve(".git"));
 
-        assertEquals(List.of(real(Own.INSTALL)), MainFence.codingRun(workspaces, true).readOnly(), "an install in a container");
+        assertEquals(Stream.concat(Stream.of(real(Own.INSTALL)), proxyTrust().stream()).toList(),
+                MainFence.codingRun(workspaces, true).readOnly(), "an install in a container");
         assertNotEquals(List.of(), MainFence.codingRun(workspaces, true).openAsRoot());
-        assertEquals(List.of(), MainFence.codingRun(workspaces, false).readOnly(), "an install on a machine");
+        assertEquals(proxyTrust(), MainFence.codingRun(workspaces, false).readOnly(), "an install on a machine");
         assertEquals(List.of(), MainFence.codingRun(workspaces, false).openAsRoot());
     }
 
@@ -288,9 +289,14 @@ class LinkedOwnFoldersTest extends UnitTest {
 
     /** What the fence keeps read-only but for a backup folder: the program, and the proxy's trust folder once a class made it. */
     private List<Path> readOnlyAnyway() {
+        return Stream.concat(Stream.of(real(Own.INSTALL), real(Own.FRAMEWORK), real(Own.GRADLE)), proxyTrust().stream())
+                .toList();
+    }
+
+    /** The proxy's trust folder, which stays, read-only in every fence, once any class in this JVM starts the proxy. */
+    private static List<Path> proxyTrust() {
         var trust = SecretProxy.trustFolder();
-        return Stream.concat(Stream.of(real(Own.INSTALL), real(Own.FRAMEWORK), real(Own.GRADLE)),
-                trust == null ? Stream.empty() : Stream.of(SandboxHiddenRoots.canonical(trust))).toList();
+        return trust == null ? List.of() : List.of(SandboxHiddenRoots.canonical(trust));
     }
 
     private static MainFence mainFence() {
