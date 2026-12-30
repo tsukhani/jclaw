@@ -1827,7 +1827,7 @@ export interface EmbeddingProbeResponse {
   error: string | null
 }
 
-/** Progress of a memory re-embed (JCLAW-933). `upToDate` is false after a model switch. */
+/** Progress of a memory re-embed (JCLAW-933). `upToDate` is false after a model switch or a failed embedding. */
 export interface MemoryReembedStatus {
   running: boolean
   processed: number

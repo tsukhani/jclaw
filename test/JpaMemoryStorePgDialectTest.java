@@ -1,5 +1,6 @@
 import memory.JpaMemoryStore;
 import memory.MemoryStore;
+import memory.MemoryStore.EmbedOutcome;
 import models.Agent;
 import models.Memory;
 import org.junit.jupiter.api.AfterEach;
@@ -155,6 +156,15 @@ class JpaMemoryStorePgDialectTest extends TransactionalUnitTest {
 
         assertNotNull(id);
         assertEquals(1, store.list(agent).size());
+    }
+
+    @Test
+    void embedStoredReportsAFailedPgvectorWriteAsFailed() {
+        JpaMemoryStore.setEmbedderForTest(_ -> CANNED_VEC);
+        var store = new JpaMemoryStore(true, true);
+        var id = store.storeDeferred(agentId("pg-embed-stored"), BERLIN, "fact", 0.7);
+
+        assertEquals(EmbedOutcome.FAILED, store.embedStored(id));
     }
 
     // --- vector-leg SQL shape (JCLAW-527) ---

@@ -96,14 +96,29 @@ public interface MemoryStore {
         return storeDeferred(agentId, text, category, importance, retrievalKey);
     }
 
+    /** What {@link #embedStored} did for one row. */
+    enum EmbedOutcome {
+        /** The row's vector is stored. */
+        EMBEDDED,
+        /** No vector is due: vector memory is off, or the backend has no vector leg. */
+        VECTOR_DISABLED,
+        /** The row is gone, so nothing is missing a vector. */
+        MISSING_ROW,
+        /**
+         * The row stays without a current vector. The caller passes that on to
+         * {@link MemoryReembedService#invalidateBackfillMarker}, or nothing embeds the row again.
+         */
+        FAILED
+    }
+
     /**
      * JCLAW-807-follow-up: generate and persist the embedding for a row previously
      * written by {@link #storeDeferred}, with the embedding HTTP call held outside
-     * any DB transaction. No-op for backends without a vector leg, when vector
-     * memory is disabled, or when the id is unknown.
+     * any DB transaction. A failure is returned, never thrown, so one row's cannot end
+     * its caller's loop over the rest (JCLAW-1015).
      */
-    default void embedStored(String id) {
-        // no-op: backends without a deferred embedding leg embed inline in store()
+    default EmbedOutcome embedStored(String id) {
+        return EmbedOutcome.VECTOR_DISABLED;
     }
 
     List<MemoryEntry> search(String agentId, String query, int limit);

@@ -459,9 +459,10 @@ async function saveSelection() {
         <p
           v-else-if="reembed && !reembed.upToDate"
           class="text-xs text-fg-muted"
+          data-testid="memory-reembed-due"
         >
-          Existing memories were embedded with a different model, so semantic recall and
-          duplicate detection will not work correctly until they are rebuilt.
+          Some memories have no vector from this model, so semantic recall and duplicate
+          detection miss them until they are re-embedded.
         </p>
         <p
           v-if="reembedError"
@@ -473,6 +474,7 @@ async function saveSelection() {
         <p
           v-else-if="reembed?.error"
           class="text-xs text-red-700 dark:text-red-400"
+          data-testid="memory-reembed-last-error"
         >
           Last run failed: {{ reembed.error }}
         </p>

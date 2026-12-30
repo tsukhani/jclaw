@@ -127,10 +127,8 @@ class MemoryCaptureBoundsTest extends TransactionalUnitTest {
 
     @Test
     void oneEmbeddingFailureDoesNotAbandonTheRestOfTheBatch() {
-        // JCLAW-1015: the loop had no per-id try/catch, and JpaMemoryStore.embedStored does not
-        // swallow a throw from its own snapshot transaction — so a failure on one id abandoned
-        // every id after it. Those rows are committed and FTS-searchable; what they lose is the
-        // vector leg, and nothing re-embeds them because the re-embed marker is untouched.
+        // JCLAW-1015: a throw from one id's embedding used to end the loop, and every id after it
+        // stayed without a vector. The store now returns the failure instead.
         var agent = agentId("bounds-partial");
         MemoryAutoCapture.Extractor extractor = _ -> """
                 {"memories":[

@@ -3,6 +3,7 @@ import agents.ToolContext;
 import memory.JpaMemoryStore;
 import memory.MemoryProvenance;
 import memory.MemoryStore;
+import memory.MemoryStore.EmbedOutcome;
 import memory.MemoryStoreFactory;
 import models.Agent;
 import models.Memory;
@@ -320,6 +321,65 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
         assertFalse(results.isEmpty(),
                 "embedStored must write the vector so the deferred row becomes KNN-recallable");
         assertEquals(BERLIN, results.getFirst().text());
+    }
+
+    // --- JF-78: embedStored says what it did ---
+
+    @Test
+    void embedStoredReportsAStoredVectorAsEmbedded() {
+        var id = store.storeDeferred(agentId("vec-outcome"), BERLIN, "fact", 0.6);
+
+        assertEquals(EmbedOutcome.EMBEDDED, store.embedStored(id));
+    }
+
+    @Test
+    void embedStoredReportsAnEmbedderWithNoVectorAsFailed() {
+        var id = store.storeDeferred(agentId("vec-outcome-null"), DEPLOY, "fact", 0.6);
+
+        assertEquals(EmbedOutcome.FAILED, store.embedStored(id));
+    }
+
+    @Test
+    void embedStoredReportsAThrowAsFailedRatherThanPassingItOn() {
+        var id = store.storeDeferred(agentId("vec-outcome-throw"), BERLIN, "fact", 0.6);
+        JpaMemoryStore.setEmbedderForTest(_ -> {
+            throw new IllegalStateException("no connection");
+        });
+
+        assertEquals(EmbedOutcome.FAILED, store.embedStored(id));
+    }
+
+    @Test
+    void embedStoredReportsAVectorTheIndexRefusesAsFailedAndKeepsTheOldOne() {
+        var agent = agentId("vec-outcome-dims");
+        var id = store.store(agent, BERLIN, "fact", 0.6);
+        JpaMemoryStore.setEmbedderForTest(_ -> new float[] {1f, 0f, 0f});
+
+        assertEquals(EmbedOutcome.FAILED, store.embedStored(id));
+
+        JpaMemoryStore.setEmbedderForTest(EMBEDDINGS::get);
+        assertTrue(knnStillFinds(agent, BERLIN), "a refused write leaves the document it would have replaced");
+    }
+
+    @Test
+    void embedStoredReportsAClosedIndexAsFailed() {
+        var id = store.storeDeferred(agentId("vec-outcome-closed"), BERLIN, "fact", 0.6);
+        LuceneTestIndex.closedForTest();
+
+        assertEquals(EmbedOutcome.FAILED, store.embedStored(id));
+    }
+
+    @Test
+    void embedStoredReportsAnUnknownIdAsAMissingRow() {
+        assertEquals(EmbedOutcome.MISSING_ROW, store.embedStored("999999"));
+    }
+
+    @Test
+    void embedStoredReportsVectorMemoryThatIsOff() {
+        var off = new JpaMemoryStore(false, false);
+        var id = off.storeDeferred(agentId("vec-outcome-off"), BERLIN, "fact", 0.6);
+
+        assertEquals(EmbedOutcome.VECTOR_DISABLED, off.embedStored(id));
     }
 
     // --- JCLAW-940: the absolute relevance gate ---

@@ -1,5 +1,8 @@
+import memory.JpaMemoryStore;
 import memory.MemoryOwnerNameRewrite;
+import memory.MemoryReembedService;
 import memory.MemoryStoreFactory;
+import memory.MemoryVectorSettings;
 import models.Agent;
 import models.Memory;
 import models.MemoryAuthorType;
@@ -9,12 +12,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
+import services.ConfigService;
 import services.ConversationService;
 import services.WorkspaceFiles;
 
 import java.time.Instant;
 
 class MemoryOwnerNameRewriteTest extends TransactionalUnitTest {
+
+    private static final String MARKER = "memory.jpa.vector.backfilledForModel";
 
     @BeforeEach
     void setup() {
@@ -25,7 +31,11 @@ class MemoryOwnerNameRewriteTest extends TransactionalUnitTest {
     }
 
     @AfterEach
-    void luceneRelease() {
+    void teardown() {
+        JpaMemoryStore.setEmbedderForTest(null);
+        MemoryStoreFactory.reset();
+        ConfigService.delete(MemoryVectorSettings.KEY_MODEL);
+        ConfigService.delete(MARKER);
         LuceneTestIndex.release();
     }
 
@@ -96,6 +106,38 @@ class MemoryOwnerNameRewriteTest extends TransactionalUnitTest {
         assertEquals(2, MemoryOwnerNameRewrite.run(agent));
         assertEquals("Priya is vegetarian.", textOf(attributed));
         assertEquals("A guest's dog is old.", textOf(anonymous));
+    }
+
+    @Test
+    void aRewriteWhoseReEmbedFailsClearsTheBackfillMarker() {
+        assertEquals("Ada prefers tea.", rewrittenWith(new float[] {1f, 0f, 0f, 0f}, null));
+
+        assertFalse(MemoryReembedService.upToDate(), "the renamed row lost its vector, so a re-embed is due");
+    }
+
+    @Test
+    void aRewriteWhoseReEmbedLandsLeavesTheBackfillMarker() {
+        var vector = new float[] {1f, 0f, 0f, 0f};
+        assertEquals("Ada prefers tea.", rewrittenWith(vector, vector));
+
+        assertTrue(MemoryReembedService.upToDate());
+    }
+
+    /** The text of a memory stored with {@code before} as its vector, then renamed while the model answers {@code after}. */
+    private static String rewrittenWith(float[] before, float[] after) {
+        LuceneTestIndex.openForTest();
+        ConfigService.set(MemoryVectorSettings.KEY_MODEL, "jf78-embedder");
+        ConfigService.set(MARKER, "jf78-embedder");
+        JpaMemoryStore.setEmbedderForTest(_ -> before);
+        MemoryStoreFactory.setForTest(new JpaMemoryStore(true, false));
+        var agent = agent("rewrite-embed");
+        WorkspaceFiles.writeWorkspaceFile(agent.name, "USER.md", "# User Information\n\nName: Ada\n");
+        var id = store(agent, "The user prefers tea.");
+        assertTrue(MemoryReembedService.upToDate(), "precondition: every memory has a vector");
+
+        JpaMemoryStore.setEmbedderForTest(_ -> after);
+        assertEquals(1, MemoryOwnerNameRewrite.run(agent));
+        return textOf(id);
     }
 
     private static Agent agent(String name) {

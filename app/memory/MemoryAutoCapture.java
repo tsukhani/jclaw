@@ -11,6 +11,7 @@ import llm.LlmTypes.ChatMessage;
 import llm.ProviderRegistry;
 import llm.ReplyJson;
 import llm.routing.ModelRouter;
+import memory.MemoryStore.EmbedOutcome;
 import models.Agent;
 import models.ChannelType;
 import models.Conversation;
@@ -39,6 +40,7 @@ import utils.CircuitBreakers;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -749,13 +751,14 @@ public final class MemoryAutoCapture {
             // Tx" ordering as extract/judge above; the vector leg otherwise pinned one
             // pooled connection across up to maxPerTurn sequential embedding calls).
             var storedIds = Tx.run(() -> applyPlan(agentKey, agentName, plan, judgment, provenance));
-            int embedded = embedStored(storedIds);
-            if (embedded < storedIds.size()) {
+            var outcomes = embedStored(storedIds);
+            if (outcomes.contains(EmbedOutcome.FAILED)) {
                 // Distinct from "Auto-capture failed", which reads as "nothing was captured".
                 // Every row here IS stored and keyword-searchable; some lack a vector.
                 EventLogger.warn(EVENT_CATEGORY, agentName, null,
                         "Auto-capture stored %d memory(ies) but embedded only %d"
-                                .formatted(storedIds.size(), embedded));
+                                .formatted(storedIds.size(), Collections.frequency(outcomes, EmbedOutcome.EMBEDDED)));
+                MemoryReembedService.invalidateBackfillMarker();
             }
             return logged(agentName, new CaptureResult(storedIds.size(),
                     ranked.size() - storedIds.size(), null));
@@ -1254,25 +1257,10 @@ public final class MemoryAutoCapture {
      * and written by the store outside the write tx (a fresh short tx for the pgvector
      * UPDATE, or a no-DB Lucene upsert); a no-op when vector memory is disabled.
      */
-    private static int embedStored(List<String> storedIds) {
-        if (storedIds.isEmpty()) return 0;
+    private static List<EmbedOutcome> embedStored(List<String> storedIds) {
+        if (storedIds.isEmpty()) return List.of();
         var store = MemoryStoreFactory.get();
-        int embedded = 0;
-        for (var id : storedIds) {
-            try {
-                store.embedStored(id);
-                embedded++;
-            } catch (Exception e) {
-                // JCLAW-1015: JpaMemoryStore.embedStored swallows provider and Lucene failures
-                // internally, but not a throw from its own snapshot transaction — a pool timeout
-                // on one id abandoned every id after it. Those rows are already committed and
-                // FTS-searchable; what they lose is the vector leg, and nothing re-embeds them
-                // because MemoryReembedService reads a marker this path never touches.
-                EventLogger.warn(EVENT_CATEGORY, null, null,
-                        "Memory %s stored but not embedded: %s".formatted(id, e.getMessage()));
-            }
-        }
-        return embedded;
+        return storedIds.stream().map(store::embedStored).toList();
     }
 
     /**

@@ -378,6 +378,23 @@ describe('Settings page — Memory Embeddings', () => {
     expect(component.find('[data-testid="memory-reembed-start"]').attributes('disabled')).toBeDefined()
   })
 
+  it('says how many memories the last re-embed could not embed', async () => {
+    baseEndpoints([...vectorEnabledConfig(), { key: 'memory.jpa.vector.provider', value: 'lm-studio' },
+      { key: 'memory.jpa.vector.model', value: EMBED_MODEL }])
+    registerEndpoint('/api/memories/reembed', () => ({
+      running: false, processed: 40, total: 40, model: EMBED_MODEL, upToDate: false,
+      error: '3 of 40 memories could not be embedded. JClaw tries again at its next start, or press Re-embed now.',
+    }))
+    const component = await mountSettingsSection('memory')
+    await flushPromises()
+
+    expect(component.find('[data-testid="memory-reembed-due"]').text().replace(/\s+/g, ' ')).toBe(
+      'Some memories have no vector from this model, so semantic recall and duplicate detection miss them until they are re-embedded.')
+    expect(component.find('[data-testid="memory-reembed-last-error"]').text()).toBe(
+      'Last run failed: 3 of 40 memories could not be embedded. JClaw tries again at its next start, or press Re-embed now.')
+    expect(component.find('[data-testid="memory-reembed-start"]').attributes('disabled')).toBeUndefined()
+  })
+
   it('surfaces a refusal rather than leaving the button looking inert', async () => {
     baseEndpoints([...vectorEnabledConfig(), { key: 'memory.jpa.vector.provider', value: 'lm-studio' },
       { key: 'memory.jpa.vector.model', value: EMBED_MODEL }])

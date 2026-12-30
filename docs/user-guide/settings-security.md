@@ -26,7 +26,7 @@ With **Vector memory** on, an agent finds a memory by its meaning, not only by i
 
 Only local providers are offered, because JClaw sends the full text of each memory to the model. You decide which providers count as local, so mark only servers you control.
 
-If you change the model later, the panel shows **needs re-embedding**. Press **Re-embed now**. Until it finishes, recall is less accurate.
+If the model changes or fails, the panel shows **needs re-embedding**. Press **Re-embed now**. Until it finishes, recall is less accurate.
 
 ## Memory: Reranker {#memory-reranker}
 

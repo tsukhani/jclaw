@@ -438,21 +438,25 @@ public final class LuceneIndexer {
      * from Lucene, and the no-throw contract of the entity-hook path must hold
      * for the vector path too — a bad embedding must never lose the FTS doc or
      * abort the caller.
+     *
+     * @return whether the document was written; false when the index is closed or the write failed, which is logged
      */
-    public static void upsert(Scope scope, long id, @Nullable String content, @Nullable String agentKey,
-                              float @Nullable [] vector) {
+    public static boolean upsert(Scope scope, long id, @Nullable String content, @Nullable String agentKey,
+                                 float @Nullable [] vector) {
         var writer = writers.get(scope);
-        if (writer == null) return;
+        if (writer == null) return false;
         try {
             writeLive(scope, id, () -> writer.updateDocument(idTerm(id), document(id, content, agentKey, vector)));
             // No per-write commit: the write is searchable via the writer-NRT
             // SearcherManager's maybeRefresh (called on every query). Durability
             // comes from the periodic commit cadence plus close(), not an fsync
             // on every entity hook — see the COMMIT_INTERVAL_PROPERTY rationale.
+            return true;
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(CATEGORY, null, null,
                     "Lucene upsert failed: scope=%s id=%d: %s"
                             .formatted(scope.name(), id, e.getMessage()));
+            return false;
         }
     }
 

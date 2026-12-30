@@ -133,8 +133,11 @@ public final class MemoryKeyBackfillService {
             });
             // The key is only in the index once the row is re-embedded; without this the
             // column is set and retrieval behaves exactly as it did before.
-            store.embedStored(String.valueOf(row.id()));
-            keyed.incrementAndGet();
+            switch (store.embedStored(String.valueOf(row.id()))) {
+                case EMBEDDED -> keyed.incrementAndGet();
+                case FAILED -> MemoryReembedService.invalidateBackfillMarker();
+                case VECTOR_DISABLED, MISSING_ROW -> { /* no key reached an index, and none is due */ }
+            }
         }
     }
 

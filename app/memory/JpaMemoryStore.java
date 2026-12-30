@@ -974,14 +974,14 @@ public class JpaMemoryStore implements MemoryStore {
 
     /** Persist a pre-computed embedding onto the pgvector column via raw SQL (JPA
      *  has no native pgvector binding). Runs inside the caller's transaction. */
-    private static void storeEmbeddingSql(Long id, float[] embedding) {
+    private static EmbedOutcome storeEmbeddingSql(Long id, float[] embedding) {
         try {
             var sql = "UPDATE memory SET embedding = ?::text::vector WHERE id = ?";
             var conn = JPA.em().unwrap(Connection.class);
             try (var stmt = conn.prepareStatement(sql)) {
                 stmt.setString(1, toVectorLiteral(embedding));
                 stmt.setLong(2, id);
-                stmt.executeUpdate();
+                return stmt.executeUpdate() == 0 ? EmbedOutcome.MISSING_ROW : EmbedOutcome.EMBEDDED;
             }
         } catch (Exception e) {
             // JCLAW-1005: generation already SUCCEEDED by the time we get here — this is the
@@ -990,6 +990,7 @@ public class JpaMemoryStore implements MemoryStore {
             EventLogger.warn(EVENT_CATEGORY_MEMORY,
                     "Failed to PERSIST embedding for memory %d (generation succeeded): %s"
                             .formatted(id, e.getMessage()));
+            return EmbedOutcome.FAILED;
         }
     }
 
@@ -1000,26 +1001,28 @@ public class JpaMemoryStore implements MemoryStore {
      * around (no connection pinned during a slow network call). A short read tx
      * snapshots the row's text + agent id, the slow embedding call then runs with
      * no connection held, and the write lands in a fresh short tx: a pgvector
-     * UPDATE on Postgres, a Lucene HNSW upsert (no DB) elsewhere. No-op when vector
-     * memory is disabled or the id is unknown.
+     * UPDATE on Postgres, a Lucene HNSW upsert (no DB) elsewhere.
      */
     @Override
-    public void embedStored(String id) {
-        if (!vectorEnabled) return;
+    public EmbedOutcome embedStored(String id) {
+        if (!vectorEnabled) return EmbedOutcome.VECTOR_DISABLED;
         long pk = Long.parseLong(id);
-        var target = Tx.run(() -> {
-            Memory m = Memory.findById(pk);
-            return m == null ? null
-                    : new EmbedTarget(m.id, searchText(m.text, m.retrievalKey), String.valueOf(m.agent.id));
-        });
-        if (target == null) return;
-        var embedding = generateEmbedding(target.text());   // blocking HTTP — no tx held
-        if (embedding == null) return;
-        if (isPostgres) {
-            Tx.run(() -> storeEmbeddingSql(target.id(), embedding));
-        } else {
-            LuceneIndexer.upsert(LuceneIndexer.Scope.MEMORY, target.id(),
-                    target.text(), target.agentId(), embedding);
+        try {
+            var target = Tx.run(() -> {
+                Memory m = Memory.findById(pk);
+                return m == null ? null
+                        : new EmbedTarget(m.id, searchText(m.text, m.retrievalKey), String.valueOf(m.agent.id));
+            });
+            if (target == null) return EmbedOutcome.MISSING_ROW;
+            var embedding = generateEmbedding(target.text());   // blocking HTTP — no tx held
+            if (embedding == null) return EmbedOutcome.FAILED;
+            if (isPostgres) return Tx.run(() -> storeEmbeddingSql(target.id(), embedding));
+            return LuceneIndexer.upsert(LuceneIndexer.Scope.MEMORY, target.id(), target.text(), target.agentId(), embedding)
+                    ? EmbedOutcome.EMBEDDED : EmbedOutcome.FAILED;
+        } catch (RuntimeException e) {
+            // A pool timeout, or a commit Postgres refuses after the UPDATE failed inside it.
+            EventLogger.warn(EVENT_CATEGORY_MEMORY, "Memory %d was not embedded: %s".formatted(pk, e.getMessage()));
+            return EmbedOutcome.FAILED;
         }
     }
 

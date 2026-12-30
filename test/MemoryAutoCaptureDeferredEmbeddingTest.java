@@ -1,13 +1,18 @@
 import memory.JpaMemoryStore;
 import memory.MemoryAutoCapture;
+import memory.MemoryReembedService;
 import memory.MemoryStoreFactory;
+import memory.MemoryVectorSettings;
 import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
+import services.ConfigService;
+import services.EventLogger;
 import utils.CircuitBreaker;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -28,6 +33,13 @@ class MemoryAutoCaptureDeferredEmbeddingTest extends TransactionalUnitTest {
     /** Zero lexical overlap with FACT — only a written vector can recall via it. */
     private static final String KNN_QUERY = "zonk qux flurble widgets";
 
+    private static final String MARKER = "memory.jpa.vector.backfilledForModel";
+    private static final String TWO_FACTS = """
+            {"memories":[
+              {"text":"Mara drinks oolong tea every morning","category":"fact","importance":0.6},
+              {"text":"The backup disk sits in the basement","category":"fact","importance":0.6}]}
+            """;
+
     private static final Map<String, float[]> EMBEDDINGS = Map.of(
             FACT, new float[] {1f, 0f, 0f, 0f},
             KNN_QUERY, new float[] {0.95f, 0.05f, 0f, 0f});
@@ -41,12 +53,16 @@ class MemoryAutoCaptureDeferredEmbeddingTest extends TransactionalUnitTest {
         // Vector-enabled Lucene-dialect store (not process-global config) so capture()
         // exercises the deferred embedding path end to end.
         MemoryStoreFactory.setForTest(new JpaMemoryStore(true, false));
+        ConfigService.set(MemoryVectorSettings.KEY_MODEL, "jf78-embedder");
+        ConfigService.set(MARKER, "jf78-embedder");
     }
 
     @AfterEach
     void teardown() {
         JpaMemoryStore.setEmbedderForTest(null);
         MemoryStoreFactory.reset();
+        ConfigService.delete(MemoryVectorSettings.KEY_MODEL);
+        ConfigService.delete(MARKER);
         LuceneTestIndex.release();
     }
 
@@ -83,5 +99,39 @@ class MemoryAutoCaptureDeferredEmbeddingTest extends TransactionalUnitTest {
         var recalled = store.search(agent, KNN_QUERY, 5);
         assertFalse(recalled.isEmpty(), "the deferred embedding pass must ultimately write the vector");
         assertEquals(FACT, recalled.getFirst().text());
+    }
+
+    /** What capturing {@link #TWO_FACTS} logs about its embeddings. */
+    private List<String> embeddingWarnings(String agentName) {
+        var agent = agentId(agentName);
+        var events = EventLogger.captureForTest(() -> assertEquals(2, MemoryAutoCapture.capture(agent, agentName,
+                "I drink oolong tea each morning, and my backup disk is in the basement", "Noted.",
+                _ -> TWO_FACTS, freshBreaker()).captured()));
+        return events.stream().filter(e -> "WARN".equals(e.level())).map(EventLogger.Captured::message)
+                .filter(message -> message.startsWith("Auto-capture")).toList();
+    }
+
+    @Test
+    void aCaptureWhoseEmbedsFailWarnsWithTheRealCountAndAsksForAReembed() {
+        JpaMemoryStore.setEmbedderForTest(_ -> null);
+
+        assertEquals(List.of("Auto-capture stored 2 memory(ies) but embedded only 0"), embeddingWarnings("cap-down"));
+        assertFalse(MemoryReembedService.upToDate());
+    }
+
+    @Test
+    void aCaptureWhoseEmbedsAllLandWarnsOfNothingAndStaysUpToDate() {
+        JpaMemoryStore.setEmbedderForTest(text -> new float[] {text.contains("tea") ? 1f : 0f, 1f, 0f, 0f});
+
+        assertEquals(List.of(), embeddingWarnings("cap-up"));
+        assertTrue(MemoryReembedService.upToDate());
+    }
+
+    @Test
+    void aCaptureWithVectorMemoryOffWarnsOfNothingAndStaysUpToDate() {
+        MemoryStoreFactory.setForTest(new JpaMemoryStore(false, false));
+
+        assertEquals(List.of(), embeddingWarnings("cap-off"));
+        assertTrue(MemoryReembedService.upToDate());
     }
 }

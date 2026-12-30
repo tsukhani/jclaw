@@ -21,8 +21,8 @@ import services.EventLogger;
  * from Settings. Sharing it means the boot path gets the same mandatory index wipe: a
  * model changed in the config store while the instance was down would otherwise hit
  * Lucene's per-field dimension pin on the first write. The service also owns the
- * marker, which it sets only after a clean sweep, so a provider outage mid-run retries
- * next boot rather than leaving most of the corpus invisible to the KNN leg.
+ * marker, which it sets only after a clean sweep, so a memory whose embedding failed (JF-78)
+ * is retried here, once a start and with no wipe, rather than staying invisible to the KNN leg.
  */
 @OnApplicationStart(async = true)
 @NoTransaction
@@ -34,7 +34,7 @@ public class MemoryEmbeddingBackfillJob extends ServingStartJob {
         if (!MemoryVectorSettings.enabled()) return;
         if (MemoryReembedService.upToDate()) return;
 
-        var refusal = MemoryReembedService.start();
+        var refusal = MemoryReembedService.resume();
         if (refusal != null) {
             EventLogger.warn("memory", "Embedding backfill did not start: %s".formatted(refusal));
         }
