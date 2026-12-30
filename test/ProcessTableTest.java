@@ -89,6 +89,6 @@ class ProcessTableTest extends UnitTest {
     private void listed(long pid, String name, long parent, long started) throws Exception {
         var process = Files.createDirectory(proc.resolve(String.valueOf(pid)));
         Files.writeString(process.resolve("stat"),
-                "%d (%s) S %d 5 5 0 -1 4194560 1 0 0 0 1 2 0 0 20 0 1 0 %d 8192 100 18446744073709551615\n".formatted(pid, name, parent, started));
+                "%d (%s) S %d 5 5 0 -1 4194560 1 0 0 0 1 2 0 0 20 0 1 0 %d 8192 100 18446744073709551615".formatted(pid, name, parent, started) + "\n");
     }
 }
