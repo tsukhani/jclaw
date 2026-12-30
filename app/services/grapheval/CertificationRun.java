@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.IntStream;
 
 import static utils.GsonHolder.GSON;
 
@@ -150,9 +151,9 @@ public final class CertificationRun {
                 var seqSpot = req.runs() == 1 ? SequenceHarness.spotCheck(schema, req.sequences(), m,
                         chains.getFirst(), req.concurrency(), zone) : null;
                 var passes = new ArrayList<StoredRun.Pass>();
-                for (int r = 0; r < data.size(); r++) {
-                    passes.add(new StoredRun.Pass(data.get(r).e2e(), chains.get(r), GSON.toJsonTree(data.get(r).stages())));
-                }
+                IntStream.range(0, data.size()).forEach(r ->
+                        passes.add(new StoredRun.Pass(data.get(r).e2e(), chains.get(r),
+                                GSON.toJsonTree(data.get(r).stages()))));
                 StoredRun.write(req.root(), new StoredRun(split.split(), m.name(), digest(req, m), schema.fingerprint(),
                         ExtractionPipeline.fingerprint(schema), req.agreedSeed(), req.agreedShare(), passes,
                         measured.spotChecks().get(m.name()), seqSpot, measured.integrity().checked()

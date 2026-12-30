@@ -1475,10 +1475,8 @@ public final class SkillVaultConverter {
             var named = new HashSet<String>();
             text = SkillMdPaths.rewrite(text, fileMoves(placed), folderMoves(), folderName, named);
             for (var path : removed.keySet()) text = SkillValueFiles.withNameMasked(text, path);
-            for (int i = 0; i < moved.size(); i++) {
-                var m = moved.get(i);
-                if (named.contains(m.from())) moved.set(i, new Moved(m.from(), m.to(), m.files(), true, m.note()));
-            }
+            moved.replaceAll(m -> named.contains(m.from())
+                    ? new Moved(m.from(), m.to(), m.files(), true, m.note()) : m);
             var added = book.added();
             if (book.existing.size() + added.size() > MAX_DECLARED) {
                 int room = Math.max(0, MAX_DECLARED - book.existing.size());

@@ -20,6 +20,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * Embedded OpenAI-compatible SSE server for load testing. Serves
@@ -321,7 +322,7 @@ public final class LoadTestHarness {
             var from = (int) ((long) f * n / frames);
             var to = (int) ((long) (f + 1) * n / frames);
             var text = new StringBuilder();
-            for (int t = from; t < to; t++) text.append(t == 0 ? "Hello" : " tok" + t);
+            IntStream.range(from, to).forEach(t -> text.append(t == 0 ? "Hello" : " tok" + t));
             var content = text.toString();
             var frameDone = new CompletableFuture<Void>();
             pending.add(frameDone);

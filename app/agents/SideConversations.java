@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -298,7 +299,7 @@ public final class SideConversations {
             // Every side is given its place, in id order: two moves at once then lock the rows in the same order, and
             // the later one's order stands whole rather than interleaved with the earlier one's.
             var byId = new TreeMap<Long, Integer>();
-            for (int place = 0; place < places.size(); place++) byId.put(places.get(place), place);
+            IntStream.range(0, places.size()).forEach(place -> byId.put(places.get(place), place));
             byId.forEach((id, place) ->
                     // An update of the one column: a side's own running turn saves its row too.
                     JPA.em().createQuery("UPDATE Conversation c SET c.sideOrder = :place WHERE c.id = :id")

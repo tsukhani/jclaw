@@ -57,7 +57,7 @@ public final class ProcessTable {
         var found = new LinkedHashSet<Row>();
         var next = new ArrayDeque<>(children.getOrDefault(root, List.of()));
         while (!next.isEmpty()) {
-            var row = next.poll();
+            var row = next.pollFirst();
             if (found.add(row)) next.addAll(children.getOrDefault(row.pid(), List.of()));
         }
         return List.copyOf(found);

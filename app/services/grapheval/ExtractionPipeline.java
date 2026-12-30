@@ -606,13 +606,8 @@ public final class ExtractionPipeline {
         termIds.add(NOT_AN_ENTITY);
         var questions = new LinkedHashMap<String, JsonObject>();
         IntStream.range(0, spans.size()).forEach(i -> questions.put("m" + i, termQuestion(schema, spans.get(i))));
-        return new Stage(questions, answers -> {
-            var out = new ArrayList<Decision>();
-            for (int i = 0; i < spans.size(); i++) {
-                out.add(decision(TERM, spans.get(i), null, null, answers.get("m" + i), termIds));
-            }
-            return out;
-        });
+        return new Stage(questions, answers -> IntStream.range(0, spans.size()).mapToObj(i ->
+                decision(TERM, spans.get(i), null, null, answers.get("m" + i), termIds)).toList());
     }
 
     /** One {@code tense} choice per date with two readings, subject its span; a one-reading date is not asked. */
@@ -629,13 +624,8 @@ public final class ExtractionPipeline {
             spans.add(d.span());
         }
         var ids = Set.of(PAST, UPCOMING);
-        return new Stage(questions, answers -> {
-            var out = new ArrayList<Decision>();
-            for (int i = 0; i < spans.size(); i++) {
-                out.add(decision(TENSE, spans.get(i), null, null, answers.get("t" + i), ids));
-            }
-            return out;
-        });
+        return new Stage(questions, answers -> IntStream.range(0, spans.size()).mapToObj(i ->
+                decision(TENSE, spans.get(i), null, null, answers.get("t" + i), ids)).toList());
     }
 
     /** Runs {@link #relateStage} with no endpoint gating. */
@@ -768,15 +758,11 @@ public final class ExtractionPipeline {
             var q = flat.get(i);
             questions.put("n" + i, negationQuestion(schema, q.relation(), q.from(), q.to()));
         });
-        return new Stage(questions, answers -> {
-            var out = new ArrayList<Decision>();
-            for (int i = 0; i < flat.size(); i++) {
-                var q = flat.get(i);
-                out.add(noulDecision(NEGATION, triple(q.from(), q.relation(), q.to()), q.from(), q.to(), q.relation(),
-                        answers.get("n" + i), floor(strength, q.from(), q.to())));
-            }
-            return out;
-        });
+        return new Stage(questions, answers -> IntStream.range(0, flat.size()).mapToObj(i -> {
+            var q = flat.get(i);
+            return noulDecision(NEGATION, triple(q.from(), q.relation(), q.to()), q.from(), q.to(), q.relation(),
+                    answers.get("n" + i), floor(strength, q.from(), q.to()));
+        }).toList());
     }
 
     /**
@@ -797,16 +783,12 @@ public final class ExtractionPipeline {
                 pairs.add(new String[] {event, d.span()});
             }
         }
-        return new Stage(questions, answers -> {
-            var out = new ArrayList<Decision>();
-            for (int i = 0; i < pairs.size(); i++) {
-                var event = pairs.get(i)[0];
-                var span = pairs.get(i)[1];
-                out.add(noulDecision(OCCURS, event + " @ " + span, event, span, OCCURS, answers.get("e" + i),
-                        strength.getOrDefault(event, 1.0)));
-            }
-            return out;
-        });
+        return new Stage(questions, answers -> IntStream.range(0, pairs.size()).mapToObj(i -> {
+            var event = pairs.get(i)[0];
+            var span = pairs.get(i)[1];
+            return noulDecision(OCCURS, event + " @ " + span, event, span, OCCURS, answers.get("e" + i),
+                    strength.getOrDefault(event, 1.0));
+        }).toList());
     }
 
     /**
@@ -827,15 +809,11 @@ public final class ExtractionPipeline {
             questions.put("s" + i, statusQuestion(schema, k.type(), k.from(), k.to(), voice));
         });
         var ids = Set.of(HOLDS, ENDED, UNSTATED);
-        return new Stage(questions, answers -> {
-            var out = new ArrayList<Decision>();
-            for (int i = 0; i < asked.size(); i++) {
-                var k = asked.get(i);
-                out.add(decision(STATUS, triple(k.from(), k.type(), k.to()), k.from(), k.to(), answers.get("s" + i),
-                        ids).withFloor(k.strength()));
-            }
-            return out;
-        });
+        return new Stage(questions, answers -> IntStream.range(0, asked.size()).mapToObj(i -> {
+            var k = asked.get(i);
+            return decision(STATUS, triple(k.from(), k.type(), k.to()), k.from(), k.to(), answers.get("s" + i),
+                    ids).withFloor(k.strength());
+        }).toList());
     }
 
     /**
@@ -861,16 +839,12 @@ public final class ExtractionPipeline {
                 spans.add(d);
             }
         }
-        return new Stage(questions, answers -> {
-            var out = new ArrayList<Decision>();
-            for (int i = 0; i < asked.size(); i++) {
-                var k = asked.get(i);
-                var d = spans.get(i);
-                out.add(decision(SLOT, triple(k.from(), k.type(), k.to()) + " @ " + d.span(), k.from(), k.to(),
-                        answers.get("d" + i), slotIds(d.kind())).withFloor(k.strength()));
-            }
-            return out;
-        });
+        return new Stage(questions, answers -> IntStream.range(0, asked.size()).mapToObj(i -> {
+            var k = asked.get(i);
+            var d = spans.get(i);
+            return decision(SLOT, triple(k.from(), k.type(), k.to()) + " @ " + d.span(), k.from(), k.to(),
+                    answers.get("d" + i), slotIds(d.kind())).withFloor(k.strength());
+        }).toList());
     }
 
     private static Set<String> slotIds(TemporalExpressions.Kind kind) {

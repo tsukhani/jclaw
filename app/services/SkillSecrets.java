@@ -34,6 +34,7 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -858,9 +859,8 @@ public final class SkillSecrets {
         if (at == null) return new Split(null, skillMd);
         var block = new StringBuilder();
         var rest = new StringBuilder();
-        for (int i = 0; i < lines.length; i++) {
-            (i > at.open() && i < at.close() ? block : rest).append(lines[i]).append('\n');
-        }
+        IntStream.range(0, lines.length).forEach(i ->
+                (i > at.open() && i < at.close() ? block : rest).append(lines[i]).append('\n'));
         return new Split(block.toString(), rest.toString());
     }
 

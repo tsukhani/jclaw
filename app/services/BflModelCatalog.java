@@ -177,7 +177,7 @@ public final class BflModelCatalog {
         var union = Stream.of("anyOf", "oneOf").map(resolved::get)
                 .filter(variants -> variants != null && variants.isJsonArray()).findFirst();
         if (union.isPresent()) {
-            return union.get().getAsJsonArray().asList().stream().anyMatch(variant ->
+            return union.orElseThrow().getAsJsonArray().asList().stream().anyMatch(variant ->
                     variant.isJsonObject() && promptSuffices(variant.getAsJsonObject(), schemas, allowed));
         }
         var properties = object(resolved, "properties");
