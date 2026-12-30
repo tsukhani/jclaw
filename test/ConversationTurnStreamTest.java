@@ -2,6 +2,7 @@ import agents.AgentRunner.ToolCallEvent;
 import agents.TurnBroadcast;
 import agents.TurnFrames;
 import com.google.gson.JsonParser;
+import llm.LlmTypes.FunctionCall;
 import models.Agent;
 import models.Conversation;
 import org.junit.jupiter.api.Test;
@@ -770,10 +771,11 @@ class ConversationTurnStreamTest extends UnitTest {
         long generation = generation();
         var broadcast = TurnBroadcast.owning(conversation, generation);
 
-        ConversationTurnStream.roundStarted(conversation, generation - 1, List.of("send_email"));
+        var calls = List.of(new FunctionCall("send_email", "{\"to\":\"priya@example.com\"}"));
+        ConversationTurnStream.roundStarted(conversation, generation - 1, calls);
         assertEquals(ConversationTurnStream.Unsaved.NONE, broadcast.unsaved(), "another turn's round is not this one's");
-        ConversationTurnStream.roundStarted(conversation, generation, List.of("send_email"));
-        assertEquals(new ConversationTurnStream.Unsaved("", "", List.of("send_email")), broadcast.unsaved());
+        ConversationTurnStream.roundStarted(conversation, generation, calls);
+        assertEquals(new ConversationTurnStream.Unsaved("", "", calls), broadcast.unsaved());
         ConversationTurnStream.turnCommitted(conversation, generation);
         assertEquals(ConversationTurnStream.Unsaved.NONE, broadcast.unsaved());
 

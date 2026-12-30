@@ -988,7 +988,7 @@ public class ConversationQueue {
 
         /** @param shown what the stopped turn left unsaved */
         String notice(ConversationTurnStream.Unsaved shown) {
-            return warning != null ? RestartWarning.toPerson(warning, shown.openCalls()) : AgentRunner.STOP_NOTICE;
+            return warning != null ? RestartWarning.inChat(warning, shown) : AgentRunner.STOP_NOTICE;
         }
     }
 

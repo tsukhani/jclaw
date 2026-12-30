@@ -9,6 +9,7 @@ import models.MessageAttachment;
 import models.MessageRole;
 import org.jspecify.annotations.Nullable;
 import services.ConversationService;
+import services.CutOffSteps;
 import services.SessionCompactor;
 import tools.JclawEditRecords;
 import tools.SubagentSpawnTool;
@@ -56,12 +57,22 @@ public final class MessageHydrator {
      * Result of {@link #buildMessages}: the hydrated {@link ChatMessage} list
      * plus the three attachment-bearer side-maps (audio / image / video) that
      * the post-Tx capability rewrites re-target.
+     *
+     * @param cutOffSteps {@link CutOffSteps#note} of the rows read, for the turn's trailing message: a rebuild of the
+     *                    list drops it, so the prologue takes it from the first
      */
     public record Hydration(
             List<ChatMessage> messages,
             List<VisionAudioAssembler.AudioBearer> audioBearers,
             List<VisionAudioAssembler.ImageBearer> imageBearers,
-            List<VisionAudioAssembler.VideoBearer> videoBearers) {
+            List<VisionAudioAssembler.VideoBearer> videoBearers,
+            String cutOffSteps) {
+
+        public Hydration(List<ChatMessage> messages, List<VisionAudioAssembler.AudioBearer> audioBearers,
+                         List<VisionAudioAssembler.ImageBearer> imageBearers,
+                         List<VisionAudioAssembler.VideoBearer> videoBearers) {
+            this(messages, audioBearers, imageBearers, videoBearers, "");
+        }
 
         /**
          * Re-point this hydration at {@code trimmed}, the same list with {@code droppedOldest}
@@ -167,7 +178,7 @@ public final class MessageHydrator {
         }
         releaseHeld(messages, afterRound);
 
-        return new Hydration(messages, audioBearers, imageBearers, videoBearers);
+        return new Hydration(messages, audioBearers, imageBearers, videoBearers, CutOffSteps.note(history));
     }
 
     private static boolean insideToolRound(ChatMessage last) {

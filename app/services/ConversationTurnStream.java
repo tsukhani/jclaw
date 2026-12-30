@@ -2,6 +2,7 @@ package services;
 
 import agents.TurnFrames;
 import com.google.gson.JsonArray;
+import llm.LlmTypes.FunctionCall;
 import org.jspecify.annotations.Nullable;
 import utils.AppClock;
 import utils.VirtualThreads;
@@ -218,10 +219,10 @@ public final class ConversationTurnStream {
      * commit, whose rows hold the text before it, and the reasoning it streamed, which only its reply row would have
      * held.
      *
-     * @param openCalls the tools of the round under way but for those known only to read, each named once: a stop
-     *                  drops the round, so no row says they ran (JF-1766)
+     * @param openCalls the calls of the round under way but for those known only to read: a stop drops the round, so no
+     *                  row says they ran (JF-1766)
      */
-    public record Unsaved(String reply, String reasoning, List<String> openCalls) {
+    public record Unsaved(String reply, String reasoning, List<FunctionCall> openCalls) {
         public static final Unsaved NONE = new Unsaved("", "");
 
         public Unsaved(String reply, String reasoning) {
@@ -248,8 +249,8 @@ public final class ConversationTurnStream {
         }
     }
 
-    /** The turn that acquired {@code conversationId} at {@code generation} is about to run the tools {@code calls} names. */
-    public static void roundStarted(Long conversationId, long generation, List<String> calls) {
+    /** The turn that acquired {@code conversationId} at {@code generation} is about to run {@code calls}. */
+    public static void roundStarted(Long conversationId, long generation, List<FunctionCall> calls) {
         var channel = CHANNELS.get(conversationId);
         if (channel == null) return;
         channel.lock.lock();
@@ -508,7 +509,7 @@ public final class ConversationTurnStream {
         private final StringBuilder reply = new StringBuilder();
         private final StringBuilder reasoning = new StringBuilder();
         /** Under the channel's lock: {@link Unsaved#openCalls}. */
-        private List<String> openCalls = List.of();
+        private List<FunctionCall> openCalls = List.of();
         /** Under the channel's lock: a stop has read {@link #unsavedLocked}, so no frame but the terminal follows. */
         private boolean stopping;
         /** Under the channel's lock: frames published that were not the turn's own reply or reasoning. */

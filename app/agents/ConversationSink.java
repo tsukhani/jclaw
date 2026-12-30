@@ -1,6 +1,5 @@
 package agents;
 
-import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
 import models.Conversation;
 import models.Message;
@@ -163,7 +162,7 @@ public class ConversationSink implements AgentExecutionSink {
         if (!fenced || !ownsTurn) return;
         ConversationTurnStream.roundStarted(conversation.id, generation, calls.stream().map(ToolCall::function)
                 .filter(call -> !ToolRegistry.readsOnly(call.name(), call.arguments()))
-                .map(FunctionCall::name).distinct().toList());
+                .distinct().toList());
     }
 
     private boolean commit(Runnable writes, boolean reply) {

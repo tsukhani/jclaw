@@ -147,7 +147,7 @@ A restart does not wait for replies. Each chat that is still writing one, on the
 
 Messages still waiting are answered once JClaw is back.
 
-If a step such as sending an email was under way, the message says that it may already be done. Check before you ask for it again: the agent may simply repeat it.
+If a step such as sending an email was under way, the message says that it may already be done. When you ask again, JClaw tells the agent to check that first.
 
 An upgrade, a restore, a repair or a compaction does the same. After a power cut, the message comes at the next start.
 

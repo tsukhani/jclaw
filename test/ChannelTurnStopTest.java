@@ -44,6 +44,7 @@ import services.ConversationDeletionCascade;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
+import services.CutOffSteps;
 import services.EventLogger;
 import services.RestartService;
 import services.RestartWarning;
@@ -2327,7 +2328,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aRestartInTheMiddleOfAStepSaysItMayBeDoneAndTheAgentAskedAgainSeesWhichStepAndWhatItHadFinished()
+    void aRestartInTheMiddleOfAStepSaysItMayBeDoneAndTheAgentAskedAgainIsToldWhichStepAndSeesWhatItHadFinished()
             throws Exception {
         var convo = seedConversation("telegram");
         var entered = new CountDownLatch(1);
@@ -2348,9 +2349,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
             assertEquals("stop " + RestartWarning.RESTARTING + " Its last step may already be done.",
                     turn.events().getLast(), "a customer is not shown a tool's name");
-            var marker = RestartWarning.RESTARTING
-                    + " Its last step (slow_step) may already be done, so check that before doing it again.";
-            assertEquals("assistant " + marker, rows(convo.id).getLast(), "a call that only reads is not named");
+            var marker = RestartWarning.RESTARTING + " Its last step may already be done.";
+            assertEquals("assistant " + marker, rows(convo.id).getLast());
 
             release.countDown();
             turn.awaitEnd();
@@ -2365,6 +2365,10 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                     .map(m -> m.get("tool_call_id").getAsString()).toList(), "the finished step's result is there");
             assertTrue(history.stream().anyMatch(m -> "assistant".equals(m.get("role").getAsString())
                     && m.has("content") && m.get("content").toString().contains(marker)), history::toString);
+            var beside = history.getLast().get("content").getAsString();
+            assertTrue(beside.contains(CutOffSteps.HEADING + "\nA restart cut off a reply of yours while this call was "
+                    + "running, so its result was never seen:\n- slow_step {}\n\nThe user's newest message above"),
+                    () -> "the note names the step, and not read_menu, which only reads: " + beside);
         } finally {
             release.countDown();
             RestartService.spawnerForTest = null;

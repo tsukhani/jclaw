@@ -11,7 +11,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -51,20 +50,12 @@ public final class RestartWarning {
     private RestartWarning() {}
 
     /**
-     * {@code warning} as a channel sends it. The person is asked to send the message again, and a step under way, such
-     * as an email being sent, may have finished: nothing in JClaw takes it back.
-     *
-     * @param openCalls {@link ConversationTurnStream.Unsaved#openCalls}, whose names mean nothing to a customer
+     * {@code warning} as its chat shows it. The person is asked to send the message again, and a step under way, such as
+     * an email being sent, may have finished: nothing in JClaw takes it back. It is not named, since a tool's name means
+     * nothing to a customer; the agent asked again reads which it was in {@link CutOffSteps#note}.
      */
-    static String toPerson(String warning, List<String> openCalls) {
-        return openCalls.isEmpty() ? warning : warning + " Its last step may already be done.";
-    }
-
-    /** {@code warning} as the chat's history keeps it, where the model that answers the message again reads it. */
-    static String toModel(String warning, List<String> openCalls) {
-        return openCalls.isEmpty() ? warning
-                : "%s Its last step (%s) may already be done, so check that before doing it again."
-                        .formatted(warning, String.join(", ", openCalls));
+    static String inChat(String warning, ConversationTurnStream.Unsaved shown) {
+        return shown.openCalls().isEmpty() ? warning : warning + " Its last step may already be done.";
     }
 
     /**

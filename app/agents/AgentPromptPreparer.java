@@ -54,12 +54,12 @@ final class AgentPromptPreparer {
      * Read-only prologue data computed for the synchronous path in the prologue's
      * JPA transaction. Threads the resolved provider pair and the media bearers
      * through to the capability-rewrite step and the tool loop, and the turn's
-     * recalled memories and withheld skills through to the trailing message.
+     * recalled memories, withheld skills and cut-off steps through to the trailing message.
      */
     record PreparedData(
         List<ChatMessage> messages,
         String recalledMemories,
-        String withheldSkills,
+        String trailingNotes,
         LlmProvider primary,
         LlmProvider.@Nullable Fallback fallback,
         List<ToolDef> tools,
@@ -77,7 +77,7 @@ final class AgentPromptPreparer {
      */
     record PreparedPrologue(
         SystemPromptAssembler.AssembledPrompt assembled,
-        String withheldSkills,
+        String trailingNotes,
         List<ChatMessage> messages,
         List<ToolDef> tools,
         Set<String> disabledTools,
@@ -137,7 +137,7 @@ final class AgentPromptPreparer {
                     "Calling %s / %s".formatted(primary.config().name(), ModelResolver.effectiveModelId(agent, conv)));
 
             return Optional.of(new PreparedData(hydration.messages(), assembled.recalledMemories(),
-                    withheldFor(assembled, ownerReadsAlone), primary, fallback, tools,
+                    withheldFor(assembled, ownerReadsAlone) + hydration.cutOffSteps(), primary, fallback, tools,
                     hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers(), null));
         });
     }
@@ -156,8 +156,8 @@ final class AgentPromptPreparer {
         // Tx) and rebuilds from the originals; trimToContextWindow below stays as the drop-oldest
         // fallback for when it is skipped or fails.
         var compressedMessages = prunedAndCompressed(prepared.messages(), agent, conversation, prepared.tools());
-        // Recall and the withheld skills join the list after compaction and the trim, so both count them here (JF-152).
-        int trailingTokens = ContextWindowManager.reservedTokens(prepared.recalledMemories() + prepared.withheldSkills(),
+        // Recall and the notes join the list after compaction and the trim, so both count them here (JF-152).
+        int trailingTokens = ContextWindowManager.reservedTokens(prepared.recalledMemories() + prepared.trailingNotes(),
                 agent, conversation, prepared.primary());
         // JCLAW-1232: the bearers travel WITH the list. Compaction rebuilds it and the trim drops
         // its head, so the hydration-time positions the media rewrites below address are only
@@ -174,14 +174,14 @@ final class AgentPromptPreparer {
         // CurrentTimeInjector). Must mirror applyMediaRewrite's placement: last,
         // after compaction/trim/media, since each of those rebuilds the list.
         var finalMessages = CurrentTimeInjector.inject(hydration.messages(), prepared.recalledMemories(),
-                prepared.withheldSkills()
+                prepared.trailingNotes()
                         + Objects.toString(CheckListTool.reminder(conversation, hydration.messages()), ""));
-        return new PreparedData(finalMessages, prepared.recalledMemories(), prepared.withheldSkills(),
+        return new PreparedData(finalMessages, prepared.recalledMemories(), prepared.trailingNotes(),
                 prepared.primary(), prepared.fallback(),
                 prepared.tools(),
                 hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers(),
                 sourceOf(compacted == hydrated ? hydrated.afterDroppingOldest(prepared.messages(), 0) : compacted, agent,
-                        conversation, prepared.tools(), access, prepared.recalledMemories() + prepared.withheldSkills(),
+                        conversation, prepared.tools(), access, prepared.recalledMemories() + prepared.trailingNotes(),
                         finalMessages, hydration.messages().size()));
     }
 
@@ -219,8 +219,8 @@ final class AgentPromptPreparer {
             var toolDefs = turnTools(agent, convo, ownerReadsAlone);
             var hydration = MessageHydrator.buildMessages(turnSystemPrompt(assembled0.systemPrompt(), convo), convo,
                     MediaAccess.forTurn(agent, toolDefs));
-            return new PreparedPrologue(assembled0, withheldFor(assembled0, ownerReadsAlone), hydration.messages(),
-                    toolDefs, disabledTools,
+            return new PreparedPrologue(assembled0, withheldFor(assembled0, ownerReadsAlone) + hydration.cutOffSteps(),
+                    hydration.messages(), toolDefs, disabledTools,
                     hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers(), null);
         });
     }
@@ -241,9 +241,9 @@ final class AgentPromptPreparer {
         // when compaction is skipped or fails.
         // JCLAW-465: same content-aware compression hook on the streaming path.
         var compressedMessages = prunedAndCompressed(prepared.messages(), agent, conversation, prepared.tools());
-        // Recall and the withheld skills join the list after compaction and the trim, so both count them here (JF-152).
+        // Recall and the notes join the list after compaction and the trim, so both count them here (JF-152).
         var recalled = prepared.assembled().recalledMemories();
-        int trailingTokens = ContextWindowManager.reservedTokens(recalled + prepared.withheldSkills(), agent,
+        int trailingTokens = ContextWindowManager.reservedTokens(recalled + prepared.trailingNotes(), agent,
                 conversation, primary);
         // JCLAW-1232: bearers travel with the list through the rebuild and the trim — see the
         // sibling comment in rewriteSyncMedia.
@@ -258,13 +258,13 @@ final class AgentPromptPreparer {
         // the cacheable prefix — and the whole history sitting behind it — stays
         // byte-stable across turns. Injected last, after compaction/trim/media
         // rewrites, so nothing downstream rebuilds the list and drops it.
-        var finalMessages = CurrentTimeInjector.inject(hydration.messages(), recalled, prepared.withheldSkills()
+        var finalMessages = CurrentTimeInjector.inject(hydration.messages(), recalled, prepared.trailingNotes()
                 + Objects.toString(CheckListTool.reminder(conversation, hydration.messages()), ""));
-        return new PreparedPrologue(prepared.assembled(), prepared.withheldSkills(), finalMessages,
+        return new PreparedPrologue(prepared.assembled(), prepared.trailingNotes(), finalMessages,
                 prepared.tools(), prepared.disabledTools(),
                 hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers(),
                 sourceOf(compacted == hydrated ? hydrated.afterDroppingOldest(prepared.messages(), 0) : compacted, agent,
-                        conversation, prepared.tools(), access, recalled + prepared.withheldSkills(), finalMessages,
+                        conversation, prepared.tools(), access, recalled + prepared.trailingNotes(), finalMessages,
                         hydration.messages().size()));
     }
 

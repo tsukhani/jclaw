@@ -5,6 +5,7 @@ import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import jobs.ToolRegistrationJob;
+import llm.LlmTypes.FunctionCall;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.AgentToolConfig;
@@ -18,6 +19,9 @@ import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
 import services.ConversationService;
+import services.ConversationTurnStream.Unsaved;
+import services.CutOffSteps;
+import services.RestartWarning;
 import services.Tx;
 import services.compression.ContentHash;
 import tools.CheckListTool;
@@ -172,6 +176,63 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         assertNotNull(lastMessage.get(), "the provider must have been called");
         assertTrue(lastMessage.get().contains(CheckListTool.REMINDER_HEADING), lastMessage.get());
         assertTrue(lastMessage.get().contains("[in progress] Fixing the parser"), lastMessage.get());
+    }
+
+    @Test
+    void theCallARestartCutOffReachesTheModelBesideTheNextMessage() throws Exception {
+        var lastMessage = new AtomicReference<String>();
+        startLlmServer(exchange -> {
+            var messages = JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes()))
+                    .getAsJsonObject().getAsJsonArray("messages");
+            lastMessage.set(messages.get(messages.size() - 1).getAsJsonObject().get("content").getAsString());
+            LlmReplyFixture.send(exchange, simpleResponse("Let me look first."));
+        });
+        configureProvider();
+        var agent = createAgent("cut-off-step-agent", "core-provider", "test-model");
+        var convo = ConversationService.create(agent, "web", "user1");
+        ConversationService.appendUserMessage(convo, "Email Priya");
+        ConversationService.appendStopMarker(convo.id, new Unsaved("", "",
+                List.of(new FunctionCall("send_email", "{\"to\":\"priya@example.com\"}"))), RestartWarning.RESTARTING);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        runOnVirtualThread(agent, convo, "Email Priya");
+
+        assertNotNull(lastMessage.get(), "the provider must have been called");
+        var note = lastMessage.get().substring(Math.max(0, lastMessage.get().indexOf("\n" + CutOffSteps.HEADING)));
+        var history = Tx.run(() -> ConversationService.loadRecentMessages(ConversationService.findById(convo.id)));
+        assertEquals(CutOffSteps.note(history), note);
+        assertTrue(note.contains("\n- send_email {\"to\":\"priya@example.com\"}\n"), note);
+    }
+
+    @Test
+    void theNoteOfACutOffCallGoesOnceTheAgentHasMadeTheCallAgain() throws Exception {
+        var requests = new CopyOnWriteArrayList<String>();
+        startLlmServer(exchange -> {
+            var messages = JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes()))
+                    .getAsJsonObject().getAsJsonArray("messages");
+            requests.add(messages.toString());
+            LlmReplyFixture.send(exchange, requests.size() > 1 ? simpleResponse("It is noon.") : """
+                    {"choices":[{"index":0,"message":{"role":"assistant","content":null,
+                    "tool_calls":[{"id":"call_1","type":"function","function":{"name":"datetime","arguments":"{\\"action\\":\\"now\\"}"}}]},
+                    "finish_reason":"tool_calls"}],
+                    "usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}""");
+        });
+        configureProvider();
+        var agent = createAgent("cut-off-again-agent", "core-provider", "test-model");
+        var convo = ConversationService.create(agent, "web", "user1");
+        ConversationService.appendUserMessage(convo, "What time is it?");
+        ConversationService.appendStopMarker(convo.id, new Unsaved("", "",
+                List.of(new FunctionCall("datetime", "{\"action\":\"now\"}"))), RestartWarning.RESTARTING);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        runOnVirtualThread(agent, convo, "What time is it?");
+        runOnVirtualThread(agent, convo, "Thanks");
+
+        assertEquals(3, requests.size(), requests::toString);
+        assertTrue(requests.getFirst().contains(CutOffSteps.HEADING), requests.getFirst());
+        assertFalse(requests.getLast().contains(CutOffSteps.HEADING), requests.getLast());
     }
 
     // --- JCLAW-178: ollama-local end-to-end ---

@@ -1167,7 +1167,7 @@ public final class ConversationService {
             if (conversation == null || !isUnanswered(conversation)) return null;
             var kept = ChannelType.WEB.value.equals(conversation.channelType) ? shown : ConversationTurnStream.Unsaved.NONE;
             var reply = kept.reply().stripTrailing();
-            var warned = warning == null ? null : RestartWarning.toModel(warning, shown.openCalls());
+            var warned = warning == null ? null : RestartWarning.inChat(warning, shown);
             var bare = warned != null ? warned : STOP_MARKER_CONTENT;
             var note = warned != null ? warned : STOPPED_REPLY_NOTE;
             var msg = unsaved(MessageRole.ASSISTANT,
@@ -1175,6 +1175,7 @@ public final class ConversationService {
                     null, null, null,
                     kept.reasoning().isBlank() ? null : kept.reasoning());
             msg.messageKind = MESSAGE_KIND_STOP_MARKER;
+            if (warned != null) msg.metadata = CutOffSteps.toMetadata(shown.openCalls());
             return append(conversation, msg).id;
         });
     }
