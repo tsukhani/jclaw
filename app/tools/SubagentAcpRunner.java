@@ -28,6 +28,7 @@ import services.Tx;
 import services.WorkspaceFiles;
 import utils.ChannelOriginTrust;
 import utils.GsonHolder;
+import utils.ProcessTree;
 import utils.RetryScheduler;
 import utils.SubprocessEnv;
 
@@ -476,18 +477,18 @@ final class SubagentAcpRunner {
                 done = proc.waitFor(Duration.ofSeconds(ceiling));
             }
             if (!done) {
-                SubagentRegistry.destroyTree(proc);
+                ProcessTree.kill(proc.toHandle());
                 throw new IllegalStateException("ACP harness exceeded the %ds ceiling and was killed.".formatted(ceiling));
             }
             return finishAcpRun(proc, out, err);
         } catch (InterruptedException e) {
             // proc is non-null here: InterruptedException only comes from waitFor(),
             // which runs after ProcessBuilder.start() above has already succeeded.
-            SubagentRegistry.destroyTree(proc);
+            ProcessTree.kill(proc.toHandle());
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted awaiting the ACP harness.", e);
         } catch (IOException | ExecutionException | TimeoutException e) {
-            if (proc != null) SubagentRegistry.destroyTree(proc);
+            if (proc != null) ProcessTree.kill(proc.toHandle());
             throw new IllegalStateException("ACP harness failed: " + e.getMessage(), e);
         } finally {
             SubagentRegistry.unregisterProcess(runId);
@@ -548,11 +549,11 @@ final class SubagentAcpRunner {
         } catch (InterruptedException e) {
             // proc is non-null here: InterruptedException only comes from waitFor(),
             // which runs after ProcessBuilder.start() above has already succeeded.
-            SubagentRegistry.destroyTree(proc);
+            ProcessTree.kill(proc.toHandle());
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted awaiting the ACP harness.", e);
         } catch (IOException | ExecutionException | TimeoutException e) {
-            if (proc != null) SubagentRegistry.destroyTree(proc);
+            if (proc != null) ProcessTree.kill(proc.toHandle());
             throw new IllegalStateException("ACP harness failed: " + e.getMessage(), e);
         } finally {
             SubagentRegistry.unregisterProcess(runId);
@@ -610,11 +611,11 @@ final class SubagentAcpRunner {
         } catch (InterruptedException e) {
             // proc is non-null here: InterruptedException only comes from waitFor(),
             // which runs after ProcessBuilder.start() above has already succeeded.
-            SubagentRegistry.destroyTree(proc);
+            ProcessTree.kill(proc.toHandle());
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted awaiting the ACP harness.", e);
         } catch (IOException | ExecutionException | TimeoutException e) {
-            if (proc != null) SubagentRegistry.destroyTree(proc);
+            if (proc != null) ProcessTree.kill(proc.toHandle());
             throw new IllegalStateException("ACP harness failed: " + e.getMessage(), e);
         } finally {
             SubagentHarnessPermissions.closeQuietly(stdin);
@@ -873,7 +874,7 @@ final class SubagentAcpRunner {
                         acc.fold(ev);
                     }
                     if (bytes >= ACP_MAX_OUTPUT_BYTES) {
-                        SubagentRegistry.destroyTree(proc);
+                        ProcessTree.kill(proc.toHandle());
                         flushTokens(runId);
                         f.completeExceptionally(new IllegalStateException(ACP_OVERRUN_MSG));
                         return;
@@ -884,7 +885,7 @@ final class SubagentAcpRunner {
             } catch (RuntimeException e) {
                 // Nobody reads the harness from here on, so left alone the run would only end at its idle limit.
                 try {
-                    SubagentRegistry.destroyTree(proc);
+                    ProcessTree.kill(proc.toHandle());
                     flushTokens(runId);
                 } finally {
                     f.completeExceptionally(new IllegalStateException(ACP_UNREADABLE_MSG + e.getMessage(), e));

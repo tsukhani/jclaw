@@ -7,6 +7,7 @@ import org.jspecify.annotations.Nullable;
 import play.Logger;
 import services.CredentialMask;
 import services.EventLogger;
+import utils.ProcessTree;
 import utils.SecretRedactor;
 import utils.SubprocessEnv;
 
@@ -56,7 +57,6 @@ public final class McpStdioTransport implements McpTransport {
     private static final long EOF_SETTLE_MILLIS = 2_000;
     /** How long a close lets the server, and what it started, exit on the signal to stop before it kills them. */
     private static final Duration STOP_GRACE = Duration.ofSeconds(2);
-    private static final Duration STOP_POLL = Duration.ofMillis(2);
     private static final String EOF = "stdio EOF";
     private static final String CATEGORY_PROTOCOL = "MCP_PROTOCOL";
 
@@ -198,18 +198,14 @@ public final class McpStdioTransport implements McpTransport {
     public void close() {
         closed = true;
         var p = process;
-        // Listed before the input closes: what a server started is out of its handle's reach once it exits. An exited
-        // server is not asked, since its pid may by now be another process's.
-        var doomed = p != null && p.isAlive()
-                ? Stream.concat(Stream.of(p.toHandle()), p.descendants()).toList() : List.<ProcessHandle>of();
-        // Close stdin first so the subprocess sees EOF on its input and a
-        // well-behaved server can exit cleanly. Then destroy the process BEFORE
-        // closing stdout (JCLAW-439): the readLoop is blocked in a
-        // non-interruptible read that only the subprocess's end of the pipe
-        // closing returns; closing stdout first stalled ShutdownJob's full 15s
-        // on any MCP server that doesn't exit on stdin EOF.
+        // Asked before the input closes: what a server started is out of its handle's reach once it exits, as it may on
+        // EOF. The whole tree: behind a launcher, such as npx or the Linux sandbox's bwrap, the server is a child of it.
+        var tree = p != null ? ProcessTree.askToEnd(p.toHandle()) : List.<ProcessHandle>of();
         closeInput();
-        stop(doomed);
+        // The process goes BEFORE stdout is closed (JCLAW-439): the readLoop is blocked in a non-interruptible read that
+        // only the subprocess's end of the pipe closing returns, and closing stdout first stalled ShutdownJob's full 15s
+        // on any MCP server that doesn't exit on stdin EOF.
+        ProcessTree.endWithin(tree, STOP_GRACE);
         try { if (stdout != null) stdout.close(); } catch (IOException _) { /* best effort */ }
     }
 
@@ -223,22 +219,6 @@ public final class McpStdioTransport implements McpTransport {
         } finally {
             sendLock.unlock();
         }
-    }
-
-    /** Stops a server's whole tree: behind a launcher, such as npx or the Linux sandbox's bwrap, the server is a child of it. */
-    private static void stop(List<ProcessHandle> tree) {
-        // Through the handles: Process.destroy closes stdin as well, and so waits for a write under way (JF-1625).
-        tree.forEach(ProcessHandle::destroy);
-        long deadline = System.nanoTime() + STOP_GRACE.toNanos();
-        try {
-            // Looked at, not awaited through onExit, which reports a process the JVM did not start itself 0.3 s late.
-            while (tree.stream().anyMatch(ProcessHandle::isAlive) && System.nanoTime() < deadline) {
-                Thread.sleep(STOP_POLL);
-            }
-        } catch (InterruptedException _) {
-            Thread.currentThread().interrupt();
-        }
-        tree.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
     }
 
     // S1141: outer try catches IOException (terminates the loop); inner try

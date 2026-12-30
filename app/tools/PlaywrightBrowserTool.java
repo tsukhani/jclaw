@@ -32,6 +32,7 @@ import tools.jev.JevPage;
 import tools.jev.JevRun;
 import tools.jev.JevSettings;
 import utils.AppClock;
+import utils.ProcessTree;
 import utils.SsrfGuard;
 
 import java.io.IOException;
@@ -826,10 +827,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * Playwright method, so it is safe from any thread. Exposed for tests.
      */
     public static void killDriver(@Nullable ProcessHandle driver) {
-        if (driver == null) return;
-        // Listed before the driver dies: its children are re-parented once it is gone.
-        driver.descendants().toList().forEach(ProcessHandle::destroyForcibly);
-        driver.destroyForcibly();
+        if (driver != null) ProcessTree.kill(driver);
     }
 
     public static void closeSession(String agentName) {

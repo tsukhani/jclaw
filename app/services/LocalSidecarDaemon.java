@@ -7,6 +7,7 @@ import org.jspecify.annotations.Nullable;
 import play.Logger;
 import play.Play;
 import utils.HttpFactories;
+import utils.ProcessTree;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -23,7 +24,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.util.Base64;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -524,37 +524,28 @@ public final class LocalSidecarDaemon {
      */
     public boolean reapOrphanedSquatter() {
         if (!portOccupied(port()) || isHealthy()) return false;
-        var doomed = orphanedSquatterProcesses();
-        if (doomed.isEmpty()) return false;
+        var orphans = orphanedSquatters();
+        if (orphans.isEmpty()) return false;
         EventLogger.warn(cfg.logChannel(),
                 "%s: reaping orphaned sidecar squatting port %d".formatted(cfg.displayName(), port()),
-                doomed.stream()
+                orphans.stream()
                         .map(h -> "pid=%d %s".formatted(h.pid(), h.info().commandLine().orElse("<argv unavailable>")))
                         .collect(Collectors.joining("\n")));
-        doomed.forEach(ProcessHandle::destroy);
+        // With all they started: the daemon launches uv run serve.py, which forks the python that holds the socket, and
+        // killing only the launcher leaves that child re-parented and still listening.
+        var doomed = orphans.stream().flatMap(h -> ProcessTree.askToEnd(h).stream()).toList();
         if (!awaitPortRelease(REAP_GRACE_MS)) {
-            doomed.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+            doomed.forEach(ProcessTree::kill);
             awaitPortRelease(REAP_RELEASE_MS);
         }
         return true;
     }
 
-    /**
-     * Every process to kill so the port is actually released: each ownerless sidecar of ours
-     * plus its descendants. The descendants matter — the daemon launches {@code uv run
-     * serve.py}, which forks the python that holds the socket, and killing only the launcher
-     * leaves that child reparented and still listening.
-     */
-    private List<ProcessHandle> orphanedSquatterProcesses() {
-        var doomed = new LinkedHashSet<ProcessHandle>();
-        ProcessHandle.allProcesses()
+    private List<ProcessHandle> orphanedSquatters() {
+        return ProcessHandle.allProcesses()
                 .filter(this::matchesThisSidecar)
                 .filter(LocalSidecarDaemon::hasNoLiveOwner)
-                .forEach(root -> {
-                    doomed.add(root);
-                    root.descendants().forEach(doomed::add); // snapshot before any kill
-                });
-        return List.copyOf(doomed);
+                .toList();
     }
 
     /** Whether {@code h} is unambiguously this daemon's sidecar. Reads {@code arguments()},

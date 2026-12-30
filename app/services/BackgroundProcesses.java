@@ -4,6 +4,7 @@ import models.Agent;
 import org.jspecify.annotations.Nullable;
 import play.Play;
 import utils.AppClock;
+import utils.ProcessTree;
 import utils.TestJvm;
 
 import java.io.ByteArrayOutputStream;
@@ -81,7 +82,6 @@ public final class BackgroundProcesses {
     static final Duration OUTPUT_RETENTION = Duration.ofDays(1);
 
     private static final Duration TERMINATE_GRACE = Duration.ofMillis(500);
-    private static final Duration TERMINATE_POLL = Duration.ofMillis(10);
     private static final Duration LSOF_TIMEOUT = Duration.ofSeconds(10);
     private static final Path LSOF = Path.of("/usr/sbin/lsof");
     private static final ScopedValue<Path> LSOF_FOR_TEST = ScopedValue.newInstance();
@@ -297,27 +297,9 @@ public final class BackgroundProcesses {
         pruneRecord();
     }
 
-    /**
-     * End {@code process} and every descendant: SIGTERM the tree, give it {@link #TERMINATE_GRACE} to exit,
-     * then SIGKILL whatever survives. Descendants are captured first, because a child whose parent dies is
-     * reparented and no longer reachable from the handle.
-     */
+    /** End {@code process} and all it started, killing what has not exited after {@link #TERMINATE_GRACE}. */
     public static void terminate(ProcessHandle process) {
-        var tree = new ArrayList<ProcessHandle>(process.descendants().toList());
-        tree.add(process);
-        tree.forEach(ProcessHandle::destroy);
-        // Not onExit(): the JDK looks once at a process it did not start itself, then not again for 300 ms.
-        long deadline = System.nanoTime() + TERMINATE_GRACE.toNanos();
-        try {
-            while (tree.stream().anyMatch(ProcessHandle::isAlive) && System.nanoTime() < deadline) {
-                Thread.sleep(TERMINATE_POLL);
-            }
-        } catch (InterruptedException _) {
-            Thread.currentThread().interrupt();
-        }
-        for (var h : tree) {
-            if (h.isAlive()) h.destroyForcibly();
-        }
+        ProcessTree.terminate(process, TERMINATE_GRACE);
     }
 
     private static Path workspaceOf(Agent agent) {

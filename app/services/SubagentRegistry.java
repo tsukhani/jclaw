@@ -9,6 +9,7 @@ import models.SubagentRun;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import utils.AppClock;
+import utils.ProcessTree;
 
 import java.lang.ScopedValue.CallableOp;
 import java.util.LinkedHashMap;
@@ -327,10 +328,9 @@ public final class SubagentRegistry {
     }
 
     /**
-     * JCLAW-664: force-terminate the external-harness process for {@code runId},
-     * if any — descendants first (snapshotted before the parent dies so the whole
-     * tree is reaped), then the process itself. A no-op for a native run (no
-     * process registered). Uses only {@link ProcessHandle#destroyForcibly()} — never {@link Thread#interrupt} —
+     * JCLAW-664: force-terminate the external-harness process for {@code runId}
+     * and all it started: under bwrap, the harness is itself a child of that process.
+     * A no-op for a native run (no process registered). Never {@link Thread#interrupt},
      * because the harness reader VT touches the DB.
      */
     private static void destroyHarnessProcess(Long runId) {
@@ -345,16 +345,7 @@ public final class SubagentRegistry {
             }
         }
         var proc = HARNESS_PROCS.remove(runId);
-        if (proc != null) destroyTree(proc);
-    }
-
-    /** Force-terminates {@code proc} and all it started: under bwrap, the harness is itself a child of {@code proc}. */
-    public static void destroyTree(Process proc) {
-        var descendants = proc.descendants().toList();
-        // Through the handle: Process.destroyForcibly also closes the harness's stdin, which waits for a task still being
-        // written, and that write ends only once every process holding the pipe is gone (JF-1612).
-        proc.toHandle().destroyForcibly();
-        descendants.forEach(ProcessHandle::destroyForcibly);
+        if (proc != null) ProcessTree.kill(proc.toHandle());
     }
 
     /** Test-only: clear the entire registry. Production code must never

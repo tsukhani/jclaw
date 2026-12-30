@@ -2,6 +2,7 @@ package services.factory;
 
 import org.jspecify.annotations.Nullable;
 import play.Play;
+import utils.ProcessTree;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -145,9 +146,8 @@ public final class FactoryProcess {
             finished = false;
         }
         if (!finished) {
-            proc.descendants().forEach(ProcessHandle::destroyForcibly);
-            // Through the handle: Process.destroyForcibly also closes the output stream, losing what is still unread.
-            proc.toHandle().destroyForcibly();
+            // Not Process.destroyForcibly, which also closes the output stream, losing what is still unread.
+            ProcessTree.kill(proc.toHandle());
             closeQuietly(proc.getOutputStream());
             joinQuietly(drainer);
             // A reparented child can hold the pipe open; closing it ends the drainer's read.
