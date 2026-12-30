@@ -88,6 +88,8 @@ export const pickNonOverlapping = <T extends { key: string }>(
 // itself) or that instruct every later agent: a review must read these line by line.
 const SENSITIVE = [
   /^\.githooks\//, /^\.sandcastle\//, /^\.devcontainer\//, /^\.claude\//, /^\.codex\//, /^bin\/policy-guard\.mjs$/,
+  // main-build.ts runs the first after every merge the factory makes, and it loads the other two.
+  /^bin\/(main-build|jenkins-results|candidate-vouch)\.mjs$/,
   /^gradle\/wrapper\//, /^gradlew(\.bat)?$/,
   /^jclaw\.sh$/, /^(build|settings)\.gradle\.kts$/, /^\.play-version$/, /(^|\/)package\.json$/,
   /(^|\/)(pnpm-lock\.yaml|package-lock\.json)$/, /(^|\/)Dockerfile$/, /^docker-entrypoint\.sh$/, /^Jenkinsfile/,

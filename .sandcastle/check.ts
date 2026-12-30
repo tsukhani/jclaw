@@ -328,6 +328,16 @@ check("a run JUnit itself broke off passes nothing, since the classes after it n
 check("sensitive paths are flagged, ordinary ones are not",
   sensitivePaths([".githooks/pre-push", "app/utils/Filenames.java", "frontend/package.json", "gradle/wrapper/gradle-wrapper.properties", "AGENTS.md", "test/FooTest.java", ".sandcastle/main.ts", "docs/AGENTS.md", "docs/agents/capabilities.md", ".codex/hooks.json", "bin/policy-guard.mjs", "bin/select-tests.test.mjs"]),
   [".githooks/pre-push", "frontend/package.json", "gradle/wrapper/gradle-wrapper.properties", "AGENTS.md", ".sandcastle/main.ts", "docs/agents/capabilities.md", ".codex/hooks.json", "bin/policy-guard.mjs"]);
+// The factory runs this script on the Mac right after a merge, so a story that changed any file it loads waits for a human.
+const loadedBy = (file: string, seen = new Set<string>()): string[] => {
+  if (seen.has(file)) return [];
+  seen.add(file);
+  const imports = [...fs.readFileSync(path.join(REPO_ROOT, file), "utf8").matchAll(/(?:from|import)\s*\(?\s*"(\.[^"]+)"/g)];
+  return [file, ...imports.flatMap(([, to]) => loadedBy(path.join(path.dirname(file), to), seen))];
+};
+const landingScript = loadedBy("bin/main-build.mjs");
+check("the landing script loads files of its own, and every one of them is sensitive",
+  [landingScript.length > 1, landingScript.filter((f) => sensitivePaths([f]).length === 0)], [true, []]);
 check("trust-boundary files and the ordinary files holding permission rules are flagged; other files, a guard's own test and its callers are not",
   trustBoundaryPaths(["app/controllers/RequestPrincipal.java", "app/controllers/AgentAccessGate.java", "app/agents/DangerousActionGate.java",
     "app/channels/SlackAccessPolicy.java", "app/channels/TelegramApprovalCallback.java", "app/channels/TelegramInboundTurn.java",
