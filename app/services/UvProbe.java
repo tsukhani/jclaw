@@ -1,6 +1,7 @@
 package services;
 
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -46,6 +47,20 @@ public final class UvProbe {
 
     public static boolean isAvailable() {
         return current().available();
+    }
+
+    /** What each {@code uv run} JClaw starts for itself gets on top of its environment, where JClaw runs now. */
+    public static Map<String, String> settings() {
+        return settings(UpgradeService.isContainer());
+    }
+
+    /**
+     * {@link #settings()} in a container or not. In one, uv takes no settings from the home folder, which agents may change
+     * (JF-1746). On a machine of its own they are the operator's, such as a package mirror. Never {@code UV_FROZEN}: the
+     * image ships no {@code uv.lock}, and uv then starts nothing.
+     */
+    public static Map<String, String> settings(boolean container) {
+        return container ? Map.of("UV_NO_CONFIG", "1") : Map.of();
     }
 
     public static void setForTest(ProbeResult forced) {

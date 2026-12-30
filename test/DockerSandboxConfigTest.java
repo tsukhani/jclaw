@@ -37,6 +37,17 @@ class DockerSandboxConfigTest extends UnitTest {
         assertTrue(packages.contains("bubblewrap"), "runtime apt packages: " + packages);
     }
 
+    /** JF-1746: curl stops at the first folder with a .curlrc in it, and looks in CURL_HOME before the home folder. */
+    @Test
+    void theImagesCurlTakesItsSettingsFromASystemFolderAndNotTheHomeFolder() throws Exception {
+        var dockerfile = Files.readString(root().resolve("Dockerfile"));
+        var runtime = dockerfile.substring(dockerfile.indexOf("FROM ubuntu:26.04 AS runtime"));
+        assertTrue(runtime.contains("""
+                RUN mkdir -p /etc/jclaw/curl && : > /etc/jclaw/curl/.curlrc
+                ENV CURL_HOME=/etc/jclaw/curl
+                """), "the runtime stage makes the folder and names it");
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void composeShipsTheNarrowSeccompProfileAndLiftsOnlyAppArmor() throws Exception {

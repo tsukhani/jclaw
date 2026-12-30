@@ -3,6 +3,8 @@ import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.UnitTest;
 import services.LocalSidecarDaemon;
+import services.UpgradeService;
+import services.UvProbe;
 import utils.TestJvm;
 
 import java.io.File;
@@ -55,12 +57,21 @@ class SidecarEnvironmentTest extends UnitTest {
             AwaitFixture.await().untilAsserted(() -> assertTrue(envFile.exists(), "the stand-in never wrote its environment"));
 
             var seen = Files.readAllLines(envFile.toPath()).stream()
-                    .filter(l -> l.startsWith("MALLOC_ARENA_MAX=") || l.startsWith("JF1505_CONTROL="))
-                    .toList();
-            assertEquals(List.of("JF1505_CONTROL=kept"), seen);
+                    .filter(l -> l.startsWith("MALLOC_ARENA_MAX=") || l.startsWith("JF1505_CONTROL=") || l.startsWith("UV_NO_CONFIG="))
+                    .sorted().toList();
+            assertEquals(UpgradeService.isContainer() ? List.of("JF1505_CONTROL=kept", "UV_NO_CONFIG=1")
+                    : List.of("JF1505_CONTROL=kept"), seen);
         } finally {
             daemon.stop();
         }
+    }
+
+    /** JF-1746: a package mirror the operator set on their machine still counts, and in a container none is read. */
+    @Test
+    void uvReadsNoUserSettingsInAContainerAndTheOperatorsOnAMachine() {
+        assertEquals(Map.of("UV_NO_CONFIG", "1"), UvProbe.settings(true));
+        assertEquals(Map.of(), UvProbe.settings(false));
+        assertEquals(UvProbe.settings(UpgradeService.isContainer()), UvProbe.settings());
     }
 
     private static int freePort() throws IOException {

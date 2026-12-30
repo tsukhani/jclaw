@@ -86,8 +86,9 @@ public final class SidecarCapabilityProbe {
     private void runProbe() {
         try {
             var sidecarDir = new File(Play.applicationPath, sidecarRelDir);
-            var proc = new ProcessBuilder(command)
-                    .directory(sidecarDir).start();
+            var pb = new ProcessBuilder(command).directory(sidecarDir);
+            pb.environment().putAll(UvProbe.settings());
+            var proc = pb.start();
             // Drain stderr concurrently so a chatty torch/uv import can't fill the pipe and deadlock the
             // stdout read (the classic ProcessBuilder pitfall).
             var errBuf = new StringBuilder();

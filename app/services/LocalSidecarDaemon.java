@@ -351,6 +351,7 @@ public final class LocalSidecarDaemon {
             // from it, and one of two large-turbo transcription rounds ran 14% slower, so a sidecar
             // starts with glibc's default.
             pb.environment().remove("MALLOC_ARENA_MAX");
+            pb.environment().putAll(UvProbe.settings());
             // JCLAW-641: the sidecar's subprocess ceilings derive from the
             // JVM's timeout knob (minus a margin so the sidecar errors
             // before the JVM's socket gives up). Sidecars without the

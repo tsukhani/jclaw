@@ -289,6 +289,11 @@ ENV UV_CACHE_DIR=/app/data/uv-cache \
     UV_PYTHON_INSTALL_DIR=/app/data/uv-python \
     UV_LINK_MODE=copy
 
+# The health check's curl runs as root, and curl reads ~/.curlrc unless it finds one here first. The home folder is
+# open to agents, so it takes this empty one (JF-1746), whichever docker-compose.yml an install has.
+RUN mkdir -p /etc/jclaw/curl && : > /etc/jclaw/curl/.curlrc
+ENV CURL_HOME=/etc/jclaw/curl
+
 # Entrypoint script. Cache hits unless docker-entrypoint.sh changes.
 COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
