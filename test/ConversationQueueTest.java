@@ -1770,7 +1770,10 @@ class ConversationQueueTest extends TransactionalUnitTest {
      * @return the queue WARNs logged for the conversation meanwhile
      */
     private List<String> stopWithANoticeSentTo(long convId, AtomicBoolean flag, Consumer<String> notice) {
-        ConversationQueue.tryAcquireOwnership(convId, "telegram", from("A", "telegram", "mA", false), flag, notice);
+        ConversationQueue.tryAcquireOwnership(convId, "telegram", from("A", "telegram", "mA", false), flag, text -> {
+            notice.accept(text);
+            return true;
+        });
         ConversationQueue.tryAcquire(convId, from("B", "telegram", "mB", false));
         ConversationQueue.tryAcquire(convId, from("C", "telegram", "mC", false));
         return EventLogger.captureMatchingForTest(e -> e.category().equals("queue") && e.level().equals("WARN")
@@ -2053,6 +2056,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
                         } catch (InterruptedException _) {
                             Thread.currentThread().interrupt();
                         }
+                        return true;
                     });
             var a = ConversationQueue.ownerTurn(convId, gen);
             assertEquals(ConversationQueue.OperatorStop.STOPPED,
@@ -2148,7 +2152,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             assertFalse(ConversationQueue.dropWaiting(convId, second.flag), "and it is no longer waiting to be dropped");
             var reply = ConversationQueue.replyTarget(next.getFirst());
             assertNotNull(reply);
-            reply.accept("It is now.");
+            assertTrue(reply.test("It is now."));
             assertEquals(List.of("It is now."), second.replies);
             assertFalse(second.flag.get());
             assertEquals(0, second.ends.get(), "its turn has not ended");

@@ -1147,25 +1147,43 @@ public final class ConversationService {
      * @return {@code true} when a marker was written
      */
     public static boolean appendStopMarkerIfUnanswered(Long conversationId, ConversationTurnStream.Unsaved shown) {
-        return appendStopMarker(conversationId, shown) != null;
+        return appendStopMarker(conversationId, shown, null) != null;
     }
 
     /**
      * {@link #appendStopMarkerIfUnanswered} that returns the marker's id, which an interrupted request is listed with
      * (JF-689); null when none was written.
+     *
+     * @param warning what the marker says when JClaw stops the turn as it goes down (JF-1766), in place of the user's
+     *                stop; null for the user's
      */
-    public static @Nullable Long appendStopMarker(Long conversationId, ConversationTurnStream.Unsaved shown) {
+    public static @Nullable Long appendStopMarker(Long conversationId, ConversationTurnStream.Unsaved shown,
+                                                  @Nullable String warning) {
         return Tx.run(() -> {
             Conversation conversation = Conversation.findById(conversationId);
             if (conversation == null || !isUnanswered(conversation)) return null;
             var kept = ChannelType.WEB.value.equals(conversation.channelType) ? shown : ConversationTurnStream.Unsaved.NONE;
             var reply = kept.reply().stripTrailing();
+            var warned = warning == null ? null : RestartWarning.toModel(warning, shown.openCalls());
+            var bare = warned != null ? warned : STOP_MARKER_CONTENT;
+            var note = warned != null ? warned : STOPPED_REPLY_NOTE;
             var msg = unsaved(MessageRole.ASSISTANT,
-                    reply.isBlank() ? STOP_MARKER_CONTENT : closeOpenFence(reply) + "\n\n" + STOPPED_REPLY_NOTE,
+                    reply.isBlank() ? bare : closeOpenFence(reply) + "\n\n" + note,
                     null, null, null,
                     kept.reasoning().isBlank() ? null : kept.reasoning());
             msg.messageKind = MESSAGE_KIND_STOP_MARKER;
             return append(conversation, msg).id;
+        });
+    }
+
+    /** Append a stop marker that says {@code content}, unless a reply or a marker follows the newest request. */
+    static void appendStopMarker(Long conversationId, String content) {
+        Tx.run(() -> {
+            Conversation conversation = Conversation.findById(conversationId);
+            if (conversation == null || !isUnanswered(conversation)) return;
+            var msg = unsaved(MessageRole.ASSISTANT, content, null, null, null, null);
+            msg.messageKind = MESSAGE_KIND_STOP_MARKER;
+            append(conversation, msg);
         });
     }
 

@@ -58,7 +58,7 @@ class MessageSavedOnceTest extends UnitTest {
         Tx.run(() -> ConversationService.appendUserMessage(Conversation.findById(conversationId), "question"));
 
         assertEquals(ConversationService.MESSAGE_KIND_STOP_MARKER, savedOnce(
-                c -> ConversationService.appendStopMarker(c.id, ConversationTurnStream.Unsaved.NONE)).messageKind);
+                c -> ConversationService.appendStopMarker(c.id, ConversationTurnStream.Unsaved.NONE, null)).messageKind);
     }
 
     @Test

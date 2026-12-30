@@ -1,12 +1,7 @@
 package controllers;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
-import io.swagger.v3.oas.annotations.parameters.RequestBody;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import models.TaskRun;
 import org.jspecify.annotations.Nullable;
@@ -24,11 +19,8 @@ import utils.AppClock;
 import utils.RestartNarrator;
 
 import java.io.IOException;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 import static controllers.AgentAccess.Level.OPEN;
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -42,12 +34,10 @@ import static utils.GsonHolder.GSON;
  * most wants to reboot is usually the moment something is wedged, so a 409 while
  * a stuck task "runs" would lock them out of the one control that clears it.
  * Instead the restart and upgrade preflights report what is in flight and the UI
- * makes the operator confirm against it. The restart alone is gated on the chats
- * still writing a reply (JF-1751): it answers 409 until the request names each of
- * them in {@code confirmedConversationIds}, so one that went live after the
- * confirmation blocks it. That never locks the operator out, since naming the chats
- * goes ahead over them. The Java runtime download stops nothing, so its
- * only 409 for work in flight is its own download.
+ * shows it in the confirmation. Nor is one gated on the chats still writing a reply:
+ * {@link services.RestartWarning} tells each of them as JClaw goes down (JF-1766).
+ * The Java runtime download stops nothing, so its only 409 for work in flight is its
+ * own download.
  */
 @With(AuthCheck.class)
 public class ApiSystemController extends Controller {
@@ -57,7 +47,6 @@ public class ApiSystemController extends Controller {
     static final String TASK_FIRE_REFUSAL = "A scheduled task can't restart JClaw: the restart cuts the task's own "
             + "run off before it finishes, and a run a restart cuts off does not run again. Ask for the restart in a "
             + "conversation instead.";
-    private static final String CONFIRMED_IDS = "confirmedConversationIds";
 
     /**
      * @param available          whether a restart can be performed at all —
@@ -76,10 +65,10 @@ public class ApiSystemController extends Controller {
      * @param activeSubagentRuns subagent runs live in THIS JVM, which a restart
      *                           interrupts
      * @param runningConversations the chats still writing a reply, which a restart
-     *                           cuts off and which the POST must confirm; the
-     *                           requesting conversation is never among them
-     * @param requestingConversation main's own conversation that asks, which never
-     *                           blocks its restart, or null for the operator
+     *                           cuts off and warns; the requesting conversation is
+     *                           never among them
+     * @param requestingConversation main's own conversation that asks, or null for
+     *                           the operator
      * @param aotCacheEnabled    whether the next production start uses the JDK's
      *                           AOT cache (the switch jclaw.sh reads)
      * @param aotCacheStatus     jclaw.sh's line about how the last start used the
@@ -139,9 +128,6 @@ public class ApiSystemController extends Controller {
         ApiResponses.ok("enabled", enabled);
     }
 
-    /** @param confirmedConversationIds the chats still writing a reply that the restart may cut off */
-    public record RestartRequest(@Nullable List<Long> confirmedConversationIds) {}
-
     /**
      * POST /api/system/restart — hand off to the restart helper and ack.
      *
@@ -150,12 +136,9 @@ public class ApiSystemController extends Controller {
      * can reach the browser, then the helper stops it. Main's restart waits
      * for the turn that asked for it to end first, so that turn's reply is saved.
      *
-     * <p>Every other chat still writing a reply must be named in the body's
-     * {@code confirmedConversationIds}, or the answer is 409 listing them in
-     * {@code runningConversations}. Main's restart looks again before it stops JClaw,
-     * since it waits first ({@link RestartService#requestRestart}).
+     * <p>Each other chat still writing a reply is warned in its own chat and cut off
+     * ({@link services.RestartWarning}); none holds the restart back.
      */
-    @RequestBody(content = @Content(schema = @Schema(implementation = RestartRequest.class)))
     @AgentAccess(value = OPEN, reason = "the operator and main only (JF-350): stops and relaunches the instance")
     public static void restart() {
         RequestPrincipal.requireOperatorOrMain(RESTART);
@@ -166,23 +149,12 @@ public class ApiSystemController extends Controller {
             ApiResponses.error(409, ApiResponses.CONFLICT, TASK_FIRE_REFUSAL);
             return;
         }
-        var confirmed = confirmedConversationIds(JsonBodyReader.readJsonBody());
-        if (confirmed == null) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, CONFIRMED_IDS + " must be an array of conversation ids.");
-            return;
-        }
-        var live = RestartService.liveChats(askingConversationId);
-        var unconfirmed = live.stream().filter(chat -> !confirmed.contains(chat.id())).toList();
-        if (!unconfirmed.isEmpty()) {
-            ApiResponses.error(409, ApiResponses.CONFLICT, unconfirmedRefusal(unconfirmed), "runningConversations", live);
-            return;
-        }
         // The success render stays OUT of the try. Play signals results by
         // throwing, and RenderJson is a RuntimeException — inside the try below
         // the catch-all would swallow its own 202 and answer 500 instead.
         RestartService.Plan plan;
         try {
-            plan = RestartService.requestRestart(caller == null ? null : caller.name, askingConversationId, confirmed);
+            plan = RestartService.requestRestart(caller == null ? null : caller.name, askingConversationId);
         } catch (IllegalStateException e) {
             // No jclaw.sh, a hand-off already under way, or a test without the stub: the app is
             // still up, so this is a plain refusal rather than a half-completed reboot.
@@ -199,31 +171,6 @@ public class ApiSystemController extends Controller {
                 "backendOnly", plan.backendOnly(),
                 "mayRebuild", plan.mayRebuild(),
                 "note", plan.restartNote(caller != null));
-    }
-
-    /** Settings shows this as it is, so it names the chats and no field of the request. */
-    private static String unconfirmedRefusal(List<RestartService.LiveChat> chats) {
-        var names = chats.stream().map(chat -> chat.name() == null ? "an untitled chat" : "\"" + chat.name() + "\"")
-                .collect(Collectors.joining(", "));
-        return "JClaw was not restarted. Still writing a reply, which a restart would cut off: " + names
-                + ". Wait until that is done, or confirm restarting over it.";
-    }
-
-    /** The ids the body confirms: none for a missing or empty body, null when the field is not an array of ids. */
-    private static @Nullable Set<Long> confirmedConversationIds(@Nullable JsonObject body) {
-        if (body == null || !body.has(CONFIRMED_IDS)) return Set.of();
-        if (!(body.get(CONFIRMED_IDS) instanceof JsonArray array)) return null;
-        var ids = new HashSet<Long>();
-        for (JsonElement element : array) {
-            if (!(element instanceof JsonPrimitive primitive) || !primitive.isNumber()) return null;
-            try {
-                // A fraction or an exponent is no id.
-                ids.add(Long.parseLong(primitive.getAsString()));
-            } catch (NumberFormatException _) {
-                return null;
-            }
-        }
-        return ids;
     }
 
     /**

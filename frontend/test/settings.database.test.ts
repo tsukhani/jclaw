@@ -45,6 +45,8 @@ let posts: Array<{ url: string, body: unknown }> = []
 /** What POST /backups answers: the new backup and its write check (JF-311). */
 let backupAnswer: Record<string, unknown>
 let mayRebuild = false
+/** What GET /api/system/restart lists; null has it fail, as a damaged database can. */
+let liveChats: Array<Record<string, unknown>> | null = []
 const passedBackup = {
   id: 'jclaw-20260909T140000Z.zip',
   bytes: 62_000_000,
@@ -111,6 +113,14 @@ const repairManifest = {
 }
 
 registerEndpoint('/api/system/database', { method: 'GET', handler: () => status })
+registerEndpoint('/api/system/restart', {
+  method: 'GET',
+  handler: (event) => {
+    if (liveChats) return { runningTasks: 0, activeSubagentRuns: 0, runningConversations: liveChats }
+    setResponseStatus(event, 500)
+    return { status: 'error', code: 'internal_error', message: 'the database does not answer' }
+  },
+})
 // The growth table has its own file (settings.database-growth.test.ts); here it only needs an answer.
 registerEndpoint('/api/system/database/growth', {
   method: 'GET',
@@ -169,8 +179,12 @@ beforeEach(() => {
   status = healthy()
   backupAnswer = passedBackup
   mayRebuild = false
+  liveChats = []
   document.body.innerHTML = ''
 })
+
+const INTERRUPTION = '1 chat is still writing a reply: Trip plans (Web). The reply stops, and the chat is told to send '
+  + 'its message again. No task or subagent runs are currently active.'
 
 describe('Settings → Database', () => {
   it('sits in the System group immediately before Maintenance', () => {
@@ -277,6 +291,31 @@ describe('Settings → Database', () => {
     await until(() => posts.length > 0 && c.text().includes('Waiting for the backend to stop'))
     expect(posts).toEqual([{ url: '/api/system/database/restore?id=jclaw-20260908T120000Z.zip', body: {} }])
     expect(c.text()).toContain('Waiting for the backend to stop')
+  })
+
+  it.each([
+    ['restore', 'db-restore-jclaw-20260908T120000Z.zip'],
+    ['repair', 'db-repair'],
+  ])('names the chats a %s cuts off', async (_op, button) => {
+    liveChats = [{ id: 41, name: 'Trip plans', channel: 'web', runningSince: null }]
+    const c = await mount()
+    await c.find(`[data-testid="${button}"]`).trigger('click')
+    await until(() => dialogText() !== '')
+
+    expect(dialogText()).toContain(INTERRUPTION)
+    // An open dialog outlives its test, and the next one would read it.
+    dialogButton('Cancel')!.click()
+    await until(() => dialogText() === '')
+  })
+
+  it('still offers a repair when JClaw cannot say which chats it cuts off', async () => {
+    liveChats = null
+    const c = await mount()
+    await c.find('[data-testid="db-repair"]').trigger('click')
+    await until(() => dialogButton('Repair') !== null)
+
+    expect(dialogText()).toContain('then shows the per-table result.')
+    expect(dialogText()).not.toContain('still writing a reply')
   })
 
   it('disables restore and repair with the reason when the install is not managed by jclaw.sh', async () => {
@@ -488,9 +527,11 @@ describe('Settings → Database — the credentials\' old copies (JCLAW-1455)', 
     const c = await mount()
     expect(c.find('[data-testid="db-compaction-reason"]').text()).toContain('still holds the plaintext')
 
+    liveChats = [{ id: 41, name: 'Trip plans', channel: 'web', runningSince: null }]
     await c.find('[data-testid="db-compact"]').trigger('click')
     await until(() => dialogText().includes('row for row'))
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('row for row')
+    expect(dialogText()).toContain(INTERRUPTION)
     dialogButton('Compact')!.click()
     await until(() => posts.length > 0 && c.text().includes('Waiting for the backend to stop'))
     expect(posts).toEqual([{ url: '/api/system/database/compact', body: {} }])

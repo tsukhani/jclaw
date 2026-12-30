@@ -661,8 +661,9 @@ class ChannelReplyOrderTest extends UnitTest {
             end("cancel");
         }
 
-        @Override public void stop(@Nullable String notice) {
+        @Override public boolean stop(@Nullable String notice) {
             end("stop " + notice);
+            return notice != null;
         }
 
         @Override public void toolProgress(@Nullable String toolName) {
@@ -730,8 +731,8 @@ class ChannelReplyOrderTest extends UnitTest {
             // no assistant thread here
         }
 
-        @Override public void postFallback(String channelId, String text, @Nullable String threadTs) {
-            // the reply's text plays no part in the order
+        @Override public boolean postFallback(String channelId, String text, @Nullable String threadTs) {
+            return true;
         }
 
         @Override public String postMessage(String channelId, String text, @Nullable String threadTs) {

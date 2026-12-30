@@ -90,10 +90,10 @@ async function toggleAotCache() {
       Restart
     </h2>
     <p class="text-xs text-fg-muted">
-      Stops this instance and starts it again via <code>jclaw.sh restart</code>. Chats still
-      writing a reply are listed in the confirmation, and the restart goes ahead only over the
-      chats you confirm there. Running task runs and active subagent runs are interrupted. This
-      page reconnects on its own once the backend answers again.
+      Stops this instance and starts it again via <code>jclaw.sh restart</code>. The confirmation
+      lists the chats still writing a reply. Each one is told in its chat that JClaw is restarting,
+      and has to send its message again. Running task runs and active subagent runs are
+      interrupted. This page reconnects on its own once the backend answers again.
     </p>
 
     <div class="bg-surface-elevated border border-border">

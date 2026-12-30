@@ -6,6 +6,7 @@
 import { formatDateTime } from '~/utils/schedule'
 import { ArrowDownTrayIcon, ArrowPathIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import { formatSize } from '~/utils/format'
+import { currentInterruptions } from '~/composables/useRestartAndReconnect'
 import SettingsDatabaseGrowth from './SettingsDatabaseGrowth.vue'
 import SettingsSearchIndexLine from './SettingsSearchIndexLine.vue'
 
@@ -200,7 +201,8 @@ async function restoreBackup(b: BackupInfo) {
   const ok = await confirm({
     title: 'Restore this backup',
     message: `Replace the database with the backup from ${when(b.createdAt)} (${b.id}). Everything written since then is lost. `
-      + 'The current file and graph are kept as jclaw.mv.db.pre-restore and memory-graph.pre-restore until the next backup. JClaw restarts; this page reconnects on its own.',
+      + 'The current file and graph are kept as jclaw.mv.db.pre-restore and memory-graph.pre-restore until the next backup. '
+      + `JClaw restarts; this page reconnects on its own.${await currentInterruptions()}`,
     confirmText: 'Restore',
     variant: 'danger',
   })
@@ -216,7 +218,7 @@ async function restoreUpload(event: Event) {
   const ok = await confirm({
     title: 'Restore from file',
     message: `Replace the database with ${file.name} (${formatSize(file.size)}). The file is checked before anything changes; `
-      + 'everything written since that backup is lost. JClaw restarts; this page reconnects on its own.',
+      + `everything written since that backup is lost. JClaw restarts; this page reconnects on its own.${await currentInterruptions()}`,
     confirmText: 'Restore',
     variant: 'danger',
   })
@@ -232,7 +234,7 @@ async function repair() {
     title: 'Repair the database',
     message: 'Rebuilds the database from whatever H2\'s recovery tool can still read. Rows on pages it cannot read are lost; '
       + 'the damaged file is kept aside until you clean it up. Back up first if the database still answers. '
-      + 'JClaw restarts; this page reconnects on its own and then shows the per-table result.',
+      + `JClaw restarts; this page reconnects on its own and then shows the per-table result.${await currentInterruptions()}`,
     confirmText: 'Repair',
     variant: 'danger',
   })
@@ -338,7 +340,8 @@ async function compact() {
   const ok = await confirm({
     title: 'Compact the database',
     message: `Rewrites the data file with only its live data${gained}. `
-      + 'The file is replaced only once the copy matches it row for row. JClaw restarts; this page reconnects on its own.',
+      + 'The file is replaced only once the copy matches it row for row. '
+      + `JClaw restarts; this page reconnects on its own.${await currentInterruptions()}`,
     confirmText: 'Compact',
   })
   if (!ok) return

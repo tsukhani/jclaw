@@ -80,7 +80,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
         /** Set (or clear, with "") the assistant-thread "is typing…" status line. */
         void setStatus(String channelId, @Nullable String threadTs, String status);
         /** Off-thread fallback: post the reply once (text is mrkdwn-formatted by the sender). */
-        void postFallback(String channelId, String text, @Nullable String threadTs);
+        boolean postFallback(String channelId, String text, @Nullable String threadTs);
         /** JCLAW-346: post the draft-preview placeholder; return its ts, or null. */
         @Nullable String postMessage(String channelId, String text, @Nullable String threadTs);
         /** JCLAW-346: edit a message's text (chat.update); return true on success. */
@@ -106,8 +106,8 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
             @Override public void setStatus(String c, @Nullable String th, String s) {
                 SlackChannel.setAssistantStatus(c, th, s, botToken);
             }
-            @Override public void postFallback(String c, String text, @Nullable String th) {
-                SlackChannel.sendMessage(c, text, th, botToken);
+            @Override public boolean postFallback(String c, String text, @Nullable String th) {
+                return SlackChannel.sendMessage(c, text, th, botToken);
             }
             @Override public @Nullable String postMessage(String c, String text, @Nullable String th) {
                 return SlackChannel.postText(c, text, th, botToken);
@@ -222,10 +222,10 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
      *  error's notice replaces it: left alone, "Working…" would stay in the channel for good. When that edit fails,
      *  the notice is posted as above. */
     @Override
-    public void stop(@Nullable String notice) {
+    public boolean stop(@Nullable String notice) {
         lock.lock();
         try {
-            if (turnStopped || finished) return;
+            if (turnStopped || finished) return false;
             turnStopped = true;
             clearStatus();
             if (nativeMode && streamTs != null) {
@@ -233,10 +233,10 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
             } else if (draftShowsOnlyToolProgress()
                     && slacker.editMessage(channelId, Objects.requireNonNull(draftTs),
                             notice != null ? notice : STOPPED_TEXT)) {
-                return;
+                return notice != null;
             }
             // A rate-limited edit leaves the draft as it was: the notice still goes in the thread.
-            if (notice != null) slacker.postFallback(channelId, notice, threadTs);
+            return notice != null && slacker.postFallback(channelId, notice, threadTs);
         } finally {
             lock.unlock();
         }

@@ -765,6 +765,22 @@ class ConversationTurnStreamTest extends UnitTest {
     }
 
     @Test
+    void aStopReadsTheRoundUnderWayUntilTheTurnsOwnCommitSavesIt() {
+        long conversation = conversation();
+        long generation = generation();
+        var broadcast = TurnBroadcast.owning(conversation, generation);
+
+        ConversationTurnStream.roundStarted(conversation, generation - 1, List.of("send_email"));
+        assertEquals(ConversationTurnStream.Unsaved.NONE, broadcast.unsaved(), "another turn's round is not this one's");
+        ConversationTurnStream.roundStarted(conversation, generation, List.of("send_email"));
+        assertEquals(new ConversationTurnStream.Unsaved("", "", List.of("send_email")), broadcast.unsaved());
+        ConversationTurnStream.turnCommitted(conversation, generation);
+        assertEquals(ConversationTurnStream.Unsaved.NONE, broadcast.unsaved());
+
+        broadcast.complete("Sent");
+    }
+
+    @Test
     void aStopOfAnotherGenerationReadsNothingAndHoldsNothing() {
         long conversation = conversation();
         var sink = new RecordingSink();

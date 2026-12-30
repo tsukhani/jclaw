@@ -660,9 +660,9 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      * target and topic thread, as {@link #errorFallback}'s reply goes. The partial placeholder stays as it was.
      */
     @Override
-    public void stop(@Nullable String notice) {
-        if (!quiesce() || notice == null) return;
-        TelegramChannel.forToken(botToken).sendTurn(chatId, notice, agent, replyToMessageId, messageThreadId);
+    public boolean stop(@Nullable String notice) {
+        if (!quiesce() || notice == null) return false;
+        return TelegramChannel.forToken(botToken).sendTurn(chatId, notice, agent, replyToMessageId, messageThreadId);
     }
 
     /** JF-1399: {@link #cancel}, then the reply's message deleted, whatever it showed, and nothing sent. */

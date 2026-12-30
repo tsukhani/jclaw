@@ -110,7 +110,7 @@ class SlackThreadedReplyTest extends UnitTest {
 
         var target = ConversationQueue.replyTarget(message);
         assertNotNull(target);
-        target.accept("The answer.");
+        assertTrue(target.test("The answer."));
 
         assertEquals("1700.000200", posts().getFirst().get("thread_ts"), "calls=" + calls);
     }

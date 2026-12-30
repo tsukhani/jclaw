@@ -4,7 +4,7 @@
  * narrating jclaw.sh's phases from GET /api/system/restart/progress while it does.
  */
 
-/** A chat still writing a reply, which a restart cuts off unless it is confirmed. */
+/** A chat still writing a reply, which a restart cuts off and warns in the chat itself. */
 export interface RestartLiveChat {
   id: number
   name: string | null
@@ -33,11 +33,24 @@ export function interruptionSummary(p: RestartPreflight): string {
   return chatSummary(p.runningConversations) + runSummary(p)
 }
 
+/** {@link interruptionSummary} as it stands now, for the other dialogs that stop JClaw; empty when JClaw cannot say. */
+export async function currentInterruptions(): Promise<string> {
+  try {
+    return ` ${interruptionSummary(await $fetch<RestartPreflight>('/api/system/restart', { retry: 0, timeout: 4000 }))}`
+  }
+  catch {
+    // A database that needs repair may not list its chats, which must not keep the operator from repairing it.
+    return ''
+  }
+}
+
 function chatSummary(chats: RestartLiveChat[]): string {
-  const n = chats.length
-  if (n === 0) return ''
+  if (chats.length === 0) return ''
   const list = chats.map(c => `${c.name ?? 'Untitled chat'} (${channelName(c.channel)})`).join(', ')
-  return `Restarting cuts off the reply still being written in ${n} chat${n === 1 ? '' : 's'}: ${list}. `
+  return chats.length === 1
+    ? `1 chat is still writing a reply: ${list}. The reply stops, and the chat is told to send its message again. `
+    : `${chats.length} chats are still writing a reply: ${list}. The replies stop, and each chat is told to send its `
+      + 'message again. '
 }
 
 function runSummary(p: RestartPreflight): string {
@@ -126,14 +139,10 @@ export function useRestartAndReconnect() {
   }
 
   /** POST the restart, then follow it; the caller has already confirmed against `p`. */
-  async function restart(p: Pick<RestartPreflight, 'mayRebuild' | 'runningConversations'>) {
+  async function restart(p: Pick<RestartPreflight, 'mayRebuild'>) {
     steps.value = []
     phase.value = 'requesting'
-    // Names the chats the operator confirmed over, so one that went live since makes the server refuse.
-    const res = await mutate('/api/system/restart', {
-      method: 'POST',
-      body: { confirmedConversationIds: p.runningConversations.map(c => c.id) },
-    })
+    const res = await mutate('/api/system/restart', { method: 'POST' })
     if (!res) {
       phase.value = 'idle'
       // The backend names the reason it refused; the generic line only stands in

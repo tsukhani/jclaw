@@ -6,6 +6,7 @@ import channels.Channel;
 import channels.ChannelRegistry;
 import channels.TelegramChannel;
 import models.Agent;
+import models.ChannelType;
 import models.Conversation;
 import models.Message;
 import models.MessageRole;
@@ -23,12 +24,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
- * What a restart owes the channel conversations the previous process left (JCLAW-1521). Slack,
+ * What a restart owes the conversations the previous process left (JCLAW-1521). Slack,
  * Telegram and WhatsApp acknowledge a message before JClaw stores it and never send it again, so a
  * turn the restart cut off gets {@link #INTERRUPT_NOTE} on its channel, not a re-run that could
- * repeat what it already did, and each stored message that never started is queued again. The
+ * repeat what it already did, and each stored message that never started is queued again. A web
+ * chat gets the note as a message in it, and only after a stop that could not warn it; a turn
+ * {@link RestartWarning} warned gets none, since its chat already says so (JF-1766). The
  * conversation that asked for the restart gets a notice beginning {@link #RESTART_BACK_NOTE} in its
  * place, on any channel (JF-354): resending would restart JClaw again. The boot holds that conversation
  * ({@link #holdAsker}) until
@@ -50,6 +54,10 @@ public final class InboundRecoverySweep {
     public static final Duration NOTE_LOOKBACK = Duration.ofHours(1);
 
     private static final String CATEGORY = "queue";
+
+    /** The channels whose cut-off turns get the note: those a person reads the conversation on. */
+    private static final Set<String> NOTED_CHANNELS = Stream.concat(ConversationQueue.EXTERNAL_CHANNELS.stream(),
+            Stream.of(ChannelType.WEB.value)).collect(Collectors.toUnmodifiableSet());
 
     public record Outcome(int requeued, int notified) {}
 
@@ -245,7 +253,7 @@ public final class InboundRecoverySweep {
 
     /**
      * What a held asker the notice did not reach gets instead, as any other conversation the restart cut off does:
-     * the interrupt note on a channel turn left unanswered, and on its placeholder whatever the turn's state.
+     * the interrupt note on a turn left unanswered, and on its placeholder whatever the turn's state.
      */
     public static void noteInstead(HeldAsker asker) {
         var conversationId = asker.conversationId();
@@ -254,7 +262,7 @@ public final class InboundRecoverySweep {
             delivery = Tx.run(() -> {
                 Conversation conversation = Conversation.findById(conversationId);
                 if (conversation == null || conversation.peerId == null || conversation.parentConversation != null
-                        || !ConversationQueue.EXTERNAL_CHANNELS.contains(conversation.channelType)) return null;
+                        || !NOTED_CHANNELS.contains(conversation.channelType)) return null;
                 return closeInterrupted(conversationId, asker.since(), asker.cutoff());
             });
         } catch (RuntimeException e) {
@@ -307,20 +315,25 @@ public final class InboundRecoverySweep {
 
     private static int noteInterruptedTurns(Instant cutoff, @Nullable Instant stoppedAt, Set<Long> placeholderEdited,
                                             @Nullable Long heldAsker) {
+        // Read whatever the rest finds: it speaks of the last stop alone.
+        var channels = RestartWarning.takeWebChatsWarned() ? ConversationQueue.EXTERNAL_CHANNELS : NOTED_CHANNELS;
         if (stoppedAt == null) return 0;
         var since = stoppedAt.minus(NOTE_LOOKBACK);
         // A subagent child carries its parent's channel and peer, or no peer: the user hears once, from the parent.
+        // An app's conversation is read by its code, which asks again itself, and a voice one ends with its session.
+        // A side (/side) shows it ended without a reply, and would offer the note to its parent as its answer.
         List<Long> candidates = Tx.run(() -> JPA.em().createQuery(
                         "SELECT DISTINCT m.conversation.id FROM Message m WHERE m.role = :user"
                                 + " AND m.createdAt >= :since AND m.createdAt < :cutoff"
                                 + " AND m.conversation.channelType IN :channels"
-                                + " AND m.conversation.parentConversation IS NULL AND m.conversation.peerId IS NOT NULL"
+                                + " AND " + ConversationService.topLevel("m.conversation")
+                                + " AND m.conversation.peerId IS NOT NULL AND m.conversation.sideOfId IS NULL"
                                 + " AND NOT EXISTS (SELECT n.id FROM Message n WHERE n.conversation = m.conversation"
                                 + " AND n.role = :user AND n.createdAt >= :cutoff)", Long.class)
                 .setParameter("user", MessageRole.USER.value)
                 .setParameter("since", since)
                 .setParameter("cutoff", cutoff)
-                .setParameter("channels", ConversationQueue.EXTERNAL_CHANNELS)
+                .setParameter("channels", channels)
                 .getResultList());
         int notified = 0;
         for (var conversationId : candidates) {
@@ -350,6 +363,7 @@ public final class InboundRecoverySweep {
         if (conversation == null || !sentInWindow(conversation, since, cutoff)
                 || !ConversationService.isUnanswered(conversation)) return null;
         ConversationService.appendAssistantMessage(conversation, INTERRUPT_NOTE, null);
+        ConversationTurnStream.rowsSaved(conversationId);
         return deliveryOf(conversation);
     }
 

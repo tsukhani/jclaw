@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -479,7 +480,10 @@ public class AgentRunner {
         var queueMsg = new ConversationQueue.QueuedMessage(userMessage, conversation.channelType, conversation.peerId,
                 agent, false, attachments == null ? List.of() : attachments, null, conversation);
         long generation = ConversationQueue.tryAcquireOwnership(conversation.id, conversation.channelType, queueMsg,
-                turnCancel, reply, conversation.alwaysInterrupt);
+                turnCancel, reply == null ? null : text -> {
+                    reply.accept(text);
+                    return true;
+                }, conversation.alwaysInterrupt);
         if (generation < 0) {
             var answer = generation == ConversationQueue.QUEUE_FULL ? QUEUE_FULL_RESPONSE : QUEUED_MESSAGE_RESPONSE;
             if (reply != null) reply.accept(answer);
@@ -642,7 +646,7 @@ public class AgentRunner {
     @SuppressWarnings("java:S107") // the turn's inputs, its ownership, where a stop and its end go, and its stream
     private static RunResult runUnread(Agent agent, Conversation conversation, String userMessage,
                                        @Nullable List<AttachmentService.Input> attachments, TurnOwnership ownership,
-                                       @Nullable Consumer<String> stopNotice, @Nullable Consumer<String> reply,
+                                       @Nullable Predicate<String> stopNotice, @Nullable Consumer<String> reply,
                                        StreamingCallbacks cb) {
         var sendFailure = new AtomicReference<@Nullable RuntimeException>();
         Consumer<TurnOutcome> send = reply == null ? null : outcome -> {
@@ -1339,7 +1343,7 @@ public class AgentRunner {
     public static TurnOutcome runStreamingOnCallerThread(Agent agent, Conversation conversation, String userMessage,
                                                          @Nullable List<AttachmentService.Input> attachments,
                                                          TurnOwnership ownership, StreamingCallbacks cb,
-                                                         boolean reader, @Nullable Consumer<String> stopNotice) {
+                                                         boolean reader, @Nullable Predicate<String> stopNotice) {
         return StreamingAgentRunner.runOnCallerThread(new StreamingAgentRunner.TurnRequest(agent, conversation.id,
                 conversation.channelType, conversation.peerId, userMessage, attachments, ownership, cb, null, null,
                 stopNotice, null, reader));
@@ -1580,8 +1584,8 @@ public class AgentRunner {
      * or a Telegram conversation with no enabled binding) drops the dispatch,
      * matching the prior null-branch behavior.
      */
-    public static void dispatchToChannel(Agent agent, String channelType, @Nullable String peerId, String text) {
-        ChannelInboundDispatcher.dispatchToChannel(agent, channelType, peerId, text);
+    public static boolean dispatchToChannel(Agent agent, String channelType, @Nullable String peerId, String text) {
+        return ChannelInboundDispatcher.dispatchToChannel(agent, channelType, peerId, text);
     }
 
     /**
@@ -1597,9 +1601,9 @@ public class AgentRunner {
      * {@link #dispatchToChannel} into {@code thread}, the one a waiting Slack message was sent in (JF-1403); the channel's
      * own flow, or any other channel, as {@link #dispatchToChannel}.
      */
-    public static void dispatchToChannel(Agent agent, String channelType, @Nullable String peerId,
-                                         @Nullable String thread, String text) {
-        ChannelInboundDispatcher.dispatchToChannel(agent, channelType, peerId, thread, text);
+    public static boolean dispatchToChannel(Agent agent, String channelType, @Nullable String peerId,
+                                            @Nullable String thread, String text) {
+        return ChannelInboundDispatcher.dispatchToChannel(agent, channelType, peerId, thread, text);
     }
 
     /** {@link #dispatchReplyToChannel} into {@code thread}, as {@link #dispatchToChannel(Agent, String, String, String, String)}. */

@@ -11,6 +11,7 @@ import services.ConversationService;
 import services.ConversationTurnStream;
 import services.EventLogger;
 import services.FetchSidecarManager;
+import services.RestartWarning;
 import services.StealthSidecarManager;
 import services.SystemEvents;
 import services.TailscaleFunnel;
@@ -45,8 +46,10 @@ import java.util.concurrent.TimeUnit;
  * close — the pool is open throughout, though H2's own exit hook may already have
  * closed the database under it (see conf/application.conf). Teardown still avoids the database:
  * a component that needs a connection has no useful recovery when it cannot get
- * one, and the one observed failure here was a shutdown-time config read. Two writes
- * are the exceptions, each in a transaction of its own and only logging a failure: the
+ * one, and the one observed failure here was a shutdown-time config read. Three writes
+ * are the exceptions, each in a transaction of its own and only logging a failure: first,
+ * before any component stops, the warning each chat still writing a reply is left with
+ * ({@link RestartWarning#asJClawStops}, JF-1766), which needs the channels up; then the
  * event-log flush ({@link EventLogger#writeShutdownBatch}), and, once every component has
  * stopped in time, the message-count seal ({@link ConversationService#sealMessageCounts()}),
  * one attempt to mark the counts settled so the next boot skips its recount (JF-1087).
@@ -105,6 +108,8 @@ public class ShutdownJob extends Job<Void> {
         // so the shutdown logging below would otherwise trip a batched DB flush
         // into a doomed "begin transaction failed" WARN.
         EventLogger.markShuttingDown();
+        // Ahead of the fan-out, which stops the channels the warnings go out on. It ends within its own 5 s.
+        RestartWarning.asJClawStops();
         var components = List.of(
                 new Component("db-scheduler", DbSchedulerBootstrapJob::shutdownGracefully),
                 new Component("playwright-browser", PlaywrightBrowserTool::closeAllSessions),

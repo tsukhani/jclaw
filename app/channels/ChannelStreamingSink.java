@@ -41,8 +41,10 @@ public interface ChannelStreamingSink {
      * A stop ended the turn (JF-197b): quiesce as {@link #cancel} does, leaving the partial reply as the person saw it,
      * then send {@code notice}, when there is one, where the reply would have gone. Nothing else follows: no final
      * edit, no generated media, no later token. A sink that already delivered the reply sends nothing.
+     *
+     * @return whether the channel took {@code notice}
      */
-    void stop(@Nullable String notice);
+    boolean stop(@Nullable String notice);
 
     /**
      * A newer message of the same person's stopped the turn (JF-1399): quiesce as {@link #stop} does, take back the

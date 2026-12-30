@@ -105,10 +105,10 @@ public final class WhatsAppStreamingSink implements ChannelStreamingSink {
 
     /** JF-197b: WhatsApp streamed nothing, so the person gets {@code notice} alone, when there is one. */
     @Override
-    public void stop(@Nullable String notice) {
-        if (!sealed.compareAndSet(false, true) || notice == null || channel == null) return;
+    public boolean stop(@Nullable String notice) {
+        if (!sealed.compareAndSet(false, true) || notice == null || channel == null) return false;
         awaitTypingCue();
-        channel.sendText(peerId, notice, agent);
+        return channel.sendText(peerId, notice, agent).ok();
     }
 
     private String agentName() {

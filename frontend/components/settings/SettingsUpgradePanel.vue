@@ -129,6 +129,7 @@ async function handleUpgrade() {
     message: `Version ${p.latestVersion} will be downloaded and verified while this instance keeps `
       + 'running, then installed and restarted. Your data, workspace, credentials and installed '
       + `apps are preserved, and the database is backed up first. ${interruptionSummary(p)} `
+      + 'A chat still writing a reply at that point is told to send its message again. '
       + 'If the new version fails to start, it is rolled back automatically.',
     confirmText: 'Upgrade',
     variant: 'danger',

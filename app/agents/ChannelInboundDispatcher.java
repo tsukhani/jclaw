@@ -360,18 +360,19 @@ final class ChannelInboundDispatcher {
      * or a Telegram conversation with no enabled binding) drops the dispatch,
      * matching the prior null-branch behavior.
      */
-    static void dispatchToChannel(Agent agent, String channelType, @Nullable String peerId, String text) {
-        if (peerId == null || text == null) return;
+    static boolean dispatchToChannel(Agent agent, String channelType, @Nullable String peerId, String text) {
+        if (peerId == null || text == null) return false;
         try {
             var channel = Tx.run(() ->
                     ChannelRegistry.forChannel(channelType, agent, peerId));
             if (channel == null) {
                 if (ChannelType.TELEGRAM == ChannelType.fromValue(channelType)) warnNoTelegramBinding(agent, peerId);
-                return;
+                return false;
             }
-            channel.sendText(peerId, text, agent);
+            return channel.sendText(peerId, text, agent).ok();
         } catch (Exception e) {
             failedToDispatch(channelType, peerId, e);
+            return false;
         }
     }
 
@@ -380,18 +381,18 @@ final class ChannelInboundDispatcher {
      * stop's notice, goes to the thread it was sent in, since one conversation holds every thread of its channel. The
      * channel's own flow ({@code ""}), or any other channel, goes as {@link #dispatchToChannel}.
      */
-    static void dispatchToChannel(Agent agent, String channelType, @Nullable String peerId, @Nullable String thread,
-                                  String text) {
+    static boolean dispatchToChannel(Agent agent, String channelType, @Nullable String peerId, @Nullable String thread,
+                                     String text) {
         if (!inSlackThread(channelType, thread) || peerId == null || text == null) {
-            dispatchToChannel(agent, channelType, peerId, text);
-            return;
+            return dispatchToChannel(agent, channelType, peerId, text);
         }
         try {
             var binding = Tx.run(() -> SlackBinding.findByAgentOrAncestor(agent));
-            if (binding == null || !binding.enabled || binding.botToken == null) return;
-            SlackChannel.sendMessage(peerId, text, thread, binding.botToken);
+            return binding != null && binding.enabled && binding.botToken != null
+                    && SlackChannel.sendMessage(peerId, text, thread, binding.botToken);
         } catch (Exception e) {
             failedToDispatch(channelType, peerId, e);
+            return false;
         }
     }
 

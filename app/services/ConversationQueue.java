@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -365,8 +366,11 @@ public class ConversationQueue {
         long ownerTurn;
         /** The owner the last {@link #stop} ended, for a run of it that has yet to read its flag ({@link #ownerCancel}). */
         @Nullable StoppedOwner lastStopped;
-        /** Where the owner's reply goes, so a stop sends its notice there itself (JF-197b); null when it cannot. */
-        @Nullable Consumer<String> ownerNotice;
+        /**
+         * Where the owner's reply goes, so a stop sends its notice there itself (JF-197b), answering whether it went
+         * out; null when it cannot.
+         */
+        @Nullable Predicate<String> ownerNotice;
         /**
          * The member whose message the running turn answers (JF-237); null when none is recorded, or when a batch
          * on a channel holds more than one member's.
@@ -405,6 +409,8 @@ public class ConversationQueue {
         boolean ownerReplySaved;
         /** The stopped generation whose written request is owed its stop marker; 0 when none. */
         long markerOwedTo;
+        /** What that marker says when a restart's stop owes it ({@link #stopForRestart}); null for a person's stop. */
+        @Nullable String markerOwedWarning;
         /** What the last {@link #stop} still owes before the conversation it left owned by no turn is handed on. */
         int holds;
         /** Whether a restart waits for the running turn: its end holds the conversation ({@link #holdAtTurnEnd}). */
@@ -619,12 +625,12 @@ public class ConversationQueue {
      */
     public static long tryAcquireOwnership(Long conversationId, String conversationChannel, QueuedMessage message,
                                            @Nullable AtomicBoolean ownerCancel,
-                                           @Nullable Consumer<String> ownerNotice) {
+                                           @Nullable Predicate<String> ownerNotice) {
         return tryAcquireOwnership(conversationId, conversationChannel, message, ownerCancel, ownerNotice, false);
     }
 
     /**
-     * {@link #tryAcquireOwnership(Long, String, QueuedMessage, AtomicBoolean, Consumer)} under the conversation's
+     * {@link #tryAcquireOwnership(Long, String, QueuedMessage, AtomicBoolean, Predicate)} under the conversation's
      * Always interrupt (JF-689): an operator's Chat send that finds a turn running goes to the front of the line and
      * stops that turn, as Send now does, so it runs next and the stopped request is listed as interrupted for it. It
      * never waits, so the limit does not refuse it.
@@ -634,13 +640,13 @@ public class ConversationQueue {
      */
     public static long tryAcquireOwnership(Long conversationId, String conversationChannel, QueuedMessage message,
                                            @Nullable AtomicBoolean ownerCancel,
-                                           @Nullable Consumer<String> ownerNotice, boolean alwaysInterrupt) {
+                                           @Nullable Predicate<String> ownerNotice, boolean alwaysInterrupt) {
         return tryAcquireOwnership(conversationId, conversationChannel, message, ownerCancel, ownerNotice,
                 alwaysInterrupt, false);
     }
 
     /**
-     * {@link #tryAcquireOwnership(Long, String, QueuedMessage, AtomicBoolean, Consumer, boolean)} that, given
+     * {@link #tryAcquireOwnership(Long, String, QueuedMessage, AtomicBoolean, Predicate, boolean)} that, given
      * {@code ownTurnInterrupts}, also lets a message stop a running turn that answers its own sender (JF-1399): it goes
      * to the front of the line and stops that turn as its sender's {@code /stop} would, the reply left as it stood and
      * the stop's notice sent, so it runs next. A message from anyone else, or one with no sender, waits as before, so
@@ -652,7 +658,7 @@ public class ConversationQueue {
     @SuppressWarnings("java:S107") // the overload's surface plus the one switch this adds
     public static long tryAcquireOwnership(Long conversationId, String conversationChannel, QueuedMessage message,
                                            @Nullable AtomicBoolean ownerCancel,
-                                           @Nullable Consumer<String> ownerNotice, boolean alwaysInterrupt,
+                                           @Nullable Predicate<String> ownerNotice, boolean alwaysInterrupt,
                                            boolean ownTurnInterrupts) {
         boolean refusedWhenFull = refusedWhenFull(conversationChannel, message);
         boolean interrupts = alwaysInterrupt && refusedWhenFull;
@@ -664,7 +670,7 @@ public class ConversationQueue {
         // log below — never hold the ingress lock across that I/O.
         var dropped = new ArrayList<Waiting>();
         var decided = underLiveLock(conversationId, state -> {
-            state.lastActivityMs = System.currentTimeMillis();
+            state.lastActivityMs = AppClock.now().toEpochMilli();
 
             if (!state.processing && ownerCancel != null && CHANNEL_STOPS.containsKey(ownerCancel)) {
                 // JF-197b: a stop set and renewed the conversation's flag after this streamed channel message read it.
@@ -746,16 +752,16 @@ public class ConversationQueue {
             // As the sender's own /stop of that turn, unless it no longer answers them, but with its reply taken back
             // and no notice: the message that stopped it is answered in its place (the operator's ruling, 2026-12-23).
             stopWhen(conversationId, conversationChannel, s -> operatorStoppable(s, conversationChannel),
-                    ChannelStop.RETRACTED, stopped, new OwnMessageOnly(message.senderId()), message);
+                    StopWords.owing(ChannelStop.RETRACTED), stopped, new OwnMessageOnly(message.senderId()), message);
         } else if (stopped != null) {
-            stopWhen(conversationId, ChannelType.WEB.value, s -> operatorStoppable(s, ChannelType.WEB.value), null,
-                    stopped, null, message);
+            stopWhen(conversationId, ChannelType.WEB.value, s -> operatorStoppable(s, ChannelType.WEB.value),
+                    StopWords.owing(null), stopped, null, message);
         }
     }
 
     /** {@link #tryAcquireOwnership}'s send takes the idle conversation; called under the state's lock. */
     private static Acquisition takeIdle(QueueState state, QueuedMessage message, @Nullable AtomicBoolean ownerCancel,
-                                        @Nullable Consumer<String> ownerNotice) {
+                                        @Nullable Predicate<String> ownerNotice) {
         noteBusy(state);
         state.processing = true;
         state.ownerCancel = ownerCancel != null ? ownerCancel : new AtomicBoolean(false);
@@ -839,7 +845,7 @@ public class ConversationQueue {
      * nothing (D6), and any other drops its oldest, as for any arrival; none is stored again.
      *
      * @param conversationChannel the conversation's own channel, as {@link #tryAcquireOwnership(Long, String,
-     *                            QueuedMessage, AtomicBoolean, Consumer)} takes it
+     *                            QueuedMessage, AtomicBoolean, Predicate)} takes it
      * @param restored            the conversation's {@link #restoreLine restored} messages, in line order; not empty
      * @return what the caller must run, or null when every message was queued
      */
@@ -960,7 +966,45 @@ public class ConversationQueue {
      *         otherwise
      */
     public static boolean stop(Long conversationId) {
-        return stopWhen(conversationId, null, _ -> true, null, null, null, null) == OperatorStop.STOPPED;
+        return stopWhen(conversationId, null, _ -> true, StopWords.owing(null), null, null, null)
+                == OperatorStop.STOPPED;
+    }
+
+    /**
+     * Ends the turn running in {@code conversationId} because JClaw is about to stop (JF-1766): as {@link #stop} does
+     * on any channel, but its chat is left {@code warning}, on the stop marker and, on Telegram, Slack and WhatsApp, as
+     * a message too. The conversation is then held as {@link #holdAtTurnEnd} holds it, so what waits there stays in
+     * line for the next boot, except on voice, where any stop drops it; {@link #releaseTurnEndHold} lets it go when
+     * JClaw does not stop after all.
+     *
+     * @return whether the person was told, completed once the channel's send ends, and true at once where there is no
+     *         channel to tell; null, changing nothing, when no turn runs there or all it has left is to send its reply
+     */
+    public static @Nullable CompletableFuture<Boolean> stopForRestart(Long conversationId, @Nullable String channelType,
+                                                                      String warning) {
+        var words = new StopWords(ownedStop(channelType, true), warning, new CompletableFuture<>());
+        return stopWhen(conversationId, channelType, _ -> true, words, null, null, null) == OperatorStop.STOPPED
+                ? words.told() : null;
+    }
+
+    /**
+     * What a stop leaves behind.
+     *
+     * @param owed    what it owes the channel, recorded against the stopped flag; null when nothing
+     * @param warning what a restart's stop says in place of a person's stop, after which the conversation is held; null
+     *                for a person's
+     * @param told    completed with whether the person on the channel was told; read by a restart's alone
+     */
+    private record StopWords(@Nullable ChannelStop owed, @Nullable String warning, CompletableFuture<Boolean> told) {
+
+        static StopWords owing(@Nullable ChannelStop owed) {
+            return new StopWords(owed, null, new CompletableFuture<>());
+        }
+
+        /** @param shown what the stopped turn left unsaved */
+        String notice(ConversationTurnStream.Unsaved shown) {
+            return warning != null ? RestartWarning.toPerson(warning, shown.openCalls()) : AgentRunner.STOP_NOTICE;
+        }
     }
 
     /** What the operator's stop found (JF-202). */
@@ -1042,7 +1086,7 @@ public class ConversationQueue {
     public static OperatorStop stopOperatorTurn(Long conversationId, @Nullable String channelType, boolean notice,
                                                 @Nullable Long turn, @Nullable OwnMessageOnly ownMessageOnly) {
         return stopWhen(conversationId, channelType, state -> operatorStoppable(state, channelType),
-                ownedStop(channelType, notice), turn, ownMessageOnly, null);
+                StopWords.owing(ownedStop(channelType, notice)), turn, ownMessageOnly, null);
     }
 
     /** What the operator's stop of a turn on {@code channelType} owes the person on its channel; null off the channels. */
@@ -1101,7 +1145,7 @@ public class ConversationQueue {
 
     /**
      * @param channelType the conversation's, which decides whether the queue is dropped; null keeps it
-     * @param owed        what the stop owes the channel, recorded against the stopped flag; null when nothing
+     * @param words       what the stop leaves in the chat and owes its channel
      * @param turn        the {@link #ownerTurn id} of the turn to stop, which must still own the conversation; null
      *                    stops whatever runs
      * @param ownMessageOnly when set, the stop applies only to a turn answering that member's message
@@ -1110,18 +1154,20 @@ public class ConversationQueue {
      *                       or as stopped (JF-689 D1, D2).
      */
     private static OperatorStop stopWhen(Long conversationId, @Nullable String channelType,
-                                         Predicate<QueueState> allowed, @Nullable ChannelStop owed,
+                                         Predicate<QueueState> allowed, StopWords words,
                                          @Nullable Long turn, @Nullable OwnMessageOnly ownMessageOnly,
                                          @Nullable QueuedMessage interrupter) {
         var state = queues.get(conversationId);
         if (state == null) return OperatorStop.IDLE;
         AtomicBoolean stopped;
         long stoppedGeneration;
-        @Nullable Consumer<String> notice = null;
+        var owed = words.owed();
+        @Nullable Predicate<String> notice = null;
         @Nullable RuntimeException markerFailure = null;
         @Nullable RuntimeException listFailure = null;
         boolean listed = false;
         boolean markerOwed;
+        var shown = ConversationTurnStream.Unsaved.NONE;
         Message.@Nullable Kind stoppedKind;
         Message.@Nullable Kind droppedKind;
         StopRelease release;
@@ -1137,13 +1183,14 @@ public class ConversationQueue {
             // next message's reply would land among that reply's messages. Ahead of the marker and the stream's hold,
             // since this stop changes nothing.
             if (owed != null && state.ownerReplySaved) return OperatorStop.IDLE;
+            if (words.warning() != null) state.holdAtTurnEnd = true;
             // Committed before the release, so the next turn's request cannot land ahead of it. The reply's commit
             // takes this lock too, so it either landed already, and no marker is due, or will be refused.
             @Nullable Long marker = null;
             try {
                 // The turn publishes no frame after this read but its terminal, so the marker keeps what was seen.
-                var shown = ConversationTurnStream.holdForStop(conversationId, state.generation);
-                marker = ConversationService.appendStopMarker(conversationId, shown);
+                shown = ConversationTurnStream.holdForStop(conversationId, state.generation);
+                marker = ConversationService.appendStopMarker(conversationId, shown, words.warning());
             } catch (RuntimeException e) {
                 markerFailure = e;
             }
@@ -1152,6 +1199,8 @@ public class ConversationQueue {
                 notice = state.ownerNotice;
                 stop = ChannelStop.SENT;
             }
+            // With nowhere to send it, the turn's own notice would say a person stopped it: the next boot's note tells.
+            if (words.warning() != null && stop == ChannelStop.NOTICE) stop = ChannelStop.SILENT;
             // Before the flag: a turn that sees it set must find what the stop owes its channel.
             if (stop != null) CHANNEL_STOPS.put(stopped, stop);
             stopped.set(true);
@@ -1163,6 +1212,7 @@ public class ConversationQueue {
             // The marker above may have closed an older request, or none: the row being written gets its own once it
             // commits, before the next message runs, so it lands under the request and ahead of that message (JF-225).
             markerOwed = state.ownerRequestWriting;
+            if (markerOwed) state.markerOwedWarning = words.warning();
             var listing = listStoppedRequest(conversationId, state, channelType, interrupter, marker,
                     markerFailure != null, markerOwed);
             listed = listing.listed();
@@ -1201,19 +1251,21 @@ public class ConversationQueue {
             }
         }
         dropWaiters(conversationId, release.dropped());
-        handOnAfterStop(conversationId, release, notice, markerOwed);
+        if (notice == null) words.told().complete(owed == null);
+        handOnAfterStop(conversationId, release, notice, words, shown, markerOwed);
         // Last: the recheck can wait on an Include of any side, which a stop must not keep the next request waiting for.
         SideConversations.takenOut(conversationId, takenOut);
         return OperatorStop.STOPPED;
     }
 
     /** After {@link #stopWhen} let the conversation go, outside its lock: sends what is owed, or runs what it handed on. */
-    private static void handOnAfterStop(Long conversationId, StopRelease release, @Nullable Consumer<String> notice,
+    private static void handOnAfterStop(Long conversationId, StopRelease release, @Nullable Predicate<String> notice,
+                                        StopWords words, ConversationTurnStream.Unsaved shown,
                                         boolean markerOwed) {
         if (notice != null) {
             // Ahead of the thread, whose drain can find nothing queued and announce the conversation idle.
             announceBusy(conversationId, true);
-            sendThenHandOn(conversationId, release.handedGeneration(), notice);
+            sendThenHandOn(conversationId, release.handedGeneration(), notice, words, shown);
         } else if (markerOwed) {
             // Announces nothing: still busy, until the request's transaction ends, which may already have handed it on.
         } else if (release.handed().isEmpty()) {
@@ -1319,16 +1371,19 @@ public class ConversationQueue {
      * reaches the person ahead of the next message's reply. A platform thread: a channel's send can wait out a rate
      * limit, and a virtual thread must not park on a timed wait (JDK-8373224).
      */
-    private static void sendThenHandOn(Long conversationId, long generation, Consumer<String> notice) {
+    private static void sendThenHandOn(Long conversationId, long generation, Predicate<String> notice,
+                                       StopWords words, ConversationTurnStream.Unsaved shown) {
         // The stop's span does not follow a new thread by itself.
         Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name("stop-notice")
                 .start(Context.current().wrap(() -> {
+                    boolean sent = false;
                     try {
-                        notice.accept(AgentRunner.STOP_NOTICE);
+                        sent = notice.test(words.notice(shown));
                     } catch (RuntimeException e) {
                         EventLogger.warn(QUEUE, "Stop notice for conversation %d not sent: %s"
                                 .formatted(conversationId, e.getMessage()));
                     } finally {
+                        words.told().complete(sent);
                         // Whatever the send threw, an Error included: else the conversation stays owned by no one.
                         releaseHold(conversationId, generation);
                     }
@@ -1453,18 +1508,23 @@ public class ConversationQueue {
 
     /**
      * Where a message's reply goes when its turn runs drained, so a stop of that turn sends its notice there itself
-     * (JF-197b); null off Telegram, Slack and WhatsApp.
+     * (JF-197b), answering whether the channel took it; null off Telegram, Slack and WhatsApp.
      */
-    public static @Nullable Consumer<String> replyTarget(Agent agent, @Nullable String channelType,
-                                                         @Nullable String peerId) {
+    public static @Nullable Predicate<String> replyTarget(Agent agent, @Nullable String channelType,
+                                                          @Nullable String peerId) {
         if (channelType == null || peerId == null || !EXTERNAL_CHANNELS.contains(channelType)) return null;
         return text -> AgentRunner.dispatchToChannel(agent, channelType, peerId, text);
     }
 
     /** {@link #replyTarget(Agent, String, String)} for {@code message}, whose {@link Waiter} takes its reply first. */
-    public static @Nullable Consumer<String> replyTarget(QueuedMessage message) {
+    public static @Nullable Predicate<String> replyTarget(QueuedMessage message) {
         var waiter = message.waiter();
-        if (waiter != null) return waiter.onReply;
+        if (waiter != null) {
+            return text -> {
+                waiter.onReply.accept(text);
+                return true;
+            };
+        }
         var channelType = message.channelType();
         var peerId = message.peerId();
         if (channelType == null || peerId == null || !EXTERNAL_CHANNELS.contains(channelType)) return null;
@@ -1479,7 +1539,7 @@ public class ConversationQueue {
      * new message {@link #replyTarget(QueuedMessage)} sends (JF-1404). False, changing nothing, once that turn no longer
      * owns the conversation: a stop came first, and sent its notice there.
      */
-    public static boolean noticeThrough(Long conversationId, long generation, Consumer<String> notice) {
+    public static boolean noticeThrough(Long conversationId, long generation, Predicate<String> notice) {
         var state = queues.get(conversationId);
         if (state == null) return false;
         synchronized (state) {
@@ -1506,7 +1566,10 @@ public class ConversationQueue {
         var peerId = message.peerId();
         if (message.waiter() != null || channelType == null || peerId == null
                 || !EXTERNAL_CHANNELS.contains(channelType)) {
-            return replyTarget(message);
+            var target = replyTarget(message);
+            return target == null ? null : text -> {
+                var _ = target.test(text);
+            };
         }
         var thread = message.senderThread();
         return text -> AgentRunner.dispatchReplyToChannel(message.agent(), channelType, peerId, thread, text,
@@ -1540,6 +1603,7 @@ public class ConversationQueue {
         long held;
         @Nullable Long entry;
         @Nullable QueuedMessage written;
+        @Nullable String warning;
         synchronized (state) {
             if (state.generation == generation) {
                 state.ownerRequestWriting = false;
@@ -1552,24 +1616,30 @@ public class ConversationQueue {
             state.markerOwedEntry = null;
             written = state.markerOwedRequest;
             state.markerOwedRequest = null;
+            warning = state.markerOwedWarning;
+            state.markerOwedWarning = null;
             held = state.generation;
         }
         var unwritten = committed || written == null ? null : written.kind();
         // A thread of its own: this runs inside the ending transaction's completion, where no write can be made.
         Thread.ofVirtual().inheritInheritableThreadLocals(false).name("stop-marker")
-                .start(Context.current().wrap(() -> markThenHandOn(conversationId, held, committed, entry, unwritten)));
+                .start(Context.current().wrap(() -> markThenHandOn(conversationId, held, committed, warning, entry,
+                        unwritten)));
     }
 
     /**
+     * @param warning   what a restart's stop says in the marker; null for a person's stop
      * @param entry     the interrupted request the marker is written for, which then points at it; null when none
      * @param unwritten the kind of the request whose row did not commit; null when it did, or the request has none
      */
-    private static void markThenHandOn(Long conversationId, long generation, boolean committed, @Nullable Long entry,
+    private static void markThenHandOn(Long conversationId, long generation, boolean committed,
+                                       @Nullable String warning, @Nullable Long entry,
                                        Message.@Nullable Kind unwritten) {
         try {
             // The stop came before the turn's request committed, so before it streamed any reply to keep.
             var marker = committed
-                    ? ConversationService.appendStopMarker(conversationId, ConversationTurnStream.Unsaved.NONE) : null;
+                    ? ConversationService.appendStopMarker(conversationId, ConversationTurnStream.Unsaved.NONE, warning)
+                    : null;
             if (marker != null) {
                 if (entry != null) InterruptedRequests.linkMarker(entry, marker);
                 // The stop's terminal frame went out before the request committed: an open chat page fetches both now.
@@ -2937,7 +3007,7 @@ public class ConversationQueue {
             }
             // Outside the lock, as the operator's Stop runs it: the stop hands the conversation to the front request.
             if (stopNamed && stopWhen(conversationId, channelType, s -> operatorStoppable(s, channelType),
-                    ownedStop(channelType, true), turn, null, request) == OperatorStop.STOPPED) {
+                    StopWords.owing(ownedStop(channelType, true)), turn, null, request) == OperatorStop.STOPPED) {
                 EventLogger.info(QUEUE, agentName, channelType,
                         "Run now stopped the turn in conversation %d to run a waiting request next".formatted(conversationId));
                 return RunNow.STOPPED;

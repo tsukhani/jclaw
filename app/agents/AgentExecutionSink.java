@@ -1,5 +1,6 @@
 package agents;
 
+import llm.LlmTypes.ToolCall;
 import models.MessageAttachment;
 import org.jspecify.annotations.Nullable;
 import services.AttachmentService;
@@ -198,6 +199,12 @@ public interface AgentExecutionSink {
      * @param outcome    whether a tool ran, and if not, why not
      */
     default void noteToolOutcome(@Nullable String toolCallId, ToolRegistry.ToolResult.Outcome outcome) {}
+
+    /**
+     * The round {@code calls} make up is about to run; its {@link #commit} saves it. Default no-op: only a conversation's
+     * turn can be stopped with a word to the person about the round it drops.
+     */
+    default void roundStarts(List<ToolCall> calls) {}
 
     /**
      * Convenience overload: tool result with no structured payload.

@@ -48,7 +48,7 @@ A restore replaces the whole database. Everything after the backup is lost. Your
 1. Download the backup that you want to restore, if it is the oldest in the list. The next step can delete it.
 2. Press **Back up now**, so that you can return to today's data.
 3. Press **Restore** beside a backup, or **Restore from a file…** for a `.zip` that you kept elsewhere.
-4. Confirm. JClaw restarts, and the page reconnects on its own.
+4. Confirm. JClaw restarts, and the page reconnects on its own. The confirmation names each chat whose reply [the restart stops](#restart-chats).
 
 JClaw checks the backup first. If the check or the restore fails, your current database stays as it was.
 
@@ -131,13 +131,25 @@ To go back later, run `jclaw upgrade --version <tag>`, with the tag of the relea
 
 ## Restart JClaw {#restart}
 
-Press **Restart** under **Maintenance**. The confirmation names each chat that is still writing a reply, and tells you how many task runs and subagent runs it will stop. The restart goes ahead only over the chats you confirmed: if another chat starts a reply before you press **Restart**, JClaw keeps running and names it, and you can press **Restart** again. JClaw is usually back within a minute, and the page reconnects on its own. The first start after an upgrade or a Java change takes longer.
+Press **Restart** under **Maintenance**. The confirmation names each chat that is still writing a reply, and tells you how many task runs and subagent runs it will stop. JClaw is usually back within a minute, and the page reconnects on its own. The first start after an upgrade or a Java change takes longer.
 
 When JClaw is back, it also tells you in a direct message. It does so on each Telegram, Slack or WhatsApp Web connection that has your account saved.
 
-You can also ask the Main Agent to restart JClaw. [Tool Approvals](/guide#settings-security-tool-approvals) decides whether it may. It tells you which chats are still writing a reply, and restarts over them only if you say so. If another chat starts a reply just before the restart, JClaw gives it up to a minute to finish. If it is still writing then, JClaw keeps running and tells you so in that chat with the Main Agent. Other agents and scheduled tasks cannot.
+You can also ask the Main Agent to restart JClaw. [Tool Approvals](/guide#settings-security-tool-approvals) decides whether it may. It tells you which chats are still writing a reply, and then restarts JClaw. Other agents and scheduled tasks cannot.
 
 In a container, JClaw starts again only if the container has a restart policy. JClaw's Docker Compose file sets one.
+
+### What a chat sees {#restart-chats}
+
+A restart does not wait for replies to finish. Each chat that is still writing one, on the web, Telegram, Slack or WhatsApp, keeps what it already shows and gets this message:
+
+> The system is restarting, so this reply stops here. Please send your message again in a minute.
+
+The person then sends their message again. Messages that were still waiting are not lost: JClaw answers them once it is back.
+
+A restart takes nothing back. If the agent was in the middle of a step, such as sending an email, the message adds "Its last step may already be done." The agent sees which step it was, and is told to check before doing it again.
+
+An upgrade, a restore, a repair or a compaction does the same. If JClaw stops without warning, such as in a power cut, the chat gets a similar message once JClaw is back.
 
 ### When a restart goes wrong {#restart-problems}
 

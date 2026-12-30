@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -95,15 +96,15 @@ final class StreamingAgentRunner {
                              @Nullable Long acceptedAtNs,
                              @Nullable List<AttachmentService.Input> attachments,
                              @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
-                             @Nullable Consumer<String> stopNotice) {
+                             @Nullable Predicate<String> stopNotice) {
         runStreaming(agent, conversationId, channelType, peerId, userMessage, isCancelled, cb, acceptedAtNs,
                 attachments, admission, stopNotice, null, null);
     }
 
     /**
      * {@link #runStreaming(Agent, Long, String, String, String, AtomicBoolean, AgentRunner.StreamingCallbacks, Long,
-     * List, CompletableFuture, Consumer)} whose message, should it queue, carries {@code liveReply}: the channel's sink
-     * factory, through which the turn that answers it streams as this one would have (JF-1404).
+     * List, CompletableFuture, Predicate)} whose message, should it queue, carries {@code liveReply}: the channel's
+     * sink factory, through which the turn that answers it streams as this one would have (JF-1404).
      */
     @SuppressWarnings("java:S107") // the streaming entrypoint's surface plus a stop's notice and the live reply
     static void runStreaming(Agent agent, @Nullable Long conversationId, String channelType, String peerId,
@@ -113,7 +114,7 @@ final class StreamingAgentRunner {
                              @Nullable Long acceptedAtNs,
                              @Nullable List<AttachmentService.Input> attachments,
                              @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
-                             @Nullable Consumer<String> stopNotice,
+                             @Nullable Predicate<String> stopNotice,
                              Function<Long, ChannelStreamingSink> liveReply) {
         var turn = new TurnRequest(agent, conversationId, channelType, peerId, userMessage, attachments,
                 new TurnOwnership.Acquire(isCancelled, false), cb, acceptedAtNs, admission, stopNotice, null, true,
@@ -134,7 +135,7 @@ final class StreamingAgentRunner {
                              @Nullable Long acceptedAtNs,
                              @Nullable List<AttachmentService.Input> attachments,
                              @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
-                             @Nullable Consumer<String> stopNotice,
+                             @Nullable Predicate<String> stopNotice,
                              TurnBroadcast.@Nullable Tab tab,
                              ConversationQueue.@Nullable Waiter waiter) {
         var turn = new TurnRequest(agent, conversationId, channelType, peerId, userMessage, attachments,
@@ -161,7 +162,7 @@ final class StreamingAgentRunner {
                        String userMessage, @Nullable List<AttachmentService.Input> attachments,
                        TurnOwnership ownership, AgentRunner.StreamingCallbacks cb, @Nullable Long acceptedAtNs,
                        @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
-                       @Nullable Consumer<String> stopNotice, TurnBroadcast.@Nullable Tab tab, boolean reader,
+                       @Nullable Predicate<String> stopNotice, TurnBroadcast.@Nullable Tab tab, boolean reader,
                        ConversationQueue.@Nullable Waiter waiter, @Nullable Consumer<TurnOutcome> onOutcome,
                        @Nullable Function<Long, ChannelStreamingSink> liveReply) {
 
@@ -174,7 +175,7 @@ final class StreamingAgentRunner {
                     String userMessage, @Nullable List<AttachmentService.Input> attachments,
                     TurnOwnership ownership, AgentRunner.StreamingCallbacks cb, @Nullable Long acceptedAtNs,
                     @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
-                    @Nullable Consumer<String> stopNotice, TurnBroadcast.@Nullable Tab tab, boolean reader,
+                    @Nullable Predicate<String> stopNotice, TurnBroadcast.@Nullable Tab tab, boolean reader,
                     ConversationQueue.@Nullable Waiter waiter, @Nullable Consumer<TurnOutcome> onOutcome) {
             this(agent, conversationId, channelType, peerId, userMessage, attachments, ownership, cb, acceptedAtNs,
                     admission, stopNotice, tab, reader, waiter, onOutcome, null);
@@ -185,7 +186,7 @@ final class StreamingAgentRunner {
                     String userMessage, @Nullable List<AttachmentService.Input> attachments,
                     TurnOwnership ownership, AgentRunner.StreamingCallbacks cb, @Nullable Long acceptedAtNs,
                     @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
-                    @Nullable Consumer<String> stopNotice, TurnBroadcast.@Nullable Tab tab, boolean reader) {
+                    @Nullable Predicate<String> stopNotice, TurnBroadcast.@Nullable Tab tab, boolean reader) {
             this(agent, conversationId, channelType, peerId, userMessage, attachments, ownership, cb, acceptedAtNs,
                     admission, stopNotice, tab, reader, null, null);
         }

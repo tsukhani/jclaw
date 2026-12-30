@@ -261,6 +261,7 @@ public final class ParallelToolExecutor {
                 : ConversationService.hasReadOutsideContent(conversationId);
 
         ToolRegistry.ToolResult[] results = new ToolRegistry.ToolResult[n];
+        sink.roundStarts(toolCalls);
 
         try (var _ = forwardKill(subagentRun, isCancelled)) {
             if (n == 1) {

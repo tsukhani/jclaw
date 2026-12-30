@@ -33,7 +33,6 @@ const Harness = defineComponent({
 
 let preflight: Record<string, unknown>
 let restartPosts = 0
-let restartBodies: Array<Record<string, unknown>> = []
 // What the backend answers a restart POST with in place of its 202; null for the 202.
 let restartRefusal: { status: number, body: Record<string, unknown> } | null = null
 let aotPosts: Array<Record<string, unknown>> = []
@@ -44,10 +43,8 @@ registerEndpoint('/api/system/restart', {
 })
 registerEndpoint('/api/system/restart', {
   method: 'POST',
-  handler: async (event) => {
-    const { readBody } = await import('h3')
+  handler: (event) => {
     restartPosts += 1
-    restartBodies.push(await readBody(event) as Record<string, unknown>)
     if (restartRefusal) {
       setResponseStatus(event, restartRefusal.status)
       return restartRefusal.body
@@ -130,7 +127,6 @@ function dialogButton(label: string): HTMLButtonElement | null {
 beforeEach(() => {
   clearNuxtData()
   restartPosts = 0
-  restartBodies = []
   restartRefusal = null
   aotPosts = []
   preflight = available()
@@ -305,13 +301,13 @@ describe('SettingsRestartPanel — chats still replying', () => {
     return c
   }
 
-  it('names each chat the restart would cut off, ahead of the runs it interrupts', async () => {
+  it('names each chat the restart cuts off and what it is told, ahead of the runs it interrupts', async () => {
     preflight = available({ runningConversations: [tripPlans, untitled], runningTasks: 2 })
     await openDialog()
 
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      'Restarting cuts off the reply still being written in 2 chats: Trip plans (Web), Untitled chat (Telegram). '
-      + '2 task runs currently running will be interrupted.')
+      '2 chats are still writing a reply: Trip plans (Web), Untitled chat (Telegram). The replies stop, and each chat '
+      + 'is told to send its message again. 2 task runs currently running will be interrupted.')
     expect(restartPosts).toBe(0)
   })
 
@@ -320,26 +316,18 @@ describe('SettingsRestartPanel — chats still replying', () => {
     await openDialog()
 
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      'Restarting cuts off the reply still being written in 1 chat: Trip plans (Web). '
-      + 'No task or subagent runs are currently active.')
+      '1 chat is still writing a reply: Trip plans (Web). The reply stops, and the chat is told to send its message '
+      + 'again. No task or subagent runs are currently active.')
   })
 
-  it('confirms the restart over exactly the chats the dialog named', async () => {
+  it('restarts over the chats it named with one confirmation', async () => {
     preflight = available({ runningConversations: [tripPlans, untitled] })
     const c = await openDialog()
     dialogButton('Restart')?.click()
     await flushPromises()
 
-    await vi.waitFor(() => expect(restartBodies).toEqual([{ confirmedConversationIds: [41, 57] }]))
-    c.unmount()
-  })
-
-  it('confirms no chat when none is replying', async () => {
-    const c = await openDialog()
-    dialogButton('Restart')?.click()
-    await flushPromises()
-
-    await vi.waitFor(() => expect(restartBodies).toEqual([{ confirmedConversationIds: [] }]))
+    await vi.waitFor(() => expect(c.text()).toContain('Waiting for the backend'))
+    expect(restartPosts).toBe(1)
     c.unmount()
   })
 
@@ -352,19 +340,15 @@ describe('SettingsRestartPanel — chats still replying', () => {
     expect(restartPosts).toBe(0)
   })
 
-  it('shows the refusal when a chat went live after the dialog, and JClaw keeps running', async () => {
-    const refusal = 'JClaw was not restarted. Still writing a reply, which a restart would cut off: an untitled chat. '
-      + 'Wait until that is done, or confirm restarting over it.'
-    preflight = available({ runningConversations: [tripPlans] })
-    restartRefusal = { status: 409, body: { status: 'error', code: 'conflict', message: refusal,
-      runningConversations: [tripPlans, untitled] } }
+  it('shows a refusal, and JClaw keeps running', async () => {
+    const refusal = 'JClaw is already restarting.'
+    restartRefusal = { status: 409, body: { status: 'error', code: 'conflict', message: refusal } }
     const c = await openDialog()
     dialogButton('Restart')?.click()
     await flushPromises()
 
     await vi.waitFor(() => expect(c.find('[data-testid="restart-failure"]').text())
       .toBe(`${refusal} The instance is still running.`))
-    expect(restartBodies).toEqual([{ confirmedConversationIds: [41] }])
     expect(c.find('button').attributes('disabled')).toBeUndefined()
   })
 

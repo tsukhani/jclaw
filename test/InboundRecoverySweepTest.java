@@ -19,6 +19,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.telegram.telegrambots.meta.TelegramUrl;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
@@ -31,6 +33,7 @@ import services.ConversationTurnStream;
 import services.EventLogger;
 import services.InboundRecoverySweep;
 import services.RestartService;
+import services.RestartWarning;
 import services.SystemEventDelivery;
 import services.SystemEvents;
 import services.Tx;
@@ -737,7 +740,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aWebChatConversationGetsNoNote() {
+    void aWebChatCutOffWithNoWarningGetsTheNoteAsAMessageInItOnceAndNoNewTurn() {
         var agent = persistAgent();
         var convo = persistConversation(agent, "web", "admin");
         appendUserRow(convo, "draft my reply");
@@ -745,9 +748,67 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         backdate(convo);
 
         TelegramStreamingRecoveryJob.sweep(cutoff());
+        TelegramStreamingRecoveryJob.sweep(cutoff());
 
-        assertEquals(List.of(new Row("user", "draft my reply")), rows(convo));
+        assertEquals(List.of(new Row("user", "draft my reply"),
+                new Row("assistant", TelegramStreamingRecoveryJob.INTERRUPT_NOTE)), rows(convo));
         assertEquals(0, llmCalls.get());
+    }
+
+    /** Its turn failed, and the page showed the error: the stop warned every web chat that was still replying. */
+    @Test
+    void afterAStopThatWarnedTheWebChatsAnUnansweredOneIsNotCalledInterruptedWhileAChannelStillIs() {
+        var agent = persistAgent();
+        var web = persistConversation(agent, "web", "admin");
+        var telegram = persistConversation(agent, "telegram", "42");
+        for (var convo : List.of(web, telegram)) appendUserRow(convo, "draft my reply");
+        commit();
+        List.of(web, telegram).forEach(InboundRecoverySweepTest::backdate);
+        RestartWarning.asJClawStops();
+
+        TelegramStreamingRecoveryJob.sweep(cutoff());
+
+        assertEquals(List.of(new Row("user", "draft my reply")), rows(web));
+        assertEquals(List.of(new Row("user", "draft my reply"),
+                new Row("assistant", TelegramStreamingRecoveryJob.INTERRUPT_NOTE)), rows(telegram));
+
+        TelegramStreamingRecoveryJob.sweep(cutoff());
+
+        assertEquals(TelegramStreamingRecoveryJob.INTERRUPT_NOTE, rows(web).getLast().content(),
+                "the next stop said nothing of the web chats");
+    }
+
+    @Test
+    void aSideOrAnAppsOrAVoiceConversationCutOffGetsNoNote() {
+        var agent = persistAgent();
+        var side = persistConversation(agent, "web", "admin");
+        side.sideOfId = persistConversation(agent, "web", "admin").id;
+        side.save();
+        var others = List.of(side, persistConversation(agent, "app", "app-1"),
+                persistConversation(agent, "voice", "admin"));
+        others.forEach(convo -> appendUserRow(convo, "draft my reply"));
+        commit();
+        others.forEach(InboundRecoverySweepTest::backdate);
+
+        TelegramStreamingRecoveryJob.sweep(cutoff());
+
+        for (var convo : others) assertEquals(List.of(new Row("user", "draft my reply")), rows(convo), convo.channelType);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"web", "telegram"})
+    void aChatWarnedAsJClawWentDownGetsNoSecondMessageAfterTheRestart(String channel) {
+        var agent = persistAgent();
+        var convo = persistConversation(agent, channel, "1766");
+        appendUserRow(convo, "draft my reply");
+        ConversationService.appendStopMarker(convo.id, ConversationTurnStream.Unsaved.NONE, RestartWarning.RESTARTING);
+        commit();
+        backdate(convo);
+
+        TelegramStreamingRecoveryJob.sweep(cutoff());
+
+        assertEquals(List.of(new Row("user", "draft my reply"), new Row("assistant", RestartWarning.RESTARTING)),
+                rows(convo));
     }
 
     @Test
@@ -766,8 +827,8 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     void afterALongOutageOnlyARequestFromTheHourBeforeTheStopGetsTheNote() {
         assertEquals(Duration.ofHours(1), InboundRecoverySweep.NOTE_LOOKBACK, "a restart notes only the hour before the stop");
         var agent = persistAgent();
-        // Web chat is never noted, so its row only marks when the previous run last wrote.
-        var lastWrite = persistConversation(agent, "web", "admin");
+        // An app's chat is never noted, so its row only marks when the previous run last wrote.
+        var lastWrite = persistConversation(agent, "app", "admin");
         appendUserRow(lastWrite, "the last thing the previous run saved");
         var recent = persistConversation(agent, "telegram", "tg-1521-" + UUID.randomUUID());
         appendUserRow(recent, "check my calendar");

@@ -2060,6 +2060,7 @@ class StreamingTurnEngineTest extends UnitTest {
                 new Tab().callbacks(), false, notice -> {
                     notices.add(notice);
                     noticed.countDown();
+                    return true;
                 });
 
         assertEquals(ConversationQueue.OperatorStop.STOPPED, stop.get(30, TimeUnit.SECONDS));

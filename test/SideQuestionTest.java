@@ -2395,8 +2395,9 @@ class SideQuestionTest extends UnitTest {
             events.add("cancel");
         }
 
-        @Override public void stop(@Nullable String notice) {
+        @Override public boolean stop(@Nullable String notice) {
             events.add("stop " + notice);
+            return notice != null;
         }
     }
 
@@ -2428,8 +2429,9 @@ class SideQuestionTest extends UnitTest {
             calls.add("status " + status);
         }
 
-        @Override public void postFallback(String channelId, String text, @Nullable String threadTs) {
+        @Override public boolean postFallback(String channelId, String text, @Nullable String threadTs) {
             calls.add("post " + text);
+            return true;
         }
 
         @Override public String postMessage(String channelId, String text, @Nullable String threadTs) {

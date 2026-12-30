@@ -215,6 +215,7 @@ describe('SettingsUpgradePanel — confirmation', () => {
     expect(dialog).toContain('preserved')
     expect(dialog).toContain('backed up')
     expect(dialog).toContain('rolled back automatically')
+    expect(dialog).toContain('A chat still writing a reply at that point is told to send its message again.')
     expect(upgradePosts).toBe(0)
     // The dialog confirms against a release check made just now, not the cached one.
     expect(preflightQueries.at(-1)).toEqual({ refresh: 'true' })

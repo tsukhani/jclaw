@@ -1,5 +1,7 @@
 package agents;
 
+import llm.LlmTypes.FunctionCall;
+import llm.LlmTypes.ToolCall;
 import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
@@ -162,6 +164,14 @@ public class ConversationSink implements AgentExecutionSink {
     public static <T, X extends Throwable> T callWithReplyCommitHookForTest(Runnable beforeCommit,
                                                                            CallableOp<T, X> body) throws X {
         return ScopedValue.where(BEFORE_REPLY_COMMIT_FOR_TEST, beforeCommit).call(body);
+    }
+
+    @Override
+    public void roundStarts(List<ToolCall> calls) {
+        if (!fenced || !ownsTurn) return;
+        ConversationTurnStream.roundStarted(conversation.id, generation, calls.stream().map(ToolCall::function)
+                .filter(call -> !ToolRegistry.readsOnly(call.name(), call.arguments()))
+                .map(FunctionCall::name).distinct().toList());
     }
 
     private boolean commit(Runnable writes, boolean reply) {

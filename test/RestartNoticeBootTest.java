@@ -25,7 +25,6 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -76,7 +75,7 @@ class RestartNoticeBootTest extends FunctionalTest {
                     .setParameter(1, before).setParameter(2, conversationId).executeUpdate();
             return null;
         });
-        AppClock.callWith(Clock.fixed(before, ZoneOffset.UTC), () -> RestartService.requestRestart("main", conversationId, Set.of()));
+        AppClock.callWith(Clock.fixed(before, ZoneOffset.UTC), () -> RestartService.requestRestart("main", conversationId));
         Files.createDirectories(RestartService.statusFile().getParent());
         Files.writeString(RestartService.statusFile(), """
                 {"startedAt":%d,"state":"done","finishedAt":%d,"phases":[]}""".formatted(

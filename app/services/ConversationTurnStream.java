@@ -217,9 +217,16 @@ public final class ConversationTurnStream {
      * What a turn's own frames showed that no saved row holds (JF-217): the reply text it streamed since its last
      * commit, whose rows hold the text before it, and the reasoning it streamed, which only its reply row would have
      * held.
+     *
+     * @param openCalls the tools of the round under way but for those known only to read, each named once: a stop
+     *                  drops the round, so no row says they ran (JF-1766)
      */
-    public record Unsaved(String reply, String reasoning) {
+    public record Unsaved(String reply, String reasoning, List<String> openCalls) {
         public static final Unsaved NONE = new Unsaved("", "");
+
+        public Unsaved(String reply, String reasoning) {
+            this(reply, reasoning, List.of());
+        }
     }
 
     /**
@@ -241,6 +248,19 @@ public final class ConversationTurnStream {
         }
     }
 
+    /** The turn that acquired {@code conversationId} at {@code generation} is about to run the tools {@code calls} names. */
+    public static void roundStarted(Long conversationId, long generation, List<String> calls) {
+        var channel = CHANNELS.get(conversationId);
+        if (channel == null) return;
+        channel.lock.lock();
+        try {
+            var open = channel.turn;
+            if (open != null && open.generation == generation) open.openCalls = calls;
+        } finally {
+            channel.lock.unlock();
+        }
+    }
+
     /**
      * The turn that acquired {@code conversationId} at {@code generation} committed rows, which hold the reply text it
      * streamed before them: a round's text on its call's row, or its reply. Called under {@link
@@ -253,7 +273,10 @@ public final class ConversationTurnStream {
         channel.lock.lock();
         try {
             var open = channel.turn;
-            if (open != null && open.generation == generation) open.reply.setLength(0);
+            if (open != null && open.generation == generation) {
+                open.reply.setLength(0);
+                open.openCalls = List.of();
+            }
         } finally {
             channel.lock.unlock();
         }
@@ -484,6 +507,8 @@ public final class ConversationTurnStream {
         // Guarded by the channel's lock, and kept once the turn ends: its stop marker is written after that.
         private final StringBuilder reply = new StringBuilder();
         private final StringBuilder reasoning = new StringBuilder();
+        /** Under the channel's lock: {@link Unsaved#openCalls}. */
+        private List<String> openCalls = List.of();
         /** Under the channel's lock: a stop has read {@link #unsavedLocked}, so no frame but the terminal follows. */
         private boolean stopping;
         /** Under the channel's lock: frames published that were not the turn's own reply or reasoning. */
@@ -545,7 +570,7 @@ public final class ConversationTurnStream {
         }
 
         private Unsaved unsavedLocked() {
-            return new Unsaved(reply.toString(), reasoning.toString());
+            return new Unsaved(reply.toString(), reasoning.toString(), openCalls);
         }
 
         /**

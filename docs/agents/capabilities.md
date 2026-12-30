@@ -25,6 +25,8 @@ positive frozen-page bound, in place of the 30 s default), `McpElicitations.call
 `RestartService.callWithTurnWaitForTest` (any positive wait an agent's restart gives the turn that asked for
 it to end, in place of 60 s, JF-1188), `RestartService.callWithStopProbeForTest` (what such a restart asks whether
 JClaw is stopping while it waits, in place of `JvmShutdown.inProgress`, which a test JVM cannot make true, JF-1209),
+`RestartService.callWithHelperExitForTest` (what a hand-off waits on to learn that its helper ended with JClaw still up,
+in place of the spawned process's own exit, JF-1766),
 `TelegramChannel.callWithBackgroundCopyWaitForTest` (any positive wait a Telegram turn's send gives a photo's
 document copy before returning, in place of 60 s, JF-263), `ToolImages.callWithLockWaitForTest` (any positive wait an
 image write, or an agent delete's removal of its workspace, gives a write under way there, in place of 10 s, JF-944),

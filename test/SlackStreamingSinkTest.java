@@ -106,10 +106,11 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
             if (statusFailure != null) throw statusFailure;
         }
 
-        @Override public void postFallback(String channelId, String text, String threadTs) {
+        @Override public boolean postFallback(String channelId, String text, String threadTs) {
             fallbackPosts.add(text);
             fallbackThreads.add(threadTs);
             calls.add("postFallback " + text + " in " + threadTs);
+            return true;
         }
 
         @Override public String postMessage(String channelId, String text, String threadTs) {

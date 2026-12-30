@@ -140,16 +140,31 @@ public final class SystemEvents {
                 "A failed hand-off's event could not be removed");
     }
 
+    /** The newest hand-off this run recorded, so the one stopping JClaw now; null when none did. */
+    public static synchronized @Nullable SystemEvent handedOff() {
+        var runStarted = runStarted();
+        return readOrEmpty().stream().filter(e -> isOpenSince(e, runStarted)).reduce((_, newer) -> newer).orElse(null);
+    }
+
     /** {@link #markStopped} for the run stopping now: {@code jobs.ShutdownJob} calls it, so it touches no database. */
     public static void markStopping() {
-        markStopped(AppClock.now(), Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean().getStartTime()));
+        markStopped(AppClock.now(), runStarted());
+    }
+
+    private static Instant runStarted() {
+        return Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean().getStartTime());
+    }
+
+    /** Whether the run that started at {@code runStarted} recorded it, and nothing has stamped, taken or ended it. */
+    private static boolean isOpenSince(SystemEvent e, Instant runStarted) {
+        return e.stoppedAt() == null && e.claimedBy() == null && e.deliveredAt() == null
+                && !e.occurredAt().isBefore(runStarted);
     }
 
     /** Stamps {@code at} as when JClaw went down on each event the run that started at {@code runStarted} recorded. */
     public static synchronized void markStopped(Instant at, Instant runStarted) {
         update(events -> events.stream()
-                        .map(e -> e.stoppedAt() == null && e.claimedBy() == null && e.deliveredAt() == null
-                                && !e.occurredAt().isBefore(runStarted) ? e.withStoppedAt(at) : e)
+                        .map(e -> isOpenSince(e, runStarted) ? e.withStoppedAt(at) : e)
                         .toList(),
                 "The time JClaw stopped could not be recorded on its pending notice");
     }

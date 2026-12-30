@@ -45,6 +45,9 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
 import services.EventLogger;
+import services.RestartService;
+import services.RestartWarning;
+import services.SystemEvents;
 import services.Tx;
 import services.transcription.AsrSidecarClient;
 import services.tts.TtsEngine;
@@ -66,6 +69,7 @@ import java.io.File;
 import java.lang.ScopedValue.CallableOp;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -129,6 +133,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     private volatile Responder rest;
     private final AtomicBoolean firstTaken = new AtomicBoolean();
     private final AtomicInteger calls = new AtomicInteger();
+    private final List<String> requests = new CopyOnWriteArrayList<>();
     private HttpServer llmServer;
     private ExecutorService llmThreads;
     private String provider;
@@ -143,7 +148,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         llmServer.createContext("/chat/completions", exchange -> {
             calls.incrementAndGet();
             try {
-                exchange.getRequestBody().readAllBytes();
+                requests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                 if (firstTaken.compareAndSet(false, true)) first.respond(exchange);
                 else rest.respond(exchange);
             } catch (Exception _) {
@@ -2276,6 +2281,99 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(3, calls.get());
     }
 
+    // --- a restart warns the chats it cuts off (JF-1766) ---
+
+    @Test
+    void aRestartEndsAWebAndATelegramReplyWithTheWarningKeepsTheWebTextAndRunsNothingThatWaits() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        var web = seedConversation("web");
+        var telegram = seedConversation("telegram");
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        rest = heldAfterFirstToken(release);
+        var webText = new CountDownLatch(1);
+        var turn = new RecordingSink();
+        var queued = new RecordingSink();
+        try {
+            AgentRunner.runStreaming(web.agent, web.id, "web", web.peerId, ASK, new AtomicBoolean(),
+                    callbacks(_ -> webText.countDown(), _ -> { }), null, null);
+            streamOnChannel(telegram, ASK, turn);
+            assertTrue(webText.await(30, TimeUnit.SECONDS), "test precondition: the web answer is streaming");
+            turn.awaitEvent("update Hel");
+            // It names no sender, so it waits rather than interrupts.
+            streamOnChannel(telegram, NEXT, queued, new RecordingSink());
+            queued.awaitEnd();
+            RestartService.spawnerForTest = spawned::add;
+
+            RestartService.requestRestart(null, null);
+
+            assertEquals(1, spawned.size(), "the restart waits for no reply");
+            assertEquals(List.of("user " + ASK, "assistant Hel\n\n" + RestartWarning.RESTARTING), rows(web.id));
+            assertEquals(List.of("user " + ASK, "assistant " + RestartWarning.RESTARTING), rows(telegram.id));
+            release.countDown();
+            turn.awaitEnd();
+            assertEquals(List.of("update Hel", "stop " + RestartWarning.RESTARTING), turn.events());
+            assertEquals(List.of(NEXT), QueueSnapshots.waiting(telegram.id).stream().map(q -> q.text()).toList(),
+                    "what waits runs after the next boot, not into the stop");
+            assertEquals(2, calls.get());
+        } finally {
+            release.countDown();
+            RestartService.spawnerForTest = null;
+            RestartService.resetHandOffForTest();
+            Files.deleteIfExists(SystemEvents.file());
+            ConversationQueue.forgetForTest(web.id);
+            ConversationQueue.forgetForTest(telegram.id);
+        }
+    }
+
+    @Test
+    void aRestartInTheMiddleOfAStepSaysItMayBeDoneAndTheAgentAskedAgainSeesWhichStepAndWhatItHadFinished()
+            throws Exception {
+        var convo = seedConversation("telegram");
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        ToolRegistry.publish(List.of(noop("book_table"), slowStep(entered, release), readOnly("read_menu")));
+        first = exchange -> LlmReplyFixture.send(exchange, oneCall("book_table").replace("call_1", "call_0"));
+        var later = new AtomicInteger();
+        rest = exchange -> LlmReplyFixture.send(exchange,
+                later.getAndIncrement() == 0 ? twoCalls("read_menu", "slow_step") : FINAL_REPLY);
+        var turn = new RecordingSink();
+        var again = new RecordingSink();
+        RestartService.spawnerForTest = _ -> { };
+        try {
+            streamOnChannel(convo, ASK, turn);
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "test precondition: the slow step runs");
+
+            RestartService.requestRestart(null, null);
+
+            assertEquals("stop " + RestartWarning.RESTARTING + " Its last step may already be done.",
+                    turn.events().getLast(), "a customer is not shown a tool's name");
+            var marker = RestartWarning.RESTARTING
+                    + " Its last step (slow_step) may already be done, so check that before doing it again.";
+            assertEquals("assistant " + marker, rows(convo.id).getLast(), "a call that only reads is not named");
+
+            release.countDown();
+            turn.awaitEnd();
+            ConversationQueue.forgetForTest(convo.id);
+            streamOnChannel(convo, ASK, again);
+            again.awaitEnd();
+
+            assertEquals("seal " + REPLY, again.events().getLast());
+            var history = JsonParser.parseString(requests.getLast()).getAsJsonObject().getAsJsonArray("messages")
+                    .asList().stream().map(JsonElement::getAsJsonObject).toList();
+            assertEquals(List.of("call_0"), history.stream().filter(m -> m.has("tool_call_id"))
+                    .map(m -> m.get("tool_call_id").getAsString()).toList(), "the finished step's result is there");
+            assertTrue(history.stream().anyMatch(m -> "assistant".equals(m.get("role").getAsString())
+                    && m.has("content") && m.get("content").toString().contains(marker)), history::toString);
+        } finally {
+            release.countDown();
+            RestartService.spawnerForTest = null;
+            RestartService.resetHandOffForTest();
+            Files.deleteIfExists(SystemEvents.file());
+            ConversationQueue.forgetForTest(convo.id);
+        }
+    }
+
     // --- in a group chat a member's /stop stops only the reply to their own message (JF-237) ---
 
     private static final String GROUP = "-1001234567";
@@ -3365,6 +3463,22 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 "usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}""";
     }
 
+    private static String twoCalls(String one, String two) {
+        return twoNoops().replace("noop_a", one).replace("noop_b", two);
+    }
+
+    private static ToolRegistry.Tool readOnly(String name) {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return name; }
+            @Override public String description() { return "Only reads."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public boolean readsOnly(String argsJson) { return true; }
+            @Override public String execute(String argsJson, Agent agent) { return "read"; }
+        };
+    }
+
     static ToolRegistry.Tool noop(String name) {
         return tool(name, () -> { });
     }
@@ -3402,8 +3516,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             @Override public void cancel() {
                 // No sink is wrapped: the recording is the whole of what the call does.
             }
-            @Override public void stop(@Nullable String notice) {
-                // No sink is wrapped: the recording is the whole of what the call does.
+            @Override public boolean stop(@Nullable String notice) {
+                return notice != null;
             }
         };
 
@@ -3454,12 +3568,13 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             ended.countDown();
         }
 
-        @Override public void stop(@Nullable String notice) {
+        @Override public boolean stop(@Nullable String notice) {
             record("stop " + notice);
-            passOn.stop(notice);
+            var sent = passOn.stop(notice);
             var hold = holdStop;
             if (hold != null) await(hold);
             ended.countDown();
+            return sent;
         }
 
         @Override public void retract() {
@@ -3560,8 +3675,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                     calls.add(who + " status " + status);
                     if (who.equals(newer) && !status.isEmpty()) newerShown.countDown();
                 }
-                @Override public void postFallback(String c, String text, @Nullable String th) {
+                @Override public boolean postFallback(String c, String text, @Nullable String th) {
                     calls.add(who + " post " + text);
+                    return true;
                 }
                 @Override public String postMessage(String c, String text, @Nullable String th) {
                     calls.add(who + " draft " + text);
