@@ -63,13 +63,16 @@ public final class RestartService {
     static final String RESTART_LOG = "logs/restart.log";
 
     /**
-     * Test seam: when non-null, {@link #requestRestart(String, Long)} and {@link #requestMaintenance} hand the
+     * Test seam: when non-null, {@link #requestRestart(String, Long, Set)} and {@link #requestMaintenance} hand the
      * plan here instead of spawning it. Lets tests assert the composed command without rebooting the test
      * JVM.
      */
     public static @Nullable Consumer<Plan> spawnerForTest;
 
     static final String TEST_MODE_REFUSAL = "Refusing to spawn the restart helper in test mode without spawnerForTest";
+    /** Names no chat: a chat's name can be its sender's own words, and this is saved as the agent's. */
+    static final String NOT_RESTARTED = "JClaw was not restarted: another chat was still writing a reply, which the "
+            + "restart would have cut off. Ask again and I will say which one.";
     static final String HAND_OFF_UNDER_WAY = "A restart is already under way: JClaw is about to stop.";
 
     /**
@@ -81,7 +84,8 @@ public final class RestartService {
 
     /**
      * How long an agent's restart waits for the turn that asked for it to end, so that turn's closing reply and its
-     * usage are saved before JClaw stops (JF-1188). A turn still running then is cut off by the stop.
+     * usage are saved before JClaw stops (JF-1188). A turn still running then is cut off by the stop. Another chat still
+     * replying, which nobody confirmed, gets the same time to finish, and then the restart is dropped instead (JF-1751).
      */
     static final Duration TURN_WAIT = Duration.ofSeconds(60);
 
@@ -98,12 +102,22 @@ public final class RestartService {
     private static @Nullable TurnWait waiting;
 
     /**
+     * @param confirmed the other chats the restart may cut off
      * @param deadline the {@link System#nanoTime} past which the restart stops waiting
      * @param stopping whether JClaw is stopping, taken from the requesting thread: the checks run on the scheduler's
      *                 thread, which a test's binding never reaches
      */
     private record TurnWait(Plan plan, String warning, @Nullable String agent, Long conversationId, long turn,
-                            long deadline, BooleanSupplier stopping) {}
+                            Set<Long> confirmed, long deadline, BooleanSupplier stopping) {
+
+        boolean turnRuns() {
+            return Objects.equals(runningTurn(conversationId), turn);
+        }
+
+        boolean ranOut() {
+            return System.nanoTime() - deadline >= 0;
+        }
+    }
 
     /**
      * A restart that has been resolved but not yet launched.
@@ -134,7 +148,9 @@ public final class RestartService {
         public String restartNote(boolean afterTurn) {
             var stop = afterTurn
                     ? "JClaw stops when the turn that asked for the restart ends, or " + TURN_WAIT.toSeconds()
-                      + " s from now if it is still running, so that turn's closing reply is saved"
+                      + " s from now if it is still running, so that turn's closing reply is saved. Another chat "
+                      + "that starts a reply before then has until those " + TURN_WAIT.toSeconds() + " s are over to "
+                      + "finish it, or JClaw is not restarted and the conversation that asked gets a notice saying so"
                     : "JClaw stops within a few seconds, and the turn that asked for the restart ends with it";
             var back = stop + ". Once JClaw is back, the conversation that asked gets a notice that begins \""
                     + InboundRecoverySweep.RESTART_BACK_NOTE + "\" and says when JClaw went down and came back";
@@ -201,7 +217,7 @@ public final class RestartService {
     /**
      * Why this instance cannot restart itself, or null when it can. Single
      * source for both the preflight's {@code available} flag and
-     * {@link #requestRestart(String, Long)}'s pre-spawn guard, so the UI never offers a
+     * {@link #requestRestart(String, Long, Set)}'s pre-spawn guard, so the UI never offers a
      * button that the POST would refuse.
      */
     public static @Nullable String unavailableReason() {
@@ -289,11 +305,14 @@ public final class RestartService {
      * in {@code askingConversationId}, returns at once and spawns it when that turn ends, or after
      * {@link #TURN_WAIT}; it holds the hand-off meanwhile, so a second restart is refused. A JClaw stop that begins during
      * that wait drops the restart, so JClaw stays stopped. That turn's end holds its conversation, so what waits there
-     * stays in line for the next boot.
+     * stays in line for the next boot. Another chat that starts replying during the wait, after the
+     * caller looked at {@link #liveChats}, is waited for as long, then drops the restart and has the asker told.
      *
      * @param agent the agent whose turn asked, by name, or null for the operator; the WARN line the old JVM writes
      *              last names who asked
      * @param askingConversationId the conversation whose turn asked, told once JClaw is back; null for the operator
+     * @param confirmed the other chats the restart may cut off, by conversation id; an agent's restart alone reads it,
+     *                  since only that one waits
      * @return the plan that was launched, or that will be once the asking turn ends
      * @throws IllegalStateException if {@code jclaw.sh} is missing or not
      *         executable, checked <em>before</em> anything is spawned so a
@@ -301,7 +320,8 @@ public final class RestartService {
      *         hand-off is under way; or in test mode without {@link #spawnerForTest}
      * @throws IOException if the helper process cannot be started
      */
-    public static Plan requestRestart(@Nullable String agent, @Nullable Long askingConversationId) throws IOException {
+    public static Plan requestRestart(@Nullable String agent, @Nullable Long askingConversationId, Set<Long> confirmed)
+            throws IOException {
         var unavailable = unavailableReason();
         if (unavailable != null) {
             throw new IllegalStateException("Cannot restart: " + unavailable);
@@ -324,7 +344,7 @@ public final class RestartService {
             launch(plan, warning, SystemEvents.Kind.RESTART, agent, askingConversationId, null);
             return plan;
         }
-        var wait = new TurnWait(plan, warning, agent, askingConversationId, turn,
+        var wait = new TurnWait(plan, warning, agent, askingConversationId, turn, Set.copyOf(confirmed),
                 System.nanoTime() + TURN_WAIT_OVERRIDE.orElse(TURN_WAIT).toNanos(),
                 STOP_PROBE_OVERRIDE.orElse(JvmShutdown::inProgress));
         startWaiting(wait);
@@ -372,31 +392,81 @@ public final class RestartService {
     }
 
     private static void checkTurn(TurnWait wait) {
-        // A stop ends the asking turn too, and a helper spawned then would start JClaw again against it.
-        if (wait.stopping().getAsBoolean()) {
-            if (stopWaiting(wait)) {
-                EventLogger.info(CATEGORY, "JClaw is stopping, so the restart that waited for its turn is dropped");
-            }
-            return;
-        }
-        boolean running = Objects.equals(runningTurn(wait.conversationId()), wait.turn())
-                && System.nanoTime() - wait.deadline() < 0;
-        if (running) {
+        if (droppedByAStop(wait)) return;
+        if (wait.turnRuns() && !wait.ranOut()) {
             if (isWaiting(wait)) scheduleCheck(wait);
             return;
         }
-        if (!stopWaiting(wait)) return;
-        // Off the scheduler's thread: the hand-off writes the event file and starts a process.
-        Thread.ofVirtual().inheritInheritableThreadLocals(false).name("restart-after-turn").start(() -> {
-            try {
+        // Off the scheduler's thread: this reads the database, writes the event file and starts a process.
+        Thread.ofVirtual().inheritInheritableThreadLocals(false).name("restart-after-turn")
+                .start(() -> launchUnlessAChatReplies(wait));
+    }
+
+    /** Drops the restart once JClaw is stopping: that ends the asking turn too, and a helper would start JClaw again against it. */
+    private static boolean droppedByAStop(TurnWait wait) {
+        if (!wait.stopping().getAsBoolean()) return false;
+        if (stopWaiting(wait)) {
+            EventLogger.info(CATEGORY, "JClaw is stopping, so the restart that waited for its turn is dropped");
+        }
+        return true;
+    }
+
+    private static void launchUnlessAChatReplies(TurnWait wait) {
+        try {
+            boolean blocked = Tx.run(() -> liveChats(wait.conversationId())).stream()
+                    .anyMatch(chat -> !wait.confirmed().contains(chat.id()));
+            if (blocked && !wait.ranOut()) {
+                if (isWaiting(wait)) scheduleCheck(wait);
+                return;
+            }
+            // Asked again, since the read took time in which a stop can begin.
+            if (droppedByAStop(wait) || !stopWaiting(wait)) return;
+            if (blocked) {
+                releaseHandOff();
+                EventLogger.warn(CATEGORY, "The restart asked for by agent " + wait.agent() + " is dropped: a chat nobody "
+                        + "confirmed was still writing a reply when its wait ran out");
+                tellNotRestarted(wait);
+            } else {
                 launch(wait.plan(), wait.warning(), SystemEvents.Kind.RESTART, wait.agent(), wait.conversationId(),
                         null);
-            } catch (IOException | RuntimeException e) {
-                ConversationQueue.releaseTurnEndHold(wait.conversationId());
-                EventLogger.error(CATEGORY, "The restart could not start after the turn that asked for it ended, so "
-                        + "JClaw stays up", e.toString());
             }
-        });
+        } catch (IOException | RuntimeException e) {
+            // A launch that failed released the hand-off already; a failed read of the chats did not.
+            if (stopWaiting(wait)) releaseHandOff();
+            ConversationQueue.releaseTurnEndHold(wait.conversationId());
+            EventLogger.error(CATEGORY, "The restart could not start after the turn that asked for it ended, so "
+                    + "JClaw stays up", e.toString());
+        }
+    }
+
+    /**
+     * Says {@link #NOT_RESTARTED} in the conversation that asked, then lets it go, so what waits there runs after the
+     * notice. Not before its turn ends: a row saved while it runs would land among that turn's own.
+     */
+    private static void tellNotRestarted(TurnWait wait) {
+        if (wait.turnRuns()) {
+            RetryScheduler.schedule(() -> {
+                Thread.ofVirtual().inheritInheritableThreadLocals(false).name("restart-dropped-notice")
+                        .start(() -> tellNotRestarted(wait));
+                return null;
+            }, TURN_POLL_MS);
+            return;
+        }
+        try {
+            var reply = Tx.run(() -> {
+                Conversation asking = Conversation.findById(wait.conversationId());
+                if (asking == null) return null;
+                ConversationService.appendAssistantMessage(asking, NOT_RESTARTED, null);
+                ConversationTurnStream.rowsSaved(wait.conversationId());
+                return ConversationQueue.replyTarget(asking.agent, asking.channelType, asking.peerId);
+            });
+            if (reply != null) reply.accept(NOT_RESTARTED);
+        } catch (RuntimeException e) {
+            EventLogger.warn(CATEGORY, "Conversation %d was not told that the restart it asked for is dropped"
+                    .formatted(wait.conversationId()), e.toString());
+        } finally {
+            ConversationQueue.releaseTurnEndHold(wait.conversationId());
+        }
     }
 
     /**

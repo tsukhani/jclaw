@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.parameters.RequestBody;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import models.TaskRun;
 import org.jspecify.annotations.Nullable;
@@ -27,6 +28,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static controllers.AgentAccess.Level.OPEN;
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -42,10 +44,9 @@ import static utils.GsonHolder.GSON;
  * Instead the restart and upgrade preflights report what is in flight and the UI
  * makes the operator confirm against it. The restart alone is gated on the chats
  * still writing a reply (JF-1751): it answers 409 until the request names each of
- * them in {@code confirmedConversationIds}. The chats are checked when the POST
- * arrives, so one that went live after the confirmation and before the POST blocks
- * it. That never locks the operator out, since naming
- * the chats goes ahead over them. The Java runtime download stops nothing, so its
+ * them in {@code confirmedConversationIds}, so one that went live after the
+ * confirmation blocks it. That never locks the operator out, since naming the chats
+ * goes ahead over them. The Java runtime download stops nothing, so its
  * only 409 for work in flight is its own download.
  */
 @With(AuthCheck.class)
@@ -56,9 +57,6 @@ public class ApiSystemController extends Controller {
     static final String TASK_FIRE_REFUSAL = "A scheduled task can't restart JClaw: the restart cuts the task's own "
             + "run off before it finishes, and a run a restart cuts off does not run again. Ask for the restart in a "
             + "conversation instead.";
-    static final String UNCONFIRMED_CHATS_REFUSAL = "Chats are still writing a reply, and a restart now would cut "
-            + "them off: wait until runningConversations is empty, or send their ids in confirmedConversationIds to "
-            + "restart over them.";
     private static final String CONFIRMED_IDS = "confirmedConversationIds";
 
     /**
@@ -141,6 +139,9 @@ public class ApiSystemController extends Controller {
         ApiResponses.ok("enabled", enabled);
     }
 
+    /** @param confirmedConversationIds the chats still writing a reply that the restart may cut off */
+    public record RestartRequest(@Nullable List<Long> confirmedConversationIds) {}
+
     /**
      * POST /api/system/restart — hand off to the restart helper and ack.
      *
@@ -151,10 +152,10 @@ public class ApiSystemController extends Controller {
      *
      * <p>Every other chat still writing a reply must be named in the body's
      * {@code confirmedConversationIds}, or the answer is 409 listing them in
-     * {@code runningConversations}. The chats are checked once, when the POST
-     * arrives, so one that went live after the operator's confirmation and before
-     * the POST blocks it.
+     * {@code runningConversations}. Main's restart looks again before it stops JClaw,
+     * since it waits first ({@link RestartService#requestRestart}).
      */
+    @RequestBody(content = @Content(schema = @Schema(implementation = RestartRequest.class)))
     @AgentAccess(value = OPEN, reason = "the operator and main only (JF-350): stops and relaunches the instance")
     public static void restart() {
         RequestPrincipal.requireOperatorOrMain(RESTART);
@@ -165,13 +166,23 @@ public class ApiSystemController extends Controller {
             ApiResponses.error(409, ApiResponses.CONFLICT, TASK_FIRE_REFUSAL);
             return;
         }
-        refuseOverUnconfirmedChats(askingConversationId);
+        var confirmed = confirmedConversationIds(JsonBodyReader.readJsonBody());
+        if (confirmed == null) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, CONFIRMED_IDS + " must be an array of conversation ids.");
+            return;
+        }
+        var live = RestartService.liveChats(askingConversationId);
+        var unconfirmed = live.stream().filter(chat -> !confirmed.contains(chat.id())).toList();
+        if (!unconfirmed.isEmpty()) {
+            ApiResponses.error(409, ApiResponses.CONFLICT, unconfirmedRefusal(unconfirmed), "runningConversations", live);
+            return;
+        }
         // The success render stays OUT of the try. Play signals results by
         // throwing, and RenderJson is a RuntimeException — inside the try below
         // the catch-all would swallow its own 202 and answer 500 instead.
         RestartService.Plan plan;
         try {
-            plan = RestartService.requestRestart(caller == null ? null : caller.name, askingConversationId);
+            plan = RestartService.requestRestart(caller == null ? null : caller.name, askingConversationId, confirmed);
         } catch (IllegalStateException e) {
             // No jclaw.sh, a hand-off already under way, or a test without the stub: the app is
             // still up, so this is a plain refusal rather than a half-completed reboot.
@@ -190,20 +201,12 @@ public class ApiSystemController extends Controller {
                 "note", plan.restartNote(caller != null));
     }
 
-    /**
-     * Answers 400 for a malformed {@code confirmedConversationIds}, and 409 while a chat other than {@code asking}
-     * is writing a reply the body does not confirm. Ids that are not live are ignored.
-     */
-    private static void refuseOverUnconfirmedChats(@Nullable Long asking) {
-        var confirmed = confirmedConversationIds(JsonBodyReader.readJsonBody());
-        if (confirmed == null) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, CONFIRMED_IDS + " must be an array of conversation ids.");
-            return;
-        }
-        var live = RestartService.liveChats(asking);
-        if (live.stream().anyMatch(chat -> !confirmed.contains(chat.id()))) {
-            ApiResponses.error(409, ApiResponses.CONFLICT, UNCONFIRMED_CHATS_REFUSAL, "runningConversations", live);
-        }
+    /** Settings shows this as it is, so it names the chats and no field of the request. */
+    private static String unconfirmedRefusal(List<RestartService.LiveChat> chats) {
+        var names = chats.stream().map(chat -> chat.name() == null ? "an untitled chat" : "\"" + chat.name() + "\"")
+                .collect(Collectors.joining(", "));
+        return "JClaw was not restarted. Still writing a reply, which a restart would cut off: " + names
+                + ". Wait until that is done, or confirm restarting over it.";
     }
 
     /** The ids the body confirms: none for a missing or empty body, null when the field is not an array of ids. */

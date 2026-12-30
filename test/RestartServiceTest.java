@@ -1,14 +1,22 @@
+import channels.ChannelTransport;
+import channels.TelegramChannel;
+import com.google.gson.JsonParser;
 import models.Agent;
+import models.Conversation;
+import models.TelegramBinding;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import play.Play;
 import play.test.UnitTest;
+import services.AgentService;
 import services.ConversationQueue;
+import services.ConversationService;
 import services.EventLogger;
 import services.RestartService;
 import services.SystemEvents;
+import services.Tx;
 import utils.AppClock;
 
 import java.io.IOException;
@@ -18,9 +26,12 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -40,6 +51,7 @@ class RestartServiceTest extends UnitTest {
     void clearSeam() throws IOException {
         RestartService.spawnerForTest = null;
         RestartService.resetHandOffForTest();
+        savedChats.forEach(ConversationQueue::forgetForTest);
         SkillsPathFixture.restore();
         deleteRecursively(SystemEvents.file());
     }
@@ -50,7 +62,7 @@ class RestartServiceTest extends UnitTest {
             throw new IllegalStateException("the helper did not start");
         };
 
-        assertThrows(IllegalStateException.class, () -> RestartService.requestRestart("main", 42L));
+        assertThrows(IllegalStateException.class, () -> RestartService.requestRestart("main", 42L, Set.of()));
 
         assertEquals(List.of(), SystemEvents.allForTest(),
                 "JClaw stays up, so no later boot tells anyone about a restart that never ran");
@@ -59,11 +71,11 @@ class RestartServiceTest extends UnitTest {
     @Test
     void aRestartRefusedInsideAnotherAskersHoldKeepsThatAskersEvent() throws Exception {
         RestartService.spawnerForTest = _ -> { };
-        at(HANDED_OFF, () -> RestartService.requestRestart("main", 7L));
+        at(HANDED_OFF, () -> RestartService.requestRestart("main", 7L, Set.of()));
 
         var insideTheHold = HANDED_OFF.plusSeconds(1);
         assertThrows(IllegalStateException.class,
-                () -> at(insideTheHold, () -> RestartService.requestRestart("main", 42L)));
+                () -> at(insideTheHold, () -> RestartService.requestRestart("main", 42L, Set.of())));
 
         assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, "main", 7L, null)), described(SystemEvents.allForTest()));
     }
@@ -78,7 +90,7 @@ class RestartServiceTest extends UnitTest {
 
         var events = EventLogger.captureForTest(() -> {
             try {
-                RestartService.requestRestart("main", 42L);
+                RestartService.requestRestart("main", 42L, Set.of());
             } catch (IOException e) {
                 throw new IllegalStateException(e);
             }
@@ -95,7 +107,7 @@ class RestartServiceTest extends UnitTest {
     void aRestartAskedForFromAConversationRecordsWhoAskedWhereAndWhen() throws Exception {
         RestartService.spawnerForTest = _ -> { };
 
-        at(HANDED_OFF, () -> RestartService.requestRestart("main", 42L));
+        at(HANDED_OFF, () -> RestartService.requestRestart("main", 42L, Set.of()));
 
         assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, "main", 42L, null)), described(SystemEvents.allForTest()));
     }
@@ -104,7 +116,7 @@ class RestartServiceTest extends UnitTest {
     void theOperatorsRestartRecordsNoAgentAndNoConversation() throws Exception {
         RestartService.spawnerForTest = _ -> { };
 
-        at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
+        at(HANDED_OFF, () -> RestartService.requestRestart(null, null, Set.of()));
 
         assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, null, null, null)), described(SystemEvents.allForTest()));
     }
@@ -137,11 +149,11 @@ class RestartServiceTest extends UnitTest {
     @Test
     void aRefusedHandOffRecordsNothing() throws Exception {
         RestartService.spawnerForTest = _ -> { };
-        at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
+        at(HANDED_OFF, () -> RestartService.requestRestart(null, null, Set.of()));
 
         var insideTheHold = HANDED_OFF.plusSeconds(1);
         assertThrows(IllegalStateException.class,
-                () -> at(insideTheHold, () -> RestartService.requestRestart("main", 42L)));
+                () -> at(insideTheHold, () -> RestartService.requestRestart("main", 42L, Set.of())));
 
         assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, null, null, null)), described(SystemEvents.allForTest()),
                 "the restart under way was the operator's");
@@ -161,10 +173,10 @@ class RestartServiceTest extends UnitTest {
         var captured = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = captured::add;
 
-        at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
+        at(HANDED_OFF, () -> RestartService.requestRestart(null, null, Set.of()));
         var insideTheHold = HANDED_OFF.plus(HOLD).minusSeconds(1);
         var refused = assertThrows(IllegalStateException.class,
-                () -> at(insideTheHold, () -> RestartService.requestRestart("main", null)));
+                () -> at(insideTheHold, () -> RestartService.requestRestart("main", null, Set.of())));
 
         assertEquals("A restart is already under way: JClaw is about to stop.", refused.getMessage());
         assertEquals(1, captured.size());
@@ -175,8 +187,8 @@ class RestartServiceTest extends UnitTest {
         var captured = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = captured::add;
 
-        at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
-        at(HANDED_OFF.plus(HOLD), () -> RestartService.requestRestart(null, null));
+        at(HANDED_OFF, () -> RestartService.requestRestart(null, null, Set.of()));
+        at(HANDED_OFF.plus(HOLD), () -> RestartService.requestRestart(null, null, Set.of()));
 
         assertEquals(2, captured.size(), "a helper that died before stopping JClaw no longer blocks the next restart");
     }
@@ -188,7 +200,7 @@ class RestartServiceTest extends UnitTest {
         var captured = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = captured::add;
 
-        RestartService.requestRestart(null, null);
+        RestartService.requestRestart(null, null, Set.of());
 
         assertEquals(1, captured.size());
     }
@@ -199,7 +211,7 @@ class RestartServiceTest extends UnitTest {
 
         var events = EventLogger.captureForTest(() -> {
             try {
-                RestartService.requestRestart("main", null);
+                RestartService.requestRestart("main", null, Set.of());
             } catch (IOException e) {
                 throw new IllegalStateException(e);
             }
@@ -223,7 +235,9 @@ class RestartServiceTest extends UnitTest {
     @Test
     void anAgentsRestartSaysJclawStopsOnceItsTurnEndsAndPromisesNoCheckOfItsOwn() {
         assertEquals("JClaw stops when the turn that asked for the restart ends, or 60 s from now if it is still "
-                        + "running, so that turn's closing reply is saved. Once JClaw is back, the conversation that "
+                        + "running, so that turn's closing reply is saved. Another chat that starts a reply before then "
+                        + "has until those 60 s are over to finish it, or JClaw is not restarted and the conversation "
+                        + "that asked gets a notice saying so. Once JClaw is back, the conversation that "
                         + "asked gets a notice that begins \"JClaw is back after the restart you asked for.\" and "
                         + "says when JClaw went down and came back and how the restart went. No turn of yours runs "
                         + "then, so never say you will check on the restart or report back: say the user can ask you "
@@ -234,7 +248,9 @@ class RestartServiceTest extends UnitTest {
     @Test
     void anAgentsDevRestartPromisesNoCheckOfItsOwnAndSaysItRecordsNoProgress() {
         assertEquals("JClaw stops when the turn that asked for the restart ends, or 60 s from now if it is still "
-                        + "running, so that turn's closing reply is saved. Once JClaw is back, the conversation that "
+                        + "running, so that turn's closing reply is saved. Another chat that starts a reply before then "
+                        + "has until those 60 s are over to finish it, or JClaw is not restarted and the conversation "
+                        + "that asked gets a notice saying so. Once JClaw is back, the conversation that "
                         + "asked gets a notice that begins \"JClaw is back after the restart you asked for.\" and "
                         + "says when JClaw went down and came back. No turn of yours runs then, so never say you will "
                         + "check on the restart or report back: say the user can ask you how it went. A dev-mode "
@@ -332,7 +348,7 @@ class RestartServiceTest extends UnitTest {
         RestartService.callWithStopProbeForTest(() -> {
             looked.countDown();
             return false;
-        }, () -> RestartService.requestRestart("main", conversation));
+        }, () -> RestartService.requestRestart("main", conversation, Set.of()));
         return looked;
     }
 
@@ -433,7 +449,7 @@ class RestartServiceTest extends UnitTest {
         var captured = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = captured::add;
 
-        var returned = RestartService.requestRestart(null, null);
+        var returned = RestartService.requestRestart(null, null, Set.of());
 
         assertEquals(1, captured.size());
         assertEquals(returned.command(), captured.getFirst().command());
@@ -446,7 +462,7 @@ class RestartServiceTest extends UnitTest {
         var captured = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = captured::add;
 
-        RestartService.requestRestart(null, null);
+        RestartService.requestRestart(null, null, Set.of());
 
         assertEquals(List.of("--backend-port", Play.configuration.getProperty("http.port")),
                 captured.getFirst().command().subList(1, 3));
@@ -512,7 +528,7 @@ class RestartServiceTest extends UnitTest {
         long conversation = ASKING + 7;
         holdTurn(conversation);
         queue(conversation, "queued behind");
-        RestartService.requestRestart("main", conversation);
+        RestartService.requestRestart("main", conversation, Set.of());
 
         assertTrue(ConversationQueue.stop(conversation));
 
@@ -529,7 +545,7 @@ class RestartServiceTest extends UnitTest {
         var generation = holdTurn(conversation);
         try {
             RestartService.callWithTurnWaitForTest(Duration.ofMillis(800),
-                    () -> RestartService.requestRestart("main", conversation));
+                    () -> RestartService.requestRestart("main", conversation, Set.of()));
             assertEquals(List.of(), spawned, "the wait has only begun");
 
             awaitSize(spawned, 1);
@@ -544,6 +560,189 @@ class RestartServiceTest extends UnitTest {
                 "a turn ending after the wait ran out still holds what waits");
     }
 
+    // --- JF-1751: a chat that starts replying while main's restart waits is not cut off unconfirmed ---
+
+    private static final String NOT_RESTARTED = "JClaw was not restarted: another chat was still writing a reply, which "
+            + "the restart would have cut off. Ask again and I will say which one.";
+
+    /** Every {@link #savedChat}, whose queue teardown forgets: a hand-off leaves its asker held, and so live. */
+    private final List<Long> savedChats = new ArrayList<>();
+
+    /** A saved web chat of a new agent, which a waiting restart finds in the database. */
+    private long savedChat() {
+        return savedChat("web", "admin");
+    }
+
+    private long savedChat(String channel, String peer) {
+        long id = Tx.run(() -> {
+            var agent = AgentService.create("jf1751-" + UUID.randomUUID().toString().substring(0, 8), "openrouter",
+                    "gpt-4.1");
+            return ConversationService.create(agent, channel, peer).id;
+        });
+        savedChats.add(id);
+        return id;
+    }
+
+    /** What {@code conversation} holds, as role and text. */
+    private static List<String> rows(long conversation) {
+        return Tx.run(() -> ConversationService.loadRecentMessages(Conversation.findById(conversation)).stream()
+                .map(m -> m.role + ": " + m.content).toList());
+    }
+
+    @Test
+    void aChatThatStartsReplyingWhileTheRestartWaitsFinishesItsReplyFirst() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long asking = savedChat();
+        long other = savedChat();
+        var askingTurn = holdTurn(asking);
+        RestartService.requestRestart("main", asking, Set.of());
+        var otherTurn = holdTurn(other);
+        try {
+            ConversationQueue.releaseOwnership(asking, askingTurn);
+
+            assertStaysAt(spawned, 0, "the restart waits for the chat nobody confirmed");
+            assertTrue(ConversationQueue.isBusy(asking), "held meanwhile, so a send queues rather than starts a turn");
+        } finally {
+            ConversationQueue.releaseOwnership(other, otherTurn);
+        }
+
+        awaitSize(spawned, 1);
+        assertEquals(List.of("RESTART main " + asking), events());
+        assertEquals(List.of(), rows(asking), "a restart that goes ahead is told by the notice after it");
+    }
+
+    @Test
+    void aRestartAChatStillBlocksWhenTheWaitRunsOutIsDroppedAndTheChatThatAskedIsTold() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long asking = savedChat();
+        long other = savedChat();
+        var askingTurn = holdTurn(asking);
+        var otherTurn = holdTurn(other);
+        try {
+            RestartService.callWithTurnWaitForTest(Duration.ofMillis(800),
+                    () -> RestartService.requestRestart("main", asking, Set.of()));
+            ConversationQueue.releaseOwnership(asking, askingTurn);
+
+            AwaitFixture.await().untilAsserted(() -> assertFalse(ConversationQueue.isBusy(asking), "let go"));
+
+            assertEquals(List.of("assistant: " + NOT_RESTARTED), rows(asking));
+            assertEquals(List.of(), spawned, "the chat still replying is not cut off");
+            assertEquals(List.of(), events(), "no later boot tells anyone about a restart that never ran");
+            RestartService.requestRestart(null, null, Set.of());
+            assertEquals(1, spawned.size(), "the dropped restart no longer holds the next one back");
+        } finally {
+            ConversationQueue.releaseOwnership(other, otherTurn);
+        }
+    }
+
+    @Test
+    void anAskerOnTelegramIsToldThereThatTheRestartIsDropped() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        var token = "jf1751-token";
+        long asking = savedChat("telegram", "111");
+        Tx.run(() -> {
+            Conversation chat = Conversation.findById(asking);
+            var binding = new TelegramBinding();
+            binding.agent = chat.agent;
+            binding.botToken = token;
+            binding.telegramUserId = "111";
+            binding.transport = ChannelTransport.POLLING;
+            binding.enabled = true;
+            binding.save();
+        });
+        long other = savedChat();
+        var askingTurn = holdTurn(asking);
+        var otherTurn = holdTurn(other);
+        try (var telegram = new MockTelegramServer()) {
+            telegram.start();
+            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            RestartService.callWithTurnWaitForTest(Duration.ofMillis(1),
+                    () -> RestartService.requestRestart("main", asking, Set.of()));
+            ConversationQueue.releaseOwnership(asking, askingTurn);
+
+            AwaitFixture.await().untilAsserted(() -> assertFalse(ConversationQueue.isBusy(asking), "let go"));
+
+            assertEquals(List.of("111: " + NOT_RESTARTED), telegram.requests().stream()
+                    .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
+                    .map(r -> JsonParser.parseString(r.body()).getAsJsonObject())
+                    .map(json -> json.get("chat_id").getAsString() + ": " + json.get("text").getAsString()).toList());
+            assertEquals(List.of("assistant: " + NOT_RESTARTED), rows(asking));
+            assertEquals(List.of(), spawned);
+        } finally {
+            TelegramChannel.clearForTest(token);
+            ConversationQueue.releaseOwnership(other, otherTurn);
+            Tx.run(() -> {
+                TelegramBinding.delete("botToken", token);
+            });
+        }
+    }
+
+    @Test
+    void aRestartGoesAheadOverAChatThatWasConfirmed() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long asking = savedChat();
+        long other = savedChat();
+        var askingTurn = holdTurn(asking);
+        var otherTurn = holdTurn(other);
+        try {
+            RestartService.requestRestart("main", asking, Set.of(other));
+            ConversationQueue.releaseOwnership(asking, askingTurn);
+
+            awaitSize(spawned, 1);
+
+            assertTrue(ConversationQueue.isBusy(other), "the confirmed chat still replies, and the stop cuts it off");
+        } finally {
+            ConversationQueue.releaseOwnership(other, otherTurn);
+        }
+    }
+
+    @Test
+    void theChatThatAskedIsToldOnlyOnceItsOwnTurnHasEnded() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long asking = savedChat();
+        long other = savedChat();
+        var askingTurn = holdTurn(asking);
+        var otherTurn = holdTurn(other);
+        try {
+            RestartService.callWithTurnWaitForTest(Duration.ofMillis(1),
+                    () -> RestartService.requestRestart("main", asking, Set.of()));
+            // The operator's restart is refused until the waiting one is dropped, and goes ahead from then on.
+            AwaitFixture.await().ignoreExceptionsInstanceOf(IllegalStateException.class).untilAsserted(() -> {
+                RestartService.requestRestart(null, null, Set.of());
+                assertEquals(1, spawned.size());
+            });
+            assertStaysAt(rowsView(asking), 0, "a row saved now would land among the running turn's own");
+
+            ConversationQueue.releaseOwnership(asking, askingTurn);
+
+            AwaitFixture.await().untilAsserted(() -> assertFalse(ConversationQueue.isBusy(asking), "let go"));
+            assertEquals(List.of("assistant: " + NOT_RESTARTED), rows(asking));
+        } finally {
+            ConversationQueue.releaseOwnership(asking, askingTurn);
+            ConversationQueue.releaseOwnership(other, otherTurn);
+        }
+    }
+
+    /** {@link #rows} read afresh at each look, for {@link #assertStaysAt}. */
+    private static List<String> rowsView(long conversation) {
+        return new AbstractList<>() {
+            @Override
+            public String get(int index) {
+                return rows(conversation).get(index);
+            }
+
+            @Override
+            public int size() {
+                return rows(conversation).size();
+            }
+        };
+    }
+
     @Test
     void aSecondRestartIsRefusedWhileOneWaitsForItsTurn() throws Exception {
         var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
@@ -551,9 +750,9 @@ class RestartServiceTest extends UnitTest {
         long conversation = ASKING + 4;
         var generation = holdTurn(conversation);
         try {
-            RestartService.requestRestart("main", conversation);
+            RestartService.requestRestart("main", conversation, Set.of());
 
-            var refused = assertThrows(IllegalStateException.class, () -> RestartService.requestRestart(null, null));
+            var refused = assertThrows(IllegalStateException.class, () -> RestartService.requestRestart(null, null, Set.of()));
             assertEquals("A restart is already under way: JClaw is about to stop.", refused.getMessage());
         } finally {
             ConversationQueue.releaseOwnership(conversation, generation);
@@ -570,7 +769,7 @@ class RestartServiceTest extends UnitTest {
         long conversation = ASKING + 5;
         var generation = holdTurn(conversation);
         try {
-            RestartService.requestRestart(null, null);
+            RestartService.requestRestart(null, null, Set.of());
 
             assertEquals(1, spawned.size(), "the operator's restart waits for no turn");
         } finally {
@@ -591,7 +790,7 @@ class RestartServiceTest extends UnitTest {
         var errors = EventLogger.captureMatchingForTest(
                 e -> "restart".equals(e.category()) && "ERROR".equals(e.level()), seen -> {
                     try {
-                        RestartService.requestRestart("main", conversation);
+                        RestartService.requestRestart("main", conversation, Set.of());
                         ConversationQueue.releaseOwnership(conversation, generation);
                         awaitSize(seen, 1);
                     } catch (IOException e) {
@@ -607,7 +806,7 @@ class RestartServiceTest extends UnitTest {
         assertFalse(ConversationQueue.isBusy(conversation), "JClaw stays up, so the held conversation is let go");
         var spawned = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = spawned::add;
-        RestartService.requestRestart(null, null);
+        RestartService.requestRestart(null, null, Set.of());
         assertEquals(1, spawned.size(), "the failed hand-off no longer holds the next restart back");
     }
 
@@ -626,7 +825,7 @@ class RestartServiceTest extends UnitTest {
         var errors = EventLogger.captureMatchingForTest(
                 e -> "restart".equals(e.category()) && "ERROR".equals(e.level()), seen -> {
                     try {
-                        RestartService.requestRestart("main", conversation);
+                        RestartService.requestRestart("main", conversation, Set.of());
                         Files.delete(link);
                         Files.createDirectory(link);
                         ConversationQueue.releaseOwnership(conversation, generation);
@@ -657,7 +856,7 @@ class RestartServiceTest extends UnitTest {
         try {
             var logged = dropOrHandOff(() -> {
                 RestartService.callWithStopProbeForTest(stopping::get,
-                        () -> RestartService.requestRestart("main", conversation));
+                        () -> RestartService.requestRestart("main", conversation, Set.of()));
                 // The stop ends the asking turn too, so the turn ends after it.
                 stopping.set(true);
                 ConversationQueue.releaseOwnership(conversation, generation);
@@ -685,7 +884,7 @@ class RestartServiceTest extends UnitTest {
             var logged = dropOrHandOff(() -> {
                 RestartService.callWithStopProbeForTest(stopping::get,
                         () -> RestartService.callWithTurnWaitForTest(Duration.ofSeconds(5),
-                                () -> RestartService.requestRestart("main", conversation)));
+                                () -> RestartService.requestRestart("main", conversation, Set.of())));
                 stopping.set(true);
             });
 
@@ -709,7 +908,7 @@ class RestartServiceTest extends UnitTest {
         try {
             var logged = dropOrHandOff(() -> RestartService.callWithStopProbeForTest(stopping::get,
                     () -> RestartService.callWithTurnWaitForTest(Duration.ofMillis(1),
-                            () -> RestartService.requestRestart("main", conversation))));
+                            () -> RestartService.requestRestart("main", conversation, Set.of()))));
 
             assertEquals(List.of(DROPPED), logged);
             assertEquals(List.of(), spawned, "the wait running out starts no helper against the stop");
@@ -733,7 +932,7 @@ class RestartServiceTest extends UnitTest {
                 RestartService.callWithStopProbeForTest(() -> {
                     looked.countDown();
                     return stopping.get();
-                }, () -> RestartService.requestRestart("main", conversation));
+                }, () -> RestartService.requestRestart("main", conversation, Set.of()));
                 assertTrue(looked.await(30, TimeUnit.SECONDS), "the restart never looked at its turn twice");
                 assertEquals(List.of(), spawned, "the turn that asked still runs");
                 stopping.set(true);

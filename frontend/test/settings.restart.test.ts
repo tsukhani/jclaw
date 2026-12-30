@@ -309,7 +309,7 @@ describe('SettingsRestartPanel — chats still replying', () => {
     await openDialog()
 
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      'Restarting cuts off the reply still being written in 2 chats: Trip plans (web), Untitled chat (telegram). '
+      'Restarting cuts off the reply still being written in 2 chats: Trip plans (Web), Untitled chat (Telegram). '
       + '2 task runs currently running will be interrupted.')
     expect(restartPosts).toBe(0)
   })
@@ -319,7 +319,7 @@ describe('SettingsRestartPanel — chats still replying', () => {
     await openDialog()
 
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      'Restarting cuts off the reply still being written in 1 chat: Trip plans (web). '
+      'Restarting cuts off the reply still being written in 1 chat: Trip plans (Web). '
       + 'No task or subagent runs are currently active.')
   })
 
@@ -352,8 +352,8 @@ describe('SettingsRestartPanel — chats still replying', () => {
   })
 
   it('shows the refusal when a chat went live after the dialog, and JClaw keeps running', async () => {
-    const refusal = 'Chats are still writing a reply, and a restart now would cut them off: wait until '
-      + 'runningConversations is empty, or send their ids in confirmedConversationIds to restart over them.'
+    const refusal = 'JClaw was not restarted. Still writing a reply, which a restart would cut off: an untitled chat. '
+      + 'Wait until that is done, or confirm restarting over it.'
     preflight = available({ runningConversations: [tripPlans] })
     restartRefusal = { status: 409, body: { status: 'error', code: 'conflict', message: refusal,
       runningConversations: [tripPlans, untitled] } }

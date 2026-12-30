@@ -723,7 +723,7 @@ describe('SettingsJavaRuntimePanel — a runtime waiting for the next start', ()
 
     await panelButton(c, 'Restart now')!.trigger('click')
     await flushPromises()
-    expect(dialogText()).toContain('Restarting cuts off the reply still being written in 1 chat: Trip plans (web). '
+    expect(dialogText()).toContain('Restarting cuts off the reply still being written in 1 chat: Trip plans (Web). '
       + 'No task or subagent runs are currently active. Java 25.0.5 is installed as JClaw starts again.')
     dialogButton('Restart')!.click()
     await flushPromises()

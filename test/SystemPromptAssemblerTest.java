@@ -246,15 +246,20 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
                 environmentBlock(prompt), prompt);
     }
 
+    /** The provider's cache is keyed on the prefix, so a value of one chat's in it would make every new chat miss (JF-1751). */
     @Test
-    void aSavedConversationsPromptNamesItsConversationId() {
-        var agent = newAgent("spa-env-conversation");
-        var conversation = ConversationService.create(agent, "web", "admin");
-        var prompt = SystemPromptAssembler.assemble(agent, null, null, "web", null, conversation).systemPrompt();
+    void twoWebChatsOfOneAgentShareTheCachedPrefix() {
+        var agent = newAgent("spa-shared-prefix");
+        var first = cachedPrefix(agent, ConversationService.create(agent, "web", "admin"));
+        var second = cachedPrefix(agent, ConversationService.create(agent, "web", "admin"));
 
-        assertEquals("## Environment\n- Agent name: spa-env-conversation\n- Agent ID: " + agent.id
-                + "\n- Conversation ID: " + conversation.id + "\n- Model: gpt-4.1\n- Provider: openrouter\n"
-                + hostEnvironmentLines(), environmentBlock(prompt), prompt);
+        assertTrue(first.contains("## Environment"), first);
+        assertEquals(first, second);
+    }
+
+    private static String cachedPrefix(Agent agent, Conversation conversation) {
+        var prompt = SystemPromptAssembler.assemble(agent, null, null, "web", null, conversation).systemPrompt();
+        return prompt.substring(0, prompt.indexOf(SystemPromptAssembler.CACHE_BOUNDARY_MARKER));
     }
 
     @Test

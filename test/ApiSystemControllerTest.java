@@ -469,7 +469,7 @@ class ApiSystemControllerTest extends FunctionalTest {
 
             assertEquals(409, resp.status.intValue());
             var body = json(resp);
-            assertEquals(UNCONFIRMED_CHATS, body.get("message").getAsString());
+            assertEquals(refusalNaming("\"Trip plans\""), body.get("message").getAsString());
             assertEquals(List.of(chat), liveIds(body));
             assertEquals(0, spawned.size());
         } finally {
@@ -531,12 +531,31 @@ class ApiSystemControllerTest extends FunctionalTest {
                 assertEquals(409, resp.status.intValue(), request);
                 var body = json(resp);
                 assertEquals("conflict", body.get("code").getAsString());
-                assertEquals(UNCONFIRMED_CHATS, body.get("message").getAsString());
+                assertEquals(refusalNaming("\"Trip plans\""), body.get("message").getAsString());
                 assertEquals(List.of(chat), liveIds(body));
             }
             assertEquals(0, spawned.size(), "a refused restart spawns nothing");
         } finally {
             ConversationQueue.releaseOwnership(chat, gen);
+        }
+    }
+
+    @Test
+    void aRefusalNamesEveryUnconfirmedChatAndSaysWhichHasNoTitle() {
+        var titled = chat("Trip plans");
+        var untitled = chat(" ");
+        var titledGen = takeAt(titled, TOOK_AT);
+        var untitledGen = takeAt(untitled, TOOK_AT);
+        try {
+            login();
+            var resp = POST("/api/system/restart", "application/json", "{}");
+
+            assertEquals(409, resp.status.intValue());
+            assertEquals(refusalNaming("\"Trip plans\", an untitled chat"), json(resp).get("message").getAsString());
+            assertEquals(0, spawned.size());
+        } finally {
+            ConversationQueue.releaseOwnership(titled, titledGen);
+            ConversationQueue.releaseOwnership(untitled, untitledGen);
         }
     }
 
@@ -567,7 +586,7 @@ class ApiSystemControllerTest extends FunctionalTest {
 
             assertEquals(409, resp.status.intValue());
             var body = json(resp);
-            assertEquals(UNCONFIRMED_CHATS, body.get("message").getAsString());
+            assertEquals(refusalNaming("\"second\""), body.get("message").getAsString());
             assertEquals(List.of(first, second), liveIds(body));
             assertEquals(0, spawned.size());
         } finally {
@@ -650,7 +669,7 @@ class ApiSystemControllerTest extends FunctionalTest {
 
             assertEquals(409, resp.status.intValue());
             var body = json(resp);
-            assertEquals(UNCONFIRMED_CHATS, body.get("message").getAsString());
+            assertEquals(refusalNaming("\"other\""), body.get("message").getAsString());
             assertEquals(List.of(other), liveIds(body));
             assertEquals(0, spawned.size());
         } finally {
@@ -1373,9 +1392,11 @@ class ApiSystemControllerTest extends FunctionalTest {
 
     private static final Instant TOOK_AT = Instant.parse("2026-12-30T10:15:00Z");
 
-    private static final String UNCONFIRMED_CHATS = "Chats are still writing a reply, and a restart now would cut them "
-            + "off: wait until runningConversations is empty, or send their ids in confirmedConversationIds to restart "
-            + "over them.";
+    /** The refusal that names {@code chats}, which Settings shows the operator word for word. */
+    private static String refusalNaming(String chats) {
+        return "JClaw was not restarted. Still writing a reply, which a restart would cut off: " + chats
+                + ". Wait until that is done, or confirm restarting over it.";
+    }
 
     /** Every chat {@link #chat} made, whose queue teardown forgets. */
     private final List<Long> chats = new ArrayList<>();
@@ -1428,7 +1449,9 @@ class ApiSystemControllerTest extends FunctionalTest {
     private static String expectedNote(String mode, boolean afterTurn) {
         var stop = afterTurn
                 ? "JClaw stops when the turn that asked for the restart ends, or 60 s from now if it is still running, "
-                  + "so that turn's closing reply is saved"
+                  + "so that turn's closing reply is saved. Another chat that starts a reply before then has until "
+                  + "those 60 s are over to finish it, or JClaw is not restarted and the conversation that asked gets a "
+                  + "notice saying so"
                 : "JClaw stops within a few seconds, and the turn that asked for the restart ends with it";
         var back = stop + ". Once JClaw is back, the conversation that asked gets a notice that begins \"JClaw is back "
                 + "after the restart you asked for.\" and says when JClaw went down and came back";

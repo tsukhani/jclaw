@@ -36,7 +36,7 @@ export function interruptionSummary(p: RestartPreflight): string {
 function chatSummary(chats: RestartLiveChat[]): string {
   const n = chats.length
   if (n === 0) return ''
-  const list = chats.map(c => `${c.name ?? 'Untitled chat'} (${c.channel})`).join(', ')
+  const list = chats.map(c => `${c.name ?? 'Untitled chat'} (${channelName(c.channel)})`).join(', ')
   return `Restarting cuts off the reply still being written in ${n} chat${n === 1 ? '' : 's'}: ${list}. `
 }
 

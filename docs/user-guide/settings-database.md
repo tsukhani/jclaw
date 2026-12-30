@@ -131,11 +131,11 @@ To go back later, run `jclaw upgrade --version <tag>`, with the tag of the relea
 
 ## Restart JClaw {#restart}
 
-Press **Restart** under **Maintenance**. The confirmation names each chat that is still writing a reply, and tells you how many task runs and subagent runs it will stop. The restart goes ahead only over the chats you confirmed: if another chat starts a reply before you press **Restart**, JClaw keeps running and says so. JClaw is usually back within a minute, and the page reconnects on its own. The first start after an upgrade or a Java change takes longer.
+Press **Restart** under **Maintenance**. The confirmation names each chat that is still writing a reply, and tells you how many task runs and subagent runs it will stop. The restart goes ahead only over the chats you confirmed: if another chat starts a reply before you press **Restart**, JClaw keeps running and names it, and you can press **Restart** again. JClaw is usually back within a minute, and the page reconnects on its own. The first start after an upgrade or a Java change takes longer.
 
 When JClaw is back, it also tells you in a direct message. It does so on each Telegram, Slack or WhatsApp Web connection that has your account saved.
 
-You can also ask the Main Agent to restart JClaw. [Tool Approvals](/guide#settings-security-tool-approvals) decides whether it may. It tells you which chats are still writing a reply, and restarts over them only if you say so. Other agents and scheduled tasks cannot.
+You can also ask the Main Agent to restart JClaw. [Tool Approvals](/guide#settings-security-tool-approvals) decides whether it may. It tells you which chats are still writing a reply, and restarts over them only if you say so. If another chat starts a reply just before the restart, JClaw gives it up to a minute to finish. If it is still writing then, JClaw keeps running and tells you so in that chat with the Main Agent. Other agents and scheduled tasks cannot.
 
 In a container, JClaw starts again only if the container has a restart policy. JClaw's Docker Compose file sets one.
 
