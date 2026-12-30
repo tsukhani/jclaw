@@ -5,18 +5,19 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { Board, RETENTION_MS, autoMerges, blockedReason, expired, transition, waitingOn as waitingFor, writeAtomically, type BoardBlocker, type Entry, type State, type Story } from "./board.ts";
 import { BLOCKER_LIMIT, nextBlockers, outsideBlockers } from "./blockers.ts";
 import { Brief, fileFindings, findingLocation, findingSummary, preExistingSection, type Finding, type FindingsTracker } from "./brief.ts";
 import { checkFirst, checkGate } from "./check-gate.ts";
-import { FRONTEND_INPUTS, STATIC_CHECKS, frontendGate, vitestFailures } from "./frontend-gate.ts";
+import { FRONTEND_INPUTS, STATIC_CHECKS, frontendGate, vitestFailures, type Diagnostic } from "./frontend-gate.ts";
 import { issueLanded, ownerApplied, vetIssue, type Issue } from "./github.ts";
 import { blockersOf, inReviewJql, intakeJql, mergeJql, notCandidate, openBlockersOf, ownsKey, unblocked } from "./jira-intake.ts";
 import { MergeRefused, followMain, landBranch, landedAs, landedOn, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
 import { BACKOFF_MS, Overloads, afterFailure, overloadReason, resetsOverloads, transientApiFailure } from "./overload.ts";
 import { HERE, REPO_ROOT } from "./paths.ts";
 import { TRUST_BOUNDARY, bmadOutcome, buildHaltReason, buildMode, buildsTheDiff, heldFiles, parsePlan, pickNonOverlapping, sensitivePaths, trustBoundaryPaths } from "./plan.ts";
+import { testGate } from "./test-gate.ts";
 import { overruled, rejectionFeedback, settleLabels, type Blocker, type Snapshot } from "./tracker.ts";
 
 const ticket = (...bodies: string[]): Snapshot => ({
@@ -239,6 +240,89 @@ check("a clean check runs the tests", await withCheck({ fresh: [], environment: 
 check("a check that fails on main too still runs the tests",
   await withCheck({ fresh: [], environment: ["jclaw.sh check"], summary: "also on main" }),
   { seen: ["also on main", "tests ran"], failures: ["test"] });
+
+// The backend test gate in a real shell: two folders stand for the branch and main, and each one's gradlew writes the
+// canned report of every class it is asked for, in the XML Gradle writes. A class with no canned report died before one.
+const { parseTestSuiteXml } = await import(new URL("../bin/diagnostics.mjs", import.meta.url).href);
+type Cases = [name: string, failed?: "failed"][];
+type Tree = Record<string, Cases | "dies">;
+const junitXml = (suite: string, cases: Cases) => [
+  `<?xml version="1.0" encoding="UTF-8"?>`, `<testsuite name="${suite}" tests="${cases.length}" skipped="0" failures="${cases.filter(([, f]) => f).length}" errors="0" time="0.2">`, "  <properties/>",
+  ...cases.map(([name, failed]) => `  <testcase name="${name}" classname="${suite}" time="0.1"${failed ? `>\n    <failure message="org.opentest4j.AssertionFailedError: wrong ==&gt; &#10;expected" type="x">at y\n</failure>\n  </testcase>` : "/>"}`),
+  "  <system-out><![CDATA[]]></system-out>", "</testsuite>", ""].join("\n");
+const backend = async (gate: Tree, trees: { alone?: Tree; main?: Tree }, more: Diagnostic[] = []) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "test-gate-"));
+  try {
+    for (const [name, tree] of Object.entries({ branch: trees.alone ?? gate, main: trees.main ?? {} })) {
+      for (const d of ["test", "canned"]) fs.mkdirSync(path.join(root, name, d), { recursive: true });
+      fs.writeFileSync(path.join(root, name, "gradlew"), "#!/bin/sh\necho \"$*\" >> asked\nmkdir -p build/test-results/test\nfor a in \"$@\"; do [ -f \"canned/TEST-$a.xml\" ] && cp \"canned/TEST-$a.xml\" build/test-results/test/; done\nexit 1\n", { mode: 0o755 });
+      for (const [suite, cases] of Object.entries(tree)) {
+        fs.writeFileSync(path.join(root, name, "test", `${suite.split("$")[0]}.java`), "");
+        if (cases !== "dies") fs.writeFileSync(path.join(root, name, "canned", `TEST-${suite}.xml`), junitXml(suite, cases));
+      }
+    }
+    let cwd = path.join(root, "branch");
+    const exec = async (command: string) => {
+      const r = spawnSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" });
+      return { stdout: r.stdout, exitCode: r.status ?? 1 };
+    };
+    const onMain = async <T>(body: () => Promise<T>): Promise<T> => {
+      cwd = path.join(root, "main");
+      try { return await body(); } finally { cwd = path.join(root, "branch"); }
+    };
+    const records = Object.entries(gate).flatMap(([suite, cases]) => (cases === "dies" ? [] : parseTestSuiteXml(junitXml(suite, cases), suite)));
+    const r = await testGate([...more, ...records], exec, onMain);
+    const asked = (name: string) => (fs.existsSync(path.join(root, name, "asked")) ? fs.readFileSync(path.join(root, name, "asked"), "utf8").trim() : "nothing");
+    return { fresh: r.fresh.map((d) => d.message.split(": ")[0]), environment: r.environment, flakes: r.flakes.map((f) => f.split(": ")[0]), main: asked("main") };
+  } catch (error) {
+    return { threw: (error as Error).message };
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+};
+const oldFailure: Cases[number] = ["cannotRunHere()", "failed"];
+check("a new failure is reported beside one its class also has on main",
+  await backend({ ChatTest: [oldFailure, ["replies()", "failed"], ["stops()"]] }, { main: { ChatTest: [oldFailure, ["replies()"], ["stops()"]] } }),
+  { fresh: ["ChatTest.replies()"], environment: ["ChatTest (1 test)"], flakes: [], main: "test --rerun --tests ChatTest" });
+check("failures main has too are not counted, and each class says how many",
+  await backend({ ChatTest: [oldFailure, ["alsoNot()", "failed"]], QueueTest: [oldFailure] }, { main: { ChatTest: [oldFailure, ["alsoNot()", "failed"]], QueueTest: [oldFailure] } }),
+  { fresh: [], environment: ["ChatTest (2 tests)", "QueueTest (1 test)"], flakes: [], main: "test --rerun --tests ChatTest --tests QueueTest" });
+check("a class the branch added has nothing on main to excuse it, beside one that has",
+  await backend({ NewTest: [["works()", "failed"]], ChatTest: [oldFailure] }, { main: { ChatTest: [oldFailure] } }),
+  { fresh: ["NewTest.works()"], environment: ["ChatTest (1 test)"], flakes: [], main: "test --rerun --tests ChatTest" });
+check("a branch whose only failing class is new runs nothing on main",
+  await backend({ NewTest: [["works()", "failed"]] }, {}), { fresh: ["NewTest.works()"], environment: [], flakes: [], main: "nothing" });
+check("a test that passes alone was a flake, while another of its class still fails",
+  await backend({ ChatTest: [["races()", "failed"], ["replies()", "failed"]] }, { alone: { ChatTest: [["races()"], ["replies()", "failed"]] }, main: { ChatTest: [["races()"], ["replies()"]] } }),
+  { fresh: ["ChatTest.replies()"], environment: [], flakes: ["ChatTest.races()"], main: "test --rerun --tests ChatTest" });
+check("when every test passes alone, main is not asked",
+  await backend({ ChatTest: [["races()", "failed"]] }, { alone: { ChatTest: [["races()"]] }, main: { ChatTest: [["races()"]] } }),
+  { fresh: [], environment: [], flakes: ["ChatTest.races()"], main: "nothing" });
+check("a class that leaves no report alone is cleared by nothing, and one that runs on main reports it",
+  await backend({ ChatTest: [["replies()", "failed"]] }, { alone: { ChatTest: "dies" }, main: { ChatTest: [["replies()"]] } }),
+  { fresh: ["ChatTest.replies()"], environment: [], flakes: [], main: "test --rerun --tests ChatTest" });
+check("a class that dies on the branch and on main is one the sandbox cannot run",
+  await backend({ ChatTest: [["replies()", "failed"]] }, { alone: { ChatTest: "dies" }, main: { ChatTest: "dies" } }),
+  { fresh: [], environment: ["ChatTest (1 test)"], flakes: [], main: "test --rerun --tests ChatTest" });
+check("a class that dies on main alone excuses nothing",
+  await backend({ ChatTest: [["replies()", "failed"]] }, { main: { ChatTest: "dies" } }),
+  { fresh: ["ChatTest.replies()"], environment: [], flakes: [], main: "test --rerun --tests ChatTest" });
+check("a second parameterized test failing under a name main fails once is new",
+  await backend({ LinkTest: [["[1] link = true", "failed"], ["[1] link = true", "failed"]] }, { main: { LinkTest: [["[1] link = true", "failed"], ["[1] link = true"]] } }),
+  { fresh: ["LinkTest.[1] link = true", "LinkTest.[1] link = true"], environment: [], flakes: [], main: "test --rerun --tests LinkTest" });
+check("a name XML escapes, and one that starts another's, match their own test",
+  await backend({ NameTest: [["[1] &quot;a&quot; &lt;b&gt;", "failed"], ["[1] a", "failed"], ["[1] a: b", "failed"]] }, { main: { NameTest: [["[1] &quot;a&quot; &lt;b&gt;", "failed"], ["[1] a", "failed"], ["[1] a: b"]] } }),
+  { fresh: ["NameTest.[1] a"], environment: ["NameTest (2 tests)"], flakes: [], main: "test --rerun --tests NameTest" });
+check("a nested class is asked for by its whole name and looked up in its outer class's file",
+  await backend({ OuterTest$Inner: [oldFailure] }, { main: { OuterTest$Inner: [oldFailure] } }),
+  { fresh: [], environment: ["OuterTest$Inner (1 test)"], flakes: [], main: "test --rerun --tests OuterTest$Inner" });
+const archRecord: Diagnostic = { kind: "arch", file: "app/A.java", line: 3, message: "Rule 'x' violated: here" };
+check("a rule violation is always new, and main still excuses the tests beside it",
+  await backend({ ChatTest: [oldFailure] }, { main: { ChatTest: [oldFailure] } }, [archRecord]),
+  { fresh: ["Rule 'x' violated"], environment: ["ChatTest (1 test)"], flakes: [], main: "test --rerun --tests ChatTest" });
+check("a run JUnit itself broke off passes nothing, since the classes after it never ran",
+  await backend({ "JUnit Jupiter": [["executionError", "failed"]], ChatTest: [oldFailure] }, { main: { ChatTest: [oldFailure] } }),
+  { threw: "the test run broke off, so the classes after it are untested: JUnit Jupiter.executionError: wrong ==> " });
 
 check("sensitive paths are flagged, ordinary ones are not",
   sensitivePaths([".githooks/pre-push", "app/utils/Filenames.java", "frontend/package.json", "gradle/wrapper/gradle-wrapper.properties", "AGENTS.md", "test/FooTest.java", ".sandcastle/main.ts", "docs/AGENTS.md", "docs/agents/capabilities.md", ".codex/hooks.json", "bin/policy-guard.mjs", "bin/select-tests.test.mjs"]),

@@ -9,6 +9,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import { CPUS, assertReady, ensureBmadSeed, ensureGradleSeed, ensureImage, factoryHooks, factorySandbox, gatewayUp, installBmad, planHooks } from "./factory.ts";
 import { githubTracker } from "./github.ts";
 import { fileFinding, filedFindings, jira } from "./jira.ts";
+import { REPORTS, testGate } from "./test-gate.ts";
 import { overruled, promptContext, rejectionFeedback, type Snapshot, type Tracker } from "./tracker.ts";
 import { MergeRefused, followMain, landBranch, landedAs, landedOn, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
 import { bmadOutcome, buildHaltReason, buildMode, buildsTheDiff, heldFiles, parsePlan, pickNonOverlapping, sensitivePaths, trustBoundaryPaths, type BuildMode, type RunningStory, type StoryPlan } from "./plan.ts";
@@ -78,26 +79,13 @@ type GateLog = {
   flakes: { gate: string; failure: string }[];
 };
 
-// Gradle's test task writes one JUnit XML report per class; a class passed when its testsuite counts no failure and
-// no error.
-const REPORTS = "build/test-results/test";
-const PASSED_CLASSES =
-  `grep -l -E '<testsuite [^>]*failures="0" errors="0"' ${REPORTS}/TEST-*.xml 2>/dev/null | sed -e 's|.*/TEST-||' -e 's|\\.xml$||' || true`;
+// A class passed when its testsuite counts no failure and no error.
+const PASSED_CLASSES = `grep -l -E '<testsuite [^>]*failures="0" errors="0"' ${REPORTS}/TEST-*.xml 2>/dev/null | wc -l`;
 
 // The gate on the sandbox's branch, returning only the failures that are new relative to main. It runs the backend test
 // classes one hop above the branch's changes (bin/select-tests.mjs, against main), and Jenkins runs the full suite once it is pushed. A
 // branch that changes what the SPA is built from gets the frontend checks too, which the backend suite does not run.
 const gateIn = (sandbox: sandcastle.Sandbox, log: GateLog) => {
-  const suiteOf = (r: Diagnostic) => r.message.split(".")[0];
-  // Only a passed report clears a suite: a re-run that wrote no reports would otherwise forgive every failure.
-  const failingSuites = async (suites: string[]): Promise<Set<string>> => {
-    const tests = suites.map((s) => `--tests ${s}`).join(" ");
-    const r = await sandbox.exec(
-      `rm -rf ${REPORTS}; ./gradlew test --rerun ${tests} > /tmp/rerun.log 2>&1; ${PASSED_CLASSES}`,
-    );
-    const passed = new Set(r.stdout.split("\n").filter(Boolean));
-    return new Set(suites.filter((s) => !passed.has(s)));
-  };
   // Baseline on main in the same worktree, so a suite this image cannot run is never handed to the agent.
   const onMain = async <T>(body: () => Promise<T>): Promise<T> => {
     if ((await sandbox.exec("git status --porcelain --untracked-files=no")).stdout.trim()) {
@@ -129,25 +117,19 @@ const gateIn = (sandbox: sandcastle.Sandbox, log: GateLog) => {
         throw new Error(`diagnostics harness failure (exit 2):\n${(await sandbox.exec("tail -40 /tmp/gate.log")).stdout}`);
       }
       const raw = (await sandbox.exec("cat /tmp/diag.json")).stdout;
-      const passed = (await sandbox.exec(`${PASSED_CLASSES} | wc -l`)).stdout.trim();
+      const passed = (await sandbox.exec(PASSED_CLASSES)).stdout.trim();
       const scope = (await sandbox.exec("grep -m1 '^==> Selection: ' /tmp/gate.log | cut -c16-")).stdout.trim() || "the whole suite";
       fs.writeFileSync(`${LOGS}/${log.key}-${label}-diag.json`, raw);
-      const records = JSON.parse(raw) as Diagnostic[];
-      let fresh = records;
-      if (records.length > 0 && records.every((r) => r.kind === "test")) {
-        // A suite that passes alone was the concurrency flake; one that also fails on main is the environment.
-        const suites = [...new Set(records.map(suiteOf))];
-        const failingAlone = await failingSuites(suites);
-        const failingOnMain = failingAlone.size > 0 ? await onMain(() => failingSuites([...failingAlone])) : new Set<string>();
-        for (const s of failingOnMain) log.environmentFailures.add(s);
-        for (const r of records) if (!failingAlone.has(suiteOf(r))) log.flakes.push({ gate: label, failure: r.message.split("\n")[0] });
-        fresh = records.filter((r) => failingAlone.has(suiteOf(r)) && !failingOnMain.has(suiteOf(r)));
-      }
+      const tests = await testGate(JSON.parse(raw) as Diagnostic[], (command) => sandbox.exec(command), onMain);
+      for (const failing of tests.environment) log.environmentFailures.add(failing);
+      for (const failure of tests.flakes) log.flakes.push({ gate: label, failure });
       const frontend = await frontendGate((command) => sandbox.exec(command), onMain);
       for (const failing of frontend.environment) log.environmentFailures.add(failing);
       for (const failure of frontend.flakes) log.flakes.push({ gate: label, failure });
-      log.gates.push(`${label}: ${scope}; ${passed} classes passed, ${fresh.length === 0 ? "no new failures" : `${fresh.length} new failures`}; ${frontend.summary}`);
-      return [...fresh, ...frontend.fresh];
+      const found = tests.fresh.length === 0 ? "no new failures" : `${tests.fresh.length} new failures`;
+      const known = tests.onMainToo === 0 ? "" : `, ${tests.onMainToo} that main has too`;
+      log.gates.push(`${label}: ${scope}; ${passed} classes passed, ${found}${known}; ${frontend.summary}`);
+      return [...tests.fresh, ...frontend.fresh];
     }),
   );
 };

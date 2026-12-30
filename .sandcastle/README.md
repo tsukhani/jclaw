@@ -63,9 +63,11 @@ lockfile changes. Every two minutes it:
      the gate runs. A failure goes to a repair round without starting the tests, unless it also fails on `main`. Then
      the backend test classes the branch reaches, as `bin/select-tests.mjs` picks them against `main` one hop above a
      changed class, where the pre-push hook follows two (a branch made before 2026-12-30 follows two as well);
-     Jenkins runs the full suite once the work is pushed. A failing class is re-run alone. If it passes alone, or
-     also fails on `main`, it is not counted, but the brief names it. There are up to two repair rounds and a
-     30-minute deadline. A branch that changes
+     Jenkins runs the full suite once the work is pushed. Each class with a failure is re-run alone, then on
+     `main`, and judged test by test: a test that passes alone, or that fails on `main` too, is not counted, but the
+     brief counts it. A test beside it that fails only on the branch is counted, and so is every failure in a class
+     `main` does not have. A run that JUnit itself breaks off, such as one out of memory, blocks the story, since the
+     classes after it never ran. There are up to two repair rounds and a 30-minute deadline. A branch that changes
      `frontend/`, the user guide in `docs/user-guide/` that the web app bundles, or `bin/llms-full.mjs` or the
      `chrome-extension/` scripts that frontend tests import, also gets the frontend checks
      `./jclaw.sh test` runs before a push, which the backend suite does not:
