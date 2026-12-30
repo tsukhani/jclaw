@@ -99,15 +99,6 @@ public final class CompressionPipeline {
     private record CompressionSettings(Set<ContentType> types, double targetRatio,
                                        @Nullable String agentId, @Nullable String channel, boolean retrievable) {}
 
-    /** The compressor for a content type. TEXT/LOG share the statistical compressor, tuned per agent. */
-    private static ContentCompressor compressorFor(ContentType type, double targetRatio) {
-        return switch (type) {
-            case JSON -> JSON;
-            case CODE -> CODE;
-            case LOG, TEXT -> new TextCompressor(targetRatio);
-        };
-    }
-
     /**
      * Compress eligible messages for the agent's effective model. No-op (returns
      * the input list) when the master is off, no content type is enabled, the
@@ -237,7 +228,7 @@ public final class CompressionPipeline {
                 fit();
                 lastAssistant = out.size();
             }
-            var sent = tokens > firstViewMaxTokens ? shortened(msg, modelId, tokens, settings) : msg;
+            var sent = tokens > firstViewMaxTokens ? shortened(msg, tokens) : msg;
             if (tokens > 0 && tokens <= firstViewMaxTokens) whole.add(out.size());
             changed |= sent != msg;
             out.add(sent);
@@ -260,7 +251,7 @@ public final class CompressionPipeline {
             while (!whole.isEmpty() && whole.getFirst() < lastAssistant) {
                 int at = whole.removeFirst();
                 var msg = out.get(at);
-                var sent = shortened(msg, modelId, TokenUsageEstimator.estimateMessage(modelId, msg).tokens(), settings);
+                var sent = shortened(msg, TokenUsageEstimator.estimateMessage(modelId, msg).tokens());
                 if (sent == msg) continue;
                 out.set(at, sent);
                 if (room != null) size += (long) room.tokens().applyAsInt(sent) - room.tokens().applyAsInt(msg);
@@ -268,6 +259,51 @@ public final class CompressionPipeline {
             }
             changed |= any;
             return any;
+        }
+
+        /** {@code msg}, a compressible result of {@code before} tokens, compressed; itself when that saves nothing. */
+        private ChatMessage shortened(ChatMessage msg, int before) {
+            if (!(msg.content() instanceof String content)) return msg;
+            var type = ContentTypeDetector.detect(content);
+            if (!settings.types().contains(type)) return msg; // type disabled for this agent
+
+            var result = compressorFor(type, settings.targetRatio()).compress(content);
+            if (!result.changed()) return msg;
+
+            // JCLAW-462 (CCR): leave a retrieval handle so the LLM can pull the
+            // full original via ccr_retrieve. The handle is the hash of the ORIGINAL
+            // content, which ccr_retrieve recomputes over the durable Message row.
+            var handle = ContentHash.handle(content);
+            var hinted = result.content() + (settings.retrievable()
+                    ? "\n[compressed — call ccr_retrieve(\"" + handle + "\") for the full original]"
+                    : "\n[compressed — the full original cannot be fetched in this conversation]");
+            var candidate = new ChatMessage(msg.role(), hinted, msg.toolCalls(),
+                    msg.toolCallId(), msg.toolName());
+            var after = TokenUsageEstimator.estimateMessage(modelId, candidate).tokens();
+            if (after >= before) {
+                // Char savings didn't translate to token savings — keep the original.
+                Logger.debug("[compress] inflation guard %s/%s %d->%d tokens, kept original",
+                        type, result.algorithm(), before, after);
+                CompressionMetrics.recordInflationGuard(settings.agentId(), settings.channel(), modelId, type.name(),
+                        before, after);
+                return msg;
+            }
+            Logger.debug("[compress] %s/%s%s %d->%d tokens (-%d)",
+                    type, result.algorithm(), result.degraded() ? " (degraded)" : "",
+                    before, after, before - after);
+            CompressionMetrics.recordCompression(settings.agentId(), settings.channel(), msg.toolName(), handle, modelId,
+                    type.name(), result.algorithm(), before, after);
+            OWN_OUTPUT.put(hinted, handle);
+            return candidate;
+        }
+
+        /** The compressor for a content type. TEXT/LOG share the statistical compressor, tuned per agent. */
+        private static ContentCompressor compressorFor(ContentType type, double targetRatio) {
+            return switch (type) {
+                case JSON -> JSON;
+                case CODE -> CODE;
+                case LOG, TEXT -> new TextCompressor(targetRatio);
+            };
         }
     }
 
@@ -307,40 +343,5 @@ public final class CompressionPipeline {
 
         var tokens = TokenUsageEstimator.estimateMessage(modelId, msg).tokens();
         return tokens < minTokens ? 0 : tokens; // below the floor — not worth the work
-    }
-
-    /** {@code msg}, a compressible result of {@code before} tokens, compressed; itself when that saves nothing. */
-    private static ChatMessage shortened(ChatMessage msg, String modelId, int before, CompressionSettings settings) {
-        if (!(msg.content() instanceof String content)) return msg;
-        var type = ContentTypeDetector.detect(content);
-        if (!settings.types().contains(type)) return msg; // type disabled for this agent
-
-        var result = compressorFor(type, settings.targetRatio()).compress(content);
-        if (!result.changed()) return msg;
-
-        // JCLAW-462 (CCR): leave a retrieval handle so the LLM can pull the
-        // full original via ccr_retrieve. The handle is the hash of the ORIGINAL
-        // content, which ccr_retrieve recomputes over the durable Message row.
-        var handle = ContentHash.handle(content);
-        var hinted = result.content() + (settings.retrievable()
-                ? "\n[compressed — call ccr_retrieve(\"" + handle + "\") for the full original]"
-                : "\n[compressed — the full original cannot be fetched in this conversation]");
-        var candidate = new ChatMessage(msg.role(), hinted, msg.toolCalls(),
-                msg.toolCallId(), msg.toolName());
-        var after = TokenUsageEstimator.estimateMessage(modelId, candidate).tokens();
-        if (after >= before) {
-            // Char savings didn't translate to token savings — keep the original.
-            Logger.debug("[compress] inflation guard %s/%s %d->%d tokens, kept original",
-                    type, result.algorithm(), before, after);
-            CompressionMetrics.recordInflationGuard(settings.agentId(), settings.channel(), modelId, type.name(), before, after);
-            return msg;
-        }
-        Logger.debug("[compress] %s/%s%s %d->%d tokens (-%d)",
-                type, result.algorithm(), result.degraded() ? " (degraded)" : "",
-                before, after, before - after);
-        CompressionMetrics.recordCompression(settings.agentId(), settings.channel(), msg.toolName(), handle, modelId,
-                type.name(), result.algorithm(), before, after);
-        OWN_OUTPUT.put(hinted, handle);
-        return candidate;
     }
 }
