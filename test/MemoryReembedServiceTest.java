@@ -1,5 +1,6 @@
 import memory.JpaMemoryStore;
 import memory.MemoryReembedService;
+import memory.MemoryStore.MemoryEntry;
 import memory.MemoryStoreFactory;
 import memory.MemoryVectorSettings;
 import models.Agent;
@@ -105,7 +106,7 @@ class MemoryReembedServiceTest extends UnitTest {
     private Set<String> withAVector() {
         return QUERY_AXIS.keySet().stream()
                 .flatMap(query -> Tx.run(() -> MemoryStoreFactory.get().search(String.valueOf(agent.id), query, 5)).stream())
-                .map(entry -> entry.text()).collect(Collectors.toUnmodifiableSet());
+                .map(MemoryEntry::text).collect(Collectors.toUnmodifiableSet());
     }
 
     private static MemoryReembedService.Status pass(Supplier<String> start) {

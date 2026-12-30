@@ -436,7 +436,7 @@ class WhatsAppCobaltSessionTest extends UnitTest {
     }
 
     @Test
-    void anUnlinkedDeviceLosesItsPairingAndPairsAnewOnce() throws IOException {
+    void anUnlinkedDeviceLosesItsPairingAndPairsAnewOnce() {
         var binding = seedPairedBinding();
         var wa = cobaltOnDisk(binding);
         var cobalt = new FakeCobalt(() -> wa);
