@@ -24,6 +24,9 @@ import utils.WebhookUtil;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -50,6 +53,8 @@ public class WebhookWhatsAppController extends Controller {
     private static final String CATEGORY_CHANNEL = "channel";
     /** JCLAW-783: config prefix for this channel's ingress-gate limits (mirrors telegram.webhook.*). */
     private static final String CFG_PREFIX = "whatsapp.webhook";
+    /** An unsigned body reaches the search for its signed owner, so it costs at most this many lookups and HMACs. */
+    private static final int MAX_ROUTED_NUMBERS = 20;
 
     /**
      * GET — Meta hub-verification challenge. Resolves the binding whose
@@ -76,13 +81,12 @@ public class WebhookWhatsAppController extends Controller {
     }
 
     /**
-     * POST — inbound message notifications. Routes to the binding by the first
-     * {@code phone_number_id}, verifies the {@code X-Hub-Signature-256} HMAC against
-     * that binding's {@code appSecret} (fail-closed per JCLAW-16 when the secret is
-     * absent), and parses. Each message is windowed and dispatched under the binding that
-     * owns its number, provided that binding's secret also verifies the signature; then the
-     * request is fast-acked. Runs outside a request transaction, so each message's id claim
-     * commits on its own (JCLAW-1520).
+     * POST — inbound message notifications. The body counts once the {@code appSecret} of a
+     * binding whose {@code phone_number_id} it names verifies its {@code X-Hub-Signature-256}
+     * HMAC (a binding with no secret verifies none, JCLAW-16). Each message is then windowed and
+     * dispatched, and each failed status recorded, under the binding that owns its number,
+     * provided that binding's secret also verifies the signature; then the request is fast-acked.
+     * Runs outside a request transaction, so each message's id claim commits on its own (JCLAW-1520).
      */
     @SuppressWarnings("java:S2259")
     @AgentAccess(value = OPERATOR_ONLY,
@@ -117,52 +121,30 @@ public class WebhookWhatsAppController extends Controller {
             return;
         }
 
-        var phoneNumberId = WhatsAppCloudApiParser.extractPhoneNumberId(payload);
-        var binding = Tx.run(() -> WhatsAppBinding.findByPhoneNumberId(phoneNumberId));
-        if (binding == null || !binding.enabled
-                || binding.transport != WhatsAppTransport.CLOUD_API) {
-            // Unknown / disabled / non-Cloud-API target: ack (no retry) but do nothing.
-            ok();
-            return;
-        }
-
-        // JCLAW-16: fail closed when this binding has no appSecret — an absent
-        // secret must never become a signature-verification bypass.
-        if (binding.appSecret == null || binding.appSecret.isBlank()) {
-            EventLogger.warn(EventLogger.WEBHOOK_SIGNATURE_FAILURE, null, CHANNEL_WHATSAPP,
-                    "Webhook rejected: appSecret not configured for binding " + binding.id);
-            unauthorized("Invalid signature");
-        }
-
+        var numbers = WhatsAppCloudApiParser.phoneNumberIds(payload);
         var signatureHeader = Http.Request.current().headers.get("x-hub-signature-256");
-        if (signatureHeader == null || !WhatsAppChannel.verifySignature(
-                binding.appSecret, rawBody, signatureHeader.value())) {
-            EventLogger.warn(EventLogger.WEBHOOK_SIGNATURE_FAILURE, null, CHANNEL_WHATSAPP,
-                    "Invalid webhook signature for binding " + binding.id);
-            unauthorized("Invalid signature");
+        var owners = new SignedOwners(rawBody, signatureHeader == null ? null : signatureHeader.value());
+        var binding = owners.firstOf(numbers);
+        if (binding == null) {
+            refuse(numbers.isEmpty() ? null : numbers.getFirst());
             return;
         }
 
-        recordFailedStatuses(binding, payload);
+        recordFailedStatuses(owners, binding, payload);
 
         var now = AppClock.now();
-        var signature = signatureHeader.value();
-        var owners = new HashMap<String, Optional<WhatsAppBinding>>();
-        owners.put(binding.phoneNumberId, Optional.of(binding));
         var accepted = new ArrayList<Accepted>();
         for (var received : WhatsAppCloudApiParser.parse(payload)) {
             var msg = received.message();
             var number = msg.phoneNumberId();
-            var owner = number == null ? Optional.<WhatsAppBinding>empty()
-                    : owners.computeIfAbsent(number, n -> Optional.ofNullable(signedOwner(n, rawBody, signature)));
-            if (owner.isEmpty()) {
+            var target = owners.of(number);
+            if (target == null) {
                 // Meta posts all of an app's numbers here; only a binding whose secret signed the body may take one.
                 EventLogger.warn(CATEGORY_CHANNEL, null, CHANNEL_WHATSAPP,
                         "WhatsApp message %s for phone number %s skipped in a webhook for binding %d"
                                 .formatted(msg.messageId(), number, binding.id));
                 continue;
             }
-            var target = owner.orElseThrow();
             if (Boolean.TRUE.equals(Tx.run(() -> WhatsAppAcceptedMessage.isRecorded(msg.messageId())))) {
                 EventLogger.info(CATEGORY_CHANNEL, null, CHANNEL_WHATSAPP,
                         "Duplicate WhatsApp event %s dropped".formatted(msg.messageId()));
@@ -197,21 +179,70 @@ public class WebhookWhatsAppController extends Controller {
 
     private record Accepted(WhatsAppBinding binding, WhatsAppInboundMessage message, Instant sentAt) {}
 
-    /** The enabled Cloud-API binding for {@code phoneNumberId} whose app secret signed {@code rawBody}, else null. */
-    private static @Nullable WhatsAppBinding signedOwner(String phoneNumberId, String rawBody, String signature) {
-        var b = Tx.run(() -> WhatsAppBinding.findByPhoneNumberId(phoneNumberId));
-        if (b == null || !b.enabled || b.transport != WhatsAppTransport.CLOUD_API
-                || b.appSecret == null || b.appSecret.isBlank()) {
-            return null;
+    /** The bindings one body counts for: each owns a number it names, and has the app secret that signed it. */
+    private static final class SignedOwners {
+
+        private final String rawBody;
+        private final @Nullable String signature;
+        private final Map<String, Optional<WhatsAppBinding>> byNumber = new HashMap<>();
+
+        SignedOwners(String rawBody, @Nullable String signature) {
+            this.rawBody = rawBody;
+            this.signature = signature;
         }
-        return WhatsAppChannel.verifySignature(b.appSecret, rawBody, signature) ? b : null;
+
+        /** The first of {@code numbers} with a signed owner, looked for among {@link #MAX_ROUTED_NUMBERS} distinct ones. */
+        @Nullable WhatsAppBinding firstOf(List<@Nullable String> numbers) {
+            return numbers.stream().filter(Objects::nonNull).distinct().limit(MAX_ROUTED_NUMBERS)
+                    .map(this::of).filter(Objects::nonNull).findFirst().orElse(null);
+        }
+
+        /** The enabled Cloud-API binding for {@code phoneNumberId} whose app secret signed the body, else null. */
+        @Nullable WhatsAppBinding of(@Nullable String phoneNumberId) {
+            if (phoneNumberId == null || signature == null) return null;
+            return byNumber.computeIfAbsent(phoneNumberId, n -> Optional.ofNullable(cloudBinding(n))
+                    .filter(b -> hasAppSecret(b) && WhatsAppChannel.verifySignature(b.appSecret, rawBody, signature)))
+                    .orElse(null);
+        }
     }
 
-    private static void recordFailedStatuses(WhatsAppBinding binding, JsonObject payload) {
-        for (var status : WhatsAppCloudApiParser.parseStatuses(payload)) {
-            if (status.failed()
-                    && InboundEventDedup.firstSeen("wa-status:" + status.messageId() + ":failed")) {
-                recordFailedStatus(binding, status);
+    private static @Nullable WhatsAppBinding cloudBinding(@Nullable String phoneNumberId) {
+        var b = Tx.run(() -> WhatsAppBinding.findByPhoneNumberId(phoneNumberId));
+        return b != null && b.enabled && b.transport == WhatsAppTransport.CLOUD_API ? b : null;
+    }
+
+    private static boolean hasAppSecret(WhatsAppBinding binding) {
+        return binding.appSecret != null && !binding.appSecret.isBlank();
+    }
+
+    /**
+     * Answers a body no binding signed for, by the number of its first value alone: an answer that turned on a later
+     * number would let one unsigned request test many numbers for a binding.
+     */
+    private static void refuse(@Nullable String phoneNumberId) {
+        var binding = cloudBinding(phoneNumberId);
+        if (binding == null) {
+            // Unknown / disabled / non-Cloud-API target: ack (no retry) but do nothing.
+            ok();
+            return;
+        }
+        EventLogger.warn(EventLogger.WEBHOOK_SIGNATURE_FAILURE, null, CHANNEL_WHATSAPP,
+                (hasAppSecret(binding) ? "Invalid webhook signature for binding "
+                        : "Webhook rejected: appSecret not configured for binding ") + binding.id);
+        unauthorized("Invalid signature");
+    }
+
+    private static void recordFailedStatuses(SignedOwners owners, WhatsAppBinding routed, JsonObject payload) {
+        for (var received : WhatsAppCloudApiParser.parseStatuses(payload)) {
+            var status = received.status();
+            if (!status.failed()) continue;
+            var owner = owners.of(received.phoneNumberId());
+            if (owner == null) {
+                EventLogger.warn(CATEGORY_CHANNEL, null, CHANNEL_WHATSAPP,
+                        "WhatsApp delivery failure of %s for phone number %s skipped in a webhook for binding %d"
+                                .formatted(status.messageId(), received.phoneNumberId(), routed.id));
+            } else if (InboundEventDedup.firstSeen("wa-status:" + status.messageId() + ":failed")) {
+                recordFailedStatus(owner, status);
             }
         }
     }

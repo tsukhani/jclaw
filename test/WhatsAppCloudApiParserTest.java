@@ -224,15 +224,6 @@ class WhatsAppCloudApiParserTest extends UnitTest {
         assertNull(parseOnly(json("{\"entry\":[]}")));
     }
 
-    @Test
-    void extractPhoneNumberIdReadsMetadata() {
-        var payload = envelope("""
-                {"from":"447900000001","id":"wamid.T","timestamp":"1","type":"text","text":{"body":"x"}}
-                """);
-        assertEquals("PNID-1", WhatsAppCloudApiParser.extractPhoneNumberId(payload));
-        assertNull(WhatsAppCloudApiParser.extractPhoneNumberId(json("{}")));
-    }
-
     // ── JCLAW-1411: delivery statuses ──
 
     /** Meta's own failed-status example ("Status messages webhook reference"), verbatim. */
@@ -279,9 +270,14 @@ class WhatsAppCloudApiParserTest extends UnitTest {
                 """.formatted(statusesJson));
     }
 
+    private static List<WhatsAppDeliveryStatus> statusesIn(JsonObject payload) {
+        return WhatsAppCloudApiParser.parseStatuses(payload).stream()
+                .map(WhatsAppCloudApiParser.ReceivedStatus::status).toList();
+    }
+
     @Test
     void parsesMetasFailedStatusExample() {
-        var list = WhatsAppCloudApiParser.parseStatuses(json(META_FAILED_EXAMPLE));
+        var list = statusesIn(json(META_FAILED_EXAMPLE));
         assertEquals(1, list.size());
         var s = list.getFirst();
         assertEquals("wamid.HBgLMTY1MDM4Nzk0MzkVAgARGBI0QUQ2MjA4NEYyRkExNjMyREUA", s.messageId());
@@ -297,7 +293,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
 
     @Test
     void parsesMetasDeliveredStatusExample() {
-        var list = WhatsAppCloudApiParser.parseStatuses(json(META_DELIVERED_EXAMPLE));
+        var list = statusesIn(json(META_DELIVERED_EXAMPLE));
         assertEquals(1, list.size());
         var s = list.getFirst();
         assertEquals("wamid.HBgLMTY1MDM4Nzk0MzkVAgARGBI3MTE5MjVBOTE3MDk5QUVFM0YA", s.messageId());
@@ -312,7 +308,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
 
     @Test
     void failedStatusWithoutErrorsHasNullErrorFields() {
-        var list = WhatsAppCloudApiParser.parseStatuses(statuses("""
+        var list = statusesIn(statuses("""
                 [{"id":"wamid.NOERR","status":"failed","timestamp":"100","recipient_id":"447900000001"}]
                 """));
         assertEquals(1, list.size());
@@ -326,7 +322,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
 
     @Test
     void parsesEveryStatusInOrder() {
-        var list = WhatsAppCloudApiParser.parseStatuses(statuses("""
+        var list = statusesIn(statuses("""
                 [{"id":"wamid.A","status":"delivered","timestamp":"1"},
                  {"id":"wamid.B","status":"failed","timestamp":"2","errors":[{"code":131042,"title":"pay"}]},
                  {"id":"wamid.C","status":"failed","timestamp":"3"}]
@@ -342,7 +338,7 @@ class WhatsAppCloudApiParserTest extends UnitTest {
         assertTrue(WhatsAppCloudApiParser.parseStatuses(statuses("{\"id\":\"x\"}")).isEmpty(),
                 "statuses not an array");
         assertTrue(WhatsAppCloudApiParser.parseStatuses(json("{\"entry\":\"nope\"}")).isEmpty());
-        var list = WhatsAppCloudApiParser.parseStatuses(statuses("""
+        var list = statusesIn(statuses("""
                 ["not an object",
                  {"status":"failed"},
                  {"id":"  ","status":"failed"},
@@ -467,5 +463,64 @@ class WhatsAppCloudApiParserTest extends UnitTest {
 
         assertEquals(List.of("Grace", "Ada", "Ada"),
                 received.stream().map(r -> r.message().senderDisplayName()).toList());
+    }
+
+    // ── JF-72: statuses and routing numbers are read from every value ──
+
+    private static String failedStatus(String phoneNumberId, String id) {
+        return """
+                {"field":"messages","value":{"metadata":{"phone_number_id":"%s"},"statuses":[{"id":"%s","status":"failed"}]}}
+                """.formatted(phoneNumberId, id);
+    }
+
+    private static WhatsAppCloudApiParser.ReceivedStatus failedFor(String phoneNumberId, String id) {
+        return new WhatsAppCloudApiParser.ReceivedStatus(
+                new WhatsAppDeliveryStatus(id, "failed", null, null, null, null, null), phoneNumberId);
+    }
+
+    @Test
+    void aFailedStatusUnderTheSecondEntryIsReturnedWithThatEntrysPhoneNumberId() {
+        var payload = entries(change("PNID-1", text("wamid.MSG", "1", "1")), failedStatus("PNID-2", "wamid.E1"));
+
+        assertEquals(List.of(failedFor("PNID-2", "wamid.E1")), WhatsAppCloudApiParser.parseStatuses(payload));
+    }
+
+    @Test
+    void statusesUnderEveryChangeAndEveryEntryAreReturnedInOrderEachWithItsOwnPhoneNumberId() {
+        var payload = entries(failedStatus("PNID-1", "wamid.E0C0") + "," + failedStatus("PNID-2", "wamid.E0C1"),
+                failedStatus("PNID-3", "wamid.E1C0"));
+
+        assertEquals(List.of(failedFor("PNID-1", "wamid.E0C0"), failedFor("PNID-2", "wamid.E0C1"),
+                failedFor("PNID-3", "wamid.E1C0")), WhatsAppCloudApiParser.parseStatuses(payload));
+    }
+
+    @Test
+    void aMalformedHopDoesNotDropTheNextValuesStatusesAndAValueNamingNoNumberYieldsThemWithNone() {
+        var payload = json("""
+                {"entry":["nope",{"changes":["nope",{"value":"nope"},{"value":{"statuses":"nope"}},
+                  {"value":{"metadata":"nope","statuses":[{"id":"wamid.NONUMBER","status":"failed"}]}},%s]}]}
+                """.formatted(failedStatus("PNID-1", "wamid.LAST")));
+
+        assertEquals(List.of(failedFor(null, "wamid.NONUMBER"), failedFor("PNID-1", "wamid.LAST")),
+                WhatsAppCloudApiParser.parseStatuses(payload));
+    }
+
+    @Test
+    void phoneNumberIdsHoldsOnePlacePerValueAndNullWhereAValueNamesNone() {
+        var payload = json("""
+                {"entry":["nope",{"changes":[1,{"value":{}},{"value":{"metadata":1}},
+                  {"value":{"metadata":{"phone_number_id":{}}}},{"value":{"metadata":{"phone_number_id":" "}}},%s,%s]},
+                  {"changes":[%s]}]}
+                """.formatted(change("PNID-1"), change("PNID-1"), change("PNID-2")));
+
+        assertEquals(Arrays.asList(null, null, null, null, "PNID-1", "PNID-1", "PNID-2"),
+                WhatsAppCloudApiParser.phoneNumberIds(payload));
+    }
+
+    @Test
+    void aPayloadWithNoReadableValueNamesNoPhoneNumber() {
+        for (var payload : List.of("{}", "{\"entry\":1}", "{\"entry\":[]}", "{\"entry\":[{\"changes\":[1]}]}")) {
+            assertEquals(List.of(), WhatsAppCloudApiParser.phoneNumberIds(json(payload)), payload);
+        }
     }
 }

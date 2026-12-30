@@ -1,6 +1,5 @@
 package channels;
 
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import org.jspecify.annotations.Nullable;
@@ -9,7 +8,6 @@ import utils.JsonArgs;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
 import static channels.WhatsAppInboundMessage.MessageType;
 
@@ -45,8 +43,8 @@ import static channels.WhatsAppInboundMessage.MessageType;
  * sender display name from the {@code value.contacts[]} entry whose {@code wa_id} is the
  * sender, else the first; the quoted message id from {@code message.context.id}.
  *
- * <p>{@link #parseStatuses} reads {@code value.statuses} — every entry, not just the first —
- * into {@link WhatsAppDeliveryStatus} records (JCLAW-1411).
+ * <p>{@link #parseStatuses} reads every entry of each {@code value.statuses} into {@link WhatsAppDeliveryStatus}
+ * records (JCLAW-1411), and {@link #phoneNumberIds} the numbers a payload can be routed on.
  */
 public final class WhatsAppCloudApiParser {
 
@@ -70,6 +68,9 @@ public final class WhatsAppCloudApiParser {
 
     /** One parsed user message and the {@code timestamp} Meta stamped on it, null when absent or unparseable. */
     public record Received(WhatsAppInboundMessage message, @Nullable Instant sentAt) {}
+
+    /** One parsed delivery status and the {@code phone_number_id} of the value it came under, null when that names none. */
+    public record ReceivedStatus(WhatsAppDeliveryStatus status, @Nullable String phoneNumberId) {}
 
     /**
      * Every parseable user message in a Cloud-API webhook payload, across every entry, change and
@@ -244,23 +245,22 @@ public final class WhatsAppCloudApiParser {
     }
 
     /**
-     * Every parseable entry of {@code entry[0].changes[0].value.statuses}, in order; empty when
-     * the payload carries none. Never throws: a malformed entry is skipped, a missing or odd
-     * field is left null, and an entry with no {@code id} or {@code status} yields no record.
+     * Every parseable delivery status in the payload, across every entry, change and status, in order; empty when it
+     * carries none. Never throws: a malformed hop or status is skipped, a missing or odd field is left null, and a
+     * status with no {@code id} or {@code status} yields no record.
      */
-    public static List<WhatsAppDeliveryStatus> parseStatuses(JsonObject payload) {
-        try {
-            var value = firstValue(payload);
-            if (value == null) return List.of();
+    public static List<ReceivedStatus> parseStatuses(JsonObject payload) {
+        var out = new ArrayList<ReceivedStatus>();
+        for (var value : values(payload)) {
             var statuses = value.get("statuses");
-            if (statuses == null || !statuses.isJsonArray()) return List.of();
-            return statuses.getAsJsonArray().asList().stream()
-                    .map(WhatsAppCloudApiParser::deliveryStatusOrNull)
-                    .filter(Objects::nonNull)
-                    .toList();
-        } catch (RuntimeException _) {
-            return List.of();
+            if (statuses == null || !statuses.isJsonArray()) continue;
+            var phoneNumberId = metadataPhoneNumberId(value);
+            for (var el : statuses.getAsJsonArray()) {
+                var status = deliveryStatusOrNull(el);
+                if (status != null) out.add(new ReceivedStatus(status, phoneNumberId));
+            }
         }
+        return out;
     }
 
     private static @Nullable WhatsAppDeliveryStatus deliveryStatusOrNull(JsonElement el) {
@@ -337,23 +337,11 @@ public final class WhatsAppCloudApiParser {
         return out;
     }
 
-    /** {@code entry[0].changes[0].value}, or null when absent. */
-    private static @Nullable JsonObject firstValue(JsonObject payload) {
-        if (payload == null || !payload.has("entry")) return null;
-        JsonArray entries = payload.getAsJsonArray("entry");
-        if (entries.isEmpty()) return null;
-        var entry = entries.get(0).getAsJsonObject();
-        if (!entry.has("changes")) return null;
-        JsonArray changes = entry.getAsJsonArray("changes");
-        if (changes.isEmpty()) return null;
-        var change = changes.get(0).getAsJsonObject();
-        return change.has("value") ? change.getAsJsonObject("value") : null;
-    }
-
-    /** {@code value.metadata.phone_number_id}, used to route to a binding. */
-    static @Nullable String metadataPhoneNumberId(JsonObject value) {
-        if (!value.has("metadata")) return null;
-        return JsonArgs.optNonBlankString(value.getAsJsonObject("metadata"), "phone_number_id");
+    /** {@code value.metadata.phone_number_id}, or null when it is absent or malformed. */
+    private static @Nullable String metadataPhoneNumberId(JsonObject value) {
+        var metadata = value.get("metadata");
+        return metadata != null && metadata.isJsonObject()
+                ? optStringQuietly(metadata.getAsJsonObject(), "phone_number_id") : null;
     }
 
     /** The display name of the {@code value.contacts[]} entry whose {@code wa_id} is {@code from}, else of the first. */
@@ -379,13 +367,10 @@ public final class WhatsAppCloudApiParser {
     }
 
     /**
-     * Convenience exposed for the webhook controller: pull the
-     * {@code phone_number_id} out of a raw payload to route to a binding before
-     * full parse. Returns null when the payload has no metadata. Public because
-     * the controller lives in a different package.
+     * The {@code phone_number_id} of every {@code entry[].changes[].value}, in order, null for a value that names none.
+     * Never throws: a malformed hop is skipped.
      */
-    public static @Nullable String extractPhoneNumberId(JsonObject payload) {
-        var value = firstValue(payload);
-        return value == null ? null : metadataPhoneNumberId(value);
+    public static List<@Nullable String> phoneNumberIds(JsonObject payload) {
+        return values(payload).stream().map(WhatsAppCloudApiParser::metadataPhoneNumberId).toList();
     }
 }

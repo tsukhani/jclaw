@@ -26,7 +26,9 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * {@link controllers.WebhookWhatsAppController} (JCLAW-446), which resolves a {@link WhatsAppBinding} by
@@ -82,9 +84,13 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     }
 
     private static String sign(String body) {
+        return sign(body, APP_SECRET);
+    }
+
+    private static String sign(String body, String appSecret) {
         try {
             var mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(APP_SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            mac.init(new SecretKeySpec(appSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
             var digest = mac.doFinal(body.getBytes(StandardCharsets.UTF_8));
             return "sha256=" + HexFormat.of().formatHex(digest);
         } catch (Exception e) {
@@ -943,5 +949,210 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         assertFalse(isRecorded(idB));
         assertFalse(hasWindowRow(bindingA, a));
         assertFalse(hasWindowRow(bindingB, b));
+    }
+
+    // ── JF-72: a body is routed on every number it names, and answered as before when none of them signed it ──
+
+    /** One entry per argument, each holding one change. */
+    private static String entriesBody(String... changes) {
+        return Arrays.stream(changes).map(change -> "{\"changes\":[" + change + "]}")
+                .collect(Collectors.joining(",", "{\"entry\":[", "]}"));
+    }
+
+    private static String failedStatusChange(String phoneNumberId, String wamid, String recipient, long failedAt) {
+        return ("{\"value\":{\"metadata\":{\"phone_number_id\":\"%s\"},\"statuses\":[{\"id\":\"%s\",\"status\":\"failed\","
+                + "\"timestamp\":\"%d\",\"recipient_id\":\"%s\",\"errors\":[{\"code\":131049,\"title\":\"held\"}]}]}}")
+                .formatted(phoneNumberId, wamid, failedAt, recipient);
+    }
+
+    private static String notDelivered(String recipient) {
+        return "WhatsApp reply to " + recipient + " was not delivered (Meta error 131049: held)";
+    }
+
+    private static final List<String> WEBHOOK_WARNINGS = List.of("Invalid webhook signature ", "Webhook rejected: ",
+            "WhatsApp message ", "WhatsApp delivery failure ", "WhatsApp reply to ");
+
+    /** The webhook's own warnings while {@code post} ran: an earlier test's turn can still be logging others. */
+    private static List<String> warnedDuring(Runnable post) {
+        return EventLogger.captureMatchingForTest(e -> "whatsapp".equals(e.channel()) && "WARN".equals(e.level())
+                        && WEBHOOK_WARNINGS.stream().anyMatch(e.message()::startsWith), _ -> post.run())
+                .stream().map(EventLogger.Captured::message).toList();
+    }
+
+    private static void assertAckedWithNoBody(Response response, String body) {
+        assertEquals(200, response.status.intValue(), body);
+        assertEquals("", getContent(response), body);
+    }
+
+    @Test
+    void aMessageInTheSecondEntryIsDispatchedWhenTheFirstEntrysNumberIsUnbound() {
+        var bindingId = seedBinding(APP_SECRET);
+        var unboundId = uniqueWamid();
+        var ours = uniqueWamid();
+        var from = uniqueSender();
+        var body = entriesBody(change(UNBOUND_PHONE_NUMBER_ID, textMessage(unboundId, uniqueSender(), secondsAgo(0))),
+                change(PHONE_NUMBER_ID, textMessage(ours, from, secondsAgo(0))));
+
+        assertEquals(List.of(skipped(unboundId, UNBOUND_PHONE_NUMBER_ID, bindingId), served(from)),
+                loggedWhilePosting(body, 200, unboundId, ours, from));
+
+        assertEquals(List.of(bindingId), bindingsConversingWith(from));
+        assertTrue(isRecorded(ours));
+        assertFalse(isRecorded(unboundId));
+    }
+
+    @Test
+    void aFirstNumberThatCannotTakeTheBodyDoesNotLoseALaterNumbersMessage() {
+        var bindingId = seedBinding(APP_SECRET);
+        var disabledNumber = "100000000000003";
+        var webNumber = "100000000000004";
+        var secretlessNumber = "100000000000005";
+        seedBinding(disabledNumber, APP_SECRET, false, WhatsAppTransport.CLOUD_API);
+        seedBinding(webNumber, APP_SECRET, true, WhatsAppTransport.WHATSAPP_WEB);
+        seedBinding(secretlessNumber, null, true, WhatsAppTransport.CLOUD_API);
+        seedBinding(OTHER_PHONE_NUMBER_ID, OTHER_APP_SECRET, true, WhatsAppTransport.CLOUD_API);
+
+        for (var first : List.of(disabledNumber, webNumber, secretlessNumber, OTHER_PHONE_NUMBER_ID)) {
+            var firstId = uniqueWamid();
+            var ours = uniqueWamid();
+            var from = uniqueSender();
+            var body = entriesBody(change(first, textMessage(firstId, uniqueSender(), secondsAgo(0))),
+                    change(PHONE_NUMBER_ID, textMessage(ours, from, secondsAgo(0))));
+
+            assertEquals(List.of(skipped(firstId, first, bindingId), served(from)),
+                    loggedWhilePosting(body, 200, firstId, ours, from));
+            assertFalse(isRecorded(firstId), first);
+        }
+    }
+
+    @Test
+    void aMalformedHopGetsTheAnswerOfAnUnroutableBody() {
+        seedBinding(APP_SECRET);
+        var unroutable = entriesBody(change(UNBOUND_PHONE_NUMBER_ID));
+        assertAckedWithNoBody(postWithSig(unroutable, null), unroutable);
+
+        for (var body : List.of(
+                "{\"entry\":[{\"changes\":[1]}]}",
+                "{\"entry\":1}",
+                "{\"entry\":[1]}",
+                "{\"entry\":[{\"changes\":1}]}",
+                "{\"entry\":[{\"changes\":[{\"value\":1}]}]}",
+                "{\"entry\":[{\"changes\":[{\"value\":{\"metadata\":1}}]}]}",
+                "{\"entry\":[{\"changes\":[{\"value\":{\"metadata\":{\"phone_number_id\":{}}}}]}]}")) {
+            assertAckedWithNoBody(postWithSig(body, null), body);
+            assertAckedWithNoBody(postWithSig(body, sign(body)), body);
+        }
+    }
+
+    @Test
+    void aMalformedEntryDoesNotLoseTheNextEntrysMessage() {
+        seedBinding(APP_SECRET);
+        var from = uniqueSender();
+        var body = "{\"entry\":[{\"changes\":[1,{\"value\":{\"metadata\":1}}]},{\"changes\":["
+                + change(PHONE_NUMBER_ID, textMessage(uniqueWamid(), from, secondsAgo(0))) + "]}]}";
+
+        assertEquals(List.of(served(from)), loggedWhilePosting(body, 200, from));
+    }
+
+    @Test
+    void aFailedStatusUnderALaterChangeMarksOnlyTheBindingOfItsOwnNumber() {
+        var bindingA = seedBinding(APP_SECRET);
+        var bindingB = seedBinding(OTHER_PHONE_NUMBER_ID, APP_SECRET, true, WhatsAppTransport.CLOUD_API);
+        var body = changesBody(change(PHONE_NUMBER_ID),
+                failedStatusChange(OTHER_PHONE_NUMBER_ID, uniqueWamid(), "16505551234", 1751142888L));
+
+        var events = loggedFor(agentIdOf(bindingB), () -> assertIsOk(postWithSig(body, sign(body))));
+
+        assertEquals(List.of(notDelivered("16505551234")), events.stream().map(EventLogger.Captured::message).toList());
+        var b = reload(bindingB);
+        assertEquals(Instant.ofEpochSecond(1751142888L), b.lastDeliveryFailureAt);
+        assertEquals(131049, b.lastDeliveryFailureCode);
+        assertEquals("held", b.lastDeliveryFailureTitle);
+        assertNull(reload(bindingA).lastDeliveryFailureAt);
+    }
+
+    @Test
+    void aFailedStatusInTheSecondEntryIsRecordedWhenTheFirstEntrysNumberIsUnbound() {
+        var bindingId = seedBinding(APP_SECRET);
+        var unboundId = uniqueWamid();
+        var body = entriesBody(failedStatusChange(UNBOUND_PHONE_NUMBER_ID, unboundId, "111", 1751142999L),
+                failedStatusChange(PHONE_NUMBER_ID, uniqueWamid(), "222", 1751142888L));
+
+        assertEquals(List.of("WhatsApp delivery failure of " + unboundId + " for phone number " + UNBOUND_PHONE_NUMBER_ID
+                        + " skipped in a webhook for binding " + bindingId, notDelivered("222")),
+                warnedDuring(() -> assertIsOk(postWithSig(body, sign(body)))));
+
+        assertEquals(Instant.ofEpochSecond(1751142888L), reload(bindingId).lastDeliveryFailureAt);
+    }
+
+    @Test
+    void aFailedStatusForANumberOfAnotherAppIsSkippedAndRecordedOnceItsOwnAppReportsIt() {
+        var bindingA = seedBinding(APP_SECRET);
+        var bindingB = seedBinding(OTHER_PHONE_NUMBER_ID, OTHER_APP_SECRET, true, WhatsAppTransport.CLOUD_API);
+        var wamid = uniqueWamid();
+        var theirs = failedStatusChange(OTHER_PHONE_NUMBER_ID, wamid, "222", 1751142888L);
+        var signedByA = changesBody(change(PHONE_NUMBER_ID), theirs);
+
+        assertIsOk(postWithSig(signedByA, sign(signedByA)));
+        assertNull(reload(bindingA).lastDeliveryFailureAt);
+        assertNull(reload(bindingB).lastDeliveryFailureAt);
+
+        var signedByB = changesBody(theirs);
+        assertIsOk(postWithSig(signedByB, sign(signedByB, OTHER_APP_SECRET)));
+        assertEquals(Instant.ofEpochSecond(1751142888L), reload(bindingB).lastDeliveryFailureAt);
+        assertNull(reload(bindingA).lastDeliveryFailureAt);
+    }
+
+    @Test
+    void aBadlySignedBodyWhoseFirstValueNamesNoBoundNumberIsAckedWithoutTellingThatALaterNumberIsBound() {
+        var bindingId = seedBinding(APP_SECRET);
+        var wamid = uniqueWamid();
+        var from = uniqueSender();
+        var ours = change(PHONE_NUMBER_ID, textMessage(wamid, from, secondsAgo(0)));
+        var status = failedStatusChange(PHONE_NUMBER_ID, uniqueWamid(), "222", 1751142888L);
+
+        for (var body : List.of(entriesBody(change(UNBOUND_PHONE_NUMBER_ID), ours, status),
+                entriesBody("{\"value\":{\"event\":\"no number\"}}", ours, status))) {
+            for (var signature : Arrays.asList(null, "sha256=bad", sign(body, OTHER_APP_SECRET))) {
+                assertEquals(List.of(), warnedDuring(() -> assertAckedWithNoBody(postWithSig(body, signature), body)));
+            }
+        }
+
+        assertFalse(isRecorded(wamid));
+        assertFalse(hasWindowRow(bindingId, from));
+        assertNull(reload(bindingId).lastDeliveryFailureAt);
+    }
+
+    @Test
+    void aBadlySignedBodyIsRefusedForItsFirstNumberAlone() {
+        var bindingA = seedBinding(APP_SECRET);
+        var bindingB = seedBinding(OTHER_PHONE_NUMBER_ID, OTHER_APP_SECRET, true, WhatsAppTransport.CLOUD_API);
+        var body = entriesBody(change(PHONE_NUMBER_ID, textMessage(uniqueWamid(), uniqueSender(), secondsAgo(0))),
+                failedStatusChange(OTHER_PHONE_NUMBER_ID, uniqueWamid(), "222", 1751142888L));
+
+        assertEquals(List.of("Invalid webhook signature for binding " + bindingA), warnedDuring(() -> {
+            var response = postWithSig(body, sign(body, "neither-binding's-secret"));
+            assertEquals(401, response.status.intValue());
+            assertEquals("Basic realm=\"Invalid signature\"", response.getHeader("WWW-Authenticate"));
+        }));
+        assertNull(reload(bindingB).lastDeliveryFailureAt);
+    }
+
+    /** A signed body naming {@code unbound} distinct unbound numbers, each twice, ahead of the bound one's message. */
+    private static String bodyBehindUnboundNumbers(int unbound, String from) {
+        var changes = IntStream.range(0, unbound).boxed()
+                .flatMap(i -> Stream.of(change("2000000000000%02d".formatted(i)), change("2000000000000%02d".formatted(i))));
+        return entriesBody(Stream.concat(changes,
+                Stream.of(change(PHONE_NUMBER_ID, textMessage(uniqueWamid(), from, secondsAgo(0))))).toArray(String[]::new));
+    }
+
+    @Test
+    void theTwentiethNumberOfABodyIsStillTriedAndTheTwentyFirstIsNot() {
+        seedBinding(APP_SECRET);
+        var twentieth = uniqueSender();
+        var twentyFirst = uniqueSender();
+
+        assertEquals(List.of(served(twentieth)), loggedWhilePosting(bodyBehindUnboundNumbers(19, twentieth), 200, twentieth));
+        assertEquals(List.of(), loggedWhilePosting(bodyBehindUnboundNumbers(20, twentyFirst), 200, twentyFirst));
     }
 }
