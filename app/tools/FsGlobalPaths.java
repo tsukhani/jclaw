@@ -21,7 +21,7 @@ import java.util.stream.Stream;
 /**
  * JF-394: an absolute or home-relative path the Main Agent's file tool takes while its {@code allowGlobalPaths} toggle
  * is on. It reaches what the Main Agent's shell reaches: everything but what {@link HarnessSandbox.MainFence} keeps
- * from it, JClaw's own folders hidden, its program files read-only and, where JClaw runs as root on Linux, the system's
+ * from it, JClaw's own folders hidden, its program files read-only and, where JClaw runs as root in a container, the system's
  * folders read-only too. A path inside its own workspace resolves as a
  * relative one, so every workspace rule stays.
  */

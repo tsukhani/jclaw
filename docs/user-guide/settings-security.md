@@ -115,7 +115,7 @@ Commands in the full sandbox also cannot:
 - reach Docker or your SSH agent through their usual sockets
 - open apps with `open` on a Mac
 
-On a Mac, the Main Agent's commands cannot use `sudo`, even with the sandbox off. They cannot open or control apps either, unless you turn on **macAutomation**.
+The Main Agent's commands cannot use `sudo`, even with the sandbox off. On a Mac, they cannot open or control apps either, unless you turn on **macAutomation**.
 
 ### Control Mac apps {#mac-automation}
 

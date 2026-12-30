@@ -246,8 +246,9 @@ Where no sandbox can start, JClaw refuses every agent's shell command, the Main 
 whatever `shell.sandbox` says. It never runs one outside the sandbox. **Settings → Shell Execution**
 then says "This host has no sandbox mechanism (…)", with the cause in the brackets.
 
-Do not run JClaw as root on your own machine. The sandbox then keeps the system folders read-only for
-the Main Agent, but root can change much more than those. Start JClaw as an ordinary user, or use Docker.
+Start JClaw as an ordinary user on your own machine, not as root. As root, the Main Agent's commands and
+coding runs can change the whole system. That lets them install packages with `apt`, and also lets a
+mistake break the machine. In Docker they cannot: the container's system folders are read-only for them.
 
 The one-line installer does the steps below for you on Linux, on a new install and when you run it
 again over an existing one. It offers to install `bubblewrap`, offers the AppArmor profile on Ubuntu
@@ -341,15 +342,14 @@ Docker Compose is the simplest way to run JClaw on a server for everyday use. Th
   `docker run` needs `--security-opt apparmor=unconfined` as well.
 
 So agents' shell commands run inside the sandbox: custom agents' confined to their workspace, the main
-agent's fenced off from JClaw's own files. The main agent cannot change the container's system folders,
-such as `/usr` and `/etc`, so it cannot install packages with `apt`. It writes in its workspace, the
-home folder, `/tmp` and any folder you mount at the top level, such as `/media`. A folder you mount
-inside a system folder, such as `/opt/media`, is read-only for it. Coding runs are held to this only
-with **acp.sandbox** set to **Every run**, which is not the default. On a host that runs Ubuntu 23.10 or
-later, the host also needs the `bwrap` AppArmor profile from [Ubuntu 23.10 and
-later](#ubuntu-2310-and-later), or the sandbox still cannot start in the container. Docker Desktop on
-macOS needs nothing more. `install-docker.sh` (see [Verifying the image](#verifying-the-image)) puts all
-of these in place and checks the sandbox.
+agent's fenced off from JClaw's own files. The main agent and coding runs cannot change JClaw's program
+or the container's system folders, such as `/usr` and `/etc`, so they cannot install packages with
+`apt`. They write in the workspace, the home folder, `/tmp` and any folder you mount at the top level,
+such as `/media`. A folder you mount inside a system folder, such as `/opt/media`, is read-only for
+them. On a host that runs Ubuntu 23.10 or later, the host also needs the `bwrap` AppArmor profile from
+[Ubuntu 23.10 and later](#ubuntu-2310-and-later), or the sandbox still cannot start in the container.
+Docker Desktop on macOS needs nothing more. `install-docker.sh` (see [Verifying the
+image](#verifying-the-image)) puts all of these in place and checks the sandbox.
 
 ```bash
 # Start in the background

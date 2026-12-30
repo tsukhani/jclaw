@@ -5,6 +5,7 @@ import agents.SkillLoader;
 import agents.ToolContext;
 import com.sun.security.auth.module.UnixSystem;
 import org.jspecify.annotations.Nullable;
+import play.Play;
 import services.ConfigService;
 import services.EventLogger;
 import services.ExecutableProbeSupport;
@@ -12,6 +13,7 @@ import services.GitCheckout;
 import services.JavaRuntimeService;
 import services.KeptSkillFiles;
 import services.OwnAttachListener;
+import services.UpgradeService;
 import services.WorkspaceFiles;
 import services.database.DatabaseService;
 import services.secrets.SecretProxy;
@@ -1033,6 +1035,17 @@ public final class HarnessSandbox {
         else if (!onMac()) throw noSandboxHere(ACP_SANDBOX_KEY);
     }
 
+    /**
+     * {@link #refuseBeforeFolderIsMade} for a run {@link #wrapCodingRunFence} takes, whose harness could write nothing in a
+     * folder the fence keeps read-only (JF-1744).
+     *
+     * @throws SandboxUnavailableException with the reason the run would end with
+     */
+    public static void refuseFolderTheFenceCloses(Path folder, File workspaceRoot) {
+        var rejection = MainFence.codingRun(workspaceRoot).runFolderRejection(SandboxHiddenRoots.canonical(folder));
+        if (rejection != null) throw new SandboxUnavailableException(rejection);
+    }
+
     static boolean onMac() {
         var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         return os.contains("mac") || os.contains("darwin");
@@ -1069,8 +1082,8 @@ public final class HarnessSandbox {
      * @param programs what a loosened stdio MCP server's start runs, locked against the process (JF-731)
      * @param ownFolders folders inside a hidden one the process alone reads and writes: for a loosened stdio MCP server
      *                 behind the fence, its own runner files (JF-731)
-     * @param openAsRoot where JClaw runs as root on Linux, the folders that stay as they are while the rest of the disk is
-     *                 read-only ({@link #openBesideSystem}, JF-1664); empty where the whole disk stays as it is
+     * @param openAsRoot where JClaw runs as root in a container, the folders that stay as they are while the rest of the
+     *                 disk is read-only ({@link #openBesideSystem}, JF-1664); empty where the whole disk stays as it is
      */
     public record MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid,
                             boolean launchServices, ProgramLock programs, List<Path> ownFolders, List<Path> openAsRoot) {
@@ -1108,13 +1121,25 @@ public final class HarnessSandbox {
             }
             var fence = new MainFence(List.copyOf(readOnly), writable, hidden, reopened ? List.of(backups) : List.of(),
                     ProcessHandle.current().pid());
-            if (!RUNS_AS_ROOT || !onLinux()) return fence;
-            return fence.withOpenAsRoot(openBesideSystem(SandboxHiddenRoots.canonical("/"), List.of("/var/tmp",
+            return keepsSystem(RUNS_AS_ROOT, onLinux(), UpgradeService.isContainer()) ? fence.keepingSystem() : fence;
+        }
+
+        /**
+         * Whether the fences keep the system's folders read-only: as root in a container alone (JF-1744). Its operator wants a
+         * container nothing changes, and on a machine of their own one may want JClaw to install packages. Any other user
+         * cannot write there anyway.
+         */
+        public static boolean keepsSystem(boolean root, boolean linux, boolean container) {
+            return root && linux && container;
+        }
+
+        private MainFence keepingSystem() {
+            return withOpenAsRoot(openBesideSystem(SandboxHiddenRoots.canonical("/"), List.of("/var/tmp",
                     System.getProperty("user.home", ""), System.getProperty("java.io.tmpdir", ""))));
         }
 
         /**
-         * The folders a command behind the fence may still write while JClaw runs as root (JF-1664): each folder directly in
+         * The folders a command behind the fence may still write as root in a container (JF-1664): each folder directly in
          * {@code top}, {@code /}, but the {@link #SYSTEM_FOLDERS}, so one the operator mounted there stays open, and each of
          * {@code needed} inside a system one. Everything else is read-only, {@code top} itself included: {@code /bin} and
          * {@code /lib} are links in it on most systems, and a command that pointed one elsewhere chose the {@code sh} and the
@@ -1162,13 +1187,35 @@ public final class HarnessSandbox {
          * The fence of a coding run {@link #ACP_SANDBOX_KEY} leaves unconfined (JF-1241): it reads and writes all but
          * JClaw's secret folders, the backup folder among them, so it can work on JClaw's code as a developer's session
          * does, with a worktree under {@code .claude/worktrees/}, commits and builds. The secrets proxy's trust folder
-         * alone stays read-only.
+         * alone stays read-only, and in a container the system and JClaw's program too (JF-1744).
          */
         public static MainFence codingRun(File workspaceRoot) {
+            return codingRun(workspaceRoot, keepsSystem(RUNS_AS_ROOT, onLinux(), UpgradeService.isContainer()));
+        }
+
+        /**
+         * {@link #codingRun(File)} in a container or not, public so a test can pin it on any host. A source checkout stays
+         * writable in a container too, since a run there works on JClaw's code.
+         */
+        public static MainFence codingRun(File workspaceRoot, boolean keepsSystem) {
+            var readOnly = new ArrayList<Path>();
+            // By its real path: a command that could replace a link to it would choose the answer.
+            var program = OwnFolders.real(Play.applicationPath.toPath());
+            if (keepsSystem && !UpgradeService.isDeveloperClone(program.toFile())) readOnly.add(program);
             var trust = SecretProxy.trustFolder();
-            var readOnly = trust == null ? List.<Path>of() : List.of(SandboxHiddenRoots.canonical(trust));
-            return new MainFence(readOnly, SandboxHiddenRoots.canonical(workspaceRoot.toPath()),
+            if (trust != null) readOnly.add(SandboxHiddenRoots.canonical(trust));
+            var fence = new MainFence(List.copyOf(readOnly), SandboxHiddenRoots.canonical(workspaceRoot.toPath()),
                     SandboxHiddenRoots.secrets(), List.of(), ProcessHandle.current().pid());
+            return keepsSystem ? fence.keepingSystem() : fence;
+        }
+
+        /** Why a coding run cannot work in {@code folder}, canonical, behind this fence, or null when it can. */
+        public @Nullable String runFolderRejection(Path folder) {
+            if (openAsRoot.isEmpty() || folder.startsWith(writable)) return null;
+            if (!keepsAsSystem(folder) && !beneathOrAt(folder, readOnly)) return null;
+            return ("a coding run cannot write in %s, which JClaw keeps read-only in a container; in Settings, Coding, set"
+                    + " acp.workdir to a folder in the home folder or in one mounted at the top level, such as /media, or clear"
+                    + " it to use the agent's workspace").formatted(folder);
         }
 
         /** This fence with {@code more}, canonical, neither readable nor writable either. */
@@ -2698,9 +2745,9 @@ public final class HarnessSandbox {
      * in which the kernel refuses {@code /proc/<pid>/root} and {@code /proc/<pid>/cwd} of every process outside, the
      * other way to the host's {@code /tmp}; a root bwrap's commands have no capabilities in it, so no real root either.
      *
-     * <p>Where JClaw runs as root the filesystem comes read-only and the folders of {@link MainFence#openAsRoot} are bound
-     * back over it, ahead of all of these (JF-1664). What a lock holds and what {@code renamable} names in the system then
-     * needs no mount.
+     * <p>Where JClaw runs as root in a container the filesystem comes read-only and the folders of
+     * {@link MainFence#openAsRoot} are bound back over it, ahead of all of these (JF-1664). What a lock holds and what
+     * {@code renamable} names in the system then needs no mount.
      *
      * <p>A {@link ProgramLock}'s pinned folders are bound onto themselves, since the kernel renames and removes no mount
      * point: right after the root bind, or for one in the workspaces right after theirs, in one run with the folders

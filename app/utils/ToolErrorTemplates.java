@@ -322,12 +322,12 @@ public final class ToolErrorTemplates {
                 null);
     }
 
-    /** JF-1664: a write to a system folder while JClaw runs as root on Linux, which the Main Agent's shell may only read. */
+    /** JF-1664: a write to a system folder while JClaw runs as root in a container, which the Main Agent's shell may only read. */
     public static ErrorTemplate fsSystemFolder(String path) {
         return new ErrorTemplate(FS_SYSTEM_FOLDER,
-                "'%s' is in a system folder, which the main agent may read but not change while JClaw runs as root.".formatted(path),
-                "JClaw runs as root, as it does in its Docker container, so programs, libraries and system settings stay "
-                        + "read-only. The workspace, the home folder and /tmp can be changed.",
+                "'%s' is in a system folder, which the main agent may read but not change in a container.".formatted(path),
+                "JClaw runs in a container, whose programs, libraries and system settings stay read-only. "
+                        + "The workspace, the home folder and /tmp can be changed.",
                 null);
     }
 

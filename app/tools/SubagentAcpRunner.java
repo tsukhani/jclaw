@@ -358,7 +358,7 @@ final class SubagentAcpRunner {
      * than in the backend's CWD. A spawn that names {@code folder} continues in that one.
      * A folder that cannot be resolved or created fails the run: the harness never falls back
      * to the server's own directory, which on a source install is the JClaw checkout.
-     * A run {@code subagent.acp.sandbox} would refuse for where the folder leads is refused before it is made.
+     * A run whose sandbox or fence would refuse where the folder leads is refused before it is made.
      */
     private static Workplace resolveAcpWorkdir(Long runId, Agent childAgent, String task, @Nullable String folder,
                                                List<String> state) {
@@ -370,6 +370,7 @@ final class SubagentAcpRunner {
         try {
             var run = CodingRunFolders.open(parent, task, name, dir -> {
                 if (confined) HarnessSandbox.refuseBeforeFolderIsMade(runFolder(agentName, name, dir), state);
+                else HarnessSandbox.refuseFolderTheFenceCloses(dir, WorkspaceFiles.workspaceRoot().toFile());
             });
             if (name != null) {
                 // Seq -2 keeps it ahead of the model-override and channel-approval steps.

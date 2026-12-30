@@ -846,8 +846,10 @@ release: that covers a start that could not write the file and one `jclaw.sh` di
 developer's Java, and uses none of this. `JavaBesideTheInstallTest` runs commands of both fences across a start and an upgrade
 in the real sandbox, and `InstallerJavaScriptTest` across the installer, an upgrade and a forced reinstall.
 
-**Where JClaw runs as root on Linux, both fences and the file tool keep the system read-only (JF-1664).** In the container
-JClaw's user owns every system folder, so `MainFence.openAsRoot` reverses the fence: the disk is read-only, and the
+**Where JClaw runs as root in a container, every fence and the file tool keep the system read-only (JF-1664, JF-1744).**
+The operator's decision of 2026-12-30: nothing changes a container, while on a machine of its own JClaw may change the
+system and install packages as far as its user can, so `MainFence.keepsSystem` asks `UpgradeService.isContainer`. In the
+container JClaw's user owns every system folder, so `MainFence.openAsRoot` reverses the fence: the disk is read-only, and the
 folders a command may write are bound back. Those are each folder directly in `/` but the system's (`SYSTEM_FOLDERS`), so
 one the operator mounts there stays open, and `/var/tmp`, the home folder and the temp folder where one lies in a system
 folder. A list of read-only system folders is not enough: `/bin` and `/lib` are links in `/`, and with `/usr` and `/etc`
@@ -856,14 +858,17 @@ read-only a command could still set `/bin` anew (measured in the image). A folde
 - Each open folder is a mount of its own, so a rename from `/tmp` to the home folder fails with EXDEV, as it does where
   `/tmp` is a file system of its own. `mv` copies instead.
 - Never bind a system folder back from the host over the read-only disk, since that opens it. `mainFenceLinuxArgv` leaves
-  out each folder above a display's cookie, and each program lock, in the system. The lock itself keeps them: a coding run
-  takes the same one, and its fence leaves the system open.
-- A coding run `subagent.acp.sandbox` does not confine may change the system, as it may JClaw's own program. A custom
-  agent's shell and a confined run have a read-only disk whoever starts them.
+  out each folder above a display's cookie, and each program lock, in the system. The lock itself keeps them, since
+  outside a container the system is open.
+- A coding run `subagent.acp.sandbox` does not confine reads JClaw's own program in a container and changes nothing in it,
+  except in a source checkout, a dev container's, where it works on JClaw's code. Which of the two it is comes from the real
+  install folder (`OwnFolders.real`), never a link to it that a command could replace. One whose folder lies where the fence is
+  read-only, as an `acp.workdir` in `/opt` does, is refused before the folder is made
+  (`HarnessSandbox.refuseFolderTheFenceCloses`), since the harness could write nothing there. A custom agent's shell and a
+  confined run have a read-only disk wherever JClaw runs.
 - The image keeps root as its user: the folders an existing install mounts belong to root, and handing them over would take
   a step of the operator's.
-- A bundle run as root gets the same, but the host has more that root may write, such as its disks under `/dev`, so
-  INSTALL.md says not to run one as root.
+- A bundle run as root on a machine gets none of this: INSTALL.md advises against it and says what the commands can change.
 
 `RootSystemFoldersTest` pins this, and as root, which takes a container (`docker run --user root` of the dev image), tries
 the real folders.

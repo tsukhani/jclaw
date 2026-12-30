@@ -111,7 +111,7 @@ The exceptions, which it can neither read nor change:
 - JClaw's backups
 - the folders where JClaw keeps skill and MCP server credentials
 
-It also cannot change the program files of an MCP server that you gave extra access. On a Mac, it cannot open apps, control them with AppleScript, or use `sudo`. On Linux, your [kernel](/guide#settings-security-linux-kernel-limits) decides whether it can stop other programs.
+It also cannot change the program files of an MCP server that you gave extra access. In Docker, it cannot change system folders such as `/usr`, or JClaw's own code. It cannot use `sudo`. On a Mac, it cannot open apps or control them with AppleScript. On Linux, your [kernel](/guide#settings-security-linux-kernel-limits) decides whether it can stop other programs.
 
 ### What the full sandbox allows {#full-sandbox}
 

@@ -143,11 +143,12 @@ class LinkedOwnFoldersTest extends UnitTest {
 
     // ===== what JClaw and its sandboxes go by, on any host =====
 
-    private record Seen(MainFence main, MainFence codingRun, List<Path> confined, List<Path> customAgent, List<Path> own,
+    private record Seen(MainFence main, MainFence codingRun, MainFence codingRunInAContainer, List<Path> confined, List<Path> customAgent, List<Path> own,
                         List<Path> used) {
         static Seen now() {
             var workspaces = WorkspaceFiles.workspaceRoot().toFile();
-            return new Seen(MainFence.current(workspaces), MainFence.codingRun(workspaces), SandboxHiddenRoots.confined(),
+            return new Seen(MainFence.current(workspaces), MainFence.codingRun(workspaces),
+                    MainFence.codingRun(workspaces, true), SandboxHiddenRoots.confined(),
                     HarnessSandbox.customAgentHiddenRoots(), HarnessSandbox.ownSecretFolders(),
                     List.of(WorkspaceFiles.workspaceRoot(), SkillLoader.globalSkillsPath(), KeptSkillFiles.root(),
                             DatabaseService.backupsDir()));
@@ -164,6 +165,20 @@ class LinkedOwnFoldersTest extends UnitTest {
             replaced(own);
             assertEquals(before, Seen.now(), own + " replaced by a folder");
         }
+    }
+
+    /** JF-1744: a run works on JClaw's code in a dev container, whose install is a checkout, and never in the image. */
+    @Test
+    void inAContainerACodingRunChangesACheckoutAndOnlyReadsAnInstalledJClaw() throws IOException {
+        var workspaces = WorkspaceFiles.workspaceRoot().toFile();
+        assertEquals(List.of(), MainFence.codingRun(workspaces, true).readOnly(), "a checkout");
+
+        Files.delete(real(Own.INSTALL).resolve(".git"));
+
+        assertEquals(List.of(real(Own.INSTALL)), MainFence.codingRun(workspaces, true).readOnly(), "an install in a container");
+        assertNotEquals(List.of(), MainFence.codingRun(workspaces, true).openAsRoot());
+        assertEquals(List.of(), MainFence.codingRun(workspaces, false).readOnly(), "an install on a machine");
+        assertEquals(List.of(), MainFence.codingRun(workspaces, false).openAsRoot());
     }
 
     @Test

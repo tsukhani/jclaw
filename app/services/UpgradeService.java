@@ -171,15 +171,19 @@ public final class UpgradeService {
      * {@code .git} additionally catches a clone whose sources were removed.
      */
     static boolean isDeveloperClone() {
-        return new File(Play.applicationPath, "app").isDirectory()
-                || new File(Play.applicationPath, ".git").exists();
+        return isDeveloperClone(Play.applicationPath);
+    }
+
+    /** {@link #isDeveloperClone()} for JClaw's folder by the path given, as the real one a link led to at the start. */
+    public static boolean isDeveloperClone(File install) {
+        return new File(install, "app").isDirectory() || new File(install, ".git").exists();
     }
 
     /**
      * True inside a container, where the image is the upgrade unit — an
      * in-place tree swap is discarded by the next {@code docker compose up}.
      */
-    static boolean isContainer() {
+    public static boolean isContainer() {
         return System.getenv("JCLAW_CONTAINER") != null || new File("/.dockerenv").exists();
     }
 

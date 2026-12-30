@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.test.UnitTest;
+import services.UpgradeService;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import tools.HarnessSandbox.FencedStart;
@@ -30,8 +31,9 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * JF-1664: where JClaw runs as root on Linux, as in its Docker image, the Main Agent's commands, its file tool and a stdio
- * MCP server read the system's folders and change nothing in them, nor the links to them in {@code /}.
+ * JF-1664, JF-1744: where JClaw runs as root in a container, as in its Docker image, the Main Agent's commands, its file
+ * tool, a stdio MCP server and a coding run read the system's folders and change nothing in them, nor the links to them in
+ * {@code /}. On a machine of its own nothing is closed, root or not.
  */
 class RootSystemFoldersTest extends UnitTest {
 
@@ -143,7 +145,7 @@ class RootSystemFoldersTest extends UnitTest {
                 List.of(Path.of("/usr/local"), Path.of("/usr/local/bin"), Path.of("/home/op"), Path.of("/home/op/bin")), false);
         var fence = sampleFence().withPrograms(lock);
 
-        assertEquals(lock, fence.programs(), "a coding run's fence, whose system folders stay open, takes the same lock");
+        assertEquals(lock, fence.programs(), "the lock itself is unchanged: another fence takes the same one");
         assertEquals(concat(SAMPLE_START, List.of("--bind", "/home/op", "/home/op", "--bind", "/home/op/bin", "/home/op/bin",
                         "--ro-bind", "/home/op/bin/server", "/home/op/bin/server"), SAMPLE_OWN, List.of("true")),
                 MountCheckFixture.withoutCheck(HarnessSandbox.mainFenceLinuxArgv(List.of("true"), fence, null, true, List.of(),
@@ -151,20 +153,47 @@ class RootSystemFoldersTest extends UnitTest {
     }
 
     @Test
-    void aCodingRunsFenceLeavesTheSystemAsItIs() {
-        assertEquals(List.of(), MainFence.codingRun(WorkspaceFiles.workspaceRoot().toFile()).openAsRoot());
+    void onlyRootInALinuxContainerClosesTheSystem() {
+        for (var root : List.of(true, false)) {
+            for (var linux : List.of(true, false)) {
+                for (var container : List.of(true, false)) {
+                    assertEquals(root && linux && container, MainFence.keepsSystem(root, linux, container),
+                            "root %s, Linux %s, container %s".formatted(root, linux, container));
+                }
+            }
+        }
     }
 
     @Test
-    void onlyAJClawThatRunsAsRootOnLinuxClosesTheSystem() {
-        var open = MainFence.current(WorkspaceFiles.workspaceRoot().toFile()).openAsRoot();
+    void thisHostsFencesCloseTheSystemAlikeForTheMainAgentAndACodingRun() {
+        var workspaces = WorkspaceFiles.workspaceRoot().toFile();
+        var open = MainFence.current(workspaces).openAsRoot();
 
-        if (HarnessSandbox.runsAsRoot() && OS.LINUX.isCurrentOs()) {
+        assertEquals(open, MainFence.codingRun(workspaces).openAsRoot());
+        if (HarnessSandbox.runsAsRoot() && OS.LINUX.isCurrentOs() && UpgradeService.isContainer()) {
             assertTrue(open.containsAll(List.of(Path.of("/dev"), Path.of("/proc"), Path.of("/tmp"), Path.of("/var/tmp"))),
                     open.toString());
         } else {
             assertEquals(List.of(), open);
         }
+    }
+
+    // ===== a coding run, on any host =====
+
+    @Test
+    void aCodingRunWhoseFolderTheContainerKeepsReadOnlyIsRefusedAndAnyOtherIsNot() {
+        var fence = new MainFence(List.of(Path.of("/jclaw")), Path.of("/jclaw/workspace"), List.of(), List.of(), 4242)
+                .withOpenAsRoot(Stream.concat(OPEN.stream(), Stream.of(Path.of("/jclaw"), Path.of("/media"))).toList());
+
+        for (var closed : List.of("/opt/projects/run", "/usr", "/", "/jclaw", "/jclaw/coding/run")) {
+            assertEquals("a coding run cannot write in %s, which JClaw keeps read-only in a container; in Settings, Coding, set"
+                    .formatted(closed) + " acp.workdir to a folder in the home folder or in one mounted at the top level, such as"
+                    + " /media, or clear it to use the agent's workspace", fence.runFolderRejection(Path.of(closed)));
+        }
+        for (var open : List.of("/home/op/run", "/media/run", "/jclaw/workspace/main/coding/run", "/tmp/run")) {
+            assertNull(fence.runFolderRejection(Path.of(open)), open);
+        }
+        assertNull(fence.withOpenAsRoot(List.of()).runFolderRejection(Path.of("/opt/projects/run")), "outside a container");
     }
 
     // ===== the file tool, on any host =====
@@ -185,13 +214,13 @@ class RootSystemFoldersTest extends UnitTest {
         assertEquals("allowed " + open.resolve("new"), resolved(open.resolve("new"), true, fence));
         assertEquals("allowed " + system.resolve("jclaw/workspace/a/new"),
                 resolved(system.resolve("jclaw/workspace/a/new"), true, fence));
-        assertEquals("allowed " + file, resolved(file, true, fence.withOpenAsRoot(List.of())), "not as root");
+        assertEquals("allowed " + file, resolved(file, true, fence.withOpenAsRoot(List.of())), "outside a container");
     }
 
     private static String refusal(Path path) {
-        return "Error: '%s' is in a system folder, which the main agent may read but not change while JClaw runs as root."
-                .formatted(path) + "\n\nWhat to check: JClaw runs as root, as it does in its Docker container, so programs,"
-                + " libraries and system settings stay read-only. The workspace, the home folder and /tmp can be changed.";
+        return "Error: '%s' is in a system folder, which the main agent may read but not change in a container."
+                .formatted(path) + "\n\nWhat to check: JClaw runs in a container, whose programs, libraries and system"
+                + " settings stay read-only. The workspace, the home folder and /tmp can be changed.";
     }
 
     private static String resolved(Path path, boolean mutating, MainFence fence) throws ReflectiveOperationException {
@@ -269,9 +298,10 @@ class RootSystemFoldersTest extends UnitTest {
     /** As root alone, which a container started for the purpose has; elsewhere root's own folders already refuse JClaw. */
     @Test
     @EnabledOnOs(OS.LINUX)
-    void onLinuxAsRootTheMainAgentAndAnMcpServerChangeNothingInTheRealSystem() throws Exception {
+    void onLinuxAsRootInAContainerNoFenceLetsACommandChangeTheRealSystem() throws Exception {
         assumeWorkingSandbox();
         assumeTrue(HarnessSandbox.runsAsRoot(), "JClaw's user is not root here");
+        assumeTrue(UpgradeService.isContainer(), "this is no container");
         var workspaces = WorkspaceFiles.workspaceRoot().toFile();
         var cookie = Files.writeString(Files.createDirectories(Path.of("/usr/local/share/" + PROBE)).resolve("cookie"), "x");
         var closed = List.of("/", "/etc", "/opt", "/usr/bin", "/usr/lib", "/usr/local/bin", "/usr/local/share", "/var/lib",
@@ -290,6 +320,8 @@ class RootSystemFoldersTest extends UnitTest {
                     SubprocessEnv.filteredHostEnv())), "the Main Agent's command");
             assertEquals(expected, fenced(environment, () -> HarnessSandbox.wrapMcpServer(command, workspaces, List.of(), false,
                     SubprocessEnv.filteredHostEnv())), "an MCP server");
+            assertEquals(expected, fenced(environment, () -> HarnessSandbox.wrapCodingRunFence(command, workspaces,
+                    SubprocessEnv.filteredHostEnv(), ProgramLock.NONE)), "a coding run");
         } finally {
             Files.deleteIfExists(cookie);
             for (var folder : Stream.concat(closed.stream(), open.stream()).toList()) {
