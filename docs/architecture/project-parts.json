@@ -13,7 +13,7 @@
       "language": "Java 25",
       "framework": "Play Framework 1.13.x (fork tsukhani/play1, exact patch pinned in .play-version)",
       "tech": [
-        "JPA/Hibernate on H2 (dev, MODE=MYSQL) / PostgreSQL (prod template)",
+        "JPA/Hibernate on H2 (dev and prod, MODE=MYSQL)",
         "OkHttp 5 (okhttp-jvm + okhttp-sse) \u2014 single outbound HTTP stack",
         "Apache Lucene 10 \u2014 full-text search",
         "db-scheduler 16.x \u2014 persistent task scheduling",

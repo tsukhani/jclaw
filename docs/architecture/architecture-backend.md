@@ -20,7 +20,7 @@ The architectural style is **service-oriented with a static-method convention** 
 | Language | Java | 25 (`java.source=25`) | Virtual threads used across task execution and LLM streaming. |
 | ORM | JPA via Hibernate | bundled | `play.db.jpa.Model` superclass; `jpa.ddl=update` in both dev and prod; Caffeine L2 + query cache (JCLAW-205). |
 | DB (dev) | H2 file | `jdbc:h2:retry:./data/jclaw;MODE=MYSQL;AUTO_SERVER=TRUE;CACHE_SIZE=65536;WRITE_DELAY=0` | Persists across restarts; MySQL mode for fewer surprises when switching to Postgres. |
-| DB (prod) | PostgreSQL (template) | — | Production migration path. Template commented in `application.conf`. |
+| DB (prod) | H2 file | the same | PostgreSQL is not supported yet; its template in `application.conf` is commented out. |
 | Pool | HikariCP (Play-bundled) | dev 5–20, prod 5–64 | Prod pool raised to 64 (chat streams hold a JPA connection for the SSE wait). |
 | Outbound HTTP | **OkHttp 5** | `okhttp-jvm` 5 + `okhttp-sse` | Single outbound stack via `utils.HttpFactories`; virtual-thread dispatcher; pluggable DNS for SSRF. No `java.net.http.HttpClient` in `app/`. |
 | LLM | Ollama/OpenRouter/TogetherAI | — | Sealed `LlmProvider` hierarchy; OpenAI-compatible wire format. |

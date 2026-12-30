@@ -26,7 +26,7 @@ Current version: see `application.version` in `conf/application.conf` (the sourc
 | Framework | Play Framework 1.13.x (custom fork `tsukhani/play1`, exact patch pinned in `.play-version`) | Nuxt 4 (SSR off, SPA only; pinned in `frontend/package.json`) |
 | HTTP (inbound) | Netty (Play built-in), HTTP/1.1 + HTTP/2 + HTTP/3 (QUIC) via the fork | Nitro dev proxy → `:9000/api` |
 | HTTP (outbound) | **OkHttp 5** single stack (`okhttp-jvm` + `okhttp-sse`), provisioned via `utils.HttpFactories` | — |
-| Persistence | JPA/Hibernate on H2 file DB (dev, `MODE=MYSQL`) or PostgreSQL (prod template, commented) | — |
+| Persistence | JPA/Hibernate on H2 file DB (dev and prod, `MODE=MYSQL`); PostgreSQL is not supported yet | — |
 | Full-text search | **Lucene 10** (`services.search.LuceneIndexer`, per-scope `FSDirectory` under `data/jclaw-lucene/`) | — |
 | Scheduling | User Tasks on **db-scheduler** 17.x (`scheduled_tasks` table); internal maintenance on Play `@Every`/`@OnApplicationStart` | — |
 | DI / model pattern | Play `Model` + static finders, `@With(AuthCheck.class)` interceptors | Vue Composition API, `useState`-based singletons (no Pinia) |
@@ -54,7 +54,7 @@ Current version: see `application.version` in `conf/application.conf` (the sourc
          └────────────────│  • Jobs: db-scheduler tasks,            │
                           │          cleanup, probes, MCP startup   │
   Inbound webhooks  ────► │  • Channel adapters: Slack/Telegram/WA  │
-  (telegram/slack/wa)     │  • JPA → H2 (dev) / PostgreSQL (prod)   │
+  (telegram/slack/wa)     │  • JPA → H2 file (dev and prod)         │
                           │  • Lucene 10 full-text index            │
                           └────────────────────────────────────────┘
 ```

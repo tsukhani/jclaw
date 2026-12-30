@@ -49,7 +49,7 @@ Browser (Nuxt 4 SPA) ── $fetch + EventSource ──► Play :9000/:9443 ─�
                                        + WS /api/voice          ├── db-scheduler task poller on virtual threads
                                                                 ├── Channel adapters (Slack / Telegram / WhatsApp Cloud+Web)
                                                                 ├── Lucene 10 full-text index (data/jclaw-lucene/)
-                                                                ├── JPA → H2 (dev) / PostgreSQL (prod template)
+                                                                ├── JPA → H2 file (dev and prod)
                                                                 └── Python ML sidecars on 127.0.0.1 (on demand):
                                                                       image :9527 · video :9528 · asr :9529
                                                                       diarize :9530 · tts :9531
