@@ -163,13 +163,8 @@ class CompactionGateTest extends TransactionalUnitTest {
 
     @Test
     void perModelContextWindow_smallWindowTriggers_largeWindowDoesNot() {
-        // The conversation override flips between models on one provider,
-        // and the gate honors each one's window independently.
-        // Tight reserve so we can keep estimated tokens small.
         ConfigService.set("chat.compactionReserveTokens", "500");
         ConfigService.set("chat.compactionReserveTokensFloor", "500");
-        // Three model variants — gpt-4.1 (huge window), claude-sonnet-4-6 (huge),
-        // gemini-3-flash-preview (tight to force trigger).
         ConfigService.set("provider.test-provider.baseUrl", "http://127.0.0.1:1");
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models", """
@@ -180,41 +175,29 @@ class CompactionGateTest extends TransactionalUnitTest {
                 ]
                 """);
         ProviderRegistry.refresh();
-        var primary = ProviderRegistry.get("test-provider");
+        // About 4,000 tokens: past the 2k window and far under half of the 200k ones.
+        var current = List.of(ChatMessage.system("SP"), ChatMessage.user(
+                " alpha bravo charlie delta echo foxtrot golf hotel india juliet".repeat(300)));
 
-        var conv = ConversationService.create(agent, "web", "user1");
+        assertEquals(List.of(), compactionLinesOn("gpt-4.1", current));
+        assertEquals(List.of(), compactionLinesOn("claude-sonnet-4-6", current));
+        // The conversation has no stored rows, so a compaction that starts finds no cut and says so.
+        assertEquals(List.of("Compaction skipped (" + SessionCompactor.NO_CUT_REASON + "); "
+                + "the context-window trim is left to fit the prompt"), compactionLinesOn("gemini-3-flash-preview", current));
+    }
+
+    /** What the gate logs for {@code current}, which it hands back, in a new conversation switched to {@code modelId}. */
+    private List<String> compactionLinesOn(String modelId, List<ChatMessage> current) {
+        var conv = ConversationService.create(agent, "web", "user-" + modelId);
+        conv.modelProviderOverride = "test-provider";
+        conv.modelIdOverride = modelId;
+        conv.save();
         commitAndReopen();
-        // 8000 x's count about 1,000 tokens: past half of the 2k window, where the token trigger fires, and far
-        // under half of the 200k models'.
-        var bigUser = ChatMessage.user("x".repeat(8000));
-        var current = List.of(ChatMessage.system("SP"), bigUser);
-
-        // The agent's own model is not in this list, so each case pins one with a conversation override.
-        for (var modelId : List.of("gpt-4.1", "claude-sonnet-4-6")) {
-            var fresh = Conversation.<Conversation>findById(conv.id);
-            fresh.modelIdOverride = modelId;
-            fresh.modelProviderOverride = "test-provider";
-            fresh.save();
-            commitAndReopen();
-
-            var result = CompactionGate.maybeCompactAndRebuild(
-                    agent, conv.id, Set.of(), primary, current);
-            assertSame(current, result,
-                    "200k-window model %s must keep the small list unchanged".formatted(modelId));
-        }
-
-        // The trigger fires on the 2k window, but compact() finds no safe boundary in a conversation with no stored
-        // rows, so the gate falls back to the list it was given.
-        var fresh = Conversation.<Conversation>findById(conv.id);
-        fresh.modelIdOverride = "gemini-3-flash-preview";
-        fresh.modelProviderOverride = "test-provider";
-        fresh.save();
-        commitAndReopen();
-        var resultGemini = CompactionGate.maybeCompactAndRebuild(
-                agent, conv.id, Set.of(), primary, current);
-        // The same list comes back whether or not the trigger fired, so this cannot tell the two apart.
-        assertSame(current, resultGemini,
-                "gemini-window triggered shouldCompact but compact() skipped with no-safe-boundary, falling back to current");
+        return compactionLinesWhile(() -> {
+            assertSame(current, CompactionGate.maybeCompactAndRebuild(agent, conv.id, Set.of(),
+                    ProviderRegistry.get("test-provider"), current));
+            awaitCompaction(conv.id);
+        });
     }
 
     // ─── Tool-message token contribution ────────────────────────────────

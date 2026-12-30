@@ -11,8 +11,10 @@ import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
+import slash.Commands;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -98,26 +100,17 @@ class AgentRunnerWebhookDispatchTest extends TransactionalUnitTest {
     // ─── processInboundForAgent ─────────────────────────────────────────
 
     @Test
-    void processInboundForAgentShortCircuitsOnSlashHelp() {
-        // /help is a slash command — the runner intercepts it BEFORE any
-        // LLM round and sends the canned help text via the supplied
-        // sendResponse callback. No conversation needs to exist beforehand
-        // because /help is allowed to operate against findOrCreate.
-        var agent = createAgent("slash-help-agent", "missing", "model");
+    void processInboundForAgentShortCircuitsOnSlashHelp() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var agent = createAgent("slash-help-agent", model.provider, HeldModel.MODEL);
+            var sent = new ArrayList<String>();
 
-        var receivedPeer = new AtomicReference<String>();
-        var receivedText = new AtomicReference<String>();
+            AgentRunner.processInboundForAgent(agent, "slack", "U-slash", "/help",
+                    (peer, text) -> sent.add(peer + ": " + text));
 
-        AgentRunner.processInboundForAgent(agent, "slack", "U-slash", "/help",
-                (peer, text) -> { receivedPeer.set(peer); receivedText.set(text); });
-
-        assertEquals("U-slash", receivedPeer.get(),
-                "slash-command sendResponse must receive the peerId");
-        assertNotNull(receivedText.get(),
-                "slash-help must surface a non-null response payload");
-        // Checks that a help text came back, not what it says.
-        assertFalse(receivedText.get().isBlank(),
-                "slash-help response must not be empty, got: " + receivedText.get());
+            assertEquals(List.of("U-slash: " + Commands.helpTextFor("slack")), sent);
+            assertEquals(0, model.calls.get(), "the model is never asked");
+        }
     }
 
     @Test

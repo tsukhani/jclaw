@@ -33,6 +33,7 @@ import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.AttachmentService.Input;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
@@ -580,15 +581,8 @@ class ApiChatControllerTest extends FunctionalTest {
         var id = createAgent("upload-same-name");
         var red = png(0xFF0000);
         var blue = png(0x0000FF);
-        var multipart = new MultipartFormData();
-        multipart.addField("agentId", id, StandardCharsets.UTF_8);
-        multipart.addFile("files", writeInOwnDir("image.png", red));
-        multipart.addFile("files", writeInOwnDir("image.png", blue));
-        var request = newRequest();
-        request.headers.put("content-type", new Http.Header("content-type", multipart.getContentType()));
 
-        var response = POST(request, "/api/chat/upload", MULTIPART_FORM_DATA,
-                new ByteArrayInputStream(multipart.toByteArray()));
+        var response = upload(id, writeInOwnDir("image.png", red), writeInOwnDir("image.png", blue));
 
         assertIsOk(response);
         var sent = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("files");
@@ -618,11 +612,46 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     private static File writeInOwnDir(String name, byte[] bytes) throws IOException {
-        var f = Files.createTempDirectory("chat-upload-same-name").resolve(name).toFile();
+        var f = Files.createTempDirectory("chat-upload").resolve(name).toFile();
         Files.write(f.toPath(), bytes);
         f.deleteOnExit();
         f.getParentFile().deleteOnExit();
         return f;
+    }
+
+    /** A file holding {@code bytes} that an upload sends under {@code name}, which may be one no file on disk can have. */
+    private static File sentAs(String name, byte[] bytes) throws IOException {
+        return new File(writeInOwnDir("sent.bin", bytes).getPath()) {
+            @Override
+            public String getName() {
+                return name;
+            }
+        };
+    }
+
+    /** Uploads {@code files} as a browser does, the field {@code files} repeated for each. */
+    private static Response upload(String agentId, File... files) {
+        var multipart = new MultipartFormData();
+        multipart.addField("agentId", agentId, StandardCharsets.UTF_8);
+        for (var file : files) multipart.addFile("files", file);
+        var request = newRequest();
+        request.headers.put("content-type", new Http.Header("content-type", multipart.getContentType()));
+        return POST(request, "/api/chat/upload", MULTIPART_FORM_DATA, new ByteArrayInputStream(multipart.toByteArray()));
+    }
+
+    /** What a successful upload answered for each file, in order. */
+    private static List<Input> stagedBy(Response response) {
+        assertIsOk(response);
+        return GsonHolder.GSON.fromJson(getContent(response), ApiChatController.UploadResponse.class).files();
+    }
+
+    /** The bytes staged for {@code upload} under its id, which are then removed. */
+    private static byte[] takeStaged(String agentName, Input upload, String extension) throws IOException {
+        var path = AgentService.acquireWorkspacePath(agentName,
+                "attachments/staging/" + upload.attachmentId() + "." + extension);
+        var bytes = Files.readAllBytes(path);
+        Files.delete(path);
+        return bytes;
     }
 
     // =====================
@@ -804,36 +833,21 @@ class ApiChatControllerTest extends FunctionalTest {
 
     @Test
     void uploadRejectsTooManyFiles() throws Exception {
-        // services.UploadLimits.ABSOLUTE_MAX_FILES is 5. Pin maxFiles to a
-        // small number via ConfigService, then push one past it.
         login();
         ConfigService.set(UploadLimits.KEY_MAX_FILES, "2");
         try {
             var id = createAgent("upload-too-many");
-            var f1 = makeTempFile("a.txt", 16);
-            var f2 = makeTempFile("b.txt", 16);
-            var f3 = makeTempFile("c.txt", 16);
-            try {
-                var params = new HashMap<String, String>();
-                params.put("agentId", id);
-                var files = new HashMap<String, File>();
-                // Play 1.x binds an array from one parameter name repeated, which FunctionalTest cannot send,
-                // so this may exercise only the single-file case.
-                files.put("files", f1);
-                files.put("files2", f2);
-                files.put("files3", f3);
-                var response = POST("/api/chat/upload", params, files);
-                // Either too-many (400) or one-file accepted (200) depending
-                // on Play's multipart binding semantics. The strict assertion
-                // is that we don't crash mid-request.
-                assertTrue(response.status.intValue() == 400
-                                || response.status.intValue() == 200,
-                        "expected 200 or 400, got " + response.status);
-            } finally {
-                f1.delete();
-                f2.delete();
-                f3.delete();
-            }
+            var a = writeInOwnDir("a.txt", "one".getBytes(StandardCharsets.UTF_8));
+            var b = writeInOwnDir("b.txt", "two".getBytes(StandardCharsets.UTF_8));
+            var c = writeInOwnDir("c.txt", "three".getBytes(StandardCharsets.UTF_8));
+
+            var atTheLimit = stagedBy(upload(id, a, b));
+            assertEquals(List.of("a.txt", "b.txt"), atTheLimit.stream().map(Input::originalFilename).toList());
+            for (var file : atTheLimit) takeStaged("upload-too-many", file, "txt");
+
+            var refused = upload(id, a, b, c);
+            assertEquals(400, refused.status.intValue(), getContent(refused));
+            assertEquals("Too many files (max 2)", json(refused).get("message").getAsString());
         } finally {
             ConfigService.set(UploadLimits.KEY_MAX_FILES,
                     String.valueOf(UploadLimits.DEFAULT_MAX_FILES));
@@ -866,26 +880,24 @@ class ApiChatControllerTest extends FunctionalTest {
 
     @Test
     void uploadAcceptsMultipleAttachmentsAsArray() throws Exception {
-        // JCLAW-25: uploadChatFiles takes its files as an array. FunctionalTest cannot send one name twice,
-        // so only one file goes here.
         login();
         var id = createAgent("upload-multi");
-        var f = makeTempFile("multi.txt", 32);
-        try {
-            var params = new HashMap<String, String>();
-            params.put("agentId", id);
-            var files = new HashMap<String, File>();
-            files.put("files", f);
-            var response = POST("/api/chat/upload", params, files);
-            assertIsOk(response);
-            // At minimum the response carries one entry; the array shape
-            // is what matters here, not the count.
-            var content = getContent(response);
-            assertTrue(content.contains("\"attachmentId\""),
-                    "multi-upload response must carry per-file attachmentIds: " + content);
-        } finally {
-            f.delete();
-        }
+        var first = "first".getBytes(StandardCharsets.UTF_8);
+        var photo = png(0x00FF00);
+        var last = "the last".getBytes(StandardCharsets.UTF_8);
+
+        var staged = stagedBy(upload(id, writeInOwnDir("first.txt", first), writeInOwnDir("photo.png", photo),
+                writeInOwnDir("last.txt", last)));
+
+        var ids = staged.stream().map(Input::attachmentId).toList();
+        assertEquals(3, Set.copyOf(ids).size(), "each file has an id of its own: " + ids);
+        assertEquals(List.of(
+                new Input(ids.getFirst(), "first.txt", "text/plain", first.length, "FILE"),
+                new Input(ids.get(1), "photo.png", "image/png", photo.length, "IMAGE"),
+                new Input(ids.getLast(), "last.txt", "text/plain", last.length, "FILE")), staged);
+        assertArrayEquals(first, takeStaged("upload-multi", staged.getFirst(), "txt"));
+        assertArrayEquals(photo, takeStaged("upload-multi", staged.get(1), "png"));
+        assertArrayEquals(last, takeStaged("upload-multi", staged.getLast(), "txt"));
     }
 
     @Test
@@ -914,33 +926,21 @@ class ApiChatControllerTest extends FunctionalTest {
         }
     }
 
-    @Test
-    void uploadTraversalFilenameIsSanitizedAndAccepted() throws Exception {
-        // sanitizeFilename strips backslashes / forward slashes via the
-        // explicit replacement, and the leaf substring removes any path
-        // segments. Verifies the response never echoes traversal segments.
+    // Play cuts a sent name at its last separator before the controller sees it, so what reaches JClaw's own cleaning is
+    // the leading dot and the encoded separators.
+    @ParameterizedTest
+    @CsvSource({"../../.notes.txt, notes.txt", "..\\..\\.notes.txt, notes.txt",
+            "..%2F..%2Fnotes.txt, _2F.._2Fnotes.txt"})
+    void uploadTraversalFilenameIsSanitizedAndAccepted(String sent, String kept) throws Exception {
         login();
         var id = createAgent("upload-traversal");
-        var dir = Files.createTempDirectory("chat-upload-trav");
-        var f = dir.resolve("safe.txt").toFile();
-        Files.write(f.toPath(), new byte[]{1, 2, 3});
-        f.deleteOnExit();
-        try {
-            var params = new HashMap<String, String>();
-            params.put("agentId", id);
-            var files = new HashMap<String, File>();
-            // FunctionalTest sends the file's own name, so no traversal name reaches the controller here.
-            files.put("files", f);
-            var response = POST("/api/chat/upload", params, files);
-            assertIsOk(response);
-            var content = getContent(response);
-            assertFalse(content.contains("/.."),
-                    "response must never echo traversal segments: " + content);
-            assertFalse(content.contains("\\.."),
-                    "response must never echo backslash-traversal: " + content);
-        } finally {
-            f.delete();
-        }
+        var bytes = "notes".getBytes(StandardCharsets.UTF_8);
+
+        var staged = stagedBy(upload(id, sentAs(sent, bytes)));
+
+        assertEquals(List.of(new Input(staged.getFirst().attachmentId(), kept, "text/plain", bytes.length, "FILE")),
+                staged);
+        assertArrayEquals(bytes, takeStaged("upload-traversal", staged.getFirst(), "txt"));
     }
 
     @Test

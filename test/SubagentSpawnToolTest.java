@@ -50,6 +50,7 @@ import tools.SubagentSpawnTool;
 import tools.SubagentYieldTool;
 import utils.AppClock;
 import utils.CircuitBreakers;
+import utils.GsonHolder;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -60,6 +61,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -2008,46 +2010,75 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
     }
 
     @Test
-    void llmErrorMarksRunFailedAndEmitsErrorEvent() throws Exception {
+    void aChildWhoseModelCallFailsCompletesWithTheProviderErrorReply() throws Exception {
         startLlmServer(exchange -> { exchange.sendResponseHeaders(500, 0); exchange.close(); });
         configureProvider();
-
         var parent = createAgent("p-fail", "spawn-provider", "test-model");
         ConversationService.create(parent, "web", "u-fail");
-
         commitAndReopen();
 
-        var reply = invokeOnVirtualThread(parent.id, "{\"task\":\"do thing\"}");
-        EventLogger.flush();
+        var spawned = invokeCapturing(parent, "{\"task\":\"do thing\"}");
 
-        var parsed = JsonParser.parseString(reply).getAsJsonObject();
-        // 500 from the LLM is caught by AgentRunner and turned into a
-        // user-facing error string; the run still completes from the audit
-        // log's perspective. The reply field is the canned error message.
-        assertEquals("COMPLETED", parsed.get("status").getAsString());
-        var runId = Long.parseLong(parsed.get("run_id").getAsString());
-        JPA.em().clear();
-        SubagentRun run = SubagentRun.findById(runId);
-        assertNotNull(run);
-        assertNotNull(run.outcome, "outcome must capture the child's error string");
+        var apology = "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
+        var run = onlyRunOf(parent);
+        var expected = new LinkedHashMap<String, Object>();
+        expected.put("run_id", String.valueOf(run.id));
+        expected.put("conversation_id", String.valueOf(run.childConversation.id));
+        expected.put("reply", apology);
+        expected.put("status", "COMPLETED");
+        assertEquals(GsonHolder.GSON.toJson(expected, Map.class), spawned.reply());
+        assertEquals(SubagentRun.Status.COMPLETED, run.status);
+        assertEquals(apology, run.outcome);
+        assertEquals(List.of(EventLogger.SUBAGENT_SPAWN, EventLogger.SUBAGENT_COMPLETE), lifecycleOf(spawned));
     }
 
     @Test
     void runnerExceptionMarksRunFailedAndEmitsErrorEvent() throws Exception {
-        // Spawns with no parent conversation: the early bailout returns a plain-text error and inserts no run row.
-        // The ExecutionException branch the test's name speaks of is not exercised here.
+        var harness = Files.createTempFile("jclaw-acp-throwing-harness-", ".sh");
+        Files.writeString(harness, "#!/bin/sh\ncat >/dev/null\necho harness-boom >&2\nexit 3\n");
+        harness.toFile().setExecutable(true, false);
+        Spawned spawned;
+        var parent = createAgent("p-throws", "spawn-provider", "test-model");
+        try {
+            ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
+            parent.acpAllowed = true;
+            parent.save();
+            ConversationService.create(parent, "web", "u-throws");
+            commitAndReopen();
+
+            spawned = invokeCapturing(parent, "{\"task\":\"do thing\",\"runtime\":\"acp\"}");
+        } finally {
+            Files.deleteIfExists(harness);
+        }
+
+        var reason = "ACP harness exited 3: harness-boom";
+        var run = onlyRunOf(parent);
+        var expected = new LinkedHashMap<String, Object>();
+        expected.put("run_id", String.valueOf(run.id));
+        expected.put("conversation_id", String.valueOf(run.childConversation.id));
+        expected.put("reply", "");
+        expected.put("status", "FAILED");
+        expected.put("error", reason);
+        assertEquals(GsonHolder.GSON.toJson(expected, Map.class), spawned.reply());
+        assertEquals(SubagentRun.Status.FAILED, run.status);
+        assertEquals(reason, run.outcome);
+        assertNotNull(run.endedAt);
+        assertEquals(List.of(EventLogger.SUBAGENT_SPAWN, EventLogger.SUBAGENT_ERROR), lifecycleOf(spawned));
+        var details = JsonParser.parseString(
+                ofCategory(spawned.events(), EventLogger.SUBAGENT_ERROR).getFirst().details()).getAsJsonObject();
+        assertEquals(String.valueOf(run.id), details.get("run_id").getAsString());
+        assertEquals(reason, details.get("reason").getAsString());
+    }
+
+    @Test
+    void aSpawnWithNoParentConversationIsRefusedAndRecordsNoRun() throws Exception {
         var parent = createAgent("p-noconv", "spawn-provider", "test-model");
-        // Deliberately no conversation row for the parent agent.
         commitAndReopen();
 
-        var reply = invokeOnVirtualThread(parent.id, "{\"task\":\"orphan\"}");
-        assertTrue(reply.startsWith("Error: Could not resolve a parent conversation"),
-                "early bailout must surface a plain-text error, got: " + reply);
-        // No SubagentRun row should exist for a failed bootstrap.
+        assertEquals("Error: Could not resolve a parent conversation for agent 'p-noconv'.",
+                invokeOnVirtualThread(parent.id, "{\"task\":\"orphan\"}"));
         JPA.em().clear();
-        long rowCount = SubagentRun.count();
-        assertEquals(0, rowCount,
-                "early-bailout path must not insert a SubagentRun row");
+        assertEquals(0, SubagentRun.count());
     }
 
     @Test
@@ -3445,6 +3476,18 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         });
         if (error.get() != null) throw error.get();
         return events;
+    }
+
+    private static SubagentRun onlyRunOf(Agent parent) {
+        JPA.em().clear();
+        List<SubagentRun> runs = SubagentRun.find("parentAgent.id = ?1", parent.id).fetch();
+        assertEquals(1, runs.size());
+        return runs.getFirst();
+    }
+
+    /** The categories of the subagent events {@code spawned} recorded, in order. */
+    private static List<String> lifecycleOf(Spawned spawned) {
+        return spawned.events().stream().map(EventLogger.Captured::category).filter(c -> c.startsWith("SUBAGENT_")).toList();
     }
 
     private static List<EventLogger.Captured> ofCategory(

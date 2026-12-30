@@ -77,9 +77,10 @@ class TelegramInboundTurnTest extends UnitTest {
                 .schema("http").host("127.0.0.1").port(mock.port()).build());
     }
 
+    // The bots' stand-ins stay installed: a turn's typing pulse runs on a thread nothing tracks and can come after the
+    // turn, when a cleared token would build the real client. No other class uses these tokens.
     @AfterEach
     void teardown() {
-        TelegramClientCache.clearForTest(TOKEN);
         mock.close();
     }
 
@@ -310,7 +311,6 @@ class TelegramInboundTurnTest extends UnitTest {
                 assertTrue(ConversationService.hasReadOutsideContent(conversationId));
                 assertTrue(storedReadOutsideContent(conversationId));
             } finally {
-                TelegramClientCache.clearForTest(OTHER_TOKEN);
                 unbindTelegram(bindingId);
             }
         }
@@ -403,8 +403,6 @@ class TelegramInboundTurnTest extends UnitTest {
             assertEquals(0L, (long) Tx.run(() -> TelegramAnswer.count("conversation.id = ?1", conversationId)));
             assertTrue(ConversationService.hasReadOutsideContent(conversationId));
             assertTrue(storedReadOutsideContent(conversationId));
-        } finally {
-            TelegramClientCache.clearForTest(token);
         }
     }
 
@@ -1200,6 +1198,9 @@ class TelegramInboundTurnTest extends UnitTest {
             var waiting = ConversationQueue.snapshot(convo.id, "telegram").pending();
             assertEquals(Arrays.asList("Mei Lin Tan", null),
                     waiting.stream().map(ConversationQueue.PendingView::senderName).toList());
+            // Each message's notice goes out once it has queued, and would otherwise reach the next test's chat.
+            AwaitFixture.await().untilAsserted(() ->
+                    assertEquals(List.of(QUEUED_NOTICE, QUEUED_NOTICE), sentTexts()));
         } finally {
             ConversationQueue.forgetForTest(convo.id);
         }

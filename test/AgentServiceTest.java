@@ -189,17 +189,13 @@ class AgentServiceTest extends TransactionalUnitTest {
 
     @Test
     void createSetsMainAgentEnabledTrueRegardlessOfProviderState() {
-        // Main is a structural singleton that must always be enabled — even
-        // if its model isn't currently in any registered provider's catalog.
-        var main = new Agent();
-        main.name = Agent.MAIN_AGENT_NAME;
-        main.modelProvider = "nonexistent-provider";
-        main.modelId = "made-up-model";
-        // Saved directly, with the enabled rule AgentService.create applies.
-        main.enabled = main.isMain() || AgentService.isProviderConfigured("nonexistent-provider", "made-up-model");
-        main.save();
-        assertTrue(main.enabled,
-                "main agent must compute enabled=true even with no provider configured");
+        var main = AgentService.create(Agent.MAIN_AGENT_NAME, "nonexistent-provider", "made-up-model");
+        var ordinary = AgentService.create("svc-no-provider", "nonexistent-provider", "made-up-model");
+
+        assertTrue(main.enabled);
+        assertFalse(main.offForWantOfModel);
+        assertFalse(ordinary.enabled, "any other agent starts off until its model is configured");
+        assertTrue(ordinary.offForWantOfModel);
     }
 
     // =====================
