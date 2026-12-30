@@ -350,8 +350,8 @@ public final class CandidateGenerator {
         return at == text.length() || CLAUSE_CLOSE.indexOf(text.charAt(at)) >= 0;
     }
 
-    /** A preference object at {@code [start, end)} and the frame match {@code [verbStart, verbEnd)} governing it. */
-    private record Framed(int start, int end, int verbStart, int verbEnd, OntologyRecord.Valence valence) {}
+    /** A preference object at {@code [start, end)} and the start of the frame match governing it. */
+    private record Framed(int start, int end, int verbStart, OntologyRecord.Valence valence) {}
 
     /**
      * The object of every valence frame, read in {@link TemporalExpressions#valence}'s order -- favorable endings,
@@ -393,7 +393,7 @@ public final class CandidateGenerator {
                 int e = trimSpace(text, s, stop.find() ? stop.start() : limit);
                 if (e > s && free(taken, s, e)) {
                     found.add(new Found(s, e, Source.PREFERENCE));
-                    framed.add(new Framed(s, e, vs, ve, valence));
+                    framed.add(new Framed(s, e, vs, valence));
                 }
             }
         }
