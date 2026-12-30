@@ -145,11 +145,11 @@ A restart does not wait for replies. Each chat that is still writing one, on the
 
 > The system is restarting, so this reply stops here. Please send your message again in a minute.
 
-JClaw answers messages that were still waiting once it is back.
+Messages still waiting are answered once JClaw is back.
 
-If a step such as sending an email was under way, the message adds "Its last step may already be done." The agent then checks before doing it again.
+If a step such as sending an email was under way, the message says that it may already be done. Check before you ask for it again: the agent may simply repeat it.
 
-An upgrade, a restore, a repair or a compaction does the same. After a power cut, the chat gets a similar message once JClaw is back.
+An upgrade, a restore, a repair or a compaction does the same. After a power cut, the message comes at the next start.
 
 ### When a restart goes wrong {#restart-problems}
 
