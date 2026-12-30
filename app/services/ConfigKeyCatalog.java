@@ -473,6 +473,7 @@ public final class ConfigKeyCatalog {
             ollama.keepAlive
             otel.semconv-stability.opt-in
             playwright.cli.dir
+            playwright.driver.tmpdir
             playwright.nodejs.path
             reachability.webhook
             router.classifier

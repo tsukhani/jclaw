@@ -17,8 +17,9 @@ respawned by the next call.
 and JClaw's program are not ([process sandboxing](process-sandboxing.md)), so every `uv run` JClaw starts for itself takes
 `UvProbe.settings()` into its environment. A sidecar's `[tool.uv.sources]` still counts, being the project's own and not a
 setting (measured, uv 0.14.0). On a machine the operator's settings, such as a package mirror, count as before. For the same
-reason the image points `CURL_HOME` at an empty `.curlrc` for its health check. Give any other program JClaw starts outside
-a sandbox in the container settings from a folder agents cannot change.
+reason the image points `CURL_HOME` at an empty `.curlrc` for its health check. A sidecar also gets
+a home and a temp folder agents cannot change there, from `services.HelperHome` (JF-1748), as the browser does. Do the same
+for any other program JClaw starts outside a sandbox.
 
 Keys are read live under each manager's prefix — `<prefix>.port`, `.timeoutSeconds`,
 `.idleTimeoutMinutes` (default 15), `.startupTimeoutSeconds`, and `.hfToken` where a gated

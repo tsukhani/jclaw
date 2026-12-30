@@ -23,6 +23,7 @@ import com.microsoft.playwright.options.ServiceWorkerPolicy;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import services.EventLogger;
+import services.HelperHome;
 import services.OperatorAlerts;
 import services.browser.BrowserSetup;
 import services.browser.PlaywrightDriverDir;
@@ -811,7 +812,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         try {
             PlaywrightDriverDir.pin();
             var before = ProcessHandle.current().children().map(ProcessHandle::pid).collect(Collectors.toUnmodifiableSet());
-            var env = new HashMap<String, String>();
+            var env = new HashMap<>(HelperHome.settings());
             env.put("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1");
             var node = BrowserSetup.driver().node();
             if (node != null) env.put("PLAYWRIGHT_NODEJS_PATH", node.toString());
@@ -1008,11 +1009,12 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
             try {
                 EventLogger.info("tool", "Installing Chromium browser (skipping Firefox/WebKit)");
                 var cp = System.getProperty("java.class.path");
-                var pb = new ProcessBuilder(
-                        ProcessHandle.current().info().command().orElse("java"),
-                        "-cp", cp,
-                        "com.microsoft.playwright.CLI",
-                        "install", "chromium");
+                PlaywrightDriverDir.pin();
+                var command = new ArrayList<>(List.of(ProcessHandle.current().info().command().orElse("java")));
+                command.addAll(PlaywrightDriverDir.jvmOptions());
+                command.addAll(List.of("-cp", cp, "com.microsoft.playwright.CLI", "install", "chromium"));
+                var pb = new ProcessBuilder(command.toArray(String[]::new));
+                pb.environment().putAll(HelperHome.settings());
                 var node = BrowserSetup.driver().node();
                 if (node != null) pb.environment().put("PLAYWRIGHT_NODEJS_PATH", node.toString());
                 pb.redirectErrorStream(true);

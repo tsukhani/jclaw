@@ -295,6 +295,11 @@ ENV UV_CACHE_DIR=/app/data/uv-cache \
 RUN mkdir -p /etc/jclaw/curl && : > /etc/jclaw/curl/.curlrc
 ENV CURL_HOME=/etc/jclaw/curl
 
+# The home and temp folders of the browser and the sidecars, which run as root and load libraries that files there
+# name (JF-1748). Agents can change /root and /tmp, and cannot change this one (services.HelperHome).
+RUN mkdir -p /var/lib/jclaw/home/tmp
+ENV JCLAW_HELPER_HOME=/var/lib/jclaw/home
+
 # Entrypoint script. Cache hits unless docker-entrypoint.sh changes.
 COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 

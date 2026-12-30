@@ -87,6 +87,7 @@ public final class SidecarCapabilityProbe {
         try {
             var sidecarDir = new File(Play.applicationPath, sidecarRelDir);
             var pb = new ProcessBuilder(command).directory(sidecarDir);
+            pb.environment().putAll(HelperHome.settings());
             pb.environment().putAll(UvProbe.settings());
             var proc = pb.start();
             // Drain stderr concurrently so a chatty torch/uv import can't fill the pipe and deadlock the

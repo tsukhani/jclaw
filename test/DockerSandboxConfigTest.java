@@ -50,6 +50,17 @@ class DockerSandboxConfigTest extends UnitTest {
                 """), "the runtime stage makes the folder and names it");
     }
 
+    /** JF-1748: services.HelperHome gives them this folder, and without its tmp folder would leave them the home folder. */
+    @Test
+    void theImageGivesTheBrowserAndTheSidecarsAHomeInASystemFolder() throws Exception {
+        var dockerfile = Files.readString(root().resolve("Dockerfile"));
+        var runtime = dockerfile.substring(dockerfile.indexOf("FROM ubuntu:26.04 AS runtime"));
+        assertTrue(runtime.contains("""
+                RUN mkdir -p /var/lib/jclaw/home/tmp
+                ENV JCLAW_HELPER_HOME=/var/lib/jclaw/home
+                """), "the runtime stage makes the folder and names it");
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void composeShipsTheNarrowSeccompProfileAndLiftsOnlyAppArmor() throws Exception {
