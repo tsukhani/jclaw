@@ -72,6 +72,7 @@ JClaw starts every STDIO server behind a fence. An HTTP server has none, because
 | JClaw's data, certificates and logs | Cannot read or change them |
 | JClaw's database backups | Can read them, but not change them |
 | JClaw's program files | Cannot change them |
+| System folders such as `/usr`, in Docker | Cannot change them |
 | Apps, files and links on a Mac | Cannot open them, or control other apps with Apple Events |
 | Your keyring on Linux | Cannot reach it |
 

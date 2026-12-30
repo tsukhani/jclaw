@@ -846,6 +846,28 @@ release: that covers a start that could not write the file and one `jclaw.sh` di
 developer's Java, and uses none of this. `JavaBesideTheInstallTest` runs commands of both fences across a start and an upgrade
 in the real sandbox, and `InstallerJavaScriptTest` across the installer, an upgrade and a forced reinstall.
 
+**Where JClaw runs as root on Linux, both fences and the file tool keep the system read-only (JF-1664).** In the container
+JClaw's user owns every system folder, so `MainFence.openAsRoot` reverses the fence: the disk is read-only, and the
+folders a command may write are bound back. Those are each folder directly in `/` but the system's (`SYSTEM_FOLDERS`), so
+one the operator mounts there stays open, and `/var/tmp`, the home folder and the temp folder where one lies in a system
+folder. A list of read-only system folders is not enough: `/bin` and `/lib` are links in `/`, and with `/usr` and `/etc`
+read-only a command could still set `/bin` anew (measured in the image). A folder mounted inside a system one, such as
+`/opt/media`, is read-only too.
+- Each open folder is a mount of its own, so a rename from `/tmp` to the home folder fails with EXDEV, as it does where
+  `/tmp` is a file system of its own. `mv` copies instead.
+- Never bind a system folder back from the host over the read-only disk, since that opens it. `mainFenceLinuxArgv` leaves
+  out each folder above a display's cookie, and each program lock, in the system. The lock itself keeps them: a coding run
+  takes the same one, and its fence leaves the system open.
+- A coding run `subagent.acp.sandbox` does not confine may change the system, as it may JClaw's own program. A custom
+  agent's shell and a confined run have a read-only disk whoever starts them.
+- The image keeps root as its user: the folders an existing install mounts belong to root, and handing them over would take
+  a step of the operator's.
+- A bundle run as root gets the same, but the host has more that root may write, such as its disks under `/dev`, so
+  INSTALL.md says not to run one as root.
+
+`RootSystemFoldersTest` pins this, and as root, which takes a container (`docker run --user root` of the dev image), tries
+the real folders.
+
 **A fenced command, and a confined one whose folder holds a hidden one, gets no mount namespace of its own (JF-1572,
 JF-1610).** A mount of the sandbox holds in the namespace bwrap made. So `MainFenceSignalFilter` refuses with EPERM a `clone`
 or `unshare` that asks for a mount namespace and a `setns` to one, or to any namespace whose kind the caller does not name;

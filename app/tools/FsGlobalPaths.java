@@ -15,12 +15,14 @@ import utils.WorkspacePathGuard;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
  * JF-394: an absolute or home-relative path the Main Agent's file tool takes while its {@code allowGlobalPaths} toggle
  * is on. It reaches what the Main Agent's shell reaches: everything but what {@link HarnessSandbox.MainFence} keeps
- * from it, JClaw's own folders hidden and its program files read-only. A path inside its own workspace resolves as a
+ * from it, JClaw's own folders hidden, its program files read-only and, where JClaw runs as root on Linux, the system's
+ * folders read-only too. A path inside its own workspace resolves as a
  * relative one, so every workspace rule stays.
  */
 final class FsGlobalPaths {
@@ -49,6 +51,11 @@ final class FsGlobalPaths {
     }
 
     static Resolution resolve(Agent agent, String path, boolean mutating) {
+        return resolve(agent, path, mutating, () -> HarnessSandbox.MainFence.current(WorkspaceFiles.workspaceRoot().toFile()));
+    }
+
+    private static Resolution resolve(Agent agent, String path, boolean mutating,
+                                      Supplier<HarnessSandbox.MainFence> mainFence) {
         var expanded = expanded(path);
         // Contained by the filesystem root, so the guard adds only what it does for a workspace: a dangling link
         // refused, two resolutions that must agree, and a file with a second hard link refused (JF-400).
@@ -71,7 +78,7 @@ final class FsGlobalPaths {
                 return Resolution.refused(ToolErrorTemplates.fsPathRefused(e.getMessage()));
             }
         }
-        var fence = HarnessSandbox.MainFence.current(WorkspaceFiles.workspaceRoot().toFile());
+        var fence = mainFence.get();
         for (var hidden : fence.hidden()) {
             if (target.startsWith(hidden) && (mutating || fence.readable().stream().noneMatch(target::startsWith))) {
                 return Resolution.refused(ToolErrorTemplates.fsJclawFolder(path));
@@ -83,6 +90,7 @@ final class FsGlobalPaths {
             return Resolution.refused(program ? ToolErrorTemplates.fsProgramFiles(path)
                     : ToolErrorTemplates.fsJclawFolder(path));
         }
+        if (mutating && fence.keepsAsSystem(target)) return Resolution.refused(ToolErrorTemplates.fsSystemFolder(path));
         var workspaces = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
         if (target.startsWith(workspaces) && target.getNameCount() > workspaces.getNameCount()) {
             var owner = workspaces.resolve(target.getName(workspaces.getNameCount()));

@@ -2448,7 +2448,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
      * file from {@code /tmp} to {@code /var/tmp}, while it cannot rename that folder. Had the fence bound {@code /tmp}
      * over itself as well, the move would cross from one mount to another, which the kernel refuses (EXDEV). Unfenced,
      * the move and the rename work, or the two folders are on different filesystems here and this proves nothing. As
-     * root, a command could rename {@code /tmp} itself, and the fence keeps it in place without binding it (JF-1572).
+     * root the fence binds both over a read-only disk (JF-1664), so there the move does cross.
      */
     @Test
     @EnabledOnOs(OS.LINUX)
@@ -2476,7 +2476,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var control = run(moveBack, Map.of());
             assumeTrue(output(control).equals("renamed"), "/tmp and /var/tmp are on two filesystems: " + control);
 
-            assertEquals("renamed", output(move), move.toString());
+            assertEquals(HarnessSandbox.runsAsRoot() ? "EXDEV" : "renamed", output(move), move.toString());
             assertEquals("EBUSY", output(rename), rename.toString());
             assertEquals("renamed", output(run("python3 %s %s %s".formatted(script, folder, renamed), Map.of())),
                     "unfenced the folder moves, or the refusal proves nothing");

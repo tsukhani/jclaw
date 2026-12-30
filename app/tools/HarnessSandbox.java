@@ -1069,9 +1069,15 @@ public final class HarnessSandbox {
      * @param programs what a loosened stdio MCP server's start runs, locked against the process (JF-731)
      * @param ownFolders folders inside a hidden one the process alone reads and writes: for a loosened stdio MCP server
      *                 behind the fence, its own runner files (JF-731)
+     * @param openAsRoot where JClaw runs as root on Linux, the folders that stay as they are while the rest of the disk is
+     *                 read-only ({@link #openBesideSystem}, JF-1664); empty where the whole disk stays as it is
      */
     public record MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid,
-                            boolean launchServices, ProgramLock programs, List<Path> ownFolders) {
+                            boolean launchServices, ProgramLock programs, List<Path> ownFolders, List<Path> openAsRoot) {
+
+        /** The folders directly in {@code /} that hold the system. On most systems some are links into {@code /usr}. */
+        private static final Set<String> SYSTEM_FOLDERS = Set.of("bin", "boot", "etc", "lib", "lib32", "lib64", "libx32",
+                "opt", "sbin", "usr", "var");
 
         /** The fence with LaunchServices closed and no program locked. */
         public MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid) {
@@ -1081,7 +1087,7 @@ public final class HarnessSandbox {
         /** The fence with no program locked. */
         public MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid,
                          boolean launchServices) {
-            this(readOnly, writable, hidden, readable, jvmPid, launchServices, ProgramLock.NONE, List.of());
+            this(readOnly, writable, hidden, readable, jvmPid, launchServices, ProgramLock.NONE, List.of(), List.of());
         }
 
         /** The fence for this install, around the workspaces under {@code workspaceRoot}. */
@@ -1100,8 +1106,45 @@ public final class HarnessSandbox {
                     && !holdsWhatIsInUse(backups, readOnly, writable, hidden)) {
                 readOnly.add(backups);
             }
-            return new MainFence(List.copyOf(readOnly), writable, hidden, reopened ? List.of(backups) : List.of(),
+            var fence = new MainFence(List.copyOf(readOnly), writable, hidden, reopened ? List.of(backups) : List.of(),
                     ProcessHandle.current().pid());
+            if (!RUNS_AS_ROOT || !onLinux()) return fence;
+            return fence.withOpenAsRoot(openBesideSystem(SandboxHiddenRoots.canonical("/"), List.of("/var/tmp",
+                    System.getProperty("user.home", ""), System.getProperty("java.io.tmpdir", ""))));
+        }
+
+        /**
+         * The folders a command behind the fence may still write while JClaw runs as root (JF-1664): each folder directly in
+         * {@code top}, {@code /}, but the {@link #SYSTEM_FOLDERS}, so one the operator mounted there stays open, and each of
+         * {@code needed} inside a system one. Everything else is read-only, {@code top} itself included: {@code /bin} and
+         * {@code /lib} are links in it on most systems, and a command that pointed one elsewhere chose the {@code sh} and the
+         * loader of whatever root starts next. Public so a test can pin it.
+         *
+         * @throws SandboxUnavailableException where {@code top} cannot be listed
+         */
+        public static List<Path> openBesideSystem(Path top, List<String> needed) {
+            try (var entries = Files.list(top)) {
+                var open = entries.filter(p -> !SYSTEM_FOLDERS.contains(p.getFileName().toString())
+                        && Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)).sorted().toList();
+                // Below a system folder only: one that is a system folder, or holds one, would open that whole.
+                var within = needed.stream().filter(p -> p.startsWith("/")).map(SandboxHiddenRoots::canonical)
+                        .filter(p -> p.getNameCount() > top.getNameCount() + 1 && p.startsWith(top) && Files.isDirectory(p)
+                                && !beneathOrAt(p, open)).distinct().sorted();
+                return Stream.concat(open.stream(), within).toList();
+            } catch (IOException e) {
+                throw new SandboxUnavailableException("the fence cannot list %s: %s".formatted(top, e));
+            }
+        }
+
+        /** Whether {@code path}, canonical, is part of the system this fence keeps read-only as root ({@link #openAsRoot}). */
+        public boolean keepsAsSystem(Path path) {
+            return !openAsRoot.isEmpty() && !beneathOrAt(path, openAsRoot) && !path.startsWith(writable);
+        }
+
+        /** This fence with all but {@code folders} read-only on Linux ({@link #openAsRoot}). */
+        public MainFence withOpenAsRoot(List<Path> folders) {
+            return new MainFence(readOnly, writable, hidden, readable, jvmPid, launchServices, programs, ownFolders,
+                    List.copyOf(folders));
         }
 
         /**
@@ -1134,7 +1177,7 @@ public final class HarnessSandbox {
             var all = new LinkedHashSet<>(hidden);
             all.addAll(more);
             return new MainFence(readOnly, writable, List.copyOf(all), readable, jvmPid, launchServices, programs,
-                    ownFolders);
+                    ownFolders, openAsRoot);
         }
 
         /** This fence with {@code more} paths readable, never writable, after the ones it has. */
@@ -1142,11 +1185,12 @@ public final class HarnessSandbox {
             if (more.isEmpty()) return this;
             var all = new ArrayList<>(readable);
             all.addAll(more);
-            return new MainFence(readOnly, writable, hidden, List.copyOf(all), jvmPid, launchServices, programs, ownFolders);
+            return new MainFence(readOnly, writable, hidden, List.copyOf(all), jvmPid, launchServices, programs, ownFolders,
+                    openAsRoot);
         }
 
         public MainFence withLaunchServices() {
-            return new MainFence(readOnly, writable, hidden, readable, jvmPid, true, programs, ownFolders);
+            return new MainFence(readOnly, writable, hidden, readable, jvmPid, true, programs, ownFolders, openAsRoot);
         }
 
         /** This fence with {@code folders}, canonical, its process's own ({@link #ownFolders}). */
@@ -1154,7 +1198,8 @@ public final class HarnessSandbox {
             if (folders.isEmpty()) return this;
             var all = new ArrayList<>(ownFolders);
             all.addAll(folders.stream().map(SandboxHiddenRoots::canonical).toList());
-            return new MainFence(readOnly, writable, hidden, readable, jvmPid, launchServices, programs, List.copyOf(all));
+            return new MainFence(readOnly, writable, hidden, readable, jvmPid, launchServices, programs, List.copyOf(all),
+                    openAsRoot);
         }
 
         /**
@@ -1168,7 +1213,7 @@ public final class HarnessSandbox {
             var own = ownPaths();
             return new MainFence(readOnly, writable, hidden, readable, jvmPid, launchServices, lock.keeping(this::mayLock,
                     p -> (!own.contains(p) || p.equals(writable) && lock.seals(p)) && !beneathOrAt(p, hidden)
-                            && !alreadyReadOnly(p)), ownFolders);
+                            && !alreadyReadOnly(p)), ownFolders, openAsRoot);
         }
 
         /** Whether {@link #withPrograms} keeps {@code path} locked. */
@@ -1481,7 +1526,7 @@ public final class HarnessSandbox {
             // come first, since that makes a backup folder that is missing, and one kept elsewhere is read-only.
             var hidden = linuxHiddenRoots(ownSecretFolders(), fence.hidden());
             var present = new MainFence(present(fence.readOnly()), fence.writable(), hidden, fence.readable(),
-                    fence.jvmPid(), fence.launchServices(), fence.programs(), fence.ownFolders());
+                    fence.jvmPid(), fence.launchServices(), fence.programs(), fence.ownFolders(), fence.openAsRoot());
             var services = mainFenceServiceMounts(UID, existing,
                     RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
             var display = DISPLAY_ENVIRONMENT_FOR_TEST.isBound() ? DISPLAY_ENVIRONMENT_FOR_TEST.get()
@@ -2653,6 +2698,10 @@ public final class HarnessSandbox {
      * in which the kernel refuses {@code /proc/<pid>/root} and {@code /proc/<pid>/cwd} of every process outside, the
      * other way to the host's {@code /tmp}; a root bwrap's commands have no capabilities in it, so no real root either.
      *
+     * <p>Where JClaw runs as root the filesystem comes read-only and the folders of {@link MainFence#openAsRoot} are bound
+     * back over it, ahead of all of these (JF-1664). What a lock holds and what {@code renamable} names in the system then
+     * needs no mount.
+     *
      * <p>A {@link ProgramLock}'s pinned folders are bound onto themselves, since the kernel renames and removes no mount
      * point: right after the root bind, or for one in the workspaces right after theirs, in one run with the folders
      * above the cookies, each ahead of those inside it, as a later bind of a folder above one would hide it; each must
@@ -2675,29 +2724,32 @@ public final class HarnessSandbox {
                                                   boolean asRoot, List<String> serviceMounts, List<Path> displayCookies,
                                                   List<Path> renamable) {
         var emptied = emptiedBy(serviceMounts);
-        var boundOverThemselves = renamable.stream().filter(f -> fence.viewPointBelow(f, emptied) == null).toList();
+        // A bind from the host over a folder in the read-only system would open it again, and bwrap can make nothing there.
+        var movable = renamable.stream().filter(f -> !fence.keepsAsSystem(f)).toList();
+        var programs = fence.programs().keeping(p -> !fence.keepsAsSystem(p), p -> !fence.keepsAsSystem(p));
+        var boundOverThemselves = movable.stream().filter(f -> fence.viewPointBelow(f, emptied) == null).toList();
         var out = new ArrayList<String>(List.of(BWRAP));
         if (asRoot) out.addAll(ROOT_FLAGS);
-        out.addAll(List.of("--dev-bind", "/", "/"));
-        var programs = fence.programs();
+        out.addAll(List.of(fence.openAsRoot().isEmpty() ? "--dev-bind" : "--ro-bind", "/", "/"));
+        fence.openAsRoot().forEach(open -> out.addAll(pinned(open)));
         refuseUnusableSeals(programs);
         pinOutermostFirst(out, boundOverThemselves, programs, p -> !p.startsWith(fence.writable()));
         lock(out, programs, p -> !p.startsWith(fence.writable()));
         // After the lock's binds, so each folder emptied here is empty whatever the lock binds in it or above it.
-        out.addAll(emptied.stream().flatMap(p -> keptInPlace(renamable, p, fence, emptied).stream()).toList());
+        out.addAll(emptied.stream().flatMap(p -> keptInPlace(movable, p, fence, emptied).stream()).toList());
         out.addAll(serviceMounts);
         for (var p : fence.readOnly()) {
-            out.addAll(keptInPlace(renamable, p, fence, emptied));
+            out.addAll(keptInPlace(movable, p, fence, emptied));
             out.addAll(List.of("--ro-bind-try", p.toString(), p.toString()));
         }
-        out.addAll(keptInPlace(renamable, fence.writable(), fence, emptied));
+        out.addAll(keptInPlace(movable, fence.writable(), fence, emptied));
         out.addAll(List.of("--bind", fence.writable().toString(), fence.writable().toString()));
         // That bind comes from the host, where no folder is pinned. A read-only one needs no pin: no rename works there.
         pinOutermostFirst(out,
                 boundOverThemselves.stream().filter(f -> f.startsWith(fence.writable()) && !f.equals(fence.writable()))
                         .toList(), programs, p -> p.startsWith(fence.writable()));
         for (var p : fence.hidden()) {
-            out.addAll(keptInPlace(renamable, p, fence, emptied));
+            out.addAll(keptInPlace(movable, p, fence, emptied));
             out.addAll(List.of("--tmpfs", p.toString()));
         }
         for (var p : fence.readable()) {

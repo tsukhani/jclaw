@@ -3,7 +3,7 @@ name: whatsapp-wacli-linux
 description: >-
   Use wacli (WhatsApp CLI) to sync, search, send messages, manage contacts/groups, and backfill chat history. REQUIRES AUTHENTICATION FIRST. Linux x86_64 binary.
 metadata:
-  version: "1.0.2"
+  version: "1.0.3"
   author: Tarun Sukhani
   jclaw-icon: "🐧"
   jclaw-tools: exec
@@ -30,7 +30,7 @@ If it prints `needs install`, build it from source:
 ```bash
 # Ensure build dependencies are available
 which go || (echo "Go 1.25+ is required — install from https://go.dev/dl/" && exit 1)
-which gcc || apt-get install -y gcc 2>/dev/null || yum install -y gcc 2>/dev/null
+which gcc || (echo "gcc is required" && exit 1)
 
 git clone --depth 1 https://github.com/steipete/wacli /tmp/wacli-src \
   && cd /tmp/wacli-src \
@@ -40,7 +40,7 @@ git clone --depth 1 https://github.com/steipete/wacli /tmp/wacli-src \
   && rm -rf /tmp/wacli-src /tmp/wacli-bin
 ```
 
-> Note: CGO is required (SQLite dependency). `gcc` must be present. Builds natively for linux/amd64.
+> Note: CGO is required (SQLite dependency). `gcc` must be present. You cannot install system packages: if `gcc` or Go is missing, stop and ask the operator to install it, for example with `sudo apt-get install gcc`. In JClaw's Docker container the operator has to add them to the image. Builds natively for linux/amd64.
 
 Once the binary is present, proceed to Authentication below.
 

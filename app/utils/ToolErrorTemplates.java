@@ -49,6 +49,7 @@ public final class ToolErrorTemplates {
     public static final String FS_CREDENTIALS = "fs_credentials";
     public static final String FS_JCLAW_FOLDER = "fs_jclaw_folder";
     public static final String FS_PROGRAM_FILES = "fs_program_files";
+    public static final String FS_SYSTEM_FOLDER = "fs_system_folder";
     public static final String FS_SERVER_PROGRAM = "fs_server_program";
     public static final String FS_FOLDER_READ_ONLY = "fs_folder_read_only";
     public static final String FS_FOLDER_LINK = "fs_folder_link";
@@ -318,6 +319,15 @@ public final class ToolErrorTemplates {
                 "'%s' is in JClaw's program files, which the main agent may read but not change.".formatted(path),
                 "JClaw's code, its framework and the Gradle caches load on the next restart, so they stay read-only. "
                         + "The workspaces inside them can be changed.",
+                null);
+    }
+
+    /** JF-1664: a write to a system folder while JClaw runs as root on Linux, which the Main Agent's shell may only read. */
+    public static ErrorTemplate fsSystemFolder(String path) {
+        return new ErrorTemplate(FS_SYSTEM_FOLDER,
+                "'%s' is in a system folder, which the main agent may read but not change while JClaw runs as root.".formatted(path),
+                "JClaw runs as root, as it does in its Docker container, so programs, libraries and system settings stay "
+                        + "read-only. The workspace, the home folder and /tmp can be changed.",
                 null);
     }
 

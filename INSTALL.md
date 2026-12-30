@@ -246,6 +246,9 @@ Where no sandbox can start, JClaw refuses every agent's shell command, the Main 
 whatever `shell.sandbox` says. It never runs one outside the sandbox. **Settings → Shell Execution**
 then says "This host has no sandbox mechanism (…)", with the cause in the brackets.
 
+Do not run JClaw as root on your own machine. The sandbox then keeps the system folders read-only for
+the Main Agent, but root can change much more than those. Start JClaw as an ordinary user, or use Docker.
+
 The one-line installer does the steps below for you on Linux, on a new install and when you run it
 again over an existing one. It offers to install `bubblewrap`, offers the AppArmor profile on Ubuntu
 23.10 and later, and runs the check. It asks before each change, and without a terminal to ask on it
@@ -338,10 +341,15 @@ Docker Compose is the simplest way to run JClaw on a server for everyday use. Th
   `docker run` needs `--security-opt apparmor=unconfined` as well.
 
 So agents' shell commands run inside the sandbox: custom agents' confined to their workspace, the main
-agent's fenced off from JClaw's own files. On a host that runs Ubuntu 23.10 or later, the host also needs
-the `bwrap` AppArmor profile from [Ubuntu 23.10 and later](#ubuntu-2310-and-later), or the sandbox still
-cannot start in the container. Docker Desktop on macOS needs nothing more. `install-docker.sh` (see
-[Verifying the image](#verifying-the-image)) puts all of these in place and checks the sandbox.
+agent's fenced off from JClaw's own files. The main agent cannot change the container's system folders,
+such as `/usr` and `/etc`, so it cannot install packages with `apt`. It writes in its workspace, the
+home folder, `/tmp` and any folder you mount at the top level, such as `/media`. A folder you mount
+inside a system folder, such as `/opt/media`, is read-only for it. Coding runs are held to this only
+with **acp.sandbox** set to **Every run**, which is not the default. On a host that runs Ubuntu 23.10 or
+later, the host also needs the `bwrap` AppArmor profile from [Ubuntu 23.10 and
+later](#ubuntu-2310-and-later), or the sandbox still cannot start in the container. Docker Desktop on
+macOS needs nothing more. `install-docker.sh` (see [Verifying the image](#verifying-the-image)) puts all
+of these in place and checks the sandbox.
 
 ```bash
 # Start in the background
