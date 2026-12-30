@@ -234,7 +234,7 @@ async function landed(ctx) {
   const lines = last ? await verdict(ctx, last, head) : [];
   if (last?.commit === head) return { code: 0, lines };
   const why = busy ?? releaseUnderWay(ctx.cwd);
-  if (why) return { code: 0, lines: [...lines, `No build of main started, since ${why}: a later landing or /release-check starts one.`] };
+  if (why) return { code: 3, lines: [...lines, `No build of main started, since ${why}: a later landing or /release-check starts one.`] };
   try {
     await start(ctx, head);
   } catch (error) {
@@ -276,7 +276,10 @@ async function wait(ctx) {
   throw new Refusal(`no verdict on ${head.slice(0, 12)} after ${WAIT_MS / 60_000} minutes: see ${MAIN_JOB}`);
 }
 
-/** {@code landed} and {@code wait}: 0 with what they found, 1 when wait's build is red, 2 when Jenkins gave no verdict. */
+/**
+ * {@code landed} and {@code wait}: 0 with what they found, 1 when wait's build is red, 2 when Jenkins gave no verdict, 3
+ * when landed left HEAD unbuilt, since Jenkins or a release is busy.
+ */
 export async function run(args, { configPath, cwd, pollMs = POLL_MS }) {
   const command = { landed, wait }[args[0]];
   if (!command || args.length !== 1) return { code: 2, lines: [USAGE] };

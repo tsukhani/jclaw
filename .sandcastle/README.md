@@ -5,7 +5,7 @@ Jira stories in the active sprint that are labelled `afk` or belong to an epic l
 label `afk` when you set it up, has a coding
 agent implement each one in its own isolated container,
 runs the affected tests itself, has a second agent review the work, and hands you a local branch `agent/<KEY>` with a
-brief on the ticket. It never pushes, and merges only a story you labelled `afk-merge`. You review the branch, merge
+brief on the ticket. It never pushes a story's branch or `main`, and merges only a story you labelled `afk-merge`. You review the branch, merge
 it into `main` and ship it with `/deploy`.
 
 ## Architecture
@@ -198,7 +198,7 @@ Label a story `afk-merge`, or its epic, and once it is in Review the factory mer
 verifies your key for; the agent stays the author. It merges it with a signed merge commit, leaves the story in
 Review labelled `afk-merged` in place of `afk-review`, which keeps it out of the merge queue, for `/deploy` to move
 to Done when a release carries it, and deletes the branch in your checkout and in its
-clone. It never pushes, so `/deploy` still ships
+clone. It never pushes `main`, so `/deploy` still ships
 it. The label works before the story is built or after, and `no-afk-merge` exempts one story of a labelled epic.
 
 - **When `main` moved** since the branch was built, the gate runs again on the rebased branch in a sandbox first.
@@ -206,6 +206,12 @@ it. The label works before the story is built or after, and `no-afk-merge` exemp
 - **Your checkout is never disturbed.** The rebase and the merge happen in a throwaway worktree of the clone, and your
   `main` only fast-forwards. If you have a local change on a file the merge touches, a merge or rebase in progress,
   or `main` moved meanwhile, the factory waits and tries again at the next poll.
+- **Jenkins tests `main` after the merge**, with the whole suite and Sonar, neither of which a story's gate runs: the
+  factory asks for the build with the command `./jclaw.sh land` ends with, `node bin/main-build.mjs landed`, which puts
+  the commit on a `main-build/<sha>` branch on `origin`. Jenkins runs one such build at a time, so while one runs, or a
+  release is under way, the request waits in `state/main-build-due` and the factory asks again at each poll. Stories
+  merged close together share the next build of the newest `main`, so the last of them is never left untested.
+  What Jenkins found is in `logs/factory.log` at the next merge, and the next landing or `/release-check` prints it.
 - **What it refuses:** a brief that did not validate or has an unmet criterion, a branch
   that changed since it was offered, a conflict with `main`, a red re-gate, any change to a file under
   "(!) Runs on your Mac once merged", which a human must read, and any change to a file under "(!) Trust boundary",

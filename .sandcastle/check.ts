@@ -1,5 +1,5 @@
 // Offline checks on synthetic tickets: review feedback, planning, build mode, the GitHub trust rule, Jira's intake and
-// merge queries, the board and the blockers it lists, model-API overloads, the frontend gate against a scripted shell,
+// merge queries, the board and the blockers it lists, model-API overloads, Jenkins' builds of main, the frontend gate against a scripted shell,
 // and auto-merge, which lands branches between throwaway repos with real signing. `pnpm run check`.
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -13,6 +13,7 @@ import { checkFirst, checkGate } from "./check-gate.ts";
 import { FRONTEND_INPUTS, STATIC_CHECKS, frontendGate, vitestFailures, type Diagnostic } from "./frontend-gate.ts";
 import { issueLanded, ownerApplied, vetIssue, type Issue } from "./github.ts";
 import { blockersOf, inReviewJql, intakeJql, mergeJql, notCandidate, openBlockersOf, ownsKey, unblocked } from "./jira-intake.ts";
+import { MainBuild, askForBuild, type Asked } from "./main-build.ts";
 import { MergeRefused, followMain, landBranch, landedAs, landedOn, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
 import { BACKOFF_MS, Overloads, afterFailure, overloadReason, resetsOverloads, transientApiFailure } from "./overload.ts";
 import { HERE, REPO_ROOT } from "./paths.ts";
@@ -803,6 +804,80 @@ check("every agent phase resets the count; no gate does, or a passing gate-1 wou
 check("completing a story that never overloaded writes nothing", (overloads.completed("JCLAW-9"), JSON.parse(fs.readFileSync(overloadFile, "utf8"))), {});
 check("a missing state file means no overloads", new Overloads(path.join(overloadHome, "absent.json")).holding("JCLAW-1", O0), undefined);
 fs.rmSync(overloadHome, { recursive: true, force: true });
+
+// Jenkins' build of main after the factory's merges, against a scripted Jenkins that runs one build at a time.
+const buildHome = fs.mkdtempSync(path.join(os.tmpdir(), "jclaw-main-build-check-"));
+const dueFile = path.join(buildHome, "main-build-due");
+const jenkins = { main: "", running: undefined as string | undefined, built: [] as string[], asked: 0 };
+const scripted = async (): Promise<Asked> => {
+  jenkins.asked++;
+  if (jenkins.built.at(-1) === jenkins.main) return { code: 0, said: "green" };
+  if (jenkins.running) return { code: 3, said: "busy" };
+  jenkins.running = jenkins.main;
+  return { code: 0, said: `started ${jenkins.main}` };
+};
+const finishes = () => {
+  if (jenkins.running) jenkins.built.push(jenkins.running);
+  jenkins.running = undefined;
+};
+const mainBuild = new MainBuild(dueFile, scripted);
+const merges = (sha: string) => {
+  jenkins.main = sha;
+  mainBuild.merged(sha);
+};
+check("with nothing merged, Jenkins is never asked", [await mainBuild.poll(), jenkins.asked], [undefined, 0]);
+merges("a");
+check("a merge starts a build of main", [await mainBuild.poll(), await mainBuild.poll(), jenkins.asked], ["started a", undefined, 1]);
+merges("b");
+check("a merge while that build runs waits for it", [await mainBuild.poll(), await mainBuild.poll()], ["busy", "busy"]);
+merges("c");
+finishes();
+check("…and shares one build of the newest main with a merge that came after it", [await mainBuild.poll(), await mainBuild.poll()], ["started c", undefined]);
+finishes();
+check("three merges close together took two builds, the last holding all of them", jenkins.built, ["a", "c"]);
+
+merges("d");
+jenkins.running = "someone else's";
+await mainBuild.poll();
+jenkins.running = undefined;
+check("a merge still waiting when the harness stops is built after its restart", await new MainBuild(dueFile, scripted).poll(), "started d");
+finishes();
+merges("e");
+const during = new MainBuild(dueFile, async () => {
+  const answer = await scripted();
+  merges("f");
+  return answer;
+});
+await during.poll();
+finishes();
+check("a merge landing while Jenkins is being asked is not lost", [await mainBuild.poll(), jenkins.running], ["started f", "f"]);
+finishes();
+merges("g");
+let release = () => {};
+const slow = new MainBuild(dueFile, () => new Promise((resolve) => { release = () => resolve({ code: 0, said: "slow" }); }));
+const firstAsk = slow.poll();
+check("one ask at a time, however long it takes", await slow.poll(), undefined);
+release();
+await firstAsk;
+const answering = async (code: number) => {
+  mainBuild.merged("h");
+  await new MainBuild(dueFile, async () => ({ code, said: "" })).poll();
+  return fs.existsSync(dueFile);
+};
+check("Jenkins out of reach is asked again, a credential that stopped the push is not: main has to change first",
+  [await answering(2), await answering(1)], [true, false]);
+
+// The real call, against a stand-in script that says what it was given.
+fs.mkdirSync(path.join(buildHome, "bin"));
+fs.writeFileSync(path.join(buildHome, "bin/main-build.mjs"), `
+const git = Object.keys(process.env).filter((k) => k.startsWith("GIT_CONFIG_"));
+console.log([process.argv[2], process.cwd() === ${JSON.stringify(fs.realpathSync(buildHome))}, git.length].join(" "));
+process.exit(3);
+`);
+process.env.GIT_CONFIG_COUNT ??= "0";
+check("the landing command runs in the checkout with its git hooks on, though the harness turns them off, and its exit code comes back",
+  await askForBuild(buildHome), { code: 3, said: "landed true 0" });
+fs.rmSync(buildHome, { recursive: true, force: true });
 
 // landBranch between a throwaway checkout and its clone, signing with the operator's own git configuration.
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "jclaw-land-check-"));

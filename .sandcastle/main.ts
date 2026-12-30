@@ -1,7 +1,8 @@
 // The AFK factory: intake from Jira and, when configured, GitHub issues, then per story → implement → test gate
 // (baselined on main, with repair) → review → gate → brief → write-back to the story's tracker, up to
 // FACTORY_MAX_PARALLEL stories at once, each in its own sandbox, polling until signalled.
-// Local only: branches are never pushed, and the agent never touches a tracker.
+// A story's branch and main are never pushed, only the commit Jenkins tests after a merge (main-build.ts), and the agent
+// never touches a tracker.
 import * as fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { format } from "node:util";
@@ -11,6 +12,7 @@ import { githubTracker } from "./github.ts";
 import { fileFinding, filedFindings, jira } from "./jira.ts";
 import { REPORTS, testGate } from "./test-gate.ts";
 import { overruled, promptContext, rejectionFeedback, type Snapshot, type Tracker } from "./tracker.ts";
+import { MainBuild, askForBuild } from "./main-build.ts";
 import { MergeRefused, followMain, landBranch, landedAs, landedOn, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
 import { bmadOutcome, buildHaltReason, buildMode, buildsTheDiff, heldFiles, parsePlan, pickNonOverlapping, sensitivePaths, trustBoundaryPaths, type BuildMode, type RunningStory, type StoryPlan } from "./plan.ts";
 import { BOARD_FILE, CLONE, ENV_FILE, FACTORY_HOME, HERE, LOGS, REPO_ROOT, SETTINGS_FILE, STATE } from "./paths.ts";
@@ -37,6 +39,7 @@ const gitIn = (repo: string, ...args: string[]) => execFileSync("/usr/bin/git", 
 // The checkout this harness lives in is the clone's origin: stories start from its main, and finished branches go back.
 const CHECKOUT = REPO_ROOT;
 const LESSONS = `${FACTORY_HOME}/lessons.md`;
+const mainBuild = new MainBuild(`${STATE}/main-build-due`, () => askForBuild(CHECKOUT));
 const GATE_DEADLINE_SECONDS = 1800;
 
 // The agent authenticates through the gateway, which reads the credential from .env itself.
@@ -511,9 +514,10 @@ const land = async (key: string): Promise<void> => {
   // A landing that merged but stopped before the tracker heard of it: finish the bookkeeping, not the merge.
   const earlier = landedAs(CHECKOUT, key);
   if (earlier && !gitIn(REPO, "branch", "--list", `agent/${key}`)) {
+    mainBuild.merged(earlier);
     board.set(key, { state: "merged", sha: earlier, by: "factory" });
     await tracker.merged(key);
-    await tracker.comment(key, `${tracker.header}: merged\nMerged earlier as ${m.code(earlier.slice(0, 8))}, in your checkout and not pushed; the factory stopped before it finished. ${tracker.afterMerge}`);
+    await tracker.comment(key, `${tracker.header}: merged\nMerged earlier as ${m.code(earlier.slice(0, 8))}, in your checkout, whose main is not pushed; the factory stopped before it finished. ${tracker.afterMerge}`);
     return console.log(`[${key} merge] already merged as ${earlier.slice(0, 8)}; marked`);
   }
   const changed = changedOn(key);
@@ -549,12 +553,13 @@ const land = async (key: string): Promise<void> => {
         return fresh.length === 0 ? undefined : fresh.map((f) => f.message.split("\n")[0]).join("; ");
       },
     });
+    mainBuild.merged(landed.merge);
     board.set(key, { state: "merged", sha: landed.merge, by: "factory" });
     await tracker.merged(key);
     const tested = landed.regated
       ? `Main had moved since the branch was built, so the gate ran again on the rebased branch (${gates.join("; ")}).`
       : "Main had not moved since the branch was built, so the gate in the review comment covers this exact tree.";
-    await tracker.comment(key, `${tracker.header}: merged\nRebased onto main with every commit re-signed, then merged as ${m.code(landed.merge.slice(0, 8))} with a signed merge commit, in your checkout and not pushed. ${tested} Its branches are deleted. ${tracker.afterMerge}`);
+    await tracker.comment(key, `${tracker.header}: merged\nRebased onto main with every commit re-signed, then merged as ${m.code(landed.merge.slice(0, 8))} with a signed merge commit, in your checkout, whose main is not pushed. ${tested} Its branches are deleted. ${tracker.afterMerge}`);
     console.log(`[${key} merge] merged as ${landed.merge.slice(0, 8)}${landed.regated ? " after a re-gate" : ""}`);
   } catch (error) {
     if (error instanceof MergeRefused && !error.permanent) {
@@ -823,6 +828,11 @@ while (true) {
     }
   }
   board.write();
+  if (!ONE_ROUND) {
+    void mainBuild.poll()
+      .then((said) => said && note("main build", `[factory] ${said}`))
+      .catch((error) => note("main build", `[factory] could not ask Jenkins to build main: ${errorText(error)}`));
+  }
   if (ONE_ROUND && runs.size === 0) break;
   // A finishing story wakes the loop early: its slot is free.
   await nap(POLL_SECONDS);

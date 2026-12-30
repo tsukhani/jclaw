@@ -84,7 +84,7 @@ test("a landing starts nothing while a job that shares the lock runs or is queue
       ["JClaw", { inQueue: true, builds: [{ number: 7, building: false }] }, "a JClaw build is queued"]];
     for (const [job, state, why] of cases) {
       await withJenkins(jobs(IDLE, { [`/job/${job}/api/json`]: state }), async ({ config, seen }) => {
-        deepStrictEqual(await run(["landed"], { configPath: config, cwd }), { code: 0, lines: [skipped(why)] });
+        deepStrictEqual(await run(["landed"], { configPath: config, cwd }), { code: 3, lines: [skipped(why)] });
         deepStrictEqual(starts(seen), []);
       });
     }
@@ -95,19 +95,19 @@ test("a landing starts nothing while a job that shares the lock runs or is queue
 test("a landing starts nothing while a release is made or its commit is not tagged yet", async () => {
   await inRepo(async ({ cwd, commit, scratch }) => {
     const landed = async () => {
-      let lines;
-      await withJenkins(jobs(), async ({ config }) => { ({ lines } = await run(["landed"], { configPath: config, cwd })); });
-      return lines;
+      let result;
+      await withJenkins(jobs(), async ({ config }) => { result = await run(["landed"], { configPath: config, cwd }); });
+      return result;
     };
     const release = join(scratch, "work", ".claude", "worktrees", "release", "v1.2.0");
     git(cwd, "worktree", "add", "-q", "--detach", release, "HEAD");
-    deepStrictEqual(await landed(), [skipped("/release-check is making v1.2.0")]);
+    deepStrictEqual(await landed(), { code: 3, lines: [skipped("/release-check is making v1.2.0")] });
     git(cwd, "worktree", "remove", release);
     commit("Release v1.2.0");
     const after = commit("feat: landed during the release");
-    deepStrictEqual(await landed(), [skipped("v1.2.0 is on main and not tagged yet")]);
+    deepStrictEqual(await landed(), { code: 3, lines: [skipped("v1.2.0 is on main and not tagged yet")] });
     git(cwd, "tag", "v1.2.0", "HEAD~1");
-    deepStrictEqual(await landed(), [startedLine(after)]);
+    deepStrictEqual(await landed(), { code: 0, lines: [startedLine(after)] });
   });
 });
 

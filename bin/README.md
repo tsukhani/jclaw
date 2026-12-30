@@ -374,7 +374,7 @@ the server, a refusal, or a `JClaw` config of another shape.
 ## main-build.mjs
 
 ```bash
-node bin/main-build.mjs landed   # ./jclaw.sh land runs it once main has moved
+node bin/main-build.mjs landed   # ./jclaw.sh land runs it once main has moved, and the AFK factory after a merge of its own
 node bin/main-build.mjs wait     # /release-check runs it before it writes the notes
 ```
 
@@ -414,6 +414,7 @@ by its commit, and is analysed as version `main`, so it never takes a release's 
 | 0 | `landed` said what it did; for `wait`, HEAD's build is green |
 | 1 | For `wait`, HEAD's build is red; for either, a credential stopped the push |
 | 2 | Jenkins gave no verdict or could not be asked, git failed, or the argument is wrong; the reason goes to stderr |
+| 3 | `landed` started no build of HEAD, since Jenkins or a release is busy: the AFK factory asks again at its next poll |
 
 ## candidate-rc.mjs
 
