@@ -25,6 +25,7 @@ import utils.TestJvm;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -442,8 +443,7 @@ class WhatsAppCobaltSessionTest extends UnitTest {
         CobaltSocket.isKeptByCobalt(wa);
         wa.keys().setRegistered(true);
         wa.keys().serialize(false);
-        var keys = new WhatsAppCobaltSession(binding.id).sessionDir().resolve("web")
-                .resolve(wa.store().uuid().toString()).resolve("keys.proto");
+        var keys = keysOf(binding);
         assertTrue(Files.exists(keys), "Cobalt wrote no keys, so their removal would prove nothing");
 
         var logged = messagesFor(binding, () -> withCobalt(cobalt, () -> {
@@ -499,7 +499,7 @@ class WhatsAppCobaltSessionTest extends UnitTest {
         var next = cobaltOnDisk(binding);
         next.keys().setRegistered(true);
         next.keys().serialize(false);
-        var written = folder.resolve("web").resolve(next.store().uuid().toString()).resolve("keys.proto");
+        var written = keysOf(binding);
         assertTrue(Files.exists(written));
         wa.store().deleteSession();
         assertTrue(Files.exists(written), "the unlinked instance deleted its successor's session");
@@ -598,9 +598,18 @@ class WhatsAppCobaltSessionTest extends UnitTest {
 
     /** An instance that keeps the binding's session on disk, as the one a real connection is made on does. */
     private static Whatsapp cobaltOnDisk(WhatsAppBinding binding) {
-        return Whatsapp.webBuilder().serializer(WhatsAppCobaltSession.serializer(binding.id))
+        var wa = Whatsapp.webBuilder().serializer(WhatsAppCobaltSession.serializer(binding.id))
                 .newConnection(new WhatsAppCobaltSession(binding.id).sessionUuid())
                 .unregistered(QrHandler.toPlainString(_ -> { }));
+        // Cobalt writes a new instance's keys in the background, and its move takes a file already there away first: still
+        // under way, it would do that to the keys a test writes next.
+        AwaitFixture.await().until(() -> Files.exists(keysOf(binding)));
+        return wa;
+    }
+
+    private static Path keysOf(WhatsAppBinding binding) {
+        var session = new WhatsAppCobaltSession(binding.id);
+        return session.sessionDir().resolve("web").resolve(session.sessionUuid().toString()).resolve("keys.proto");
     }
 
     private static void withCobalt(FakeCobalt cobalt, Runnable body) {
