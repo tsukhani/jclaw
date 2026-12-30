@@ -425,7 +425,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      */
     private static String settle(Page page) {
         try {
-            page.waitForLoadState(LoadState.NETWORKIDLE, new Page.WaitForLoadStateOptions().setTimeout(SETTLE_BOUND.toMillis()));
+            page.waitForLoadState(LoadState.NETWORKIDLE, new Page.WaitForLoadStateOptions().setTimeout((double) SETTLE_BOUND.toMillis()));
             return "";
         } catch (TimeoutError _) {
             return STILL_LOADING;
