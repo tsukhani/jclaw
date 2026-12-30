@@ -80,6 +80,20 @@ export const leftoverChanges = (clone: string, branch: string): { path: string; 
 
 export type Landed = { merge: string; regated: boolean };
 
+// What the operator runs, in the checkout, to land a story the factory does not merge. The sandbox holds no key, so its
+// commits are re-signed for GitHub's main; `land` runs the checks, moves main and starts Jenkins' build of it. It only
+// fast-forwards, so a line the tracker wants on main goes into an empty commit, under the subject landedAs reads.
+export const landingCommands = (key: string, message?: string): string[] => {
+  const branch = `agent/${key}`;
+  const worktree = `.claude/worktrees/${branch}`;
+  return [
+    `git worktree add ${worktree} ${branch}`,
+    `git -C ${worktree} rebase --force-rebase --gpg-sign main`,
+    ...(message ? [`git -C ${worktree} commit --allow-empty --gpg-sign -m "Merge branch '${branch}'" -m "${message}"`] : []),
+    `./jclaw.sh land ${branch}`,
+  ];
+};
+
 // The merge commit an earlier landing of `key` left on the checkout's main, if one did.
 export const landedAs = (checkout: string, key: string): string | undefined =>
   gitOrUndefined(checkout, "log", "-1", "--format=%H", `--grep=^Merge branch 'agent/${key}'$`, "refs/heads/main") || undefined;

@@ -362,14 +362,24 @@ Jira user.
 - **Pause:** `docker stop jclaw-factory-gateway`. No new stories start, and stories already running fail. Resume with
   `docker start jclaw-factory-gateway`.
 - **Stop the harness:** `.sandcastle/install-agent.sh --remove`.
-- **Review:** merge `agent/<KEY>` into `main`. Read any file listed under "(!) Runs on your Mac once merged" line by line,
+- **Review:** a story labelled `afk` alone waits as the branch `agent/<KEY>` until you land it, and nothing of it reaches
+  `main` or Jenkins before that. Read any file listed under "(!) Runs on your Mac once merged" line by line,
   and review any listed under "(!) Trust boundary" against [trust](../docs/agents/trust.md).
-  The agent's commits are unsigned, because the sandbox holds no key, and GitHub's `main` refuses unsigned commits. So
-  re-sign them as you merge: `git rebase --force-rebase --gpg-sign main agent/<KEY>`, then
-  `git merge --no-ff agent/<KEY>`. Leave the story in Review: the merge on `main` is what lets the stories it blocks
-  start, the factory's next poll swaps its `afk-review` for `afk-merged`, and `/deploy` moves it to Done when a
-  release carries it. Then delete the branch in both places, since the factory's clone keeps its own copy:
-  `git branch -d agent/<KEY>` and `git -C ~/.jclaw-factory/jclaw branch -D agent/<KEY>` (the re-sign gave the merged
+  Then land it with the commands its ticket comment gives, run in your checkout:
+
+  ```bash
+  git worktree add .claude/worktrees/agent/<KEY> agent/<KEY>
+  git -C .claude/worktrees/agent/<KEY> rebase --force-rebase --gpg-sign main
+  ./jclaw.sh land agent/<KEY>
+  ```
+
+  The rebase signs the agent's commits, since the sandbox holds no key and GitHub's `main` refuses unsigned ones. `land`
+  checks the branch, moves `main` to it and starts Jenkins' build of `main`, with Sonar. A GitHub issue's comment adds an
+  empty commit before it, which closes the issue once it is on GitHub's `main`. Leave the story in Review: its work on
+  `main` is what lets the stories it blocks start, the factory's next poll swaps its `afk-review` for `afk-merged`, and
+  `/deploy` moves it to Done when a release carries it. Then remove the worktree and delete the branch in both places,
+  since the factory's clone keeps its own copy: `git worktree remove .claude/worktrees/agent/<KEY>`,
+  `git branch -d agent/<KEY>` and `git -C ~/.jclaw-factory/jclaw branch -D agent/<KEY>` (the re-sign gave the landed
   commits new hashes, so the clone's copy needs `-D`). Or label it `afk-merge` and the factory does all of this (see
   [Auto-merge](#auto-merge)).
 - **Model API overloads:** when an agent phase (`spec`, `build`, `implement`, `rework`, `repair-N`, `review`, `brief`)

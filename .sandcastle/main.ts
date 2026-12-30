@@ -13,7 +13,7 @@ import { fileFinding, filedFindings, jira } from "./jira.ts";
 import { REPORTS, testGate } from "./test-gate.ts";
 import { overruled, promptContext, rejectionFeedback, type Snapshot, type Tracker } from "./tracker.ts";
 import { MainBuild, askForBuild } from "./main-build.ts";
-import { MergeRefused, followMain, landBranch, landedAs, landedOn, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
+import { MergeRefused, followMain, landBranch, landedAs, landedOn, landingCommands, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
 import { bmadOutcome, buildHaltReason, buildMode, buildsTheDiff, heldFiles, parsePlan, pickNonOverlapping, sensitivePaths, trustBoundaryPaths, type BuildMode, type RunningStory, type StoryPlan } from "./plan.ts";
 import { BOARD_FILE, CLONE, ENV_FILE, FACTORY_HOME, HERE, LOGS, REPO_ROOT, SETTINGS_FILE, STATE } from "./paths.ts";
 import { Board, autoMerges, blockedReason, waitingOn, type About } from "./board.ts";
@@ -286,9 +286,9 @@ const processStory = async (picked: Snapshot, mode: BuildMode): Promise<void> =>
 
   // The comment carries the harness's own facts beside the agent's brief: the agent cannot see the gates.
   const reviewComment = (brief: Brief | undefined, sensitive: string[], trust: string[], findings: Filed[]) => {
-    const closes = tracker.mergeMessage(key);
-    const merge = closes ? `git merge --no-ff -m "Merge branch '${branch}'" -m "${closes}" ${branch}` : `git merge --no-ff ${branch}`;
-    const lines = [`${tracker.header}: ready for review`, `Local branch ${m.code(branch)} in the checkout of this comment's author, not pushed. Its commits are unsigned, which GitHub's main refuses, so re-sign them as you merge: ${m.code(`git rebase --force-rebase --gpg-sign main ${branch}`)}, then ${m.code(merge)}; /deploy ships it. Or label it ${m.code("afk-merge")} and the factory merges it the same way. Model: ${MODEL}.`];
+    const lines = [`${tracker.header}: ready for review`, `Local branch ${m.code(branch)} in the checkout of this comment's author, not pushed. It waits there until you land it. Its commits are unsigned, which GitHub's main refuses, so re-sign them first; landing then checks the branch, moves main to it and starts Jenkins' build of main, with Sonar:`,
+      ...landingCommands(key, tracker.mergeMessage(key)).map((c) => m.bullet(m.code(c))),
+      `Or label it ${m.code("afk-merge")}, and the factory merges it and starts that build. /deploy ships it either way. Model: ${MODEL}.`];
     if (builtWithBmad()) {
       lines.push(`Specced and built by BMAD${bmadVersion ? ` ${bmadVersion}` : ""} (bmad-build-auto). Its spec, with its own review's triage and deferred findings: ${m.code(`~/.jclaw-factory/logs/${key}-spec.md`)}.`);
     }

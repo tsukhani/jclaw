@@ -14,7 +14,7 @@ import { FRONTEND_INPUTS, STATIC_CHECKS, frontendGate, vitestFailures, type Diag
 import { issueLanded, ownerApplied, vetIssue, type Issue } from "./github.ts";
 import { blockersOf, inReviewJql, intakeJql, mergeJql, notCandidate, openBlockersOf, ownsKey, unblocked } from "./jira-intake.ts";
 import { MainBuild, askForBuild, type Asked } from "./main-build.ts";
-import { MergeRefused, followMain, landBranch, landedAs, landedOn, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
+import { MergeRefused, followMain, landBranch, landedAs, landedOn, landingCommands, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
 import { BACKOFF_MS, Overloads, afterFailure, overloadReason, resetsOverloads, transientApiFailure } from "./overload.ts";
 import { HERE, REPO_ROOT } from "./paths.ts";
 import { TRUST_BOUNDARY, bmadOutcome, buildHaltReason, buildMode, buildsTheDiff, heldFiles, parsePlan, pickNonOverlapping, sensitivePaths, trustBoundaryPaths } from "./plan.ts";
@@ -1056,6 +1056,24 @@ named(checkout, "fix: a change made by hand (T-270)");
 named(checkout, "chore: unrelated", "The body names T-26, which is not this commit's ticket.");
 check("with no branch, a subject on main naming the key lands it, but not a longer key or a body that names it",
   [landedOn(checkout, "T-270"), landedOn(checkout, "T-27"), landedOn(checkout, "T-26")], [true, false, false]);
+// The commands a review comment gives, run as written up to the last, `./jclaw.sh land`, whose own terms are then checked:
+// the branch in a clean worktree of its own, ahead of main, with every commit signed by the operator.
+const byHand = (key: string, message?: string) => {
+  keyedStory(key, `${key}.txt`);
+  named(checkout, `chore: main moved while ${key} waited`);
+  const commands = landingCommands(key, message);
+  for (const command of commands.slice(0, -1)) execFileSync("/bin/bash", ["-c", command], { cwd: checkout, stdio: "ignore" });
+  const branch = `agent/${key}`, worktree = path.join(checkout, ".claude/worktrees", branch);
+  const signed = new Set(g(checkout, "log", "--format=%G? %ce", `main..${branch}`).split("\n"));
+  const before = [g(worktree, "branch", "--show-current"), g(worktree, "status", "--porcelain"), [...signed], landedOn(checkout, key)];
+  g(checkout, "merge", "--quiet", "--ff-only", branch);
+  return [commands.at(-1), ...before, landedOn(checkout, key)];
+};
+const landable = (key: string) => [`./jclaw.sh land agent/${key}`, `agent/${key}`, "", [`G ${operatorEmail}`], false, true];
+check("a review comment's commands leave the branch as `land` wants it, though main moved, and land it", byHand("T-31"), landable("T-31"));
+check("…and for a GitHub issue put the line that closes it on main as well",
+  [byHand("GH-32", "Closes #32"), g(checkout, "log", "-1", "--format=%s|%b"), landedAs(checkout, "GH-32") === g(checkout, "rev-parse", "main")],
+  [landable("GH-32"), "Merge branch 'agent/GH-32'|Closes #32", true]);
 fs.rmSync(sandbox, { recursive: true, force: true });
 
 // The Jira tracker itself, in a child whose FACTORY_HOME holds a jira.env for a local stub, so no check reaches Jira. Its
