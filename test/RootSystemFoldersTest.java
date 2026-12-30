@@ -154,11 +154,11 @@ class RootSystemFoldersTest extends UnitTest {
 
     @Test
     void onlyRootInALinuxContainerClosesTheSystem() {
-        for (var root : List.of(true, false)) {
+        for (var asRoot : List.of(true, false)) {
             for (var linux : List.of(true, false)) {
                 for (var container : List.of(true, false)) {
-                    assertEquals(root && linux && container, MainFence.keepsSystem(root, linux, container),
-                            "root %s, Linux %s, container %s".formatted(root, linux, container));
+                    assertEquals(asRoot && linux && container, MainFence.keepsSystem(asRoot, linux, container),
+                            "root %s, Linux %s, container %s".formatted(asRoot, linux, container));
                 }
             }
         }
