@@ -75,7 +75,6 @@ class ApiChannelsControllerTest extends FunctionalTest {
         assertTrue(body.contains("\"channelType\":\"slack\""), "got: " + body);
         assertTrue(body.contains("\"enabled\":false"));
 
-        // Subsequent GET surfaces the persisted row.
         var fetched = getContent(GET("/api/channels/slack"));
         assertTrue(fetched.contains("\"webhookSecret\""), "config persisted: " + fetched);
     }

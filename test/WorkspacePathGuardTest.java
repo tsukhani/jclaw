@@ -70,7 +70,6 @@ class WorkspacePathGuardTest extends UnitTest {
         }
     }
 
-    /** A file not yet made, and a link to a file inside the root, resolve as before. */
     @Test
     void aMissingFileAndALinkInsideTheRootStillResolve() throws Exception {
         var base = Files.createTempDirectory("wpg-inside").toRealPath();

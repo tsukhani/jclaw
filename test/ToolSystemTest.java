@@ -171,7 +171,7 @@ class ToolSystemTest extends TransactionalUnitTest {
 
     @Test
     void taskToolScheduleRecurring() {
-        // Spring 6-field cron post-JCLAW-294 cron migration.
+        // Spring 6-field cron (JCLAW-294).
         var result = ToolRegistry.execute("task_manager",
                 """
                 {"action": "createTask", "name": "daily-report", "description": "Generate report", "schedule": "0 0 9 * * *"}
@@ -475,7 +475,6 @@ class ToolSystemTest extends TransactionalUnitTest {
                 {"action": "appendDocument", "path": "play.md", "content": "# Act 2\\n"}
                 """, agent);
         assertTrue(r2.contains("Appended"), "expected append: " + r2);
-        // Now render the accumulated draft
         var r3 = ToolRegistry.execute("documents",
                 """
                 {"action": "renderDocument", "sourcePath": "play.md", "path": "play.html"}

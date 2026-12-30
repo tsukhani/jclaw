@@ -10,23 +10,9 @@ import java.util.Comparator;
 import java.util.stream.Stream;
 
 /**
- * Round-trip + bot-id-scoping coverage for {@link TelegramOffsetStore}
- * (JCLAW-361). A pure file-store unit test: it redirects the store at a
- * per-test temp directory via the {@code jclaw.telegram.offsetPath} override
- * (mirrors {@code LuceneIndexer.INDEX_PATH_PROPERTY}), so it touches neither
- * production state nor the DB.
- *
- * <p>Pins:
- * <ul>
- *   <li>Absent offset reads as 0 (the SDK's initial {@code lastReceivedUpdate}).</li>
- *   <li>persist → load round-trips the value.</li>
- *   <li>{@code record} is monotonic — a lower id never rewinds the stored one.</li>
- *   <li>Scoping is by the numeric bot id (prefix before {@code ':'}): a rotated
- *       secret half shares the offset; a different bot id is isolated.</li>
- *   <li>{@code botId} derivation handles missing colon / null / blank.</li>
- *   <li>A restart-equivalent reload returns the persisted high-water mark, so
- *       {@code getUpdates} resumes past already-consumed updates.</li>
- * </ul>
+ * Round-trip and bot-id scoping for {@link TelegramOffsetStore} (JCLAW-361). A pure file-store unit test:
+ * it redirects the store at a per-test temp directory via the {@code jclaw.telegram.offsetPath} override
+ * (mirrors {@code LuceneIndexer.INDEX_PATH_PROPERTY}), so it touches neither production state nor the DB.
  */
 class TelegramOffsetStoreTest extends UnitTest {
 

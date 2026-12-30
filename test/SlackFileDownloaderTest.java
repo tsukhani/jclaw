@@ -29,8 +29,6 @@ import java.util.function.Function;
  * canned responses without a socket — so {@link SsrfGuard#SAFE_DNS} never fires and a
  * non-literal Slack host (e.g. {@code files.slack.com}) makes
  * {@link SsrfGuard#assertSafeScheme} pass.
- * Covers the happy path, the {@code slack_audio} MIME remap, size + host + HTML
- * rejections, and the CDN redirect (auth dropped cross-origin).
  */
 class SlackFileDownloaderTest extends TransactionalUnitTest {
 

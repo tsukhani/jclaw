@@ -88,12 +88,9 @@ class PlaywrightToolTest extends TransactionalUnitTest {
     }
 
     /**
-     * JCLAW-172: gate live-Playwright tests on the {@code JCLAW_PLAYWRIGHT_TEST}
-     * env var. Replaces the previous {@code playwright.enabled} config gate that
-     * was tied to a production config key now removed. Set
-     * {@code JCLAW_PLAYWRIGHT_TEST=1} (or any truthy value) to opt in when the
-     * Chromium driver is installed locally; CI/dev environments without it
-     * skip the live tests cleanly.
+     * JCLAW-172: gate live-Playwright tests on the {@code JCLAW_PLAYWRIGHT_TEST} env var. Set
+     * {@code JCLAW_PLAYWRIGHT_TEST=1} (or any truthy value) to opt in when the Chromium driver is installed
+     * locally; CI/dev environments without it skip the live tests cleanly.
      */
     private static boolean isPlaywrightTestEnabled() {
         var v = System.getenv("JCLAW_PLAYWRIGHT_TEST");
@@ -115,7 +112,6 @@ class PlaywrightToolTest extends TransactionalUnitTest {
         assertNotNull(params);
         assertEquals("object", params.get("type"));
 
-        // Check that action enum contains all expected values
         @SuppressWarnings("unchecked")
         var props = (Map<String, Object>) params.get("properties");
         assertNotNull(props.get("action"));
@@ -150,7 +146,6 @@ class PlaywrightToolTest extends TransactionalUnitTest {
     @Test
     void browserToolDisabledForNonMainAgent() {
         var otherAgent = AgentService.create("non-main-agent", "openrouter", "gpt-4.1");
-        // Check that AgentToolConfig was created with browser disabled
         var configs = AgentToolConfig.findByAgent(otherAgent);
         var browserConfig = configs.stream()
                 .filter(c -> "browser".equals(c.toolName))
@@ -158,7 +153,6 @@ class PlaywrightToolTest extends TransactionalUnitTest {
         assertTrue(browserConfig.isPresent());
         assertFalse(browserConfig.orElseThrow().enabled);
 
-        // Cleanup
         deleteDir(AgentService.workspacePath("non-main-agent"));
     }
 
@@ -198,7 +192,6 @@ class PlaywrightToolTest extends TransactionalUnitTest {
 
     @Test
     void idleSessionCleanupDoesNotThrow() {
-        // Just verify the cleanup method runs without error even with no sessions
         Assertions.assertDoesNotThrow(PlaywrightBrowserTool::cleanupIdleSessions);
     }
 
@@ -266,16 +259,10 @@ class PlaywrightToolTest extends TransactionalUnitTest {
 
     @Test
     void screenshotResultIsMinimalAndSuppressesPathEcho() {
-        // Post-JCLAW-104 three-fix patch plus Option B: the tool result is a
-        // bare acknowledgment plus one targeted directive telling the LLM
-        // not to quote the file path. Pre-patch, the instruction prescribed
-        // "describe what the page shows" which made every screenshot turn
-        // verbose even when the user just asked "take a screenshot." The
-        // runtime already guarantees image display (buildImagePrefix) and
-        // the download affordance (native save on Telegram photos, markdown
-        // link on web). Option B was added after smoke testing surfaced a
-        // chatty-model failure mode where the model echoes the URL as a
-        // parenthetical in its prose.
+        // The result is a bare acknowledgment plus one directive not to quote the file path (JCLAW-104): a chatty
+        // model otherwise echoes the URL in its prose, and asking it to describe the page made every screenshot turn
+        // verbose. The runtime already shows the image (buildImagePrefix) and offers the download (native save on
+        // Telegram photos, markdown link on web).
         var url = "/api/agents/1/files/screenshot-1000.png";
         var result = PlaywrightBrowserTool.formatScreenshotResult(url);
 
@@ -300,22 +287,19 @@ class PlaywrightToolTest extends TransactionalUnitTest {
         assertFalse(result.contains("describe what the page shows"),
                 "tool must not prescribe verbosity — lets the LLM infer from user intent");
 
-        // URL appears exactly once — only in the image embed. Option B's
-        // new directive references "the file path" generically, never
-        // quoting the URL itself.
+        // URL appears exactly once — only in the image embed. The directive refers to "the file path" generically,
+        // never quoting the URL itself.
         int first = result.indexOf(url);
         int second = result.indexOf(url, first + 1);
         assertTrue(first >= 0, "URL must appear in the image embed");
         assertEquals(-1, second, "URL should appear exactly once");
     }
 
-    // ─── Session lifecycle (JCLAW-130 Phase 3) ────────────────────────────
+    // ─── Session lifecycle (JCLAW-130) ────────────────────────────────────
     //
-    // The three tests below exercise the navigate-under-failure, tab-reuse,
-    // and crash-recovery paths against a loopback fixture that
-    // SsrfGuard.permitOriginForTest lets through (JCLAW-1277). Each gates on
-    // JCLAW_PLAYWRIGHT_TEST, so environments without a Chromium install skip
-    // them rather than hang on browser launch.
+    // Navigate-under-failure, tab reuse and crash recovery, against a loopback fixture that
+    // SsrfGuard.permitOriginForTest lets through (JCLAW-1277). The browser cases gate on JCLAW_PLAYWRIGHT_TEST,
+    // so environments without a Chromium install skip them rather than hang on browser launch.
 
     @Test
     void navigateUnderNetworkFailureReturnsBrowserError() throws IOException {

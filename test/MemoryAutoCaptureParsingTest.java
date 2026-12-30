@@ -10,18 +10,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Branch coverage for {@link MemoryAutoCapture}'s pure parsing / eligibility /
- * similarity helpers (JCLAW-707). Complements the existing
- * {@code MemoryAutoCaptureTest} (which drives {@code capture()} end-to-end via
- * the store) by targeting the branchy, DB-free logic directly:
- * {@code parseSupersessions} (the JCLAW-525 judge parser with its many
- * validity guards), the additional {@code parseCandidates} edge arms not
- * already exercised, {@code captureEligible}, and the {@code tokenize} /
- * {@code jaccard} primitives (reached by reflection —
- * they are package-private statics).
- *
- * <p>None of these touch the Lucene index or the database, so no
- * {@code LuceneTestIndex} / {@code Fixtures} plumbing is needed.
+ * Branch coverage for {@link MemoryAutoCapture}'s pure, DB-free parsing, eligibility and similarity helpers
+ * (JCLAW-707); {@code parseSupersessions} is the JCLAW-525 judge parser. {@code tokenize} and {@code jaccard}
+ * are package-private statics, reached by reflection.
  */
 class MemoryAutoCaptureParsingTest extends UnitTest {
 

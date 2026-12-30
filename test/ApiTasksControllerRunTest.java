@@ -20,8 +20,8 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
- * Functional HTTP tests for {@code POST /api/tasks/{id}/run} (JCLAW-294
- * commit 6). Covers all four operator-facing scenarios per the AC:
+ * Functional HTTP tests for {@code POST /api/tasks/{id}/run} (JCLAW-294).
+ * Covers all four operator-facing scenarios per the AC:
  * any-state acceptance for PENDING, COMPLETED, FAILED, CANCELLED — with
  * special verification that a CANCELLED task gets revived to PENDING so
  * TaskExecutionHandler doesn't swallow the fire.

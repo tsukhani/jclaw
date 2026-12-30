@@ -40,34 +40,12 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * JCLAW-310: direct coverage for {@link TaskTool}'s {@code execute()}
- * dispatch — the agent-facing task management tool. The existing
- * ApiTasksController* tests cover the HTTP surface; this test
- * exercises the TOOL entry point with the same business logic,
- * pinning down audit emissions and agent-scoping that the controller
- * tests don't reach directly.
+ * JCLAW-310: {@link TaskTool}'s {@code execute()} dispatch, the agent-facing tool: the audit emissions and
+ * agent scoping that the ApiTasksController tests don't reach, and the six unbuilt arguments (JCLAW-1407)
+ * refused on create and update.
  *
- * <p>Coverage:
- * <ul>
- *   <li>createTask across all four schedule shorthands ("now", "30m",
- *       "every 30m", and 6-field cron).</li>
- *   <li>pause / resume round-trip with TASK_MGMT_PAUSE +
- *       TASK_MGMT_RESUME audit emissions.</li>
- *   <li>runNow forces immediate fire (reschedules existing or
- *       schedules fresh row, revives CANCELLED).</li>
- *   <li>updateTask: description, delivery, payloadType, schedule re-parse.</li>
- *   <li>The six unbuilt arguments (JCLAW-1407) refused on create and update.</li>
- *   <li>cancelTask: PENDING → CANCELLED, scheduler row removed.</li>
- *   <li>Agent-scoping: addressing another agent's Task by name
- *       reports "not found" (does not leak the row).</li>
- *   <li>TASK_MGMT_CREATE / UPDATE / PAUSE / RESUME / DELETE /
- *       MANUAL_RUN audit events on the corresponding action.</li>
- *   <li>Recurring duplicate detection (409-equivalent message with
- *       the conflicting Task id).</li>
- * </ul>
- *
- * <p>Uses the same recording-Proxy SchedulerClient stub the other
- * Task tests use, wired via {@link services.TaskSchedulingServiceTestHooks}.
+ * <p>Uses the same recording-Proxy SchedulerClient stub the other Task tests use, wired via
+ * {@link services.TaskSchedulingServiceTestHooks}.
  */
 class TaskToolTest extends TransactionalUnitTest {
 
@@ -111,7 +89,6 @@ class TaskToolTest extends TransactionalUnitTest {
         assertTrue(actionNames.contains("cancelTask"));
         assertTrue(actionNames.contains("listRecurringTasks"));
         assertTrue(actionNames.contains("listReminders"));
-        // The schema has `action` listed as required.
         @SuppressWarnings("unchecked")
         var required = (List<String>) tool.parameters().get("required");
         assertTrue(required.contains("action"));
@@ -641,7 +618,6 @@ class TaskToolTest extends TransactionalUnitTest {
         commitAndReopen();
         assertTrue(reply.contains("run-now triggered"),
                 "runNow happy path; got: " + reply);
-        // reschedule() called against the stub with the matching Task id.
         assertEquals(1, stub.reschedules.size(),
                 "runNow should call reschedule() once");
         assertEquals(taskId.toString(),
@@ -1090,7 +1066,6 @@ class TaskToolTest extends TransactionalUnitTest {
 
     @Test
     void otherAgentCannotPauseAnotherAgentsTask() {
-        // Create a task under `agent`, address it as `otherAgent`.
         tool.execute("""
                 {"action":"createTask","name":"private","schedule":"every 1h"}""", agent);
 
@@ -1101,7 +1076,6 @@ class TaskToolTest extends TransactionalUnitTest {
         // agent isolation.
         assertTrue(reply.contains("No task found"),
                 "cross-agent pause must surface not-found; got: " + reply);
-        // Original task still PENDING / unpaused.
         var original = findTaskByName("private");
         assertFalse(original.paused,
                 "cross-agent pause must not mutate the row");
@@ -1360,11 +1334,7 @@ class TaskToolTest extends TransactionalUnitTest {
                         + namePattern);
     }
 
-    /**
-     * Smoke-check that JSON parsing of args works for nested keys —
-     * exercise an explicit-null-out on optional fields. Catches a
-     * regression where {@code el.isJsonNull()} would mis-handle.
-     */
+    /** Catches a regression where {@code el.isJsonNull()} would mis-handle an explicit null. */
     @Test
     void updateTaskExplicitNullClearsField() {
         tool.execute("""
@@ -1379,11 +1349,6 @@ class TaskToolTest extends TransactionalUnitTest {
         assertNull(fresh.delivery, "explicit null should clear delivery");
     }
 
-    /**
-     * Smoke-check JSON parsing of the response from listRecurringTasks
-     * makes structural sense — non-empty replies always start with the
-     * "Recurring tasks:\n" header.
-     */
     @Test
     void listRecurringTasksHeaderIsStable() {
         tool.execute("""
@@ -1392,24 +1357,17 @@ class TaskToolTest extends TransactionalUnitTest {
                 {"action":"listRecurringTasks"}""", agent);
         assertTrue(reply.startsWith("Recurring tasks:"),
                 "list must start with the stable header; got: " + reply);
-        // Sanity-parse the description structure for one entry.
         assertTrue(reply.contains("- r-header"),
                 "list entry should be dash-prefixed by name");
     }
 
     @Test
     void createTaskWithBlankNameRejected() {
-        // Empty name string is technically not blank-checked at the tool
-        // (the controller catches it via Hibernate constraints); the tool
-        // happily creates. Pin the current behavior: blank still creates.
-        // If JCLAW-310 tightens this later, this test will surface the
-        // change as expected.
+        // The tool does not blank-check name beyond the !has/null guard (the controller catches it via Hibernate
+        // constraints), so the empty string slips through.
         var result = tool.execute("""
                 {"action":"createTask","name":"","schedule":"now"}""", agent);
-        // Currently the tool does NOT blank-check beyond the !has/null
-        // guard. The empty string slips through. We assert one of two
-        // valid outcomes: either the response is the IMMEDIATE happy
-        // path (no validation) or an explicit name-required error.
+        // Either passes: the IMMEDIATE happy path, or a name-required error should JCLAW-310 add the check.
         assertTrue(result.contains("immediate execution")
                         || result.contains("'name' is required"),
                 "empty-name response must be one of the documented paths; got: " + result);
@@ -1417,7 +1375,6 @@ class TaskToolTest extends TransactionalUnitTest {
 
     @Test
     void invokeViaParseStringResultIsString() {
-        // Argument shape: JSON parsed via JsonParser.parseString.
         var argsJson = "{\"action\":\"listRecurringTasks\"}";
         // Round-trip the JSON to confirm shape before invoking — guards
         // against accidental quoting bugs in this test file.

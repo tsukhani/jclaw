@@ -16,26 +16,9 @@ import java.nio.file.Files;
 import java.util.List;
 
 /**
- * Behavior tests for the {@code channels.TelegramSender} outbound engine
- * (reached through its public {@link TelegramChannel} adapter — the sender
- * class itself is package-private), against {@link MockTelegramServer}.
- * Complements {@code TelegramChannelTest}, which owns the planner/keyboard/
- * album basics; this file covers:
- *
- * <ul>
- *   <li>{@code deleteMessage} — request shape, null-guards, error mapping;</li>
- *   <li>the plain (streaming-recovery) {@code editMessageText} honoring
- *       link-preview suppression;</li>
- *   <li>error mapping on {@code trySend} for a transport-level failure (no
- *       Telegram error envelope at all);</li>
- *   <li>{@code sendTextWithRetry} through {@code sendText} — the single
- *       scheduled retry after a 429 (honoring {@code retry_after}) and the
- *       exhausted-retry failure;</li>
- *   <li>typing-action outcome mapping (401 → UNAUTHORIZED vs 5xx → FAILED);</li>
- *   <li>reply/thread/caption params riding every single-file media upload and
- *       {@code sendMediaGroup}, plus bot-sent-id cache recording;</li>
- *   <li>bot-sent-id cache input guards.</li>
- * </ul>
+ * The {@code channels.TelegramSender} outbound engine against {@link MockTelegramServer}, reached through its
+ * public {@link TelegramChannel} adapter as the sender class is package-private.
+ * {@code TelegramChannelTest} owns the planner, keyboard and album basics.
  */
 class TelegramSenderTest extends UnitTest {
 

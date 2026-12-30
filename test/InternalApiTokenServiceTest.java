@@ -62,7 +62,6 @@ class InternalApiTokenServiceTest extends TransactionalUnitTest {
         var second = InternalApiTokenService.token();
         assertEquals(first, second,
                 "second call should reuse the token held in the process, not mint fresh");
-        // And only ONE ApiToken row exists.
         long rows = ApiToken.count();
         assertEquals(1L, rows,
                 "expected exactly one ApiToken row after bootstrap+reuse; got: " + rows);
@@ -85,7 +84,6 @@ class InternalApiTokenServiceTest extends TransactionalUnitTest {
         assertNotEquals(first, second,
                 "stale plaintext should be replaced when its row is gone");
 
-        // And the new row really exists.
         var row = ApiToken.findActiveByPlaintext(second);
         assertNotNull(row, "self-healing path must create a fresh ApiToken row");
     }

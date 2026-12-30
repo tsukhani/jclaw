@@ -60,7 +60,6 @@ class FileSystemToolsTest extends TransactionalUnitTest {
         assertTrue(read.contains("gamma\r\ndelta\r\n"),
                 "lines outside the matched region must keep their CRLF: " + read);
         assertTrue(read.endsWith("delta\r\n"), "trailing CRLF preserved: " + read);
-        // Exact expected splice: only the matched span lost its CRLF.
         assertEquals("ALPHA\nBETA\r\ngamma\r\ndelta\r\n", read);
     }
 

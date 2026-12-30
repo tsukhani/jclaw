@@ -6,18 +6,8 @@ import play.test.FunctionalTest;
 import java.util.regex.Pattern;
 
 /**
- * JCLAW-707 branch-coverage companion for {@code ApiAgentsController}. The
- * primary suites ({@code ControllerApiTest}, {@code ApiAgentsControllerTest})
- * cover the slug matrix, basic CRUD, reserved-name conflicts, main-agent
- * invariants, workspace files, and the memory-autocapture round-trip. This
- * suite fills the remaining branches:
- * <ul>
- *   <li>{@code create} — the duplicate-name 409 (Agent.findByName != null),
- *       the malformed-body null guard, and a present optional {@code description}
- *       (readOptionalString's non-null arm on the create path).</li>
- *   <li>{@code update} — the malformed-body null guard, {@code applyCompressionSettings}
- *       (all five per-agent compression fields), and the {@code acpAllowed} grant.</li>
- * </ul>
+ * JCLAW-707: branches of {@code ApiAgentsController} that {@code ControllerApiTest} and
+ * {@code ApiAgentsControllerTest} leave uncovered.
  */
 class ApiAgentsControllerCoverageTest extends FunctionalTest {
 

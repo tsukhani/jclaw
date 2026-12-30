@@ -5,10 +5,7 @@ import services.compression.JsonCompressor;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-/**
- * JCLAW-461: JSON SmartCrusher. Verifies schema/key preservation, array
- * elision with anomaly survival, value truncation, and the inflation guard.
- */
+/** JCLAW-461: JSON SmartCrusher. */
 class JsonCompressorTest extends UnitTest {
 
     private final JsonCompressor compressor = new JsonCompressor();

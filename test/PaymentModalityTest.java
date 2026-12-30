@@ -19,7 +19,6 @@ class PaymentModalityTest extends UnitTest {
 
     @Test
     void parseOrDefaultParsesValidEnumName() {
-        // Happy path: a real enum name round-trips through valueOf.
         var result = PaymentModality.parseOrDefault("PER_TOKEN", "openrouter");
         assertEquals(PaymentModality.PER_TOKEN, result);
     }

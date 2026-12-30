@@ -7,11 +7,9 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * JCLAW-733: the guarded lifecycle transitions on {@link Task} and
- * {@link SubagentRun}. Pure in-memory unit tests — {@code transitionTo} only
- * mutates the status field, so no persistence (and no Lucene index hook) is
- * involved. Verifies legal edges pass, same-state is a no-op, and an
- * out-of-lifecycle move throws without mutating the entity.
+ * JCLAW-733: the guarded lifecycle transitions on {@link Task} and {@link SubagentRun}. These are pure
+ * in-memory tests:
+ * {@code transitionTo} only mutates the status field, so no persistence or Lucene index hook is involved.
  */
 class EntityStatusTransitionTest extends UnitTest {
 

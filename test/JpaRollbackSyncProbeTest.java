@@ -7,12 +7,10 @@ import play.db.jpa.JPA;
 import play.test.UnitTest;
 
 /**
- * JCLAW-832 investigation probe: does a Hibernate {@code afterCompletion}
- * synchronization fire on resource-local transaction commit/rollback in this
- * play1 fork? Uses a FRESH, thread-unbound EntityManager ({@link JPA#newEntityManager})
- * so it never touches the harness's ambient JPA context — that ambient conflict,
- * not the mechanism, is what broke the earlier withTransaction-based 832 tests.
- * If these pass, the synchronization approach is viable and the fix is re-shippable.
+ * JCLAW-832: a Hibernate {@code afterCompletion} synchronization fires on resource-local commit and
+ * rollback in this play1 fork. Uses a FRESH, thread-unbound EntityManager ({@link JPA#newEntityManager})
+ * so it never touches the harness's ambient JPA context — that ambient conflict, not the mechanism, is
+ * what broke the earlier withTransaction-based 832 tests.
  */
 class JpaRollbackSyncProbeTest extends UnitTest {
 

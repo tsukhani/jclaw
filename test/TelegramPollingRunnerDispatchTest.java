@@ -38,31 +38,15 @@ import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
- * Coverage for {@link TelegramPollingRunner}'s lifecycle edges and the
- * per-update {@code dispatch} gate (JCLAW-305 follow-up), complementing
- * {@code TelegramPollingRunnerTest} which owns reconcile/offset/probe basics:
+ * {@link TelegramPollingRunner}'s lifecycle edges and per-update {@code dispatch} gate (JCLAW-305 follow-up);
+ * {@code TelegramPollingRunnerTest} owns the reconcile, offset and probe basics. {@code dispatch} is driven
+ * synchronously through the consumer the runner registers with the in-memory polling app, and the token
+ * health probe's real {@code getMe} predicate runs against {@link MockTelegramServer}.
  *
- * <ul>
- *   <li>{@code stop()} with live sessions — unregister + app close, and the
- *       close-failure warn path;</li>
- *   <li>registration/unregistration failures — error classification on the log
- *       line ({@code recoverable} vs {@code non-recoverable}) and state
- *       consistency;</li>
- *   <li>{@code dispatch} — driven synchronously through the consumer the runner
- *       registers with the (in-memory) polling app: disabled/deleted-binding
- *       drops, non-owner callback rejection, DM-stranger + unmentioned-group
- *       message rejection;</li>
- *   <li>the standalone token health-probe's negative/resilience paths, plus the
- *       REAL {@code getMe}-backed rejection predicate against
- *       {@link MockTelegramServer};</li>
- *   <li>pure reaction-parse/label/gate edges not covered by the base test.</li>
- * </ul>
- *
- * <p>The owner-accepted message lanes (text/media/forward buffers →
- * {@code TelegramInboundTurn.receive} → {@code AgentRunner}) are deliberately NOT driven
- * here: they run a full agent turn on a background virtual thread, which is a
- * live-LLM path. Their pure routing decision ({@code resolveTopicAgent}) is
- * covered by the base test.
+ * <p>The owner-accepted message lanes (text/media/forward buffers → {@code TelegramInboundTurn.receive} →
+ * {@code AgentRunner}) are deliberately NOT driven here: they run a full agent turn on a background virtual
+ * thread, which is a live-LLM path. Their pure routing decision ({@code resolveTopicAgent}) is covered by
+ * the base test.
  */
 class TelegramPollingRunnerDispatchTest extends FunctionalTest {
 

@@ -56,35 +56,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
- * JCLAW-310: targeted coverage for {@link TaskExecutionHandler} call
- * paths that the existing TaskFireFunctionalTest does not exercise.
+ * JCLAW-310: {@link TaskExecutionHandler} call paths that TaskFireFunctionalTest does not exercise.
  *
- * <p>Drives {@link TaskExecutionHandler#buildTask}'s lambda directly
- * with a stub {@link SchedulerClient} so we can assert the
- * self-rescheduling shape for CRON/INTERVAL Tasks without standing
- * up a live db-scheduler. The same dynamic-Proxy stub pattern used
- * by TaskSchedulingServiceTest / BootConsistencyCheckTest applies
- * here — we capture {@code schedule()} calls and surface a
- * configurable scheduled-rows set for the boot-consistency sweep.
- *
- * <p>What this file pins:
- * <ul>
- *   <li>IMMEDIATE one-shot fire produces exactly one TaskRun and
- *       returns {@link CompletionHandler.OnCompleteRemove}.</li>
- *   <li>SCHEDULED one-shot at a fixed future timestamp produces one
- *       TaskRun and removes its row.</li>
- *   <li>CRON fire self-rescheduling: a successful fire invokes
- *       {@code SchedulerClient.scheduleIfNotExists} with the next cron tick.</li>
- *   <li>CRON fire canceled-skip: a Task whose status flipped to
- *       CANCELLED is skipped without producing a TaskRun.</li>
- *   <li>INTERVAL drift: completion handler schedules the next fire at
- *       roughly {@code completionTime + intervalSeconds}.</li>
- *   <li>Dead-execution recovery: {@link BootConsistencyCheck#sweep}
- *       reschedules an orphan PENDING Task whose previous
- *       scheduled_tasks row vanished.</li>
- *   <li>Undecodable / missing Task ids: handler logs warn and exits
- *       cleanly without producing a TaskRun.</li>
- * </ul>
+ * <p>Drives {@link TaskExecutionHandler#buildTask}'s lambda directly with a stub
+ * {@link SchedulerClient}, so the self-rescheduling of CRON/INTERVAL Tasks is asserted without a live
+ * db-scheduler. The dynamic-Proxy stub, as in TaskSchedulingServiceTest / BootConsistencyCheckTest,
+ * captures {@code schedule()} calls and offers a configurable scheduled-rows set for the
+ * {@link BootConsistencyCheck#sweep}.
  */
 class TaskExecutionHandlerTest extends TransactionalUnitTest {
 
@@ -133,12 +111,10 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         var handler = driveFireCaptureHandler(task.id);
         JPA.em().clear();
 
-        // Exactly one TaskRun, in COMPLETED.
         var runs = listRunsForTask(task.id);
         assertEquals(1, runs.size(), "IMMEDIATE fire produces exactly one TaskRun");
         assertEquals(TaskRun.Status.COMPLETED, runs.getFirst().status);
 
-        // Returned CompletionHandler removes the row (OnCompleteRemove).
         assertTrue(handler instanceof CompletionHandler.OnCompleteRemove,
                 "IMMEDIATE fire returns OnCompleteRemove; got: " + handler);
     }
@@ -163,7 +139,6 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         var runs = listRunsForTask(task.id);
         assertEquals(1, runs.size(), "SCHEDULED fire produces exactly one TaskRun");
         assertEquals(TaskRun.Status.COMPLETED, runs.getFirst().status);
-        // One-shot → OnCompleteRemove
         assertTrue(handler instanceof CompletionHandler.OnCompleteRemove,
                 "SCHEDULED fire returns OnCompleteRemove");
     }
@@ -185,7 +160,6 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         var handler = driveFireCaptureHandler(task.id);
         JPA.em().clear();
 
-        // The fire body ran and produced one TaskRun.
         var runs = listRunsForTask(task.id);
         assertEquals(1, runs.size(), "CRON fire produces a TaskRun");
 
@@ -324,7 +298,6 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         // defaultCompletion() per the handler body.
         assertTrue(handler instanceof CompletionHandler.OnCompleteRemove,
                 "canceled-skip returns OnCompleteRemove; got: " + handler);
-        // No SchedulerClient calls from the completion path either.
         assertTrue(stub.schedules.isEmpty(),
                 "canceled-skip must not schedule a next tick");
     }
@@ -370,7 +343,6 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         assertTrue(deltaSeconds >= intervalSecs - 1 && deltaSeconds <= intervalSecs + 2,
                 "next INTERVAL fire should be ~" + intervalSecs + "s after completion; got "
                         + deltaSeconds + "s");
-        // And it should be strictly after the completion call site.
         assertTrue(next.when().isAfter(afterComplete),
                 "next INTERVAL fire must be in the future relative to the completion");
     }

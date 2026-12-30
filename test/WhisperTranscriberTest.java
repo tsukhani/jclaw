@@ -17,17 +17,7 @@ import java.nio.file.Path;
 
 
 /**
- * Integration test for {@link WhisperTranscriber}. Requires both
- * {@code ffmpeg} on PATH and the default whisper model file on disk —
- * skips via {@link org.junit.jupiter.api.Assumptions} when either is
- * absent so a fresh clone with no setup still passes {@code ./gradlew test}.
- *
- * <p>Test driver shape: write a 1-second silent 16 kHz mono PCM WAV to
- * a tempfile, run it through the transcriber, assert the call returns
- * (a non-null String) without exceptions. We don't assert on the
- * transcribed text itself because silence's "transcript" is whisper-
- * implementation-defined (typically the empty string or a hallucinated
- * filler word) and not a stable contract.
+ * {@link WhisperTranscriber} without uv: it fails fast with setup instructions. Inference is not run here.
  */
 class WhisperTranscriberTest extends UnitTest {
 

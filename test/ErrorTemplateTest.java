@@ -9,12 +9,9 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 
 /**
- * JCLAW-1130: the error-template mechanism, before any surface depends on it.
- *
- * <p>What is pinned here is the behavior the ~800 call sites in the rest of the epic will
- * assume: that a lookup always yields a usable template, that a template with no retry path
- * renders two sections rather than an empty third, and that a newly added error code on
- * {@link ApiResponses} cannot ship without a remedy.
+ * JCLAW-1130: the error-template mechanism. Pinned is what its call sites assume: a lookup always yields a
+ * usable template, a template with no retry path renders two sections rather than an empty third, and a new
+ * error code on {@link ApiResponses} cannot ship without a remedy.
  */
 class ErrorTemplateTest extends UnitTest {
 

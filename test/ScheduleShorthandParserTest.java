@@ -18,7 +18,6 @@ class ScheduleShorthandParserTest extends UnitTest {
         assertNull(spec.cronExpression());
         assertNull(spec.intervalSeconds());
         assertEquals("now", spec.scheduleDisplay());
-        // scheduledAt should be near "now"
         var deltaMs = Math.abs(spec.scheduledAt().toEpochMilli() - Instant.now().toEpochMilli());
         assertTrue(deltaMs < 5_000, "scheduledAt should be near now, got delta " + deltaMs + "ms");
     }
@@ -27,7 +26,6 @@ class ScheduleShorthandParserTest extends UnitTest {
     void nowIsCaseInsensitive() {
         var spec = ScheduleShorthandParser.parse("Now");
         assertEquals(Task.Type.IMMEDIATE, spec.type());
-        // Display preserves original case.
         assertEquals("Now", spec.scheduleDisplay());
     }
 
@@ -37,7 +35,6 @@ class ScheduleShorthandParserTest extends UnitTest {
         var spec = ScheduleShorthandParser.parse("30m");
         assertEquals(Task.Type.SCHEDULED, spec.type());
         assertNotNull(spec.scheduledAt());
-        // ~30 minutes in the future
         long diffSecs = spec.scheduledAt().getEpochSecond() - before.getEpochSecond();
         assertTrue(diffSecs >= 30 * 60 - 5 && diffSecs <= 30 * 60 + 5,
                 "expected ~1800s offset, got " + diffSecs + "s");
@@ -112,7 +109,6 @@ class ScheduleShorthandParserTest extends UnitTest {
     void unixFiveFieldRejectedWithPrependHint() {
         var ex = assertThrows(IllegalArgumentException.class,
                 () -> ScheduleShorthandParser.parse("0 9 * * *"));
-        // Hint should call out the 5-field count and suggest the fix.
         assertTrue(ex.getMessage().contains("5 fields"));
         assertTrue(ex.getMessage().contains("'0 0 9 * * *'"));
     }
@@ -175,7 +171,6 @@ class ScheduleShorthandParserTest extends UnitTest {
         var ex = assertThrows(IllegalArgumentException.class,
                 () -> ScheduleShorthandParser.parse("30s"));
         assertTrue(ex.getMessage().contains("30s"));
-        // Message should call out the valid suffixes.
         assertTrue(ex.getMessage().contains("m"));
         assertTrue(ex.getMessage().contains("h"));
         assertTrue(ex.getMessage().contains("d"));
@@ -201,7 +196,6 @@ class ScheduleShorthandParserTest extends UnitTest {
         var spec = ScheduleShorthandParser.parse("  every 1h  ");
         assertEquals(Task.Type.INTERVAL, spec.type());
         assertEquals(Long.valueOf(3600), spec.intervalSeconds());
-        // Display preserves the raw input including whitespace.
         assertEquals("  every 1h  ", spec.scheduleDisplay());
     }
 }

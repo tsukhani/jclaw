@@ -99,7 +99,7 @@ class CompressionPipelineTest extends UnitTest {
 
     @Test
     void compressesTextToolContent() {
-        // JCLAW-464: TEXT/LOG now route to the statistical TextCompressor.
+        // JCLAW-464: TEXT/LOG route to the statistical TextCompressor.
         var text = "The build step finished without issues. ".repeat(60);
         var msg = ChatMessage.toolResult("call_3", "shell", text);
         var out = CompressionPipeline.compressMessages(List.of(msg), MODEL, 250);
@@ -111,8 +111,7 @@ class CompressionPipelineTest extends UnitTest {
 
     @Test
     void compressesCodeToolContent() {
-        // JCLAW-463: CODE is now routed to the CodeCompressor (it passed through
-        // untouched in the JSON-only MVP).
+        // JCLAW-463: CODE routes to the CodeCompressor.
         var sb = new StringBuilder("package demo;\n\nimport java.util.List;\n\npublic class Service {\n");
         IntStream.range(0, 8).forEach(i -> {
             sb.append("    public int compute").append(i).append("(int a, int b) {\n");

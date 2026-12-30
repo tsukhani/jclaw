@@ -26,11 +26,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Phase 5 of the backend test audit: cover Play Job {@code doJob()} invocations
- * that had no direct coverage. Each test drives a real job through its lifecycle
- * and asserts the observable effect, rather than mocking anything.
- */
+/** Drives Play jobs' {@code doJob()} and asserts the observable effect, rather than mocking anything. */
 class JobLifecycleTest extends TransactionalUnitTest {
 
     @BeforeEach
@@ -44,8 +40,6 @@ class JobLifecycleTest extends TransactionalUnitTest {
 
     @Test
     void eventLogCleanupDeletesRowsOlderThanCutoff() {
-        // Seed two rows: one well past retention, one recent. Run the job
-        // and assert only the old one is deleted.
         Tx.run(() -> {
             var oldLog = new EventLog();
             oldLog.level = "INFO";
@@ -96,8 +90,6 @@ class JobLifecycleTest extends TransactionalUnitTest {
 
     @Test
     void toolRegistrationPublishesBaseTools() throws Exception {
-        // The always-on tools must land in the registry after registerAll.
-        // This is the smoke test for the job's primary contract.
         ToolRegistryFixture.withCanonicalTools(() -> {
             new ToolRegistrationJob().doJob();
 
@@ -113,13 +105,8 @@ class JobLifecycleTest extends TransactionalUnitTest {
 
     @Test
     void toolRegistrationIncludesExecAndBrowserUnconditionally() throws Exception {
-        // JCLAW-172: shell.enabled and playwright.enabled used to gate these
-        // two tools, but the global toggles are gone — per-agent enable lives
-        // on the Tools page (AgentToolConfig) only. Both tools must register
-        // every time {@link jobs.ToolRegistrationJob#registerAll} runs,
-        // regardless of any config-DB state.
-        // The config values are set before registerAll runs: the point of the test
-        // is that it ignores them.
+        // JCLAW-172: the global shell.enabled and playwright.enabled toggles are gone (per-agent enable lives in
+        // AgentToolConfig), so both tools register even with those rows set to false, as they are here.
         ToolRegistryFixture.withCanonicalTools(() -> {
             ConfigService.set("shell.enabled", "false");
             ConfigService.set("playwright.enabled", "false");
@@ -188,12 +175,8 @@ class JobLifecycleTest extends TransactionalUnitTest {
 
     @Test
     void streamingRecoveryEditsPlaceholderWhenBindingIsEnabled() throws Exception {
-        // JCLAW-96 Gap 2: the interesting path — checkpoint + enabled binding
-        // — was never wire-verified. This test stands up a MockTelegramServer,
-        // routes TelegramChannel at it, seeds a Conversation with a checkpoint
-        // and an enabled TelegramBinding, then asserts the recovery pass
-        // issues exactly one editMessageText with INTERRUPT_NOTE and clears
-        // the checkpoint columns.
+        // JCLAW-96 Gap 2: checkpoint plus enabled binding, checked on the wire: exactly one editMessageText with
+        // INTERRUPT_NOTE, then the checkpoint columns cleared.
         final String botToken = "recovery-bot-token";
         try (MockTelegramServer mockServer = new MockTelegramServer()) {
             mockServer.start();

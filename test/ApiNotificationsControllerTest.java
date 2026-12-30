@@ -31,7 +31,6 @@ class ApiNotificationsControllerTest extends FunctionalTest {
         assertIsOk(resp);
     }
 
-    /** Seed one notification, optionally already acknowledged. */
     private Long seedNotification(Long agentId, String content, boolean acknowledged) {
         return Tx.run(() -> {
             var n = new Notification();

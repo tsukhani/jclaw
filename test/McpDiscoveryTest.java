@@ -13,21 +13,14 @@ import java.util.Set;
  * JCLAW-281: verifies the function-calling filter contract for MCP servers.
  *
  * <ul>
- *   <li>{@link ToolRegistry#getToolDefsForAgent(Agent, Set)} hides every
- *       per-action MCP wrapper (group set, not server-level) from the
- *       function-calling defs unconditionally — the server-level handle
- *       is the sole face the LLM sees. The {@code discoveredMcpServers}
- *       argument no longer drives filtering; it's retained for binary
- *       compatibility with tests and callers.</li>
- *   <li>Server-level MCP handles ({@code isServerLevel()=true}) ship
- *       every turn so the model can self-bootstrap by calling with
- *       empty args — discovery is built into the server-level surface
- *       itself, no separate {@code list_mcp_tools} tool needed.</li>
+ *   <li>{@link ToolRegistry#getToolDefsForAgent(Agent, Set)} hides every per-action MCP wrapper (group set,
+ *       not server-level) from the function-calling defs unconditionally — the server-level handle is the
+ *       sole face the LLM sees. The {@code discoveredMcpServers} argument no longer drives filtering; it's
+ *       retained for binary compatibility with tests and callers.</li>
+ *   <li>Server-level MCP handles ({@code isServerLevel()=true}) ship every turn so the model can
+ *       self-bootstrap by calling with empty args — discovery is built into the server-level surface itself,
+ *       no separate {@code list_mcp_tools} tool needed.</li>
  * </ul>
- *
- * <p>Pre-JCLAW-281 this file also covered {@code McpDiscovery}'s parser
- * for prior {@code list_mcp_tools} calls in conversation history; that
- * class is gone now, so the parser tests went with it.
  */
 class McpDiscoveryTest extends UnitTest {
 

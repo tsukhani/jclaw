@@ -133,14 +133,10 @@ class LoadTestHarnessTest extends UnitTest {
 
         var body = streamBody(port);
 
-        // The frame count IS the property: one token per frame cannot produce two frames for
-        // 200 tokens, so this proves the ceiling is gone without timing anything. A companion
-        // wall-clock bound used to sit here and was the only machine-dependent line in the
-        // class — it failed at 160ms against a 150ms bound on a loaded host while the frame
-        // count was still exactly 2. It could not be repaired by loosening either: the
-        // regression it guarded cost >=200ms and the healthy path is ~2ms of scheduled time,
-        // so any robust bound stops catching the regression. Cadence is covered separately by
-        // theDeliveredRateMatchesTheRequestedRate.
+        // The frame count IS the property: one token per frame cannot produce two frames for 200 tokens, so this
+        // proves the ceiling is gone without timing anything. No wall-clock bound: one failed at 160ms against
+        // 150ms on a loaded host with the count still 2, and a bound loose enough for that misses the regression
+        // (>=200ms, against ~2ms healthy). Cadence is covered by theDeliveredRateMatchesTheRequestedRate.
         assertEquals(2, contentFrames(body), "expected 2 batched frames, body: " + body);
         assertTrue(body.contains("\"completion_tokens\":200"), "token accounting must survive batching");
         assertTrue(body.contains("Hello") && body.contains("tok199"), "every token must still be emitted");

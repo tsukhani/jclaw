@@ -5,18 +5,11 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.ConfigService;
 
-/**
- * Coverage tests for the safety-multiplier lookup chain and the
- * tool-result truncation helper added in v0.12.26.
- *
- * <p>Pairs with the JtokkitCalibrationLogicTest below; together they
- * exercise the per-(provider, model) calibration loop end to end.
- */
+/** The safety-multiplier lookup chain and the tool-result truncation helper. */
 class ContextWindowSafetyMultiplierTest extends UnitTest {
 
     @AfterEach
     void cleanup() {
-        // Reset any per-test Config writes so sibling tests start clean.
         ConfigService.delete(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + "test-provider.test-model");
         ConfigService.delete(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + "test-provider");
         ConfigService.delete(ContextWindowManager.SAFETY_MULTIPLIER_KEY);

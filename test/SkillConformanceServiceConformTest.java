@@ -16,16 +16,12 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Coverage for {@link SkillConformanceService#conform}'s offline failure paths
- * and the {@code applyHardGates} edges the base {@code SkillConformanceServiceTest}
- * doesn't reach: missing SKILL.md, LLM-unresolvable (no provider configured, no
- * main agent), null/underivable proposals, and tool-list normalization
- * (strip/dedupe/null-skip) observed through the accepted skill.
+ * Offline failure paths of {@link SkillConformanceService#conform} and the {@code applyHardGates} edges
+ * {@code SkillConformanceServiceTest} does not reach.
  *
- * <p>No network, no LLM: the DB is wiped in setup so {@code resolveProvider}
- * finds neither a {@code skillsPromotion.provider} config nor a main agent and
- * the generation half fails fast. The successful conform round-trip (which
- * requires a chat completion) lives in {@code SkillLlmMockedPipelineTest}.
+ * <p>No network, no LLM: the DB is wiped in setup so {@code resolveProvider} finds neither a
+ * {@code skillsPromotion.provider} config nor a main agent and the generation half fails fast. The successful
+ * conform round-trip (which requires a chat completion) lives in {@code SkillLlmMockedPipelineTest}.
  */
 class SkillConformanceServiceConformTest extends TransactionalUnitTest {
 

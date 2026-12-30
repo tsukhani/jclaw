@@ -224,7 +224,6 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var core = Memory.findCore(agent, 0.5, 10);
         assertEquals(1, core.size(), "superseded core memories must not auto-load");
         assertEquals(newId, core.getFirst().id);
-        // Store list API.
         assertEquals(1, store.list(agent).size());
     }
 

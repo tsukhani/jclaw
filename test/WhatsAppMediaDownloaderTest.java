@@ -122,7 +122,6 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
         assertEquals("image/jpeg", input.mimeType());
         assertEquals("whatsapp-1001", input.originalFilename(),
                 "no filename → synthesized from the media id");
-        // The metadata request carried the Bearer token.
         var metaReq = graph.takeRequest();
         assertEquals("Bearer tok", metaReq.getHeaders().get("Authorization"));
         // The CDN leg carried the Bearer token too (Graph media CDN requires it).

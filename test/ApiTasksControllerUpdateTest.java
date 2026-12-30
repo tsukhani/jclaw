@@ -21,8 +21,8 @@ import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
- * Functional HTTP tests for {@code PATCH /api/tasks/{id}} (JCLAW-294
- * commit 5). Mirrors the create-endpoint test's shape: AuthFixture +
+ * Functional HTTP tests for {@code PATCH /api/tasks/{id}} (JCLAW-294).
+ * Mirrors the create-endpoint test's shape: AuthFixture +
  * login, agent seed via POST /api/agents, task seed via POST /api/tasks,
  * then exercise PATCH with each patchable field plus the validation /
  * audit cases.
@@ -76,9 +76,7 @@ class ApiTasksControllerUpdateTest extends FunctionalTest {
      * Play 1.x FunctionalTest ships GET / POST / PUT / DELETE helpers
      * but no PATCH. Mirror the PUT implementation locally — same shape,
      * different verb. {@code FunctionalTest.savedCookies} is private
-     * static so we reflect to pull it in; the alternative is
-     * contributing PATCH upstream to the play1 fork, which belongs in
-     * a separate commit.
+     * static so we reflect to pull it in.
      */
     @SuppressWarnings("unchecked")
     private static Response PATCH(Object url, String contentType, String body) {

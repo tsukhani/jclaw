@@ -28,20 +28,8 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Functional HTTP tests for {@code ApiProvidersController}.
- * Its {@code discoverModels} surfaces three distinct error contracts before invoking the
- * remote model-discovery call:
- *
- * <ul>
- *   <li>401 — unauthenticated.</li>
- *   <li>400 — missing or blank {@code provider.{name}.baseUrl}.</li>
- *   <li>400 — missing or blank {@code provider.{name}.apiKey} (only checked
- *       once baseUrl passes its guard).</li>
- * </ul>
- *
- * <p>{@code ControllerApiTest.emptyBodyPostRejection} covers
- * the missing-baseUrl path against an unconfigured provider; this file adds
- * the remaining error contracts and guards the auth boundary directly.
+ * Functional HTTP tests for {@code ApiProvidersController}. {@code ControllerApiTest.emptyBodyPostRejection}
+ * covers discover-models against an unconfigured provider.
  */
 class ApiProvidersControllerTest extends FunctionalTest {
 
@@ -254,8 +242,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
     @Test
     void listReflectsSeededProvider() {
         // Seed openrouter so ProviderRegistry.refresh() picks it up, then GET
-        // /api/providers must surface it. Exercises the full list+map+toJson
-        // path that the 0%-covered lambda$0 lives inside.
+        // /api/providers must surface it. Exercises the full list+map+toJson path.
         login();
         ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/api/v1");
         ConfigService.set("provider.openrouter.apiKey", "sk-test");
@@ -463,7 +450,6 @@ class ApiProvidersControllerTest extends FunctionalTest {
         var resp = POST("/api/providers/refresh-prices", "application/json", "{}");
         assertIsOk(resp);
         var body = getContent(resp);
-        // Response shape: skipped + providersScanned + modelsUpdated + warnings.
         assertTrue(body.contains("\"skipped\""), "envelope missing skipped: " + body);
         assertTrue(body.contains("\"providersScanned\""), "envelope missing providersScanned: " + body);
         assertTrue(body.contains("\"modelsUpdated\""), "envelope missing modelsUpdated: " + body);
@@ -482,8 +468,6 @@ class ApiProvidersControllerTest extends FunctionalTest {
     void discoverModelsReturnsOkCatalogFromLiveApi() throws Exception {
         // Past both the baseUrl and apiKey guards, discover() runs and the
         // DiscoveryResult.Ok switch arm renders the normalized catalog + count.
-        // Every existing discoverModels test stops at a 400 guard, so this is
-        // the only path that exercises the Ok arm.
         login();
         try (var server = new MockWebServer()) {
             server.start();
@@ -677,10 +661,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
 
     // --- addModel: id-validation sub-branches + buildModelObject branches ---
 
-    /**
-     * addModel rejects a missing, explicit-null, or blank id with 400 — one
-     * behavior, three malformed bodies (was three near-identical tests; S5976).
-     */
+    /** addModel rejects a missing, explicit-null, or blank id with 400: one behavior, three bodies. */
     @ParameterizedTest(name = "addModelReturns400For[{0}]")
     @CsvSource(delimiter = '|', value = {
             "MissingId    | {\"name\":\"no id here\"}",

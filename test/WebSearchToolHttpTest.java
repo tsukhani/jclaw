@@ -434,14 +434,8 @@ class WebSearchToolHttpTest extends UnitTest {
 
     @Test
     void firstProviderFailureFallsBackToSecond() {
-        // Two providers enabled and keyed; the first (Brave, default priority
-        // higher than Tavily? — see priorities). Whichever runs first must
-        // fail-over to the other when it returns non-200.
-        //
-        // We use a single MockWebServer for both — the second enqueued
-        // response handles the retry. Each provider sees a distinct path,
-        // but for this test we don't care about path matching: the dispatcher
-        // pops in FIFO order.
+        // Two providers enabled and keyed: whichever runs first must fail over to the other on a non-200.
+        // One MockWebServer serves both and pops its responses in FIFO order, so paths are not matched.
         ConfigService.set("search.brave.enabled", "true");
         ConfigService.set("search.brave.apiKey", "test-brave-key");
         ConfigService.set("search.brave.baseUrl", server.url("/brave").toString());

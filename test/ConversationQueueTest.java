@@ -74,7 +74,6 @@ class ConversationQueueTest extends TransactionalUnitTest {
         assertFalse(ConversationQueue.tryAcquire(1001L, msg2), "Second message should be queued");
         assertEquals(1, ConversationQueue.getQueueSize(1001L));
 
-        // Cleanup
         ConversationQueue.drain(1001L);
         ConversationQueue.drain(1001L);
     }
@@ -124,12 +123,10 @@ class ConversationQueueTest extends TransactionalUnitTest {
                 new QueuedMessage("Overflow", "telegram", "peer", agent));
         assertEquals(20, ConversationQueue.getQueueSize(1004L));
 
-        // Drain and verify oldest was dropped
         var next = ConversationQueue.drain(1004L);
         // First in queue should be "Msg 1" (Msg 0 was dropped)
         assertEquals("Msg 1", next.getFirst().text());
 
-        // Cleanup remaining
         while (!ConversationQueue.drain(1004L).isEmpty()) {}
     }
 
@@ -157,7 +154,6 @@ class ConversationQueueTest extends TransactionalUnitTest {
         assertEquals(1, acquiredCount.get(), "Exactly one thread should acquire");
         assertEquals(threadCount - 1, queuedCount.get(), "Rest should be queued");
 
-        // Cleanup
         ConversationQueue.drain(1005L);
         while (!ConversationQueue.drain(1005L).isEmpty()) {}
     }
@@ -169,8 +165,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
     @Test
     void concurrentArrivalsAndDrainsDoNotCorruptTheLine() throws Exception {
-        // Task 3.7: Arrivals and drains on one conversation at once.
-        // Before the fix, the unsynchronized state.pending.clear() could corrupt the deque.
+        // Arrivals and drains on one conversation at once. Before the fix, the unsynchronized
+        // state.pending.clear() could corrupt the deque.
 
         int iterations = 50;
         var corrupted = new AtomicBoolean(false);
@@ -178,9 +174,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
         for (int iter = 0; iter < iterations; iter++) {
             long convId = 2000L + iter;
             var msg1 = new QueuedMessage("First", "web", "admin", agent);
-            ConversationQueue.tryAcquire(convId, msg1); // acquire processing
+            ConversationQueue.tryAcquire(convId, msg1);
 
-            // Queue some messages
             IntStream.range(0, 5).forEach(i -> ConversationQueue.tryAcquire(convId,
                     new QueuedMessage("Queued " + i, "web", "admin", agent)));
 
@@ -193,7 +188,6 @@ class ConversationQueueTest extends TransactionalUnitTest {
                 Thread.ofVirtual().start(() -> {
                     try {
                         barrier.await();
-                        // Half arrive, half drain
                         if (idx % 2 == 0) {
                             ConversationQueue.tryAcquire(convId,
                                     new QueuedMessage("Interrupt " + idx, "web", "admin", agent));
@@ -209,7 +203,6 @@ class ConversationQueueTest extends TransactionalUnitTest {
             }
 
             assertTrue(latch.await(10, TimeUnit.SECONDS));
-            // Clean up for next iteration
             ConversationQueue.drain(convId);
             while (!ConversationQueue.drain(convId).isEmpty()) {}
         }
@@ -590,7 +583,6 @@ class ConversationQueueTest extends TransactionalUnitTest {
                 new QueuedMessage("B", "web", "admin", agent));
         assertFalse(acquired, "subsequent message queues — state was not evicted");
 
-        // Cleanup
         ConversationQueue.drain(convId);
         ConversationQueue.releaseOwnership(convId);
     }

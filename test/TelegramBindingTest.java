@@ -117,7 +117,6 @@ class TelegramBindingTest extends UnitTest {
 
     @Test
     void perBindingOverrideFieldsPersistAndRoundTrip() {
-        // The three nullable override fields persist verbatim and reload.
         var owner = createAgent("tb-overrides-owner");
         Tx.run(() -> {
             var b = new TelegramBinding();

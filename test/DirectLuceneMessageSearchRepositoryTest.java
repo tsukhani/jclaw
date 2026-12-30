@@ -33,23 +33,8 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 /**
- * Live JPA + Lucene round-trip for {@link DirectLuceneMessageSearchRepository}.
- * Exercises the post-{@code FullTextLucene} path: persists TaskRunMessage
- * rows, lets the JPA @PostPersist hook drive {@link LuceneIndexer}, then
- * queries through the repo and confirms hits.
- *
- * <p>Pins:
- * <ul>
- *   <li>{@code init()} is idempotent — running it twice doesn't throw and
- *       doesn't recreate the index.</li>
- *   <li>Persist-then-search round-trip works: a row written after init
- *       becomes findable on its own content.</li>
- *   <li>Case-insensitive single-term match (the analyzer lowercases).</li>
- *   <li>Limit caps the result count.</li>
- *   <li>Blank / null query returns empty (non-exceptional contract).</li>
- *   <li>Malformed Lucene query syntax returns empty rather than 500ing.</li>
- *   <li>Delete propagates: removing the JPA row drops it from search.</li>
- * </ul>
+ * Live JPA and Lucene round-trip for {@link DirectLuceneMessageSearchRepository}: rows are persisted, the
+ * JPA @PostPersist hook drives {@link LuceneIndexer}, and the repository is queried.
  */
 class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
 
@@ -151,7 +136,6 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         // JCLAW-532: the sole hit is the top hit, so its relevance normalizes to 1.0.
         assertEquals(1.0, aHits.getFirst().score(), 1e-9);
 
-        // A term in neither memory matches nothing.
         assertTrue(repo.searchMemoryIds(String.valueOf(aId), "nonexistent", 10).isEmpty());
     }
 
@@ -199,7 +183,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     @Test
     void initIsIdempotent() throws Exception {
         repo.init();
-        repo.init();  // second call must not throw
+        repo.init();
         assertTrue(LuceneIndexer.isOpen(), "indexer must remain open after repeated init()");
     }
 
@@ -439,21 +423,10 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
 
     @Test
     void searchIdsScopesAreIsolated() throws Exception {
-        // Each scope must only see its own documents. A keyword indexed
-        // under TASK must not appear in CONVERSATION_MESSAGE results,
-        // and vice versa — even though both share the same underlying
-        // {@code content} field name internally. Catches a future
-        // regression where someone accidentally collapses all four
-        // SearcherManagers onto one shared directory.
-        //
-        // Token choice: each scope gets a single contiguous lowercase
-        // token. StandardTokenizer decomposes hyphenated strings on word
-        // boundaries (so {@code "unique-task-token"} would tokenize as
-        // {@code [unique, task, token]} and the shared "token" word
-        // would leak across every seed), which would make the cross-
-        // scope assertion fail spuriously. Concatenated tokens stay
-        // atomic through the analyzer and only match the scope that
-        // indexed them.
+        // Each scope must see only its own documents, though all share the content field name: this catches
+        // someone collapsing the SearcherManagers onto one shared directory.
+        // Each scope gets one concatenated lowercase token: StandardTokenizer splits a hyphenated string, so
+        // the shared word "token" would leak across every seed and fail the assertion spuriously.
         repo.init();
         var msgId = seedConversationMessage("alpha messageonlytoken");
         var taskId = seedTaskRow("task-name", "alpha taskonlytoken");
@@ -486,12 +459,9 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
 
     @Test
     void stemmingMatchesSingularAndPluralForms() throws Exception {
-        // Written against StandardAnalyzer, which did not stem: singular/plural bridging came
-        // from PREFIX matching alone, so "quota" found "quotas" but never the reverse. That is
-        // the gap JCLAW-1052 closed by moving to KStem, and this test did its job — it was
-        // added so an analyzer change would stay visible, and it is what surfaced the change.
-        // The contract it pins is unaffected either way: the exact token still matches,
-        // case-folded, because KStem leaves "quota" alone.
+        // StandardAnalyzer did not stem: "quota" found "quotas" by prefix but never the reverse. JCLAW-1052
+        // closed that by moving to KStem. The contract pinned here holds either way: KStem leaves "quota" alone,
+        // so the exact token still matches, case-folded.
         repo.init();
         seedSubagentRunRow("radarr-monitor",
                 "IMPORT_FAILED: disk quota exceeded on volume1");
@@ -537,7 +507,6 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         var taskId = seedTaskRow("seed-task", "removabletasktoken");
         var runId = seedSubagentRunRow("seed-run", "removableruntoken");
 
-        // Pre-condition: every scope finds its row.
         assertEquals(1, repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE,
                 "removablemsgtoken", 10).size());
         assertEquals(1, repo.searchIds(LuceneIndexer.Scope.TASK,
@@ -592,7 +561,6 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         assertEquals(1, outcomeHits.size(), "outcome token 'disk' must match");
         assertEquals(runId, outcomeHits.getFirst());
 
-        // Sanity: both queries find the same row, not two different rows.
         assertEquals(labelHits.getFirst(), outcomeHits.getFirst(),
                 "both label-token and outcome-token queries must hit the same run id");
     }

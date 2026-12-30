@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Two small, previously untested pieces: the loadtest harness's no-op sleep tool and the
+ * Two small pieces: the loadtest harness's no-op sleep tool and the
  * TTS sidecar client's failure path.
  *
  * <p>Neither needs a sidecar. The TTS cases point the client at a closed loopback port, so

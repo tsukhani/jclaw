@@ -59,8 +59,8 @@ class ApiMetricsControllerTest extends FunctionalTest {
      * loopback remoteAddress (FunctionalTest's newRequest leaves it null,
      * which the guard correctly rejects) and optionally injects the
      * X-Loadtest-Auth header. Pass {@code null} for headerValue to omit
-     * the header entirely; pass {@code "non-loopback"} for the
-     * remoteAddress to exercise the network-origin gate.
+     * the header entirely; a non-loopback remoteAddress exercises the
+     * network-origin gate.
      */
     private Http.Request loadtestRequest(String remoteAddress, String headerValue) {
         var req = newRequest();
@@ -274,7 +274,6 @@ class ApiMetricsControllerTest extends FunctionalTest {
         var response = GET("/api/metrics/latency");
         assertIsOk(response);
         var body = getContent(response);
-        // The four derived prologue sub-segments must sum (roughly) to `prologue`.
         assertTrue(body.contains("\"prologue_parse\""), body);
         assertTrue(body.contains("\"prologue_conv\""), body);
         assertTrue(body.contains("\"prologue_prompt\""), body);
@@ -590,9 +589,7 @@ class ApiMetricsControllerTest extends FunctionalTest {
     // ─────── LoadtestAuthCheck gate ───────────────────────────────────────────
     // JCLAW-181 replaced @With(AuthCheck.class) on the loadtest endpoints with
     // @With(LoadtestAuthCheck.class), which requires both a loopback origin
-    // and the X-Loadtest-Auth header carrying application.secret. The four
-    // tests below cover the AC matrix from the story: missing header, wrong
-    // header, non-loopback origin, and the correct combination.
+    // and the X-Loadtest-Auth header carrying application.secret.
 
     @Test
     void loadtestRejectsMissingAuthHeader() {
@@ -636,14 +633,7 @@ class ApiMetricsControllerTest extends FunctionalTest {
         assertEquals(403, response.status.intValue());
     }
 
-    /**
-     * Loadtest body-validation rejections — every one of these payloads must
-     * fail validation with 400 once the auth gate is satisfied. Body
-     * branches: invalid concurrency, invalid turns, prompts-shorter-than-
-     * turns, conflicting prompts+userMessage, provider/model XOR, helper
-     * type-coercion paths (non-int concurrency, non-bool compress, non-array
-     * prompts, non-string path), and a path that is not turn, stream or compare.
-     */
+    /** Loadtest body-validation rejections: each payload must get a 400 once the auth gate is satisfied. */
     @ParameterizedTest(name = "loadtestRejects[{0}]")
     @CsvSource(delimiter = '|', value = {
             "InvalidConcurrency             | {\"concurrency\":0,\"turns\":1}",
@@ -833,7 +823,6 @@ class ApiMetricsControllerTest extends FunctionalTest {
                 "{\"prompt\":10,\"completion\":5,\"total\":15,\"reasoning\":0,\"cached\":0,"
                         + "\"durationMs\":100,\"promptPrice\":0.5,\"completionPrice\":1.0}");
 
-        // Future "since" returns nothing (no messages from after now).
         var farFuture = Instant.now().plus(1, ChronoUnit.DAYS);
         var response = GET("/api/metrics/cost?since=" + farFuture);
         assertIsOk(response);

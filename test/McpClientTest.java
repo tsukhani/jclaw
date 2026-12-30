@@ -238,7 +238,6 @@ class McpClientTest extends UnitTest {
 
             completeHandshake(client);
 
-            // Server pushes a list_changed notification.
             transport.deliver(new JsonRpc.Notification("notifications/tools/list_changed", null));
 
             // The handler spawns a VT that fetches tools/list. We respond with a different list.
@@ -324,7 +323,6 @@ class McpClientTest extends UnitTest {
             // Issue a callTool but never respond — instead, trip a transport error.
             var pendingCall = callOnItsOwnThread(client);
 
-            // Wait for the request to land.
             transport.takeSent(JsonRpc.Request.class);
             transport.tripError(new IOException("connection reset"));
 

@@ -20,33 +20,28 @@ import java.util.function.Consumer;
 /**
  * Embedded HTTP mock of the Telegram Bot API for integration tests (JCLAW-96).
  *
- * <p>Listens on {@code 127.0.0.1:0} (ephemeral port) and responds to Bot API
- * requests at the {@code /bot<token>/<method>} path shape. Tests inspect
- * the recorded request list via {@link #requests()} to assert wire-format
- * behavior, and can override responses per method name via
- * {@link #respondWith}. Delays are per-method, configurable via
- * {@link #delay} for the timing tests.
+ * <p>Listens on {@code 127.0.0.1:0} (ephemeral port) and responds to Bot API requests at the
+ * {@code /bot<token>/<method>} path shape. Tests inspect the recorded request list via {@link #requests()} to
+ * assert wire-format behavior, and can override responses per method name via {@link #respondWith}. Delays
+ * are per-method, configurable via {@link #delay} for the timing tests.
  *
  * <p>Default responses aim to satisfy the telegrambots SDK's deserializer:
  * <ul>
- *   <li>{@code Message}-returning methods ({@code sendMessage},
- *       {@code editMessageText}, {@code sendPhoto}) → minimal valid Message.
- *   <li>{@code Boolean}-returning methods ({@code deleteMessage}, {@code deleteMessages},
- *       {@code sendChatAction}) → {@code {ok:true,result:true}}.
- *   <li>Anything else → {@code {ok:true,result:true}}.
+ *   <li>{@code Boolean} results ({@code deleteMessage}, {@code deleteMessages}, {@code sendChatAction},
+ *       {@code editMessageText}) → {@code {ok:true,result:true}}.
+ *   <li>{@code sendMediaGroup} → an array of Messages.
+ *   <li>Anything else ({@code sendMessage}, {@code sendPhoto}) → minimal valid Message.
  * </ul>
  *
- * <p>Lifecycle: {@link #start} binds the port and starts the executor;
- * {@link #close} stops both. Tests that override behavior via
- * {@link #respondWith} or {@link #delay} should reset state by recreating
- * the server per-test (cheap; binding is sub-millisecond on localhost).
+ * <p>Lifecycle: {@link #start} binds the port and starts the executor; {@link #close} stops both. Tests that
+ * override behavior via {@link #respondWith} or {@link #delay} should reset state by recreating the server
+ * per-test (cheap; binding is sub-millisecond on localhost).
  */
 public final class MockTelegramServer implements AutoCloseable {
 
     /** Recorded request tuple — method name derived from the path after {@code /bot<token>/}. */
     public record RecordedRequest(String method, String path, String body) {}
 
-    /** Canned response override. */
     private record CannedResponse(int statusCode, String body, long delayMs) {}
 
     private final HttpServer server;

@@ -63,7 +63,6 @@ class McpAllowlistTest extends UnitTest {
     @Test
     void registerIsIdempotentAndRefreshesShrinkingToolList() {
         Tx.run(() -> newAgent("alpha"));
-        // First publish: 3 tools.
         Tx.run(() -> McpAllowlist.registerForAllAgents("svc",
                 List.of(toolDef("a"), toolDef("b"), toolDef("c"))));
         // Second publish: shrink to 1 tool — old rows must be gone.
@@ -83,7 +82,6 @@ class McpAllowlistTest extends UnitTest {
         var tools = List.of(toolDef("a"), toolDef("b"));
         Tx.run(() -> McpAllowlist.registerForAllAgents("svc", tools));
 
-        // Capture the row IDs written by the first publish.
         var idsBefore = Tx.run(() -> rowIds("mcp:svc"));
         assertEquals(4, idsBefore.size(), "2 agents x 2 tools");
 
@@ -128,7 +126,6 @@ class McpAllowlistTest extends UnitTest {
         Tx.run(() -> {
             var agent = newAgent("alpha");
             McpAllowlist.registerForAllAgents("svc", List.of(toolDef("a")));
-            // Synthetic agent with id never seen.
             var ghost = new Agent();
             ghost.id = 999_999L;
             assertFalse(McpAllowlist.isAllowed(ghost, "svc", "a"));

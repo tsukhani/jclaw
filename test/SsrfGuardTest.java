@@ -547,7 +547,6 @@ class SsrfGuardTest extends UnitTest {
         assertFalse(SsrfGuard.isBlockedForProvider(InetAddress.getByName("10.0.0.5")));
         assertFalse(SsrfGuard.isBlockedForProvider(InetAddress.getByName("192.168.1.1")));
         assertFalse(SsrfGuard.isBlockedForProvider(InetAddress.getByName("172.16.0.1")));
-        // Public IPs stay allowed too.
         assertFalse(SsrfGuard.isBlockedForProvider(InetAddress.getByName("8.8.8.8")));
     }
 

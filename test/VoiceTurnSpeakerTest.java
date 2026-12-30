@@ -14,15 +14,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Characterization tests for the speaking half of a voice turn (JCLAW-869).
+ * Characterization tests for the speaking half of a voice turn (JCLAW-869): behavior reached by fixing real
+ * bugs. Each test names the failure it guards.
  *
- * <p>These pin behavior that was arrived at by fixing real bugs, so that the
- * decomposition out of {@code VoiceController.runTurn} — and anything later —
- * has something to fail against. Each test names the failure it guards.
- *
- * <p>Written against {@link VoiceTurnSpeaker} rather than through {@code runTurn},
- * which {@code ChannelTurnStopTest} drives: here each sentence's synthesis can fail
- * on demand without a model turn around it.
+ * <p>Written against {@link VoiceTurnSpeaker} rather than through {@code runTurn}, which
+ * {@code ChannelTurnStopTest} drives: here each sentence's synthesis can fail on demand without a model
+ * turn around it.
  */
 class VoiceTurnSpeakerTest extends UnitTest {
 

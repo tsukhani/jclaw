@@ -91,7 +91,6 @@ class ApiOnboardingControllerTest extends FunctionalTest {
         var body = getContent(response);
         assertTrue(body.contains("\"maxStepReached\":3"), "got: " + body);
 
-        // Status now reflects the new max
         var statusResponse = GET("/api/onboarding/tour-status");
         assertTrue(getContent(statusResponse).contains("\"maxStepReached\":3"));
     }

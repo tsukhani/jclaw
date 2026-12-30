@@ -10,19 +10,9 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Branch coverage for {@code tools.SubagentHarnessPermissions} (JCLAW-707) —
- * a completely untested, logic-heavy class. The class and its
- * {@code HarnessPermission} record are package-private, so the static entry
- * points are reached via reflection; {@link HarnessEvent} and {@link Agent} are
- * public and imported directly.
- *
- * <p>Coverage centers on {@code detectPermission}, the tolerant frame parser:
- * every early-return arm (null event, null raw, no discriminator, non-permission
- * discriminator) and every extraction path (top-level vs nested envelope, id
- * fallback, tool-name fallback, args fallback to the payload). Plus the
- * {@code arbitratePermission} write decision (a null agent auto-approves via the
- * gate, producing an "allow" frame; a non-permission event writes nothing) and
- * {@code closeQuietly}'s null / normal / throwing arms.
+ * Branch coverage for {@code tools.SubagentHarnessPermissions} (JCLAW-707). The class and its
+ * {@code HarnessPermission} record are package-private, so the static entry points are reached via
+ * reflection; {@link HarnessEvent} and {@link Agent} are public and imported directly.
  */
 class SubagentHarnessPermissionsTest extends UnitTest {
 
@@ -183,7 +173,6 @@ class SubagentHarnessPermissionsTest extends UnitTest {
         // null → no-op (must not throw).
         closeQuietly(null);
 
-        // normal stream → actually closed.
         var flag = new boolean[]{false};
         closeQuietly(new OutputStream() {
             @Override public void write(int b) { /* unused */ }

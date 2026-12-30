@@ -203,10 +203,8 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         assertEquals("COMPLETED", json.get("status").getAsString());
         long runId = Long.parseLong(json.get("run_id").getAsString());
 
-        // Persistence (Rail B replay) holds despite the absent chat callbacks.
         assertPersistedSteps(runId, nonce);
 
-        // The live bus (Rail B) fired too.
         long stepEvents = received.stream()
                 .filter(s -> s.contains(NotificationBus.BUS_CODINGRUN_STEP) && s.contains(nonce))
                 .count();

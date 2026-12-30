@@ -12,26 +12,11 @@ import java.util.List;
 import java.util.stream.Stream;
 
 /**
- * Round-trip + change-detection coverage for {@link TelegramCommandsHashStore}
- * (JCLAW-387 D1). A pure file-store unit test: it redirects the store at a per-test
- * temp directory via the {@code jclaw.telegram.commandHashPath} override (mirrors
- * {@code TelegramOffsetStore}'s {@code jclaw.telegram.offsetPath} seam), so it
- * touches neither production state nor the DB, and the {@code shouldSkip} decision
- * is exercised entirely offline — no {@code setMyCommands} call.
- *
- * <p>Pins:
- * <ul>
- *   <li>{@code hash} is stable for the same ordered list and differs when a
- *       command's name, description, order, or count changes.</li>
- *   <li>record → load round-trips the hash; an absent hash loads as {@code null}.</li>
- *   <li>"unchanged" decision: persist the current list's hash, then
- *       {@code shouldSkip} returns {@code true} for the identical list.</li>
- *   <li>"changed" decision: a different list does NOT skip (fail toward
- *       re-registering).</li>
- *   <li>No persisted hash → don't skip (first boot / fail-open).</li>
- *   <li>Scoping is by the numeric bot id: a rotated secret half shares the hash;
- *       a different bot id is isolated.</li>
- * </ul>
+ * Round-trip and change detection for {@link TelegramCommandsHashStore} (JCLAW-387 D1). A pure file-store
+ * unit test: it redirects the store at a per-test temp directory via the
+ * {@code jclaw.telegram.commandHashPath} override (mirrors {@code TelegramOffsetStore}'s
+ * {@code jclaw.telegram.offsetPath} seam), so it touches neither production state nor the DB, and the
+ * {@code shouldSkip} decision is exercised entirely offline — no {@code setMyCommands} call.
  */
 class TelegramCommandsHashStoreTest extends UnitTest {
 

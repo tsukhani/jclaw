@@ -57,19 +57,15 @@ class CodeCompressorTest extends UnitTest {
         assertTrue(result.changed(), "body-heavy Java should compress");
         var out = result.content();
 
-        // Imports + package preserved verbatim.
         assertTrue(out.contains("package com.example.greet;"), out);
         assertTrue(out.contains("import java.util.List;"), out);
         assertTrue(out.contains("import java.util.stream.Collectors;"), out);
-        // Signatures preserved.
         assertTrue(out.contains("public class Greeter"), out);
         assertTrue(out.contains("public Greeter(String prefix)"), out);
         assertTrue(out.contains("public String greet(List<String> who)"), out);
-        // Annotations preserved.
         assertTrue(out.contains("@Service"), out);
         assertTrue(out.contains("@Inject"), out);
         assertTrue(out.contains("@Override"), out);
-        // Bodies elided to a marker; the implementation detail leaked out.
         assertTrue(out.contains("[body:"), out);
         assertFalse(out.contains("IllegalArgumentException"), "constructor body should be gone: " + out);
         assertFalse(out.contains("Collectors.joining"), "method body should be gone: " + out);

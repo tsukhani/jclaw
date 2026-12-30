@@ -89,7 +89,6 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
         // Defensive guard — production callers don't pass null, but the
         // method contract must not NPE in case a future caller does.
         AgentRunner.checkSubagentCancel(null);
-        // Reached this line without exception — pass.
     }
 
     @Test
@@ -224,7 +223,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
         });
         // Even with a (stale, hypothetical) registry entry whose flag is set:
         SubagentRegistry.register(run.id, new CompletableFuture<Void>());
-        SubagentRegistry.kill(run.id, "shouldn't matter"); // no-op on terminal rows
+        SubagentRegistry.kill(run.id, "shouldn't matter"); // leaves the terminal row as it is, and flips the registry entry's flag
 
         // The checkpoint's status=RUNNING filter excludes this row from
         // the lookup, so the kill flag is never consulted.
@@ -395,8 +394,6 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
                 "runYieldResume must NOT re-append the announce — expected 4 rows "
                         + "(3 pre + 1 new assistant), got " + afterCount);
 
-        // Verify the LAST row is the assistant reply and the announce is
-        // unchanged (no duplicate).
         List<Message> all = Tx.run(() -> Message.find(
                 "conversation = ?1 ORDER BY id ASC",
                 (Conversation) Conversation.findById(parentConv.id)).fetch());
@@ -405,7 +402,6 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
                 "final row must be the new assistant reply");
         assertEquals("Resumed reply after child finished.", last.content);
 
-        // The announce row count must be exactly one.
         long announceCount = all.stream()
                 .filter(m -> "[subagent reply] child's findings".equals(m.content))
                 .count();

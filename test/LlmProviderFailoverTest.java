@@ -55,38 +55,20 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
- * JCLAW-300: pin {@link LlmProvider#chatWithFailover} — the primary→
- * secondary fallback path the JCLAW-299 AgentRunner extraction carved
- * out as deferred work. The ticket described this as "streaming"; the
- * sync loop ({@link agents.ToolCallLoopRunner#callWithToolLoop}) calls its
- * streamed twin, {@code chatStreamedWithFailover}, and the streaming path got its own, narrower entry in
- * JCLAW-1182 — see {@code LlmStreamFailoverTest}. Tests target the
- * static utility directly so its three branches are exercised without
- * standing up the loop scaffolding.
+ * JCLAW-300: {@link LlmProvider#chatWithFailover}, the primary to secondary fallback, tested on the static
+ * utility without the loop around it. The sync loop ({@link agents.ToolCallLoopRunner#callWithToolLoop})
+ * calls its streamed twin, {@code chatStreamedWithFailover}; the streaming path got its own, narrower entry
+ * in JCLAW-1182, see {@code LlmStreamFailoverTest}.
  *
- * <p>Three branches in {@code chatWithFailover}:
- * <ol>
- *   <li>primary succeeds → return primary's response, no log emitted</li>
- *   <li>primary throws {@link LlmProvider.LlmException} + secondary
- *       non-null → log warn, return secondary's response</li>
- *   <li>primary throws {@code LlmException} + secondary null →
- *       rethrow (no failover available)</li>
- * </ol>
+ * <p>A non-{@code LlmException} from the primary is not covered: {@code LlmProvider} is sealed with no test
+ * seam to force one, and the catch is narrow.
  *
- * <p>The fourth conceptual branch — "primary throws non-LlmException
- * propagates" — is not tested here because LlmProvider is a sealed
- * class with no test seam to force a non-LlmException out of the chat
- * path; the catch block is narrow ({@code catch (LlmException)}) so
- * the branch is structurally trivial.
+ * <p>LlmProvider is sealed, so the stub is a real OpenAiProvider pointed at a MockWebServer.
  *
- * <p>LlmProvider is sealed to the four concrete providers (final
- * subclasses), so the stub pattern is "real OpenAiProvider pointed at
- * a MockWebServer" — same pattern
- * {@code ToolCallLoopRunnerStreamingTest} uses.
- *
- * <p>A streamed call's timeout rule is pinned in both engines ({@link Engine}) and on both wires ({@link Wire}): a stub
- * server that answers too slowly, and a transport bound around the call whose first reads from it time out at once
- * ({@link ReadTimeoutFixture#firstReadsTimingOutFrom}), stand in for a provider silent past the streaming tier's 180 s.
+ * <p>A streamed call's timeout rule is pinned in both engines ({@link Engine}) and on both wires
+ * ({@link Wire}): a stub server that answers too slowly, and a transport bound around the call whose first
+ * reads from it time out at once ({@link ReadTimeoutFixture#firstReadsTimingOutFrom}), stand in for a
+ * provider silent past the streaming tier's 180 s.
  */
 class LlmProviderFailoverTest extends UnitTest {
 

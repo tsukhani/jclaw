@@ -18,17 +18,12 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 
 /**
- * Functional coverage for webhook controllers (JCLAW-16). The HMAC helpers
- * on {@code SlackChannel} / {@code WhatsAppChannel} are covered by
- * {@link ChannelTest}; this class covers the HTTP-level gating the
- * controllers put in front of them: return codes, event-log category,
- * and the "reject before body read / agent invocation" ordering.
+ * The HTTP-level gating the webhook controllers put in front of the HMAC helpers (JCLAW-16): return codes,
+ * event-log category, and the "reject before body read / agent invocation" ordering. {@link ChannelTest}
+ * covers the helpers.
  *
- * <p>All cases here probe the NEGATIVE paths — missing config, missing
- * signature header, bad path secret, unknown binding. Happy-path HMAC
- * verification needs a test harness that can inject custom request
- * headers (not supported by the FunctionalTest {@code POST} helper
- * without boilerplate), so it's deferred to a follow-up phase.
+ * <p>Negative paths only here; signed requests are in {@code WebhookSlackControllerTest},
+ * {@code WebhookTelegramControllerTest} and {@code WebhookWhatsAppControllerTest}.
  */
 class WebhookControllerTest extends FunctionalTest {
 

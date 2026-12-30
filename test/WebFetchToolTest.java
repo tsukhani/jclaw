@@ -346,9 +346,6 @@ class WebFetchToolTest extends UnitTest {
 
     // --- extractText branch coverage ---
 
-    /** JCLAW-1082 moved the extraction chain to {@link utils.WebExtraction}, where it
-     *  is public — so these cases call it directly instead of reflecting into a
-     *  private method. */
     private String extractText(String html, String url) {
         return WebExtraction.extractText(html, url);
     }

@@ -583,9 +583,6 @@ class ApiSkillsControllerTest extends FunctionalTest {
 
     // ==================== GET /api/agents/{id}/skills ====================
 
-    // listForAgentReturns404ForUnknownAgent merged into
-    // unknownResourceGetReturns404 (GET /api/agents/999999/skills).
-
     @Test
     void listForAgentReturnsEmptyArrayWhenNoWorkspaceSkills() {
         login();
@@ -603,7 +600,6 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var agentId = Long.parseLong(idStr);
         seedAgentWorkspaceSkill("list-skills-agent2", "alpha", "alpha");
 
-        // Disable via the config table.
         Tx.run(() -> {
             var cfg = new AgentSkillConfig();
             cfg.agent = Agent.findById(agentId);
@@ -756,9 +752,6 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertTrue(body.contains("\"files\""));
     }
 
-    // listAgentSkillFilesReturns404ForUnknownAgent merged into
-    // unknownResourceGetReturns404 (GET /api/agents/999999/skills/foo/files).
-
     @Test
     void listAgentSkillFilesReturns404ForUnknownSkill() {
         login();
@@ -781,9 +774,6 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertTrue(body.contains("\"path\":\"SKILL.md\""));
         assertTrue(body.contains("workspace copy"));
     }
-
-    // readAgentSkillFileReturns404ForUnknownAgent merged into
-    // unknownResourceGetReturns404 (GET /api/agents/999999/skills/foo/files/SKILL.md).
 
     @Test
     void readAgentSkillFileReturns404ForMissingFile() throws Exception {
@@ -1084,9 +1074,6 @@ class ApiSkillsControllerTest extends FunctionalTest {
         login();
         var idStr = createAgent("copy-unknown-tool");
 
-        // Skill declares a tool that the canonical ToolRegistry cannot resolve.
-        // resolveSkillTools' validateSkillTools call falls into the !ok path
-        // and the controller responds 400 with the validator's message.
         var dir = globalSkillsDir.resolve("needs-fake-tool");
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("SKILL.md"), """
@@ -1120,7 +1107,6 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var agentId = Long.parseLong(idStr);
         seedGlobalSkill("widget-skill", "widget", "A widget");
 
-        // Pre-seed a disabled config row.
         Tx.run(() -> {
             var cfg = new AgentSkillConfig();
             cfg.agent = Agent.findById(agentId);
@@ -1144,11 +1130,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
     // ==================== listFiles — declared tools, body heuristic, author ====================
 
     /**
-     * When a skill SKILL.md frontmatter declares {@code tools:}, the file
-     * listing's "tools" key reflects the declared list verbatim and skips
-     * the body-text heuristic. The
-     * declared-tools branch never executes against the SonarQube fixture
-     * because shipped skills don't declare tools — covered now.
+     * When a skill SKILL.md frontmatter declares {@code tools:}, the file listing's "tools" key reflects the
+     * declared list verbatim and skips the body-text heuristic.
      */
     @Test
     void listGlobalSkillFilesUsesDeclaredToolsFromFrontmatter() throws Exception {
@@ -1457,9 +1440,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
     // ==================== listForAgent — default enabled=true ====================
 
     /**
-     * A workspace skill with no {@code AgentSkillConfig} row defaults to
-     * {@code enabled:true} via {@code getOrDefault(name, true)}. The existing
-     * suite only covers the config-present (enabled=false) case.
+     * A workspace skill with no {@code AgentSkillConfig} row defaults to {@code enabled:true} via
+     * {@code getOrDefault(name, true)}.
      */
     @Test
     void listForAgentDefaultsEnabledTrueWhenNoConfigRow() throws Exception {
@@ -1478,10 +1460,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
     // ==================== updateForAgent — reuse existing config row ====================
 
     /**
-     * When an {@code AgentSkillConfig} already exists, the toggle updates it in
-     * place (the {@code config != null} branch) rather than inserting a duplicate.
-     * Existing enable tests all start from no config row (the {@code config == null}
-     * branch).
+     * When an {@code AgentSkillConfig} already exists, the toggle updates it in place (the {@code config != null}
+     * branch) rather than inserting a duplicate.
      */
     @Test
     void updateForAgentReusesExistingConfigRowInsteadOfDuplicating() throws Exception {
@@ -1499,8 +1479,6 @@ class ApiSkillsControllerTest extends FunctionalTest {
             cfg.save();
         });
 
-        // Skill is installed → the enable guard passes and the existing row is
-        // flipped to enabled=true in place.
         var resp = PUT("/api/agents/" + idStr + "/skills/alpha", "application/json",
                 "{\"enabled\": true}");
         assertIsOk(resp);

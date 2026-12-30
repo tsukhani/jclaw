@@ -16,25 +16,13 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * Test double for {@link TelegramBotsLongPollingApplication} that tracks
- * registered tokens in an in-memory set without dialing
- * {@code api.telegram.org} (JCLAW-316). Subclasses the SDK class so it
- * fits the existing {@code APP} reference in
- * {@code TelegramPollingRunner} via the package-private
- * {@code setAppForTest} seam (exposed publicly through
- * {@code TelegramPollingRunnerTestHooks}).
+ * Test double for {@link TelegramBotsLongPollingApplication} that tracks registered tokens in memory without
+ * dialing {@code api.telegram.org} (JCLAW-316). Subclasses the SDK class so it fits the existing {@code APP}
+ * reference in {@code TelegramPollingRunner} via the package-private {@code setAppForTest} seam (exposed
+ * publicly through {@code TelegramPollingRunnerTestHooks}).
  *
- * <p>All five touchpoints {@link channels.TelegramPollingRunner} uses are
- * overridden to be pure in-memory operations:
- * <ul>
- *   <li>{@link #registerBot} — record token, no network call.</li>
- *   <li>{@link #unregisterBot} — drop token, no network call.</li>
- *   <li>{@link #start} — flip a flag.</li>
- *   <li>{@link #isRunning} — read the flag.</li>
- *   <li>{@link #close} — flip the flag back.</li>
- * </ul>
- *
- * <p>{@link #registeredTokens()} is exposed for assertions.
+ * <p>All five touchpoints {@link channels.TelegramPollingRunner} uses are overridden to be pure in-memory
+ * operations.
  */
 final class InMemoryPollingApp extends TelegramBotsLongPollingApplication {
 

@@ -7,18 +7,9 @@ import services.OllamaLocalProbe;
 import java.net.InetSocketAddress;
 
 /**
- * Tests for {@link OllamaLocalProbe} — the boot-time health check that
- * {@link jobs.OllamaLocalProbeJob} drives. Pins three behaviors that matter
- * for JCLAW-178 AC #6:
- *
- * <ol>
- *   <li>A reachable Ollama-shaped /models endpoint counts entries from the
- *       OpenAI-compatible {@code data} array.</li>
- *   <li>Connection-refused is flagged distinctly from other failures so the
- *       boot job can demote it to DEBUG.</li>
- *   <li>{@link OllamaLocalProbe#setForTest(OllamaLocalProbe.ProbeResult)}
- *       overrides the cached result without touching the network.</li>
- * </ol>
+ * Tests for {@link OllamaLocalProbe}, the boot-time health check that {@link jobs.OllamaLocalProbeJob} drives
+ * (JCLAW-178 AC #6). Connection-refused is flagged distinctly from other failures so the boot job can demote
+ * it to DEBUG.
  */
 class OllamaLocalProbeTest extends UnitTest {
 

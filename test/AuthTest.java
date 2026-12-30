@@ -106,7 +106,6 @@ class AuthTest extends FunctionalTest {
 
     @Test
     void resetPasswordWipesHashAndClearsSession() {
-        // Log in
         var loginBody = """
                 {"username": "admin", "password": "%s"}
                 """.formatted(TEST_PASSWORD);

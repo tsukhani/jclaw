@@ -35,14 +35,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 /**
- * JCLAW-327 tests: the shared dispatch backbone for the {@code message}
- * tool and the (future) JCLAW-295 task-completion delivery wiring.
- *
- * <p>Tests focus on parsing / config-lookup paths that don't require live
- * channel APIs. Actual Telegram/Slack/WhatsApp HTTP delivery is exercised
- * by the channel-specific tests (TelegramChannelTest, etc.) — this file
- * confirms the dispatcher picks the right adapter and emits the right
- * error shapes when a config is missing.
+ * JCLAW-327: the shared dispatch backbone for the {@code message} tool and task-completion delivery.
+ * Delivery runs against stand-ins, a mock Telegram Bot API and an in-memory Slack sender, so nothing reaches
+ * a live channel.
  */
 class DeliveryDispatcherTest extends UnitTest {
 
@@ -139,8 +134,6 @@ class DeliveryDispatcherTest extends UnitTest {
         var rootConv = Tx.run(() -> ConversationService.create(parent, "web", "admin"));
         var result = Tx.run(() -> DeliveryDispatcher.dispatch(parent, "web", "ignored", "live progress 42%"));
         assertTrue(result.ok(), "web dispatch must succeed when an active conversation exists, got: " + result.reason());
-        // Verify the message landed on the root conversation with the right
-        // shape (USER role, messageKind="subagent_send", metadata source).
         var msgs = Tx.run(() -> Message.find(
                 "conversation = ?1 ORDER BY id ASC", rootConv).fetch());
         assertEquals(1, msgs.size(), "exactly one message appended to the root conversation");
@@ -369,8 +362,7 @@ class DeliveryDispatcherTest extends UnitTest {
     @Test
     void dispatchUnsupportedChannelReturnsUnsupported() {
         var parent = createAgent("ds-unsupp");
-        // discord is not in JClaw's channel set today (no DiscordChannel
-        // adapter). Web is now a supported channel so it can't fill this role.
+        // discord is not in JClaw's channel set (no DiscordChannel adapter).
         var result = Tx.run(() -> DeliveryDispatcher.dispatch(parent, "discord", "anything", "hi"));
         assertFalse(result.ok());
         assertEquals(DispatchResult.Status.CHANNEL_UNSUPPORTED, result.status());

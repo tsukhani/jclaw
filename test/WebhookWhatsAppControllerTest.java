@@ -29,19 +29,8 @@ import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 /**
- * Coverage for the per-binding-routed Cloud-API webhook
- * {@link controllers.WebhookWhatsAppController} (JCLAW-446). The controller now
- * resolves a {@link WhatsAppBinding} by {@code verify_token} (GET) or
- * {@code phone_number_id} (POST) rather than the pre-446 app-global
- * {@code ChannelConfig("whatsapp")}. This file covers:
- *
- * <ul>
- *   <li>GET hub-verify success/failure routed by the binding's verify token;</li>
- *   <li>POST HMAC verification against the resolved binding's app secret
- *       (fail-closed when absent), routed by phone_number_id;</li>
- *   <li>fast-ack on status/unsupported payloads and on unknown phone-number-ids;</li>
- *   <li>the JCLAW-447 24h-window write on a successfully parsed inbound.</li>
- * </ul>
+ * {@link controllers.WebhookWhatsAppController} (JCLAW-446), which resolves a {@link WhatsAppBinding} by
+ * {@code verify_token} (GET) or {@code phone_number_id} (POST), and the JCLAW-447 24h-window write.
  */
 class WebhookWhatsAppControllerTest extends FunctionalTest {
 

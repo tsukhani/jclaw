@@ -102,7 +102,6 @@ class WhatsAppCobaltSessionTest extends UnitTest {
         assertNull(WhatsAppCobaltRunner.pendingQr(unknown));
         assertNull(WhatsAppCobaltRunner.session(unknown));
         assertFalse(WhatsAppCobaltRunner.isPaired(unknown));
-        // null binding id resolves to null defensively.
         assertNull(WhatsAppCobaltRunner.session(null));
     }
 
@@ -126,7 +125,6 @@ class WhatsAppCobaltSessionTest extends UnitTest {
         assertNotNull(session.recentMessage("USER-1"), "a genuine inbound message must be cached");
     }
 
-    /** Build a minimal text ChatMessageInfo with the given id + fromMe flag. */
     private static ChatMessageInfo info(String id, boolean fromMe) {
         var user = Jid.of("15551230000@s.whatsapp.net");
         var key = new ChatMessageKeyBuilder()

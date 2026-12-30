@@ -225,12 +225,10 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
 
         TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, cb);
 
-        // Override persisted.
         var reloaded = Tx.run(() -> (Conversation) Conversation.findById(conversation.id));
         assertEquals("ollama-cloud", reloaded.modelProviderOverride);
         assertEquals("kimi-k2", reloaded.modelIdOverride);
 
-        // Confirmation edit landed.
         assertEquals(1, server.countRequests("editMessageText"));
         var body = firstRequestBody("editMessageText");
         assertTrue(body.contains("Switched this conversation"),
@@ -262,7 +260,6 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
 
     @Test
     void callbackForDeletedConversationShowsAlert() {
-        // Encode a callback for a conversation id that doesn't exist.
         var payload = TelegramModelCallback.encodeSelect(99_999L, 0, 0);
         var cb = new InboundCallback("cbid-5", CHAT_ID, "private", "tg-user-1", 104, payload);
 

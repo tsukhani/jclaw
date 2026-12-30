@@ -59,7 +59,6 @@ class ShellExecToolTest extends TransactionalUnitTest {
         cleanupTestAgent();
         tool = new ShellExecTool();
         agent = AgentService.create("shell-test-agent", "openrouter", "gpt-4.1");
-        // Seed allowlist
         ConfigService.set("shell.allowlist", "echo,ls,cat,git,head,sleep,pwd,printenv,exit,sh,wc,grep");
     }
 
@@ -97,10 +96,6 @@ class ShellExecToolTest extends TransactionalUnitTest {
 
     // ==================== Allowlist Validation ====================
 
-    /**
-     * Allowlist-accepting shapes: bare allowed cmd, pipe chain (first cmd
-     * checked), leading-whitespace tolerance, single-word command.
-     */
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = ';', value = {
             "allowedCommandPasses               ; echo hello",
@@ -766,7 +761,6 @@ class ShellExecToolTest extends TransactionalUnitTest {
 
     @Test
     void mainAgentWithoutPrivilegeConfigStillRejected() {
-        // Main agent without the bypass config set: must still hit the allowlist
         var mainAgent = AgentService.create("main", "openrouter", "gpt-4.1");
 
         var result = tool.execute("""
@@ -837,15 +831,11 @@ class ShellExecToolTest extends TransactionalUnitTest {
 
     @Test
     void outputTruncationMarksTruncatedTrue() {
-        // Keep the default allowlist and shell.maxOutputBytes cap, but force
-        // a smaller cap for this test so the output overflows without
-        // burning test time on a large process.
+        // A small cap, so the output overflows without burning test time on a large process.
         ConfigService.set("shell.maxOutputBytes", "100");
         try {
             ConfigService.clearCache();
-            // printf is in the allowlist implicitly via the test setup? It's
-            // not — but `echo` is, and we can produce a large echo with a
-            // shell loop that the first-token check still accepts.
+            // printf is not in the allowlist, so a long echo argument overflows the cap.
             var result = tool.execute("""
                     {"command": "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
                     """, agent);
@@ -947,7 +937,6 @@ class ShellExecToolTest extends TransactionalUnitTest {
         // return. Exercises the incremental scanner's cross-chunk carry-over and
         // its run-reset on non-block-art lines.
         var line = "████████████";
-        // A non-block-art prefix line, then 6 block-art lines.
         var cmd = "printf 'hello world prefix line\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n' "
                 + "'" + line + "' '" + line + "' '" + line + "' "
                 + "'" + line + "' '" + line + "' '" + line + "'";

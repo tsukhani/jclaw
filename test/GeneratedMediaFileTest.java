@@ -15,20 +15,16 @@ import java.util.Comparator;
 import java.util.Map;
 
 /**
- * The workspace-save path added to {@code generate_image} / {@code generate_audio}
- * (JCLAW-1057).
+ * The workspace-save path of {@code generate_image} / {@code generate_audio} (JCLAW-1057).
  *
- * <p>Both tools deliver their bytes as an inline chat attachment and return no path,
- * which is right for an interactive turn and unusable from a scheduled task. Asked to
- * "save it to a file, then send that file", an agent with no way to comply improvised:
- * a production run copied an unrelated local file and sent it onward as the generated
- * image. These tests pin the two properties that stop that recurring — the option exists
- * and is advertised, and it cannot be used to write outside the workspace.
+ * <p>Both tools deliver their bytes as an inline chat attachment and return no path, which is right for an
+ * interactive turn and unusable from a scheduled task. Asked to "save it to a file, then send that file", an
+ * agent with no way to comply improvised: a production run copied an unrelated local file and sent it onward
+ * as the generated image. These tests pin the two properties that stop that recurring: the option exists and
+ * is advertised, and it cannot be used to write outside the workspace.
  *
- * <p>Owns its workspace directory rather than borrowing a seeded agent's. The first
- * version of this test resolved the {@code main} agent from the database and passed in
- * isolation but failed in the full suite, where another test had wiped the row — the
- * path guard needs a directory, not a persisted agent.
+ * <p>Owns its workspace directory rather than borrowing a seeded agent's: the path guard needs a directory,
+ * not a persisted agent, and another test in the suite may have wiped the {@code main} row.
  */
 class GeneratedMediaFileTest extends UnitTest {
 

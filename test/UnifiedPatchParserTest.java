@@ -14,7 +14,6 @@ import tools.UnifiedPatchParser.PatchParseException;
  */
 class UnifiedPatchParserTest extends UnitTest {
 
-    // (a) Add File
     @Test
     void addFileParsesPathAndJoinedContent() {
         var ops = UnifiedPatchParser.parse("""
@@ -31,7 +30,6 @@ class UnifiedPatchParserTest extends UnitTest {
         assertEquals("line 1\nline 2", add.content());
     }
 
-    // (b) Update File with one chunk
     @Test
     void updateFileWithOneChunkParsesRemoveAndAddLines() {
         var ops = UnifiedPatchParser.parse("""
@@ -56,7 +54,6 @@ class UnifiedPatchParserTest extends UnitTest {
         assertEquals("new line", added.text());
     }
 
-    // (c) Multiple chunks in one Update, each with its own @@ anchor
     @Test
     void multipleAnchoredChunksInOneUpdateAreSplitCorrectly() {
         var ops = UnifiedPatchParser.parse("""

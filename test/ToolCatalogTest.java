@@ -48,7 +48,6 @@ class ToolCatalogTest extends UnitTest {
         assertTrue(catalog.contains("### Web"), "Web heading present");
         assertTrue(catalog.contains("### Utilities"), "Utilities heading present");
 
-        // Canonical ordering: System before Files before Web before Utilities.
         var systemIdx = catalog.indexOf("### System");
         var filesIdx = catalog.indexOf("### Files");
         var webIdx = catalog.indexOf("### Web");
@@ -57,7 +56,6 @@ class ToolCatalogTest extends UnitTest {
         assertTrue(filesIdx < webIdx, "Files precedes Web");
         assertTrue(webIdx < utilsIdx, "Web precedes Utilities");
 
-        // Each tool lands under its own category with a purpose column.
         assertTrue(catalog.contains("| `sudo` | Elevated shell commands |"), "sudo listed in its row");
         assertTrue(catalog.contains("| `grep` | Search files |"), "grep listed in its row");
     }
@@ -140,10 +138,7 @@ class ToolCatalogTest extends UnitTest {
 
     @Test
     void groupedToolsAreFullyExcludedFromNativeCatalog() {
-        // JCLAW-281: MCP-style grouped tools no longer collapse into a
-        // wildcard row in this catalog — they render in their own ## MCP
-        // Servers section via McpServerCatalog. Native tools render here
-        // unchanged.
+        // JCLAW-281: grouped tools render in McpServerCatalog's ## MCP Servers section; native tools render here.
         ToolRegistry.publish(List.of(
                 stubTool("filesystem", "Files", "Read and write files"),
                 stubMcpTool("mcp_jira_get_issue",    "jira", "Look up an issue"),

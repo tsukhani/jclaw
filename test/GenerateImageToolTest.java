@@ -25,16 +25,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * JCLAW-228 coverage for the {@code generate_image} tool and its assistant-turn inlining.
- *
- * <ul>
- *   <li>The tool calls the configured ImageGenerationService and returns the produced bytes on the
- *       {@link agents.ToolRegistry.ToolResult} (happy path), or a typed text error when generation is
- *       unconfigured (no image, no throw).</li>
- *   <li>{@link ConversationSink#appendAssistantMessage(String, String, List, String)} inlines a
- *       produced image onto the assistant turn as a {@code generated=true} IMAGE attachment — the
- *       integration the tool-call commit path relies on.</li>
- * </ul>
+ * JCLAW-228: the {@code generate_image} tool, and the inlining of its image onto the assistant turn through
+ * {@link ConversationSink#appendAssistantMessage(String, String, List, String)}, which the tool-call commit
+ * path relies on.
  */
 class GenerateImageToolTest extends TransactionalUnitTest {
 

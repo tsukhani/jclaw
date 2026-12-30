@@ -19,8 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * SSE streaming contract for {@link LlmProvider#chatStream}, exercised
- * through {@link llm.OkHttpLlmHttpDriver} (the only LLM HTTP transport
- * since JCLAW-187 deleted the JDK alternative).
+ * through {@link llm.OkHttpLlmHttpDriver}.
  *
  * <p>For each {@code data:} line the server emits, the driver fires
  * {@code onChunk} exactly once; once the server closes the stream after

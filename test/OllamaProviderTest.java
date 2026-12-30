@@ -17,14 +17,11 @@ import java.lang.reflect.Method;
 import java.util.List;
 
 /**
- * Direct tests for {@link OllamaProvider}: thinking-mode mapping (incl. the
- * disable path with belt-and-braces {@code think:false} fallback), reasoning
- * extraction from streaming deltas, the top-level {@code reasoning_tokens}
- * extraction shape, and the {@code keep_alive} cache directive.
+ * Direct tests for {@link OllamaProvider}.
  *
- * <p>The native-Ollama discovery flow ({@code /api/tags} + {@code /api/show},
- * JCLAW-118) lives in {@code services.ModelDiscoveryService} and is covered by
- * {@code ModelDiscoveryServiceTest}; not duplicated here.
+ * <p>The native-Ollama discovery flow ({@code /api/tags} + {@code /api/show}, JCLAW-118) lives in
+ * {@code services.ModelDiscoveryService} and is covered by {@code ModelDiscoveryServiceTest}; not duplicated
+ * here.
  */
 class OllamaProviderTest extends UnitTest {
 

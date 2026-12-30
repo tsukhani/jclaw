@@ -31,16 +31,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * Exercises the LLM-dependent halves of the skills pipeline against a local
- * mock OpenAI-compatible server (no network beyond 127.0.0.1):
- * <ul>
- *   <li>{@link SkillConformanceService#conform} generation success — the LLM
- *       proposal is parsed (plain, fenced, and prose-wrapped output), gated,
- *       and written back as a conforming SKILL.md; unusable output fails.</li>
- *   <li>{@code SkillPromotionService.sanitizeWithLlm} — redactions from the
- *       model are applied, files missing from the response keep their
- *       originals, and a non-JSON response falls back to originals.</li>
- * </ul>
+ * The LLM-dependent halves of the skills pipeline, conform and promotion's sanitizer, against a local mock
+ * OpenAI-compatible server (no network beyond 127.0.0.1).
  *
  * <p>The provider is registered the production way: {@code provider.<name>.*}
  * config rows + {@code ProviderRegistry.refresh()}, with

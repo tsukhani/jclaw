@@ -448,11 +448,6 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
                 label + " should surface " + expectedSubstring + ": " + getContent(response));
     }
 
-    /**
-     * Two body-validation rejections that share the seed + PUT + 400
-     * skeleton: non-numeric telegramUserId and reference to an unknown
-     * agentId.
-     */
     @ParameterizedTest(name = "updateRejects[{0}]")
     @CsvSource(delimiter = '|', value = {
             "NonNumericTelegramUserId | {\"telegramUserId\": \"abc\"}",
@@ -507,9 +502,6 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
                 "application/json", body);
         assertIsOk(response);
     }
-
-    // updateCanClearWebhookSecret and updateAcceptsTransportChange merged into
-    // updateAcceptsSingleFieldChange above.
 
     // ===== effectiveWebhookUrl (JCLAW-338) =====
 
@@ -673,7 +665,6 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
         assertIsOk(response);
         assertTrue(getContent(response).contains("\"status\":\"ok\""),
                 "delete should report ok: " + getContent(response));
-        // Confirm the row is gone from the read side.
         var list = GET("/api/channels/telegram/bindings");
         assertIsOk(list);
         assertEquals("[]", getContent(list).trim());

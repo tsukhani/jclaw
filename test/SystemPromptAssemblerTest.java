@@ -27,23 +27,9 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Service-layer tests for {@link SystemPromptAssembler}, focused on the
- * cacheable-prefix invariant and the JCLAW-128 prompt-cache boundary
- * placement that depends on it.
- *
- * <p>Coverage breakdown:
- * <ul>
- *   <li>Workspace file order — SOUL → IDENTITY → USER → BOOTSTRAP → AGENT.</li>
- *   <li>Cache boundary marker — present once, follows the stable prefix, and
- *       {@code breakdown()} reports prefix/suffix sizes consistent with that
- *       placement and says where recalled memories go instead (JF-152).</li>
- *   <li>Skills XML — emitted when the agent has at least one skill on disk,
- *       absent otherwise.</li>
- *   <li>Channel guidance — Web, Telegram, and Voice sections render their
- *       distinctive bodies; Slack/WhatsApp/null/unknown skip the section entirely.</li>
- *   <li>Blank file handling — a blank workspace markdown file silently drops
- *       from the output instead of injecting an empty section.</li>
- * </ul>
+ * Service-layer tests for {@link SystemPromptAssembler}, focused on the cacheable-prefix invariant, the
+ * JCLAW-128 prompt-cache boundary placement that depends on it, and recalled memories staying out of the
+ * system prompt (JF-152).
  */
 class SystemPromptAssemblerTest extends TransactionalUnitTest {
 
@@ -573,7 +559,6 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
         var prompt = SystemPromptAssembler.assemble(agent, null, null, "telegram").systemPrompt();
         assertTrue(prompt.contains("Channel Guidance (telegram)"),
                 "telegram must produce a Channel Guidance header");
-        // Distinctive Telegram-specific copy.
         assertTrue(prompt.contains("Telegram") || prompt.contains("telegram"),
                 "guidance body should reference Telegram");
         assertTrue(prompt.contains("4000 characters") || prompt.contains("inline photos"),

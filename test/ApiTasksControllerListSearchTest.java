@@ -20,15 +20,6 @@ import java.time.Instant;
  * search via {@link LuceneIndexer.Scope#TASK_RUN_MESSAGE}); this suite
  * covers the new task-list q parameter that resolves against
  * {@link LuceneIndexer.Scope#TASK}'s name + description virtual document.
- *
- * <p>Two cases pinned, mirroring the ticket's AC:
- * <ul>
- *   <li>{@link #searchByQueryFindsNameAndDescription} — a keyword in
- *       either Task.name or Task.description matches; neither matches
- *       a task that lacks the keyword in both fields.</li>
- *   <li>{@link #searchIntersectsWithStatusFilter} — q + status together
- *       is AND-semantics.</li>
- * </ul>
  */
 class ApiTasksControllerListSearchTest extends FunctionalTest {
 

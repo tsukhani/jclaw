@@ -34,11 +34,8 @@ import java.util.Set;
 import java.util.stream.IntStream;
 
 /**
- * Unit tests for {@link services.PricingRefreshService}. The service's paths: catalog ID matching,
- * filling and refreshing prices, retiring unlisted models, and keeping operator overrides. Each is
- * exercised here without
- * touching the network — tests pass a hand-built JsonObject mimicking
- * LiteLLM's shape to {@link PricingRefreshService#applyCatalog(JsonObject)}.
+ * Unit tests for {@link services.PricingRefreshService}, without the network: tests pass a hand-built
+ * JsonObject in LiteLLM's shape to {@link PricingRefreshService#applyCatalog(JsonObject)}.
  */
 class PricingRefreshServiceTest extends UnitTest {
 

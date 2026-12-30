@@ -23,15 +23,12 @@ class StreamingToolRoundTest extends UnitTest {
 
     @Test
     void trimToContextWindowPreservesSystemPrompt() throws Exception {
-        // JCLAW-108: trimToContextWindow gained a Conversation parameter to
-        // honor conversation-scoped model overrides. Pass null here — tests
-        // that care about override behavior use the AgentRunnerUsageTest
-        // suite instead.
+        // JCLAW-108: the Conversation parameter honors conversation-scoped model overrides. Pass null here;
+        // tests that care about override behavior are in AgentRunnerUsageTest.
         var method = ContextWindowManager.class.getDeclaredMethod("trimToContextWindow",
                 List.class, Agent.class, Conversation.class, LlmProvider.class);
         method.setAccessible(true);
 
-        // Create a provider with a very small context window
         var provider = new OpenAiProvider(new ProviderConfig("test", "http://test", "key",
                 List.of(new ModelInfo("model-1", "Model 1", 10, 100, false)))); // 10 tokens max
 
@@ -49,7 +46,6 @@ class StreamingToolRoundTest extends UnitTest {
         @SuppressWarnings("unchecked")
         var trimmed = (List<ChatMessage>) method.invoke(null, messages, agent, null, provider);
 
-        // Should have trimmed some messages but kept the system prompt
         assertTrue(trimmed.size() < messages.size(), "Should have trimmed messages");
         assertEquals("system", trimmed.getFirst().role(), "System prompt should be preserved");
     }
@@ -60,7 +56,6 @@ class StreamingToolRoundTest extends UnitTest {
                 List.class, Agent.class, Conversation.class, LlmProvider.class);
         method.setAccessible(true);
 
-        // Large context window — nothing should be trimmed
         var provider = new OpenAiProvider(new ProviderConfig("test", "http://test", "key",
                 List.of(new ModelInfo("model-1", "Model 1", 100000, 100, false))));
 
@@ -95,8 +90,6 @@ class StreamingToolRoundTest extends UnitTest {
     // === cancelledReturn: cancellation early-exit fallback resolution ===
 
     private static Method cancelledReturnMethod() throws Exception {
-        // JCLAW-299 Phase 2: cancelledReturn lives on agents.CancellationManager
-        // now. Reflection target moved here; signature and semantics preserved.
         var m = CancellationManager.class.getDeclaredMethod("cancelledReturn",
                 String.class, List.class, String.class,
                 AgentRunner.StreamingCallbacks.class, Agent.class, int.class);

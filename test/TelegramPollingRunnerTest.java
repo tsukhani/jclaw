@@ -52,23 +52,11 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
- * Unit-ish coverage for {@link TelegramPollingRunner} (JCLAW-313). The
- * runner owns two pieces of testable state outside the SDK's network path:
+ * {@link TelegramPollingRunner} (JCLAW-313): {@code reconcile()}, its DB-to-live-session sync, and
+ * {@code probeTokenHealth()} (JCLAW-436), which disables a binding whose bot token Telegram rejects.
  *
- * <ol>
- *   <li>{@code activeBindingIds()} — the set of bindings the runner has
- *       registered against the long-polling app.</li>
- *   <li>{@code reconcile()} — the idempotent sync from DB → live sessions.</li>
- * </ol>
- *
- * <p>JCLAW-436 adds {@code probeTokenHealth()} — the standalone token
- * health-probe that disables a binding whose bot token Telegram rejects.
- *
- * <p>Happy-path long-poll dispatch is NOT covered here: the SDK calls
- * {@code api.telegram.org} directly through an inner {@code BotSession},
- * and rerouting that traffic would require modifying production code
- * (forbidden by the story). The dispatch logic itself is exercised
- * end-to-end by {@code TelegramChannelTest} / {@code TelegramMediaGroupBufferTest}.
+ * <p>The SDK's long-poll loop is not run: it calls {@code api.telegram.org} through its own
+ * {@code BotSession}. The {@code dispatch} gate is in {@code TelegramPollingRunnerDispatchTest}.
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class TelegramPollingRunnerTest extends FunctionalTest {
@@ -159,8 +147,6 @@ class TelegramPollingRunnerTest extends FunctionalTest {
 
     @Test
     void reconcileWithEmptyDbLeavesNoActiveBindings() {
-        // No rows seeded — reconcile should be a no-op and leave the
-        // active set empty.
         TelegramPollingRunner.reconcile();
         assertTrue(TelegramPollingRunner.activeBindingIds().isEmpty(),
                 "active set should be empty when no enabled POLLING bindings exist");
@@ -429,15 +415,13 @@ class TelegramPollingRunnerTest extends FunctionalTest {
 
     @Test
     void probeTokenHealthDisablesABindingWhoseTokenIsRejected() {
-        // The probe replaces the old liveness watchdog. For an enabled POLLING
-        // binding whose getMe Telegram rejects (401/403/404), the probe must
+        // For an enabled POLLING binding whose getMe Telegram rejects (401/403/404), the probe must
         // disable the binding, unregister its live session, and alert the operator.
         String token = "775:revokedProbe";
         Long id = seedPollingBinding("agent-probe-revoked", token, "8", true);
         TelegramPollingRunner.reconcile();
         assertTrue(TelegramPollingRunner.activeBindingIds().contains(id));
 
-        // Telegram rejects this token, then run the probe.
         TelegramPollingRunnerTestHooks.setTokenRejectedCheck(token::equals);
         EventLogger.clear();
         var logged = EventLogger.captureForTest(TelegramPollingRunnerTestHooks::runTokenHealthProbe);

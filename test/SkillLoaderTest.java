@@ -14,13 +14,8 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Branch coverage for {@link SkillLoader}'s pure parsing / classification /
- * formatting logic (JCLAW-707): frontmatter parsing, YAML scalar + list
- * extraction (inline vs block vs multiline, present vs absent, custom-key
- * default arm), the text-vs-binary classifier, the XML formatter's empty and
- * over-budget-compaction paths, and {@code parseSkillFile}'s directory-name
- * fallback + IOException arm. All the exercised methods are public and
- * filesystem/DB-free except the disk cases, which use a temp dir.
+ * JCLAW-707: {@link SkillLoader}'s pure parsing, classification and formatting logic. All the exercised
+ * methods are public and filesystem/DB-free except the disk cases, which use a temp dir.
  */
 class SkillLoaderTest extends UnitTest {
 

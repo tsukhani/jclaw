@@ -23,7 +23,7 @@ import tools.HarnessEvent;
 import java.util.List;
 
 /**
- * Stage-2 ACP mapping (pure, no live harness): ACP session/update → HarnessEvent
+ * ACP mapping (pure, no live harness): ACP session/update → HarnessEvent
  * and the session/request_permission ⇄ DangerousActionGate decision→outcome
  * bridge. The full round-trip through a real harness is proven separately via
  * the acp-core SDK spike; this pins the translation logic deterministically.

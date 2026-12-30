@@ -74,12 +74,8 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
     // ==================== Gap 1: re-entrance guard (necessary-AND-sufficient) ====================
     //
-    // Pre-JCLAW-96 the existing unit test planted flushInFlight via reflection
-    // and asserted state was unchanged. That passed either with or without
-    // the guard — if the guard were removed, sendPlaceholder would still
-    // throw from the HTTP execute and the catch would leave state unchanged.
-    // Wire-level tests prove the guard actually prevents the network call
-    // rather than the exception path producing the same observable state.
+    // Only the wire shows the guard preventing the network call (JCLAW-96): asserting unchanged state after
+    // planting flushInFlight passes with or without it, since the HTTP exception path leaves the same state.
 
     @Test
     void editInPlaceReentranceGuardPreventsSecondSendMessage() throws Exception {
@@ -113,24 +109,13 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
     @Test
     void tenConcurrentSinksDoNotSerialize() {
-        // JCLAW-95 AC3: 10 sinks each with one update(), mock delays each
-        // sendMessage by 200ms. Parallel → ~200ms total. Serialized →
-        // ~2000ms. Assert under 500ms (generous epsilon for CI jitter).
+        // JCLAW-95 AC3: 10 sinks each with one update(), mock delays each sendMessage by 200ms. Parallel → ~200ms
+        // total. Serialized → ~2000ms. Assert under 500ms (generous epsilon for CI jitter).
         //
-        // Important: update() itself schedules a flush via the static
-        // scheduler with wait=0 (lastSentAt=0 makes the throttle math
-        // collapse to zero on a fresh sink), and the scheduled task
-        // spawns its own virtual thread per sink. That IS the production
-        // parallelism path — no need to also manually invoke flush() via
-        // reflection. The earlier version of this test did both, which
-        // produced a CI-flaky race: when the scheduler-spawned virtual
-        // thread won the per-sink synchronized lock first, the manually-
-        // spawned thread short-circuited via the re-entrance guard, its
-        // join(3000) returned immediately, and the assertion ran while
-        // the in-flight scheduled flushes were still mid-HTTP (count=0).
-        // Polling for the count to reach n is both correct (waits for the
-        // wire-level outcome rather than a proxy thread) and exercises
-        // the real production scheduling path.
+        // update() alone schedules the flush (wait=0, since lastSentAt=0 on a fresh sink) on a virtual thread per
+        // sink: that is the production parallel path. Do not also invoke flush() by reflection: when the scheduled
+        // flush took the per-sink lock first, the manual thread short-circuited on the re-entrance guard and the
+        // assertion ran while the scheduled flushes were still mid-HTTP (count=0). Poll the wire count instead.
         server.delay(200);
 
         int n = 10;
@@ -158,11 +143,9 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
     @Test
     void throttleRatchetsUpOnMockTelegram429() {
-        // Mock returns 429 with retry_after=1 on every sendMessage. The
-        // real flush path catches TelegramApiRequestException and invokes
-        // recordFlushFailure which ratchets currentThrottleMs. Previously
-        // only unit-tested with a hand-built exception; this proves the
-        // SDK's exception shape is what the classifier expects.
+        // Mock returns 429 with retry_after=1 on every sendMessage. The real flush path catches
+        // TelegramApiRequestException and invokes recordFlushFailure which ratchets currentThrottleMs. This proves
+        // the SDK's exception shape is what the classifier expects.
         server.respondWith("sendMessage", 429,
                 "{\"ok\":false,\"error_code\":429,\"description\":\"Too Many Requests\","
                         + "\"parameters\":{\"retry_after\":1}}");

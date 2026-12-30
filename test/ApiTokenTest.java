@@ -6,16 +6,8 @@ import utils.TokenHasher;
 import java.time.Instant;
 
 /**
- * Model-level + helper coverage for the in-process API-token
+ * Model-level and helper coverage for the in-process API-token
  * persistence layer (JCLAW-282, post-external-surface-drop).
- *
- * <p>Pre-cleanup this file also covered scope enforcement, revocation
- * idempotence, and the {@code listForOwner} sort/scoping contract.
- * Those tests came out with the surface they were guarding — there's
- * no longer a way to mint a {@code READ_ONLY} or
- * {@code ownerUsername="admin"} token, and the listing endpoint that
- * called {@code listForOwner} is gone. Git history retains them in
- * case external tokens come back as an explicit ticket.
  */
 class ApiTokenTest extends TransactionalUnitTest {
 

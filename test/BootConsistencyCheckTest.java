@@ -34,24 +34,9 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Functional test for {@link BootConsistencyCheck#sweep}. Drives
- * the sweep directly with a recording {@link SchedulerClient} stub
- * to verify:
- *
- * <ul>
- *   <li>Orphan PENDING Tasks (no scheduled_tasks row) get
- *       registered.</li>
- *   <li>PENDING Tasks that are already in scheduled_tasks do
- *       NOT get re-registered (no duplicate fires).</li>
- *   <li>Terminal Tasks (COMPLETED / FAILED / CANCELLED) are
- *       skipped; a fresh RUNNING one is left alone.</li>
- * </ul>
- *
- * <p>Stub pattern: dynamic Proxy with response shape configurable
- * per test (which "already-scheduled" rows to surface in
- * {@code getScheduledExecutionsForTask}). Same approach the
- * other Task-related tests use, generalized to also serve as the
- * "already-scheduled" data source.
+ * Functional test for {@link BootConsistencyCheck#sweep}, driven directly with a
+ * recording {@link SchedulerClient} stub: a dynamic Proxy whose "already-scheduled"
+ * rows each test configures.
  */
 class BootConsistencyCheckTest extends TransactionalUnitTest {
 
@@ -74,8 +59,6 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
 
     @Test
     void orphanPendingTasksGetRegistered() {
-        // Two PENDING Tasks with no scheduled_tasks rows — both
-        // should get registered by the sweep.
         var orphanA = persistTask("orphan-a", Task.Status.PENDING);
         var orphanB = persistTask("orphan-b", Task.Status.PENDING);
 
@@ -99,7 +82,6 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
         var alreadyScheduled = persistTask("already-scheduled", Task.Status.PENDING);
         var orphan = persistTask("orphan", Task.Status.PENDING);
 
-        // Tell the stub: the already-scheduled Task has a row.
         stub.scheduledIds.add(alreadyScheduled.id.toString());
 
         int registered = BootConsistencyCheck.sweep(stub.proxy());
@@ -114,7 +96,6 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
 
     @Test
     void terminalStatusTasksAreNotRegistered() {
-        // PENDING gets registered; everything else is skipped.
         var pending = persistTask("pending", Task.Status.PENDING);
         persistTask("running", Task.Status.RUNNING);
         persistTask("completed", Task.Status.COMPLETED);
@@ -133,7 +114,6 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
 
     @Test
     void emptyPendingListIsANoop() {
-        // No PENDING Tasks; sweep does nothing.
         persistTask("running", Task.Status.RUNNING);
         persistTask("completed", Task.Status.COMPLETED);
 

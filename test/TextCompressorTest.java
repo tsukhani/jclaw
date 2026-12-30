@@ -2,11 +2,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.compression.TextCompressor;
 
-/**
- * JCLAW-464: TextCompressor. Validates near-duplicate collapse (Jaccard),
- * long-block summarization with the first unit preserved, the target-ratio
- * effectiveness guard (never inflates), and savings on verbose logs.
- */
+/** JCLAW-464: TextCompressor. */
 class TextCompressorTest extends UnitTest {
 
     private final TextCompressor compressor = new TextCompressor();

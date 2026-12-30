@@ -24,14 +24,8 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * JCLAW-225 coverage for the cloud image-generation clients against a mocked transport.
- *
- * <ul>
- *   <li>An OpenAI-compatible provider ({@code /images/generations}): happy path parses {@code data[0].b64_json} → bytes;
- *       an HTTP error surfaces as {@link ImageGenerationException}.</li>
- *   <li>BFL: the async submit → poll → fetch-signed-URL flow round-trips; a submit error throws.</li>
- *   <li>{@link ImageGenerationRouter} selects the client matching {@code imagegen.provider}.</li>
- * </ul>
+ * JCLAW-225: the image-generation clients against a mocked transport, and
+ * {@link ImageGenerationRouter}'s choice by {@code imagegen.provider}.
  */
 class ImageGenerationClientTest extends UnitTest {
 

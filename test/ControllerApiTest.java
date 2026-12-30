@@ -29,14 +29,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
- * Functional HTTP tests for the 8 API controllers that previously had zero coverage:
- * ApiAgentsController, ApiProvidersController, ApiTasksController, ApiChannelsController,
- * ApiLogsController, ApiSkillsController, ApiToolsController, ApiEventsController.
- *
- * Every test method authenticates first (login), then exercises the endpoint.
- * The H2 in-memory DB is wiped between tests for isolation — the DefaultConfigJob
- * seed data does NOT survive Fixtures.deleteDatabase(), so tests that need an agent
- * create one via the API.
+ * Functional HTTP tests for the API controllers behind agents, providers, tasks, channels, logs, skills,
+ * tools and events. The H2 in-memory DB is wiped between tests for isolation, and the DefaultConfigJob seed
+ * data does NOT survive Fixtures.deleteDatabase(), so tests that need an agent create one via the API.
  */
 class ControllerApiTest extends FunctionalTest {
 
@@ -70,24 +65,7 @@ class ControllerApiTest extends FunctionalTest {
         return extractId(getContent(resp));
     }
 
-    /**
-     * Seed the built-in "main" agent the same way DefaultConfigJob does.
-     * Since the controller rejects POST with name="main" (409), we use a
-     * different name then look it up — but actually the controller checks
-     * case-insensitively, so we resort to creating it through the config
-     * endpoint trigger. Simplest: just call GET /api/status which triggers
-     * DefaultConfigJob startup seeding if not already run, then list agents.
-     *
-     * In practice, within FunctionalTest the Play app is already started and
-     * DefaultConfigJob has already run before the first request. But
-     * Fixtures.deleteDatabase() wipes the DB. The job only runs once at
-     * startup, so we must re-create the main agent manually.
-     *
-     * We work around the "main" name reservation by creating it with a
-     * non-reserved name and using the returned id. Tests that specifically
-     * need the "main" agent (e.g. delete-reject) will need to create an
-     * agent and attempt operations on it.
-     */
+    /** A non-main agent standing in for "main": the controller refuses that name in any letter case (409). */
     private String createTestAgent() {
         return createAgent("test-agent");
     }
@@ -137,7 +115,6 @@ class ControllerApiTest extends FunctionalTest {
     void agentsCrud() {
         login();
 
-        // CREATE
         var createBody = """
                 {"name": "crud-agent", "modelProvider": "openrouter", "modelId": "gpt-4.1"}
                 """;
@@ -151,12 +128,10 @@ class ControllerApiTest extends FunctionalTest {
         var id = extractId(content);
         assertNotNull(id, "Expected an id in the create response");
 
-        // GET by id
         var getResp = GET("/api/agents/" + id);
         assertIsOk(getResp);
         assertTrue(getContent(getResp).contains("\"name\":\"crud-agent\""));
 
-        // UPDATE
         var updateBody = """
                 {"name": "crud-agent-v2", "modelId": "gpt-4.1-nano"}
                 """;
@@ -165,21 +140,14 @@ class ControllerApiTest extends FunctionalTest {
         assertTrue(getContent(updateResp).contains("\"name\":\"crud-agent-v2\""));
         assertTrue(getContent(updateResp).contains("\"modelId\":\"gpt-4.1-nano\""));
 
-        // DELETE
         var deleteResp = DELETE("/api/agents/" + id);
         assertIsOk(deleteResp);
         assertTrue(getContent(deleteResp).contains("\"status\":\"ok\""));
 
-        // GET after delete returns 404
         var afterDelete = GET("/api/agents/" + id);
         assertEquals(404, afterDelete.status.intValue());
     }
 
-    /**
-     * Reserved-name / reserved-key POSTs that conflict with 409: creating an
-     * agent named "main", creating an agent named "__loadtest__", and saving
-     * the reserved provider.loadtest-mock config key.
-     */
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', value = {
             "createReservedMainName     | /api/agents | {\"name\": \"main\", \"modelProvider\": \"openrouter\", \"modelId\": \"gpt-4.1\"}",
@@ -192,14 +160,7 @@ class ControllerApiTest extends FunctionalTest {
         assertEquals(409, response.status.intValue());
     }
 
-    // JCLAW-115: agent-name slug validation rejects traversal-shaped input.
-    // The full rejection matrix lives in {@link #agentsCreateRejectsInvalidSlug}.
-
-    /**
-     * Every invalid-name shape the slug regex rejects: path traversal,
-     * absolute path, embedded slash, empty, lone dot, double dot,
-     * embedded whitespace, and overlong (65 chars = limit+1).
-     */
+    /** JCLAW-115: agent-name slug validation rejects these shapes. The overlong case has a test of its own. */
     @ParameterizedTest(name = "agentsCreateRejects[{0}]")
     @ValueSource(strings = {
             "../etc",
@@ -269,9 +230,6 @@ class ControllerApiTest extends FunctionalTest {
         assertIsOk(response);
     }
 
-    // agentsCreateRejectsReservedLoadtestName merged into reservedNamePostReturns409
-    // (POST /api/agents with name __loadtest__).
-
     @Test
     void agentsUpdateRejectsRenameToReservedLoadtestName() {
         login();
@@ -283,11 +241,6 @@ class ControllerApiTest extends FunctionalTest {
         assertEquals(409, response.status.intValue());
     }
 
-    /**
-     * GETs for a non-existent resource all return 404: an unknown agent id,
-     * an unknown channel type, an unknown skill name, and the agent-scoped
-     * skills/tools listings for an unknown agent id.
-     */
     @ParameterizedTest(name = "getReturns404[{0}]")
     @ValueSource(strings = {
             "/api/agents/999999",
@@ -345,15 +298,7 @@ class ControllerApiTest extends FunctionalTest {
     // ApiTasksController
     // =====================
 
-    // tasksList merged into collectionEndpointReturnsJsonArray (GET /api/tasks).
-
-    /**
-     * Filter/query-param variants of the list endpoints return 200 +
-     * application/json: the tasks list with status/limit/offset, the logs
-     * list with category/level/limit/offset, and the logs list with a
-     * search filter. Body shape is exercised by the no-filter tests; here we
-     * only assert the filtered request is accepted.
-     */
+    /** The list endpoints accept their filter and query params. Body shape is left to the unfiltered tests. */
     @ParameterizedTest(name = "filteredListOk[{0}]")
     @ValueSource(strings = {
             "/api/tasks?status=PENDING&limit=10&offset=0",
@@ -373,8 +318,6 @@ class ControllerApiTest extends FunctionalTest {
     // =====================
     // ApiChannelsController
     // =====================
-
-    // channelsList merged into collectionEndpointReturnsJsonArray (GET /api/channels).
 
     @Test
     void channelsCrud() {
@@ -416,9 +359,6 @@ class ControllerApiTest extends FunctionalTest {
         assertTrue(getContent(listResp).contains("\"channelType\":\"telegram\""));
     }
 
-    // channelsGetNonExistentReturns404 merged into nonExistentResourceGetReturns404
-    // (GET /api/channels/nonexistent).
-
     // =====================
     // ApiLogsController
     // =====================
@@ -435,17 +375,9 @@ class ControllerApiTest extends FunctionalTest {
         assertTrue(content.contains("\"offset\""));
     }
 
-    // logsListWithFilters and logsListWithSearchFilter merged into
-    // filteredListEndpointReturnsJson above.
-
     // =====================
     // ApiSkillsController
     // =====================
-
-    // skillsList merged into collectionEndpointReturnsJsonArray (GET /api/skills).
-
-    // skillsGetNonExistentReturns404 merged into nonExistentResourceGetReturns404
-    // (GET /api/skills/nonexistent-skill-xyz).
 
     @Test
     void skillsListForAgent() {
@@ -455,9 +387,6 @@ class ControllerApiTest extends FunctionalTest {
         assertIsOk(response);
         assertContentType("application/json", response);
     }
-
-    // skillsListForNonExistentAgentReturns404 merged into
-    // nonExistentResourceGetReturns404 (GET /api/agents/999999/skills).
 
     @Test
     void skillsDeleteNonExistentReturns404() {
@@ -537,9 +466,6 @@ class ControllerApiTest extends FunctionalTest {
         assertContentType("application/json", response);
         assertTrue(getContent(response).contains("\"enabled\""));
     }
-
-    // toolsListForNonExistentAgentReturns404 merged into
-    // nonExistentResourceGetReturns404 (GET /api/agents/999999/tools).
 
     @Test
     void toolsUpdateForAgent() {
@@ -687,9 +613,6 @@ class ControllerApiTest extends FunctionalTest {
     // =====================
     // ApiConfigController — loadtest-mock reserved key guards
     // =====================
-
-    // configSaveOnLoadtestMockKeyReturns409 merged into reservedNamePostReturns409
-    // (POST /api/config with the reserved provider.loadtest-mock key).
 
     @Test
     void configDeleteOnLoadtestMockKeyReturns409() {

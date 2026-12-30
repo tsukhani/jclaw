@@ -15,10 +15,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * Functional HTTP tests for {@code POST /api/tasks} (JCLAW-294 commit 4).
- * Covers: happy paths for each Task.Type via the schedule shorthand,
- * plumbing-field round-trip, 400 validation errors, 409 duplicate-name
- * conflict on recurring tasks, and audit-event emission.
+ * Functional HTTP tests for {@code POST /api/tasks} (JCLAW-294).
  *
  * <p>Drives the controller via {@code POST(url, contentType, body)} the
  * way {@code ApiAgentsControllerTest} does; agent seed and login share
@@ -118,9 +115,6 @@ class ApiTasksControllerCreateTest extends FunctionalTest {
         assertContentMatch("\"scheduleDisplay\":\"every 30m\"", resp);
     }
 
-    // createCronSpring6Field and createCronAtShortcut merged into
-    // createWithScheduleShorthand above.
-
     @Test
     void createWithPlumbingFieldsRoundTrips() {
         var agentId = seedAgent();
@@ -214,11 +208,6 @@ class ApiTasksControllerCreateTest extends FunctionalTest {
         assertStatus(400, resp);
     }
 
-    /**
-     * Four validation rejections that share the same seedAgent + POST + 400
-     * skeleton: missing name, blank name, missing schedule, garbage schedule
-     * (the last is the @Test below).
-     */
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', value = {
             "rejectsMissingName     | {\"agentId\": %d, \"schedule\": \"now\"}",
@@ -331,7 +320,6 @@ class ApiTasksControllerCreateTest extends FunctionalTest {
     @Test
     void recurringNameAcrossDifferentAgentsIsNotAConflict() {
         var agentA = seedAgent();
-        // Seed a second agent.
         var resp = POST("/api/agents", "application/json", """
                 {"name": "task-create-agent-2", "modelProvider": "openrouter", "modelId": "gpt-4.1"}
                 """);
@@ -356,7 +344,6 @@ class ApiTasksControllerCreateTest extends FunctionalTest {
                 _ -> assertIsOk(POST("/api/tasks", "application/json", """
                         {"agentId": %d, "name": "audited-task", "schedule": "now"}
                         """.formatted(agentId))));
-        // The TASK_MGMT_CREATE event should mention the task name.
         long count = events.stream()
                 .filter(e -> e.category().equals("TASK_MGMT_CREATE") && e.message().contains("audited-task"))
                 .count();

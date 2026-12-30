@@ -12,11 +12,7 @@ import java.time.Instant;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
-/**
- * Functional HTTP tests for {@code GET /api/tasks/{id}/runs} (JCLAW-294
- * commit 7). Read-only endpoint; pagination, sort-order, empty-history,
- * and 404 paths.
- */
+/** Functional HTTP tests for the read-only {@code GET /api/tasks/{id}/runs} (JCLAW-294). */
 class ApiTasksControllerRunsTest extends FunctionalTest {
 
     @BeforeEach
@@ -91,7 +87,6 @@ class ApiTasksControllerRunsTest extends FunctionalTest {
         var resp = GET("/api/tasks/" + taskId + "/runs");
         assertIsOk(resp);
         var body = getContent(resp);
-        // Each of the three runs shows up.
         assertTrue(body.contains("run-0 output"));
         assertTrue(body.contains("run-1 output"));
         assertTrue(body.contains("run-2 output"));
@@ -156,7 +151,6 @@ class ApiTasksControllerRunsTest extends FunctionalTest {
     void exposesAuditAndPayloadFields() {
         var agent = seedAgent();
         var taskId = seedTask(agent, "payload-task");
-        // Seed one run with rich fields.
         Tx.run(() -> {
             var task = (Task) Task.findById(taskId);
             var r = new TaskRun();

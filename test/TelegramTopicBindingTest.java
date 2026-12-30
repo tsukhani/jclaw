@@ -9,14 +9,9 @@ import services.AgentService;
 import services.Tx;
 
 /**
- * JCLAW-372: unit coverage for the per-topic agent override
- * ({@link TelegramTopicBinding}) and its resolver
- * {@link TelegramBinding#resolveAgentForTopic(String, Integer)}.
- *
- * <p>The override is DORMANT (no dispatch site consults it yet), so this is
- * the only place its persistence + resolution semantics are exercised. Mirrors
- * the structure of {@code TelegramBindingTest}: seed inside a {@link Tx}, then
- * assert via a fresh {@code Tx.run} read.
+ * JCLAW-372: persistence and resolution of the per-topic agent override ({@link TelegramTopicBinding}) and
+ * its resolver {@link TelegramBinding#resolveAgentForTopic(String, Integer)}. Seeds inside a {@link Tx},
+ * then asserts through a fresh {@code Tx.run} read.
  */
 class TelegramTopicBindingTest extends UnitTest {
 

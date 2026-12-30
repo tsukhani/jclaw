@@ -15,15 +15,13 @@ import java.lang.reflect.Field;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * JCLAW-454/455/458 unit tests for the shared Slack channel lookup: {@link SlackWebApi#resolveChannel}
- * / {@code resolveChannelId} (literal-id passthrough, {@code #}-strip + lowercasing, bare-name lookup,
- * per-(token,name) caching, not-found, and the JCLAW-458 {@code missing_scope} surfacing),
- * {@link SlackWebApi#probeChannel} reachability classification,
- * {@link SlackWebApi#deliveryScopeWarning}, and the JCLAW-1018 {@code U…}→DM resolution. The
- * {@code conversations.list} lookup, scope probe and {@code conversations.open} are swapped via the
- * package-private {@code channelLister} / {@code scopeProber} / {@code dmOpener} seams (reflection),
- * mirroring {@code SlackFileUploaderTest}, so nothing hits the network. Probe/resolve tests use a
- * distinct bot token each, since {@code probeChannel}/resolution keep process-wide caches.
+ * JCLAW-454/455/458: the shared Slack channel lookup ({@link SlackWebApi#resolveChannel},
+ * {@link SlackWebApi#probeChannel}, {@link SlackWebApi#deliveryScopeWarning}), and the JCLAW-1018
+ * {@code U…}→DM resolution. The {@code conversations.list} lookup, scope probe and
+ * {@code conversations.open} are swapped via the package-private {@code channelLister} /
+ * {@code scopeProber} / {@code dmOpener} seams (reflection), mirroring {@code SlackFileUploaderTest},
+ * so nothing hits the network. Probe/resolve tests use a distinct bot token each, since
+ * {@code probeChannel}/resolution keep process-wide caches.
  */
 class SlackWebApiResolveTest extends UnitTest {
 

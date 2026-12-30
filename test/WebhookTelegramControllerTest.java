@@ -29,20 +29,9 @@ import java.util.Map;
 import java.util.stream.IntStream;
 
 /**
- * Happy-path and edge coverage for
- * {@link controllers.WebhookTelegramController} (JCLAW-313). Sister to
- * {@code WebhookControllerTest}, which owns the negative gates (unknown
- * binding, bad path secret, missing header). This file covers the cases
- * the negative file can't reach because it doesn't inject the
- * {@code x-telegram-bot-api-secret-token} header:
- *
- * <ul>
- *   <li>Valid path-secret + valid secret-token header → 200 with body
- *       parse paths (text, non-message update, malformed JSON).</li>
- *   <li>Peer-mismatch (signature passes, but {@code from.id} doesn't
- *       match the binding's user) — silent drop, 200 to keep Telegram
- *       from retrying.</li>
- * </ul>
+ * {@link controllers.WebhookTelegramController} behind the {@code x-telegram-bot-api-secret-token} header
+ * (JCLAW-313): update parsing, the peer and mention gates, and the ingress guards.
+ * {@code WebhookControllerTest} covers the unsigned gates.
  */
 class WebhookTelegramControllerTest extends FunctionalTest {
 

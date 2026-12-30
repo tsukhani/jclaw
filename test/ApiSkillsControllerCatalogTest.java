@@ -230,10 +230,8 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
     }
 
     /**
-     * A refresh with a body that carries no {@code catalog} key falls back to the
-     * default (first, static) catalog — {@code CatalogRegistry.byId(null)} — and a
-     * static catalog reports {@code refreshed=true}. The existing refresh test only
-     * covers the dynamic (refreshed=false) arm, and never the null-id fallback.
+     * A refresh with a body that carries no {@code catalog} key falls back to the default (first, static)
+     * catalog, {@code CatalogRegistry.byId(null)}, and a static catalog reports {@code refreshed=true}.
      */
     @Test
     void catalogRefreshWithoutCatalogKeyDefaultsToStaticCatalog() {

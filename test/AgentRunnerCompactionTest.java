@@ -146,7 +146,6 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
         assertTrue(callCount.get() >= 2,
                 "expected ≥2 LLM calls (summarize + chat), got " + callCount.get());
 
-        // A SessionCompaction row must exist for this conversation.
         JPA.em().clear();
         var convoId = convo.id;
         SessionCompaction latest = Tx.run(() ->
@@ -277,7 +276,6 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
         assertEquals(MessageRole.USER.value, rows.getFirst().role,
                 "the matching row must be the user input");
 
-        // Assistant reply ("Round response.") must also exist for this turn.
         List<Message> asstRows = Tx.run(() -> Message.find(
                 "conversation = ?1 AND role = ?2 AND content = ?3",
                 Conversation.findById(convoId), MessageRole.ASSISTANT.value,

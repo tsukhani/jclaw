@@ -4,12 +4,9 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
 /**
- * JCLAW-408: parity guard for the {@code fromValue} reverse-lookup that
- * replaced the hand-written switch on {@link ChannelType} and
- * {@link MessageRole}. Pins the exact prior semantics: every constant
- * round-trips through its {@code value}, {@code null} input yields
- * {@code null}, and an unrecognized string yields {@code null} (the old
- * {@code default} arm) rather than throwing.
+ * JCLAW-408: {@code fromValue} on {@link ChannelType} and {@link MessageRole}: every constant round-trips
+ * through its {@code value}, and {@code null} or an unrecognized string yields {@code null} rather than
+ * throwing.
  */
 class ValueEnumFromValueTest extends UnitTest {
 
@@ -32,7 +29,7 @@ class ValueEnumFromValueTest extends UnitTest {
     void channelTypeNullAndUnknownYieldNull() {
         assertNull(ChannelType.fromValue(null));
         assertNull(ChannelType.fromValue("discord"));
-        assertNull(ChannelType.fromValue("WEB")); // case-sensitive, as before
+        assertNull(ChannelType.fromValue("WEB")); // case-sensitive
         assertNull(ChannelType.fromValue(""));
     }
 
@@ -55,7 +52,7 @@ class ValueEnumFromValueTest extends UnitTest {
     void messageRoleNullAndUnknownYieldNull() {
         assertNull(MessageRole.fromValue(null));
         assertNull(MessageRole.fromValue("developer"));
-        assertNull(MessageRole.fromValue("USER")); // case-sensitive, as before
+        assertNull(MessageRole.fromValue("USER")); // case-sensitive
         assertNull(MessageRole.fromValue(""));
     }
 }

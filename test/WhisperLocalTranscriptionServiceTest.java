@@ -21,14 +21,8 @@ import java.util.UUID;
 
 /**
  * JCLAW-315: cover the local-transcription adapter that bridges
- * {@link services.transcription.TranscriptionService} to the static
- * {@link WhisperTranscriber} engine.
- *
- * <p>The happy path (whisper.cpp inference) needs the native lib and a
- * downloaded model; that's already covered by the integration test in
- * {@code WhisperTranscriberTest}. Here we only verify the adapter
- * layer: null guard, attachment-path resolution wiring, and the
- * fail-fast envelope when ffmpeg is missing.
+ * {@link services.transcription.TranscriptionService} to the static {@link WhisperTranscriber} engine: the
+ * null guard, and the fail-fast error when uv is missing. Inference is not run here.
  */
 class WhisperLocalTranscriptionServiceTest extends TransactionalUnitTest {
 
@@ -92,10 +86,9 @@ class WhisperLocalTranscriptionServiceTest extends TransactionalUnitTest {
     }
 
     /**
-     * Persist a minimal audio attachment row and write a placeholder byte
-     * on disk so the storage-path resolution side of the service finds
-     * something. The contents don't matter — ffmpeg-missing is asserted
-     * before any read happens.
+     * Persist a minimal audio attachment row and write a placeholder byte on disk so the storage-path
+     * resolution side of the service finds something. The contents don't matter: the service fails on the
+     * missing prerequisite before any read.
      */
     private MessageAttachment persistAudio() {
         var uuid = UUID.randomUUID().toString();

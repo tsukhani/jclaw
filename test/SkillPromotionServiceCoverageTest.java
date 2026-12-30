@@ -38,16 +38,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 
 /**
- * Supplemental coverage for {@code SkillPromotionService} — focuses on the
- * branches NOT exercised by {@code SkillPromotionServiceTest} (primitive
- * helpers) or {@code SkillAllowlistTest} (install/revoke happy paths):
- * <ul>
- *     <li>{@code validateToolRequirements} — missing tool catalog overlap.</li>
- *     <li>{@code promoteInBackground} — capability gate denials, hash-noop
- *         shortcut, downgrade refusal, malware refusal.</li>
- *     <li>{@code copyToAgentWorkspace} replace-existing path.</li>
- *     <li>{@code atomicSwap} rollback on a move failure.</li>
- * </ul>
+ * The branches of {@code SkillPromotionService} that {@code SkillPromotionServiceTest} (primitive helpers)
+ * and {@code SkillAllowlistTest} (install/revoke happy paths) do not exercise.
  *
  * <p>Each test points the global skills registry at a fresh temp dir so the
  * repo's shipped {@code skills/} folder cannot contaminate assertions. Agent
@@ -190,7 +182,6 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         var skillDir = globalSkillsDir.resolve("demo");
         writeSkillMd(skillDir, "demo", "1.0.0");
 
-        // First install
         SkillPromotionService.copyToAgentWorkspace(agent, "demo");
         var workspaceMd = AgentService.workspacePath(agent.name)
                 .resolve("skills").resolve("demo").resolve("SKILL.md");
@@ -238,7 +229,6 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         assertNotNull(payload, "must publish skill.promote_failed when capability missing");
         assertTrue(payload.contains("skill-creator capability"),
                 "error message mentions the missing capability: " + payload);
-        // Nothing should land in the global registry
         assertFalse(Files.exists(globalSkillsDir.resolve("alpha").resolve("SKILL.md")),
                 "global registry must not receive the skill when capability gate fails");
     }
@@ -297,7 +287,6 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         assertNotNull(payload, "downgrade must publish skill.promote_failed");
         assertTrue(payload.contains("older than the global version"),
                 "downgrade reason surfaced: " + payload);
-        // Global must not be replaced — verify the version is still 2.0.0
         assertEquals("2.0.0", skillVersion(Files.readString(globalAlpha.resolve("SKILL.md"))),
                 "global skill must remain at the higher version after refused downgrade");
     }
@@ -344,7 +333,6 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
     void syncAgentAllowlistMirrorsRegistry() {
         var agent = createAgent("sync-mirror");
 
-        // Seed registry rows
         for (var cmd : List.of("foo", "bar", "baz")) {
             var row = new SkillRegistryTool();
             row.skillName = "demo";
@@ -377,7 +365,6 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
                     SkillPromotionService.atomicSwap(target, staging, backup, true),
                     "moving a non-existent staging directory must throw");
 
-            // Failure path: target must still exist with original content, backup gone or restored.
             assertTrue(Files.exists(target.resolve("keep.txt")),
                     "original content must be restored from backup on swap failure");
             assertEquals("original", Files.readString(target.resolve("keep.txt")));
@@ -427,7 +414,6 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         assertNotNull(payload, "must publish skill.promoted after writeToGlobalRegistry");
         assertTrue(payload.contains("\"replaced\":false"), "first promotion is a create: " + payload);
 
-        // Global registry now contains the promoted skill.
         var globalWidget = globalSkillsDir.resolve("widget").resolve("SKILL.md");
         assertTrue(Files.exists(globalWidget),
                 "promoted skill must land in global registry");
@@ -473,7 +459,6 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         installSkillCreatorWorkspace(agent);
         SkillLoader.clearCache();
 
-        // Pre-existing global skill at 1.0.0
         var globalWidget = globalSkillsDir.resolve("widget");
         writeSkillMd(globalWidget, "widget", "1.0.0");
 
@@ -488,11 +473,9 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         assertNotNull(payload, "publishes skill.promoted on replacement");
         assertTrue(payload.contains("\"replaced\":true"), "second promotion replaces: " + payload);
 
-        // New version landed in global
         assertEquals("2.0.0", skillVersion(Files.readString(globalWidget.resolve("SKILL.md"))),
                 "global must carry the new version after replace");
 
-        // Cleanup
         SkillRegistryTool.deleteBySkill("widget");
     }
 
@@ -705,8 +688,6 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
     private List<List<Entry<String, String>>>
             invokeBuildBatchesBySize(LinkedHashMap<String, String> input, int max)
             throws Exception {
-        // JCLAW-727: the size-batching helper moved into SkillSanitizer with the
-        // rest of the LLM sanitizer pass; reflect there now.
         var m = SkillSanitizer.class.getDeclaredMethod(
                 "buildBatchesBySize", LinkedHashMap.class, int.class);
         m.setAccessible(true);

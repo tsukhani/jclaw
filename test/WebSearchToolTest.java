@@ -8,16 +8,8 @@ import services.ConfigService;
 import tools.WebSearchTool;
 
 /**
- * Verifies that WebSearchTool honors the Config DB gating contract:
- *
- * <ul>
- *   <li>A disabled provider is skipped even if its API key is set.</li>
- *   <li>An enabled-but-keyless provider is skipped during auto-selection.</li>
- *   <li>Provider selection follows the configured priority order.</li>
- * </ul>
- *
- * The tool's {@code execute()} resolves the provider <em>before</em> any HTTP
- * call, so the error-string paths can be asserted without hitting the network.
+ * WebSearchTool's Config DB gating. {@code execute()} resolves the provider <em>before</em> any HTTP call,
+ * so the error-string paths are asserted without hitting the network.
  */
 class WebSearchToolTest extends UnitTest {
 

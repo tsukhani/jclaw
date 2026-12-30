@@ -15,21 +15,9 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * JCLAW-707 branch-coverage companion for {@code ApiTasksController}. Fills the
- * decision branches the split create/update/lifecycle suites don't reach:
- * <ul>
- *   <li>{@code create}/{@code update} malformed-body {@code null} guard → 400
- *       (the {@code JsonBodyReader.readJsonBody()} parse-failure path, distinct
- *       from a well-formed body that's missing a required field).</li>
- *   <li>{@code rejectInvalidTimezone} — a non-IANA {@code timezone} → 400, and
- *       a valid IANA {@code timezone} round-tripping into the persisted task's
- *       {@code timezone} + precomputed {@code effectiveTimezone}.</li>
- *   <li>{@code nextRunAtForDisplay}'s CRON arm — a live CRON task's list row
- *       carries a recomputed future {@code nextRunAt} (not the stored value),
- *       exercised end-to-end through {@code GET /api/tasks} rather than the pure
- *       INTERVAL unit test in {@code ApiTasksControllerNextRunTest}.</li>
- * </ul>
- * Mirrors the existing task suites' AuthFixture + login + POST-seed shape.
+ * JCLAW-707 branch-coverage companion for {@code ApiTasksController}: the decision
+ * branches the split create/update/lifecycle suites don't reach. Mirrors the
+ * existing task suites' AuthFixture + login + POST-seed shape.
  */
 class ApiTasksControllerCoverageTest extends FunctionalTest {
 

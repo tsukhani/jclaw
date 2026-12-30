@@ -210,7 +210,6 @@ class MemoryStoreTest extends TransactionalUnitTest {
         var nextTwo = store.list(agentId("agent-page"), 2, 2);
         assertEquals(2, nextTwo.size());
 
-        // No overlap between the two slices.
         var firstIds = firstTwo.stream().map(MemoryStore.MemoryEntry::id).toList();
         var nextIds = nextTwo.stream().map(MemoryStore.MemoryEntry::id).toList();
         for (var id : firstIds) {

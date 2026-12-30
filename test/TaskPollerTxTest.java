@@ -7,9 +7,7 @@ import services.Tx;
 
 import java.time.Instant;
 
-/**
- * Tests that Tx.run() provides JPA transaction context on virtual threads.
- */
+/** Tests that Tx.run() provides JPA transaction context, on the test's own thread. */
 class TaskPollerTxTest extends TransactionalUnitTest {
 
     @BeforeEach
@@ -19,7 +17,6 @@ class TaskPollerTxTest extends TransactionalUnitTest {
 
     @Test
     void txRunWorksOnMainThread() {
-        // Verify Tx.run works in the test's existing JPA context
         var result = Tx.run(() -> {
             var agent = new Agent();
             agent.name = "tx-main-thread";
@@ -33,7 +30,6 @@ class TaskPollerTxTest extends TransactionalUnitTest {
 
     @Test
     void txRunCreatesAndQueriesInSameTransaction() {
-        // Verify Tx.run can create and query entities
         var agent = new Agent();
         agent.name = "tx-query-test";
         agent.modelProvider = "openrouter";
@@ -48,7 +44,6 @@ class TaskPollerTxTest extends TransactionalUnitTest {
         task.nextRunAt = Instant.now();
         task.save();
 
-        // Verify we can update the task status
         task.status = Task.Status.RUNNING;
         task.save();
 
@@ -74,7 +69,6 @@ class TaskPollerTxTest extends TransactionalUnitTest {
             task.nextRunAt = Instant.now();
             task.save();
 
-            // Nested Tx.run should reuse the existing transaction
             Tx.run(() -> {
                 task.status = Task.Status.RUNNING;
                 task.save();
@@ -100,12 +94,10 @@ class TaskPollerTxTest extends TransactionalUnitTest {
         task.nextRunAt = Instant.now();
         task.save();
 
-        // PENDING -> RUNNING
         task.status = Task.Status.RUNNING;
         task.save();
         assertEquals(Task.Status.RUNNING, ((Task) Task.findById(task.id)).status);
 
-        // RUNNING -> COMPLETED
         task.status = Task.Status.COMPLETED;
         task.save();
         assertEquals(Task.Status.COMPLETED, ((Task) Task.findById(task.id)).status);

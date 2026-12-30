@@ -28,9 +28,6 @@ import java.util.regex.Pattern;
  * FTS union) by pinning the paging window, the {@code X-Total-Count} header
  * contract, the server-side sort arms that weren't otherwise exercised, and
  * the bulk-delete request-validation 400s.
- *
- * <p>Every case asserts observable behavior over the real HTTP stack: page-row
- * counts, header values, ordering of rows in the JSON array, and status codes.
  */
 class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
 

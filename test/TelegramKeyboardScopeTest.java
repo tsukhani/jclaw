@@ -34,7 +34,7 @@ import services.Tx;
  * </ul>
  *
  * <p>Also covers the {@code public} {@link TelegramCallbackDispatcher#keyboardScopeAllows}
- * predicate directly, since the keyboard-SEND sites will consume it later.
+ * predicate directly, which the keyboard-send sites use too.
  */
 class TelegramKeyboardScopeTest extends TransactionalUnitTest {
 

@@ -124,9 +124,6 @@ class AgentRunnerDedupTest extends UnitTest {
                 "Regular markdown link must NOT suppress the inline-image prepend");
     }
 
-    // dedupsWhenLlmReembedsAsHtmlImgTag and ...WithSingleQuotes merged into
-    // dedupsWhenLlmReembedsImage above.
-
     // ==================== buildImagePrefix: prepend paths ====================
 
     @Test
@@ -252,7 +249,6 @@ class AgentRunnerDedupTest extends UnitTest {
 
     @Test
     void buildDownloadSuffixHandlesNullInputsGracefully() {
-        // Null collected list → empty suffix.
         assertEquals("", MessageDeduplicator.buildDownloadSuffix(null, "content", "web"));
         // Null content on web → treated as empty content, suffix fires.
         var suffix = MessageDeduplicator.buildDownloadSuffix(List.of(
@@ -369,7 +365,6 @@ class AgentRunnerDedupTest extends UnitTest {
 
     @Test
     void extractFilenameStripsAngleBrackets() {
-        // Direct test of the extraction helper so the contract is pinned.
         assertEquals("foo.png", MessageDeduplicator.extractFilename("<foo.png>"));
         assertEquals("foo.png", MessageDeduplicator.extractFilename("</path/to/foo.png>"));
         assertEquals("foo.png", MessageDeduplicator.extractFilename("foo.png"));

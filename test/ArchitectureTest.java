@@ -178,11 +178,8 @@ class ArchitectureTest extends UnitTest {
      * wire-format contract — {@code serializeNulls()}, the ISO-8601 {@code Instant} adapter,
      * and the deliberate HTML-escape setting (JCLAW-686/730). Purpose-built {@code GsonBuilder}
      * instances (e.g. the pretty-printer, the compact serializer) are legitimate and not
-     * matched here; only the bare no-arg constructor is.
-     *
-     * <p>This rule is fully strict — the wave-5 remediation migrated the last three
-     * offenders ({@code DiarizeAudioTool}, {@code AcpHarnessProbe}, {@code VideoInterpretationClient})
-     * to {@code GsonHolder.GSON}, so any bare {@code new Gson()} anywhere but the holder now fails.
+     * matched here; only the bare no-arg constructor is, and any bare {@code new Gson()}
+     * anywhere but the holder fails.
      */
     @Test
     void defaultGsonConstructionGoesThroughGsonHolder() {
@@ -247,10 +244,8 @@ class ArchitectureTest extends UnitTest {
      * {@code LuceneIndexer} is the one search class invoked <em>from</em> JPA lifecycle
      * callbacks — every indexed entity calls it from {@code @PostPersist}/{@code @PostUpdate}/
      * {@code @PostRemove}. A dependency back into {@code models} therefore closes a write-path
-     * loop: an entity hook calls the indexer, which reads another entity. The last such edge was
-     * a pre-JCLAW-304 convenience overload, {@code upsert(TaskRunMessage)}, with a single call
-     * site; inlining it to the explicit {@code upsert(Scope, long, String)} form removed the
-     * import. This rule keeps it removed — the indexer takes scope + id + text, never an entity.
+     * loop: an entity hook calls the indexer, which reads another entity. The indexer takes
+     * scope + id + text, never an entity.
      *
      * <p>Deliberately scoped to this one class rather than the whole {@code services.search}
      * package: the search <em>repositories</em> ({@code DirectLuceneMessageSearchRepository},

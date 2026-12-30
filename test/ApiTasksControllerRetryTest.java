@@ -22,17 +22,7 @@ import java.util.regex.Pattern;
 /**
  * JCLAW-258 functional tests for {@code POST /api/tasks/{id}/retry} —
  * the AC change that extends acceptance from FAILED-only to FAILED-or-LOST.
- *
- * <p>A recording stub stands in for db-scheduler. We verify:
- * <ul>
- *   <li>Retry on a LOST Task transitions to PENDING (the recovery
- *       intent) and resets retryCount/lastError just like FAILED.</li>
- *   <li>Retry on a LOST Task removes the stale {@code scheduled_tasks}
- *       row (operator pre-emption of db-scheduler's auto-recovery).</li>
- *   <li>Retry fires a recurring task at once, not at its next cron time.</li>
- *   <li>Retry continues to work on FAILED (no regression).</li>
- *   <li>Retry on a non-retryable status returns 400.</li>
- * </ul>
+ * A recording stub stands in for db-scheduler.
  */
 class ApiTasksControllerRetryTest extends FunctionalTest {
 

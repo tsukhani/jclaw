@@ -69,7 +69,6 @@ class ApiTasksControllerCancelRunTest extends FunctionalTest {
         return m.group(1);
     }
 
-    /** Seed one TaskRun with the given status and return its id. */
     private static Long seedRun(Long taskId, TaskRun.Status status) {
         return Tx.run(() -> {
             var task = (Task) Task.findById(taskId);

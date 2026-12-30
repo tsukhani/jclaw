@@ -23,15 +23,9 @@ import java.io.IOException;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * JCLAW-235 coverage for the {@code generate_video} tool and its placeholder linkage:
- *
- * <ul>
- *   <li>Unconfigured → a typed text error, no job submitted (no throw).</li>
- *   <li>Configured → submits an async job (RUNNING) and carries a {@link ToolRegistry.VideoJobRef} on
- *       the result; the model-visible text is an async confirmation.</li>
- *   <li>{@link ConversationSink#appendVideoPlaceholder} creates a zero-byte VIDEO placeholder linked to
- *       the job on the assistant turn — the integration the tool-call commit path relies on.</li>
- * </ul>
+ * JCLAW-235: the {@code generate_video} tool, and the placeholder that
+ * {@link ConversationSink#appendVideoPlaceholder} links to its job, which the tool-call commit path
+ * relies on.
  */
 class GenerateVideoToolTest extends TransactionalUnitTest {
 

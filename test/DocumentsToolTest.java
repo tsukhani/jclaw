@@ -36,9 +36,9 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * Covers the collision-avoidance helpers used by {@link DocumentsTool#writeDocument}.
- * Exercises the pure path logic against a real tmp dir — no Agent, workspace, or
- * DocumentWriter plumbing needed. Rendering is covered in DocumentWriterTest.
+ * {@link DocumentsTool}: the collision-avoidance path helpers behind {@link DocumentsTool#writeDocument},
+ * {@code readDocument}'s OCR handling and the {@code execute} actions, against a real tmp dir.
+ * Rendering is covered in DocumentWriterTest.
  */
 class DocumentsToolTest extends TransactionalUnitTest {
 

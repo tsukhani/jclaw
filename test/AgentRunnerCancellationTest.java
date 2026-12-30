@@ -11,31 +11,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 
 /**
- * Characterization tests for {@link CancellationManager}'s checkpoint
- * contract — the JCLAW-299 Phase 2 home for the cancellation primitives
- * that used to live in {@link AgentRunner}.
- *
- * <p>The streaming code path checks {@code AtomicBoolean isCancelled} at
- * safe boundaries (between LLM rounds, between tool calls, at the top of
- * queue-drain) via the package-private {@code checkCancelled} helper.
- * When the flag is set, the helper:
- * <ul>
- *   <li>logs the cancellation to event_log,</li>
- *   <li>invokes the {@code onCancel} Runnable on the supplied callbacks
- *       (so transports like Telegram can quiesce typing heartbeats), and</li>
- *   <li>returns {@code true} so the caller can short-circuit.</li>
- * </ul>
- *
- * <p>These tests pin the helper's contract via reflection — same pattern
- * {@code StreamingToolRoundTest} uses for {@code cancelledReturn}. The
- * extraction commit moved the methods but must preserve this contract,
- * which is what these tests verify.
- *
- * <p>Integration-level mid-stream cancellation (SSE token cadence with the
- * flag flipping between tokens) lives in a sibling characterization test
- * that requires an SSE-emitting mock LLM and is added in a separate
- * Phase 1 commit; this unit test covers the boolean / callback contract
- * the integration test then composes with.
+ * JCLAW-299: the contract of {@link CancellationManager}'s checkpoint, {@code checkCancelled}, which the
+ * streaming path calls at safe boundaries (between LLM rounds, between tool calls, at the top of
+ * queue-drain). When the flag is set it logs the cancellation to event_log, invokes the callbacks'
+ * {@code onCancel} Runnable (so transports like Telegram can quiesce typing heartbeats) and returns
+ * {@code true}. Called via reflection, as {@code StreamingToolRoundTest} does for {@code cancelledReturn}.
+ * Mid-stream SSE cancellation is not covered here.
  */
 class AgentRunnerCancellationTest extends TransactionalUnitTest {
 

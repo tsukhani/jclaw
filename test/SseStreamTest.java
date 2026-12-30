@@ -68,7 +68,6 @@ class SseStreamTest extends TransactionalUnitTest {
         // Simulate onError callback that throws (client disconnected during error write)
         Thread.ofVirtual().uncaughtExceptionHandler((_, _) -> {}).start(() -> {
             try {
-                // Simulate error handling that itself fails
                 throw new RuntimeException("writeChunk failed in onError");
             } finally {
                 latch.countDown();
@@ -115,7 +114,6 @@ class SseStreamTest extends TransactionalUnitTest {
 
     @Test
     void conversationCreatedBeforeStreaming() {
-        // Verify conversation can be created and user message appended in one transaction
         var convo = ConversationService.create(agent, "web", "test-user");
         assertNotNull(convo);
         assertNotNull(convo.id);

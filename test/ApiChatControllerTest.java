@@ -191,9 +191,6 @@ class ApiChatControllerTest extends FunctionalTest {
         assertEquals(expectedStatus, response.status.intValue());
     }
 
-    // sendReturns404ForUnknownAgent merged into chatBodyRejection
-    // (POST /api/chat/send with agentId 999999 → 404).
-
     @Test
     void sendReturns404ForUnknownConversationId() {
         // When the caller pins an explicit conversationId that doesn't exist,
@@ -357,12 +354,6 @@ class ApiChatControllerTest extends FunctionalTest {
     // POST /api/chat/stream — slash command path only
     // =====================
 
-    // streamRejectsEmptyBody merged into emptyBodyReturns400
-    // (POST /api/chat/stream with "{}" → 400).
-
-    // streamReturns404ForUnknownAgent merged into chatBodyRejection
-    // (POST /api/chat/stream with agentId 999999 → 404).
-
     @Test
     void streamSlashCommandEmitsSseFrames() {
         // Slash commands short-circuit before runStreaming is invoked, so this
@@ -378,7 +369,6 @@ class ApiChatControllerTest extends FunctionalTest {
                 """.formatted(id);
         var response = POST("/api/chat/stream", "application/json", body);
         assertIsOk(response);
-        // SSE content type expected on streaming responses.
         var ct = response.contentType;
         assertTrue(ct != null && ct.startsWith("text/event-stream"),
                 "expected text/event-stream content-type, got: " + ct);
@@ -392,9 +382,6 @@ class ApiChatControllerTest extends FunctionalTest {
     // =====================
     // POST /api/chat/upload — multipart attachment intake
     // =====================
-
-    // uploadRejectsMissingAgentId merged into emptyBodyReturns400
-    // (POST /api/chat/upload with "{}" → 400, the missing-agentId branch).
 
     @Test
     void uploadReturns404ForUnknownAgent() {
@@ -830,19 +817,11 @@ class ApiChatControllerTest extends FunctionalTest {
                 var params = new HashMap<String, String>();
                 params.put("agentId", id);
                 var files = new HashMap<String, File>();
-                // Play's multipart binding picks one file per param name; the
-                // controller's check on `files.length > maxFiles` only fires
-                // when Play actually binds an array. The three-file payload
-                // below hits that path because each file in `files` map ends
-                // up in the controller's @Upload[] arg.
+                // Play 1.x binds an array from one parameter name repeated, which FunctionalTest cannot send,
+                // so this may exercise only the single-file case.
                 files.put("files", f1);
                 files.put("files2", f2);
                 files.put("files3", f3);
-                // Note: Play 1.x's binding requires identical param name for
-                // array binding. Use the array-friendly variant by submitting
-                // the same key three times via a list; FunctionalTest doesn't
-                // expose that, so this test focuses on the single-file case
-                // remaining valid. Skip if Play binds only one file.
                 var response = POST("/api/chat/upload", params, files);
                 // Either too-many (400) or one-file accepted (200) depending
                 // on Play's multipart binding semantics. The strict assertion
@@ -877,9 +856,7 @@ class ApiChatControllerTest extends FunctionalTest {
             var files = new HashMap<String, File>();
             files.put("files", f);
             var response = POST("/api/chat/upload", params, files);
-            // sanitizeFilename strips leading dots and "..." becomes ""
-            // → error(400, "Invalid filename: ..."). On some platforms the
-            // multipart layer may already reject before sanitize runs.
+            // On some platforms the multipart layer may already reject before sanitize runs.
             assertEquals(400, response.status.intValue(),
                     "dot-only filename must be rejected: " + getContent(response));
         } finally {
@@ -889,9 +866,8 @@ class ApiChatControllerTest extends FunctionalTest {
 
     @Test
     void uploadAcceptsMultipleAttachmentsAsArray() throws Exception {
-        // JCLAW-25: multipart upload supports >1 file in one call when
-        // Play binds the same param to an array. Verifies the for-loop
-        // body in uploadChatFiles fires more than once.
+        // JCLAW-25: uploadChatFiles takes its files as an array. FunctionalTest cannot send one name twice,
+        // so only one file goes here.
         login();
         var id = createAgent("upload-multi");
         var f = makeTempFile("multi.txt", 32);
@@ -953,11 +929,7 @@ class ApiChatControllerTest extends FunctionalTest {
             var params = new HashMap<String, String>();
             params.put("agentId", id);
             var files = new HashMap<String, File>();
-            // Use a regular file but with a traversal-looking original name
-            // — the controller reads upload.getFileName() which in this
-            // FunctionalTest harness reflects the actual file name. The
-            // sanitize path is exercised indirectly via the other
-            // sanitize tests already in this file.
+            // FunctionalTest sends the file's own name, so no traversal name reaches the controller here.
             files.put("files", f);
             var response = POST("/api/chat/upload", params, files);
             assertIsOk(response);

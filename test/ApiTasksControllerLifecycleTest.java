@@ -13,11 +13,7 @@ import services.Tx;
 import java.util.regex.Pattern;
 
 /**
- * Functional HTTP tests for the lifecycle endpoints:
- *   POST /api/tasks/{id}/cancel
- *   POST /api/tasks/{id}/pause
- *   POST /api/tasks/{id}/resume
- *   POST /api/tasks/{id}/run
+ * Functional HTTP tests for the task lifecycle endpoints under {@code /api/tasks/{id}}.
  * Mirrors the {@code ApiTasksControllerUpdateTest} setup pattern.
  */
 class ApiTasksControllerLifecycleTest extends FunctionalTest {
@@ -63,10 +59,6 @@ class ApiTasksControllerLifecycleTest extends FunctionalTest {
         return m.group(1);
     }
 
-    /**
-     * Every lifecycle action (cancel/pause/resume/run) returns 404 when the
-     * task id doesn't exist. Single matrix covers all four endpoints.
-     */
     @ParameterizedTest(name = "{0}Returns404ForUnknownTask")
     @ValueSource(strings = {"cancel", "pause", "resume", "run", "reenable"})
     void lifecycleActionReturns404ForUnknownTask(String action) {
@@ -74,12 +66,6 @@ class ApiTasksControllerLifecycleTest extends FunctionalTest {
         assertEquals(404, resp.status.intValue());
     }
 
-    /**
-     * Cancel, pause, and resume all reject with 400 when invoked on a task
-     * that's already in a terminal state (CANCELLED). The setup pattern
-     * (seed agent + task + initial cancel) and the assertion shape are
-     * identical across the three.
-     */
     @ParameterizedTest(name = "{0}RejectsNonPendingTaskWith400")
     @ValueSource(strings = {"cancel", "pause", "resume"})
     void lifecycleActionRejectsNonPendingTaskWith400(String action) {

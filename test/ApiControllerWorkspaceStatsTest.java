@@ -42,9 +42,8 @@ class ApiControllerWorkspaceStatsTest extends FunctionalTest {
         var response = GET("/api/workspace/stats");
         assertIsOk(response);
         var json = JsonParser.parseString(getContent(response)).getAsJsonObject();
-        // The repo's workspace/ root exists and carries agent files, so the
-        // walk must produce a real positive total — not the -1 failure marker
-        // and not a hardcoded 0.
+        // The test run's workspace root holds agent files, so the walk must produce a real positive
+        // total, not the -1 failure marker and not a hardcoded 0.
         assertTrue(json.get("bytes").getAsLong() > 0,
                 "workspace/ exists with content, so bytes must be positive: " + json);
         // Whether a recount is running depends on what earlier tests did to the shared gauge;

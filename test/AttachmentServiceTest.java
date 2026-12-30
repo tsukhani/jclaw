@@ -27,11 +27,8 @@ import java.util.UUID;
  * JCLAW-315: cover the attachment lifecycle helpers — staging → finalize,
  * base64/data-URL encode, and discarding a dropped request's staged files.
  *
- * <p>Note on AC drift: the JCLAW-315 ticket mentions {@code persistFromUrl}
- * and SSRF protection, but the current {@link AttachmentService} surface
- * is the staging-finalize flow (driven by {@code ApiChatController.uploadChatFiles}).
- * There is no remote-URL ingestion path, so the SSRF / disk-full / MIME
- * mismatch ACs are inapplicable as written; see the test report.
+ * <p>{@link AttachmentService} has no remote-URL ingestion path, so the ticket's
+ * {@code persistFromUrl}, SSRF, disk-full and MIME mismatch ACs are not covered.
  */
 class AttachmentServiceTest extends TransactionalUnitTest {
 
@@ -405,9 +402,7 @@ class AttachmentServiceTest extends TransactionalUnitTest {
                 """.getBytes();
     }
 
-    /** Minimal MP3: an MPEG-1 Layer 3 frame header is enough for Tika to
-     *  sniff. We include a single bare frame header — Tika's content-type
-     *  detection looks at the first few bytes. */
+    /** Minimal MP3 for Tika to sniff: an ID3v2 header followed by one MPEG-1 Layer 3 frame header. */
     private static byte[] mp3Bytes() {
         // ID3v2 header → audio/mpeg sniff
         var out = new byte[128];

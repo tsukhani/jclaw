@@ -104,10 +104,8 @@ class SubagentSlashCommandsTest extends TransactionalUnitTest {
         assertTrue(text.contains("#" + completed.id), "terminal run id present: " + text);
         assertTrue(text.contains("RUNNING"), "RUNNING status word present: " + text);
         assertTrue(text.contains("COMPLETED"), "COMPLETED status word present: " + text);
-        // RUNNING should sort before COMPLETED.
         assertTrue(text.indexOf("RUNNING") < text.indexOf("COMPLETED"),
                 "RUNNING must list before terminal rows: " + text);
-        // Stray run from other conversation must not appear by id.
         assertFalse(text.contains("u-other"),
                 "list must not mention other-conversation rows: " + text);
     }
@@ -200,7 +198,6 @@ class SubagentSlashCommandsTest extends TransactionalUnitTest {
                 "heading: " + text);
         assertTrue(text.contains("SUBAGENT_SPAWN"), "spawn event: " + text);
         assertTrue(text.contains("SUBAGENT_COMPLETE"), "complete event: " + text);
-        // Unrelated id 9999 must not appear in the output.
         assertFalse(text.contains("9999"),
                 "log must filter out events from other run ids, got: " + text);
     }
@@ -233,7 +230,6 @@ class SubagentSlashCommandsTest extends TransactionalUnitTest {
         var fut = new CompletableFuture<Void>();
         SubagentRegistry.register(run.id, fut);
 
-        // Sanity: registry observes the entry as active and not yet canceled.
         assertTrue(SubagentRegistry.isActive(run.id),
                 "register must place the entry in the active map");
         assertFalse(SubagentRegistry.isCancelled(run.id),
@@ -245,7 +241,6 @@ class SubagentSlashCommandsTest extends TransactionalUnitTest {
         var text = holder[0];
         assertTrue(text.contains("killed"), "kill confirmation: " + text);
 
-        // Audit row flipped to KILLED with our reason recorded.
         JPA.em().clear();
         var fresh = (SubagentRun) SubagentRun.findById(run.id);
         assertEquals(SubagentRun.Status.KILLED, fresh.status,
@@ -255,7 +250,6 @@ class SubagentSlashCommandsTest extends TransactionalUnitTest {
         assertTrue(fresh.outcome.contains("Killed by operator"),
                 "outcome includes operator marker: " + fresh.outcome);
 
-        // SUBAGENT_KILL event emitted.
         var killEvents = events.stream()
                 .filter(e -> EventLogger.SUBAGENT_KILL.equals(e.category())).toList();
         assertEquals(1, killEvents.size(),
@@ -287,7 +281,6 @@ class SubagentSlashCommandsTest extends TransactionalUnitTest {
         assertEquals(SubagentRun.Status.COMPLETED, fresh.status,
                 "kill on terminal run must not flip status");
 
-        // No SUBAGENT_KILL event for the no-op.
         var killEvents = events.stream()
                 .filter(e -> EventLogger.SUBAGENT_KILL.equals(e.category())).toList();
         assertTrue(killEvents.isEmpty(),
@@ -345,7 +338,6 @@ class SubagentSlashCommandsTest extends TransactionalUnitTest {
         assertTrue(text.contains("what is 2+2?"), "content present: " + text);
         assertTrue(text.contains("assistant: 4"), "assistant reply present: " + text);
         assertTrue(text.contains("thanks"), "third message present: " + text);
-        // Chronological order — user before assistant before thanks.
         assertTrue(text.indexOf("what is 2+2?") < text.indexOf("assistant: 4"),
                 "messages must appear in chronological order: " + text);
         assertTrue(text.indexOf("assistant: 4") < text.indexOf("thanks"),

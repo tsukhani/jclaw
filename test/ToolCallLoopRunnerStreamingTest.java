@@ -53,19 +53,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
- * Streaming-loop + audio-retry branch coverage for
- * {@link agents.ToolCallLoopRunner} (JCLAW-307).
- *
- * <p>{@code ToolCallLoopRunnerEdgeCasesTest} already covers the
- * synchronous {@code callWithToolLoop} happy and error paths via the
- * full {@link AgentRunner#run} pipeline. This sibling targets the two
- * remaining uncovered blocks: the sync audio-retry path (JCLAW-165)
- * via direct reflective invocation of {@code callWithToolLoop} with a
- * synthetic {@code audioBearers} list, and
- * {@code handleToolCallsStreaming} via direct reflective invocation
- * against a real {@link OpenAiProvider} pointed at a
- * {@link MockWebServer}. The JCLAW-300 streaming-failover edge stays
- * out of scope here.
+ * {@link agents.ToolCallLoopRunner} (JCLAW-307): the sync audio-retry path (JCLAW-165) and
+ * {@code handleToolCallsStreaming}, each invoked by reflection, the latter with a real
+ * {@link OpenAiProvider} against a {@link MockWebServer}. {@code ToolCallLoopRunnerEdgeCasesTest} covers
+ * the synchronous paths through {@link AgentRunner#run}. The JCLAW-300 streaming-failover edge is out of
+ * scope here.
  */
 class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
 
@@ -103,7 +95,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         SubagentRegistry.clear();
     }
 
-    // Sync loop: audio-format rejection retry then success.
     @Test
     void audioFormatRejectionRetriesAndSucceeds() throws Exception {
         var callCount = new AtomicInteger(0);
@@ -180,7 +171,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         assertTrue(bodies.get(1).contains("Write the full answer now"), "the retry carries the answer nudge");
     }
 
-    // Sync loop: audio-format rejection but no transcript available.
     @Test
     void audioFormatRejectionWithoutTranscriptReturnsErrorEnvelope() throws Exception {
         var callCount = new AtomicInteger(0);
@@ -217,7 +207,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
                 "Loop must NOT retry when no transcript is available");
     }
 
-    // Sync loop: non-audio-format LLM exception with audio bearers present.
     @Test
     void nonAudioFormatLlmExceptionWithAudioBearersLogsErrorAndReturnsEnvelope() throws Exception {
         startSyncLlmServer(exchange -> {
@@ -391,7 +380,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         }
     }
 
-    // Streaming: a continuation cut off mid-tool-call, then cut off again after the one resend.
     @Test
     void aStreamedContinuationCutOffTwiceEndsWithTheTruncationHint() throws Exception {
         streamingServer = new MockWebServer();
@@ -443,7 +431,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         assertTrue(resend.contains("Split its content across smaller calls"), "the resend carries the note");
     }
 
-    // Streaming: empty continuation + retry with nudge returns content.
     @Test
     void streamingEmptyContinuationRetriesWithNudgeAndReturnsContent() throws Exception {
         streamingServer = new MockWebServer();
@@ -489,9 +476,8 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
                 "Empty continuation must trigger exactly one retry");
     }
 
-    // Streaming: empty continuation + empty retry emits diagnostic fallback.
-    // JCLAW-1199: an empty continuation whose reasoning was cut mid-thought. Retry one
-    // repeats the nudge with reasoning off; the model then answers as content.
+    // JCLAW-1199: an empty continuation whose reasoning was cut mid-thought. Retry one repeats the
+    // nudge with reasoning off; the model then answers as content.
     @Test
     void streamingEmptyContinuationRetriesWithReasoningOffAndReturnsThatContent() throws Exception {
         streamingServer = new MockWebServer();

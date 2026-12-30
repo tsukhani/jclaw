@@ -100,7 +100,7 @@ class AgentRouterTest extends TransactionalUnitTest {
     @Test
     void disabledAgentInChannelTierFallsThroughToMain() {
         // Channel-tier binding points at a disabled agent; router should
-        // skip it and fall back to main. This guard is at AgentRouter:35.
+        // skip it and fall back to main.
         var channelAgent = createAgent("channel-agent");
         channelAgent.enabled = false;
         channelAgent.save();
@@ -116,8 +116,8 @@ class AgentRouterTest extends TransactionalUnitTest {
     @Test
     void disabledMainAgentReturnsNull() {
         // Main agent exists but is disabled; no other route available.
-        // Guards AgentRouter:41 — without this check a disabled main would
-        // still match and deliver messages to a shut-off agent.
+        // Without the enabled check a disabled main would still match
+        // and deliver messages to a shut-off agent.
         var main = createAgent("main");
         main.enabled = false;
         main.save();

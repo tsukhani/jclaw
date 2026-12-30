@@ -11,10 +11,9 @@ import services.ConfigService;
 import services.videogen.ReplicateVideoModelCatalog;
 
 /**
- * JCLAW-236 coverage for the Replicate text-to-video model discovery used by the Settings model
- * dropdown. Exercises {@link ReplicateVideoModelCatalog#fetch()} (the uncached, client-injectable
- * path) against a mocked {@code GET /v1/collections/text-to-video}: parses owner/name slugs, skips
- * malformed entries, and degrades to an empty list on a missing key or an HTTP error.
+ * JCLAW-236: Replicate text-to-video model discovery for the Settings dropdown, through the uncached,
+ * client-injectable {@link ReplicateVideoModelCatalog#fetch()} against a mocked
+ * {@code GET /v1/collections/text-to-video}.
  */
 class ReplicateVideoModelCatalogTest extends UnitTest {
 

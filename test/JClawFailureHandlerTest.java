@@ -21,27 +21,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 /**
- * Coverage for {@link JClawFailureHandler#decide}. Drives the retry
- * policy directly without an {@link
- * com.github.kagkarlsson.scheduler.task.ExecutionOperations} stub —
- * the integration shell ({@code onFailure}) is a one-line translator
- * from the {@link Decision} record into the scheduler call.
- *
- * <p>What's pinned here:
- * <ul>
- *   <li>Transient + retry budget left → {@code Reschedule}; Task
- *       row gains a bumped retryCount, refreshed lastError, and
- *       nextRunAt set to backoff-future-time.</li>
- *   <li>Permanent error → {@code Fail}; Task row goes to FAILED
- *       regardless of retry budget.</li>
- *   <li>Transient but retries exhausted → {@code Fail}; Task goes
- *       to FAILED with the transient error message preserved.</li>
- *   <li>Backoff schedule positions 0–4 map to 30s / 60s / 5m / 15m
- *       / 1h.</li>
- *   <li>{@code Task.maxRetries} caps the budget shorter than the
- *       full {@link JClawFailureHandler#BACKOFF_SECONDS} array
- *       when operators set it that way.</li>
- * </ul>
+ * Coverage for {@link JClawFailureHandler#decide}. Drives the retry policy directly without an {@link
+ * com.github.kagkarlsson.scheduler.task.ExecutionOperations} stub, as the integration shell
+ * ({@code onFailure}) is a one-line translator from the {@link Decision} record into the scheduler call.
  */
 class JClawFailureHandlerTest extends TransactionalUnitTest {
 
@@ -70,7 +52,6 @@ class JClawFailureHandlerTest extends TransactionalUnitTest {
                 && r.nextRunAt().isBefore(after.plusSeconds(31)),
                 "first retry should be ~30s out, got " + r.nextRunAt());
 
-        // Task row reflects the new state.
         var fresh = (Task) Tx.run(() -> Task.findById(task.id));
         assertEquals(1, fresh.retryCount);
         assertEquals(Task.Status.PENDING, fresh.status, "row stays PENDING on retry");
@@ -81,8 +62,6 @@ class JClawFailureHandlerTest extends TransactionalUnitTest {
 
     @Test
     void backoffSchedulePositions() {
-        // Walk through positions 0..4 and verify the spec's
-        // 30s / 60s / 5m / 15m / 1h schedule.
         long[] expected = {30, 60, 5 * 60, 15 * 60, 60 * 60};
         IntStream.range(0, expected.length).forEach(i -> {
             var task = persistTask(agent, i, 10);

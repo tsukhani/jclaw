@@ -75,7 +75,6 @@ class ScannerTest extends UnitTest {
     @AfterEach
     void teardown() {
         server.stop(0);
-        // Clear any scanner.* keys we may have set so the next test starts fresh.
         for (var k : new String[] {
                 "scanner.virustotal.url", "scanner.virustotal.apiKey", "scanner.virustotal.enabled", "scanner.virustotal.timeoutMs",
                 "scanner.metadefender.url", "scanner.metadefender.apiKey", "scanner.metadefender.enabled", "scanner.metadefender.timeoutMs",
@@ -287,13 +286,11 @@ class ScannerTest extends UnitTest {
                 """);
         var v = new VirusTotalScanner().lookup(SHA);
         assertTrue(v.malicious());
-        // "engine: threat" format on a malicious, non-blank engine.
         assertTrue(v.reason().contains("ESET: Win32/Foo"),
                 "reason must use 'engine: threat' format; got: " + v.reason());
         // Cap: exactly three labels are joined after the prefix's em-dash.
         var labels = v.reason().substring(v.reason().indexOf("— ") + 2).split(", ");
         assertEquals(3, labels.length, "labels must cap at 3; got: " + v.reason());
-        // Category gate + blank/null result are skipped — never named.
         assertFalse(v.reason().contains("Clean1"), "non-malicious engine must be skipped");
         assertFalse(v.reason().contains("Blank1"), "blank result must be skipped");
         assertFalse(v.reason().contains("Null1"), "null result must be skipped");

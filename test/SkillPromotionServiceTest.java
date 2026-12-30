@@ -80,7 +80,6 @@ class SkillPromotionServiceTest extends UnitTest {
         assertTrue(result.contains("[CREDENTIAL]"));
         assertFalse(result.contains("sk-secret-123"));
         assertFalse(result.contains("https://api.example.com"));
-        // Keys should still be present
         assertTrue(result.contains("apiKey"));
         assertTrue(result.contains("baseUrl"));
     }
@@ -140,7 +139,6 @@ class SkillPromotionServiceTest extends UnitTest {
 
         assertTrue(Files.exists(target.resolve("new.txt")));
         assertFalse(Files.exists(target.resolve("old.txt")));
-        // Backup should have been cleaned up
         assertFalse(Files.exists(backup));
     }
 

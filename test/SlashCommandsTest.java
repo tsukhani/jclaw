@@ -66,12 +66,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
     }
 
     /**
-     * Seed a minimal provider config so {@link llm.ProviderRegistry} returns
-     * a provider with one model when queried. Used by the {@code /model} and
-     * {@code /usage} tests that need {@code resolveModel} to return non-empty.
-     * The {@code modelId} parameter is retained for test-call-site clarity
-     * (it labels which model the JSON represents) even though the JSON itself
-     * already carries the id field.
+     * Seed a minimal provider config so {@link llm.ProviderRegistry} returns a provider with one model
+     * when queried, for the {@code /model} and {@code /usage} tests that need {@code resolveModel} to
+     * return non-empty.
      */
     @SuppressWarnings("java:S1172") // modelId is a documentation parameter at call sites
     private static void seedProvider(String provider, String modelJson) {
@@ -178,7 +175,6 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertEquals(Commands.Command.COMPACT, result.command());
         assertEquals("> Nothing to compact\n\nThis conversation doesn't have enough earlier messages to summarize yet.",
                 result.responseText());
-        // No SessionCompaction row should be written.
         assertEquals(0L, SessionCompaction.count());
     }
 
@@ -261,13 +257,11 @@ class SlashCommandsTest extends TransactionalUnitTest {
                 "/new must create a fresh Conversation row, not reuse the current one");
         assertEquals(Commands.NEW_TEXT, result.responseText());
 
-        // The new conversation has exactly the canned assistant message.
         var msgs = ConversationService.loadRecentMessages(result.conversation());
         assertEquals(1, msgs.size());
         assertEquals("assistant", msgs.getFirst().role);
         assertEquals(Commands.NEW_TEXT, msgs.getFirst().content);
 
-        // The existing conversation is untouched.
         var existingMsgs = ConversationService.loadRecentMessages(existing);
         assertEquals(1, existingMsgs.size());
         assertEquals("earlier message", existingMsgs.getFirst().content);
@@ -749,7 +743,6 @@ class SlashCommandsTest extends TransactionalUnitTest {
         var result = Commands.handle("/model ollama-cloud/kimi-k2",
                 agent, "web", "admin", convo).orElseThrow();
 
-        // Reload from DB to confirm the override landed.
         var reloaded = ConversationService.findById(convo.id);
         assertEquals("ollama-cloud", reloaded.modelProviderOverride);
         assertEquals("kimi-k2", reloaded.modelIdOverride);
@@ -853,7 +846,6 @@ class SlashCommandsTest extends TransactionalUnitTest {
         seedProvider("ollama-cloud",
                 "{\"id\":\"kimi-k2\",\"contextWindow\":200000}");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
-        // First set an override.
         Commands.handle("/model ollama-cloud/kimi-k2", agent, "web", "admin", convo);
 
         var result = Commands.handle("/model reset",
@@ -1720,9 +1712,6 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void usageRendersTokenCountsForConversationWithAssistantUsage() {
-        // Happy path: create a conversation, append an assistant message
-        // with usageJson carrying real token counts, then run /usage. The
-        // response must surface the input/output token lines.
         var conv = ConversationService.findOrCreate(agent, "web", "admin");
         Tx.run(() -> {
             ConversationService.appendUserMessage(conv, "hi");
@@ -1781,7 +1770,6 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // a helpful "no override; agent default X/Y remains in effect"
         // message.
         var conv = ConversationService.findOrCreate(agent, "web", "admin");
-        // No override set — fresh conversation.
         var result = Commands.handle("/model reset", agent, "web", "admin", conv);
         assertTrue(result.isPresent());
         var text = result.orElseThrow().responseText();
@@ -2020,19 +2008,16 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void formatTokenCapacityFormatsRoundMillions() throws Exception {
-        // Even-million path: 2_000_000 → "2M".
         assertEquals("2M", formatTokenCapacity(2_000_000));
     }
 
     @Test
     void formatTokenCapacityFormatsFractionalMillions() throws Exception {
-        // Non-even-million path: 1_500_000 → "1.5M".
         assertEquals("1.5M", formatTokenCapacity(1_500_000));
     }
 
     @Test
     void formatTokenCapacityFormatsKilo() throws Exception {
-        // Sub-million ≥ 1K → integer-divide K rendering.
         assertEquals("128K", formatTokenCapacity(128_000));
     }
 

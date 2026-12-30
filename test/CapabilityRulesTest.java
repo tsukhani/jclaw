@@ -848,10 +848,8 @@ class CapabilityRulesTest extends UnitTest {
      * if ArchUnit stopped feeding {@code getTargetOwner().getName()} and {@code getTarget().getName()}
      * the way this predicate reads them, the seam rule would match nothing and this fails instead.
      *
-     * <p>Deliberately not over the compiled test tree, which is where the real callers are: measured
-     * 2026-09-23, {@code playAutotest}, the runner then, did not refresh {@code build/classes/java/test} and pre-push
-     * runs {@code compileJava} alone, so that tree is stale, empty or absent exactly when it would
-     * have to carry a seam this commit adds.
+     * <p>Not over the compiled test tree, where the real callers are: when this was written (2026-09-23) neither
+     * the test runner nor pre-push compiled that tree, so it could be stale, empty or absent. Both compile it now.
      */
     @Test
     void theTestSeamPredicateStillMatches() {

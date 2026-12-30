@@ -7,10 +7,6 @@ import play.test.UnitTest;
 import java.nio.file.Path;
 import java.util.List;
 
-/**
- * Tests for SkillVersionManager: semver parsing, comparison, patch bumping,
- * frontmatter splitting, and content-diff-ignoring-version logic.
- */
 class SkillVersionManagerTest extends UnitTest {
 
     // --- parseVersion ---

@@ -18,19 +18,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * JCLAW-318: residual coverage for the webhook + channel-dispatch surface
- * of {@link AgentRunner}. These entrypoints are wired into channel webhook
- * controllers (Slack, WhatsApp, Telegram) and the queue-drain orchestrator —
- * the rest of the AgentRunner test suite focuses on the
- * {@code run}/{@code runStreaming} pipelines, leaving the routing layer and
- * the {@code dispatchToChannel} static helper without dedicated coverage.
+ * JCLAW-318: the webhook and channel-dispatch surface of {@link AgentRunner}, wired into the Slack,
+ * WhatsApp and Telegram webhook controllers and the queue-drain orchestrator.
  *
- * <p>Each test pins a single branch in
- * {@link AgentRunner#processWebhookMessage},
- * {@link AgentRunner#processInboundForAgent} and
- * {@code dispatchToChannel} so a regression that, for example, lets a
- * no-route webhook silently drop instead of invoking the sendNoRoute
- * callback, lands a precise failure.
+ * <p>Each test pins a single branch in {@link AgentRunner#processWebhookMessage},
+ * {@link AgentRunner#processInboundForAgent} and {@code dispatchToChannel} so a regression that, for
+ * example, lets a no-route webhook silently drop instead of invoking the sendNoRoute callback, lands a
+ * precise failure.
  */
 class AgentRunnerWebhookDispatchTest extends TransactionalUnitTest {
 
@@ -121,9 +115,7 @@ class AgentRunnerWebhookDispatchTest extends TransactionalUnitTest {
                 "slash-command sendResponse must receive the peerId");
         assertNotNull(receivedText.get(),
                 "slash-help must surface a non-null response payload");
-        // The canned /help text mentions at least one of the built-in
-        // commands; pin the substring so a refactor that swaps the text
-        // wholesale lands a failure here.
+        // Checks that a help text came back, not what it says.
         assertFalse(receivedText.get().isBlank(),
                 "slash-help response must not be empty, got: " + receivedText.get());
     }

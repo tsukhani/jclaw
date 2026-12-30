@@ -156,7 +156,6 @@ class LlmClientTest extends UnitTest {
 
     @Test
     void parseUsageHandlesMissingFields() {
-        // Robustness: empty usage object, shouldn't NPE.
         var usage = openAiProvider().parseUsage(JsonParser.parseString("{}").getAsJsonObject());
         assertEquals(0, usage.promptTokens());
         assertEquals(0, usage.completionTokens());

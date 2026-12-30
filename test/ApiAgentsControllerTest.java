@@ -264,7 +264,6 @@ class ApiAgentsControllerTest extends FunctionalTest {
         assertTrue(initial.contains("\"memoryAutocaptureModelInherited\":true"), initial);
         assertTrue(initial.contains("\"memoryAutocaptureModel\":\"gpt-4.1\""), initial);
 
-        // Disable + override the extractor model.
         var put = PUT("/api/agents/" + id, "application/json",
                 "{\"memoryAutocaptureEnabled\":false,\"memoryAutocaptureProvider\":\"openrouter\","
                 + "\"memoryAutocaptureModel\":\"cheap-model\"}");
@@ -979,9 +978,6 @@ class ApiAgentsControllerTest extends FunctionalTest {
     // Workspace file endpoints
     // =====================
 
-    // getWorkspaceFileRequiresAuth merged into agentGetEndpointRequiresAuth
-    // (GET /api/agents/1/workspace/AGENT.md).
-
     @Test
     void getWorkspaceFileReturnsSeededAgentMd() {
         // AgentService.create seeds AGENT.md (and IDENTITY/USER/SOUL/BOOTSTRAP)
@@ -1007,9 +1003,6 @@ class ApiAgentsControllerTest extends FunctionalTest {
         var response = GET("/api/agents/" + id + "/workspace/does-not-exist.md");
         assertEquals(404, response.status.intValue());
     }
-
-    // getWorkspaceFileReturns404ForUnknownAgent merged into
-    // agentGetEndpointReturns404ForUnknownAgent (GET /api/agents/999999/workspace/AGENT.md).
 
     @Test
     void saveWorkspaceFileRoundTrips() {
@@ -1092,9 +1085,6 @@ class ApiAgentsControllerTest extends FunctionalTest {
         assertEquals(404, response.status.intValue());
     }
 
-    // serveWorkspaceFileRequiresAuth merged into agentGetEndpointRequiresAuth
-    // (GET /api/agents/1/files/AGENT.md).
-
     @Test
     void serveWorkspaceFileRejectsTraversalWith403() {
         // The two-layer (lexical + canonical) path validation in
@@ -1124,9 +1114,6 @@ class ApiAgentsControllerTest extends FunctionalTest {
         assertIsOk(response);
         assertContentType("application/json", response);
     }
-
-    // promptBreakdownReturns404ForUnknownAgent merged into
-    // agentGetEndpointReturns404ForUnknownAgent (GET /api/agents/999999/prompt-breakdown?channelType=web).
 
     // =====================
     // Prompt text (View Full)

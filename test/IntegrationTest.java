@@ -62,7 +62,6 @@ class IntegrationTest extends TransactionalUnitTest {
 
     @Test
     void telegramUpdateRoutesThroughAChannelWideAgentBinding() {
-        // Setup: agent + binding
         var agent = AgentService.create("telegram-bot", "openrouter", "gpt-4.1");
         agent.enabled = true; agent.save();
         var binding = new AgentBinding();
@@ -71,7 +70,6 @@ class IntegrationTest extends TransactionalUnitTest {
         binding.peerId = null;
         binding.save();
 
-        // Simulate Telegram webhook payload
         var update = JsonParser.parseString("""
                 {
                     "update_id": 1,
@@ -89,19 +87,16 @@ class IntegrationTest extends TransactionalUnitTest {
         assertEquals("42", msg.chatId());
         assertEquals("Hello bot", msg.text());
 
-        // Route the message
         var route = AgentRouter.resolve("telegram", msg.chatId());
         assertNotNull(route);
         assertEquals("telegram-bot", route.agent().name);
         assertEquals("channel", route.matchedBy());
 
-        // Create conversation
         var convo = ConversationService.findOrCreate(route.agent(), "telegram", msg.chatId());
         assertNotNull(convo);
         assertEquals("telegram", convo.channelType);
         assertEquals("42", convo.peerId);
 
-        // Append user message
         ConversationService.appendUserMessage(convo, msg.text());
         var messages = ConversationService.loadRecentMessages(convo);
         assertEquals(1, messages.size());
@@ -118,7 +113,6 @@ class IntegrationTest extends TransactionalUnitTest {
         binding.peerId = null;
         binding.save();
 
-        // Simulate Slack event payload
         var payload = JsonParser.parseString("""
                 {
                     "type": "event_callback",
@@ -192,19 +186,16 @@ class IntegrationTest extends TransactionalUnitTest {
 
         ConversationService.appendUserMessage(convo, "What is JClaw?");
 
-        // Verify system prompt assembly works
         var assembled = SystemPromptAssembler.assemble(agent, "What is JClaw?");
         assertNotNull(assembled.systemPrompt());
         assertTrue(assembled.systemPrompt().contains("Agent Instructions"));
         // Current date/time left the system prompt entirely (CurrentTimeInjector).
         assertFalse(assembled.systemPrompt().contains("## Current Date and Time"));
 
-        // Verify conversation persistence
         var messages = ConversationService.loadRecentMessages(convo);
         assertEquals(1, messages.size());
         assertEquals("What is JClaw?", messages.getFirst().content);
 
-        // Simulate assistant response
         ConversationService.appendAssistantMessage(convo,
                 "JClaw is an AI automation platform.", null);
         messages = ConversationService.loadRecentMessages(convo);
@@ -217,7 +208,7 @@ class IntegrationTest extends TransactionalUnitTest {
     void toolExecutionInAgentPipeline() {
         var agent = AgentService.create("tool-agent", "openrouter", "gpt-4.1");
 
-        // Test TaskTool creates a task (post-JCLAW-294 schedule shorthand).
+        // "now" is JCLAW-294's schedule shorthand.
         var result = ToolRegistry.execute("task_manager",
                 """
                 {"action": "createTask", "name": "integration-task", "description": "Test task from integration test", "schedule": "now"}
@@ -229,7 +220,6 @@ class IntegrationTest extends TransactionalUnitTest {
         assertEquals("integration-task", tasks.getFirst().name);
         assertEquals(agent.id, tasks.getFirst().agent.id);
 
-        // Test FileSystemTools reads workspace file
         var fsResult = ToolRegistry.execute("filesystem",
                 """
                 {"action": "readFile", "path": "AGENT.md"}
@@ -243,7 +233,6 @@ class IntegrationTest extends TransactionalUnitTest {
     void memoryRecalledDuringPromptAssembly() {
         var agent = AgentService.create("memory-agent", "openrouter", "gpt-4.1");
 
-        // Store a memory
         var store = MemoryStoreFactory.get();
         store.store(String.valueOf(agent.id), "User prefers dark mode interfaces", "preference");
 
@@ -267,7 +256,6 @@ class IntegrationTest extends TransactionalUnitTest {
     void skillsLoadedDuringPromptAssembly() throws IOException {
         var agent = AgentService.create("skill-agent", "openrouter", "gpt-4.1");
 
-        // Create a skill file in the agent's workspace
         var skillDir = AgentService.workspacePath("skill-agent").resolve("skills").resolve("coding");
         Files.createDirectories(skillDir);
         Files.writeString(skillDir.resolve("SKILL.md"), """
@@ -294,26 +282,22 @@ class IntegrationTest extends TransactionalUnitTest {
         var supportAgent = AgentService.create("test-support", "ollama-cloud", "qwen3.5");
         supportAgent.enabled = true; supportAgent.save();
 
-        // Bind support agent to specific Telegram user
         var binding = new AgentBinding();
         binding.agent = supportAgent;
         binding.channelType = "telegram";
         binding.peerId = "VIP_USER";
         binding.save();
 
-        // VIP user routes to support
         var vipRoute = AgentRouter.resolve("telegram", "VIP_USER");
         assertNotNull(vipRoute);
         assertEquals("test-support", vipRoute.agent().name);
         assertEquals("peer", vipRoute.matchedBy());
 
-        // Regular user falls through to the main agent
         var regularRoute = AgentRouter.resolve("telegram", "REGULAR_USER");
         assertNotNull(regularRoute);
         assertEquals("main", regularRoute.agent().name);
         assertEquals("main", regularRoute.matchedBy());
 
-        // Each gets their own conversation
         var vipConvo = ConversationService.findOrCreate(vipRoute.agent(), "telegram", "VIP_USER");
         var regularConvo = ConversationService.findOrCreate(regularRoute.agent(), "telegram", "REGULAR_USER");
         assertNotEquals(vipConvo.id, regularConvo.id);

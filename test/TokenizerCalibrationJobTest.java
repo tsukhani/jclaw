@@ -10,10 +10,8 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 /**
- * Unit tests for the pure logic inside TokenizerCalibrationJob —
- * parseSample, collectRatios, applyCalibrations, p95, maxOf. The DB-
- * dependent doJob() top-level entry point is exercised separately by the
- * integration test once Message rows accumulate.
+ * Unit tests for the pure logic inside TokenizerCalibrationJob: parseSample, collectRatios,
+ * applyCalibrations, p95, maxOf. The DB-dependent doJob() entry point is not tested.
  */
 class TokenizerCalibrationJobTest extends UnitTest {
 
@@ -71,7 +69,6 @@ class TokenizerCalibrationJobTest extends UnitTest {
 
     @Test
     void parseSampleReturnsNullForMissingFields() {
-        // Missing modelProvider
         var missingProvider = """
                 { "modelId":"x", "prompt":100, "jtokkitPrompt":80, "jtokkitModelMatched": false }
                 """;
@@ -145,7 +142,6 @@ class TokenizerCalibrationJobTest extends UnitTest {
 
     @Test
     void applyCalibrationsSkipsSmallDeltaUpdates() {
-        // Seed an existing value first.
         ConfigService.set(CONFIG_KEY, "1.50");
         // Compute a new value within the 0.05 delta threshold.
         // Samples averaging ~1.43 → max=1.45 → * 1.05 = 1.5225, |1.52 - 1.50| = 0.02 < 0.05
@@ -172,10 +168,7 @@ class TokenizerCalibrationJobTest extends UnitTest {
 
     @Test
     void collectRatiosGroupsByProviderModel() {
-        // No DB hit needed — collectRatios just iterates a Message list and
-        // calls parseSample. We can't easily build Message rows here, so
-        // exercise via an empty path that proves the method doesn't NPE on
-        // empty input and returns the empty map.
+        // Empty input only: building Message rows here is not easy, and parseSample has its own tests.
         var groups = TokenizerCalibrationJob.collectRatios(List.of());
         assertTrue(groups.isEmpty());
     }

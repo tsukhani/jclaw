@@ -28,12 +28,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Functional HTTP tests for {@code ApiWhatsAppBindingsController} (JCLAW-444 +
- * JCLAW-445). Covers the CRUD surface behind {@code /api/channels/whatsapp/bindings}:
- * the auth boundary, transport-aware body validation (Cloud API needs a phone number
- * id + access token; WhatsApp-Web needs only an agent), the 409 conflict paths
- * (duplicate phone number id, agent already bound), secret elision in the
- * projection, blank-to-keep on update, and the JCLAW-445 Cloud-API credential
- * probe (verified-name caching on success, 422 on failure).
+ * JCLAW-445), behind {@code /api/channels/whatsapp/bindings}.
  *
  * <p>The Graph probe is stubbed via {@link WhatsAppCloudApiProbe#installForTest}
  * so the suite never touches the network; the default stub verifies, and the
@@ -87,7 +82,6 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         });
     }
 
-    /** Seed a Cloud-API binding directly via the model. */
     private Long seedCloudBinding(Long agentId, String phoneNumberId) {
         return Tx.run(() -> {
             var agent = (Agent) Agent.findById(agentId);

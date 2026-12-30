@@ -20,21 +20,17 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 
 /**
- * Contract test for {@link McpServerService#syncRuntime}: enabling a server
- * (the {@code POST/PUT /api/mcp-servers} path) kicks the connect off on its
- * own virtual thread and returns immediately — it must <em>not</em> block the
- * caller on the handshake, because the caller's request transaction holds a
- * write lock on the {@code mcp_server} row until it commits, and pinning that
- * lock across the handshake caused {@code LockTimeoutException} storms when
- * toggling servers on. The connect outcome (CONNECTED / ERROR) is observed
- * asynchronously by polling, exactly as the admin UI does via
- * {@code useMcpStatusWatcher}. (Was JCLAW-288's synchronous-await contract;
- * reverted to fire-and-forget.)
+ * Contract test for {@link McpServerService#syncRuntime}: enabling a server (the
+ * {@code POST/PUT /api/mcp-servers} path) kicks the connect off on its own virtual thread and returns
+ * immediately — it must <em>not</em> block the caller on the handshake, because the caller's request
+ * transaction holds a write lock on the {@code mcp_server} row until it commits, and pinning that lock across
+ * the handshake caused {@code LockTimeoutException} storms when toggling servers on. The connect outcome
+ * (CONNECTED / ERROR) is observed asynchronously by polling, exactly as the admin UI does via
+ * {@code useMcpStatusWatcher}.
  *
  * <p>The disable path stays synchronous teardown.
  *
- * <p>Skipped when {@code node} is not on PATH (same gate as the rest of
- * the MCP integration tests).
+ * <p>Skipped when {@code node} is not on PATH (same gate as the rest of the MCP integration tests).
  */
 class McpServerServiceTest extends TransactionalUnitTest {
 

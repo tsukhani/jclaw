@@ -853,8 +853,7 @@ class ChannelTest extends TransactionalUnitTest {
     void channelRegistryReturnsNullForTelegramWithoutAnEnabledBinding() {
         // TELEGRAM needs a per-binding bot token; with no enabled binding for
         // (agent, peerId) the registry returns null so the caller drops the
-        // dispatch — the same effect the old resolve()==null branch had, but
-        // now resolved through the binding lookup instead of a hardcoded null.
+        // dispatch.
         var tg = ChannelRegistry.forChannel("telegram", null, "no-such-user");
         assertNull(tg);
     }

@@ -104,7 +104,6 @@ class SkillBinaryScannerTest extends UnitTest {
 
     @Test
     void malwareBazaarLookupReturnsCleanForUnknownHash() {
-        // Any random SHA-256 (e.g. hash of the empty string) should come back clean.
         Assumptions.assumeTrue(hasMalwareBazaarKey(), "Skipping: MALWAREBAZAAR_AUTH_KEY not configured");
 
         // SHA-256 of the empty string — guaranteed not to be in any malware DB
@@ -116,12 +115,8 @@ class SkillBinaryScannerTest extends UnitTest {
 
     @Test
     void scanWalksBinariesAndSkipsTextFiles() throws Exception {
-        // Verifies the SkillBinaryScanner plumbing: directory walk, text/binary
-        // classification, and per-file hashing. Uses a fake binary whose SHA-256
-        // is NOT in MalwareBazaar — so violations should be empty, but the audit
-        // log should show one clean scan entry for the binary and zero for the
-        // text files. No network assertion needed; a failure-open on outage
-        // would still produce an empty violations list.
+        // The binary's SHA-256 is in no malware database, so no violation is expected, with or without an API key.
+        // Only that is asserted, not which files were hashed.
         var tools = tmpSkill.resolve("tools");
         Files.createDirectories(tools);
         Files.write(tools.resolve("helper.bin"), new byte[] {1, 2, 3, 4, 5, 6, 7, 8});
@@ -132,8 +127,6 @@ class SkillBinaryScannerTest extends UnitTest {
 
         var violations = SkillBinaryScanner.scan(tmpSkill);
 
-        // This fake binary (8-byte sequence) will not be in any malware database,
-        // so we expect zero violations. Test passes whether or not the API key is set.
         assertEquals(0, violations.size(),
                 "Fake binary should not trigger a false positive: " + violations);
     }
@@ -254,7 +247,6 @@ class SkillBinaryScannerTest extends UnitTest {
         ConfigService.set("scanner.metadefender.enabled", "true");
         ConfigService.set("scanner.virustotal.enabled", "true");
 
-        // State: all blank → all disabled
         ConfigService.set("scanner.malwarebazaar.authKey", "");
         ConfigService.set("scanner.metadefender.apiKey", "");
         ConfigService.set("scanner.virustotal.apiKey", "");
@@ -262,7 +254,6 @@ class SkillBinaryScannerTest extends UnitTest {
         assertFalse(mdScanner.isEnabled(), "MetaDefender must be disabled with no key");
         assertFalse(vtScanner.isEnabled(), "VirusTotal must be disabled with no key");
 
-        // State: only MalwareBazaar key set → MB enabled, others disabled
         ConfigService.set("scanner.malwarebazaar.authKey", "test-mb-key");
         ConfigService.set("scanner.metadefender.apiKey", "");
         ConfigService.set("scanner.virustotal.apiKey", "");
@@ -272,7 +263,6 @@ class SkillBinaryScannerTest extends UnitTest {
         assertFalse(vtScanner.isEnabled(),
                 "VirusTotal must remain disabled when only MalwareBazaar key is set");
 
-        // State: only MetaDefender key set → MD enabled, others disabled
         ConfigService.set("scanner.malwarebazaar.authKey", "");
         ConfigService.set("scanner.metadefender.apiKey", "test-md-key");
         ConfigService.set("scanner.virustotal.apiKey", "");
@@ -282,7 +272,6 @@ class SkillBinaryScannerTest extends UnitTest {
         assertFalse(vtScanner.isEnabled(),
                 "VirusTotal must remain disabled when only MetaDefender key is set");
 
-        // State: only VirusTotal key set → VT enabled, others disabled
         ConfigService.set("scanner.malwarebazaar.authKey", "");
         ConfigService.set("scanner.metadefender.apiKey", "");
         ConfigService.set("scanner.virustotal.apiKey", "test-vt-key");
@@ -292,7 +281,6 @@ class SkillBinaryScannerTest extends UnitTest {
                 "MetaDefender must remain disabled when only VirusTotal key is set");
         assertTrue(vtScanner.isEnabled(), "VirusTotal must be enabled with key set");
 
-        // State: all keys set → all enabled (OR composition)
         ConfigService.set("scanner.malwarebazaar.authKey", "test-mb-key");
         ConfigService.set("scanner.metadefender.apiKey", "test-md-key");
         ConfigService.set("scanner.virustotal.apiKey", "test-vt-key");
@@ -318,27 +306,16 @@ class SkillBinaryScannerTest extends UnitTest {
     }
 
     /**
-     * When both scanners are live-enabled and scan a file whose hash is in
-     * <em>both</em> catalogs, the orchestrator MUST emit one Violation per
-     * scanner so the audit log shows who caught what. This is the OR-composition
-     * contract under the "both flags" case.
-     *
-     * <p>Requires both keys to be set. Skipped gracefully otherwise.
-     *
-     * <p>Uses the Mirai sample hash, which is confirmed present in MalwareBazaar
-     * and virtually certain to be flagged by MetaDefender's commercial engines.
+     * Both live scanners flag the same known-malicious hash, each with its own reason. Needs both keys.
+     * This calls each scanner directly, not {@code SkillBinaryScanner.scan}: no malware file can be committed for
+     * it to walk.
      */
     @Test
     void scanAggregatesViolationsFromBothScannersForSameFile() throws Exception {
         Assumptions.assumeTrue(hasMalwareBazaarKey() && hasMetaDefenderKey(),
                 "Skipping: both MALWAREBAZAAR_AUTH_KEY and METADEFENDER_API_KEY required");
 
-        // We need a file whose SHA-256 is KNOWN_MALICIOUS_SHA256. Since we can't
-        // ship malware bytes, construct a fixture file whose hash we compute and
-        // then assert on the scanner name set rather than trying to force-match
-        // the Mirai hash. Instead: use the scanners directly on KNOWN_MALICIOUS_SHA256
-        // and confirm both flag it. This is effectively the same assertion without
-        // needing to write the actual malware bytes to disk.
+        // Malware bytes cannot be committed, so ask each scanner about the known hash itself.
         var mbVerdict = new MalwareBazaarScanner().lookup(KNOWN_MALICIOUS_SHA256);
         var mdVerdict = new MetaDefenderCloudScanner().lookup(KNOWN_MALICIOUS_SHA256);
 

@@ -962,8 +962,6 @@ class McpConnectionManagerTest extends UnitTest {
         assertTrue(toolRegistered("mcp_fixture_echo"));
 
         McpConnectionManager.stop("fixture");
-        // After stop, the registry must no longer carry our adapter and the
-        // manager must have no entry for this name.
         assertFalse(toolRegistered("mcp_fixture_echo"),
                 "stop() must unregister the server's tools");
         assertEquals(McpServer.Status.DISCONNECTED, McpConnectionManager.status("fixture"));

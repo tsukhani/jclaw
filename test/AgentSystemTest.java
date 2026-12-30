@@ -193,7 +193,6 @@ class AgentSystemTest extends TransactionalUnitTest {
     void loadSkillsFromFilesystem() throws IOException {
         AgentService.create("skill-agent", "openrouter", "gpt-4.1");
 
-        // Create a skill file in the agent's workspace
         var skillDir = AgentService.workspacePath("skill-agent").resolve("skills").resolve("coding");
         Files.createDirectories(skillDir);
         Files.writeString(skillDir.resolve("SKILL.md"), """
@@ -258,7 +257,6 @@ class AgentSystemTest extends TransactionalUnitTest {
     void formatSkillsXmlContainsSkillData() throws IOException {
         AgentService.create("xml-agent", "openrouter", "gpt-4.1");
 
-        // Create a skill file in the agent's workspace
         var skillDir = AgentService.workspacePath("xml-agent").resolve("skills").resolve("research");
         Files.createDirectories(skillDir);
         Files.writeString(skillDir.resolve("SKILL.md"), """
@@ -685,10 +683,8 @@ class AgentSystemTest extends TransactionalUnitTest {
         var taskId = task.id;
         var runId = run.id;
 
-        // Act
         AgentService.delete(agent);
 
-        // Assert: agent itself and every child row are gone
         assertNull(Agent.findByName("delete-agent"));
         assertEquals(0L, AgentToolConfig.count("agent.id = ?1", agentId));
         assertEquals(0L, AgentSkillConfig.count("agent.id = ?1", agentId));
@@ -833,7 +829,6 @@ class AgentSystemTest extends TransactionalUnitTest {
         msg.content = "hello";
         msg.save();
 
-        // The headline addition: a chat_message_attachment row hanging off the message.
         var attachment = new MessageAttachment();
         attachment.message = msg;
         attachment.uuid = UUID.randomUUID().toString();
@@ -905,10 +900,8 @@ class AgentSystemTest extends TransactionalUnitTest {
                 .setParameter(1, parentId).executeUpdate();
         em.clear();
 
-        // Root agent and its self-FK subtree child are both gone.
         assertNull(Agent.findByName("cascade-raw-parent"));
         assertNull(Agent.findByName("cascade-raw-child"), "self-FK subtree child must cascade");
-        // Every FK-linked table is empty for the deleted subtree.
         assertEquals(0L, AgentToolConfig.count("agent.id = ?1", parentId));
         assertEquals(0L, AgentSkillConfig.count("agent.id = ?1", parentId));
         assertEquals(0L, AgentBinding.count("agent.id = ?1", parentId));

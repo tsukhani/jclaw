@@ -351,7 +351,6 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
                 + "&status=RUNNING&since=2024-01-01T00:00:00Z");
         assertIsOk(resp);
         var body = getContent(resp);
-        // Find every "id": value in the response — exactly one match expected.
         var matcher = Pattern.compile("\"id\":(\\d+)").matcher(body);
         int count = 0;
         while (matcher.find()) count++;

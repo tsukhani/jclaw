@@ -332,9 +332,8 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
 
     @Test
     void createSucceedsElidesSecretsDefaultsHttpAndBuildsRequestUrl() {
-        // The one success-path test that exercises the create endpoint end to end
-        // (and the best-effort auth.test probe). Asserts the projection contract:
-        // secrets elided, presence flagged, HTTP default, and the Request URL.
+        // Asserts the projection contract of a successful create: secrets elided, presence flagged,
+        // HTTP default, and the Request URL.
         var agentId = seedAgent("sb-agent");
         login();
         var body = """

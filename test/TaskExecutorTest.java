@@ -29,42 +29,12 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * End-to-end fire test for {@link TaskExecutor}: persist a {@link Task},
- * mock the LLM provider with an embedded HTTP server, fire the task,
- * and assert the {@link TaskRun} and {@link TaskRunMessage} rows it
- * produces match the expected shape.
+ * End-to-end fire test for {@link TaskExecutor}: persist a {@link Task}, mock the LLM provider with an
+ * embedded HTTP server, fire the task, and assert the {@link TaskRun} and {@link TaskRunMessage} rows it
+ * produces.
  *
- * <p>Same mock-provider pattern as {@code AgentRunnerCoreTest} — no
- * external network, real H2 DB, real {@code ProviderRegistry}.
- *
- * <p>What this test pins:
- * <ul>
- *   <li>{@code runTask} opens a TaskRun in {@code RUNNING}, drives the
- *       loop via {@link agents.AgentRunner#runForTask}, then closes it
- *       to {@code COMPLETED} with a populated {@code outputSummary}
- *       and a non-null {@code durationMs}.</li>
- *   <li>Two task_run_message rows land: a USER row carrying the
- *       prompt and an ASSISTANT row carrying the model's reply, with
- *       {@code turn_index} 0 and 1.</li>
- *   <li>When {@code task.description} is non-blank it's used as the
- *       prompt; falls back to {@code task.name} otherwise.</li>
- *   <li>When the provider isn't configured, the runner emits a
- *       graceful "No LLM provider configured" assistant message
- *       (the {@code AgentRunner.runForTask} provider-missing branch)
- *       and the TaskRun still closes cleanly.</li>
- * </ul>
- *
- * <p>What this test does NOT cover (scope of separate JCLAW-21 commits):
- * <ul>
- *   <li>Tool-call loops — the mock LLM here returns a single
- *       finish_reason=stop response, exercising the no-tool-call
- *       branch only. {@code AgentRunnerCoreTest} covers the tool
- *       recursion; {@code TaskExecutor} reuses the same loop body.</li>
- *   <li>Retry policy — JClawFailureHandler ships separately.</li>
- *   <li>Delivery dispatch — TaskExecutor's job stops at the closed
- *       TaskRun; downstream dispatch is the
- *       {@code TaskExecutionHandler}'s concern.</li>
- * </ul>
+ * <p>Same mock-provider pattern as {@code AgentRunnerCoreTest} — no external network, real H2 DB, real
+ * {@code ProviderRegistry}.
  */
 class TaskExecutorTest extends TransactionalUnitTest {
 

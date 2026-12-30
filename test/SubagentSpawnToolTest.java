@@ -847,7 +847,6 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         assertEquals(3, calls.get(),
                 "inherit batch must summarize the parent ONCE, not per child (1 summarize + 2 child runs)");
 
-        // Both children inherited the same parent-context summary.
         JPA.em().clear();
         for (var r : results) {
             var runId = Long.parseLong(r.getAsJsonObject().get("run_id").getAsString());
@@ -1994,7 +1993,6 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         var parsed = JsonParser.parseString(reply).getAsJsonObject();
         var runId = Long.parseLong(parsed.get("run_id").getAsString());
 
-        // Event lifecycle: SPAWN + COMPLETE, no ERROR.
         var spawnEvents = ofCategory(spawned.events(), EventLogger.SUBAGENT_SPAWN);
         assertEquals(1, spawnEvents.size(), "exactly one SUBAGENT_SPAWN event");
         var completeEvents = ofCategory(spawned.events(), EventLogger.SUBAGENT_COMPLETE);
@@ -2002,7 +2000,6 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         var errorEvents = ofCategory(spawned.events(), EventLogger.SUBAGENT_ERROR);
         assertTrue(errorEvents.isEmpty(), "happy path must not emit ERROR events");
 
-        // SPAWN details carry the run_id we returned to the LLM.
         var spawnDetails = spawnEvents.getFirst().details();
         assertTrue(spawnDetails.contains("\"run_id\":\"" + runId + "\""),
                 "SUBAGENT_SPAWN details must reference the persisted run id");
@@ -2012,13 +2009,6 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
 
     @Test
     void llmErrorMarksRunFailedAndEmitsErrorEvent() throws Exception {
-        // LLM returns 500 every call. AgentRunner surfaces an error-shaped
-        // string response (rather than throwing), so the COMPLETED status is
-        // technically correct for the audit row in that flavor — but here we
-        // want to verify the explicit failure path: cause AgentRunner.run to
-        // raise inside the VT. We do this by misconfiguring the provider so
-        // ProviderRegistry.get returns null and run() emits its canned error;
-        // then add a second case below for an outright thrown exception.
         startLlmServer(exchange -> { exchange.sendResponseHeaders(500, 0); exchange.close(); });
         configureProvider();
 
@@ -2044,14 +2034,8 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
 
     @Test
     void runnerExceptionMarksRunFailedAndEmitsErrorEvent() throws Exception {
-        // Force ExecutionException by deleting the child Agent row from under
-        // the VT after spawn but before the child run. Simplest reproducer:
-        // configure an unknown provider name on the child via override so
-        // AgentRunner's resolution fails inside the VT — but AgentRunner
-        // gracefully returns a canned string in that case. Instead we cover
-        // the unchecked-throw branch by spawning with no parent conversation
-        // (forcing the early error return), then assert the audit + events
-        // for the "could not resolve parent" path are coherent.
+        // Spawns with no parent conversation: the early bailout returns a plain-text error and inserts no run row.
+        // The ExecutionException branch the test's name speaks of is not exercised here.
         var parent = createAgent("p-noconv", "spawn-provider", "test-model");
         // Deliberately no conversation row for the parent agent.
         commitAndReopen();
@@ -2222,7 +2206,6 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         SubagentRun run = SubagentRun.findById(runId);
         assertNotNull(run);
 
-        // Child Conversation carries the override.
         Conversation childConv = Conversation.findById(run.childConversation.id);
         assertEquals("spawn-provider", childConv.modelProviderOverride,
                 "child Conversation must record the per-spawn provider override");
@@ -2316,7 +2299,6 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         assertFalse(childBrowser.enabled,
                 "fresh-mode child must keep AgentService.create's default-disabled browser row");
 
-        // SPAWN event records context="fresh".
         var spawnEvents = ofCategory(spawned.events(), EventLogger.SUBAGENT_SPAWN);
         assertEquals(1, spawnEvents.size());
         assertTrue(spawnEvents.getFirst().details().contains("\"context\":\"fresh\""),
@@ -2390,13 +2372,11 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         assertTrue(childBrowser.enabled,
                 "inherit-mode child must have browser enabled (UNION with parent's enabled set)");
 
-        // SPAWN event records context="inherit".
         var spawnEvents = ofCategory(spawned.events(), EventLogger.SUBAGENT_SPAWN);
         assertEquals(1, spawnEvents.size());
         assertTrue(spawnEvents.getFirst().details().contains("\"context\":\"inherit\""),
                 "inherit-mode SPAWN must record context=\"inherit\"");
 
-        // No SUBAGENT_ERROR on the happy path.
         var errorEvents = ofCategory(spawned.events(), EventLogger.SUBAGENT_ERROR);
         assertTrue(errorEvents.isEmpty(),
                 "inherit-mode happy path must not emit SUBAGENT_ERROR");
@@ -2455,7 +2435,6 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         var reply = spawned.reply();
 
         var parsed = JsonParser.parseString(reply).getAsJsonObject();
-        // Child still runs even when the summary failed.
         assertEquals("COMPLETED", parsed.get("status").getAsString(),
                 "summarization failure must not prevent the child from running, got: " + reply);
 
@@ -2475,7 +2454,6 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         assertFalse(childBrowser.enabled,
                 "summarization-degraded child must keep default-disabled browser");
 
-        // SUBAGENT_ERROR event records the failure reason.
         var errorEvents = ofCategory(spawned.events(), EventLogger.SUBAGENT_ERROR);
         assertEquals(1, errorEvents.size(),
                 "exactly one SUBAGENT_ERROR event on summarization failure");
@@ -2584,13 +2562,11 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
                 "inline-mode child Conversation must equal the parent Conversation");
         assertEquals(parentConv.id, run.parentConversation.id);
 
-        // SPAWN event records mode="inline".
         var spawnEvents = ofCategory(spawned.events(), EventLogger.SUBAGENT_SPAWN);
         assertEquals(1, spawnEvents.size());
         assertTrue(spawnEvents.getFirst().details().contains("\"mode\":\"inline\""),
                 "inline-mode SPAWN must record mode=\"inline\", got: "
                         + spawnEvents.getFirst().details());
-        // COMPLETE event also carries the inline mode.
         var completeEvents = ofCategory(spawned.events(), EventLogger.SUBAGENT_COMPLETE);
         assertEquals(1, completeEvents.size());
         assertTrue(completeEvents.getFirst().details().contains("\"mode\":\"inline\""),
@@ -2605,11 +2581,9 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
                 Conversation.findById(parentConv.id), runId).fetch();
         assertFalse(stamped.isEmpty(),
                 "inline-mode run must produce at least one Message stamped with subagentRunId");
-        // Boundary-start marker is the first row, with "Spawning subagent:" prefix.
         assertTrue(((Message) stamped.getFirst()).content.startsWith("Spawning subagent:"),
                 "first stamped message must be the boundary-start marker, got: "
                         + ((Message) stamped.getFirst()).content);
-        // Boundary-end marker is the last row, carrying the terminal status.
         assertTrue(((Message) stamped.getLast()).content.startsWith("Subagent completed"),
                 "last stamped message must be the boundary-end marker, got: "
                         + ((Message) stamped.getLast()).content);
@@ -2823,7 +2797,6 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         assertEquals("Subagent reply: async done.", payload.get("reply").getAsString());
         assertEquals(run.childConversation.id, (Long) payload.get("childConversationId").getAsLong());
 
-        // Lifecycle events: SPAWN immediate + COMPLETE on terminal. No ERROR.
         var spawnEvents = ofCategory(events, EventLogger.SUBAGENT_SPAWN);
         assertEquals(1, spawnEvents.size(), "exactly one SUBAGENT_SPAWN event");
         var completeEvents = ofCategory(events, EventLogger.SUBAGENT_COMPLETE);
@@ -3152,13 +3125,9 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
 
     @Test
     void killFlipsCancelFlagAndStatusToKilled() {
-        // JCLAW-291: register against a real RUNNING SubagentRun row, drive
-        // the registry's kill(), and verify (a) the cancel flag is set, (b)
-        // the audit row is KILLED with the operator reason, (c) the Future
-        // is canceled, and (d) NO thread interrupt happened (the H2
-        // FileChannel close-on-interrupt is the bug we're fixing — the
-        // production code must never interrupt the carrier thread, and
-        // this test must not assert it does).
+        // JCLAW-291: register against a real RUNNING SubagentRun row, drive the registry's kill(), and verify the
+        // cancel flag, the KILLED row with the operator reason and the canceled Future. No thread may be interrupted
+        // (H2 closes its FileChannel); killDoesNotInterruptOrCloseAnyFileChannel checks that.
         var run = seedRunningRun("p-kill-flag", "c-kill-flag");
 
         var fut = new CompletableFuture<Void>();
@@ -3304,21 +3273,10 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
 
         commitAndReopen();
 
-        // We can't easily inject a RunCancelledException into the production
-        // runAsyncAndAnnounce VT, but we CAN drive the relevant behavior end-
-        // to-end by registering a Future that fails with RunCancelledException
-        // wrapped in ExecutionException — that's exactly the shape the catch
-        // block sees. Instead of duplicating the catch's plumbing in test
-        // code, we go one level higher: register the run as KILLED, then
-        // exercise runAsyncAndAnnounce with a deliberately-failing setup
-        // (bogus childAgentId) — the kill state must persist regardless of
-        // what the body does, because runAsyncAndAnnounce's KILLED-row guard
-        // prevents the audit-row overwrite.
-        //
-        // (The dedicated catch-block-distinguishes test for ExecutionException
-        // wrapping RunCancelledException is covered via the sync path's
-        // CancellationException branch, exercised by a real kill in the
-        // killFlipsCancelFlagAndStatusToKilled fixture.)
+        // Injecting a RunCancelledException into runAsyncAndAnnounce is not easy, so this seeds the row KILLED and
+        // runs the body with a failing setup (bogus childAgentId): its KILLED-row guard must keep status and reason
+        // whatever the body does. A real kill covers the sync path's CancellationException branch in
+        // killFlipsCancelFlagAndStatusToKilled.
         long bogusChildAgentId = 999_999_999L;
         SubagentSpawnTool.runAsyncAndAnnounce(
                 run.id, bogusChildAgentId, childConv.id, parentConv.id,

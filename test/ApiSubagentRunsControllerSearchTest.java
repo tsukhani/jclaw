@@ -23,19 +23,6 @@ import java.time.Instant;
  * CONVERSATION_MESSAGE hits mapped back to runs via
  * {@code SubagentRun.childConversation.id} — before intersecting with
  * the equality predicates.
- *
- * <p>Three cases pinned, mirroring the ticket's AC:
- * <ul>
- *   <li>{@link #searchByQueryFindsLabelAndOutcome} — direct
- *       SUBAGENT_RUN hits on both fields of the virtual doc.</li>
- *   <li>{@link #searchUnionsLabelOutcomeWithChildTranscript} — the
- *       transcript-via-child-conversation half of the union: a run
- *       whose label and outcome have nothing to do with the keyword
- *       but whose child conversation has a message that does, must
- *       still surface.</li>
- *   <li>{@link #searchIntersectsWithStatusAndParentAgent} — the
- *       full equality stack stays AND-semantics on top of the union.</li>
- * </ul>
  */
 class ApiSubagentRunsControllerSearchTest extends FunctionalTest {
 

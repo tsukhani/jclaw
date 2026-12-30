@@ -55,7 +55,6 @@ class DateTimeToolTest extends TransactionalUnitTest {
         var result = tool.execute("""
                 {"action": "now"}
                 """, agent);
-        // Should contain timezone, iso timestamp, and formatted time
         assertTrue(result.contains("timezone:"), "Result should contain timezone field");
         assertTrue(result.contains("iso:"), "Result should contain ISO timestamp");
     }

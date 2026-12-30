@@ -35,25 +35,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
- * Edge coverage for {@code SkillPromotionService} complementing
- * {@code SkillPromotionServiceTest} (primitive helpers) and
- * {@code SkillPromotionServiceCoverageTest} (gates + e2e happy paths):
- * <ul>
- *   <li>{@code validateToolRequirements} — declared tools all available (the
- *       happy declared-tools pass, distinct from the no-declaration pass).</li>
- *   <li>{@code hasSkillCreatorCapability} — all four decision arms.</li>
- *   <li>{@code copyToAgentWorkspace} — unreadable source file surfaces the
- *       underlying I/O cause and cleans the staging directory.</li>
- *   <li>{@code promoteInBackground} — identical-to-global noop through the
- *       full pipeline entrypoint; unwritable global registry publishes
- *       {@code skill.promote_failed}.</li>
- *   <li>Structure enforcement — binaries already under {@code tools/} stay
- *       put; empty {@code credentials/}/{@code tools/} convention dirs are
- *       pruned from the published copy.</li>
- *   <li>{@code deleteRecursive} — tolerates undeletable entries.</li>
- *   <li>{@code copyToAgentWorkspace} replacing a copy — what the operator put in
- *       the old copy is kept outside the workspace, and nothing else (JF-352).</li>
- * </ul>
+ * Edge cases of {@code SkillPromotionService} beside {@code SkillPromotionServiceTest} (primitive helpers)
+ * and {@code SkillPromotionServiceCoverageTest} (gates and end-to-end happy paths), and what a replacing
+ * {@code copyToAgentWorkspace} keeps of the old copy (JF-352).
  *
  * <p>Permission-based tests use POSIX file permissions (chmod) and always
  * restore them in {@code finally} so teardown can clean the temp trees.

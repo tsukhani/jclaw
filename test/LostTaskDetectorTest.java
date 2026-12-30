@@ -74,11 +74,8 @@ class LostTaskDetectorTest extends TransactionalUnitTest {
 
     @Test
     void leavesFreshlyHeartbeatedRunningAlone() {
-        // markLost trusts its caller, but the controller-level "is this
-        // really stale" assertion still belongs in the test — pass a
-        // non-RUNNING task and assert no flip. Mirrors the spec's
-        // "leavesFreshlyHeartbeatedRunningAlone" case at the markLost
-        // layer (the detect() layer test below covers the JDBC filter).
+        // markLost trusts its caller on staleness, so what it is held to here is skipping a task that is not
+        // RUNNING; the detect() test below covers the heartbeat filter.
         var task = persistTask("not-running", Task.Status.PENDING);
         var heartbeat = Instant.now().minusSeconds(30);
 

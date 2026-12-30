@@ -7,30 +7,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * JCLAW-315: cover the default-method bodies on the {@link AgentExecutionSink}
- * interface. Only an interface, so we test against an anonymous implementer
- * that exposes the abstract surface; the default methods are exercised
- * directly to confirm:
+ * JCLAW-315: the default methods of the {@link AgentExecutionSink} interface, exercised on a recording
+ * implementer. {@code onStart/onComplete/onFailure} are no-ops by default so that
+ * {@link agents.ConversationSink} can leave them empty.
  *
- * <ul>
- *   <li>{@code onStart/onComplete/onFailure} are no-ops by default
- *       (so {@link agents.ConversationSink} can leave them empty).</li>
- *   <li>{@code appendAssistantMessage(content, toolCalls)} forwards into the
- *       5-arg form with the canonical null/false defaults.</li>
- *   <li>{@code appendToolResult(toolCallId, result)} forwards into the
- *       3-arg form with structuredJson=null.</li>
- *   <li>{@code executionLabel()} defaults to {@code "unknown"}.</li>
- * </ul>
- *
- * <p>Note on AC drift: the JCLAW-315 ticket mentions
- * {@code AgentRunStartedEvent}/{@code AgentRunCompletedEvent} subscriptions
- * and an "event log forward" — none of that surface exists on
- * {@link AgentExecutionSink}, which is a write-target interface, not a
- * pub-sub subscriber. See the test report for the actual coverage.
+ * <p>The ticket mentions {@code AgentRunStartedEvent}/{@code AgentRunCompletedEvent} subscriptions and an
+ * event log forward; the interface has none of that, being a write target, not a pub-sub subscriber.
  */
 class AgentExecutionSinkTest extends UnitTest {
 
-    /** Test double that records every call so we can assert delegation. */
     static final class Recorder implements AgentExecutionSink {
         record Assistant(String content, String toolCalls, String usageJson,
                          String reasoning, boolean truncated) {}

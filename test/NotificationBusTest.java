@@ -19,10 +19,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
-/**
- * Tests for the in-memory pub/sub NotificationBus.
- * Pure in-memory — no DB needed.
- */
 class NotificationBusTest extends UnitTest {
 
     private final List<Runnable> unsubscribers = new ArrayList<>();
@@ -32,7 +28,6 @@ class NotificationBusTest extends UnitTest {
     @AfterEach
     void cleanup() {
         slowRelease.countDown();
-        // Unsubscribe all listeners added during the test
         for (var unsub : unsubscribers) {
             unsub.run();
         }
@@ -280,14 +275,11 @@ class NotificationBusTest extends UnitTest {
     @Test
     void failedListenerIsAutoRemoved() {
         int before = NotificationBus.listenerCount();
-        // Subscribe a listener that always throws
         NotificationBus.subscribe(_ -> { throw new RuntimeException("boom"); });
 
-        // Publish to trigger the failure
         NotificationBus.publishDetached("fail.event", Map.of("x", "y"));
         NotificationBus.awaitDetachedForTest();
 
-        // The failed listener should have been removed
         assertEquals(before, NotificationBus.listenerCount());
     }
 
@@ -313,7 +305,6 @@ class NotificationBusTest extends UnitTest {
 
     @Test
     void publishWithNoSubscribersDoesNotThrow() {
-        // Should complete without error even if no subscribers exist
         Assertions.assertDoesNotThrow(() -> NotificationBus.publishDetached("orphan.event", Map.of("lonely", "true")));
     }
 
@@ -324,13 +315,9 @@ class NotificationBusTest extends UnitTest {
         int before = NotificationBus.listenerCount();
 
         var received = new CopyOnWriteArrayList<String>();
-        // Fast listener: records ONLY this test's own event. NotificationBus is a
-        // process-global static and other threads in the JVM can publish other
-        // events into this still-subscribed listener during the ~LISTENER_TIMEOUT_MS
-        // window the slow listener holds the fan-out open — filtering by the unique
-        // published type isolates the assertion from that cross-talk (a `received::add`
-        // recorded the stray event, failing line 163 with "expected 1 but was 2" on the
-        // busier CI box). Tracked via @AfterEach cleanup.
+        // Fast listener: records only this test's own event. NotificationBus is process-global, so another thread
+        // can publish into this listener while the slow one holds the fan-out open; unfiltered, such a stray event
+        // failed the count ("expected 1 but was 2") on the busier CI box.
         subscribe(msg -> { if (msg.contains("timeout.test")) received.add(msg); });
 
         // Slow listener: blocks past the per-listener timeout. Tracked too — even though
@@ -354,11 +341,9 @@ class NotificationBusTest extends UnitTest {
         NotificationBus.awaitDetachedForTest();
         var fanOutElapsed = System.currentTimeMillis() - fanOutStart;
 
-        // Fast listener received the event.
         assertEquals(1, received.size(), "Fast listener should have received the event");
         assertTrue(received.getFirst().contains("timeout.test"));
 
-        // Slow listener was entered (i.e., dispatch happened) and removed after timeout.
         assertTrue(slowEntered.await(1, TimeUnit.SECONDS),
                 "Slow listener should have been invoked");
 
@@ -408,13 +393,8 @@ class NotificationBusTest extends UnitTest {
     void manySlowListenersDoNotSerializeTheFanOut() throws Exception {
         int before = NotificationBus.listenerCount();
 
-        // One healthy listener that records ONLY this test's own event — must still be
-        // delivered. Filtering by the unique published type isolates the assertion from
-        // cross-talk: NotificationBus is a process-global static and other threads in
-        // the JVM can publish other events into this still-subscribed listener during
-        // the ~LISTENER_TIMEOUT_MS window the slow listeners hold the fan-out open (same
-        // flake as slowListenerIsRemovedAndFastListenerStillReceives — "expected 1 but
-        // was 2" on the busier CI box).
+        // One healthy listener, which must still be delivered to. It records only this test's own event, for the
+        // same stray-event reason as in slowListenerIsRemovedAndFastListenerStillReceives.
         var received = new CopyOnWriteArrayList<String>();
         subscribe(msg -> { if (msg.contains("concurrent.test")) received.add(msg); });
 
@@ -434,7 +414,6 @@ class NotificationBusTest extends UnitTest {
         var allEntered = new CountDownLatch(slowCount);
         long manySlow = publishPastTheTimeout(slowCount, "concurrent.test", allEntered);
 
-        // Healthy listener was delivered to despite the crowd of slow ones.
         assertEquals(1, received.size(), "Healthy listener should have received the event");
         assertTrue(received.getFirst().contains("concurrent.test"));
 

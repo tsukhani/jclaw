@@ -45,8 +45,6 @@ class CcrRetrieveToolTest extends TransactionalUnitTest {
         assertEquals("System", new CcrRetrieveTool().category());
         // Only the registration is a registry fact, and reading it needs the
         // registry in a known state — an earlier class in this JVM may have stubbed it (JCLAW-894).
-        // This assertion is where the shared-static defect was first found: it is
-        // the same shape that failed on the v0.17.18 push.
         ToolRegistryFixture.withCanonicalTools(() ->
                 assertNotNull(ToolRegistry.lookupTool(CcrRetrieveTool.TOOL_NAME),
                         "ccr_retrieve must be registered by ToolRegistrationJob"));

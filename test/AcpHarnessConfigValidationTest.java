@@ -24,23 +24,15 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * JCLAW-659: the operator-facing config-key validation surface for the
- * {@code runtime:"acp"} external-harness path. A misconfigured harness id
- * ({@link SubagentSpawnTool#ACP_HARNESS_KEY}) or mode
- * ({@link SubagentSpawnTool#ACP_MODE_KEY}) must be rejected up front with a
- * clear, key-naming error rather than silently falling back to a default — and
- * crucially without spawning a run. {@code acpRuntimeError} performs this check
- * before any DB work, so the returned error string is itself proof no
- * {@link SubagentRun}, child Agent, or child Conversation was written; the
- * package-private validator isn't reachable from the default package, so the
- * checks are exercised through the public {@link SubagentSpawnTool#execute}
- * entry point.
+ * JCLAW-659: the config-key checks of the {@code runtime:"acp"} external-harness path. A misconfigured
+ * harness id ({@link SubagentSpawnTool#ACP_HARNESS_KEY}) or mode ({@link SubagentSpawnTool#ACP_MODE_KEY})
+ * must be rejected up front with a key-naming error, without spawning a run. {@code acpRuntimeError} checks
+ * before any DB work, so the returned error string is itself proof no {@link SubagentRun}, child Agent or
+ * child Conversation was written. The package-private validator isn't reachable from the default package,
+ * so the checks go through {@link SubagentSpawnTool#execute}.
  *
- * <p>The third case pins the no-regression contract: with mode unset (default
- * {@code batch}) a well-formed acp spawn still COMPLETES exactly as the existing
- * one-shot capture path, proving the new validation didn't perturb the default.
- * The harness stand-in is the same tiny POSIX marker+echo script the acp smoke
- * test uses, so a completed batch run's outcome is {@code MARKER + task}.
+ * <p>The harness stand-in echoes a marker then the task, so a completed batch run's outcome is
+ * {@code MARKER + task}.
  */
 class AcpHarnessConfigValidationTest extends TransactionalUnitTest {
 

@@ -46,25 +46,9 @@ import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
 /**
- * Unit tests for {@link CompactionGate} (JCLAW-309).
- *
- * <p>Exercises the {@code maybeCompactAndRebuild} entry point across:
- * <ul>
- *   <li>No-op paths (missing conversation / missing model info / under-threshold
- *       message list / empty conversation).</li>
- *   <li>Trigger path (over-threshold list with seeded messages, mock HTTP
- *       backend for the summarizer, verified rebuilt list shape).</li>
- *   <li>Per-model contextWindow respected — three model variants
- *       (gpt-4.1, claude-sonnet-4-6, gemini-3-flash-preview style) confirm
- *       the gate uses the resolved model's own window.</li>
- *   <li>Token weighting includes tool-call name / arguments characters
- *       (counted by {@link llm.TokenUsageEstimator}).</li>
- * </ul>
- *
- * <p>Pattern: an embedded HTTP server stands in for the LLM provider — the
- * standard JClaw test pattern (see {@code AgentRunnerCoreTest}). This test
- * calls {@code CompactionGate.maybeCompactAndRebuild} and
- * {@code TokenUsageEstimator.estimateChatRequest} directly.
+ * Unit tests for {@link CompactionGate} (JCLAW-309). An embedded HTTP server stands
+ * in for the LLM provider — the standard JClaw test pattern (see
+ * {@code AgentRunnerCoreTest}).
  */
 class CompactionGateTest extends TransactionalUnitTest {
 
@@ -179,8 +163,8 @@ class CompactionGateTest extends TransactionalUnitTest {
 
     @Test
     void perModelContextWindow_smallWindowTriggers_largeWindowDoesNot() {
-        // Two models on the same provider, the conversation override flips
-        // between them and the gate honors each one's window independently.
+        // The conversation override flips between models on one provider,
+        // and the gate honors each one's window independently.
         // Tight reserve so we can keep estimated tokens small.
         ConfigService.set("chat.compactionReserveTokens", "500");
         ConfigService.set("chat.compactionReserveTokensFloor", "500");
@@ -200,13 +184,12 @@ class CompactionGateTest extends TransactionalUnitTest {
 
         var conv = ConversationService.create(agent, "web", "user1");
         commitAndReopen();
-        // ~8000 chars → 2000 tokens. Under the 200k models' budget (199500),
-        // but over the 2k gemini's budget (1500).
+        // 8000 x's count about 1,000 tokens: past half of the 2k window, where the token trigger fires, and far
+        // under half of the 200k models'.
         var bigUser = ChatMessage.user("x".repeat(8000));
         var current = List.of(ChatMessage.system("SP"), bigUser);
 
-        // gpt-4.1: no override, agent.modelId = "test-model" so we must set
-        // override on the conv to pin to the right model id.
+        // The agent's own model is not in this list, so each case pins one with a conversation override.
         for (var modelId : List.of("gpt-4.1", "claude-sonnet-4-6")) {
             var fresh = Conversation.<Conversation>findById(conv.id);
             fresh.modelIdOverride = modelId;
@@ -220,27 +203,16 @@ class CompactionGateTest extends TransactionalUnitTest {
                     "200k-window model %s must keep the small list unchanged".formatted(modelId));
         }
 
-        // gemini-3-flash-preview: 2k window, 500 reserve, 1500-token budget.
-        // 2000-token estimate must trigger compaction. compact() will skip
-        // (only 1 user message — below minTurns boundary) so result == current.
-        // The important assertion: the gate at least entered the trigger
-        // branch (we can verify by stubbing config to force ANY compaction
-        // attempt). For determinism we simply confirm that the under/over
-        // window decision pivots on the resolved model.
+        // The trigger fires on the 2k window, but compact() finds no safe boundary in a conversation with no stored
+        // rows, so the gate falls back to the list it was given.
         var fresh = Conversation.<Conversation>findById(conv.id);
         fresh.modelIdOverride = "gemini-3-flash-preview";
         fresh.modelProviderOverride = "test-provider";
         fresh.save();
         commitAndReopen();
-        // No history rows → compact() bails on no-safe-boundary; gate falls
-        // through to "return current". The key thing this guards: the
-        // contextWindow=2000 path was at least evaluated against the right
-        // model. We verify model-specific resolution via the no-op-but-distinct
-        // branch by checking that adding more messages CHANGES behavior.
         var resultGemini = CompactionGate.maybeCompactAndRebuild(
                 agent, conv.id, Set.of(), primary, current);
-        // result is still `current` because compact() skipped (no safe boundary),
-        // but we've validated the path executed against the gemini window.
+        // The same list comes back whether or not the trigger fired, so this cannot tell the two apart.
         assertSame(current, resultGemini,
                 "gemini-window triggered shouldCompact but compact() skipped with no-safe-boundary, falling back to current");
     }
@@ -417,7 +389,6 @@ class CompactionGateTest extends TransactionalUnitTest {
                         && s.contains("This WhatsApp chat is private and one-to-one"),
                 "the rebuild must assemble with the conversation, or the chat's audience drops out after compaction");
 
-        // And the conversation row's compactionSince watermark was bumped.
         commitAndReopen();
         var reloaded = Conversation.<Conversation>findById(conv.id);
         assertNotNull(reloaded.compactionSince,

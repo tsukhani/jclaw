@@ -43,7 +43,6 @@ class ProviderRegistryAtomicTest extends UnitTest {
 
     @Test
     void concurrentReadsNeverSeeEmptyCache() throws Exception {
-        // Set up a valid provider and ensure cache is warm
         ConfigService.set("provider.concurrent-test.baseUrl", "http://127.0.0.1:1/v1");
         ConfigService.set("provider.concurrent-test.apiKey", "sk-test");
         ProviderRegistry.refresh();
@@ -173,7 +172,6 @@ class ProviderRegistryAtomicTest extends UnitTest {
 
         assertNotNull(ProviderRegistry.get("removable"));
 
-        // Remove the API key
         ConfigService.set("provider.removable.apiKey", "");
         ProviderRegistry.refresh();
 
@@ -233,7 +231,6 @@ class ProviderRegistryAtomicTest extends UnitTest {
             Thread.ofVirtual().start(() -> {
                 try {
                     barrier.await();
-                    // Read the already-refreshed cache — should see valid data
                     if (ProviderRegistry.get("stampede-test") == null) {
                         errors.incrementAndGet();
                     }

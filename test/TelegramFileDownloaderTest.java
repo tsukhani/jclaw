@@ -239,7 +239,4 @@ class TelegramFileDownloaderTest extends TransactionalUnitTest {
             return true;
         }
     }
-
-    // Extension extraction tests moved to UtilsFilenamesTest after JCLAW-136
-    // consolidated the helper into utils.Filenames.extensionOf.
 }

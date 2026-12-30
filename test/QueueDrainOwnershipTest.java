@@ -7,39 +7,12 @@ import services.ConversationQueue.QueuedMessage;
 
 
 /**
- * Characterization tests for the JCLAW-117 queue-ownership transfer
- * contract that {@code QueueDrainOrchestrator.processQueueDrain} relies on.
+ * The JCLAW-117 queue-ownership transfer contract that {@code QueueDrainOrchestrator.processQueueDrain}
+ * relies on: {@code drain()} releases ownership when nothing is pending, and otherwise transfers it to the
+ * caller, which must drain again or call {@code releaseOwnership} on exception paths (JCLAW-299). A missed
+ * release wedges the queue: later inbound messages on that conversation queue forever.
  *
- * <p>The contract is subtle: {@code drain()} sometimes releases ownership
- * (when pending is empty) and sometimes transfers it to the caller (when
- * pending is non-empty). The caller — currently {@code processQueueDrain}'s
- * VT body — is then responsible for either re-draining (which auto-releases
- * on empty) or calling {@code releaseOwnership} explicitly on exception
- * paths. Getting the release wrong wedges the queue: subsequent inbound
- * messages on that conversation queue forever instead of acquiring.
- *
- * <p>What this test pins:
- * <ul>
- *   <li>drain with non-empty pending transfers ownership (processing
- *       stays {@code true}) — the AgentRunner drain VT must therefore
- *       release explicitly on early-exit.</li>
- *   <li>{@code releaseOwnership} clears the lock — the fail-safe exit
- *       path works.</li>
- *   <li>{@code releaseOwnership} on never-acquired or already-released
- *       queues is a safe no-op — defensive paths can call it without
- *       prior-state knowledge.</li>
- *   <li>The full cycle works: tryAcquire → ownership → releaseOwnership
- *       → next tryAcquire succeeds.</li>
- * </ul>
- *
- * <p>The existing {@code ConversationQueueTest} covers the per-message
- * acquire / queue / drain mechanics but doesn't isolate the
- * ownership-transfer invariant the JCLAW-299 refactor must preserve.
- * Any extracted {@code QueueDrainOrchestrator} that wraps this contract
- * has to keep these guarantees.
- *
- * <p>Conversation IDs in this file are in the 2100-2199 range to avoid
- * collision with the 1000-1099 range used by {@code ConversationQueueTest}.
+ * <p>Conversation IDs here are 2100-2199, clear of the 1000-1099 range {@code ConversationQueueTest} uses.
  */
 class QueueDrainOwnershipTest extends UnitTest {
 

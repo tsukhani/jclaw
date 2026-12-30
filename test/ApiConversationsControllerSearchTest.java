@@ -34,22 +34,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * JCLAW-328: acceptance coverage for the {@code q:} keyword path on
- * {@code GET /api/conversations}. Sibling of {@link ApiTasksControllerSearchTest}'s
- * Lucene live-trigger pattern, scoped to the
- * {@link LuceneIndexer.Scope#CONVERSATION_MESSAGE} index that JCLAW-304
- * wired through {@link Message}'s {@code @PostPersist} hook.
- *
- * <p>The ticket's two AC cases:
- * <ul>
- *   <li>{@link #searchByQueryFindsContentAcrossMessages} — a keyword in
- *       any message position (not just the preview) surfaces the
- *       conversation in the list, proving the FTS path beats the legacy
- *       LIKE-on-preview behavior.</li>
- *   <li>{@link #searchIntersectsWithChannelFilter} — {@code q=} plus
- *       {@code channel=} together is AND-semantics on the controller's
- *       JpqlFilter, not a substitution.</li>
- * </ul>
+ * JCLAW-328: the {@code q=} keyword path on {@code GET /api/conversations}, over the
+ * {@link LuceneIndexer.Scope#CONVERSATION_MESSAGE} index that JCLAW-304 wired through {@link Message}'s
+ * {@code @PostPersist} hook. Follows {@link ApiTasksControllerSearchTest}'s Lucene live-trigger pattern.
  */
 class ApiConversationsControllerSearchTest extends FunctionalTest {
 
@@ -416,11 +403,8 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
             m.content = content;
             m.save();
         }
-        // Bump conv.preview to something distinct from the FTS keyword
-        // so the test can prove the FTS path — not the legacy LIKE path
-        // — is what surfaces the match. ConversationService.create sets
-        // preview from the first message it's given, but here we wrote
-        // messages directly so preview stays null/empty by default.
+        // The messages are saved directly, so conv.preview stays empty and only the FTS path
+        // can surface the match.
         return conv.id;
     }
 }

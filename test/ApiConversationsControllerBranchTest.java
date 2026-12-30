@@ -24,18 +24,9 @@ import java.util.stream.Stream;
 
 /**
  * JCLAW-707 branch coverage for {@code GET /api/conversations},
- * {@code GET /api/conversations/{id}/messages}, and
- * {@code GET /api/conversations/channels}. Complements
- * {@link ApiConversationsControllerTest} (CRUD, delete-by-filter, model
- * override) and {@link ApiConversationsControllerSearchTest} (the {@code q}
- * FTS path) by pinning the list {@code name}/{@code peer}/{@code agentId} filters,
- * the agent loaded with each row by the list query, the paging window + {@code X-Total-Count} contract, the {@code compactionCount}
- * bulk-fetch, the {@code /messages} success path and its optional row-shape
- * fields (reasoning / usage / subagentRunId / messageKind+metadata /
- * truncated / attachments), and the distinct-channels projection.
- *
- * <p>Every case asserts observable behavior over the real HTTP stack: row
- * counts, header values, ordering, and the emitted JSON wire shape.
+ * {@code GET /api/conversations/{id}/messages} and {@code GET /api/conversations/channels}, over the real
+ * HTTP stack. CRUD, delete-by-filter and the model override are {@link ApiConversationsControllerTest}'s;
+ * the {@code q} search path is {@link ApiConversationsControllerSearchTest}'s.
  */
 class ApiConversationsControllerBranchTest extends FunctionalTest {
 

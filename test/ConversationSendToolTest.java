@@ -104,8 +104,6 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         assertEquals(String.valueOf(childConv.id),
                 parsed.get("childConversationId").getAsString());
 
-        // Verify the row actually landed on the child conversation with the
-        // right role, messageKind, and metadata source discriminator.
         var msgs = childMessagesFor(childConv);
         assertEquals(1, msgs.size(), "exactly one new message on child conversation");
         var msg = msgs.getFirst();
@@ -127,7 +125,6 @@ class ConversationSendToolTest extends TransactionalUnitTest {
                         + "\"message\":\"secret\"}");
         assertTrue(reply.startsWith("Error: runId " + run.id + " is not owned"),
                 "non-parent caller must be rejected, got: " + reply);
-        // No message landed on the child conversation.
         assertEquals(0, childMessagesFor(childConv).size(),
                 "rejected send must not write any message");
     }

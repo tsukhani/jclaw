@@ -201,11 +201,8 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     private static void invokeParallel(List<ToolCall> calls, Agent agent, long convId,
                                         List<ChatMessage> messages, AtomicBoolean cancelled)
             throws Exception {
-        // JCLAW-21 commit 1: trailing AgentExecutionSink parameter wires
-        // per-tool-call assistant + tool-result writes through the sink
-        // abstraction. Construct a ConversationSink from the test's persisted
-        // conversation so the writes hit the same conversation_message rows the
-        // pre-sink tests assert on.
+        // JCLAW-21: a ConversationSink over the test's persisted conversation, so the per-tool-call writes hit the
+        // rows the assertions read.
         var conv = (Conversation) Tx.run(() -> ConversationService.findById(convId));
         invokeParallel(calls, agent, convId, messages, cancelled, new ConversationSink(conv));
     }
@@ -214,15 +211,9 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                                         List<ChatMessage> messages, AtomicBoolean cancelled,
                                         AgentExecutionSink sink)
             throws Exception {
-        // JCLAW-170: signature gained the onToolCall Consumer<ToolCallEvent>
-        // parameter ahead of the image collector. We pass null here since
-        // these tests exercise scheduling semantics, not the per-call event
-        // stream — the production code tolerates null onToolCall.
-        // JCLAW-299 Phase 2: executeToolsParallel lives on
-        // agents.ParallelToolExecutor.
-        // JCLAW-883: trailing Set is the turn's offered tool names, which the
-        // dispatch guard checks against. null = unrestricted; these tests exercise
-        // scheduling semantics, not the guard.
+        // The nulls are the two event consumers (onToolCall, JCLAW-170, among them) and the image collector, and
+        // the trailing one is JCLAW-883's offered-tool set, unrestricted: these tests exercise scheduling, not the
+        // event stream or the dispatch guard.
         var m = ParallelToolExecutor.class.getDeclaredMethod("executeToolsParallel",
                 List.class, Agent.class, Long.class, List.class,
                 Consumer.class, Consumer.class,
@@ -478,7 +469,6 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 "expected <%dms (not fully serial), got %dms"
                         .formatted(TOOL_SLEEP_MS * 3, elapsedMs));
 
-        // Declared order preserved in commit.
         assertEquals(List.of("u1", "s1", "u2", "s2"),
                 messages.stream().map(ChatMessage::toolCallId).toList());
     }

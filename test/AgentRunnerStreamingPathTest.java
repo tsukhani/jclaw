@@ -51,20 +51,14 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
- * JCLAW-318: residual coverage for {@link AgentRunner#runStreaming} —
- * the SPA / Telegram-streaming entrypoint that the rest of the
- * AgentRunner test suite leaves mostly bare. Existing
- * {@code ToolCallLoopRunnerStreamingTest} hits the tool-continuation
- * branches by reflectively invoking {@code handleToolCallsStreaming},
- * but the prologue of {@code streamLlmLoop} (provider resolve,
- * conversation queue acquire, audio-bearer empty path, round-1
- * accumulator wiring) only runs through {@code runStreaming}.
+ * JCLAW-318: {@link AgentRunner#runStreaming}, the SPA / Telegram-streaming entrypoint. The prologue of
+ * {@code streamLlmLoop} (provider resolve, conversation queue acquire, audio-bearer empty path, round-1
+ * accumulator wiring) only runs through it: {@code ToolCallLoopRunnerStreamingTest} reaches the
+ * tool-continuation branches by invoking {@code handleToolCallsStreaming} reflectively.
  *
- * <p>Each test drives a complete {@code runStreaming} call against an
- * embedded {@code HttpServer} mocking the LLM and awaits the
- * terminal callback ({@code onComplete} / {@code onError}) via a
- * {@link CountDownLatch}, mirroring the existing
- * {@code ChatStreamSseTest} contract.
+ * <p>Each test drives a complete {@code runStreaming} call against an embedded {@code HttpServer} mocking the
+ * LLM and awaits the terminal callback ({@code onComplete} / {@code onError}) via a {@link CountDownLatch},
+ * mirroring {@code ChatStreamSseTest}.
  */
 class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
@@ -1318,7 +1312,6 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
     // ─── Helpers ────────────────────────────────────────────────────────
 
-    /** Container for the streaming-callback observations. */
     private class Harness {
         final List<String> tokens = new CopyOnWriteArrayList<>();
         final List<String> reasoning = new CopyOnWriteArrayList<>();

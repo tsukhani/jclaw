@@ -3,13 +3,11 @@ import play.test.UnitTest;
 import services.OcrInstallHint;
 
 /**
- * JCLAW-1108: the install instructions must name the platform the operator is on.
- * The old text offered brew and apt to everyone, which on Windows is advice for two
- * operating systems they are not running.
+ * JCLAW-1108: the install instructions must name the platform the operator is on. The old text offered brew
+ * and apt to everyone, which on Windows is advice for two operating systems they are not running.
  *
- * <p>Driven through the pure overload: os.name is process-global and this suite runs
- * tests concurrently, so setting it to reach a branch would corrupt whatever ran
- * alongside.
+ * <p>Driven through the pure overload: os.name is process-global, so setting it to reach a branch would have
+ * to be put back before anything else in the JVM read it.
  */
 class OcrInstallHintTest extends UnitTest {
 

@@ -31,7 +31,6 @@ class JClawCronUtilsTest extends UnitTest {
     void nextExecutionInTokyoFiresAt9AmTokyoLocal() {
         var tokyoNext = JClawCronUtils.nextExecution(CRON_9_AM_DAILY, ZoneId.of("Asia/Tokyo"));
         assertNotNull(tokyoNext);
-        // Convert back to Tokyo local time and assert hour == 9, minute == 0.
         var local = LocalDateTime.ofInstant(tokyoNext, ZoneId.of("Asia/Tokyo"));
         assertEquals(9, local.getHour(),
                 "next fire's hour in Asia/Tokyo must be 09 — that's the zone the cron was interpreted in");

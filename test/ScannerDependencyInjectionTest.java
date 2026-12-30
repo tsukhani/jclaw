@@ -23,22 +23,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Coverage for the dependency-injection seam introduced by
- * {@link ScannerDependencies} et al. — the {@code Scanner*} interfaces let us
- * exercise behaviors that a real-HTTP test (see {@code ScannerTest}) cannot
- * cleanly assert: the exact wire shape of each scanner's outbound request, the
- * specific warning message logged on each failure path, and the base class's
- * classification of network-level exceptions vs. HTTP-status failures.
- *
- * <p>The HTTP-server-backed {@code ScannerTest} remains the source of truth
- * for end-to-end happy paths (real socket, real {@code OkHttpClient}, real
- * {@code ConfigService}). These tests run in tens of microseconds with no
- * sockets — fast enough that future scanner implementations can rely on the
- * DI for unit-test coverage and use the slower integration path only for
- * smoke tests.
- *
- * <p>JCLAW-188 reshaped the 11 fixtures around OkHttp {@link Request} +
- * {@link Response} after the scanner DI moved off the JDK HttpClient.
+ * The {@code Scanner*} interfaces of {@link ScannerDependencies} let these tests assert what a real-HTTP test
+ * ({@code ScannerTest}) cannot cleanly: each scanner's outbound request, the warning logged on each failure
+ * path, and network exceptions told from HTTP-status failures. {@code ScannerTest} remains the source of
+ * truth for end-to-end happy paths.
  */
 class ScannerDependencyInjectionTest extends UnitTest {
 
@@ -300,8 +288,8 @@ class ScannerDependencyInjectionTest extends UnitTest {
 
         var scanner = new VirusTotalScanner(deps.build());
         assertTrue(scanner.isEnabled(), "scanner with key set must be enabled");
-        scanner.isEnabled(); // call again
-        scanner.isEnabled(); // and again
+        scanner.isEnabled();
+        scanner.isEnabled();
 
         assertEquals(0, deps.requests.size(),
                 "isEnabled() must NEVER fire an HTTP request, no matter how often it's called");
@@ -328,7 +316,6 @@ class ScannerDependencyInjectionTest extends UnitTest {
         assertEquals("false", seededEnabled,
                 "registry must seed enabled=false to match the runtime fallback");
 
-        // Feeding the seeded value back in yields the same disabled outcome.
         deps.config.put("scanner.virustotal.enabled", seededEnabled);
         assertFalse(new VirusTotalScanner(deps.build()).isEnabled(),
                 "seeded enabled value must produce the same disabled result as the unset fallback");
@@ -388,7 +375,6 @@ class ScannerDependencyInjectionTest extends UnitTest {
         return d;
     }
 
-    /** Build a minimal OkHttp {@link Response} stub. */
     private static Response stubResponse(Request request, int code, String body) {
         return new Response.Builder()
                 .request(request)

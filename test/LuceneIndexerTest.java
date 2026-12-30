@@ -4,26 +4,14 @@ import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 
 /**
- * Direct {@link LuceneIndexer} unit test for JCLAW-406: the per-write
- * {@code commit()} (fsync) was dropped from {@link LuceneIndexer#upsert}
- * and {@link LuceneIndexer#remove}. Search visibility must still hold —
- * the SearcherManager is built with the writer-NRT constructor, so
- * {@code maybeRefresh} sees in-RAM uncommitted segments. These tests
- * exercise the indexer directly (no JPA / no entity hooks) and query
- * through {@link DirectLuceneMessageSearchRepository#searchIds}, which
- * calls {@code maybeRefresh} on every query, to prove:
+ * Direct {@link LuceneIndexer} unit test for JCLAW-406: {@link LuceneIndexer#upsert} and
+ * {@link LuceneIndexer#remove} no longer {@code commit()} (fsync) per write, and search must still see
+ * both, since the SearcherManager is writer-NRT and {@link DirectLuceneMessageSearchRepository#searchIds}
+ * calls {@code maybeRefresh} on every query.
  *
- * <ul>
- *   <li>An upserted doc is searchable after a refresh <em>without</em> a
- *       per-write commit.</li>
- *   <li>A removed doc stops matching after a refresh, again without a
- *       per-write commit.</li>
- *   <li>An update overwrites prior content rather than duplicating the id.</li>
- * </ul>
- *
- * <p>Companion to {@link DirectLuceneMessageSearchRepositoryTest}, which
- * drives the same property through the full JPA @PostPersist/@PostRemove
- * round-trip. This class isolates the writer/searcher contract.
+ * <p>Companion to {@link DirectLuceneMessageSearchRepositoryTest}, which drives the same property through
+ * the full JPA @PostPersist/@PostRemove round-trip. This class isolates the writer/searcher contract,
+ * with no JPA or entity hooks.
  */
 class LuceneIndexerTest extends UnitTest {
 

@@ -17,24 +17,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 /**
- * JCLAW-707 branch-coverage companion for {@code ApiMemoryController}. The
- * primary suite ({@code ApiMemoryControllerTest}) covers list happy paths, the
- * agent/category filters, {@code >0.8} importance, sort by importance/agent,
- * update-importance, delete, and bulk delete. This suite fills the remaining
- * decision branches:
- * <ul>
- *   <li>{@code applyImportance} — every comparator arm ({@code <}, {@code <=},
- *       {@code >=}, a bare number, and a non-numeric value that's ignored), not
- *       just the {@code >} arm the primary suite exercises.</li>
- *   <li>{@code orderByClause} — the {@code text}, {@code category}, and
- *       {@code created} sort columns (only importance/agent were covered).</li>
- *   <li>{@code update} — the {@code category} normalize arm, the below-range
- *       ({@code < 0.0}) importance rejection, and the malformed-body null
- *       guard.</li>
- *   <li>{@code bulkDelete} — the malformed-body null guard.</li>
- * </ul>
- * Uses the closed-index (LIKE-fallback) idiom of the primary suite: none of
- * these tests exercise free-text {@code q}, only JPQL filters/sort.
+ * JCLAW-707: branches of {@code ApiMemoryController} that {@code ApiMemoryControllerTest} leaves uncovered.
+ * Uses that suite's closed-index (LIKE-fallback) idiom: nothing here exercises free-text {@code q}, only JPQL
+ * filters and sort.
  */
 class ApiMemoryControllerCoverageTest extends FunctionalTest {
 

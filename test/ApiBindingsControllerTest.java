@@ -341,7 +341,6 @@ class ApiBindingsControllerTest extends FunctionalTest {
         assertIsOk(r);
         assertTrue(getContent(r).contains("\"status\":\"ok\""));
 
-        // Confirm gone via list
         var listResp = getContent(GET("/api/bindings"));
         assertEquals("[]", listResp);
     }

@@ -50,7 +50,6 @@ class ApiAuthControllerTest extends FunctionalTest {
                 "{\"password\":\"goodpassword123\"}");
         assertIsOk(resp);
         assertTrue(getContent(resp).contains("\"status\":\"ok\""));
-        // Subsequent status should now report passwordSet=true.
         assertTrue(getContent(GET("/api/auth/status")).contains("\"passwordSet\":true"));
     }
 

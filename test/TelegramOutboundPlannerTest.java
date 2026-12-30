@@ -6,11 +6,8 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 /**
- * Unit coverage for the JCLAW-93 outbound planner. Focus: the link-detection
- * regex, image-vs-document extension split, text/file segment ordering, and
- * unresolved-path fallback. The orchestration layer (sendMessage routing to
- * sendPhoto / sendDocument) is tested separately in ChannelTest against a
- * mocked TelegramClient.
+ * The JCLAW-93 outbound planner: link detection, the image-vs-document split, text/file segment order and
+ * the unresolved-path fallback. {@code TelegramChannelTest} covers sending.
  */
 class TelegramOutboundPlannerTest extends TransactionalUnitTest {
 
@@ -99,8 +96,6 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
 
     @Test
     void angleBracketFormResolvesToFileSegment() {
-        // Seed a real file in the agent's workspace, then assert the planner
-        // produces a FileSegment wrapping it.
         var agent = AgentService.create("planner-angle", "openrouter", "gpt-4.1");
         AgentService.writeWorkspaceFile(agent.name, "capture.png", "fake-image-bytes");
 
@@ -181,25 +176,20 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
 
     @Test
     void classifyRoutesByExtensionWithDocumentFallback() {
-        // Images → PHOTO.
         assertEquals(TelegramOutboundPlanner.MediaKind.PHOTO,
                 TelegramOutboundPlanner.classify("a.png"));
-        // OGG/Opus → VOICE (case-insensitive).
         assertEquals(TelegramOutboundPlanner.MediaKind.VOICE,
                 TelegramOutboundPlanner.classify("note.ogg"));
         assertEquals(TelegramOutboundPlanner.MediaKind.VOICE,
                 TelegramOutboundPlanner.classify("NOTE.OPUS"));
-        // Music / spoken audio → AUDIO.
         assertEquals(TelegramOutboundPlanner.MediaKind.AUDIO,
                 TelegramOutboundPlanner.classify("song.mp3"));
         assertEquals(TelegramOutboundPlanner.MediaKind.AUDIO,
                 TelegramOutboundPlanner.classify("clip.m4a"));
-        // Video → VIDEO.
         assertEquals(TelegramOutboundPlanner.MediaKind.VIDEO,
                 TelegramOutboundPlanner.classify("clip.mp4"));
         assertEquals(TelegramOutboundPlanner.MediaKind.VIDEO,
                 TelegramOutboundPlanner.classify("clip.mov"));
-        // Unknown / extension-less / null → DOCUMENT fallback.
         assertEquals(TelegramOutboundPlanner.MediaKind.DOCUMENT,
                 TelegramOutboundPlanner.classify("report.pdf"));
         assertEquals(TelegramOutboundPlanner.MediaKind.DOCUMENT,
@@ -278,7 +268,6 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         assertNull(fs.caption(), "over-limit prose must not become a caption");
     }
 
-    /** Return the single FileSegment in {@code segments}, failing if not exactly one. */
     private static TelegramOutboundPlanner.FileSegment onlyFileSegment(
             List<TelegramOutboundPlanner.Segment> segments) {
         var files = segments.stream()
@@ -484,14 +473,12 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
 
     // ── JCLAW-365: media-group coalescing ──
 
-    /** Count MediaGroupSegments in {@code segments}. */
     private static long mediaGroupCount(List<TelegramOutboundPlanner.Segment> segments) {
         return segments.stream()
                 .filter(TelegramOutboundPlanner.MediaGroupSegment.class::isInstance)
                 .count();
     }
 
-    /** The single MediaGroupSegment in {@code segments}, failing if not exactly one. */
     private static TelegramOutboundPlanner.MediaGroupSegment onlyMediaGroup(
             List<TelegramOutboundPlanner.Segment> segments) {
         var groups = segments.stream()

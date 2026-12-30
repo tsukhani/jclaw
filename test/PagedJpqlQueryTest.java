@@ -11,12 +11,8 @@ import utils.JpqlFilter;
 import java.util.stream.IntStream;
 
 /**
- * JCLAW-722: contract tests for the shared paginated-query helper. Uses
- * {@link Conversation} (no Lucene persist hook) so seeding is deterministic.
- * Verifies the total counts the full match set while the page respects
- * limit/offset, that a WHERE + positional param narrows both the SELECT and
- * the COUNT off one binding source, that a SELECT-only {@code JOIN FETCH}
- * never leaks into the COUNT, and that the page cap is the one named constant.
+ * JCLAW-722: contract tests for the shared paginated-query helper. Uses {@link Conversation} (no Lucene
+ * persist hook) so seeding is deterministic.
  */
 class PagedJpqlQueryTest extends TransactionalUnitTest {
 

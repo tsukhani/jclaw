@@ -38,21 +38,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Edge-case characterization tests for
- * {@link agents.ToolCallLoopRunner#callWithToolLoop} (JCLAW-307).
- *
- * <p>{@code AgentRunnerCoreTest} covers the happy-path tool-call cycle,
- * the {@code maxToolRounds} cap, the truncation-with-pending-tool-calls
- * guard, the empty-toolCalls truncation flag, and the malformed-JSON
- * recovery. These tests fill the remaining branches: tool execution
- * exceptions, registered-tool args-validation failures, empty
- * {@code choices()} provider responses, the cancellation checkpoint
- * between rounds, the empty reply after tool calls, the
- * {@code yieldRequestedInLastRound} positive branch, and the
- * {@code yieldRequestedInLastRound} negative-shape branches.
- *
- * <p>The JCLAW-300 streaming-failover edge is intentionally not
- * duplicated here.
+ * Edge cases of {@link agents.ToolCallLoopRunner#callWithToolLoop} (JCLAW-307).
+ * {@code AgentRunnerCoreTest} covers the happy-path tool cycle, the {@code maxToolRounds} cap, the
+ * truncation guards and the malformed-JSON recovery. The JCLAW-300 streaming-failover edge is
+ * deliberately not duplicated here.
  */
 class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
 

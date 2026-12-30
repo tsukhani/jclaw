@@ -12,11 +12,10 @@ import services.transcription.DiarizeModelStore;
 import services.transcription.FfmpegProbe;
 
 /**
- * JCLAW-164: smoke coverage for the transcription Settings backend.
- * State endpoint shape, ffmpeg probe surfacing, model status enumeration,
- * and the download trigger. uv is forced OFF so AsrModelStore takes its
- * deterministic UNAVAILABLE path — no sidecar is spawned in tests
- * (JCLAW-650: status/downloads are host-engine artifacts via the sidecar).
+ * JCLAW-164: smoke coverage for the transcription Settings backend. uv is forced
+ * OFF so AsrModelStore takes its deterministic UNAVAILABLE path — no sidecar is
+ * spawned in tests (JCLAW-650: status/downloads are host-engine artifacts via the
+ * sidecar).
  */
 class ApiTranscriptionControllerTest extends FunctionalTest {
 

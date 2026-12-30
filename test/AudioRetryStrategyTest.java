@@ -6,9 +6,7 @@ import java.lang.reflect.Method;
 import java.net.SocketTimeoutException;
 
 /**
- * JCLAW-302: pin the timeout branch of
- * {@link AudioRetryStrategy#shortErrorTag} that the JCLAW-299 AgentRunner
- * extraction left uncovered.
+ * JCLAW-302: pin the timeout branch of {@link AudioRetryStrategy#shortErrorTag}.
  *
  * <p>The strategy tags audio-passthrough error outcomes with one of four
  * suffixes — {@code :4xx}, {@code :5xx}, {@code :timeout}, or none — so

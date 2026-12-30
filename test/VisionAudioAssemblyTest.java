@@ -90,9 +90,8 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         assertEquals("mp3", inner.get("format"),
                 "format should derive from audio/mpeg via Play's mime-types properties");
 
-        // Was byte-equality, which held only because this branch appended nothing —
-        // the !supportsAudio branch has always injected a transcript block with a path.
-        // The real invariant is that the audio's own filename stays out of the text.
+        // The !supportsAudio branch injects a transcript block with a path, so the invariant is that the
+        // audio's own filename stays out of the text.
         var textPart = firstPartOfType(parts, "text");
         assertNotNull(textPart);
         var text = (String) textPart.get("text");

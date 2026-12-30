@@ -1550,7 +1550,6 @@ class SideQuestionTest extends UnitTest {
                 question), afterTheSystemPrompt(requests.get(1).getAsJsonArray("messages"), convo));
     }
 
-    /** {@code convo} with its agent's switches set, stored and on the instance the side question is given. */
     @Test
     void anAgentWithAudioOffGetsItsVoiceNoteAsItsTranscriptThoughTheModelHasAudio() {
         model.listing(HeldModel.Capability.VISION, HeldModel.Capability.AUDIO);
@@ -1583,6 +1582,7 @@ class SideQuestionTest extends UnitTest {
                 afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
     }
 
+    /** {@code convo} with its agent's switches set, stored and on the instance the side question is given. */
     private static Conversation audioSwitched(Conversation convo, boolean audio, boolean transcription) {
         Tx.run(() -> {
             Agent agent = Agent.findById(convo.agent.id);

@@ -524,12 +524,8 @@ class ModelDiscoveryServiceTest extends UnitTest {
         assertTrue(models.isEmpty());
     }
 
-    // Suppressed S125 (commented-out code) — the doc comment below is real
-    // documentation, but Sonar's heuristic misreads it as code because the
-    // prose contains method-call syntax (.getAsJsonObject()) and type names
-    // (JsonElement). Reword and you lose the explanation; suppress and keep
-    // the explanation. Localized to this method so other commented-out
-    // code in this file would still get flagged.
+    // S125 misreads the comment in the body, which names .getAsJsonObject() and JsonElement, as commented-out
+    // code. Suppressed on this method alone.
     @SuppressWarnings("java:S125")
     @Test
     void parseModelsHandlesBareJsonArray() {

@@ -11,11 +11,8 @@ import services.ConfigService;
 import services.imagegen.ReplicateImageModelCatalog;
 
 /**
- * Coverage for the Replicate text-to-image model discovery used by the Settings model dropdown — the
- * image-gen analog of {@code ReplicateVideoModelCatalogTest}. Exercises
- * {@link ReplicateImageModelCatalog#fetch()} (the uncached, client-injectable path) against a mocked
- * {@code GET /v1/collections/text-to-image}: parses owner/name slugs, skips malformed entries, and
- * degrades to an empty list on a missing key or an HTTP error.
+ * Replicate text-to-image model discovery for the Settings dropdown, through the uncached, client-injectable
+ * {@link ReplicateImageModelCatalog#fetch()} against a mocked {@code GET /v1/collections/text-to-image}.
  */
 class ReplicateImageModelCatalogTest extends UnitTest {
 

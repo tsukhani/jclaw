@@ -130,9 +130,7 @@ class MessageToolTest extends TransactionalUnitTest {
 
     @Test
     void unknownActionRejectedWithAllowedSetHint() throws Exception {
-        // JCLAW-381: reply/edit/delete/pin/unpin/react are all supported now;
-        // an action outside the allowed set (e.g. "forward") still errors and
-        // the error names the allowed set.
+        // An action outside the allowed set (e.g. "forward") errors and the error names the allowed set.
         var result = invokeTool(agent.id,
                 "{\"action\":\"forward\",\"message\":\"hi\",\"channel\":\"telegram\",\"target\":\"1\"}");
         assertTrue(result.startsWith("Error: 'action' must be one of"), result);
@@ -148,9 +146,8 @@ class MessageToolTest extends TransactionalUnitTest {
 
     @Test
     void unsupportedChannelOnExplicitOverrideReturnsClearError() throws Exception {
-        // Explicit channel="discord" — not in the dispatcher's supported set.
-        // Web IS supported now (routes to the parent-chain root conversation),
-        // so use discord as the genuinely-unsupported channel for this test.
+        // Web is supported (it routes to the parent-chain root conversation), so use discord as the
+        // genuinely unsupported channel.
         var result = invokeTool(agent.id,
                 "{\"action\":\"send\",\"message\":\"hi\",\"channel\":\"discord\",\"target\":\"u-1\"}");
         assertTrue(result.startsWith("Error: channel 'discord' is not a deliverable"), result);

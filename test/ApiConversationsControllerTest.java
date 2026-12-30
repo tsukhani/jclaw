@@ -171,7 +171,6 @@ class ApiConversationsControllerTest extends FunctionalTest {
                 """.formatted(agentId);
         POST("/api/chat/send", "application/json", chatBody);
 
-        // List conversations and delete the first one found
         var listResp = GET("/api/conversations");
         var content = getContent(listResp);
         var idMatcher = Pattern.compile("\"id\":(\\d+)").matcher(content);
@@ -392,9 +391,6 @@ class ApiConversationsControllerTest extends FunctionalTest {
                 "subagent child must be cascaded when its parent is deleted (FK integrity)");
     }
 
-    // listConversationsWithLimitAndOffset and listConversationChannels merged
-    // into listEndpointReturnsJsonArray above.
-
     /**
      * JCLAW-170: tool-call rows persist as one assistant row per call (the
      * {@code toolCalls} column holds a single ToolCall JSON object, not an
@@ -414,7 +410,6 @@ class ApiConversationsControllerTest extends FunctionalTest {
             agent.modelId = "gpt-4.1";
             agent.save();
             var conv = ConversationService.create(agent, "web", "tester");
-            // User turn.
             ConversationService.appendUserMessage(conv, "do a search please");
             // Intermediate assistant row — the production code persists ONE
             // ToolCall per row via gson.toJson(tc), not an array.
@@ -426,12 +421,10 @@ class ApiConversationsControllerTest extends FunctionalTest {
                     + "\"function\":{\"name\":\"web_search\","
                     + "\"arguments\":\"{\\\"query\\\":\\\"jclaw\\\"}\"}}";
             asst.save();
-            // Matching tool-row result with a structured payload.
             ConversationService.appendToolResult(conv, "call_a", "Found 1 result...",
                     "{\"provider\":\"Exa\",\"results\":[{\"title\":\"JClaw\","
                     + "\"url\":\"https://example.com\",\"snippet\":\"hi\","
                     + "\"faviconUrl\":\"https://icons.duckduckgo.com/ip3/example.com.ico\"}]}");
-            // Final assistant-with-content row.
             ConversationService.appendAssistantMessage(conv, "Here is what I found.", null);
             return conv.id;
         });
@@ -523,7 +516,6 @@ class ApiConversationsControllerTest extends FunctionalTest {
             agent.modelProvider = "openrouter";
             agent.modelId = "gpt-4.1";
             agent.save();
-            // Older conversation (A).
             var convA = ConversationService.create(agent, "web", "alice");
             ConversationService.appendUserMessage(convA, "first thread");
             // Newer conversation (B) — created after A, so B sits at the top
@@ -572,7 +564,6 @@ class ApiConversationsControllerTest extends FunctionalTest {
             purge.modelProvider = "openrouter";
             purge.modelId = "gpt-4.1";
             purge.save();
-            // Two purge-agent conversations, one keep-agent conversation.
             var p1 = ConversationService.create(purge, "web", "user1");
             ConversationService.appendUserMessage(p1, "purge me 1");
             var p2 = ConversationService.create(purge, "web", "user2");
@@ -590,7 +581,6 @@ class ApiConversationsControllerTest extends FunctionalTest {
         assertTrue(getContent(resp).contains("\"deleted\":2"),
                 "filter delete must report two purge-agent rows removed, got: " + getContent(resp));
 
-        // Keep-agent's conversation must still be in the table; purge-agent's must be gone.
         Tx.run(() -> {
             assertEquals(0L, Conversation.count("agent.id = ?1", purgeAgentId),
                     "purge-agent rows must be deleted");
@@ -1840,7 +1830,6 @@ class ApiConversationsControllerTest extends FunctionalTest {
             ConversationService.create(agent, "web", "uY");
             return c1.id;
         });
-        // agentId omitted entirely; only channel set.
         var resp = deleteWithJsonBody("/api/conversations",
                 "{\"filter\":{\"channel\":\"slack\"}}");
         assertIsOk(resp);

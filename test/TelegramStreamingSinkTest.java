@@ -158,22 +158,14 @@ class TelegramStreamingSinkTest extends UnitTest {
         // message. The CAS-gated sealed flag guarantees at-most-once seal.
         var sink = new TelegramStreamingSink("tok", "chat", null);
         sink.seal(null);
-        // Second seal is a no-op — no exception, flag stays set.
         sink.seal("something else");
         assertTrue(TelegramStreamingSinkTestHooks.sealed(sink));
     }
 
     @Test
     void sealAfterCapGoesThroughPlannerPath() {
-        // Preparation: trip the cap first. This sink never sent a
-        // placeholder (messageId stayed null), so the planner path won't
-        // try to delete anything — it'll just send the final response as
-        // a fresh message via the per-binding TelegramChannel's sendTurn.
-        //
-        // We can't assert the Telegram API was called here without a mock,
-        // so this test documents the precondition: the sink reaches
-        // seal() in its "cap tripped, never flushed" state with messageId
-        // still null.
+        // Trip the cap first. This sink never sent a placeholder (messageId stays null), so seal would
+        // deliver via the planner with nothing to delete; only that precondition is asserted here.
         var sink = new TelegramStreamingSink("tok", "chat", null);
         sink.update("y".repeat(5000));
         assertTrue(TelegramStreamingSinkTestHooks.streamCapReached(sink));
@@ -211,18 +203,6 @@ class TelegramStreamingSinkTest extends UnitTest {
         assertTrue(TelegramStreamingSinkTestHooks.sealed(sink),
                 "sealed state holds against a trailing error callback");
     }
-
-    // === JCLAW-95: flushInFlight re-entrance ===
-    //
-    // The reflection-based test that lived here was superseded by
-    // MockTelegramSinkIntegrationTest.editInPlaceReentranceGuardPreventsSecondSendMessage
-    // (JCLAW-96). The old test asserted state-unchanged after a planted-guard
-    // flush, which passed whether or not the guard actually short-circuited —
-    // an exception from the HTTP execute path would have left state
-    // unchanged too. The wire-level version counts outbound requests on a
-    // mock server, which is necessary-and-sufficient: if the guard were
-    // removed, both concurrent flushes would land as real HTTP calls and
-    // the assertion would fail.
 
     @Test
     void awaitInFlightFlushWakesImmediatelyOnFutureCompletion() throws Exception {
@@ -277,10 +257,8 @@ class TelegramStreamingSinkTest extends UnitTest {
     @Test
     void tryFireNotifierFiresOnceThenRateLimits() {
         TelegramStreamingSinkTestHooks.clearNotifierRateLimiter();
-        // First call within the window: fires.
         assertTrue(TelegramStreamingSink.tryFireNotifier(12345L),
                 "first call for a fresh conversation must fire");
-        // Second call within the 60s window: suppressed.
         assertFalse(TelegramStreamingSink.tryFireNotifier(12345L),
                 "second call within the 60s window must suppress");
     }
@@ -697,8 +675,7 @@ class TelegramStreamingSinkTest extends UnitTest {
 
     @Test
     void recordFlushFailureIsSilentOnMessageNotModified() {
-        // Line 720: the benign "message is not modified" branch — return
-        // without warning, leave throttle untouched.
+        // The benign "message is not modified" branch: return without warning, leave throttle untouched.
         var sink = new TelegramStreamingSink("tok", "chat", null);
         var ex = new TelegramApiRequestException(
                 "[400] Bad Request: message is not modified");
@@ -709,11 +686,9 @@ class TelegramStreamingSinkTest extends UnitTest {
 
     @Test
     void shutdownAndReinitializeAllowsContinuedUse() {
-        // Lines 134-135 / 145-146: ShutdownJob path. After shutdown(),
-        // the next scheduler() call must transparently recreate the executor
-        // so the rest of the JVM lifetime (or the rest of the test suite)
-        // can still flush. Drive it indirectly through update() which routes
-        // into scheduleFlushLocked → scheduler().
+        // ShutdownJob path. After shutdown(), the next scheduler() call must transparently recreate the
+        // executor so the rest of the JVM lifetime (or the rest of the test suite) can still flush. Drive it
+        // indirectly through update() which routes into scheduleFlushLocked → scheduler().
         TelegramStreamingSink.shutdown();
         var sink = new TelegramStreamingSink("tok", "chat", null);
         // update with a non-empty chunk goes through scheduleFlushLocked
@@ -726,9 +701,8 @@ class TelegramStreamingSinkTest extends UnitTest {
 
     @Test
     void sealNullFinalResponseTreatedAsEmptyString() {
-        // Line 384: seal(null) normalizes to "". With messageId=null and no
-        // streamCap, the planner branch fires; we just confirm sealed=true
-        // and no exception.
+        // seal(null) normalizes to "". With messageId=null and no streamCap, the planner branch fires; we
+        // just confirm sealed=true and no exception.
         var sink = new TelegramStreamingSink("tok", "chat", null);
         Assertions.assertDoesNotThrow(() -> sink.seal(null));
         assertTrue(TelegramStreamingSinkTestHooks.sealed(sink));
@@ -736,15 +710,7 @@ class TelegramStreamingSinkTest extends UnitTest {
 
     @Test
     void containsMediaOrFileRefsDetectsImageMarkdownAndWorkspaceFiles() throws Exception {
-        // Indirectly exercise containsMediaOrFileRefs via seal(). For the
-        // image-md path we'd hit the planner; for plain text without media
-        // we'd hit the happy-path editMessage. We assert the sealed flag
-        // and the absence of exceptions on each, and that the cap-tripped
-        // sink takes the planner branch (already covered) vs a non-media
-        // sink that never sent a placeholder — also planner branch.
-        //
-        // The classifier lives behind a private static method; exercise it
-        // via reflection to make sure both content shapes match.
+        // containsMediaOrFileRefs is private, so reflection checks which content shapes it matches.
         var m = TelegramStreamingSink.class.getDeclaredMethod(
                 "containsMediaOrFileRefs", String.class);
         m.setAccessible(true);
@@ -756,9 +722,8 @@ class TelegramStreamingSinkTest extends UnitTest {
 
     @Test
     void awaitInFlightFlushBoundedByCapWhenFutureNeverCompletes() throws Exception {
-        // Line 743-746: the TimeoutException defensive cap. Plant a future
-        // that never completes and assert seal's caller wakes within (just
-        // over) 2 s rather than hanging.
+        // The TimeoutException defensive cap: a future that never completes must still let seal's caller
+        // wake within (just over) 2 s rather than hang.
         var sink = new TelegramStreamingSink("tok", "chat", null);
 
         var flushInFlight = TelegramStreamingSink.class.getDeclaredField("flushInFlight");
@@ -829,8 +794,7 @@ class TelegramStreamingSinkTest extends UnitTest {
 
     @Test
     void legacyConstructorsDefaultReplyTargetAndThreadToNull() {
-        // AC4: existing call sites (the three pre-369 constructors) leave both
-        // new fields null → today's behavior (no reply, no topic).
+        // The three pre-369 constructors leave both fields null: no reply, no topic.
         var threeArg = new TelegramStreamingSink("tok", "chat", null);
         assertNull(TelegramStreamingSinkTestHooks.replyToMessageId(threeArg),
                 "3-arg constructor must default replyToMessageId to null");
@@ -848,9 +812,8 @@ class TelegramStreamingSinkTest extends UnitTest {
 
     @Test
     void fullConstructorRoundTripsReplyTargetAndThread() {
-        // The JCLAW-369 constructor stores the inbound reply target + topic so
-        // the placeholder send, planner send, and typing heartbeat can carry
-        // them. The parent wires these in after merge.
+        // The JCLAW-369 constructor stores the inbound reply target + topic so the placeholder send, planner
+        // send, and typing heartbeat can carry them.
         var sink = new TelegramStreamingSink("tok", "chat", null, 99L, "supergroup", 1234, 56);
         assertEquals(1234, TelegramStreamingSinkTestHooks.replyToMessageId(sink).intValue(),
                 "constructor must round-trip replyToMessageId");
@@ -860,14 +823,8 @@ class TelegramStreamingSinkTest extends UnitTest {
 
     // === D2: link-preview suppression on streaming placeholder + edits ===
     //
-    // Both sendPlaceholder() and editMessage() build their Telegram requests
-    // through streamingLinkPreviewOptions(), which gates on the public
-    // TelegramChannel.suppressLinkPreview() accessor (config key
-    // telegram.linkPreview). The streaming sink's network seams aren't mocked
-    // in these unit tests, so we assert directly on the options-builder helper
-    // — the same object the builders attach via .linkPreviewOptions(...).
-    // Toggling is via ConfigService, mirroring the notifier-policy
-    // tests above.
+    // sendPlaceholder() and editMessage() both build their requests through
+    // streamingLinkPreviewOptions(), gated on telegram.linkPreview, so these assert on that builder.
 
     @Test
     void streamingLinkPreviewOptionsDisabledWhenSuppressionOn() {

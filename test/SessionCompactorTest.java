@@ -794,7 +794,6 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertTrue(result.turnsCompacted() > 0);
         assertTrue(result.summaryChars() > 0);
 
-        // Reload and verify the SessionCompaction row + watermark.
         commitAndReopen();
         var reloaded = Conversation.<Conversation>findById(conv.id);
         assertNotNull(reloaded.compactionSince, "compactionSince watermark should be set");
@@ -2080,7 +2079,6 @@ class SessionCompactorTest extends TransactionalUnitTest {
         seedMessages(conv, 25);
         commitAndReopen();
 
-        // Capture the system prompt the summarizer sees to verify the extra hint is present.
         var captured = new AtomicReference<String>();
         SessionCompactor.Summarizer capturing = msgs -> {
             captured.set(msgs.getFirst().content() instanceof String s ? s : "");

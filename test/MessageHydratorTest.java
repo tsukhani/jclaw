@@ -24,26 +24,16 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Unit tests for {@link MessageHydrator} (JCLAW-309).
+ * Unit tests for {@link MessageHydrator} (JCLAW-309): {@code buildMessages}, {@code contentAsString} and
+ * {@code parseToolCalls}, including the JCLAW-119 tool_call_id sanitization pairing and the JCLAW-193
+ * tool-name carry-over.
  *
- * <p>Covers the central history walker {@code buildMessages} for every
- * persisted role (USER / ASSISTANT with and without tool_calls / TOOL /
- * SYSTEM), the JCLAW-119 tool_call_id sanitization pairing, the JCLAW-193
- * tool-name carry-over from the preceding assistant row, and the
- * {@code contentAsString} / {@code parseToolCalls} helpers.
- *
- * <p>Pruning ACs from the JCLAW-309 ticket ("oldest non-pinned messages
- * drop in order until the budget fits", "Pinned system or first-user
- * messages survive pruning") are deferred — those behaviors live in
- * {@link agents.ContextWindowManager#trimToContextWindow}, not in
- * {@link MessageHydrator}. {@code MessageHydrator} unconditionally hydrates
- * every persisted row returned by {@code ConversationService.loadRecentMessages}
- * (which already caps at {@code chat.maxContextMessages}); the window-aware
- * drop-oldest pass runs in a separate component downstream.
- *
- * <p>This test invokes the
- * static helpers ({@code buildMessages}, {@code contentAsString},
- * {@code parseToolCalls}) on {@link MessageHydrator} directly.
+ * <p>Pruning ACs from the JCLAW-309 ticket ("oldest non-pinned messages drop in order until the budget fits",
+ * "Pinned system or first-user messages survive pruning") are deferred — those behaviors live in
+ * {@link agents.ContextWindowManager#trimToContextWindow}, not in {@link MessageHydrator}.
+ * {@code MessageHydrator} unconditionally hydrates every persisted row returned by
+ * {@code ConversationService.loadRecentMessages} (which already caps at {@code chat.maxContextMessages}); the
+ * window-aware drop-oldest pass runs in a separate component downstream.
  */
 class MessageHydratorTest extends TransactionalUnitTest {
 
@@ -119,7 +109,6 @@ class MessageHydratorTest extends TransactionalUnitTest {
         // VisionAudioAssembler.userMessageFor returns a plain String content
         // for messages without attachments.
         assertEquals("hello there", user.content());
-        // Plain user message must not carry tool_calls.
         assertNull(user.toolCalls(), "plain user message must have no tool_calls");
     }
 

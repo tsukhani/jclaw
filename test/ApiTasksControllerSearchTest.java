@@ -29,8 +29,8 @@ import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 /**
- * Functional HTTP tests for {@code GET /api/task-runs/search} (JCLAW-294
- * commit 8). Routes through services.search.MessageSearch which dispatches
+ * Functional HTTP tests for {@code GET /api/task-runs/search} (JCLAW-294).
+ * Routes through services.search.MessageSearch which dispatches
  * to the direct Lucene index under the test DB; tests both the empty/error
  * paths and the indexing of newly inserted messages.
  */
@@ -360,7 +360,6 @@ class ApiTasksControllerSearchTest extends FunctionalTest {
     void respectsLimitParam() {
         var agent = seedAgent();
         var taskId = seedTask(agent, "limit-task");
-        // Seed 5 messages all matching "marker"
         seedTranscript(taskId,
                 "marker one", "marker two", "marker three",
                 "marker four", "marker five");

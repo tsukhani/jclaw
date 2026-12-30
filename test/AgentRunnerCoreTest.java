@@ -141,7 +141,6 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
 
         assertEquals("Hello, I am your assistant!", result.response());
 
-        // Verify both user and assistant messages persisted
         JPA.em().clear();
         var messages = ConversationService.loadRecentMessages(
                 ConversationService.findById(convo.id));

@@ -161,8 +161,7 @@ class EventLoggerTest extends TransactionalUnitTest {
 
     @Test
     void errorWithThrowableStringifiesIntoDetails() {
-        // The (category, message, Throwable) overload — previously 0%-covered —
-        // routes Throwable.toString() into the details field.
+        // The (category, message, Throwable) overload routes Throwable.toString() into the details field.
         var t = new RuntimeException("synthetic boom");
         EventLogger.error("eltest.cat.throwable", "ouch", t);
         EventLogger.flush();

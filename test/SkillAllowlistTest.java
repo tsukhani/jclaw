@@ -102,29 +102,24 @@ class SkillAllowlistTest extends TransactionalUnitTest {
 
     @Test
     void skillInstallPersistsAllowlistRows() throws Exception {
-        // Registry has "demo" skill with two commands
         var skillDir = globalSkillsDir.resolve("demo");
         writeSkillMd(skillDir, "demo", "wacli", "wacli-setup");
         seedRegistryTool("demo", "wacli");
         seedRegistryTool("demo", "wacli-setup");
 
-        // Install it for the agent
         SkillPromotionService.copyToAgentWorkspace(agent, "demo");
 
-        // Assert per-agent allowlist rows were snapshotted from the registry
         var rows = AgentSkillAllowedTool.findByAgentAndSkill(agent, "demo");
         assertEquals(2, rows.size(), "install should create one row per registry-blessed command");
         var tools = rows.stream().map(r -> r.toolName).sorted().toList();
         assertEquals(List.of("wacli", "wacli-setup"), tools);
 
-        // And the command is now allowed for this agent
         assertNull(tool.validateAllowlist("wacli --status", agent),
                 "installed skill's command must be in effective allowlist");
     }
 
     @Test
     void skillTamperingDoesNotExpandAllowlist() throws Exception {
-        // Registry blesses ONE command for "demo"
         var skillDir = globalSkillsDir.resolve("demo");
         writeSkillMd(skillDir, "demo", "wacli");
         seedRegistryTool("demo", "wacli");
@@ -145,7 +140,6 @@ class SkillAllowlistTest extends TransactionalUnitTest {
         Files.writeString(workspaceSkillMd, tampered);
         SkillLoader.clearCache();
 
-        // The registry-blessed command still works
         assertNull(tool.validateAllowlist("wacli", agent),
                 "registry-blessed command must remain allowed");
         // But the tampered-in command does NOT — the allowlist is DB-authoritative, not workspace-authoritative
@@ -171,7 +165,6 @@ class SkillAllowlistTest extends TransactionalUnitTest {
         seedRegistryTool("demo", "wacli");
         SkillPromotionService.copyToAgentWorkspace(agent, "demo");
 
-        // Un-promote: delete registry rows AND remove global skill dir
         SkillRegistryTool.deleteBySkill("demo");
         SkillPromotionService.deleteRecursive(skillDir);
 
@@ -190,10 +183,8 @@ class SkillAllowlistTest extends TransactionalUnitTest {
         seedRegistryTool("demo", "wacli");
         SkillPromotionService.copyToAgentWorkspace(agent, "demo");
 
-        // Initially allowed
         assertNull(tool.validateAllowlist("wacli", agent));
 
-        // Disable the skill via AgentSkillConfig
         var cfg = new AgentSkillConfig();
         cfg.agent = agent;
         cfg.skillName = "demo";
@@ -204,7 +195,6 @@ class SkillAllowlistTest extends TransactionalUnitTest {
         assertNotNull(tool.validateAllowlist("wacli", agent),
                 "disabled skill must not contribute to effective allowlist");
 
-        // Re-enable
         cfg.enabled = true;
         cfg.save();
         assertNull(tool.validateAllowlist("wacli", agent),
@@ -231,11 +221,9 @@ class SkillAllowlistTest extends TransactionalUnitTest {
 
     @Test
     void skillCreatorCapabilityGate() throws Exception {
-        // Agent does not have skill-creator in its workspace → capability denied
         assertFalse(SkillPromotionService.hasSkillCreatorCapability(agent),
                 "agent without skill-creator in workspace must not have promote capability");
 
-        // Install skill-creator for this agent
         var skillDir = globalSkillsDir.resolve("skill-creator");
         writeSkillMd(skillDir, "skill-creator"); // no commands — prompt-only skill
         SkillPromotionService.copyToAgentWorkspace(agent, "skill-creator");
@@ -244,7 +232,6 @@ class SkillAllowlistTest extends TransactionalUnitTest {
         assertTrue(SkillPromotionService.hasSkillCreatorCapability(agent),
                 "agent with skill-creator installed (and no disable row) must have capability");
 
-        // Explicitly disable it → capability lost
         var cfg = new AgentSkillConfig();
         cfg.agent = agent;
         cfg.skillName = "skill-creator";

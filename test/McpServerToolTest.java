@@ -28,27 +28,10 @@ import java.util.stream.IntStream;
 /**
  * JCLAW-312: server-level handle coverage for {@link McpServerTool}.
  *
- * <p>{@link McpServerTool} is the single function-calling entry per connected
- * MCP server. It carries five behavioral surfaces:
- *
- * <ul>
- *   <li>Identity metadata ({@code name}, {@code description}, {@code group},
- *       {@code category}, {@code icon}, {@code isServerLevel}) derived from
- *       the server name passed at construction.</li>
- *   <li>Empty / blank / missing {@code tool} args → discovery catalog (which
- *       falls back to "not connected" when no entry exists for the server).</li>
- *   <li>Malformed args JSON → deterministic parse error envelope.</li>
- *   <li>Populated {@code tool} args with an unknown adapter →
- *       not-registered error envelope with the current catalog appended.</li>
- *   <li>Populated {@code tool} args with a registered adapter → delegation to
- *       that adapter's {@code executeRich}, returning its result verbatim.</li>
- * </ul>
- *
- * <p>The not-connected path is fully testable here — {@code McpConnectionManager}
- * returns an empty tools list for any server name without an active entry,
- * which is exactly what {@code enumerateActions} signals when no live MCP
- * connection exists. The connected-with-defs catalog path requires a running
- * stdio server fixture and is deferred to {@code McpConnectionManagerTest}.
+ * <p>The not-connected path is fully testable here — {@code McpConnectionManager} returns an empty tools list
+ * for any server name without an active entry, which is exactly what {@code enumerateActions} signals when no
+ * live MCP connection exists. The connected-with-defs catalog path requires a running stdio server fixture
+ * and is deferred to {@code McpConnectionManagerTest}.
  */
 class McpServerToolTest extends UnitTest {
 

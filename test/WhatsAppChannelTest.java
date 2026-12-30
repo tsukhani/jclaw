@@ -25,18 +25,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Behavior coverage for {@link WhatsAppChannel}'s config resolution, guard
- * branches, and the 24h-window send gating (JCLAW-446/447) — everything on the
- * outbound path that is decidable BEFORE the hardwired Graph HTTP call.
+ * Behavior coverage for {@link WhatsAppChannel}'s config resolution, guard branches, and the 24h-window send
+ * gating (JCLAW-446/447).
  *
- * <p>The channel posts to the fixed {@code https://graph.facebook.com} host
- * through the shared {@code HttpFactories.general()} client (no per-class URL
- * seam), and swapping that
- * shared client would flip a process-global static every other outbound call in
- * the JVM goes through. So every test here drives the channel only down paths that return
- * before a socket would open: missing config, missing file, missing target,
- * and the window-gating decision, whose branch taken is asserted through the
- * event lines each branch emits.
+ * <p>The channel posts to the fixed {@code https://graph.facebook.com} host through the shared
+ * {@code HttpFactories.general()} client (no per-class URL seam). So a test either drives a path that returns
+ * before a socket would open, or binds a canned transport with {@code HttpFactories.callWith} or
+ * {@code runWith}.
  */
 class WhatsAppChannelTest extends TransactionalUnitTest {
 

@@ -20,22 +20,11 @@ import java.util.regex.Pattern;
 
 /**
  * Functional tests for {@code DELETE /api/tasks/{id}}, the hard-delete
- * endpoint added in v0.12.17. Unlike {@code POST /api/tasks/{id}/cancel}
+ * endpoint. Unlike {@code POST /api/tasks/{id}/cancel}
  * which transitions the row to {@link Task.Status#CANCELLED} so
  * {@code runNow} can revive it later, the DELETE endpoint sweeps the
  * Task row and its run history ({@link TaskRun} +
- * {@link models.TaskRunMessage}) in one shot. Verifies:
- *
- * <ul>
- *   <li>Deleting a PENDING task removes the row.</li>
- *   <li>The cascade removes every {@link TaskRun} that references the
- *       deleted task — the FK chain we walk via JPQL bulk deletes.</li>
- *   <li>Deleting a non-existent id returns 404.</li>
- *   <li>Deleting a CANCELLED task still works — cancel/delete are
- *       independent paths and delete accepts any status.</li>
- *   <li>The audit emits a TASK_MGMT_HARD_DELETE entry so an operator
- *       can distinguish soft-cancels from hard-deletes after the fact.</li>
- * </ul>
+ * {@link models.TaskRunMessage}) in one shot.
  */
 class ApiTasksControllerDeleteTest extends FunctionalTest {
 
@@ -127,7 +116,6 @@ class ApiTasksControllerDeleteTest extends FunctionalTest {
         var agent = seedAgent();
         var taskId = seedTask(agent, "delete-pending", "every 1h");
 
-        // Sanity: the row is present.
         assertNotNull(Tx.run(() -> Task.findById(taskId)), "task exists before delete");
 
         var resp = DELETE("/api/tasks/" + taskId);

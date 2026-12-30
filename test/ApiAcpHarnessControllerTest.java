@@ -83,7 +83,6 @@ class ApiAcpHarnessControllerTest extends FunctionalTest {
         assertTrue(getContent(GET("/api/subagents/acp-harnesses")).contains(harness.toString()),
                 "the custom command is listed after adding");
 
-        // Removed: DELETE drops it from the list.
         var delResp = DELETE("/api/subagents/acp-harnesses?command="
                 + URLEncoder.encode(harness.toString(), StandardCharsets.UTF_8));
         assertIsOk(delResp);

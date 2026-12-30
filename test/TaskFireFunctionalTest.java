@@ -29,39 +29,18 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * End-to-end functional test for the JCLAW-21 task fire pipeline.
- * Drives {@link TaskExecutionHandler#buildTask}'s
- * {@code CustomTask<Void>} directly with a {@link TaskInstance} the
- * way db-scheduler's polling thread would after picking up a row.
- * Exercises every component the prior JCLAW-21 commits wired in:
+ * End-to-end test of the JCLAW-21 task fire pipeline: drives {@link TaskExecutionHandler#buildTask}'s
+ * {@code CustomTask<Void>} with a {@link TaskInstance}, as db-scheduler's polling thread would, through
+ * {@link services.TaskExecutor}, {@link agents.AgentRunner#runForTask}, {@link agents.TaskRunSink} and
+ * {@link services.TaskLifecycleEvents}.
  *
- * <ul>
- *   <li>{@link TaskExecutionHandler}'s decode-and-dispatch (parses
- *       the {@code task_instance} string back to a Task primary key)</li>
- *   <li>{@link services.TaskExecutor}'s TaskRun lifecycle bookkeeping
- *       (opens RUNNING, closes COMPLETED, durationMs populated)</li>
- *   <li>{@link agents.AgentRunner#runForTask} with
- *       {@link agents.TaskRunSink} writes
- *       (user → assistant turns land in
- *       {@code task_run_message})</li>
- *   <li>{@link services.TaskLifecycleEvents} emissions —
- *       TASK_STARTED and TASK_COMPLETED land in
- *       {@code event_log} with structured details</li>
- * </ul>
+ * <p>We don't spin up a live db-scheduler instance in the test JVM: {@code DbSchedulerBootstrapJob} starts
+ * no scheduler in test mode, so {@code scheduler()} is null at test method time, and direct invocation
+ * gives the same coverage of the production lambda.
  *
- * <p>We don't spin up a live db-scheduler instance in the test JVM:
- * {@code DbSchedulerBootstrapJob} starts no scheduler in test mode, so
- * {@code scheduler()} is null at test method time, and direct
- * invocation gives the same coverage of the
- * production lambda. The self-rescheduling CompletionHandler path
- * (CRON / INTERVAL) is covered by unit tests for the helpers; this
- * test exercises the one-shot IMMEDIATE path that's the dominant
- * shape of a JClaw task fire.
- *
- * <p>LLM provider is mocked by an embedded {@link com.sun.net.httpserver.HttpServer}
- * returning a deterministic OpenAI-compatible response — same
- * pattern {@code AgentRunnerCoreTest} and {@code TaskExecutorTest}
- * use.
+ * <p>LLM provider is mocked by an embedded {@link com.sun.net.httpserver.HttpServer} returning a
+ * deterministic OpenAI-compatible response — same pattern {@code AgentRunnerCoreTest} and
+ * {@code TaskExecutorTest} use.
  */
 class TaskFireFunctionalTest extends TransactionalUnitTest {
 

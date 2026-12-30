@@ -76,7 +76,6 @@ class ConversationHistoryToolTest extends TransactionalUnitTest {
     @Test
     void happyPathReturnsAllChildMessagesWithRoleContentAndTimestamps() throws Exception {
         var run = seedRun();
-        // Three messages on the child conversation, in order.
         seedMessage(childConv, MessageRole.USER, "first user turn", null);
         seedMessage(childConv, MessageRole.ASSISTANT, "first assistant reply", null);
         seedMessage(childConv, MessageRole.USER, "second user turn", null);
@@ -127,7 +126,6 @@ class ConversationHistoryToolTest extends TransactionalUnitTest {
                 "{\"runId\":\"" + run.id + "\"}");
         assertTrue(reply.startsWith("Error: runId " + run.id + " is not owned"),
                 "non-parent caller must be rejected, got: " + reply);
-        // No content from the child conversation leaked through.
         assertFalse(reply.contains("secret turn"),
                 "rejection must not include any child-message content, got: " + reply);
         assertFalse(reply.contains("secret reply"),
@@ -151,16 +149,12 @@ class ConversationHistoryToolTest extends TransactionalUnitTest {
     @Test
     void paginationViaBeforeMessageIdWalksBack() throws Exception {
         var run = seedRun();
-        // Seed five messages in chronological order — turn-0 .. turn-4.
         IntStream.range(0, 5).forEach(i -> {
             var role = (i % 2 == 0) ? MessageRole.USER : MessageRole.ASSISTANT;
             seedMessage(childConv, role, "turn-" + i, null);
         });
 
-        // First page: limit=3 returns the OLDEST 3 (oldest-first chronological
-        // ordering within the most-recent page; with no cursor we fetch the
-        // last 3 by id DESC, which are turn-2, turn-3, turn-4 reversed →
-        // turn-2, turn-3, turn-4).
+        // No cursor: the page is the newest three (turn-2, turn-3, turn-4), listed oldest first.
         var firstJson = invokeTool(parentAgent.id,
                 "{\"runId\":\"" + run.id + "\",\"limit\":3}");
         var first = JsonParser.parseString(firstJson).getAsJsonObject();
@@ -169,7 +163,6 @@ class ConversationHistoryToolTest extends TransactionalUnitTest {
         assertTrue(first.get("has_more").getAsBoolean(),
                 "with 5 messages and limit=3, has_more must be true");
         var firstMsgs = first.getAsJsonArray("messages");
-        // Oldest in the returned page is turn-2 (the third-from-newest).
         assertEquals("turn-2",
                 firstMsgs.get(0).getAsJsonObject().get("content").getAsString(),
                 "page is oldest-first within the most recent 3");

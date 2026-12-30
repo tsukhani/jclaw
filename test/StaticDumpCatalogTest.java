@@ -15,10 +15,7 @@ import java.io.IOException;
 import java.util.List;
 
 /**
- * Coverage for the static-dump catalog (mastra): upstream schema → DTO mapping
- * (incl. derived category), install-ranked browse, Lucene term search, topical
- * facets, the category filter, and pagination — driven through
- * {@link CatalogRegistry#MASTRA}.
+ * Coverage for the static-dump catalog (mastra), driven through {@link CatalogRegistry#MASTRA}.
  *
  * <p>Loads from an inline fixture via {@code MASTRA.loadForTest} (no network /
  * disk cache). Each test opens a clean index through {@link LuceneTestIndex};

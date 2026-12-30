@@ -66,7 +66,6 @@ class TaskFireDeadlineTest extends UnitTest {
             TaskFireDeadline.disarm(future, RUN_FIRE);
             TaskRunRegistry.unregister(RUN_FIRE);
         }
-        // disarm cleared the timeout tag.
         assertNull(TaskFireDeadline.timeoutNote(RUN_FIRE), "disarm clears the timeout tag");
     }
 

@@ -452,15 +452,13 @@ class PrintBackendTest extends UnitTest {
     }
 
     /**
-     * JmDNS {@code close()} costs about 2 s whatever the browse window — 2008 ms for a bare
-     * create-then-close (JCLAW-1254) — so a browse that waits on it pays that every call. What keeps
-     * {@code discover} tracking its timeout is that the close runs on a thread of its own.
+     * JmDNS {@code close()} costs about 2 s whatever the browse window — 2008 ms for a bare create-then-close
+     * (JCLAW-1254) — so a browse that waits on it pays that every call. What keeps {@code discover} tracking its
+     * timeout is that the close runs on a thread of its own.
      *
-     * <p>Asserted on the structure rather than on a stopwatch (JCLAW-1292): the wall-clock version
-     * asserted 50 ms against a 1 s bound and failed at 7,766 ms on a machine busy with other work,
-     * which says nothing about the invariant. play1 already runs sixteen classes in parallel, so the
-     * suite's own load was enough to make it marginal. These two reads hold or fail the same on a
-     * loaded machine and an idle one.
+     * <p>Asserted on the structure rather than on a stopwatch (JCLAW-1292): the wall-clock version asserted 50 ms
+     * against a 1 s bound and failed at 7,766 ms on a machine busy with other work, which says nothing about the
+     * invariant. These two reads hold or fail the same on a loaded machine and an idle one.
      */
     @Test
     void jmdnsCloseNeverRunsOnTheBrowseThread() {

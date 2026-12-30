@@ -33,52 +33,15 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Functional roundtrip for the JCLAW-21 retry policy.
+ * Functional roundtrip for the JCLAW-21 retry policy: {@link JClawFailureHandler#onFailure} with a
+ * {@link SocketTimeoutException} (transient per {@link utils.TransientErrorClassifier}) reschedules after
+ * 30s, then the same {@link TaskInstance} is fired again through {@link TaskExecutionHandler#buildTask}
+ * with a working LLM mock. retryCount is not reset on success, so operators can still see which attempt
+ * it took.
  *
- * <p>Drives the same pair of calls db-scheduler would make when a
- * task fire fails with a transient error and is then re-fired
- * after the backoff:
- *
- * <ol>
- *   <li><b>First attempt</b>: invoke
- *       {@link JClawFailureHandler#onFailure} with a
- *       {@link SocketTimeoutException} (classified transient by
- *       {@link utils.TransientErrorClassifier}). Asserts that:
- *       <ul>
- *         <li>The {@link RecordingExecutionOperations stub} recorded
- *             a {@code reschedule} call at the backoff instant
- *             (30s for the first retry), not {@code stop}.</li>
- *         <li>The Task row's retryCount bumped to 1, status stayed
- *             PENDING (a retryable failure), and lastError captured
- *             the exception signal.</li>
- *         <li>{@code TASK_FAILED} did NOT emit — the failure was
- *             transient with retry budget remaining, so the
- *             lifecycle bookmark must not fire.</li>
- *       </ul>
- *   </li>
- *
- *   <li><b>Second attempt</b>: re-invoke
- *       {@link TaskExecutionHandler#buildTask}'s {@code execute}
- *       lambda directly with the same {@link TaskInstance}, this
- *       time with a working LLM mock. Asserts that:
- *       <ul>
- *         <li>A TaskRun opens, runs through the production code
- *             path, and closes COMPLETED with the second-attempt
- *             outputSummary.</li>
- *         <li>{@code TASK_STARTED} and {@code TASK_COMPLETED} land
- *             in event_log; {@code TASK_FAILED} still hasn't.</li>
- *         <li>Task row's retryCount remained at 1 (incremented by
- *             the first attempt; not reset on success — operators
- *             can see "fire #2 of #3 attempts" in the row).</li>
- *       </ul>
- *   </li>
- * </ol>
- *
- * <p>Driving the FailureHandler directly bypasses db-scheduler's
- * polling layer in the same spirit as
- * {@code TaskFireFunctionalTest} — we exercise the production
- * code path byte-for-byte without a live scheduler, which test mode
- * never starts.
+ * <p>Driving the FailureHandler directly bypasses db-scheduler's polling layer in the same spirit as
+ * {@code TaskFireFunctionalTest} — we exercise the production code path without a live scheduler, which
+ * test mode never starts.
  */
 class TaskRetryRoundtripTest extends TransactionalUnitTest {
 
@@ -138,10 +101,8 @@ class TaskRetryRoundtripTest extends TransactionalUnitTest {
         long deltaSecs = rescheduledTo.getEpochSecond() - beforeReschedule.getEpochSecond();
         assertTrue(deltaSecs >= 29 && deltaSecs <= 32,
                 "first retry should reschedule ~30s out, got " + deltaSecs + "s");
-        // Sanity: rescheduledTo is after beforeReschedule even with a 1s margin.
         assertTrue(rescheduledTo.isAfter(beforeReschedule));
 
-        // Task row reflects the retry-pending state.
         JPA.em().clear();
         var afterFirstAttempt = Tx.run(() -> (Task) Task.findById(task.id));
         assertEquals(1, afterFirstAttempt.retryCount,
@@ -158,10 +119,8 @@ class TaskRetryRoundtripTest extends TransactionalUnitTest {
         assertTrue(ofCategory(firstAttempt, "TASK_FAILED").isEmpty(),
                 "TASK_FAILED is the permanent-failure lifecycle bookmark; "
                 + "must not fire on a transient retry");
-        // Also no TASK_STARTED yet — the first attempt never reached
-        // TaskExecutor.runTask (the handler short-circuits would only
-        // be invoked AFTER runTask runs; in our scenario db-scheduler
-        // didn't even open the lambda body before the transient error).
+        // Nor TASK_STARTED: the first attempt is the failure handler alone, which never reaches
+        // TaskExecutor.runTask.
         assertTrue(ofCategory(firstAttempt, "TASK_STARTED").isEmpty(),
                 "first-attempt did not reach TaskExecutor — no TASK_STARTED");
 
@@ -214,7 +173,6 @@ class TaskRetryRoundtripTest extends TransactionalUnitTest {
                 "second-attempt fire should close COMPLETED");
         assertEquals("Task completed on retry.", run.outputSummary);
 
-        // Lifecycle: both STARTED and COMPLETED for the successful run.
         var startedEvents = ofCategory(secondAttempt, "TASK_STARTED");
         var completedEvents = ofCategory(secondAttempt, "TASK_COMPLETED");
         assertEquals(1, startedEvents.size(),
@@ -226,11 +184,7 @@ class TaskRetryRoundtripTest extends TransactionalUnitTest {
                         && ofCategory(secondAttempt, "TASK_FAILED").isEmpty(),
                 "retry succeeded; TASK_FAILED must not appear");
 
-        // Task row: retryCount preserved (not reset on success), status
-        // unchanged from PENDING because the fire body succeeded and
-        // the Task row itself is unmanaged by the success path
-        // (TaskRun carries the COMPLETED state; Task.status is the
-        // operator-visible "is this Task active?" flag).
+        // retryCount is not reset on success: operators see "fire #2 of N attempts" in the row.
         var afterSecond = Tx.run(() -> (Task) Task.findById(task.id));
         assertEquals(1, afterSecond.retryCount,
                 "retryCount preserved across the successful retry — "
@@ -271,13 +225,11 @@ class TaskRetryRoundtripTest extends TransactionalUnitTest {
                 "permanent error → no reschedule");
         assertTrue(ops.stopped, "permanent error must stop the scheduler row");
 
-        // Task row flipped to FAILED with the error message.
         JPA.em().clear();
         var fresh = Tx.run(() -> (Task) Task.findById(task.id));
         assertEquals(Task.Status.FAILED, fresh.status);
         assertEquals("HTTP 401 Unauthorized", fresh.lastError);
 
-        // TASK_FAILED lifecycle bookmark fired.
         var failedEvents = ofCategory(events, "TASK_FAILED");
         assertEquals(1, failedEvents.size(),
                 "TASK_FAILED bookmark fires on permanent failure");

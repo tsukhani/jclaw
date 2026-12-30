@@ -76,7 +76,6 @@ class ConversationServiceIndexCleanupTest extends UnitTest {
         var before = repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, token, 10);
         assertEquals(2, before.size(), "both messages must be indexed before delete");
 
-        // Delete the conversation via the service in a committed tx.
         Tx.run(() -> (long) ConversationService.deleteByIds(List.of(convoId)));
 
         var after = repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, token, 10);

@@ -12,8 +12,7 @@ import play.test.UnitTest;
  * JCLAW-823: {@link JsonBodyReader#requiredOr400} must return the documented 400
  * for a non-primitive value (an object or array under the key), not blow up with
  * an {@code UnsupportedOperationException} from {@code getAsString()} — which the
- * framework renders as a 500 with a stack trace. Five controller call sites
- * inherit this guard.
+ * framework renders as a 500 with a stack trace.
  *
  * <p>{@code requiredOr400} signals the failure via {@link utils.ApiResponses#error},
  * which sets {@code Http.Response.current().status} and throws a {@link RenderJson},
@@ -31,7 +30,6 @@ class JsonBodyReaderTest extends UnitTest {
     @Test
     void objectValueYields400NotAServerError() {
         var response = new Http.Response();
-        // The value is a JSON object, not a primitive.
         var body = obj("{\"name\":{}}");
         Http.Response.current.set(response);
         try {
@@ -84,7 +82,6 @@ class JsonBodyReaderTest extends UnitTest {
 
     @Test
     void primitiveValueIsReturned() {
-        // A plain string primitive succeeds and returns the raw value.
         assertEquals("hello", JsonBodyReader.requiredOr400(obj("{\"name\":\"hello\"}"), "name"));
     }
 

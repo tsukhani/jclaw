@@ -120,9 +120,8 @@ class WhatsAppStreamingSinkTest extends UnitTest {
         var sink = new WhatsAppStreamingSink(ch, "447911111111", null, "wamid.IN");
         sink.errorFallback(new RuntimeException("boom"));
         assertEquals(1, ch.sent.size());
-        // JCLAW-1133: a 3-part notice, plain — WhatsApp formatting is its own dialect, so the
-        // renderer emits none. The old assertion pinned the word "error", which the template
-        // deliberately avoids: naming what broke beats labeling it.
+        // JCLAW-1133: a 3-part notice, plain — WhatsApp formatting is its own dialect, so the renderer emits
+        // none. Not asserted on the word "error": the template names what broke instead of labeling it.
         var sent = ch.sent.getFirst();
         assertTrue(sent.contains("What broke"), sent);
         assertTrue(sent.contains("How to retry"), sent);

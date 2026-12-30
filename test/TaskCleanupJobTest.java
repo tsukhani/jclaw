@@ -129,20 +129,14 @@ class TaskCleanupJobTest extends TransactionalUnitTest {
 
     @Test
     void resolveRetentionDaysHandlesAllConfigStates() {
-        // Direct coverage of the config-parsing branches independent
-        // of the doJob path: missing, blank, valid, zero, negative,
-        // above-cap, and non-numeric.
-        // Missing config returns the default.
         ConfigService.delete(CONFIG_KEY);
         assertEquals(TaskCleanupJob.DEFAULT_RETENTION_DAYS,
                 TaskCleanupJob.resolveRetentionDays());
 
-        // Blank config returns the default.
         ConfigService.set(CONFIG_KEY, "");
         assertEquals(TaskCleanupJob.DEFAULT_RETENTION_DAYS,
                 TaskCleanupJob.resolveRetentionDays());
 
-        // Valid positive integer returns itself.
         ConfigService.set(CONFIG_KEY, "7");
         assertEquals(7, TaskCleanupJob.resolveRetentionDays());
 
@@ -191,8 +185,6 @@ class TaskCleanupJobTest extends TransactionalUnitTest {
 
     // ────────── helpers ──────────
 
-    /** Insert a Task in the requested status. @PrePersist stamps updatedAt
-     *  to Instant.now(); use {@link #backdate} to shift it backward. */
     private static DeliveredMessage seedDelivery(Instant createdAt) {
         var d = new DeliveredMessage();
         d.channelType = "slack";
@@ -205,6 +197,7 @@ class TaskCleanupJobTest extends TransactionalUnitTest {
         return d;
     }
 
+    /** {@code @PrePersist} stamps updatedAt with now; {@link #backdate} shifts it back. */
     private static Task seedTask(Agent agent, String name, Task.Status status) {
         var t = new Task();
         t.agent = agent;

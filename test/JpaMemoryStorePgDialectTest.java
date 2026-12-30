@@ -25,15 +25,9 @@ import java.util.Map;
  * covered there, not here; the rank-position scorer they share is pinned via
  * reflection instead.
  *
- * <p>JCLAW-615 root cause of the historical flake: the PG chain's terminal
- * "LIKE fallback" used to re-enter {@code Memory.searchByTextScored}, whose
- * behavior depends on the JVM-global Lucene index. Forcing the index closed
- * held only against tests that took the Lucene lock of the time — a class
- * running beside it under play autotest whose PRODUCTION code opened the index
- * flipped recall onto a Lucene path missing the rows seeded here ("expected 1
- * but was 0", intermittent). Fixed at source: the PG chain now terminates in the
- * genuine SQL substring scan ({@code Memory.likeFallback}), so these tests are
- * independent of Lucene state and need no Lucene window at all.
+ * <p>JCLAW-615: the PG chain ends in the SQL substring scan ({@code Memory.likeFallback}), not in
+ * {@code Memory.searchByTextScored}, whose behavior depends on the JVM-global Lucene index, so these
+ * tests need no Lucene window.
  */
 class JpaMemoryStorePgDialectTest extends TransactionalUnitTest {
 

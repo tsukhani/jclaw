@@ -83,7 +83,6 @@ class SubagentRegistryTest extends UnitTest {
 
     @Test
     void killFlipsRunningRowToKilled() {
-        // Happy path: RUNNING row gets stamped KILLED.
         Long runId = Tx.run(() -> {
             Agent parent = AgentService.create("kill-running-p", "openrouter", "gpt-4.1");
             Agent child = AgentService.create("kill-running-c", "openrouter", "gpt-4.1");

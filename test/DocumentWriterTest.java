@@ -55,7 +55,6 @@ class DocumentWriterTest extends UnitTest {
 
     @AfterEach
     void cleanup() throws IOException {
-        // Clean up temp files
         if (tempDir != null && Files.exists(tempDir)) {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder())
@@ -1197,8 +1196,7 @@ class DocumentWriterTest extends UnitTest {
 
     @Test
     void writeDocxWithBlockQuoteVisitsBlockQuoteBranch() throws IOException {
-        // Exercises DocxVisitor.visitBlockQuote which is 0%-covered. The
-        // markdown engine emits a BlockQuote node for "> ..." lines.
+        // Exercises DocxVisitor.visitBlockQuote: the markdown engine emits a BlockQuote node for "> ..." lines.
         var markdown = """
                 # Quoted
 
@@ -1216,7 +1214,7 @@ class DocumentWriterTest extends UnitTest {
 
     @Test
     void writeDocxWithOrderedListVisitsOrderedListBranch() throws IOException {
-        // Exercises DocxVisitor.visitOrderedList — same 0%-covered situation.
+        // Exercises DocxVisitor.visitOrderedList.
         var markdown = """
                 # Numbered
 
@@ -1233,8 +1231,7 @@ class DocumentWriterTest extends UnitTest {
 
     @Test
     void writeDocxWithBulletListAndCodeFence() throws IOException {
-        // Covers visit(BulletList) + visit(FencedCodeBlock) — both inner-
-        // class branches that may be skipped by the simple-markdown test.
+        // Covers visit(BulletList) and visit(FencedCodeBlock).
         var markdown = """
                 # Mixed elements
 

@@ -11,10 +11,9 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
- * Functional verification that the four "legacy" id-addressed write
+ * Functional verification that the four id-addressed write
  * endpoints — /cancel, /pause, /resume, /retry — emit the matching
- * TASK_MGMT_* audit category. Each was wired pre-JCLAW-294-audit-AC
- * and got its event added in commit 10 of this story.
+ * TASK_MGMT_* audit category.
  *
  * <p>Sibling audit assertions for /create, /update, /run live in the
  * per-endpoint tests (ApiTasksControllerCreateTest etc.) so each

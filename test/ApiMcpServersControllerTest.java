@@ -670,7 +670,6 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         assertIsOk(resp);
         assertTrue(getContent(resp).contains("\"requiresApproval\":true"),
                 "supplied flag must round-trip true: " + getContent(resp));
-        // Confirm it really persisted by re-reading via GET.
         var listing = getContent(GET("/api/mcp-servers"));
         assertTrue(listing.contains("\"name\":\"gated\"") && listing.contains("\"requiresApproval\":true"),
                 "persisted flag must surface on a fresh read: " + listing);

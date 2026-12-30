@@ -195,8 +195,7 @@ class AgentServiceTest extends TransactionalUnitTest {
         main.name = Agent.MAIN_AGENT_NAME;
         main.modelProvider = "nonexistent-provider";
         main.modelId = "made-up-model";
-        // Use the create overload via direct save path since AgentService
-        // refuses the "main" name through its standard create flow.
+        // Saved directly, with the enabled rule AgentService.create applies.
         main.enabled = main.isMain() || AgentService.isProviderConfigured("nonexistent-provider", "made-up-model");
         main.save();
         assertTrue(main.enabled,
@@ -287,7 +286,6 @@ class AgentServiceTest extends TransactionalUnitTest {
         task.scheduledAt = Instant.now();
         task.save();
 
-        // Verify pre-conditions.
         assertTrue(Conversation.count("agent.id = ?1", agentId) > 0);
         assertTrue(Message.count("conversation.id = ?1", convo.id) > 0);
         assertTrue(AgentBinding.count("agent.id = ?1", agentId) > 0);
@@ -301,7 +299,6 @@ class AgentServiceTest extends TransactionalUnitTest {
 
         AgentService.delete(agent);
 
-        // Every child row must be gone.
         assertEquals(0L, Conversation.count("agent.id = ?1", agentId),
                 "conversations must cascade");
         assertEquals(0L, Message.count("conversation.id = ?1", convo.id),
@@ -398,7 +395,6 @@ class AgentServiceTest extends TransactionalUnitTest {
         var childId = child.id;
         var grandchildId = grandchild.id;
 
-        // Pre-condition: chain is wired.
         assertEquals(parentId,
                 ((Agent) Agent.findById(childId)).parentAgent.id,
                 "child's parentAgent must point to parent before delete");
@@ -411,7 +407,6 @@ class AgentServiceTest extends TransactionalUnitTest {
         // The delete that previously threw ConstraintViolationException.
         AgentService.delete(parent);
 
-        // Every agent in the tree must be gone.
         assertNull(Agent.findById(parentId),
                 "parent Agent row must be deleted");
         assertNull(Agent.findById(childId),
@@ -428,7 +423,6 @@ class AgentServiceTest extends TransactionalUnitTest {
     void deletePurgesAgentScopedConfigKeysAndCache() {
         var agent = AgentService.create("svc-delete-config", "openrouter", "gpt-4.1");
         ConfigService.set("agent.svc-delete-config.shell.bypassAllowlist", "false");
-        // Sanity: the row landed.
         assertEquals("false", ConfigService.get("agent.svc-delete-config.shell.bypassAllowlist"));
 
         AgentService.delete(agent);
@@ -573,7 +567,6 @@ class AgentServiceTest extends TransactionalUnitTest {
         var seeded = AgentService.readWorkspaceFile("svc-write-roundtrip", "AGENT.md");
         assertNotNull(seeded);
 
-        // Overwrite via the write helper.
         AgentService.writeWorkspaceFile("svc-write-roundtrip", "AGENT.md",
                 "# replaced by test\n");
 

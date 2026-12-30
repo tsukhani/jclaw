@@ -21,7 +21,6 @@ class InactivityTimerTest extends UnitTest {
                     assertEquals(0, fired.get(), "activity inside the budget must not expire the timer");
                 });
         assertFalse(timer.fired());
-        // Then silence.
         AwaitFixture.await().untilAsserted(() -> assertEquals(1, fired.get(), "silence past the budget fires it"));
         assertTrue(timer.fired());
         timer.touch();

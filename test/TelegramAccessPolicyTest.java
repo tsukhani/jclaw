@@ -7,14 +7,6 @@ import services.ConfigService;
 
 /**
  * Unit coverage for the JCLAW-371 access matrix in {@link TelegramAccessPolicy}.
- * The four canonical cases the story calls out:
- *
- * <ul>
- *   <li>DM from owner → allowed</li>
- *   <li>DM from non-owner → rejected</li>
- *   <li>group message WITH mention → allowed (not main)</li>
- *   <li>group message WITHOUT mention → ignored</li>
- * </ul>
  *
  * <p>Exercising the pure predicate keeps these network-free; the full HTTP
  * wiring through the webhook controller is covered (for the rejection branches)

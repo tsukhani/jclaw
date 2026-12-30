@@ -94,7 +94,6 @@ class ConversationListToolTest extends TransactionalUnitTest {
     void listReturnsParentOwnedRunsOnly() throws Exception {
         seedRun(parentAgent, childAgentA, "mine-1", SubagentRun.Status.RUNNING);
         seedRun(parentAgent, childAgentA, "mine-2", SubagentRun.Status.COMPLETED);
-        // Foreign run belonging to a different parent.
         seedRun(otherParent, childAgentA, "stranger", SubagentRun.Status.RUNNING);
 
         var json = invokeTool(parentAgent.id, "{}");

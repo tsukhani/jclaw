@@ -31,13 +31,11 @@ class PendingTranscriptsTest extends UnitTest {
         var future = CompletableFuture.completedFuture("hello world");
         PendingTranscripts.register(7L, future);
 
-        // Consumer reads the resolved value first…
         var lookup = PendingTranscripts.lookup(7L);
         assertTrue(lookup.isPresent(), "registered future must be retrievable before consume");
         assertEquals("hello world", lookup.orElseThrow().getNow(""),
                 "consumer must still receive the correct transcript");
 
-        // …then evicts the entry.
         PendingTranscripts.consume(7L);
         assertTrue(PendingTranscripts.lookup(7L).isEmpty(),
                 "entry must be gone once consumed");

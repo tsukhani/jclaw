@@ -160,7 +160,6 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         assertTrue(result.startsWith("Error: one of 'runId' or 'conversationId' is required"),
                 "missing both ids must surface a clear error, got: " + result);
 
-        // Non-numeric runId.
         result = invokeYieldOnVt(parent.id, null, "{\"runId\":\"not-a-number\"}");
         assertTrue(result.startsWith("Error: 'runId' must be a numeric run id"),
                 "non-numeric runId must surface a parse error, got: " + result);
@@ -176,7 +175,6 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
         commitAndReopen();
 
-        // Intruder tries to yield into owner's run — must be refused.
         var result = invokeYieldOnVt(intruder.id, null,
                 "{\"runId\":\"" + run.id + "\"}");
         assertTrue(result.startsWith("Error: run " + run.id + " is not owned by the calling agent"),
@@ -323,7 +321,6 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         // wiped the config, so unset returns the hard-coded default.
         assertEquals(SubagentYieldTool.DEFAULT_TIMEOUT_SECONDS,
                 SubagentYieldTool.defaultYieldTimeoutSeconds());
-        // A configured value is honored.
         ConfigService.set(SubagentYieldTool.DEFAULT_YIELD_TIMEOUT_KEY, "600");
         assertEquals(600, SubagentYieldTool.defaultYieldTimeoutSeconds());
         // 0 is preserved — it disables the yield watchdog, the exact JCLAW-812
@@ -357,15 +354,11 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
         commitAndReopen();
 
-        // In-range value persists verbatim.
         invokeYieldOnVt(parent.id, parentConv.id,
                 "{\"runId\":\"" + runA.id + "\",\"timeoutSeconds\":42}");
-        // Above-max value clamps.
         invokeYieldOnVt(parent.id, parentConv.id,
                 "{\"runId\":\"" + runB.id + "\",\"timeoutSeconds\":99999}");
-        // Missing timeoutSeconds falls back to DEFAULT.
         invokeYieldOnVt(parent.id, parentConv.id, "{\"runId\":\"" + runC.id + "\"}");
-        // Negative value is nonsense — coerced to DEFAULT (defensive).
         invokeYieldOnVt(parent.id, parentConv.id,
                 "{\"runId\":\"" + runD.id + "\",\"timeoutSeconds\":-5}");
 
@@ -484,7 +477,6 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         assertEquals(SubagentRun.Status.COMPLETED, fresh.status,
                 "yielded run still terminates via the standard COMPLETE path");
 
-        // Announce Message exists in the parent Conversation, USER-role.
         List<Message> announces = Message.find(
                 "conversation = ?1 AND messageKind = ?2 ORDER BY createdAt ASC",
                 Conversation.findById(parentConvId),
@@ -579,24 +571,16 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
     @Test
     void yieldTimeoutResumesWithTimeoutMessage() throws Exception {
-        // Block the LLM mock so AgentRunner.run inside runAsyncAndAnnounce
-        // trips the 1s timeout. The resume LLM call returns the canned
-        // success reply (which is fine — we only care that resume fired).
-        // Two endpoints aren't possible on the test harness; instead, hold
-        // the mock until the test releases the gate. The first call
-        // (child) hits the gate; the resume's call (after the timeout)
-        // releases through the same gate path.
+        // The mock holds the first call (the child) until the test releases the gate, so the child trips the 1s
+        // timeout; later calls, the parent's resume, answer at once.
         var llmGate = new CountDownLatch(1);
         var callCount = new AtomicInteger(0);
         startLlmServer(exchange -> {
             int n = callCount.incrementAndGet();
             if (n == 1) {
-                // First call: the child. Block until released.
                 try { llmGate.await(15, TimeUnit.SECONDS); }
                 catch (InterruptedException _) { Thread.currentThread().interrupt(); }
             }
-            // Second call and beyond: respond immediately so the parent's
-            // resume turn lands cleanly.
             var body = simpleResponse(n == 1 ? "child-late" : "resume-ok");
             LlmReplyFixture.send(exchange, body);
         });

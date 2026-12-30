@@ -1166,7 +1166,6 @@ class ConversationServiceTest extends TransactionalUnitTest {
         sc.compactedAt = Instant.now();
         sc.save();
 
-        // Pre-conditions
         assertEquals(2L, Message.count("conversation.id = ?1", conv.id));
         assertEquals(1L, SessionCompaction.count("conversation.id = ?1", conv.id));
 
@@ -1231,7 +1230,6 @@ class ConversationServiceTest extends TransactionalUnitTest {
             var att = AttachmentService.persistGeneratedImage(
                     agent, msg, bytes, "image/png", "{\"prompt\":\"x\"}");
 
-            // The conversation's attachment directory exists with the bytes in it.
             var dir = AgentService.acquireWorkspacePath(agent.name, "attachments/" + conv.id);
             assertTrue(Files.isDirectory(dir), "precondition: attachment dir must exist");
             assertArrayEquals(bytes, AttachmentService.readBytes(att), "precondition: bytes on disk");
@@ -1242,7 +1240,6 @@ class ConversationServiceTest extends TransactionalUnitTest {
 
             ConversationService.deleteByIds(List.of(conv.id));
 
-            // Both the on-disk directory and the rows are gone.
             assertFalse(Files.exists(frames), "frames sampled from an attachment go with it");
             assertFalse(Files.exists(dir), "attachment directory must be swept from disk");
             assertEquals(0L, MessageAttachment.count("uuid = ?1", att.uuid), "attachment row must be swept");

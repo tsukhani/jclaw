@@ -210,8 +210,7 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
     @Test
     void adjustedMessageTokensAppliesMultiplierWhenUnmatched() {
         ConfigService.set(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + PROV + "." + MODEL, "1.5");
-        // Unmatched → per-message estimate scaled by the resolved multiplier
-        // (ceil). Existing suite only covers the matched=true short-circuit.
+        // Unmatched → per-message estimate scaled by the resolved multiplier (ceil).
         assertEquals(150, ContextWindowManager.adjustedMessageTokens(100, false, PROV, MODEL));
     }
 

@@ -148,8 +148,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void setMyCommands_shortCircuitsOnNullOrEmptyArguments() {
-        // Line 249: triple-guard against null token / null commands / empty
-        // commands. None should cause an HTTP call.
+        // Null token, null commands and empty commands: none should cause an HTTP call.
         String token = "setcmd-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
@@ -200,7 +199,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void sendTypingAction_shortCircuitsOnNullTokenOrChat() {
-        // Line 317: null guard. No wire traffic.
+        // Null guard: no wire traffic.
         String token = "typing-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
@@ -253,8 +252,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void trySend_returnsFailedOn400WithoutRetryAfter() {
-        // Lines 790-792: TelegramApiRequestException without retryAfter falls
-        // through to the generic FAILED branch.
+        // TelegramApiRequestException without retryAfter falls through to the generic FAILED branch.
         String token = "trysend-400-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
@@ -574,8 +572,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void editMessageText_keyboardOverload_successAndFailurePaths() {
-        // Covers both the 5-arg static editMessageText: success and the
-        // exception catch. Includes a null keyboard.
+        // The 5-arg static editMessageText: success, with and without a keyboard, then the exception catch.
         String token = "edit-kbd-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
@@ -588,7 +585,6 @@ class TelegramChannelTest extends TransactionalUnitTest {
             // Null keyboard branch.
             assertTrue(TelegramChannel.editMessageText(token, "12345", 7, "x", null));
 
-            // Now force failure.
             mock.respondWith("editMessageText", 400,
                     "{\"ok\":false,\"error_code\":400,\"description\":\"no\"}");
             assertFalse(TelegramChannel.editMessageText(token, "12345", 7, "x", null),
@@ -600,9 +596,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void editMessageText_threeArgVariant_propagatesExceptionOnError() {
-        // Line 227-235: the 4-arg overload that propagates instead of
-        // swallowing. Drive the error path and assert the exception is
-        // surfaced — callers (recovery job) decide retry policy.
+        // The 4-arg overload that propagates instead of swallowing. Drive the error path and assert the
+        // exception is surfaced — callers (recovery job) decide retry policy.
         String token = "edit-3arg-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
@@ -739,7 +734,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void answerCallbackQuery_nullAndEmptyTextSkipBuilderTextField() {
-        // Lines 866 false-side: null/empty text skips the builder.text() call.
+        // Null/empty text skips the builder.text() call.
         String token = "ans-blank-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
@@ -839,8 +834,8 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void parseCallback_returnsNullOnGsonError() {
-        // Lines 696-699: a malformed JSON payload that the Jackson reader can't
-        // bind must return null with a logged warn — not propagate.
+        // A malformed JSON payload that the Jackson reader can't bind must return null with a logged warn,
+        // not propagate.
         var bogus = JsonParser.parseString("""
                 {"update_id":"not-a-number","callback_query":1}
                 """).getAsJsonObject();
@@ -852,7 +847,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void parseUpdate_returnsNullOnGsonError() {
-        // Lines 550-553: malformed JSON returns null instead of throwing.
+        // Malformed JSON returns null instead of throwing.
         var bogus = JsonParser.parseString("""
                 {"update_id":"oops"}
                 """).getAsJsonObject();
@@ -861,7 +856,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void parseUpdate_extractsVideoNoteAttachment() {
-        // Lines 629-635: video_note path (separate from video).
+        // The video_note path (separate from video).
         var json = JsonParser.parseString("""
                 {"update_id":1,"message":{"message_id":1,
                   "from":{"id":42,"is_bot":false,"first_name":"x"},
@@ -1067,7 +1062,6 @@ class TelegramChannelTest extends TransactionalUnitTest {
                 TelegramChannel.effectiveReplyToMode("jclaw378-no-binding-" + System.nanoTime()));
     }
 
-    /** Seed a binding carrying the given setting overrides under a unique token. */
     private static void seedBindingOverride(String token, String replyMode,
                                             String errPolicy, Long cooldownMs) {
         Tx.run(() -> {
@@ -1167,7 +1161,6 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     // ─── JCLAW-387 (A3): native partial-quote reply ─────────────────────
 
-    /** Concatenate every recorded sendPoll body. */
     private String allSendPollBodies() {
         var sb = new StringBuilder();
         for (var r : mock.requests()) {
