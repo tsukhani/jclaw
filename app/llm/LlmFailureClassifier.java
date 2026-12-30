@@ -42,6 +42,12 @@ public final class LlmFailureClassifier {
     private static final List<String> QUOTA_CODES =
             List.of("insufficient_quota", "credit_balance_exhausted");
 
+    /**
+     * Where OpenRouter's 402 says the refusal came from when the credit is there but held by requests still running or
+     * just finished: the one 402 it documents a {@code Retry-After} for (JF-1752).
+     */
+    private static final String IN_FLIGHT_LIMIT_SOURCE = "openrouter_in_flight_budget";
+
     private static final List<String> AUTH_CODES = List.of("invalid_api_key", "authentication_error",
             "invalid_authentication", "invalid_request_authentication", "unauthorized");
 
@@ -85,7 +91,8 @@ public final class LlmFailureClassifier {
      *
      * <p>A 429 is settled before anything else and yields only {@link Remedy#QUOTA_EXHAUSTED} or
      * {@link Remedy#RATE_LIMITED}: the retry loop keys off exactly that distinction, so widening
-     * it here would change which calls get retried.
+     * it here would change which calls get retried. A 402 is an empty account unless its body says
+     * it is {@link Remedy#IN_FLIGHT_BUDGET}, which is retried as a rate limit is.
      *
      * @param body the provider's raw response body; may be null, empty, or not JSON
      */
@@ -94,6 +101,7 @@ public final class LlmFailureClassifier {
         if (status == 429) {
             return signals.hasCode(QUOTA_CODES) ? Remedy.QUOTA_EXHAUSTED : Remedy.RATE_LIMITED;
         }
+        if (status == 402 && IN_FLIGHT_LIMIT_SOURCE.equals(Signals.limitSource(body))) return Remedy.IN_FLIGHT_BUDGET;
         if (signals.hasCode(QUOTA_CODES) || status == 402) return Remedy.QUOTA_EXHAUSTED;
         if (signals.hasCode(AUTH_CODES) || status == 401) return Remedy.INVALID_KEY;
         if (signals.hasCode(CONTEXT_CODES)) return Remedy.CONTEXT_WINDOW_EXCEEDED;
@@ -128,7 +136,13 @@ public final class LlmFailureClassifier {
          * {@code n_prompt_tokens}: the prompt size only beside the window.
          */
         public Failure classifying(int status, @Nullable String body) {
+            return classifying(status, body, null);
+        }
+
+        /** {@link #classifying(int, String)}, a refusal that clears with time carrying the wait the answer asked for. */
+        public Failure classifying(int status, @Nullable String body, @Nullable Long retryAfterSeconds) {
             var remedy = classify(status, body);
+            if (remedy.clearsWithTime()) return failure(remedy, retryAfterSeconds);
             if (remedy != Remedy.CONTEXT_WINDOW_EXCEEDED || body == null) return failure(remedy, null);
             var error = Signals.errorObject(body);
             var window = error != null ? Signals.positiveInt(error, "n_ctx") : null;
@@ -173,6 +187,13 @@ public final class LlmFailureClassifier {
             } catch (Exception _) {
                 return null;
             }
+        }
+
+        /** {@code error.metadata.limit_source}, which names the limit an OpenRouter 402 hit, or null. */
+        static @Nullable String limitSource(@Nullable String body) {
+            var error = body == null ? null : errorObject(body);
+            return error != null && error.get("metadata") instanceof JsonObject metadata
+                    ? string(metadata, "limit_source") : null;
         }
 
         private static @Nullable String string(JsonObject obj, String field) {

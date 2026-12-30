@@ -1193,6 +1193,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
                         failure(Remedy.MODEL_NOT_FOUND), 404, "{}"), 1, "HTTP 404"),
                 new FailureCase(new LlmProvider.LlmException.RateLimited("HTTP 429 from p: rate limited (retry-after "
                         + "5s)", null, failure(Remedy.RATE_LIMITED)), 1, "HTTP 429"),
+                new FailureCase(new LlmProvider.LlmException.RateLimited("HTTP 402 from p: its in-flight budget is full",
+                        null, failure(Remedy.IN_FLIGHT_BUDGET)), 1, "HTTP 402"),
                 new FailureCase(new LlmProvider.LlmException.BreakerOpen("Circuit breaker open for p: not calling it "
                         + "until it recovers"), 1, "the provider is paused"));
         for (var c : cases) {

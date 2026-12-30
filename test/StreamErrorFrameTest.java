@@ -70,6 +70,11 @@ class StreamErrorFrameTest extends UnitTest {
         var busy = assertInstanceOf(LlmException.RateLimited.class,
                 errorFrom("{\"error\":{\"code\":429,\"message\":\"slow down\"}}"));
         assertEquals(Remedy.RATE_LIMITED, busy.failure().remedy());
+
+        var inFlight = assertInstanceOf(LlmException.RateLimited.class, errorFrom(OpenRouterRefusals.IN_FLIGHT));
+        assertEquals(Remedy.IN_FLIGHT_BUDGET, inFlight.failure().remedy());
+        var outOfCredit = assertInstanceOf(LlmException.ClientError.class, errorFrom(OpenRouterRefusals.OUT_OF_CREDIT));
+        assertEquals(Remedy.QUOTA_EXHAUSTED, outOfCredit.failure().remedy());
     }
 
     @Test

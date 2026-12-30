@@ -11,6 +11,7 @@ import llm.OllamaProvider;
 import llm.OpenAiProvider;
 import llm.ReportedWindows;
 import llm.StreamAccumulator;
+import llm.routing.SubscriptionUsage;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.QueueDispatcher;
@@ -26,8 +27,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import play.Play;
 import play.test.UnitTest;
 import services.ConfigService;
 import services.EventLogger;
@@ -42,10 +45,12 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -87,6 +92,8 @@ class LlmProviderFailoverTest extends UnitTest {
 
     /** The {@code useNativeApi} keys {@link Wire#OLLAMA_NATIVE} set, which teardown deletes. */
     private static final List<String> NATIVE_API_KEYS = new CopyOnWriteArrayList<>();
+
+    private static final String BACKOFF_PERCENT = "llm.retry.backoff-percent";
 
     private MockWebServer primaryServer;
     private MockWebServer secondaryServer;
@@ -835,7 +842,221 @@ class LlmProviderFailoverTest extends UnitTest {
                 .flatMap(wire -> Arrays.stream(Engine.values()).map(engine -> Arguments.of(engine, wire)));
     }
 
+    // === A refusal that clears by waiting: a 429, or OpenRouter's in-flight 402 (JF-1752) ===
+
+    @ParameterizedTest(name = "{displayName} [{0}, {1}]")
+    @MethodSource("enginesOnEachWire")
+    void aRefusalThatClearsByWaitingIsRetriedAfterTheWaitItsReplyAsksFor(Engine engine, Wire wire) throws Exception {
+        for (var status : List.of(402, 429)) {
+            var name = "asked-wait-%d-%d".formatted(status, System.nanoTime());
+            try (var server = started(refusal(status, "0"), wire.answering("Answered after the wait.").build())) {
+                assertEquals(List.of("Rate limited by %s, retry 1/3 after 0ms".formatted(name)),
+                        withBackoffPercent(100, () -> eventsNaming(name, () -> assertEquals("Answered after the wait.",
+                                engine.ask(wire.pointingAt(server, name), null)))));
+                assertPaths(List.of(wire.path, wire.path), server);
+            } finally {
+                forgetBreakers(name);
+            }
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{0}, {1}]")
+    @MethodSource("enginesOnEachWire")
+    void aRefusalThatAsksForNoWaitIsRetriedAfterTheFixedOne(Engine engine, Wire wire) throws Exception {
+        for (var status : List.of(402, 429)) {
+            var name = "fixed-wait-%d-%d".formatted(status, System.nanoTime());
+            try (var server = started(refusal(status, null), wire.answering("Answered after the wait.").build())) {
+                assertEquals(List.of("Rate limited by %s, retry 1/3 after 10ms".formatted(name)),
+                        withBackoffPercent(1, () -> eventsNaming(name, () -> assertEquals("Answered after the wait.",
+                                engine.ask(wire.pointingAt(server, name), null)))));
+            } finally {
+                forgetBreakers(name);
+            }
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{0}, {1}]")
+    @MethodSource("enginesOnEachWire")
+    void anInFlight402OnEveryAttemptFailsAsBusyAndLeavesTheProviderAvailable(Engine engine, Wire wire) throws Exception {
+        var name = "in-flight-exhausted-" + System.nanoTime();
+        try (var server = started(refusal(402, "0"), refusal(402, "0"), refusal(402, "0"), refusal(402, "0"),
+                wire.answering("Never asked for.").build())) {
+            var thrown = assertInstanceOf(LlmProvider.LlmException.RateLimited.class,
+                    engine.thrown(wire.pointingAt(server, name), null));
+
+            assertEquals("All retries exhausted for " + name, thrown.getMessage());
+            assertEquals(new Failure(Remedy.IN_FLIGHT_BUDGET, name, "test-model", 0L, 100000), thrown.failure());
+            assertPaths(Collections.nCopies(4, wire.path), server);
+            SubscriptionUsage.noteFailure(thrown);
+            assertFalse(SubscriptionUsage.isMarkedUnavailable(name, "test-model"));
+        } finally {
+            forgetBreakers(name);
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{0}, {1}]")
+    @MethodSource("enginesOnEachWire")
+    void a402ThatNoWaitClearsIsNotRetriedAndMarksTheProviderUnavailable(Engine engine, Wire wire) throws Exception {
+        for (var body : List.of(OpenRouterRefusals.OVER_THE_WHOLE_BUDGET, OpenRouterRefusals.OUT_OF_CREDIT,
+                OpenRouterRefusals.KEY_LIMIT)) {
+            var name = "out-of-credit-" + System.nanoTime();
+            try (var server = started(jsonResponse(402, body), wire.answering("Never asked for.").build())) {
+                var thrown = assertInstanceOf(LlmProvider.LlmException.ClientError.class,
+                        engine.thrown(wire.pointingAt(server, name), null), body);
+
+                assertEquals(new Failure(Remedy.QUOTA_EXHAUSTED, name, "test-model", null, 100000), thrown.failure());
+                assertPaths(List.of(wire.path), server);
+                SubscriptionUsage.noteFailure(thrown);
+                assertTrue(SubscriptionUsage.isMarkedUnavailable(name, "test-model"), body);
+            } finally {
+                forgetBreakers(name);
+                SubscriptionUsage.clearForTest(name);
+            }
+        }
+    }
+
+    @ParameterizedTest(name = "a Retry-After of {0} s")
+    @CsvSource({"60, false", "61, true"})
+    void anAskedWaitIsHeldToSixtySeconds(int asked, boolean clamped) throws Exception {
+        var name = "asked-wait-clamp-" + System.nanoTime();
+        primaryServer = started(refusal(429, String.valueOf(asked)));
+        try {
+            var wait = "Rate limited by %s, retry 1/3 after 60000ms".formatted(name);
+            assertEquals(clamped ? List.of("Retry-After from %s clamped 61s → 60s".formatted(name), wait) : List.of(wait),
+                    eventsUpToAStopInTheFirstWait(openAiPointingAt(primaryServer, name), null, name));
+            assertEquals(1, primaryServer.getRequestCount(), "the stop also keeps the retry from starting");
+        } finally {
+            forgetBreakers(name);
+        }
+    }
+
+    /** The fixed waits before a failover add up to 7 s: 1, 2 and 4. */
+    @ParameterizedTest(name = "{displayName} [{0}]")
+    @EnumSource(Engine.class)
+    void anAskedWaitLongerThanTheFixedWaitsTogetherFailsOverAtOnce(Engine engine) throws Exception {
+        for (var status : List.of(402, 429)) {
+            var primaryName = "long-wait-primary-" + System.nanoTime();
+            var secondaryName = "long-wait-secondary-" + System.nanoTime();
+            try (var primary = started(refusal(status, "8"), Wire.OPENAI_SSE.answering("Never asked for.").build());
+                 var secondary = started(Wire.OPENAI_SSE.answering("From the fallback.").build())) {
+                var fallback = new LlmProvider.Fallback(openAiPointingAt(secondary, secondaryName), "fallback-model");
+
+                assertEquals("From the fallback.", withBackoffPercent(100,
+                        () -> engine.ask(openAiPointingAt(primary, primaryName), fallback)));
+                assertEquals(1, primary.getRequestCount());
+            } finally {
+                forgetBreakers(primaryName, secondaryName);
+            }
+        }
+    }
+
+    @Test
+    void anAskedWaitNoLongerThanTheFixedWaitsTogetherIsWaitedOutBeforeAFailover() throws Exception {
+        var primaryName = "short-wait-primary-" + System.nanoTime();
+        var secondaryName = "short-wait-secondary-" + System.nanoTime();
+        primaryServer = started(refusal(429, "7"));
+        secondaryServer = started(Wire.OPENAI_SSE.answering("Never asked for.").build());
+        try {
+            var fallback = new LlmProvider.Fallback(openAiPointingAt(secondaryServer, secondaryName), "fallback-model");
+
+            assertEquals(List.of("Rate limited by %s, retry 1/3 after 7000ms".formatted(primaryName)),
+                    withBackoffPercent(100, () -> eventsUpToAStopInTheFirstWait(
+                            openAiPointingAt(primaryServer, primaryName), fallback, primaryName)));
+            assertEquals(0, secondaryServer.getRequestCount());
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
+    @Test
+    void aSingleShotCallToldToWaitLongerThanTheFixedWaitsTogetherFailsOverAtOnce() throws Exception {
+        var primaryName = "single-shot-primary-" + System.nanoTime();
+        var secondaryName = "single-shot-secondary-" + System.nanoTime();
+        primaryServer = started(refusal(402, "8"), jsonResponse(200, completionBody("primary", "Never asked for.")));
+        secondaryServer = started(jsonResponse(200, completionBody("secondary", "From the fallback.")));
+        try {
+            var fallback = new LlmProvider.Fallback(openAiPointingAt(secondaryServer, secondaryName), "fallback-model");
+
+            var answer = withBackoffPercent(100, () -> LlmProvider.chatWithFailover(
+                    openAiPointingAt(primaryServer, primaryName), fallback, "test-model", List.of(), List.of(), null, null,
+                    "web"));
+
+            assertEquals("From the fallback.", answer.choices().getFirst().message().content());
+            assertEquals(1, primaryServer.getRequestCount());
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Wire.class)
+    void aStreamedCallsRefusalSaysTheWaitItsReplyAsksFor(Wire wire) throws Exception {
+        var name = "streamed-asked-wait-" + System.nanoTime();
+        primaryServer = started(refusal(402, "42"));
+        try {
+            // The web chat's first call, which is not retried.
+            var call = wire.pointingAt(primaryServer, name).chatStreamAccumulate("test-model", List.of(), List.of(),
+                    _ -> { }, _ -> { }, null, null, "web");
+            call.awaitCompletion();
+
+            var error = assertInstanceOf(LlmProvider.LlmException.RateLimited.class, call.error());
+            assertEquals(new Failure(Remedy.IN_FLIGHT_BUDGET, name, "test-model", 42L, 100000), error.failure());
+        } finally {
+            forgetBreakers(name);
+        }
+    }
+
     // === Helpers ===
+
+    /** OpenRouter's in-flight refusal for a 402, or a rate limit for a 429, asking for {@code retryAfter} when set. */
+    private static MockResponse refusal(int status, @Nullable String retryAfter) {
+        var reply = jsonResponse(status, status == 402 ? OpenRouterRefusals.IN_FLIGHT
+                : "{\"error\":{\"code\":\"rate_limit_exceeded\"}}").newBuilder();
+        if (retryAfter != null) reply.setHeader("Retry-After", retryAfter);
+        return reply.build();
+    }
+
+    /** {@code body} under {@code percent} of the fixed waits, which {@code %test} sets to 0. */
+    private static <T> T withBackoffPercent(int percent, Supplier<T> body) {
+        var previous = Play.configuration.getProperty(BACKOFF_PERCENT);
+        Play.configuration.setProperty(BACKOFF_PERCENT, String.valueOf(percent));
+        try {
+            return body.get();
+        } finally {
+            if (previous == null) Play.configuration.remove(BACKOFF_PERCENT);
+            else Play.configuration.setProperty(BACKOFF_PERCENT, previous);
+        }
+    }
+
+    private static List<String> eventsNaming(String provider, Runnable call) {
+        var logged = new ArrayList<String>();
+        EventLogger.captureMatchingForTest(e -> e.message().contains(provider), seen -> {
+            call.run();
+            seen.forEach(e -> logged.add(e.message()));
+        });
+        return logged;
+    }
+
+    /** What a call to {@code primary} logs until its first wait before a retry, which a stop then ends. */
+    private static List<String> eventsUpToAStopInTheFirstWait(LlmProvider primary, LlmProvider.@Nullable Fallback fallback,
+                                                              String name) {
+        var logged = new ArrayList<String>();
+        EventLogger.captureMatchingForTest(e -> e.message().contains(name), seen -> {
+            var stop = new LlmProvider.CallStop(() -> false);
+            var ended = new CountDownLatch(1);
+            Thread.startVirtualThread(() -> {
+                LlmProvider.chatStreamAccumulateUnread(primary, fallback, "test-model", List.of(), List.of(), _ -> { },
+                        _ -> { }, null, null, "web", () -> false, stop);
+                ended.countDown();
+            });
+            AwaitFixture.await().untilAsserted(() -> assertTrue(
+                    seen.stream().anyMatch(e -> e.message().contains("retry 1/3")), seen.toString()));
+            stop.stop();
+            AwaitFixture.await().untilAsserted(() -> assertEquals(0, ended.getCount(), "the stop ends the wait"));
+            seen.forEach(e -> logged.add(e.message()));
+        });
+        return logged;
+    }
 
     private static OpenAiProvider openAiPointingAt(MockWebServer server, String name) {
         var config = new ProviderConfig(name, baseUrl(server), "sk-test",

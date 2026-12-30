@@ -56,6 +56,12 @@ class OkHttpLlmHttpDriverTest extends UnitTest {
     }
 
     @Test
+    void parseRetryAfterTakesZeroAndNothingBelowIt() throws Exception {
+        assertEquals(Optional.of(0L), parseRetryAfter("0"));
+        assertEquals(Optional.empty(), parseRetryAfter("-1"));
+    }
+
+    @Test
     void parseRetryAfterAcceptsLargeNumber() throws Exception {
         var result = parseRetryAfter("999999999");
         assertTrue(result.isPresent());

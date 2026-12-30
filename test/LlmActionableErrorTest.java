@@ -93,6 +93,30 @@ class LlmActionableErrorTest extends UnitTest {
     }
 
     @Test
+    void onlyOpenRoutersInFlight402SaysTheProviderIsBusyRatherThanTheAccountEmpty() {
+        assertEquals(Remedy.IN_FLIGHT_BUDGET, LlmFailureClassifier.classify(402, OpenRouterRefusals.IN_FLIGHT));
+        for (var body : List.of(OpenRouterRefusals.OVER_THE_WHOLE_BUDGET, OpenRouterRefusals.OUT_OF_CREDIT,
+                OpenRouterRefusals.KEY_LIMIT, "{\"error\":{\"code\":402,\"metadata\":{}}}",
+                "{\"error\":{\"code\":402,\"metadata\":\"openrouter_in_flight_budget\"}}", "not JSON", "")) {
+            assertEquals(Remedy.QUOTA_EXHAUSTED, LlmFailureClassifier.classify(402, body), body);
+        }
+    }
+
+    @Test
+    void aBusyProvidersTemplateSaysToWaitAndNamesTheWaitItAskedFor() {
+        var limit = "The account is not out of credit. " + PROVIDER + " limits what requests still running or just "
+                + "finished may cost together, as a share of the balance, and yours fill that limit now.";
+        var retry = "Wait, then send again. If it keeps happening, run fewer subagents at once or add credit, which "
+                + "raises the limit.";
+        var broke = PROVIDER + " is busy with your earlier requests, so it refused this one for model " + PINNED_MODEL + ".";
+
+        assertEquals(new ErrorTemplate("llm_in_flight_budget", broke, limit, retry),
+                templateFor(Remedy.IN_FLIGHT_BUDGET));
+        assertEquals(new ErrorTemplate("llm_in_flight_budget", broke, limit + " It asked for a 42 second wait.", retry),
+                LlmErrorTemplates.forFailure(new Failure(Remedy.IN_FLIGHT_BUDGET, PROVIDER, PINNED_MODEL, 42L, null)));
+    }
+
+    @Test
     void aMissingModelIsDetectedFromTheCodeAndFromABareOllamaBody() {
         assertEquals(Remedy.MODEL_NOT_FOUND, LlmFailureClassifier.classify(404,
                 "{\"error\":{\"message\":\"The model 'gpt-9' does not exist\",\"code\":\"model_not_found\"}}"));
@@ -466,14 +490,15 @@ class LlmActionableErrorTest extends UnitTest {
     }
 
     @Test
-    void aRetryable429CarriesItsClampedRetryAfterThroughTheExhaustionWrapper() {
-        var attempted = chat(429, "{\"error\":{\"code\":\"rate_limit_exceeded\"}}");
-        var failure = remedyOf(attempted);
+    void aRetryable429CarriesTheWaitItAskedForThroughTheExhaustionWrapper() {
+        var body = "{\"error\":{\"code\":\"rate_limit_exceeded\"}}";
+        var asked = failureUnder(chain -> canned(chain, 429, body).newBuilder().header("Retry-After", "0").build());
 
-        assertInstanceOf(LlmException.RateLimited.class, attempted.failure());
-        assertEquals(Remedy.RATE_LIMITED, failure.remedy(),
+        assertInstanceOf(LlmException.RateLimited.class, asked);
+        assertEquals(new Failure(Remedy.RATE_LIMITED, PROVIDER, PINNED_MODEL, 0L, null), asked.failure(),
                 "the exhaustion wrapper keeps the last attempt's remedy, not a generic one");
-        assertNotNull(failure.retryAfterSeconds());
+        assertNull(remedyOf(chat(429, body)).retryAfterSeconds(),
+                "a provider that sent no Retry-After is not quoted as asking for the fixed wait");
     }
 
     @Test
@@ -548,15 +573,19 @@ class LlmActionableErrorTest extends UnitTest {
         var attempts = new AtomicInteger();
         Interceptor canned = chain -> {
             attempts.incrementAndGet();
-            return new Response.Builder()
-                    .request(chain.request())
-                    .protocol(Protocol.HTTP_1_1)
-                    .code(status)
-                    .message("canned")
-                    .body(ResponseBody.create(body, null))
-                    .build();
+            return canned(chain, status, body);
         };
         return new Attempted(failureUnder(canned), attempts.get());
+    }
+
+    private static Response canned(Interceptor.Chain chain, int status, String body) {
+        return new Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(status)
+                .message("canned")
+                .body(ResponseBody.create(body, null))
+                .build();
     }
 
     private static LlmException failureUnder(Interceptor transport) {
@@ -593,8 +622,8 @@ class LlmActionableErrorTest extends UnitTest {
         ctor.setAccessible(true);
         var auth = ctor.newInstance(Map.of("Authorization", authHeader), authHeader.substring("Bearer ".length()));
         Method m = Class.forName("llm.OkHttpLlmHttpDriver").getDeclaredMethod("classify", int.class, String.class,
-                authType, CallSite.class);
+                Long.class, authType, CallSite.class);
         m.setAccessible(true);
-        return (LlmException) m.invoke(null, status, body, auth, site);
+        return (LlmException) m.invoke(null, status, body, null, auth, site);
     }
 }

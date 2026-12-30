@@ -76,6 +76,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Abstract base for LLM provider integrations. Implements shared OpenAI-compatible
@@ -1711,6 +1712,7 @@ public abstract sealed class LlmProvider
                                               @Nullable String channel, boolean timeoutEndsCall, Attempts attempts) {
         var site = callSite(model);
         Exception last = null;
+        long waitedMs = 0;
         for (int attempt = 0; attempt <= MAX_RETRIES; attempt++) {
             if (last != null && attempts.stopped()) throw callFailure(last, site);
             var stream = chatStreamAccumulate(LlmResilience.beginAttemptStream(), model, messages, tools,
@@ -1733,7 +1735,7 @@ public abstract sealed class LlmProvider
             if (timeoutEndsCall && timedOut(last)) {
                 throw exhausted("%s timed out, so it was not retried".formatted(config.name()), last, site);
             }
-            if (attempt < MAX_RETRIES) backoffBeforeRetry(attempt, attempts);
+            if (attempt < MAX_RETRIES) waitedMs += waitBeforeRetry(attempt, last, waitedMs, timeoutEndsCall, attempts, site);
         }
         throw exhausted("All retries exhausted for " + config.name(), last, site);
     }
@@ -1978,26 +1980,25 @@ public abstract sealed class LlmProvider
         return executeWithRetry(uri, json, model, timeoutSeconds, channel, false);
     }
 
-    /** The retry loop; with {@code timeoutEndsCall}, a timed-out attempt throws at once for the caller to fail over. */
+    /**
+     * The retry loop; with {@code timeoutEndsCall}, a timed-out attempt throws at once for the caller to fail over, and
+     * so does one whose reply asks for a longer wait than the fixed ones would have made ({@link #waitBeforeRetry}).
+     */
     private String executeWithRetry(URI uri, String json, String model, @Nullable Integer timeoutSeconds,
                                     @Nullable String channel, boolean timeoutEndsCall) {
         var auth = auth();
         var timeout = Duration.ofSeconds(timeoutSeconds != null ? timeoutSeconds : 180);
         var site = callSite(model);
         Exception lastException = null;
+        long waitedMs = 0;
 
         for (int attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-            boolean alreadyBackedOff = false;
             try {
-                var outcome = attemptRequest(uri, auth, json, timeout, channel, attempt, site);
+                var outcome = attemptRequest(uri, auth, json, timeout, channel, site);
                 if (outcome.body() != null) return outcome.body();
                 if (outcome.error() != null) lastException = outcome.error();
-                alreadyBackedOff = outcome.alreadyBackedOff();
             } catch (LlmException e) {
                 throw e;
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new LlmException("Interrupted during request to " + config.name(), ie);
             } catch (Exception e) {
                 lastException = e;
             }
@@ -2005,10 +2006,8 @@ public abstract sealed class LlmProvider
                 throw exhausted("%s timed out, so it was not retried".formatted(config.name()), lastException, site);
             }
 
-            // The 429 path already parked for the (clamped) Retry-After, so
-            // don't stack the standard backoff on top of it.
-            if (attempt < MAX_RETRIES && !alreadyBackedOff) {
-                backoffBeforeRetry(attempt);
+            if (attempt < MAX_RETRIES) {
+                waitedMs += waitBeforeRetry(attempt, lastException, waitedMs, timeoutEndsCall, Attempts.UNSEEN, site);
             }
         }
 
@@ -2054,12 +2053,9 @@ public abstract sealed class LlmProvider
 
     /**
      * Outcome of a single attempt: either {@code body} is a success body, or {@code error}
-     * carries a retryable error. {@code alreadyBackedOff} is true when the attempt already
-     * waited (the 429 path parks for Retry-After itself), so {@code executeWithRetry} must
-     * not stack the standard backoff on top.
+     * carries a retryable error.
      */
-    private record AttemptOutcome(@Nullable String body, @Nullable Exception error,
-                                  boolean alreadyBackedOff) {}
+    private record AttemptOutcome(@Nullable String body, @Nullable Exception error) {}
 
     /**
      * Whether a 429 body identifies a permanently exhausted balance rather than a rate that is
@@ -2074,10 +2070,9 @@ public abstract sealed class LlmProvider
     }
 
     /**
-     * Execute one request attempt. Returns a body on 200; on 429 parks for the
-     * (clamped) Retry-After and returns an error outcome flagged already-backed-off so the
-     * caller records a 429 {@link LlmException} without double-waiting; throws on 4xx; or
-     * returns an error outcome on 5xx for the caller to retry.
+     * Execute one request attempt. Returns a body on 200; returns an error outcome for the caller to
+     * retry on a 5xx, or on a refusal that clears with time, a 429 or OpenRouter's in-flight 402, which
+     * carries the wait the reply asked for; throws on any other 4xx.
      *
      * <p>Each branch carries its {@link LlmException} subclass, so a caller can tell a
      * provider fault from a request of ours that will never succeed. Only the
@@ -2085,42 +2080,31 @@ public abstract sealed class LlmProvider
      */
     @SuppressWarnings("java:S107") // one request's inputs, plus the identity its failure reports
     private AttemptOutcome attemptRequest(URI uri, OkHttpLlmHttpDriver.Auth auth, String json, Duration timeout,
-                                          @Nullable String channel, int attempt, CallSite site)
-            throws InterruptedException {
+                                          @Nullable String channel, CallSite site) {
         OkHttpLlmHttpDriver.HttpReply reply;
         try {
             reply = OkHttpLlmHttpDriver.send(uri, auth, json, timeout, channel);
         } catch (IOException e) {
-            return new AttemptOutcome(null, LlmException.Transport.calling(site, e), false);
+            return new AttemptOutcome(null, LlmException.Transport.calling(site, e));
         }
 
-        if (reply.statusCode() == 200) return new AttemptOutcome(reply.body(), null, false);
+        if (reply.statusCode() == 200) return new AttemptOutcome(reply.body(), null);
 
-        if (reply.statusCode() == 429) {
-            if (isPermanentQuotaError(reply.body())) {
-                throw new LlmException.ClientError("HTTP 429 from %s (permanent, not retried): %s".formatted(
-                        config.name(), sanitizeErrorBody(reply.body(), config.apiKey())),
-                        site.failure(Remedy.QUOTA_EXHAUSTED, null));
-            }
-            var defaultBackoff = backoffMsFor(attempt) / 1000;
-            var requested = reply.retryAfterSeconds().orElse(defaultBackoff);
-            var retryAfter = Math.min(requested, RETRY_AFTER_MAX_SECONDS);
-            if (retryAfter < requested) {
-                EventLogger.warn("llm", "Retry-After from %s clamped %ds → %ds".formatted(
-                        config.name(), requested, retryAfter));
-            }
-            EventLogger.warn("llm", "Rate limited by %s, retrying after %ds".formatted(config.name(), retryAfter));
-            parkForMillis(retryAfter * 1000);
-            return new AttemptOutcome(null,
-                    new LlmException.RateLimited("HTTP 429 from %s: rate limited (retry-after %ds)".formatted(
-                            config.name(), retryAfter), null,
-                            site.failure(Remedy.RATE_LIMITED, retryAfter)),
-                    true);
+        if (reply.statusCode() == 429 && isPermanentQuotaError(reply.body())) {
+            throw new LlmException.ClientError("HTTP 429 from %s (permanent, not retried): %s".formatted(
+                    config.name(), sanitizeErrorBody(reply.body(), config.apiKey())),
+                    site.failure(Remedy.QUOTA_EXHAUSTED, null));
         }
 
         if (reply.statusCode() >= 400 && reply.statusCode() < 500) {
+            var failure = site.classifying(reply.statusCode(), reply.body(), reply.retryAfterSeconds().orElse(null));
+            if (failure.remedy().clearsWithTime()) {
+                return new AttemptOutcome(null, new LlmException.RateLimited("HTTP %d from %s: %s%s".formatted(
+                        reply.statusCode(), config.name(),
+                        failure.remedy() == Remedy.IN_FLIGHT_BUDGET ? "its in-flight budget is full" : "rate limited",
+                        reply.retryAfterSeconds().map(" (retry-after %ds)"::formatted).orElse("")), null, failure));
+            }
             var body = sanitizeErrorBody(reply.body(), config.apiKey());
-            var failure = site.classifying(reply.statusCode(), reply.body());
             ReportedWindows.learn(failure);
             throw new LlmException.ClientError("HTTP %d from %s: %s".formatted(reply.statusCode(), config.name(), body),
                     failure, reply.statusCode(), body);
@@ -2128,7 +2112,7 @@ public abstract sealed class LlmProvider
 
         return new AttemptOutcome(null, new LlmException.ServerError("HTTP %d from %s: %s".formatted(
                 reply.statusCode(), config.name(), sanitizeErrorBody(reply.body(), config.apiKey())), null,
-                site.failure(Remedy.UNCLASSIFIED, null)), false);
+                site.failure(Remedy.UNCLASSIFIED, null)));
     }
 
     /**
@@ -2153,25 +2137,37 @@ public abstract sealed class LlmProvider
         return base * PlayConfig.intOr("llm.retry.backoff-percent", 100) / 100;
     }
 
-    private void backoffBeforeRetry(int attempt) {
-        backoffBeforeRetry(attempt, Attempts.UNSEEN);
-    }
-
-    /** A stop in {@code attempts} ends the wait at once; the loop then throws the failure it waited after. */
-    private void backoffBeforeRetry(int attempt, Attempts attempts) {
+    /**
+     * Waits before the attempt after {@code attempt} and returns the wait in ms: the one {@code last}'s reply asked for,
+     * up to {@link #RETRY_AFTER_MAX_SECONDS}, or else the fixed backoff. Where a fallback can take the call, a wait that
+     * would bring the call's waits past the fixed ones' sum ends it instead, so that a long {@code Retry-After} never
+     * holds the fallback back (JF-1752). A stop in {@code attempts} ends the wait at once; the loop then throws the
+     * failure it waited after.
+     */
+    private long waitBeforeRetry(int attempt, @Nullable Exception last, long waitedMs, boolean fallbackFollows,
+                                 Attempts attempts, CallSite site) {
+        var refusal = last instanceof LlmException.RateLimited r ? r.failure() : null;
+        var asked = refusal == null ? null : refusal.retryAfterSeconds();
+        var waitMs = asked == null ? backoffMsFor(attempt) : Math.min(asked, RETRY_AFTER_MAX_SECONDS) * 1000;
+        if (fallbackFollows && waitedMs + waitMs > IntStream.range(0, MAX_RETRIES).mapToLong(LlmProvider::backoffMsFor).sum()) {
+            throw exhausted("%s needs longer waits than a call with a fallback makes, so it was not retried"
+                    .formatted(config.name()), last, site);
+        }
+        if (asked != null && asked > RETRY_AFTER_MAX_SECONDS) {
+            EventLogger.warn("llm", "Retry-After from %s clamped %ds → %ds"
+                    .formatted(config.name(), asked, RETRY_AFTER_MAX_SECONDS));
+        }
+        var retry = "%d/%d".formatted(attempt + 1, MAX_RETRIES);
+        EventLogger.warn("llm", last instanceof LlmException.RateLimited
+                ? "Rate limited by %s, retry %s after %dms".formatted(config.name(), retry, waitMs)
+                : "Retry %s for %s after %dms".formatted(retry, config.name(), waitMs));
         try {
-            var backoff = backoffMsFor(attempt);
-            EventLogger.warn("llm", "Retry %d/%d for %s after %dms"
-                    .formatted(attempt + 1, MAX_RETRIES, config.name(), backoff));
-            parkForMillis(backoff, attempts);
+            parkForMillis(waitMs, attempts);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             throw new LlmException("Interrupted during retry", ie);
         }
-    }
-
-    private static void parkForMillis(long delayMs) throws InterruptedException {
-        parkForMillis(delayMs, Attempts.UNSEEN);
+        return waitMs;
     }
 
     private static void parkForMillis(long delayMs, Attempts attempts) throws InterruptedException {
@@ -2372,7 +2368,7 @@ public abstract sealed class LlmProvider
             }
         }
 
-        /** A retryable 429 — over the rate, not out of credit. */
+        /** A retryable 429 — over the rate, not out of credit — or OpenRouter's in-flight 402 (JF-1752). */
         public static final class RateLimited extends LlmException {
             public RateLimited(String message) { super(message); }
             public RateLimited(String message, @Nullable Throwable cause) { super(message, cause); }

@@ -89,9 +89,7 @@ final class OkHttpLlmHttpDriver {
         try (var resp = call.execute()) {
             // OkHttp 5 Response.body() is non-null (an empty body yields ""), so no null guard.
             var body = resp.body().string();
-            var retryAfter = Optional.ofNullable(resp.header("Retry-After"))
-                    .flatMap(OkHttpLlmHttpDriver::parseRetryAfter);
-            return new HttpReply(resp.code(), body, retryAfter);
+            return new HttpReply(resp.code(), body, retryAfterOf(resp));
         }
     }
 
@@ -164,7 +162,7 @@ final class OkHttpLlmHttpDriver {
                         var body = "";
                         try { body = resp.body().string(); }
                         catch (IOException _) { /* body already consumed or absent */ }
-                        onError.accept(classify(resp.code(), body, auth, site));
+                        onError.accept(classify(resp.code(), body, retryAfterOf(resp).orElse(null), auth, site));
                     } else {
                         onError.accept(t != null ? reachingFailure(t, site)
                                 : new LlmProvider.LlmException("SSE failed without cause"));
@@ -213,7 +211,7 @@ final class OkHttpLlmHttpDriver {
         publishCancel.accept(call::cancel);
         try (var resp = call.execute()) {
             if (resp.code() != 200) {
-                onError.accept(classify(resp.code(), resp.body().string(), auth, site));
+                onError.accept(classify(resp.code(), resp.body().string(), retryAfterOf(resp).orElse(null), auth, site));
                 return;
             }
             var source = resp.body().source();
@@ -248,8 +246,9 @@ final class OkHttpLlmHttpDriver {
      * single-shot one (JCLAW-1166), so a caller can tell a provider fault from a request of
      * ours, and attach the remedy it needs (JCLAW-1134).
      */
-    private static LlmProvider.LlmException classify(int status, String body, Auth auth, CallSite site) {
-        return failureOf(status, "HTTP %d: ".formatted(status), body, auth, site);
+    private static LlmProvider.LlmException classify(int status, String body, @Nullable Long retryAfterSeconds,
+                                                     Auth auth, CallSite site) {
+        return failureOf(status, "HTTP %d: ".formatted(status), body, retryAfterSeconds, auth, site);
     }
 
     /**
@@ -273,7 +272,7 @@ final class OkHttpLlmHttpDriver {
         if (error == null || !(error.isJsonObject() || error.isJsonPrimitive() && error.getAsJsonPrimitive().isString())) {
             return null;
         }
-        return failureOf(statusOf(error), "Stream error: ", payload, auth, site);
+        return failureOf(statusOf(error), "Stream error: ", payload, null, auth, site);
     }
 
     private static int statusOf(JsonElement error) {
@@ -291,12 +290,14 @@ final class OkHttpLlmHttpDriver {
      * message keeps the body text: {@code ToolCapabilityMemo} matches on it.
      */
     private static LlmProvider.LlmException failureOf(int status, String messagePrefix, String body,
-                                                      Auth auth, CallSite site) {
-        var failure = site.classifying(status, body);
+                                                      @Nullable Long retryAfterSeconds, Auth auth, CallSite site) {
+        var failure = site.classifying(status, body, retryAfterSeconds);
         ReportedWindows.learn(failure);
         var sanitized = sanitizeErrorBody(body, auth);
         var message = messagePrefix + sanitized;
-        if (status == 429) return new LlmProvider.LlmException.RateLimited(message, null, failure);
+        if (status == 429 || failure.remedy().clearsWithTime()) {
+            return new LlmProvider.LlmException.RateLimited(message, null, failure);
+        }
         if (status >= 500) return new LlmProvider.LlmException.ServerError(message, null, failure);
         if (status >= 400) return new LlmProvider.LlmException.ClientError(message, failure, status, sanitized);
         return new LlmProvider.LlmException(message, null, failure);
@@ -311,8 +312,12 @@ final class OkHttpLlmHttpDriver {
         return Strings.redactAndTruncate(body, auth.key().isEmpty() ? null : auth.key());
     }
 
+    private static Optional<Long> retryAfterOf(Response resp) {
+        return Optional.ofNullable(resp.header("Retry-After")).flatMap(OkHttpLlmHttpDriver::parseRetryAfter);
+    }
+
     private static Optional<Long> parseRetryAfter(String value) {
-        try { return Optional.of(Long.parseLong(value)); }
+        try { return Optional.of(Long.parseLong(value)).filter(seconds -> seconds >= 0); }
         catch (NumberFormatException _) { return Optional.empty(); }
     }
 

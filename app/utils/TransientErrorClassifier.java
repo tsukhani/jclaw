@@ -95,7 +95,8 @@ public final class TransientErrorClassifier {
             // Rate limit / quota / throttling
             Pattern.compile("rate[_\\s]?limit|too many (?:concurrent )?requests|\\b429\\b|"
                     + "throttl(?:ing|ed)|quota.{0,40}exceeded|exceeded.{0,40}quota|"
-                    + "resource[_ ]exhausted|model_cooldown|tokens per (?:minute|day)|\\btpm\\b",
+                    + "resource[_ ]exhausted|model_cooldown|tokens per (?:minute|day)|\\btpm\\b|"
+                    + "in[-_]flight[-_ ](?:requests|budget)",
                     Pattern.CASE_INSENSITIVE),
 
             // Overloaded / capacity

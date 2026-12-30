@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
+import java.util.List;
 
 /**
  * Coverage for {@link TransientErrorClassifier}. Two axes:
@@ -63,6 +64,17 @@ class TransientErrorClassifierTest extends UnitTest {
                 new RuntimeException("ThrottlingException: API limit hit")));
         assertTrue(TransientErrorClassifier.isTransient(
                 new RuntimeException("quota exceeded for project")));
+    }
+
+    @Test
+    void openRoutersInFlight402IsTransientAndItsOther402sAreNot() {
+        assertTrue(TransientErrorClassifier.isTransient(new RuntimeException("HTTP 402: " + OpenRouterRefusals.IN_FLIGHT)));
+        assertTrue(TransientErrorClassifier.isTransient(
+                new RuntimeException("HTTP 402 from openrouter: its in-flight budget is full (retry-after 60s)")));
+        for (var body : List.of(OpenRouterRefusals.OVER_THE_WHOLE_BUDGET, OpenRouterRefusals.OUT_OF_CREDIT,
+                OpenRouterRefusals.KEY_LIMIT)) {
+            assertFalse(TransientErrorClassifier.isTransient(new RuntimeException("HTTP 402: " + body)), body);
+        }
     }
 
     @Test

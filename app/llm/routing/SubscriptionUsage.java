@@ -734,7 +734,8 @@ public final class SubscriptionUsage {
                 var last = SNAPSHOTS.get(new Key(f.provider(), null));
                 if (usageSource && last != null && !last.windows().isEmpty()) hastenRead(f.provider());
             }
-            case INVALID_KEY, MODEL_NOT_FOUND, CONTEXT_WINDOW_EXCEEDED, PROVIDER_PAUSED, PROVIDER_ISOLATED, UNCLASSIFIED -> {
+            case IN_FLIGHT_BUDGET, INVALID_KEY, MODEL_NOT_FOUND, CONTEXT_WINDOW_EXCEEDED, PROVIDER_PAUSED,
+                 PROVIDER_ISOLATED, UNCLASSIFIED -> {
                 // Other failures say nothing about credit.
             }
         }

@@ -50,6 +50,11 @@ public final class LlmErrorTemplates {
         CONTEXT_WINDOW_EXCEEDED("llm_context_window_exceeded"),
         RATE_LIMITED("llm_rate_limited"),
         /**
+         * JF-1752: OpenRouter's temporary 402. The account has credit, but its requests still running or just finished
+         * already hold all that OpenRouter lets them cost together.
+         */
+        IN_FLIGHT_BUDGET("llm_in_flight_budget"),
+        /**
          * JF-426: the provider's breaker opened on its own failed or slow calls and refused the call before the wire.
          */
         PROVIDER_PAUSED("llm_provider_paused"),
@@ -67,6 +72,11 @@ public final class LlmErrorTemplates {
         public String code() {
             return code;
         }
+
+        /** Whether the provider refused the call only for now, so the same call can pass after a wait. */
+        public boolean clearsWithTime() {
+            return this == RATE_LIMITED || this == IN_FLIGHT_BUDGET;
+        }
     }
 
     /**
@@ -78,7 +88,7 @@ public final class LlmErrorTemplates {
      * retry re-sends under the same model — so the agent's configured default is not reliably
      * the model that was rejected.
      *
-     * @param retryAfterSeconds the wait the provider asked for, already clamped, or null
+     * @param retryAfterSeconds the wait the provider asked for, or null when it asked for none
      * @param contextWindow     this model's window in the provider's catalog, the one Settings →
      *                          Providers shows, or null when the model is not listed there
      * @param reportedWindow    the window the provider reported when it refused the request as
@@ -140,6 +150,13 @@ public final class LlmErrorTemplates {
                     rateLimitDetail(failure.retryAfterSeconds()),
                     ("Wait, then send again. If it keeps happening, check the rate limits on the "
                             + "plan behind the %s key.").formatted(provider));
+            case IN_FLIGHT_BUDGET -> new ErrorTemplate(Remedy.IN_FLIGHT_BUDGET.code(),
+                    "%s is busy with your earlier requests, so it refused this one%s.".formatted(provider, forModel(model)),
+                    ("The account is not out of credit. %s limits what requests still running or just finished may "
+                            + "cost together, as a share of the balance, and yours fill that limit now.")
+                            .formatted(provider) + askedWait(failure.retryAfterSeconds()),
+                    "Wait, then send again. If it keeps happening, run fewer subagents at once or add credit, which "
+                            + "raises the limit.");
             case PROVIDER_PAUSED -> new ErrorTemplate(Remedy.PROVIDER_PAUSED.code(),
                     "%s was not called: after it failed several calls in a row, JClaw paused calls to it for a while."
                             .formatted(provider),
@@ -218,6 +235,10 @@ public final class LlmErrorTemplates {
                 ? "Not a fault in the request — the provider is throttling us." + spent
                 : "Not a fault in the request — the provider asked for a %d second wait."
                         .formatted(retryAfterSeconds) + spent;
+    }
+
+    private static String askedWait(@Nullable Long retryAfterSeconds) {
+        return retryAfterSeconds == null ? "" : " It asked for a %d second wait.".formatted(retryAfterSeconds);
     }
 
     /** {@code " for model x"}, or nothing when the call carried no model id. */

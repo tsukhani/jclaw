@@ -11,6 +11,7 @@ import okhttp3.ResponseBody;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.EventLogger;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
 
@@ -104,6 +105,33 @@ class LlmExceptionClassificationTest extends UnitTest {
         assertInstanceOf(LlmException.RateLimited.class, result.failure().getCause(),
                 "the exhaustion wrapper keeps the last attempt as its cause");
         assertEquals(FULL_RETRY_ATTEMPTS, result.attempts());
+    }
+
+    @Test
+    void openRoutersInFlight402IsRateLimitedAndRetried() {
+        var result = chat(402, OpenRouterRefusals.IN_FLIGHT);
+        var failure = assertInstanceOf(LlmException.RateLimited.class, result.failure());
+        assertEquals(FULL_RETRY_ATTEMPTS, result.attempts());
+        assertEquals("HTTP 402 from " + PROVIDER + ": its in-flight budget is full", failure.getCause().getMessage());
+    }
+
+    @Test
+    void a402ThatNoWaitClearsIsAClientErrorAndSpendsOneAttempt() {
+        for (var body : List.of(OpenRouterRefusals.OVER_THE_WHOLE_BUDGET, OpenRouterRefusals.OUT_OF_CREDIT,
+                OpenRouterRefusals.KEY_LIMIT, "{\"error\":{\"code\":402,\"message\":\"Insufficient credits\"}}")) {
+            var result = chat(402, body);
+            assertInstanceOf(LlmException.ClientError.class, result.failure(), body);
+            assertEquals(1, result.attempts(), body);
+        }
+    }
+
+    @Test
+    void aCallRefusedOnEveryAttemptWaitsBetweenThemAndNotAfterTheLast() {
+        var events = EventLogger.captureForTest(() -> chat(429, "{\"error\":{\"code\":\"rate_limit_exceeded\"}}"));
+        assertEquals(List.of("Rate limited by %s, retry 1/3 after 0ms".formatted(PROVIDER),
+                        "Rate limited by %s, retry 2/3 after 0ms".formatted(PROVIDER),
+                        "Rate limited by %s, retry 3/3 after 0ms".formatted(PROVIDER)),
+                events.stream().map(EventLogger.Captured::message).toList());
     }
 
     @Test

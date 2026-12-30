@@ -604,7 +604,7 @@ public final class SessionCompactor {
             var stated = HTTP_STATUS.matcher(detail);
             if (status <= 0 && stated.lookingAt()) status = Integer.parseInt(stated.group(1));
             boolean retryable = remedy != Remedy.INVALID_KEY && remedy != Remedy.QUOTA_EXHAUSTED
-                    && remedy != Remedy.MODEL_NOT_FOUND && remedy != Remedy.RATE_LIMITED;
+                    && remedy != Remedy.MODEL_NOT_FOUND && !remedy.clearsWithTime();
             return new TryFailure(status > 0 ? "HTTP " + status : "an error", detail, retryable);
         }
     }
