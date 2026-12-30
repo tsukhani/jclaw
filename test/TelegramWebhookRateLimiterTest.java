@@ -4,7 +4,16 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
 import java.time.Duration;
+import java.util.Collections;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
@@ -44,6 +53,27 @@ class TelegramWebhookRateLimiterTest extends UnitTest {
                 "binding 10 is over its max of 1");
         assertTrue(TelegramWebhookRateLimiter.allow(11L, 1, 60),
                 "binding 11 has its own independent window");
+    }
+
+    @Test
+    void requestsAtOnceAreAllowedUpToTheLimitAndNoFurther() throws Exception {
+        // The threads walk the same bindings side by side, so most counts are taken by several at once.
+        int bindings = 20_000;
+        var allowed = new AtomicIntegerArray(bindings);
+        try (var requests = Executors.newFixedThreadPool(8)) {
+            var together = new CyclicBarrier(8);
+            var walks = requests.invokeAll(Collections.<Callable<Void>>nCopies(8, () -> {
+                together.await();
+                IntStream.range(0, bindings).filter(b -> TelegramWebhookRateLimiter.allow(b, 4, 600))
+                        .forEach(allowed::incrementAndGet);
+                return null;
+            }));
+            for (var walk : walks) walk.get();
+        }
+
+        assertEquals(Map.of(4, (long) bindings), IntStream.range(0, bindings).mapToObj(allowed::get)
+                .collect(Collectors.groupingBy(Function.identity(), TreeMap::new, Collectors.counting())),
+                "bindings by how many of their 8 requests were allowed");
     }
 
     @Test

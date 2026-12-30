@@ -8,6 +8,8 @@ import play.test.FunctionalTest;
 import services.ConfigService;
 import services.Tx;
 
+import java.util.List;
+
 class ApiConfigControllerTest extends FunctionalTest {
 
     @BeforeEach
@@ -177,10 +179,21 @@ class ApiConfigControllerTest extends FunctionalTest {
         assertTrue(ConfigService.getBoolean("verification.enabled", true));
     }
 
-    @Test
-    void deleteRejectsReservedKeyPrefix() {
+    @ParameterizedTest
+    @CsvSource({
+            "provider.loadtest-mock.baseUrl, provider.loadtest-mock.",
+            "auth.internal.foo, auth.",
+            "logging.level.play, logging.level."
+    })
+    void aRefusedReservedKeyIsToldItsOwnPrefix(String key, String prefix) {
         login();
-        assertEquals(409, DELETE("/api/config/auth.internal.foo").status.intValue());
+        var why = "The config key prefix '" + prefix + "' is reserved for internal use";
+
+        for (var refusal : List.of(DELETE("/api/config/" + key),
+                POST("/api/config", "application/json", "{\"key\":\"" + key + "\",\"value\":\"v\"}"))) {
+            assertEquals(409, refusal.status.intValue());
+            assertEquals(why, JsonParser.parseString(getContent(refusal)).getAsJsonObject().get("message").getAsString());
+        }
     }
 
     @Test

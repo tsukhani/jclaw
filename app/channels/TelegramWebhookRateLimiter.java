@@ -1,8 +1,6 @@
 package channels;
 
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * M1 webhook ingress hardening: a simple, thread-safe, in-memory fixed-window
@@ -27,16 +25,8 @@ public final class TelegramWebhookRateLimiter {
 
     private TelegramWebhookRateLimiter() {}
 
-    /** Per-binding counter. {@code windowStartMs} marks the current window's
-     *  opening; {@code count} is the number of requests seen in that window. */
-    private static final class Window {
-        final AtomicLong windowStartMs;
-        final AtomicInteger count;
-        Window(long startMs) {
-            this.windowStartMs = new AtomicLong(startMs);
-            this.count = new AtomicInteger(0);
-        }
-    }
+    /** One binding's fixed window: when it opened, and the requests seen in it. */
+    private record Window(long startMs, int count) {}
 
     private static final ConcurrentHashMap<Long, Window> windows = new ConcurrentHashMap<>();
 
@@ -46,27 +36,14 @@ public final class TelegramWebhookRateLimiter {
      * when the binding has exceeded {@code max} requests inside the current
      * {@code windowSeconds} window (the caller should reject with HTTP 429).
      *
-     * <p>The whole window check + increment runs under
-     * {@link ConcurrentHashMap#compute} so concurrent webhook deliveries for the
-     * same binding (the receive path runs on virtual threads) observe a
-     * consistent count without an external lock.
+     * <p>Each request is judged on the count it made itself: {@link ConcurrentHashMap#compute}
+     * returns that count, where a counter read afterwards could hold a later request's.
      */
     public static boolean allow(long bindingId, int max, long windowSeconds) {
         long now = System.currentTimeMillis();
         long windowMs = windowSeconds * 1000L;
-        Window w = windows.compute(bindingId, (_, existing) -> {
-            if (existing == null) {
-                existing = new Window(now);
-            }
-            long start = existing.windowStartMs.get();
-            if (now - start >= windowMs) {
-                existing.windowStartMs.set(now);
-                existing.count.set(0);
-            }
-            existing.count.incrementAndGet();
-            return existing;
-        });
-        return w.count.get() <= max;
+        return windows.compute(bindingId, (_, open) -> open == null || now - open.startMs() >= windowMs
+                ? new Window(now, 1) : new Window(open.startMs(), open.count() + 1)).count() <= max;
     }
 
     /** Visible for tests: clear all per-binding counters so static state does

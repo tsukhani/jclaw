@@ -186,11 +186,16 @@ public class ApiMetricsController extends Controller {
      * @param clientDurationMeanMs mean client-measured duration of a successful turn in ms
      * @param avgResponseTokens  mean completion-token count per request
      * @param avgReasoningTokens mean reasoning-token count per request
+     * @param promptTokens       prompt tokens of the whole run
+     * @param completionTokens   completion tokens of the whole run
+     * @param costUsd            the provider's own price for the run; 0 when it gave none
      * @param avgTokensPerSec    mean throughput (tokens/sec)
      * @param provider           provider name when the run pinned a single
      *                           provider; absent otherwise
      * @param model              model id when the run pinned a single model;
      *                           absent otherwise
+     * @param toolInvocations    with {@code toolAgent}, how often the model called the benchmark's tool
+     * @param toolCallsPerTurn   with {@code toolAgent}, {@code toolInvocations} over the run's turns
      * @param turnBuckets        per-turn breakdown buckets used by the chart UI
      * @param serverSegments     server-side segment breakdown (queue wait,
      *                           prompt build, etc.) when available
@@ -205,8 +210,10 @@ public class ApiMetricsController extends Controller {
                                    long wallClockMs, long avgPerRequestMs, long minPerRequestMs,
                                    long maxPerRequestMs, long avgTtftMs, long clientTtftMeanMs,
                                    long clientDurationMeanMs, int avgResponseTokens,
-                                   int avgReasoningTokens, double avgTokensPerSec,
+                                   int avgReasoningTokens, long promptTokens, long completionTokens, double costUsd,
+                                   double avgTokensPerSec,
                                    String provider, String model,
+                                   @Nullable Long toolInvocations, @Nullable Double toolCallsPerTurn,
                                    List<LoadTestRunner.TurnBucket> turnBuckets,
                                    List<LoadTestRunner.SegmentBreakdown> serverSegments,
                                    @Nullable LoadtestResponse baseline,

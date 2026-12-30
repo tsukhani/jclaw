@@ -1367,13 +1367,20 @@ class ApiAgentsControllerTest extends FunctionalTest {
         assertIsOk(DELETE("/api/agents/" + id));
     }
 
-    @Test
-    void createRejectsReservedToolsLoadtestAgentName() {
-        // The single-tool benchmark agent (__loadtest_tools__) is reserved just
-        // like __loadtest__ — no public API surface may create it.
+    /** The benchmark agents, in any case: the refusal names the one asked for. */
+    @ParameterizedTest
+    @ValueSource(strings = {"__loadtest__", "__loadtest_tools__", "__LoadTest_Tools__"})
+    void noAgentMayTakeABenchmarkAgentsName(String name) {
         login();
-        assertStatus(409, POST("/api/agents", "application/json",
-                "{\"name\": \"__loadtest_tools__\", \"modelProvider\": \"openrouter\", \"modelId\": \"gpt-4.1\"}"));
+        var id = createAgentNamed("takes-no-reserved-name");
+        var body = "{\"name\": \"" + name + "\", \"modelProvider\": \"openrouter\", \"modelId\": \"gpt-4.1\"}";
+
+        for (var refusal : List.of(POST("/api/agents", "application/json", body),
+                PUT("/api/agents/" + id, "application/json", body))) {
+            assertStatus(409, refusal);
+            assertEquals("The agent name '" + name + "' is reserved for internal use",
+                    JsonParser.parseString(getContent(refusal)).getAsJsonObject().get("message").getAsString());
+        }
     }
 
     /**

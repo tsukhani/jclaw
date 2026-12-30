@@ -1036,6 +1036,15 @@ class ShellExecToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void blockArtTooWideToRenderStaysInTheOutputAsText() {
+        // 1,000 characters of 8 pixels each pass the 8,000-pixel limit once the quiet zone is added.
+        var art = ("\u2588".repeat(1_000) + "\n").repeat(5);
+
+        assertEquals("before\n" + art + "after",
+                TerminalImageRenderer.replaceTerminalImagesInOutput("before\n" + art + "after\n", agent));
+    }
+
+    @Test
     void renderedBlockArtPaintsEachHalfOfEachCharacterInItsPlace() throws IOException {
         var lines = List.of("\u2588\u2580\u2584 \u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588",
                 " \u2584\u2580\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588 ");

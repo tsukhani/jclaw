@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -282,6 +283,7 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
         // Each run reports the path it ran on, so these name what each run did.
         assertEquals("turn", json.get("path").getAsString(), json.toString());
         assertEquals("stream", baseline.get("path").getAsString(), json.toString());
+        assertEquals(Set.of(), LoadtestFailingProviderTest.fieldsOutsideTheSchema(json));
         assertEquals(4, json.get("successCount").getAsInt(), json.toString());
         assertEquals(4, baseline.get("successCount").getAsInt(), json.toString());
         assertEquals(0, json.get("queuedCount").getAsInt(), json.toString());

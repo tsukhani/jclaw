@@ -407,7 +407,7 @@ public class ApiAgentsController extends Controller {
         }
         if (isReservedName(name)) {
             ApiResponses.error(409, ApiResponses.CONFLICT, "The agent name '%s' is reserved for internal use"
-                    .formatted(LoadTestRunner.LOADTEST_AGENT_NAME));
+                    .formatted(name));
         }
         // Agent.name carries a unique constraint at the DB level. Without this
         // pre-check the duplicate surfaces only at JPA flush time as an
@@ -753,7 +753,7 @@ public class ApiAgentsController extends Controller {
         }
         if (isReservedName(name)) {
             ApiResponses.error(409, ApiResponses.CONFLICT, "The agent name '%s' is reserved for internal use"
-                    .formatted(LoadTestRunner.LOADTEST_AGENT_NAME));
+                    .formatted(name));
         }
         // Rename collision: another agent already owns this name. Skip the
         // check when the name is unchanged so a PUT that only updates

@@ -11,7 +11,6 @@ import play.mvc.Controller;
 import play.mvc.With;
 import services.ConfigService;
 import services.EventLogger;
-import services.InternalApiTokenService;
 import services.LoadTestRunner;
 import services.LoggerLevelService;
 import services.MainConfigWrites;
@@ -22,6 +21,7 @@ import utils.ApiResponses;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static controllers.AgentAccess.Level.OPEN;
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -54,6 +54,8 @@ public class ApiConfigController extends Controller {
      *  "token"/"secret"/"key" would otherwise get its level value masked. */
     private static final String LOGGING_KEY_PREFIX = LoggerLevelService.PREFIX;
 
+    private static final List<String> RESERVED_KEY_PREFIXES =
+            List.of(RESERVED_KEY_PREFIX, AUTH_KEY_PREFIX, LOGGING_KEY_PREFIX);
 
     private static final String READ_CONFIG = "read the configuration";
 
@@ -82,11 +84,17 @@ public class ApiConfigController extends Controller {
      *  outright on save/delete, so an operator typing one by mistake gets a
      *  clear error. */
     private static boolean isReservedKey(String key) {
-        if (key == null) return false;
-        return key.startsWith(RESERVED_KEY_PREFIX)
-                || key.startsWith(AUTH_KEY_PREFIX)
-                || key.startsWith(LOGGING_KEY_PREFIX)
-                || key.startsWith(InternalApiTokenService.INTERNAL_KEY_PREFIX);
+        return reservedPrefixOf(key).isPresent();
+    }
+
+    /** The reserved prefix {@code key} starts with. */
+    private static Optional<String> reservedPrefixOf(@Nullable String key) {
+        return key == null ? Optional.empty() : RESERVED_KEY_PREFIXES.stream().filter(key::startsWith).findFirst();
+    }
+
+    private static void refuseReservedKey(String key) {
+        reservedPrefixOf(key).ifPresent(prefix -> ApiResponses.error(409, ApiResponses.RESERVED_KEY,
+                "The config key prefix '%s' is reserved for internal use".formatted(prefix)));
     }
 
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ConfigListResponse.class)))
@@ -153,10 +161,7 @@ public class ApiConfigController extends Controller {
         if (key.isBlank()) {
             badRequest();
         }
-        if (isReservedKey(key)) {
-            ApiResponses.error(409, ApiResponses.RESERVED_KEY, "The config key prefix '%s' is reserved for internal use"
-                    .formatted(RESERVED_KEY_PREFIX));
-        }
+        refuseReservedKey(key);
 
         var choiceBefore = ModelChoiceLog.ofSettings(List.of(key));
         var rejection = ConfigService.setWithSideEffects(key, value);
@@ -219,10 +224,7 @@ public class ApiConfigController extends Controller {
             reason = "deletes a config row, reverting a control to its code default -- privilege escalation")
     public static void delete(String key) {
 
-        if (isReservedKey(key)) {
-            ApiResponses.error(409, ApiResponses.RESERVED_KEY, "The config key prefix '%s' is reserved for internal use"
-                    .formatted(RESERVED_KEY_PREFIX));
-        }
+        refuseReservedKey(key);
         var choiceBefore = ModelChoiceLog.ofSettings(List.of(key));
         ConfigService.deleteWithSideEffects(key);
         ModelChoiceLog.settingsChanged(List.of(key), choiceBefore);

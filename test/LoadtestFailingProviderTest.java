@@ -2,6 +2,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import controllers.ApiMetricsController;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -21,6 +22,8 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -154,10 +157,31 @@ class LoadtestFailingProviderTest extends FunctionalTest {
         assertEquals(1, run.get("breakerRefusedCount").getAsInt(), run.toString());
     }
 
-    /** One worker of three turns, after the run's warmup turn, on the stub provider. */
+    @Test
+    void theSchemaNamesEveryFieldARunWithAToolReports() {
+        failsFrom = Integer.MAX_VALUE;
+
+        var run = loadtest(",\"toolAgent\":true");
+
+        assertEquals(0, run.get("toolInvocations").getAsLong(), "the stub model calls no tool: " + run);
+        assertEquals(Set.of(), fieldsOutsideTheSchema(run));
+    }
+
+    /** What {@code run} holds that {@link ApiMetricsController.LoadtestResponse}, the schema of the route, does not. */
+    static Set<String> fieldsOutsideTheSchema(JsonObject run) {
+        var fields = new TreeSet<>(run.keySet());
+        for (var named : ApiMetricsController.LoadtestResponse.class.getRecordComponents()) fields.remove(named.getName());
+        return fields;
+    }
+
     private JsonObject loadtest() {
+        return loadtest("");
+    }
+
+    /** One worker of three turns, after the run's warmup turn, on the stub provider. */
+    private JsonObject loadtest(String moreFields) {
         var response = POST(authedLoadtestRequest(), "/api/metrics/loadtest", "application/json",
-                "{\"concurrency\":1,\"turns\":3,\"provider\":\"" + provider + "\",\"model\":\"" + MODEL + "\"}");
+                "{\"concurrency\":1,\"turns\":3,\"provider\":\"" + provider + "\",\"model\":\"" + MODEL + "\"" + moreFields + "}");
         assertEquals(200, response.status.intValue(), getContent(response));
         var run = JsonParser.parseString(getContent(response)).getAsJsonObject();
         assertEquals(3, run.get("totalRequests").getAsInt(), run.toString());

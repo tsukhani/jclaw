@@ -35,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -604,12 +605,12 @@ public class MemoryTool implements ToolRegistry.Tool {
     // ─── shared matching ─────────────────────────────────────────────────────
 
     /**
-     * Keyless form, for the forget matcher, on forget's own lexical floors. Lexical only:
+     * The forget-side question, on forget's own lexical floors. Lexical only:
      * what a semantic match finds is offered for confirmation by {@link #relatedByMeaning}
      * rather than deleted.
      */
     private static List<Memory> sameFact(String agentId, String text, @Nullable MemoryScope scope) {
-        return matching(agentId, text, null, scope,
+        return matching(agentId, text, List.of(), scope,
                 ConfigService.getDouble("memory.forget.match.threshold", FORGET_JACCARD),
                 ConfigService.getDouble("memory.forget.match.containmentThreshold", FORGET_CONTAINMENT));
     }
@@ -627,7 +628,9 @@ public class MemoryTool implements ToolRegistry.Tool {
      */
     private static List<Memory> relatedByMeaning(String agentId, String text, Set<Long> already,
             @Nullable MemoryScope scope) {
-        var ids = semanticNeighbors(agentId, text, null, scope);
+        // The operator's words are a query, not a stored statement, so they are embedded as one.
+        var ids = orLexicalOnly(() -> MemoryStoreFactory.get().semanticMatchesForQuery(agentId, text, FORGET_LIMIT,
+                ConfigService.getDouble("memory.forget.match.cosineThreshold", FORGET_COSINE), scope));
         if (ids.isEmpty()) return List.of();
         return Tx.run(() -> {
             var out = new ArrayList<Memory>();
@@ -646,31 +649,28 @@ public class MemoryTool implements ToolRegistry.Tool {
      */
     private static List<Memory> sameFact(String agentId, String text, @Nullable String retrievalKey,
             MemoryScope scope) {
-        return matching(agentId, text, retrievalKey, scope,
+        var ids = orLexicalOnly(() -> MemoryStoreFactory.get().semanticNeighbors(agentId, text, retrievalKey,
+                FORGET_LIMIT, ConfigService.getDouble("memory.autocapture.dedup.cosineThreshold", 0.90), scope));
+        return matching(agentId, text, ids, scope,
                 ConfigService.getDouble("memory.autocapture.dedup.threshold", 0.85), 0.82);
     }
 
     /**
-     * Memories that state the same thing as {@code text}: embedding neighbors above the
-     * capture dedup threshold, plus lexical near-duplicates for the case where no vector
-     * backend is configured or the wording matches but the vector does not.
+     * Memories that state the same thing as {@code text}: those of {@code byMeaning}, plus lexical
+     * near-duplicates for the case where no vector backend is configured or the wording matches
+     * but the vector does not.
      *
      * <p>Both tiers are needed and neither subsumes the other — that is the JCLAW-922
      * finding, restated here rather than re-derived.
      *
-     * <p>The semantic leg embeds over HTTP and therefore runs outside any transaction;
+     * <p>Finding {@code byMeaning} embeds over HTTP, so the caller does it outside any transaction;
      * only the lexical query and the hydration take one.
      */
-    private static List<Memory> matching(String agentId, String text, @Nullable String retrievalKey,
+    private static List<Memory> matching(String agentId, String text, List<Long> byMeaning,
             @Nullable MemoryScope scope, double jaccard, double containment) {
-        // Keyless callers (forget) take the lexical leg only: a semantic hit is topical, and
-        // deleting on topic removes neighboring facts the operator did not name.
-        var ids = (retrievalKey == null || retrievalKey.isBlank())
-                ? List.<Long>of()
-                : semanticNeighbors(agentId, text, retrievalKey, scope);
         return Tx.run(() -> {
             var byId = new LinkedHashMap<Long, Memory>();
-            for (var id : ids) {
+            for (var id : byMeaning) {
                 Memory m = Memory.findById(id);
                 if (m != null && m.supersededAt == null) byId.put(m.id, m);
             }
@@ -736,18 +736,9 @@ public class MemoryTool implements ToolRegistry.Tool {
 
     /** Empty on any failure: no vector backend, no embedding provider, or a lookup error
      *  must not make memory unusable — fail open to the lexical tier, as capture does. */
-    private static List<Long> semanticNeighbors(String agentId, String text, @Nullable String retrievalKey,
-            @Nullable MemoryScope scope) {
-        var store = MemoryStoreFactory.get();
+    private static List<Long> orLexicalOnly(Supplier<List<Long>> byMeaning) {
         try {
-            // No key means the caller holds a description rather than a stored statement,
-            // which is a query and has to be embedded as one.
-            if (retrievalKey == null || retrievalKey.isBlank()) {
-                return store.semanticMatchesForQuery(agentId, text, FORGET_LIMIT,
-                        ConfigService.getDouble("memory.forget.match.cosineThreshold", FORGET_COSINE), scope);
-            }
-            return store.semanticNeighbors(agentId, text, retrievalKey, FORGET_LIMIT,
-                    ConfigService.getDouble("memory.autocapture.dedup.cosineThreshold", 0.90), scope);
+            return byMeaning.get();
         } catch (Exception e) {
             EventLogger.warn(EVENT_CATEGORY, "Semantic memory match failed, using lexical only: %s"
                     .formatted(e.getMessage()));

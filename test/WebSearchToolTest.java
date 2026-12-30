@@ -44,10 +44,15 @@ class WebSearchToolTest extends UnitTest {
     }
 
     @Test
-    void noProviderEnabled_autoSelectReportsError() {
-        var result = tool.execute("{\"query\":\"test\"}", null);
-        assertTrue(result.startsWith("Error:"));
-        assertTrue(result.contains("No search provider"));
+    void theErrorForNoProviderNamesEveryProviderToEnable() {
+        assertEquals("Error: No search provider configured. Enable one of Exa, Brave, Tavily, Perplexity, Ollama, or Felo "
+                + "and add its API key in Settings.", tool.execute("{\"query\":\"test\"}", null));
+    }
+
+    @Test
+    void theShortDescriptionNamesEveryProvider() {
+        assertEquals("Search the web using Exa, Brave, Tavily, Perplexity, Ollama, or Felo for current results.",
+                tool.shortDescription());
     }
 
     /**

@@ -64,17 +64,15 @@ public final class TerminalImageRenderer {
      * Drain the accumulated block-art lines into {@code result}: render as a
      * PNG image link when the block is substantial enough ({@code >=
      * MIN_BLOCK_ART_LINES} lines), or emit verbatim when it's too small to be a
-     * real terminal image. Either way the buffer ends empty so the caller can
+     * real terminal image or cannot be rendered. Either way the buffer ends empty so the caller can
      * start a new block on the next non-block line.
      */
     private static void flushQrBlock(ArrayList<String> qrLines,
                                      StringBuilder result, Agent agent) {
         if (qrLines.isEmpty()) return;
-        if (qrLines.size() >= MIN_BLOCK_ART_LINES) {
-            var imageUrl = renderBlockArtToPng(qrLines, agent);
-            if (imageUrl != null) {
-                result.append(imageUrl).append("\n");
-            }
+        var imageUrl = qrLines.size() >= MIN_BLOCK_ART_LINES ? renderBlockArtToPng(qrLines, agent) : null;
+        if (imageUrl != null) {
+            result.append(imageUrl).append("\n");
         } else {
             for (var ql : qrLines) result.append(ql).append("\n");
         }

@@ -22,11 +22,13 @@ import utils.HttpKeys;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.ListFormat;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
@@ -98,6 +100,12 @@ public class WebSearchTool implements ToolRegistry.Tool {
             new FeloProvider()
     );
 
+    /** Every provider by name, as in "Exa, Brave, or Felo". */
+    private static String anyProvider() {
+        return ListFormat.getInstance(Locale.ENGLISH, ListFormat.Type.OR, ListFormat.Style.FULL)
+                .format(PROVIDERS.stream().map(SearchProvider::displayName).toList());
+    }
+
     @Override
     public String name() { return "web_search"; }
 
@@ -109,7 +117,7 @@ public class WebSearchTool implements ToolRegistry.Tool {
 
     @Override
     public String shortDescription() {
-        return "Search the web using Exa, Brave, Tavily, or Perplexity for current results.";
+        return "Search the web using %s for current results.".formatted(anyProvider());
     }
 
     @Override
@@ -185,7 +193,8 @@ public class WebSearchTool implements ToolRegistry.Tool {
     private static SearchOutcome executeWithFallback(String query, int numResults, Agent agent) {
         var candidates = resolveProvidersByPriority();
         if (candidates.isEmpty()) {
-            return SearchOutcome.error("Error: No search provider configured. Enable one of Exa, Brave, Tavily, Perplexity, or Ollama and add its API key in Settings.");
+            return SearchOutcome.error("Error: No search provider configured. Enable one of %s and add its API key in Settings."
+                    .formatted(anyProvider()));
         }
 
         SearchOutcome lastError = null;
