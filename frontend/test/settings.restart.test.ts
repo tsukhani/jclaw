@@ -144,6 +144,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 describe('SettingsRestartPanel — availability', () => {
@@ -365,6 +366,22 @@ describe('SettingsRestartPanel — chats still replying', () => {
       .toBe(`${refusal} The instance is still running.`))
     expect(restartBodies).toEqual([{ confirmedConversationIds: [41] }])
     expect(c.find('button').attributes('disabled')).toBeUndefined()
+  })
+
+  it('scrolls to the refusal, which sits under the AOT cache row and can be below the window', async () => {
+    const scrolled: { text: string, options: unknown }[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element, options?: unknown) {
+      scrolled.push({ text: this.textContent.trim(), options })
+    })
+    restartRefusal = { status: 409, body: { status: 'error', code: 'conflict', message: 'JClaw was not restarted.' } }
+    const c = await openDialog()
+    expect(scrolled).toEqual([])
+    dialogButton('Restart')?.click()
+    await flushPromises()
+
+    await vi.waitFor(() => expect(scrolled)
+      .toEqual([{ text: 'JClaw was not restarted. The instance is still running.', options: { block: 'nearest' } }]))
+    c.unmount()
   })
 })
 

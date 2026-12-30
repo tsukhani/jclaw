@@ -15,6 +15,12 @@ const { confirm } = useConfirm()
 const { mutate, error: mutationError } = useApiMutation()
 const { failure, busy, statusLine, steps, restart } = useRestartAndReconnect()
 
+const outcome = ref<HTMLElement | null>(null)
+// It sits under the AOT cache row, so in a short window a refusal can land below the edge, as if the press did nothing.
+watch(failure, (message) => {
+  if (message) outcome.value?.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
+
 // useLazyFetch, not useFetch: a top-level `await` here suspends the whole
 // settings panel behind this request on a cold boot.
 const { data: preflight, refresh } = useLazyFetch<RestartPreflight>('/api/system/restart')
@@ -177,6 +183,7 @@ async function toggleAotCache() {
 
       <div
         v-if="statusLine || failure || steps.length"
+        ref="outcome"
         class="px-4 py-2.5 border-t border-border text-xs"
         role="status"
         aria-live="polite"
