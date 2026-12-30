@@ -9,13 +9,13 @@ import services.Tx;
 
 import java.io.IOException;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Supplier;
+import java.util.stream.Gatherers;
 
 /**
  * Keeps each agent's graph from outliving the memories and the agent it rests on. The hooks
@@ -174,15 +174,9 @@ public final class GraphLifecycle {
     /** Each id's retirement from its row, for the rows that exist and belong to the agent. */
     private static Map<Long, Retirement> rows(long agentId, Set<Long> ids) {
         var rows = new TreeMap<Long, Retirement>();
-        var batch = new ArrayList<Long>();
-        for (var id : ids) {
-            batch.add(id);
-            if (batch.size() == 500) {
-                rows.putAll(rowBatch(agentId, batch));
-                batch.clear();
-            }
+        for (var batch : ids.stream().gather(Gatherers.windowFixed(500)).toList()) {
+            rows.putAll(rowBatch(agentId, batch));
         }
-        if (!batch.isEmpty()) rows.putAll(rowBatch(agentId, batch));
         return rows;
     }
 

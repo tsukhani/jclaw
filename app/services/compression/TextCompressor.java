@@ -95,14 +95,7 @@ public final class TextCompressor implements ContentCompressor {
         var keptTokens = new ArrayList<Set<String>>();
         for (var u : units) {
             var toks = tokenize(u);
-            var dup = false;
-            for (var seen : keptTokens) {
-                if (jaccard(toks, seen) > JACCARD_THRESHOLD) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (!dup) {
+            if (keptTokens.stream().noneMatch(seen -> jaccard(toks, seen) > JACCARD_THRESHOLD)) {
                 kept.add(u);
                 keptTokens.add(toks);
             }

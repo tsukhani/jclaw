@@ -291,10 +291,9 @@ public class ApiSkillSecretsController extends Controller {
                 lastUpdate = new UpdateView(update.at().toString(), update.hosts(), update.changed(), update.added(),
                         removed);
             }
-            expired = new ArrayList<>();
-            for (var x : contents.expired()) {
-                expired.add(new ExpiredView(x.name(), x.domain(), x.hostOnly(), x.path(), x.at().toString()));
-            }
+            expired = contents.expired().stream()
+                    .map(x -> new ExpiredView(x.name(), x.domain(), x.hostOnly(), x.path(), x.at().toString()))
+                    .toList();
         }
         return new SecretView(listing.name(), listing.hosts(), listing.setAt().toString(), listing.hasValue(),
                 CaptureView.of(listing.capture()), renewedAt == null ? null : renewedAt.toString(), listing.jar(),

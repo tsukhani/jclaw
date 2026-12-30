@@ -688,10 +688,7 @@ public final class McpElicitations {
     }
 
     private static boolean members(JsonArray chosen, List<String> options) {
-        for (var v : chosen) {
-            if (!options.contains(stringOf(v))) return false;
-        }
-        return true;
+        return chosen.asList().stream().allMatch(v -> options.contains(stringOf(v)));
     }
 
     private static String characters(BigDecimal n) {

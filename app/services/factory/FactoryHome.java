@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -253,11 +254,8 @@ public final class FactoryHome {
      * (one per line), or null when none is a story's: the factory's planning sandbox, say.
      */
     public static @Nullable String storyFromMounts(String mountSources) {
-        for (var line : mountSources.lines().map(String::trim).toList()) {
-            var m = STORY_WORKTREE.matcher(line);
-            if (m.find()) return m.group(1);
-        }
-        return null;
+        return mountSources.lines().map(line -> STORY_WORKTREE.matcher(line.trim())).filter(Matcher::find)
+                .findFirst().map(m -> m.group(1)).orElse(null);
     }
 
 }

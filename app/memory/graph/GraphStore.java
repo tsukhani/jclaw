@@ -262,11 +262,8 @@ public final class GraphStore {
 
     /** The run ids in the agent's ledger the selector matches, retracted or not. */
     public SortedSet<String> runs(long agentId, RunLedger.Selector selector) throws IOException {
-        var out = new TreeSet<String>();
-        for (var e : ledger(agentId)) {
-            if (selector.matches(e)) out.add(e.runId());
-        }
-        return out;
+        return ledger(agentId).stream().filter(selector::matches).map(RunLedger.Entry::runId)
+                .collect(Collectors.toCollection(TreeSet::new));
     }
 
     private Retraction retractLocked(long agentId, Predicate<RunLedger.Entry> filter) throws IOException {
@@ -292,14 +289,11 @@ public final class GraphStore {
         int other = withdrawn.removedIds().size() - evidence;
         targets.values().forEach(e -> ledger.put(e.runId(), e.withRetracted(true)));
         // A predecessor's lineage stamp names no run, only its successor's source, which a standing run may still hold.
-        var standing = new TreeSet<String>();
-        for (var e : ledger.values()) {
-            if (!e.retracted()) standing.add(e.source());
-        }
-        var successors = new TreeSet<String>();
-        for (var e : targets.values()) {
-            if (!standing.contains(e.source())) successors.add(e.source());
-        }
+        var standing = ledger.values().stream().filter(e -> !e.retracted()).map(RunLedger.Entry::source)
+                .collect(Collectors.toCollection(TreeSet::new));
+        var successors = targets.values().stream().map(RunLedger.Entry::source)
+                .filter(source -> !standing.contains(source))
+                .collect(Collectors.toCollection(TreeSet::new));
         var cleared = GraphWithdrawal.clearLineage(withdrawn.survivors(), successors);
         writeLocked(agentId, cleared.records(), RunLedger.document(ledger.values()));
         return new Retraction(targets.size(), evidence, other);
@@ -324,14 +318,9 @@ public final class GraphStore {
 
     /** Withdraw every {@code memory:} source the agent's graph names; returns the removed record ids. */
     public Set<String> withdrawAllMemoryEvidence(long agentId) throws IOException {
-        return withdrawSources(agentId, records -> {
-            var sources = new TreeSet<String>();
-            for (var r : records) {
-                var source = sourceOf(r);
-                if (source != null && source.startsWith(MEMORY_SOURCE_PREFIX)) sources.add(source);
-            }
-            return sources;
-        });
+        return withdrawSources(agentId, records -> records.stream().map(GraphStore::sourceOf)
+                .filter(source -> source != null && source.startsWith(MEMORY_SOURCE_PREFIX))
+                .collect(Collectors.toCollection(TreeSet::new)));
     }
 
     /** Retire each memory's Evidence as given; writes only when a stamp changes something. */
@@ -576,10 +565,8 @@ public final class GraphStore {
 
     private static void refuseRetractedRuns(long agentId, Collection<? extends OntologyRecord> records,
             Collection<RunLedger.Entry> ledger) {
-        var retracted = new TreeSet<String>();
-        for (var e : ledger) {
-            if (e.retracted()) retracted.add(e.runId());
-        }
+        var retracted = ledger.stream().filter(RunLedger.Entry::retracted).map(RunLedger.Entry::runId)
+                .collect(Collectors.toCollection(TreeSet::new));
         for (var r : records) {
             if (r instanceof Evidence e) {
                 var runId = e.runId();

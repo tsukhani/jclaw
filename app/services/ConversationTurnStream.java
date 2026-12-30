@@ -842,11 +842,7 @@ public final class ConversationTurnStream {
 
         private boolean keeps(long id) {
             var pinned = init;
-            if (pinned != null && pinned.id == id) return true;
-            for (var kept : replay) {
-                if (kept.id == id) return true;
-            }
-            return false;
+            return (pinned != null && pinned.id == id) || replay.stream().anyMatch(kept -> kept.id == id);
         }
 
         /**

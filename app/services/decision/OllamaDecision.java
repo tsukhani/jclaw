@@ -296,12 +296,12 @@ public final class OllamaDecision {
     private static List<String> loadedModels(String base, long timeoutSeconds) throws IOException {
         var loaded = JsonParser.parseString(get(base, "/api/ps", timeoutSeconds)).getAsJsonObject().getAsJsonArray("models");
         if (loaded == null) throw new IOException("no models in /api/ps");
-        var out = new ArrayList<String>();
-        for (var entry : loaded) {
-            var name = entry.isJsonObject() ? entry.getAsJsonObject().get("name") : null;
-            if (name != null && name.isJsonPrimitive()) out.add(tagged(name.getAsString()));
-        }
-        return out;
+        return loaded.asList().stream()
+                .filter(JsonElement::isJsonObject)
+                .map(entry -> entry.getAsJsonObject().get("name"))
+                .filter(name -> name != null && name.isJsonPrimitive())
+                .map(name -> tagged(name.getAsString()))
+                .toList();
     }
 
     private static String get(String base, String path, long timeoutSeconds) throws IOException {
@@ -480,10 +480,8 @@ public final class OllamaDecision {
 
     private static boolean hasDecision(@Nullable JsonElement capabilities) {
         if (capabilities == null || !capabilities.isJsonArray()) return false;
-        for (var c : capabilities.getAsJsonArray()) {
-            if (c.isJsonPrimitive() && DECISION_CAPABILITY.equals(c.getAsString())) return true;
-        }
-        return false;
+        return capabilities.getAsJsonArray().asList().stream()
+                .anyMatch(c -> c.isJsonPrimitive() && DECISION_CAPABILITY.equals(c.getAsString()));
     }
 
     private static Status unreachable(String base, @Nullable String error) {

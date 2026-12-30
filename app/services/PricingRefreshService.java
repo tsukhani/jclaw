@@ -373,12 +373,11 @@ public final class PricingRefreshService {
                 .stream()
                 .map(c -> c.key)
                 .toList());
-        var names = new ArrayList<String>();
-        for (var key : keys) {
-            var parts = key.split("\\.");
-            if (parts.length == 3 && !SKIPPED_PROVIDERS.contains(parts[1])) names.add(parts[1]);
-        }
-        return names;
+        return keys.stream()
+                .map(key -> key.split("\\."))
+                .filter(parts -> parts.length == 3 && !SKIPPED_PROVIDERS.contains(parts[1]))
+                .map(parts -> parts[1])
+                .toList();
     }
 
     /**

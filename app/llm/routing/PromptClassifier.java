@@ -8,7 +8,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Sorts a prompt into a {@link TaskClass} by what it asks for, with the signals that decided it.
@@ -299,12 +301,8 @@ public final class PromptClassifier {
     }
 
     private static List<String> matches(String lower, List<Pattern> patterns) {
-        var found = new ArrayList<String>();
-        for (var p : patterns) {
-            var m = p.matcher(lower);
-            if (m.find()) found.add(m.group());
-        }
-        return found;
+        return patterns.stream().map(p -> p.matcher(lower)).filter(Matcher::find).map(Matcher::group)
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     private static List<Pattern> phrases(String... phrases) {

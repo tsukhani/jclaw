@@ -106,8 +106,10 @@ public final class JpqlFilter {
     }
 
     private static boolean isPresent(@Nullable Object value) {
-        if (value == null) return false;
-        if (value instanceof String s) return !s.isBlank();
-        return true;
+        return switch (value) {
+            case null -> false;
+            case String s -> !s.isBlank();
+            default -> true;
+        };
     }
 }

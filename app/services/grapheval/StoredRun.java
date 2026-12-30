@@ -269,13 +269,11 @@ public record StoredRun(String split, String model, String digest, String schema
                     sources, nullable(c, "kin"), c.has("possessorStart") ? c.get("possessorStart").getAsInt() : -1,
                     c.has("possessorEnd") ? c.get("possessorEnd").getAsInt() : -1));
         }
-        var decisions = new ArrayList<Decision>();
-        for (var e : o.getAsJsonArray("decisions")) {
-            var d = e.getAsJsonObject();
-            decisions.add(new Decision(d.get("stage").getAsString(), d.get("subject").getAsString(), nullable(d, "from"),
-                    nullable(d, "to"), nullable(d, "choice"), d.get("confidence").getAsDouble(),
-                    d.get("operator").getAsBoolean(), nullable(d, "failure"), d.get("floor").getAsDouble()));
-        }
+        var decisions = o.getAsJsonArray("decisions").asList().stream().map(JsonElement::getAsJsonObject)
+                .map(d -> new Decision(d.get("stage").getAsString(), d.get("subject").getAsString(), nullable(d, "from"),
+                        nullable(d, "to"), nullable(d, "choice"), d.get("confidence").getAsDouble(),
+                        d.get("operator").getAsBoolean(), nullable(d, "failure"), d.get("floor").getAsDouble()))
+                .toList();
         var dates = new ArrayList<DateSpan>();
         for (var e : o.getAsJsonArray("dates")) {
             var d = e.getAsJsonObject();
@@ -285,12 +283,10 @@ public record StoredRun(String split, String model, String digest, String schema
                     d.get("phrase").getAsString(), Kind.valueOf(d.get("kind").getAsString()),
                     d.get("relative").getAsBoolean(), readings, nullable(d, "duration")));
         }
-        var cues = new ArrayList<NegationCue>();
-        for (var e : o.getAsJsonArray("cues")) {
-            var c = e.getAsJsonObject();
-            cues.add(new NegationCue(c.get("start").getAsInt(), c.get("end").getAsInt(),
-                    c.get("perfectNever").getAsBoolean()));
-        }
+        var cues = o.getAsJsonArray("cues").asList().stream().map(JsonElement::getAsJsonObject)
+                .map(c -> new NegationCue(c.get("start").getAsInt(), c.get("end").getAsInt(),
+                        c.get("perfectNever").getAsBoolean()))
+                .toList();
         var predecessors = new ArrayList<Predecessor>();
         for (var e : o.getAsJsonArray("predecessors")) {
             var p = e.getAsJsonObject();

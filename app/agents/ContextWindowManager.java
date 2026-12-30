@@ -498,12 +498,8 @@ public final class ContextWindowManager {
     }
 
     private static boolean offersSearch(@Nullable List<ToolDef> tools) {
-        if (tools == null) return false;
-        for (var tool : tools) {
-            var fn = tool.function();
-            if (fn != null && ConversationSearchTool.TOOL_NAME.equals(fn.name())) return true;
-        }
-        return false;
+        return tools != null && tools.stream().map(ToolDef::function)
+                .anyMatch(fn -> fn != null && ConversationSearchTool.TOOL_NAME.equals(fn.name()));
     }
 
     /** What the notice adds once anything of {@code messages} is dropped, scaled as the trim scales a message. */

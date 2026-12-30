@@ -126,12 +126,10 @@ public final class ClawhubCatalog implements Catalog {
 
         var root = getJson(url.build());
         var items = root.getAsJsonArray("items");
-        var rows = new ArrayList<CatalogSkill>(items != null ? items.size() : 0);
-        if (items != null) {
-            for (var el : items) rows.add(mapBrowseItem(el.getAsJsonObject(), baseUrl()));
-        }
+        var rows = items == null ? List.<CatalogSkill>of() : items.asList().stream()
+                .map(el -> mapBrowseItem(el.getAsJsonObject(), baseUrl())).toList();
         var nextCursor = str(root, "nextCursor");
-        return new CatalogPage(true, List.copyOf(rows), -1, 0, limit, nextCursor, List.of(), -1, null);
+        return new CatalogPage(true, rows, -1, 0, limit, nextCursor, List.of(), -1, null);
     }
 
     /** Relevance search — a single page, no cursor (clawhub search isn't paged). */
@@ -145,11 +143,9 @@ public final class ClawhubCatalog implements Catalog {
 
         var root = getJson(url);
         var results = root.getAsJsonArray("results");
-        var rows = new ArrayList<CatalogSkill>(results != null ? results.size() : 0);
-        if (results != null) {
-            for (var el : results) rows.add(mapSearchResult(el.getAsJsonObject(), baseUrl()));
-        }
-        return new CatalogPage(true, List.copyOf(rows), -1, 0, limit, null, List.of(), -1, null);
+        var rows = results == null ? List.<CatalogSkill>of() : results.asList().stream()
+                .map(el -> mapSearchResult(el.getAsJsonObject(), baseUrl())).toList();
+        return new CatalogPage(true, rows, -1, 0, limit, null, List.of(), -1, null);
     }
 
     // --- mapping (public for tests) ---

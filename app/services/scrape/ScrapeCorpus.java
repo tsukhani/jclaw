@@ -1,5 +1,6 @@
 package services.scrape;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
@@ -89,15 +90,13 @@ public final class ScrapeCorpus {
     public static Corpus load(Path path) throws IOException {
         var root = JsonParser.parseString(Files.readString(path))
                 .getAsJsonObject();
-        var entries = new ArrayList<Entry>();
-        for (var el : root.getAsJsonArray("entries")) {
-            var o = el.getAsJsonObject();
-            entries.add(new Entry(
-                    requireStr(o, "url"), str(o, "stratum"), str(o, "vendor"),
-                    str(o, "outcome"), str(o, "rendering"),
-                    o.has("rank") ? o.get("rank").getAsInt() : 0,
-                    groundTruth(o.getAsJsonObject("ground_truth"))));
-        }
+        var entries = root.getAsJsonArray("entries").asList().stream().map(JsonElement::getAsJsonObject)
+                .map(o -> new Entry(
+                        requireStr(o, "url"), str(o, "stratum"), str(o, "vendor"),
+                        str(o, "outcome"), str(o, "rendering"),
+                        o.has("rank") ? o.get("rank").getAsInt() : 0,
+                        groundTruth(o.getAsJsonObject("ground_truth"))))
+                .toList();
         var strata = new ArrayList<String>();
         if (root.has("strata")) {
             root.getAsJsonArray("strata").forEach(s -> strata.add(s.getAsString()));

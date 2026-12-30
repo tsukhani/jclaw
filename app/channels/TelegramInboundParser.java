@@ -331,11 +331,7 @@ public final class TelegramInboundParser {
      */
     public static boolean matchesWakeWord(@Nullable String body) {
         if (body == null || body.isBlank()) return false;
-        var compiled = compiledWakeWords();
-        for (var p : compiled) {
-            if (p.matcher(body).find()) return true;
-        }
-        return false;
+        return compiledWakeWords().stream().anyMatch(p -> p.matcher(body).find());
     }
 
     /**

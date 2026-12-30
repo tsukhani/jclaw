@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -406,12 +407,11 @@ public final class WireGuardReconnect {
 
     /** Each service {@code scutil --nc list} prints; the header and any line of another shape are skipped. */
     static List<Service> services(String listOutput) {
-        var services = new ArrayList<Service>();
-        for (var line : listOutput.lines().toList()) {
-            var m = SERVICE_LINE.matcher(line);
-            if (m.matches()) services.add(new Service(m.group(1).strip(), m.group(3).strip(), m.group(4)));
-        }
-        return services;
+        return listOutput.lines()
+                .map(SERVICE_LINE::matcher)
+                .filter(Matcher::matches)
+                .map(m -> new Service(m.group(1).strip(), m.group(3).strip(), m.group(4)))
+                .toList();
     }
 
     /** The host of {@code RemoteAddress} in {@code scutil --nc show}, without its port or an IPv6 literal's brackets;

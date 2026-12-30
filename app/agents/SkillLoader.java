@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -813,12 +814,10 @@ public class SkillLoader {
     private static List<String> parseInlineYamlList(String body) {
         var items = body.strip();
         if (items.isEmpty()) return List.of();
-        var result = new ArrayList<String>();
-        for (var part : items.split(",")) {
-            var cleaned = part.strip().replaceAll("(^[\"'])|([\"']$)", "");
-            if (!cleaned.isEmpty()) result.add(cleaned);
-        }
-        return result;
+        return Arrays.stream(items.split(","))
+                .map(part -> part.strip().replaceAll("(^[\"'])|([\"']$)", ""))
+                .filter(part -> !part.isEmpty())
+                .toList();
     }
 
     /** Parse a YAML block-list body (one {@code "- item"} per line). */

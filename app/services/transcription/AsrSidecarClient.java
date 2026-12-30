@@ -1,5 +1,6 @@
 package services.transcription;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import okhttp3.OkHttpClient;
@@ -12,7 +13,6 @@ import services.sidecar.SidecarHttpClient;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -79,14 +79,11 @@ public class AsrSidecarClient extends SidecarHttpClient {
                                 resp.code(), truncate(text)));
             }
             var root = JsonParser.parseString(text).getAsJsonObject();
-            var segments = new ArrayList<WhisperTranscriber.Segment>();
-            for (var el : root.getAsJsonArray("segments")) {
-                var o = el.getAsJsonObject();
-                segments.add(new WhisperTranscriber.Segment(
-                        o.get("startMs").getAsLong(), o.get("endMs").getAsLong(),
-                        o.get("text").getAsString()));
-            }
-            return segments;
+            return root.getAsJsonArray("segments").asList().stream().map(JsonElement::getAsJsonObject)
+                    .map(o -> new WhisperTranscriber.Segment(
+                            o.get("startMs").getAsLong(), o.get("endMs").getAsLong(),
+                            o.get("text").getAsString()))
+                    .toList();
         } catch (IOException e) {
             throw new TranscriptionException(
                     "ASR sidecar unreachable: " + e.getMessage(), e);

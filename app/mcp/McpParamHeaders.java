@@ -172,11 +172,7 @@ public final class McpParamHeaders {
             return obj.has(ANNOTATION)
                     || obj.entrySet().stream().anyMatch(entry -> containsAnnotation(entry.getValue()));
         }
-        if (el.isJsonArray()) {
-            for (var item : el.getAsJsonArray()) {
-                if (containsAnnotation(item)) return true;
-            }
-        }
-        return false;
+        return el.isJsonArray()
+                && el.getAsJsonArray().asList().stream().anyMatch(McpParamHeaders::containsAnnotation);
     }
 }

@@ -2,6 +2,7 @@ package services;
 
 import play.libs.MimeTypes;
 
+import java.util.Arrays;
 import java.util.Map;
 
 /**
@@ -50,10 +51,8 @@ public final class MimeExtensions {
     public static String forMime(String mime, String[] candidates) {
         if (mime == null || mime.isEmpty() || candidates == null) return "";
         var normalized = MIME_ALIASES.getOrDefault(mime.toLowerCase(), mime);
-        for (var ext : candidates) {
-            var forward = MimeTypes.getMimeType("probe." + ext, "");
-            if (normalized.equalsIgnoreCase(forward)) return ext;
-        }
-        return "";
+        return Arrays.stream(candidates)
+                .filter(ext -> normalized.equalsIgnoreCase(MimeTypes.getMimeType("probe." + ext, "")))
+                .findFirst().orElse("");
     }
 }

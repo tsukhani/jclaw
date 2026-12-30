@@ -131,11 +131,7 @@ public final class ChromeBridgePolicy {
     private static boolean isHost(String pattern) {
         var host = pattern.startsWith("*.") ? pattern.substring(2) : pattern;
         var labels = host.split("\\.", -1);
-        if (labels.length < 2) return false;
-        for (var label : labels) {
-            if (!HOST_LABEL.matcher(label).matches()) return false;
-        }
-        return true;
+        return labels.length >= 2 && Arrays.stream(labels).allMatch(label -> HOST_LABEL.matcher(label).matches());
     }
 
     private static List<String> split(String raw) {

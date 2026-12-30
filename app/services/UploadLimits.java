@@ -54,9 +54,7 @@ public final class UploadLimits {
      *  value into [1, {@link #ABSOLUTE_MAX_FILES}] so a malformed or
      *  out-of-range config row never lifts the policy ceiling. */
     public static int maxFiles() {
-        int configured = ConfigService.getInt(KEY_MAX_FILES, DEFAULT_MAX_FILES);
-        if (configured < 1) return 1;
-        return Math.min(configured, ABSOLUTE_MAX_FILES);
+        return Math.clamp(ConfigService.getInt(KEY_MAX_FILES, DEFAULT_MAX_FILES), 1, ABSOLUTE_MAX_FILES);
     }
 
     /** Human-friendly name for error messages — "image", "audio", or "file". */

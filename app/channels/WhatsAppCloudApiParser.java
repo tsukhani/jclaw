@@ -9,6 +9,7 @@ import utils.JsonArgs;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import static channels.WhatsAppInboundMessage.MessageType;
 
@@ -253,12 +254,10 @@ public final class WhatsAppCloudApiParser {
             if (value == null) return List.of();
             var statuses = value.get("statuses");
             if (statuses == null || !statuses.isJsonArray()) return List.of();
-            var out = new ArrayList<WhatsAppDeliveryStatus>();
-            for (var el : statuses.getAsJsonArray()) {
-                var status = deliveryStatusOrNull(el);
-                if (status != null) out.add(status);
-            }
-            return out;
+            return statuses.getAsJsonArray().asList().stream()
+                    .map(WhatsAppCloudApiParser::deliveryStatusOrNull)
+                    .filter(Objects::nonNull)
+                    .toList();
         } catch (RuntimeException _) {
             return List.of();
         }

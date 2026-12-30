@@ -231,19 +231,12 @@ public final class BackgroundCompletion {
         return Tx.run(() -> {
             Message message = Message.findById(noticeId);
             if (message == null || !isNotice(message)) return null;
-            var kind = switch (message.messageKind) {
-                case TaskRunReports.MESSAGE_KIND_RESULT -> "task";
-                case SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE -> "subagent";
-                case ScrapeJobService.MESSAGE_KIND_COMPLETE -> "scrape";
+            return switch (message.messageKind) {
+                case TaskRunReports.MESSAGE_KIND_RESULT -> new Origin("task", nameIn(message.metadata, "taskName"));
+                case SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE -> new Origin("subagent", nameIn(message.metadata, "label"));
+                case ScrapeJobService.MESSAGE_KIND_COMPLETE -> new Origin("scrape", nameIn(message.metadata, "url"));
                 default -> null;
             };
-            if (kind == null) return null;
-            var field = switch (kind) {
-                case "task" -> "taskName";
-                case "subagent" -> "label";
-                default -> "url";
-            };
-            return new Origin(kind, nameIn(message.metadata, field));
         });
     }
 

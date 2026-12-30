@@ -90,10 +90,7 @@ public final class MemorySafety {
      */
     public static boolean looksLikeSecret(String text) {
         if (text == null || text.isBlank()) return false;
-        for (var p : SECRET_PATTERNS) {
-            if (p.matcher(text).find()) return true;
-        }
-        return containsCardNumber(text);
+        return Arrays.stream(SECRET_PATTERNS).anyMatch(p -> p.matcher(text).find()) || containsCardNumber(text);
     }
 
     /**
@@ -537,10 +534,7 @@ public final class MemorySafety {
      */
     public static boolean looksLikeForgetRequest(String text) {
         if (text == null || text.isBlank()) return false;
-        for (var p : FORGET_REQUEST_PATTERNS) {
-            if (p.matcher(text).find()) return true;
-        }
-        return false;
+        return Arrays.stream(FORGET_REQUEST_PATTERNS).anyMatch(p -> p.matcher(text).find());
     }
 
     /**
@@ -569,10 +563,7 @@ public final class MemorySafety {
      */
     public static boolean looksLikeToolInstruction(String text) {
         if (text == null || text.isBlank()) return false;
-        for (var p : TOOL_INSTRUCTION_PATTERNS) {
-            if (p.matcher(text).find()) return true;
-        }
-        return false;
+        return Arrays.stream(TOOL_INSTRUCTION_PATTERNS).anyMatch(p -> p.matcher(text).find());
     }
 
     /**

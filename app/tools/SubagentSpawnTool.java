@@ -626,13 +626,9 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         if (namesValue(args, ARG_MODEL_PROVIDER) || namesValue(args, ARG_MODEL_ID)) return true;
         var tasks = args.get(ARG_TASKS);
         if (tasks == null || !tasks.isJsonArray()) return false;
-        for (var el : tasks.getAsJsonArray()) {
-            if (el.isJsonObject() && (namesValue(el.getAsJsonObject(), ARG_MODEL_PROVIDER)
-                    || namesValue(el.getAsJsonObject(), ARG_MODEL_ID))) {
-                return true;
-            }
-        }
-        return false;
+        return tasks.getAsJsonArray().asList().stream()
+                .anyMatch(el -> el.isJsonObject() && (namesValue(el.getAsJsonObject(), ARG_MODEL_PROVIDER)
+                        || namesValue(el.getAsJsonObject(), ARG_MODEL_ID)));
     }
 
     private static boolean namesValue(JsonObject obj, String key) {
@@ -644,10 +640,8 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         if (args.has(ARG_AGENT_ID)) return true;
         var tasks = args.get(ARG_TASKS);
         if (tasks == null || !tasks.isJsonArray()) return false;
-        for (var el : tasks.getAsJsonArray()) {
-            if (el.isJsonObject() && el.getAsJsonObject().has(ARG_AGENT_ID)) return true;
-        }
-        return false;
+        return tasks.getAsJsonArray().asList().stream()
+                .anyMatch(el -> el.isJsonObject() && el.getAsJsonObject().has(ARG_AGENT_ID));
     }
 
     /**

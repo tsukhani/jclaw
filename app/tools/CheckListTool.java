@@ -311,10 +311,7 @@ public class CheckListTool implements ToolRegistry.Tool {
     }
 
     public static boolean hasOpenItem(JsonArray items) {
-        for (var el : items) {
-            if (isOpen(el)) return true;
-        }
-        return false;
+        return items.asList().stream().anyMatch(CheckListTool::isOpen);
     }
 
     /** An item not yet completed. */
@@ -359,14 +356,8 @@ public class CheckListTool implements ToolRegistry.Tool {
     }
 
     private static boolean callInContext(List<ChatMessage> messages) {
-        for (var m : messages) {
-            var calls = m.toolCalls();
-            if (calls == null) continue;
-            for (var call : calls) {
-                if (NAME.equals(call.function().name())) return true;
-            }
-        }
-        return false;
+        return messages.stream().map(ChatMessage::toolCalls).filter(Objects::nonNull).flatMap(List::stream)
+                .anyMatch(call -> NAME.equals(call.function().name()));
     }
 
     /** Per-item validation result. {@code error} non-null short-circuits the loop. */

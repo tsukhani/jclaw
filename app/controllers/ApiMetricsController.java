@@ -1,5 +1,6 @@
 package controllers;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -1057,9 +1058,7 @@ public class ApiMetricsController extends Controller {
         if (body == null || !body.has(KEY_PROMPTS) || body.get(KEY_PROMPTS).isJsonNull()) return List.of();
         List<String> prompts;
         try {
-            var arr = body.getAsJsonArray(KEY_PROMPTS);
-            prompts = new ArrayList<>(arr.size());
-            for (var el : arr) prompts.add(el.getAsString());
+            prompts = body.getAsJsonArray(KEY_PROMPTS).asList().stream().map(JsonElement::getAsString).toList();
         } catch (Exception _) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Invalid 'prompts' — must be an array of strings");
             return List.of(); // unreachable — error() throws

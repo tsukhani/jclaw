@@ -200,29 +200,29 @@ public final class PwgRasterEncoder {
         var height = page.getHeight();
         var line = new byte[width * colors];
         var previous = new byte[line.length];
-        var haveePrevious = false;
+        var havePrevious = false;
         var repeats = 0;
         var encoded = new ByteArrayOutputStream();
 
         for (int y = 0; y < height; y++) {
             readLine(page, y, width, line, colors);
-            if (haveePrevious && Arrays.equals(line, previous) && repeats < 255) {
+            if (havePrevious && Arrays.equals(line, previous) && repeats < 255) {
                 // Same as the line before: bump the repeat count rather than
                 // re-encoding it. The count is one byte, so runs cap at 256 lines.
                 repeats++;
                 continue;
             }
-            if (haveePrevious) {
+            if (havePrevious) {
                 out.write(repeats);
                 encoded.writeTo(out);
             }
             encoded.reset();
             encodeLine(encoded, line, width, colors);
             System.arraycopy(line, 0, previous, 0, line.length);
-            haveePrevious = true;
+            havePrevious = true;
             repeats = 0;
         }
-        if (haveePrevious) {
+        if (havePrevious) {
             out.write(repeats);
             encoded.writeTo(out);
         }

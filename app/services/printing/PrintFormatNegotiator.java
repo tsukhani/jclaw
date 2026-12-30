@@ -11,8 +11,9 @@ import javax.imageio.ImageWriteParam;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.util.List;
+import java.util.Arrays;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Decides what bytes to actually send a printer (JCLAW-911).
@@ -237,7 +238,7 @@ public final class PrintFormatNegotiator {
         if (pdl == null || pdl.isBlank()) {
             return Set.of();
         }
-        return Set.copyOf(List.of(pdl.toLowerCase().split(","))
-                .stream().map(String::trim).filter(s -> !s.isEmpty()).toList());
+        return Arrays.stream(pdl.toLowerCase().split(",")).map(String::trim).filter(s -> !s.isEmpty())
+                .collect(Collectors.toUnmodifiableSet());
     }
 }

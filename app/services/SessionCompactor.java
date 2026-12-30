@@ -820,8 +820,7 @@ public final class SessionCompactor {
         var conv = Conversation.<Conversation>findById(conversationId);
         if (conv == null) return Optional.empty();
         var live = SessionCompaction.findLive(conv);
-        long total = 0;
-        for (var s : live) total += tokens(s);
+        long total = live.stream().mapToLong(SessionCompactor::tokens).sum();
         if (total <= budget || live.size() < 2) return Optional.empty();
         int take = live.size();
         for (int k = 2; k < live.size(); k++) {
@@ -864,7 +863,7 @@ public final class SessionCompactor {
                 structured = false;
                 continue;
             }
-            for (var name : CARRIED_SECTIONS) carried += String.join("\n", sections.getOrDefault(name, List.of())).length() / 4;
+            carried += carriedTokens(sections);
         }
         return structured ? Math.min(carried, ceiling) + Math.min(whole - carried, maxOut) : Math.min(whole, maxOut);
     }
@@ -1361,9 +1360,8 @@ public final class SessionCompactor {
 
     /** {@code carried}'s items as {@link #mergedTokens} counts a section, at four characters a token. */
     private static long carriedTokens(Map<String, List<String>> carried) {
-        long tokens = 0;
-        for (var name : CARRIED_SECTIONS) tokens += String.join("\n", carried.getOrDefault(name, List.of())).length() / 4;
-        return tokens;
+        return CARRIED_SECTIONS.stream()
+                .mapToLong(name -> String.join("\n", carried.getOrDefault(name, List.of())).length() / 4).sum();
     }
 
     /**

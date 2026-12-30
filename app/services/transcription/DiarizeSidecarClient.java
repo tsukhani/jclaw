@@ -1,5 +1,6 @@
 package services.transcription;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import okhttp3.OkHttpClient;
@@ -14,7 +15,6 @@ import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -99,13 +99,10 @@ public class DiarizeSidecarClient extends SidecarHttpClient {
                         "diarize sidecar failed: HTTP %d — %s".formatted(resp.code(), truncate(text)));
             }
             var root = JsonParser.parseString(text).getAsJsonObject();
-            var turns = new ArrayList<Turn>();
-            for (var el : root.getAsJsonArray("turns")) {
-                var o = el.getAsJsonObject();
-                turns.add(new Turn(o.get("startMs").getAsLong(), o.get("endMs").getAsLong(),
-                        o.get("speaker").getAsString(), parseEmotion(o)));
-            }
-            return turns;
+            return root.getAsJsonArray("turns").asList().stream().map(JsonElement::getAsJsonObject)
+                    .map(o -> new Turn(o.get("startMs").getAsLong(), o.get("endMs").getAsLong(),
+                            o.get("speaker").getAsString(), parseEmotion(o)))
+                    .toList();
         } catch (IOException e) {
             throw new TranscriptionException("diarize sidecar unreachable: " + e.getMessage(), e);
         } catch (RuntimeException e) {

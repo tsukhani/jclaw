@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Stream;
 
 /**
@@ -131,12 +132,7 @@ public final class FontLibrary {
                 // An unreadable font folder only narrows the fallback list.
             }
         }
-        var candidates = new ArrayList<Candidate>();
-        for (var name : SYSTEM_FONT_NAMES) {
-            var path = byName.get(name);
-            if (path != null) candidates.add(Candidate.file(path));
-        }
-        return List.copyOf(candidates);
+        return SYSTEM_FONT_NAMES.stream().map(byName::get).filter(Objects::nonNull).map(Candidate::file).toList();
     }
 
     /** One font file, or the bundled font, with its character map read on first use. */

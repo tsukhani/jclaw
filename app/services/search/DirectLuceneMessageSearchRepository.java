@@ -24,8 +24,8 @@ import services.Tx;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.IntStream;
 
 /**
@@ -208,12 +208,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
     static final int MAX_QUERY_TERMS = 256;
 
     private static List<String> distinctCapped(List<String> terms) {
-        var kept = new LinkedHashSet<String>();
-        for (var t : terms) {
-            if (kept.size() >= MAX_QUERY_TERMS) break;
-            kept.add(t);
-        }
-        return new ArrayList<>(kept);
+        return terms.stream().distinct().limit(MAX_QUERY_TERMS).toList();
     }
 
     /** Run {@link #CONTENT_ANALYZER} over {@code text} and collect the emitted
@@ -341,12 +336,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
                 .getResultList());
         var byId = HashMap.<Long, TaskRunMessage>newHashMap(rows.size());
         for (var row : rows) byId.put(row.id, row);
-        var ordered = new ArrayList<TaskRunMessage>(ids.size());
-        for (var id : ids) {
-            var row = byId.get(id);
-            if (row != null) ordered.add(row);
-        }
-        return ordered;
+        return ids.stream().map(byId::get).filter(Objects::nonNull).toList();
     }
 
     /**

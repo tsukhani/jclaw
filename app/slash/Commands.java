@@ -40,10 +40,12 @@ import utils.ErrorTemplate;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Chat slash-command registry and dispatcher (JCLAW-26).
@@ -344,11 +346,8 @@ public final class Commands {
         if (!trimmed.startsWith("/")) return Optional.empty();
         var firstSpace = indexOfWhitespace(trimmed);
         var head = firstSpace < 0 ? trimmed : trimmed.substring(0, firstSpace);
-        head = stripBotSuffix(head);
-        for (var cmd : Command.values()) {
-            if (cmd.literal.equalsIgnoreCase(head)) return Optional.of(cmd);
-        }
-        return Optional.empty();
+        var name = stripBotSuffix(head);
+        return Arrays.stream(Command.values()).filter(cmd -> cmd.literal.equalsIgnoreCase(name)).findFirst();
     }
 
     /**
@@ -1148,11 +1147,7 @@ public final class Commands {
     }
 
     private static String titleList(List<Prompt> prompts) {
-        var sb = new StringBuilder();
-        for (var p : prompts) {
-            sb.append("• ").append(p.title).append('\n');
-        }
-        return sb.toString().stripTrailing();
+        return prompts.stream().map(p -> "• " + p.title).collect(Collectors.joining("\n")).stripTrailing();
     }
 
     /**

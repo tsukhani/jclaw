@@ -132,11 +132,9 @@ public final class JevRun {
         }
 
         private long executed() {
-            long n = 0;
-            for (var step : steps) {
-                if (!step.getAsJsonObject().has(JevActionSpace.REFUSED)) n++;
-            }
-            return n;
+            return steps.asList().stream()
+                    .filter(step -> !step.getAsJsonObject().has(JevActionSpace.REFUSED))
+                    .count();
         }
     }
 

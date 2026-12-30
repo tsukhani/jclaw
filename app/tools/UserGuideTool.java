@@ -11,10 +11,12 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -281,13 +283,8 @@ public class UserGuideTool implements ToolRegistry.Tool {
 
     /** Display title for a page: its leading heading, or the humanized stem. */
     private static String pageTitle(String page, String content) {
-        for (var line : content.split("\n", -1)) {
-            var m = HEADING.matcher(line);
-            if (m.matches()) {
-                return m.group(2).trim();
-            }
-        }
-        return stem(page).replace('-', ' ');
+        return Arrays.stream(content.split("\n", -1)).map(HEADING::matcher).filter(Matcher::matches)
+                .findFirst().map(m -> m.group(2).trim()).orElseGet(() -> stem(page).replace('-', ' '));
     }
 
     private static List<String> tokenize(String s) {

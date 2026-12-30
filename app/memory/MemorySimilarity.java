@@ -127,11 +127,7 @@ public final class MemorySimilarity {
     private static int intersectionSize(Set<String> a, Set<String> b) {
         var smaller = a.size() <= b.size() ? a : b;
         var larger = a.size() <= b.size() ? b : a;
-        int n = 0;
-        for (var t : smaller) {
-            if (larger.contains(t)) n++;
-        }
-        return n;
+        return (int) smaller.stream().filter(larger::contains).count();
     }
 
     /**

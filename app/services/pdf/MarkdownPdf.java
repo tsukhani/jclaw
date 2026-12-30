@@ -54,6 +54,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
@@ -236,11 +237,8 @@ public final class MarkdownPdf {
 
     /** The text a heading shows, whitespace collapsed, for its outline entry and its slug. */
     private static String title(List<Object> items) {
-        var sb = new StringBuilder();
-        for (var item : items) {
-            if (item instanceof InlineText.Span span) sb.append(span.text());
-        }
-        return sb.toString().replaceAll("\\s+", " ").strip();
+        return spans(items).stream().map(InlineText.Span::text).collect(Collectors.joining())
+                .replaceAll("\\s+", " ").strip();
     }
 
     private void paragraph(Paragraph p) throws IOException {

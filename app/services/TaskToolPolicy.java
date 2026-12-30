@@ -9,6 +9,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -115,12 +116,8 @@ public final class TaskToolPolicy {
      */
     public static @Nullable Set<String> mcpActions(@Nullable Set<String> allowed, String handle) {
         if (allowed == null || allowed.contains(handle)) return null;
-        var actions = new LinkedHashSet<String>();
-        for (var entry : allowed) {
-            var action = actionOf(entry, handle);
-            if (action != null) actions.add(action);
-        }
-        return actions;
+        return allowed.stream().map(entry -> actionOf(entry, handle)).filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     /**
@@ -171,12 +168,10 @@ public final class TaskToolPolicy {
     /** The entries a subagent of the fire may use: the whole list, each marked entry with its mark removed. */
     public static @Nullable Set<String> forSubagents(@Nullable Set<String> allowed) {
         if (allowed == null) return null;
-        var all = new LinkedHashSet<String>();
-        for (var entry : allowed) {
-            var name = entry.startsWith(SUBAGENTS_ONLY) ? entry.substring(SUBAGENTS_ONLY.length()).trim() : entry;
-            if (!name.isEmpty()) all.add(name);
-        }
-        return all;
+        return allowed.stream()
+                .map(entry -> entry.startsWith(SUBAGENTS_ONLY) ? entry.substring(SUBAGENTS_ONLY.length()).trim() : entry)
+                .filter(name -> !name.isEmpty())
+                .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     /** The action {@code entry} names on {@code handle}, or null when it names none of that server's. */

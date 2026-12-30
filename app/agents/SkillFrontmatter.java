@@ -9,7 +9,7 @@ import org.yaml.snakeyaml.error.YAMLException;
 import org.yaml.snakeyaml.representer.Representer;
 import org.yaml.snakeyaml.resolver.Resolver;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * A SKILL.md frontmatter in the Agent Skills layout (agentskills.io): the spec's keys at the top
@@ -240,18 +241,12 @@ public final class SkillFrontmatter {
     }
 
     private static List<String> words(@Nullable Object value) {
-        var out = new ArrayList<String>();
-        if (value instanceof String s) {
-            for (var word : WORD_SEPARATOR.split(s.strip())) {
-                if (isWord(word) && !out.contains(word)) out.add(word);
-            }
-        } else if (value instanceof List<?> list) {
-            for (var item : list) {
-                var word = String.valueOf(item).strip();
-                if (isWord(word) && !out.contains(word)) out.add(word);
-            }
-        }
-        return out;
+        var words = switch (value) {
+            case String s -> Arrays.stream(WORD_SEPARATOR.split(s.strip()));
+            case List<?> list -> list.stream().map(item -> String.valueOf(item).strip());
+            case null, default -> Stream.<String>empty();
+        };
+        return words.filter(SkillFrontmatter::isWord).distinct().toList();
     }
 
     /** A legacy list as one metadata string. An element that is not a word is dropped rather than split into several. */

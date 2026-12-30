@@ -221,10 +221,7 @@ public final class AnthropicMessagesWire implements ChatWire {
     }
 
     private static boolean holdsToolResult(JsonArray blocks) {
-        for (var el : blocks) {
-            if (el.isJsonObject() && TOOL_RESULT.equals(stringOrNull(el.getAsJsonObject(), TYPE))) return true;
-        }
-        return false;
+        return blocks.asList().stream().anyMatch(AnthropicMessagesWire::isToolResult);
     }
 
     /** Tool results lead a user message, which the API requires: text placed before one is refused. */
@@ -501,24 +498,25 @@ public final class AnthropicMessagesWire implements ChatWire {
         private @Nullable ChatCompletionChunk blockStart(int index, JsonObject block) {
             var copy = block.deepCopy();
             blocks.put(index, copy);
-            var type = stringOrNull(copy, TYPE);
-            if (TEXT.equals(type)) {
-                text.put(index, new StringBuilder(stringOr(copy, TEXT, "")));
-                return content(stringOr(copy, TEXT, ""));
-            }
-            if (THINKING.equals(type)) {
-                text.put(index, new StringBuilder(stringOr(copy, THINKING, "")));
-                signatures.put(index, new StringBuilder(stringOr(copy, SIGNATURE, "")));
-                return reasoning(stringOr(copy, THINKING, ""));
-            }
-            if (TOOL_USE.equals(type)) {
-                var slot = toolSlots.size();
-                toolSlots.put(index, slot);
-                text.put(index, new StringBuilder());
-                return toolCall(new ToolCallChunk(slot, stringOrNull(copy, "id"), FUNCTION,
-                        new FunctionCall(stringOrNull(copy, "name"), "")));
-            }
-            return null;
+            return switch (stringOrNull(copy, TYPE)) {
+                case TEXT -> {
+                    text.put(index, new StringBuilder(stringOr(copy, TEXT, "")));
+                    yield content(stringOr(copy, TEXT, ""));
+                }
+                case THINKING -> {
+                    text.put(index, new StringBuilder(stringOr(copy, THINKING, "")));
+                    signatures.put(index, new StringBuilder(stringOr(copy, SIGNATURE, "")));
+                    yield reasoning(stringOr(copy, THINKING, ""));
+                }
+                case TOOL_USE -> {
+                    var slot = toolSlots.size();
+                    toolSlots.put(index, slot);
+                    text.put(index, new StringBuilder());
+                    yield toolCall(new ToolCallChunk(slot, stringOrNull(copy, "id"), FUNCTION,
+                            new FunctionCall(stringOrNull(copy, "name"), "")));
+                }
+                case null, default -> null;
+            };
         }
 
         private @Nullable ChatCompletionChunk blockDelta(int index, JsonObject delta) {

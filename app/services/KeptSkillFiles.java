@@ -561,8 +561,8 @@ public final class KeptSkillFiles {
                     .formatted(pathOf(file), skill, storedAs, String.join(", ", waiting)));
             return;
         }
-        boolean onlyDeclared = true;
-        for (var v : SkillValueFiles.read(pathOf(file), text)) onlyDeclared &= origins.containsValue(v.key());
+        boolean onlyDeclared = SkillValueFiles.read(pathOf(file), text).stream()
+                .allMatch(v -> origins.containsValue(v.key()));
         deleteAfterCommit(owner, skill, file, "Kept file %s of skill %s stored as %s and deleted"
                 .formatted(pathOf(file), skill, storedAs), onlyDeclared ? skillDir : null);
     }
@@ -854,9 +854,6 @@ public final class KeptSkillFiles {
         }
         var segments = relative.split("/", -1);
         if (segments.length < 2 || !FOLDER.matcher(segments[0]).matches()) return null;
-        for (var segment : segments) {
-            if (!WorkspacePathGuard.isOneSegment(segment)) return null;
-        }
-        return relative;
+        return Arrays.stream(segments).allMatch(WorkspacePathGuard::isOneSegment) ? relative : null;
     }
 }

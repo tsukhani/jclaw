@@ -2114,11 +2114,8 @@ public final class LoosenedServerPrograms {
     }
 
     private static @Nullable String setting(Map<String, String> env, String... names) {
-        for (var name : names) {
-            var value = env.get(name);
-            if (value != null && !value.isBlank()) return value;
-        }
-        return null;
+        return Arrays.stream(names).map(env::get).filter(value -> value != null && !value.isBlank())
+                .findFirst().orElse(null);
     }
 
     private static String baseName(String command) {

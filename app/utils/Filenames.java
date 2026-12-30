@@ -2,6 +2,9 @@ package utils;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
+import java.util.Objects;
+
 /**
  * Filename inspection helpers. Centralizes the edge-case logic (leading
  * dot = hidden file, trailing dot = no extension, dot in a parent dir vs.
@@ -35,11 +38,8 @@ public final class Filenames {
      */
     public static String extensionOf(@Nullable String... candidates) {
         if (candidates == null) return "";
-        for (var c : candidates) {
-            var ext = candidateExtension(c);
-            if (ext != null) return ext;
-        }
-        return "";
+        return Arrays.stream(candidates).map(Filenames::candidateExtension).filter(Objects::nonNull)
+                .findFirst().orElse("");
     }
 
     private static @Nullable String candidateExtension(@Nullable String s) {

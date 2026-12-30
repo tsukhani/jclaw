@@ -193,9 +193,7 @@ public final class TelegramCallbackDispatcher {
             header.append("Provider: <b>").append(TelegramMarkdownFormatter.escapeHtml(providerLabel)).append("</b>\n");
             header.append("<i>No models configured for this provider.</i>");
         } else {
-            int totalPages = Math.max(1,
-                    (modelCount + TelegramModelKeyboard.MODELS_PER_PAGE - 1)
-                            / TelegramModelKeyboard.MODELS_PER_PAGE);
+            int totalPages = Math.max(1, Math.ceilDiv(modelCount, TelegramModelKeyboard.MODELS_PER_PAGE));
             int clampedPage = Math.clamp(payload.page(), 0, totalPages - 1);
             int start = clampedPage * TelegramModelKeyboard.MODELS_PER_PAGE + 1;
             int end = Math.min(start + TelegramModelKeyboard.MODELS_PER_PAGE - 1, modelCount);

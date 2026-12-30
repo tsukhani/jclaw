@@ -14,6 +14,7 @@ import org.jspecify.annotations.Nullable;
 import play.Logger;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -127,17 +128,9 @@ public final class CodeCompressor implements ContentCompressor {
      */
     public static int signalLineCount(String code) {
         if (code == null || code.isBlank()) return 0;
-        var count = 0;
-        for (var line : code.split("\n", -1)) {
-            if (line.isBlank()) continue;
-            for (var hint : LANGUAGE_HINTS) {
-                if (hint.matcher(line).find()) {
-                    count++;
-                    break;
-                }
-            }
-        }
-        return count;
+        return (int) Arrays.stream(code.split("\n", -1))
+                .filter(line -> !line.isBlank() && hasLanguageHint(line))
+                .count();
     }
 
     /**

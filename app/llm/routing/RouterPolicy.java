@@ -358,12 +358,7 @@ public record RouterPolicy(Map<TaskClass, List<Candidate>> classes, double downs
         } catch (JsonParseException _) {
             return List.of();
         }
-        var out = new ArrayList<Candidate>(array.size());
-        for (var entry : array) {
-            var candidate = candidateOf(entry);
-            if (candidate != null && !out.contains(candidate)) out.add(candidate);
-        }
-        return List.copyOf(out);
+        return array.asList().stream().map(RouterPolicy::candidateOf).filter(Objects::nonNull).distinct().toList();
     }
 
     /**

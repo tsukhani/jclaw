@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Discovers Black Forest Labs' generation models for the Settings model dropdowns, image and video
@@ -173,21 +174,17 @@ public final class BflModelCatalog {
     private static boolean promptSuffices(@Nullable JsonObject schema, @Nullable JsonObject schemas, Set<String> allowed) {
         var resolved = resolve(schema, schemas);
         if (resolved == null) return false;
-        for (var union : List.of("anyOf", "oneOf")) {
-            if (resolved.has(union) && resolved.get(union).isJsonArray()) {
-                for (var variant : resolved.getAsJsonArray(union)) {
-                    if (variant.isJsonObject() && promptSuffices(variant.getAsJsonObject(), schemas, allowed)) return true;
-                }
-                return false;
-            }
+        var union = Stream.of("anyOf", "oneOf").map(resolved::get)
+                .filter(variants -> variants != null && variants.isJsonArray()).findFirst();
+        if (union.isPresent()) {
+            return union.get().getAsJsonArray().asList().stream().anyMatch(variant ->
+                    variant.isJsonObject() && promptSuffices(variant.getAsJsonObject(), schemas, allowed));
         }
         var properties = object(resolved, "properties");
         if (properties == null || !properties.has("prompt")) return false;
         if (!resolved.has("required") || !resolved.get("required").isJsonArray()) return true;
-        for (var field : resolved.getAsJsonArray("required")) {
-            if (!field.isJsonPrimitive() || !allowed.contains(field.getAsString())) return false;
-        }
-        return true;
+        return resolved.getAsJsonArray("required").asList().stream()
+                .allMatch(field -> field.isJsonPrimitive() && allowed.contains(field.getAsString()));
     }
 
     private static @Nullable JsonObject resolve(@Nullable JsonObject schema, @Nullable JsonObject schemas) {
@@ -198,10 +195,8 @@ public final class BflModelCatalog {
 
     private static boolean hasTag(JsonObject operation, String tag) {
         if (!operation.has("tags") || !operation.get("tags").isJsonArray()) return false;
-        for (var t : operation.getAsJsonArray("tags")) {
-            if (t.isJsonPrimitive() && tag.equals(t.getAsString())) return true;
-        }
-        return false;
+        return operation.getAsJsonArray("tags").asList().stream()
+                .anyMatch(t -> t.isJsonPrimitive() && tag.equals(t.getAsString()));
     }
 
     private static @Nullable JsonObject object(@Nullable JsonObject parent, String key) {

@@ -342,9 +342,7 @@ public final class SystemEvents {
     private static List<String> texts(JsonObject json, String key) {
         var value = present(json, key);
         if (value == null) return List.of();
-        var texts = new ArrayList<String>();
-        value.getAsJsonArray().forEach(element -> texts.add(element.getAsString()));
-        return texts;
+        return value.getAsJsonArray().asList().stream().map(JsonElement::getAsString).toList();
     }
 
     private static @Nullable Long millis(@Nullable Instant at) {

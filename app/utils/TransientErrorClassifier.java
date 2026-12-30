@@ -162,9 +162,6 @@ public final class TransientErrorClassifier {
 
     private static boolean matchesMessage(@Nullable String message) {
         if (message == null || message.isEmpty()) return false;
-        for (var p : TRANSIENT_PATTERNS) {
-            if (p.matcher(message).find()) return true;
-        }
-        return false;
+        return Arrays.stream(TRANSIENT_PATTERNS).anyMatch(p -> p.matcher(message).find());
     }
 }

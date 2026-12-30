@@ -320,23 +320,19 @@ public final class CookieJar {
             }
             Update update = null;
             if (root.get("update") instanceof JsonObject u) {
-                var removed = new ArrayList<Gone>();
-                for (var element : u.getAsJsonArray("removed")) {
-                    var o = element.getAsJsonObject();
-                    removed.add(new Gone(o.get("name").getAsString(), o.get("domain").getAsString(),
-                            o.get("hostOnly").getAsBoolean(), o.get("path").getAsString()));
-                }
+                var removed = u.getAsJsonArray("removed").asList().stream().map(JsonElement::getAsJsonObject)
+                        .map(o -> new Gone(o.get("name").getAsString(), o.get("domain").getAsString(),
+                                o.get("hostOnly").getAsBoolean(), o.get("path").getAsString()))
+                        .toList();
                 var hosts = u.getAsJsonArray("hosts").asList().stream().map(JsonElement::getAsString).toList();
                 update = new Update(u.get("id").getAsString(), Instant.ofEpochMilli(u.get("at").getAsLong()),
-                        hosts, u.get("changed").getAsInt(), u.get("added").getAsInt(), List.copyOf(removed));
+                        hosts, u.get("changed").getAsInt(), u.get("added").getAsInt(), removed);
             }
-            var gone = new ArrayList<Expired>();
-            for (var element : root.getAsJsonArray("expired")) {
-                var o = element.getAsJsonObject();
-                gone.add(new Expired(o.get("name").getAsString(), o.get("domain").getAsString(),
-                        o.get("hostOnly").getAsBoolean(), o.get("path").getAsString(),
-                        Instant.ofEpochMilli(o.get("at").getAsLong())));
-            }
+            var gone = root.getAsJsonArray("expired").asList().stream().map(JsonElement::getAsJsonObject)
+                    .map(o -> new Expired(o.get("name").getAsString(), o.get("domain").getAsString(),
+                            o.get("hostOnly").getAsBoolean(), o.get("path").getAsString(),
+                            Instant.ofEpochMilli(o.get("at").getAsLong())))
+                    .toList();
             return new CookieJar(out, update, gone);
         } catch (RuntimeException e) {
             throw new IllegalStateException("A stored cookie jar does not read as one", e);

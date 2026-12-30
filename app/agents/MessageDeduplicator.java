@@ -2,7 +2,6 @@ package agents;
 
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -103,11 +102,9 @@ public final class MessageDeduplicator {
         var embeddedFilenames = collectMatchedFilenames(safeContent,
                 List.of(ANY_IMAGE_EMBED, HTML_IMG_EMBED));
 
-        var missing = new ArrayList<String>();
-        for (var img : collectedImages) {
-            if (collectedImageMatches(img, embeddedFilenames)) continue;
-            missing.add(img);
-        }
+        var missing = collectedImages.stream()
+                .filter(img -> !collectedImageMatches(img, embeddedFilenames))
+                .toList();
         return missing.isEmpty() ? "" : String.join("\n\n", missing) + "\n\n";
     }
 
@@ -201,10 +198,10 @@ public final class MessageDeduplicator {
         var linkedFilenames = collectMatchedFilenames(safeContent,
                 List.of(MARKDOWN_LINK_OR_IMAGE, HTML_IMG_EMBED, HTML_ANCHOR));
 
-        var downloads = new ArrayList<String>();
-        for (var img : collectedImages) {
-            downloadEntryFor(img, linkedFilenames).ifPresent(downloads::add);
-        }
+        var downloads = collectedImages.stream()
+                .map(img -> downloadEntryFor(img, linkedFilenames))
+                .flatMap(Optional::stream)
+                .toList();
         return downloads.isEmpty() ? "" : "\n\n" + String.join("\n\n", downloads);
     }
 

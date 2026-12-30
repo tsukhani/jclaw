@@ -13,8 +13,8 @@ import utils.SsrfGuard;
 import utils.Strings;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -133,12 +133,7 @@ public final class LayaDecision {
 
     private static List<String> texts(@Nullable JsonElement element) {
         if (element == null || !element.isJsonArray()) return List.of();
-        var out = new ArrayList<String>();
-        for (var entry : element.getAsJsonArray()) {
-            var name = text(entry);
-            if (name != null) out.add(name);
-        }
-        return List.copyOf(out);
+        return element.getAsJsonArray().asList().stream().map(LayaDecision::text).filter(Objects::nonNull).toList();
     }
 
     private static Status unreachable(String base, @Nullable String error) {
