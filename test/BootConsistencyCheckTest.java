@@ -87,7 +87,7 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
                 "TaskSchedulingService.register should have called schedule() twice");
 
         var scheduledIds = stub.schedules.stream()
-                .map(s -> s.instance.getId()).toList();
+                .map(s -> s.instance().getId()).toList();
         assertTrue(scheduledIds.contains(orphanA.id.toString()),
                 "orphan-a registered, got: " + scheduledIds);
         assertTrue(scheduledIds.contains(orphanB.id.toString()),
@@ -108,7 +108,7 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
         assertEquals(1, registered,
                 "only the orphan should register; the already-scheduled is skipped");
         assertEquals(1, stub.schedules.size());
-        assertEquals(orphan.id.toString(), stub.schedules.getFirst().instance.getId(),
+        assertEquals(orphan.id.toString(), stub.schedules.getFirst().instance().getId(),
                 "schedule() should have run for the orphan, not the already-scheduled");
     }
 
@@ -128,7 +128,7 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
                 "exactly the one PENDING Task should register; the four "
                 + "non-PENDING ones are out of scope for the sweep");
         assertEquals(pending.id.toString(),
-                stub.schedules.getFirst().instance.getId());
+                stub.schedules.getFirst().instance().getId());
     }
 
     @Test
@@ -189,7 +189,7 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
         commitAndReopen();
 
         assertEquals(1, registered, "reArmOrphans should register the orphan");
-        assertEquals(orphan.id.toString(), stub.schedules.getFirst().instance.getId());
+        assertEquals(orphan.id.toString(), stub.schedules.getFirst().instance().getId());
     }
 
     @Test
@@ -527,7 +527,7 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
 
         assertEquals(Task.Status.ACTIVE, ((Task) Task.findById(task.id)).status);
         assertTrue(stub.schedules.stream()
-                        .anyMatch(c -> task.id.toString().equals(c.instance.getId())),
+                        .anyMatch(c -> task.id.toString().equals(c.instance().getId())),
                 "the same sweep that reconciles the Task must also register its new row");
     }
 
@@ -584,11 +584,7 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
      * </ul>
      */
     static class RecordingSchedulerStub {
-        static class ScheduleCall {
-            final TaskInstance<?> instance;
-            final Instant when;
-            ScheduleCall(TaskInstance<?> i, Instant w) { instance = i; when = w; }
-        }
+        record ScheduleCall(TaskInstance<?> instance, Instant when) {}
         final List<ScheduleCall> schedules = new ArrayList<>();
         /** What scheduleIfNotExists reports: true models an absent row, false a surviving one. */
         boolean scheduleIfNotExistsReturns = true;

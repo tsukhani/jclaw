@@ -73,12 +73,12 @@ class TaskIntervalAndPausedTest extends TransactionalUnitTest {
 
         assertEquals(1, stub.schedules.size());
         var s = stub.schedules.getFirst();
-        assertEquals(TaskExecutionHandler.TASK_NAME, s.instance.getTaskName());
-        assertEquals(task.id.toString(), s.instance.getId());
-        assertFalse(s.when.isBefore(before),
+        assertEquals(TaskExecutionHandler.TASK_NAME, s.instance().getTaskName());
+        assertEquals(task.id.toString(), s.instance().getId());
+        assertFalse(s.when().isBefore(before),
                 "INTERVAL first fire should not be before the call site");
-        assertFalse(s.when.isAfter(after.plusSeconds(1)),
-                "INTERVAL first fire should be ~now, got " + s.when);
+        assertFalse(s.when().isAfter(after.plusSeconds(1)),
+                "INTERVAL first fire should be ~now, got " + s.when());
     }
 
     @Test
@@ -195,16 +195,8 @@ class TaskIntervalAndPausedTest extends TransactionalUnitTest {
 
     /** Same Proxy-based stub shape as TaskSchedulingServiceTest. */
     static class RecordingStub {
-        static class ScheduleCall {
-            final TaskInstance<?> instance;
-            final Instant when;
-            ScheduleCall(TaskInstance<?> i, Instant w) { instance = i; when = w; }
-        }
-        static class RescheduleCall {
-            final TaskInstanceId instanceId;
-            final Instant when;
-            RescheduleCall(TaskInstanceId id, Instant w) { instanceId = id; when = w; }
-        }
+        record ScheduleCall(TaskInstance<?> instance, Instant when) {}
+        record RescheduleCall(TaskInstanceId instanceId, Instant when) {}
         final List<ScheduleCall> schedules = new ArrayList<>();
         /** What scheduleIfNotExists reports: true models an absent row, false a surviving one. */
         boolean scheduleIfNotExistsReturns = true;

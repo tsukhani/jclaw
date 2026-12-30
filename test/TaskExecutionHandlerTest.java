@@ -209,13 +209,13 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         assertEquals(1, stub.schedules.size(),
                 "CRON completion handler must schedule next tick via SchedulerClient");
         var next = stub.schedules.getFirst();
-        assertEquals(task.id.toString(), next.instance.getId(),
+        assertEquals(task.id.toString(), next.instance().getId(),
                 "next tick keeps the same task_instance id");
         // Top-of-minute cron → next tick is within the next 60 seconds.
-        long deltaSeconds = next.when.getEpochSecond() - after.getEpochSecond();
+        long deltaSeconds = next.when().getEpochSecond() - after.getEpochSecond();
         assertTrue(deltaSeconds >= 0 && deltaSeconds <= 60,
                 "next CRON tick should fall within the next minute; got " + deltaSeconds + "s");
-        assertTrue(next.when.isAfter(before.minusSeconds(1)),
+        assertTrue(next.when().isAfter(before.minusSeconds(1)),
                 "next CRON tick should be in the future relative to the call site");
     }
 
@@ -241,7 +241,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         AppClock.runWith(Clock.fixed(due.plusSeconds(5), ZoneOffset.UTC), () -> handler.complete(complete, ops));
 
         assertEquals(List.of(Instant.parse("2026-11-02T06:30:00Z")),
-                stub.schedules.stream().map(s -> s.when).toList());
+                stub.schedules.stream().map(RecordingSchedulerStub.ScheduleCall::when).toList());
     }
 
     @Test
@@ -267,7 +267,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
 
         assertTrue(ops.stopped, "the hand-run fire's row must go, or the task would hold two");
         assertEquals(List.of(Instant.parse("2026-06-02T09:00:00Z")),
-                stub.schedules.stream().map(s -> s.when).toList());
+                stub.schedules.stream().map(RecordingSchedulerStub.ScheduleCall::when).toList());
     }
 
     @Test
@@ -297,7 +297,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         AppClock.runWith(Clock.fixed(due.plusSeconds(5), ZoneOffset.UTC), () -> handler.complete(complete, ops));
 
         assertEquals(List.of(Instant.parse("2026-12-25T01:00:00Z")),
-                stub.schedules.stream().map(s -> s.when).toList());
+                stub.schedules.stream().map(RecordingSchedulerStub.ScheduleCall::when).toList());
     }
 
     // === CRON canceled-skip ===
@@ -362,16 +362,16 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         assertEquals(1, stub.schedules.size(),
                 "INTERVAL completion handler must schedule next fire");
         var next = stub.schedules.getFirst();
-        assertEquals(task.id.toString(), next.instance.getId());
+        assertEquals(task.id.toString(), next.instance().getId());
 
         // Drift-window AC: next fire should land at
         // ~completionTime + intervalSeconds.
-        long deltaSeconds = next.when.getEpochSecond() - beforeComplete.getEpochSecond();
+        long deltaSeconds = next.when().getEpochSecond() - beforeComplete.getEpochSecond();
         assertTrue(deltaSeconds >= intervalSecs - 1 && deltaSeconds <= intervalSecs + 2,
                 "next INTERVAL fire should be ~" + intervalSecs + "s after completion; got "
                         + deltaSeconds + "s");
         // And it should be strictly after the completion call site.
-        assertTrue(next.when.isAfter(afterComplete),
+        assertTrue(next.when().isAfter(afterComplete),
                 "next INTERVAL fire must be in the future relative to the completion");
     }
 
@@ -407,7 +407,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
 
         assertEquals(1, stub.schedules.size(),
                 "dropped revive must re-arm the next INTERVAL fire");
-        assertEquals(task.id.toString(), stub.schedules.getFirst().instance.getId());
+        assertEquals(task.id.toString(), stub.schedules.getFirst().instance().getId());
 
         assertEquals(0L, TaskRun.count("task.id = ?1", task.id),
                 "the duplicate revive must not open a second run");
@@ -437,7 +437,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
 
         assertEquals(1, stub.schedules.size(),
                 "a failing stop() must not skip the re-schedule — that silently ends the recurrence");
-        assertEquals(task.id.toString(), stub.schedules.getFirst().instance.getId());
+        assertEquals(task.id.toString(), stub.schedules.getFirst().instance().getId());
     }
 
     // === Missing-Task / undecodable id: log + exit cleanly ===
@@ -826,7 +826,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
                 "orphan PENDING Task should be re-registered by the sweep");
         assertEquals(1, stub.schedules.size(),
                 "sweep should call SchedulerClient.schedule for the orphan");
-        assertEquals(orphan.id.toString(), stub.schedules.getFirst().instance.getId(),
+        assertEquals(orphan.id.toString(), stub.schedules.getFirst().instance().getId(),
                 "scheduled task_instance must carry the orphan's id");
     }
 
@@ -989,7 +989,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
 
         assertEquals(1, stub.scheduleIfNotExists.size(),
                 () -> "resume must re-arm a one-shot; calls=" + stub.scheduleIfNotExists.size());
-        assertEquals(task.id.toString(), stub.scheduleIfNotExists.getFirst().instance.getId());
+        assertEquals(task.id.toString(), stub.scheduleIfNotExists.getFirst().instance().getId());
     }
 
     /**
@@ -1322,11 +1322,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
      * "already-scheduled" ids for the BootConsistencyCheck sweep.
      */
     static class RecordingSchedulerStub {
-        static class ScheduleCall {
-            final TaskInstance<?> instance;
-            final Instant when;
-            ScheduleCall(TaskInstance<?> i, Instant w) { instance = i; when = w; }
-        }
+        record ScheduleCall(TaskInstance<?> instance, Instant when) {}
         final List<ScheduleCall> schedules = new ArrayList<>();
         final List<ScheduleCall> scheduleIfNotExists = new ArrayList<>();
         final List<TaskInstanceId> cancels = new ArrayList<>();

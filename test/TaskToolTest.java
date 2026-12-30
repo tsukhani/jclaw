@@ -217,7 +217,7 @@ class TaskToolTest extends TransactionalUnitTest {
         assertEquals(agent.id, task.agent.id);
         // The static handoff path runs schedule() against the stub.
         assertEquals(1, stub.schedules.size());
-        assertEquals(task.id.toString(), stub.schedules.getFirst().instance.getId());
+        assertEquals(task.id.toString(), stub.schedules.getFirst().instance().getId());
         assertAuditCount("TASK_MGMT_CREATE", "now-task", 1L);
     }
 
@@ -367,7 +367,7 @@ class TaskToolTest extends TransactionalUnitTest {
     }
 
     private List<Instant> scheduledTimes() {
-        return stub.schedules.stream().map(c -> c.when).toList();
+        return stub.schedules.stream().map(RecordingSchedulerStub.ScheduleCall::when).toList();
     }
 
     @Test
@@ -611,7 +611,7 @@ class TaskToolTest extends TransactionalUnitTest {
         commitAndReopen();
 
         assertEquals("Task 'dup' run-now triggered. 1 more named 'dup' is paused and did not run.", reply);
-        assertEquals(List.of(ids.getLast().toString()), stub.reschedules.stream().map(r -> r.instanceId.getId()).toList());
+        assertEquals(List.of(ids.getLast().toString()), stub.reschedules.stream().map(r -> r.instanceId().getId()).toList());
     }
 
     @Test
@@ -645,7 +645,7 @@ class TaskToolTest extends TransactionalUnitTest {
         assertEquals(1, stub.reschedules.size(),
                 "runNow should call reschedule() once");
         assertEquals(taskId.toString(),
-                stub.reschedules.getFirst().instanceId.getId());
+                stub.reschedules.getFirst().instanceId().getId());
         assertAuditCount("TASK_MGMT_MANUAL_RUN", "runme", 1L);
     }
 
@@ -683,8 +683,8 @@ class TaskToolTest extends TransactionalUnitTest {
         assertEquals("Task 'lost-one' run-now triggered.", reply);
         assertEquals(Task.Status.ACTIVE, findTaskByName("lost-one").status);
         // Its stale row is removed first, so the reschedule finds none and a fresh row is armed.
-        assertEquals(List.of(taskId.toString()), stub.reschedules.stream().map(c -> c.instanceId.getId()).toList());
-        assertEquals(List.of(taskId.toString()), stub.schedules.stream().map(c -> c.instance.getId()).toList());
+        assertEquals(List.of(taskId.toString()), stub.reschedules.stream().map(c -> c.instanceId().getId()).toList());
+        assertEquals(List.of(taskId.toString()), stub.schedules.stream().map(c -> c.instance().getId()).toList());
         assertEquals(List.of(TWO_IN_THE_AFTERNOON), scheduledTimes());
     }
 
@@ -700,7 +700,7 @@ class TaskToolTest extends TransactionalUnitTest {
 
         assertEquals("Task 'lost-cron' run-now triggered.", reply);
         assertEquals(Task.Status.ACTIVE, findTaskByName("lost-cron").status);
-        assertEquals(List.of(taskId.toString()), stub.schedules.stream().map(c -> c.instance.getId()).toList());
+        assertEquals(List.of(taskId.toString()), stub.schedules.stream().map(c -> c.instance().getId()).toList());
         assertEquals(List.of(TWO_IN_THE_AFTERNOON), scheduledTimes());
     }
 
@@ -982,7 +982,7 @@ class TaskToolTest extends TransactionalUnitTest {
         assertEquals(1, stub.cancels.size(), "schedule change must cancel the old row");
         assertEquals(taskId.toString(), stub.cancels.getFirst().getId());
         assertEquals(1, stub.schedules.size(), "schedule change must register a fresh row");
-        assertEquals(taskId.toString(), stub.schedules.getFirst().instance.getId());
+        assertEquals(taskId.toString(), stub.schedules.getFirst().instance().getId());
     }
 
     @Test
@@ -1435,16 +1435,8 @@ class TaskToolTest extends TransactionalUnitTest {
      * TaskSchedulingService which calls all three).
      */
     static class RecordingSchedulerStub {
-        static class ScheduleCall {
-            final TaskInstance<?> instance;
-            final Instant when;
-            ScheduleCall(TaskInstance<?> i, Instant w) { instance = i; when = w; }
-        }
-        static class RescheduleCall {
-            final TaskInstanceId instanceId;
-            final Instant when;
-            RescheduleCall(TaskInstanceId id, Instant w) { instanceId = id; when = w; }
-        }
+        record ScheduleCall(TaskInstance<?> instance, Instant when) {}
+        record RescheduleCall(TaskInstanceId instanceId, Instant when) {}
         final List<ScheduleCall> schedules = new ArrayList<>();
         /** What scheduleIfNotExists reports: true models an absent row, false a surviving one. */
         boolean scheduleIfNotExistsReturns = true;

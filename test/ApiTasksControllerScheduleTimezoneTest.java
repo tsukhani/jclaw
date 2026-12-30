@@ -270,7 +270,7 @@ class ApiTasksControllerScheduleTimezoneTest extends FunctionalTest {
         assertIsOk(resp);
         assertEquals(List.of(taskId), stub.cancels.stream().map(TaskInstanceId::getId).toList());
         assertEquals(List.of(LocalTime.of(9, 0)), scheduledLocalTimesIn(KUALA_LUMPUR));
-        var fire = stub.schedules.getFirst().when;
+        var fire = stub.schedules.getFirst().when();
         assertTrue(fire.isAfter(requestedAt) && !fire.isAfter(AppClock.now().plus(Duration.ofDays(1))),
                 "the next 09:00, not a later one: " + fire + " for a patch at " + requestedAt);
     }
@@ -297,7 +297,7 @@ class ApiTasksControllerScheduleTimezoneTest extends FunctionalTest {
     }
 
     private List<LocalTime> scheduledLocalTimesIn(ZoneId zone) {
-        return stub.schedules.stream().map(c -> LocalTime.ofInstant(c.when, zone)).toList();
+        return stub.schedules.stream().map(c -> LocalTime.ofInstant(c.when(), zone)).toList();
     }
 
     private String seedTaskIn(String zone) {

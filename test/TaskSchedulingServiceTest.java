@@ -83,9 +83,9 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
 
         assertEquals(1, stub.schedules.size(), "expected one schedule call");
         var s = stub.schedules.getFirst();
-        assertEquals(TaskExecutionHandler.TASK_NAME, s.instance.getTaskName());
-        assertEquals(task.id.toString(), s.instance.getId());
-        assertEquals(future, s.when);
+        assertEquals(TaskExecutionHandler.TASK_NAME, s.instance().getTaskName());
+        assertEquals(task.id.toString(), s.instance().getId());
+        assertEquals(future, s.when());
     }
 
     @Test
@@ -95,7 +95,7 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
         outsideTx(() -> AppClock.runWith(FIXED, () -> TaskSchedulingService.register(task)));
 
         assertEquals(1, stub.schedules.size());
-        assertEquals(FIXED_NOW, stub.schedules.getFirst().when);
+        assertEquals(FIXED_NOW, stub.schedules.getFirst().when());
     }
 
     @Test
@@ -152,7 +152,7 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
         assertEquals(1, stub.cancels.size(), "update() must cancel first");
         assertEquals(1, stub.schedules.size(), "update() must then schedule");
         assertEquals(task.id.toString(), stub.cancels.getFirst().getId());
-        assertEquals(task.id.toString(), stub.schedules.getFirst().instance.getId());
+        assertEquals(task.id.toString(), stub.schedules.getFirst().instance().getId());
     }
 
     @Test
@@ -163,8 +163,8 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
 
         assertEquals(1, stub.reschedules.size());
         var r = stub.reschedules.getFirst();
-        assertEquals("123", r.instanceId.getId());
-        assertEquals(FIXED_NOW, r.when, "runNow should set execution_time to the clock's instant");
+        assertEquals("123", r.instanceId().getId());
+        assertEquals(FIXED_NOW, r.when(), "runNow should set execution_time to the clock's instant");
         assertTrue(stub.schedules.isEmpty(), "no fresh schedule when reschedule succeeded");
     }
 
@@ -177,7 +177,7 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
 
         assertEquals(1, stub.reschedules.size(), "reschedule attempted first");
         assertEquals(1, stub.schedules.size(), "schedule fired as fallback");
-        assertEquals(task.id.toString(), stub.schedules.getFirst().instance.getId());
+        assertEquals(task.id.toString(), stub.schedules.getFirst().instance().getId());
     }
 
     @Test
@@ -187,8 +187,8 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
 
         outsideTx(() -> AppClock.runWith(FIXED, () -> TaskSchedulingService.runNow(task.id)));
 
-        assertEquals(List.of(FIXED_NOW), stub.schedules.stream().map(s -> s.when).toList());
-        assertEquals(task.id.toString(), stub.schedules.getFirst().instance.getId());
+        assertEquals(List.of(FIXED_NOW), stub.schedules.stream().map(RecordingSchedulerStub.ScheduleCall::when).toList());
+        assertEquals(task.id.toString(), stub.schedules.getFirst().instance().getId());
     }
 
     @Test
@@ -312,7 +312,7 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
     }
 
     private List<String> rescheduledIds() {
-        return stub.reschedules.stream().map(r -> r.instanceId.getId()).toList();
+        return stub.reschedules.stream().map(r -> r.instanceId().getId()).toList();
     }
 
     /**
@@ -410,22 +410,8 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
      * without worrying about which underlying method is hit.
      */
     static class RecordingSchedulerStub {
-        static class ScheduleCall {
-            final TaskInstance<?> instance;
-            final Instant when;
-            ScheduleCall(TaskInstance<?> instance, Instant when) {
-                this.instance = instance;
-                this.when = when;
-            }
-        }
-        static class RescheduleCall {
-            final TaskInstanceId instanceId;
-            final Instant when;
-            RescheduleCall(TaskInstanceId id, Instant when) {
-                this.instanceId = id;
-                this.when = when;
-            }
-        }
+        record ScheduleCall(TaskInstance<?> instance, Instant when) {}
+        record RescheduleCall(TaskInstanceId instanceId, Instant when) {}
 
         final List<ScheduleCall> schedules = new ArrayList<>();
         /** What scheduleIfNotExists reports: true models an absent row, false a surviving one. */

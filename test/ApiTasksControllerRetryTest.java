@@ -222,8 +222,8 @@ class ApiTasksControllerRetryTest extends FunctionalTest {
     // === Helpers ===
 
     static void assertFiredOnceNow(TaskToolTest.RecordingSchedulerStub stub, Long taskId, Instant before) {
-        assertEquals(List.of(taskId.toString()), stub.schedules.stream().map(s -> s.instance.getId()).toList());
-        var when = stub.schedules.getFirst().when;
+        assertEquals(List.of(taskId.toString()), stub.schedules.stream().map(s -> s.instance().getId()).toList());
+        var when = stub.schedules.getFirst().when();
         assertTrue(!when.isBefore(before) && !when.isAfter(Instant.now()), "armed for " + when + ", not for now");
     }
 
