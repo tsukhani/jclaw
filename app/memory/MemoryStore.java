@@ -93,18 +93,25 @@ public interface MemoryStore {
         VECTOR_DISABLED,
         /** The row is gone, so nothing is missing a vector. */
         MISSING_ROW,
+        /** The model gave no vector: it is down, or it refuses this row's text. */
+        NO_VECTOR,
+        /** The row could not be read, or its vector could not be saved. */
+        FAILED;
+
         /**
-         * The row stays without a current vector. The caller passes that on to
-         * {@link MemoryReembedService#invalidateBackfillMarker}, or nothing embeds the row again.
+         * Whether the row stays without a current vector. The caller passes that on to
+         * {@link MemoryReembedService#memoriesAreDue}, or nothing embeds the row again.
          */
-        FAILED
+        public boolean leavesRowDue() {
+            return this == NO_VECTOR || this == FAILED;
+        }
     }
 
     /**
      * JCLAW-807-follow-up: generate and persist the embedding for a row previously
      * written by {@link #storeDeferred}, with the embedding HTTP call held outside
      * any DB transaction. A failure is returned, never thrown, so one row's cannot end
-     * its caller's loop over the rest (JCLAW-1015).
+     * its caller's loop over the rest (JCLAW-1015), and recorded on the row (JF-1793).
      */
     default EmbedOutcome embedStored(String id) {
         return EmbedOutcome.VECTOR_DISABLED;

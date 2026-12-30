@@ -1,12 +1,15 @@
 package memory;
 
+import memory.MemoryStore.EmbedOutcome;
 import models.Memory;
+import models.MemoryEmbeddingGap;
 import org.jspecify.annotations.Nullable;
 import services.ConfigService;
 import services.EventLogger;
 import services.Tx;
 import services.search.LuceneIndexer;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -44,8 +47,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  * reindex.
  *
  * <p>A memory whose embedding fails, in a run or a capture, stays due (JF-78): {@link #upToDate} then
- * reports false, and {@link #resume} at the next start embeds without the wipe. Nothing else retries, so
- * a long outage costs one attempt a start.
+ * reports false, and {@link #resume} at the next start embeds the due ones, without the wipe. Nothing else
+ * retries, so a long outage costs one attempt a start.
+ *
+ * <p>A memory the model refuses while it embeds other texts is not due (JF-1793): trying it at every start would
+ * never end, so it stays found by its words, and {@link Status#refused} counts it.
  */
 public final class MemoryReembedService {
 
@@ -53,7 +59,10 @@ public final class MemoryReembedService {
 
     private static final String EVENT_CATEGORY = "memory";
 
-    /** The model every memory has a vector from, set only after a clean sweep; see {@link #INCOMPLETE}. */
+    /**
+     * The model every memory has a vector from, those it refused aside, set only after a clean sweep; see
+     * {@link #INCOMPLETE} and {@link #SOME_DUE}.
+     */
     static final String MARKER = "memory.jpa.vector.backfilledForModel";
 
     /**
@@ -62,6 +71,18 @@ public final class MemoryReembedService {
      */
     private static final String INCOMPLETE = "incomplete:";
 
+    /** As {@link #INCOMPLETE}, and the memories that lack a vector are the ones marked {@link MemoryEmbeddingGap#DUE}. */
+    private static final String SOME_DUE = "due:";
+
+    private enum Pass {
+        /** Every memory, after wiping an index that may hold another model's vectors. */
+        REBUILD,
+        /** Every memory in place: some lack a vector, and nothing says which. */
+        FILL_ALL,
+        /** Only the memories marked as due, in place. */
+        FILL_DUE
+    }
+
     private static final String TRY_AGAIN = "JClaw tries again at its next start, or press Re-embed now.";
 
     private static final AtomicBoolean running = new AtomicBoolean(false);
@@ -69,19 +90,26 @@ public final class MemoryReembedService {
     private static final AtomicInteger total = new AtomicInteger();
     private static volatile String activeModel = "";
     private static volatile @Nullable String lastError;
-    /** Whether a memory written while the current run goes on was left without its vector. */
-    private static volatile boolean failedMeanwhile;
+    /** Whether {@link #invalidateBackfillMarker} was called while the current run went on. */
+    private static volatile boolean lostMeanwhile;
 
     /**
      * What the UI polls. {@code upToDate} is false after a model switch or a failed embedding, which is
-     * what turns into the prompt to re-embed — it is not derivable from {@code running}.
+     * what turns into the prompt to re-embed — it is not derivable from {@code running}. {@code refused} is
+     * how many memories the model now configured gives no vector for.
      */
     public record Status(boolean running, int processed, int total, String model,
-                         @Nullable String error, boolean upToDate) {}
+                         @Nullable String error, boolean upToDate, long refused) {}
 
     public static Status status() {
         return new Status(running.get(), processed.get(), total.get(),
-                activeModel, lastError, upToDate());
+                activeModel, lastError, upToDate(), refused());
+    }
+
+    private static long refused() {
+        // After a model switch, the marks on the memories are still the old model's.
+        return nextPass() == Pass.REBUILD && !upToDate() ? 0
+                : Tx.run(() -> Memory.countEmbeddingGap(MemoryEmbeddingGap.REFUSED));
     }
 
     /**
@@ -90,18 +118,26 @@ public final class MemoryReembedService {
      * wipe each other's work.
      */
     public static @Nullable String start() {
-        return start(true);
+        return start(Pass.REBUILD);
     }
 
     /**
      * As {@link #start}, for a pass nobody asked for: it wipes the index only when that may hold another model's
-     * vectors, so a memory that keeps failing never costs the others theirs.
+     * vectors, so a memory that keeps failing never costs the others theirs, and otherwise tries only the memories
+     * known to lack one.
      */
     public static @Nullable String resume() {
-        return start(!(INCOMPLETE + MemoryVectorSettings.model()).equals(ConfigService.get(MARKER)));
+        return start(nextPass());
     }
 
-    private static @Nullable String start(boolean wipe) {
+    private static Pass nextPass() {
+        var model = MemoryVectorSettings.model();
+        var marker = ConfigService.get(MARKER, "");
+        if (marker.equals(SOME_DUE + model)) return Pass.FILL_DUE;
+        return marker.equals(INCOMPLETE + model) ? Pass.FILL_ALL : Pass.REBUILD;
+    }
+
+    private static @Nullable String start(Pass pass) {
         if (!MemoryVectorSettings.switchedOn()) {
             return "Vector memory is disabled — there is nothing to embed.";
         }
@@ -118,17 +154,17 @@ public final class MemoryReembedService {
             return "A re-embed is already running.";
         }
         lastError = null;
-        failedMeanwhile = false;
+        lostMeanwhile = false;
         processed.set(0);
         total.set(0);
         activeModel = MemoryVectorSettings.model();
-        Thread.ofVirtual().name("memory-reembed").start(() -> run(wipe));
+        Thread.ofVirtual().name("memory-reembed").start(() -> run(pass));
         return null;
     }
 
-    private static void run(boolean wipe) {
+    private static void run(Pass pass) {
         try {
-            embedAll(wipe);
+            embedAll(pass);
         } catch (Exception e) {
             fail(Objects.requireNonNullElse(e.getMessage(), e.toString()));
         } finally {
@@ -141,8 +177,9 @@ public final class MemoryReembedService {
         EventLogger.warn(EVENT_CATEGORY, "Memory re-embed failed: %s".formatted(reason));
     }
 
-    private static void embedAll(boolean wipe) {
+    private static void embedAll(Pass pass) {
         var store = MemoryStoreFactory.get();
+        boolean wipe = pass == Pass.REBUILD;
         if (wipe && !answers(store)) {
             fail("The embedding model returned no vector for a test text, so the stored memories were left as they were.");
             return;
@@ -160,7 +197,7 @@ public final class MemoryReembedService {
             ConfigService.set(MARKER, INCOMPLETE + activeModel);
         }
 
-        var rows = Tx.run(() -> Memory.find("supersededAt IS NULL ORDER BY id").<Memory>fetch()
+        var rows = Tx.run(() -> memoriesOf(pass)
                 .stream().map(m -> new Row(m.id, m.text, String.valueOf(m.agent.id))).toList());
         total.set(rows.size());
         EventLogger.info(EVENT_CATEGORY,
@@ -173,24 +210,49 @@ public final class MemoryReembedService {
         }
 
         int embedded = 0;
+        int refused = 0;
         int due = rows.size();
-        boolean down = false;
         for (var r : rows) {
-            if (down) break;
-            var outcome = store.embedStored(String.valueOf(r.id()));   // embeds outside any transaction
+            var id = String.valueOf(r.id());
+            var outcome = store.embedStored(id);   // embeds outside any transaction
             processed.incrementAndGet();
+            boolean settled = outcome == EmbedOutcome.EMBEDDED || outcome == EmbedOutcome.MISSING_ROW;
+            // A text the model refuses must not end the run; an outage must, or every row left waits out the
+            // provider's retries and timeouts.
+            if (!settled && !answers(store)) {
+                // In a pass over the due ones, the rows left are marked already, and the ids between them are not due.
+                if (pass != Pass.FILL_DUE) Tx.run(() -> Memory.markEmbeddingDue(r.id(), rows.getLast().id()));
+                break;
+            }
+            // The model may have been loading at the first try, so only a second one, now that it answers, proves a refusal.
+            if (outcome == EmbedOutcome.NO_VECTOR) outcome = store.embedStored(id);
             switch (outcome) {
                 case EMBEDDED -> {
                     embedded++;
                     due--;
                 }
                 case MISSING_ROW -> due--;
-                // A text the model refuses must not end the run; an outage must, or every row left waits out the
-                // provider's retries and timeouts.
-                case VECTOR_DISABLED, FAILED -> down = !answers(store);
+                case NO_VECTOR -> {
+                    refuse(r.id());
+                    refused++;
+                    due--;
+                }
+                case VECTOR_DISABLED, FAILED -> { /* a vector that could not be saved is no refusal, so it stays due */ }
             }
         }
-        finish(embedded, due, rows.size());
+        finish(embedded, refused, due, rows.size());
+    }
+
+    private static List<Memory> memoriesOf(Pass pass) {
+        return pass == Pass.FILL_DUE
+                ? Memory.find("embeddingGap = ?1 AND supersededAt IS NULL ORDER BY id", MemoryEmbeddingGap.DUE).fetch()
+                : Memory.find("supersededAt IS NULL ORDER BY id").fetch();
+    }
+
+    private static void refuse(Long id) {
+        Tx.run(() -> Memory.setEmbeddingGap(id, MemoryEmbeddingGap.REFUSED));
+        EventLogger.warn(EVENT_CATEGORY,
+                "%s gives no vector for memory %d, so it is found by its words only".formatted(activeModel, id));
     }
 
     /** Whether the model embeds anything now, asked with a text no cache holds. */
@@ -198,16 +260,24 @@ public final class MemoryReembedService {
         return store.embedQuery("JClaw embedding check " + UUID.randomUUID()) != null;
     }
 
-    /** Synchronized with {@link #invalidateBackfillMarker}, so a failure reported as the pass ends is not marked over. */
-    private static synchronized void finish(int embedded, int due, int rows) {
+    /**
+     * Synchronized with {@link #memoriesAreDue} and {@link #invalidateBackfillMarker}, so a failure reported as the
+     * pass ends is not marked over.
+     */
+    private static synchronized void finish(int embedded, int refused, int due, int rows) {
+        if (lostMeanwhile) {
+            fail("Some memories may have lost their vectors during the run. " + TRY_AGAIN);
+            return;
+        }
+        boolean someDue = Tx.run(() -> Memory.countEmbeddingGap(MemoryEmbeddingGap.DUE)) > 0;
+        ConfigService.set(MARKER, someDue ? SOME_DUE + activeModel : activeModel);
         if (due > 0) {
             fail("%d of %d memories could not be embedded. %s".formatted(due, rows, TRY_AGAIN));
-        } else if (failedMeanwhile) {
+        } else if (someDue) {
             fail("A memory saved during the run could not be embedded. " + TRY_AGAIN);
         } else {
-            ConfigService.set(MARKER, activeModel);
-            EventLogger.info(EVENT_CATEGORY,
-                    "Memory re-embed complete: %d/%d memories embedded with %s".formatted(embedded, rows, activeModel));
+            EventLogger.info(EVENT_CATEGORY, "Memory re-embed complete: %d/%d memories embedded with %s, %d refused"
+                    .formatted(embedded, rows, activeModel, refused));
         }
     }
 
@@ -215,26 +285,37 @@ public final class MemoryReembedService {
     private record Row(Long id, String text, String agentId) {}
 
     /**
-     * Record that some memory lacks its vector, so {@link #upToDate()} reports false, the Settings
-     * panel prompts for a re-embed and the next start runs {@link #resume}. Starts nothing itself:
-     * the failure it follows is most often an outage, still going on.
+     * Report that {@link MemoryStore#embedStored} left a memory due (JF-78), so {@link #upToDate()} reports
+     * false, the Settings panel prompts for a re-embed and the next start runs {@link #resume}. Starts
+     * nothing itself: the failure it follows is most often an outage, still going on.
+     */
+    public static synchronized void memoriesAreDue() {
+        var model = MemoryVectorSettings.model();
+        // Any other marker already asks for as much as this would, or more.
+        if (!model.isBlank() && upToDate()) ConfigService.set(MARKER, SOME_DUE + model);
+    }
+
+    /**
+     * As {@link #memoriesAreDue}, when nothing says which memories lack their vector: the next start then goes
+     * through all of them.
      *
-     * <p>Called for a memory whose {@link MemoryStore#embedStored} failed (JF-78), and when the
-     * MEMORY index is rebuilt from the database (JCLAW-961). That rebuild restores document text but
-     * cannot restore KNN vectors — embedding is an HTTP round-trip per row and must not run before
+     * <p>Called when the MEMORY index is rebuilt from the database (JCLAW-961). That rebuild restores document
+     * text but cannot restore KNN vectors — embedding is an HTTP round-trip per row and must not run before
      * JClaw answers — so without this the rebuilt index looks healthy, keyword recall works, and the
      * vector leg is silently gone for good.
      */
     public static synchronized void invalidateBackfillMarker() {
-        failedMeanwhile = true;
-        var model = MemoryVectorSettings.model();
+        lostMeanwhile = true;
         // A marker that names another model, or none, already asks for more than this would.
-        if (!model.isBlank() && upToDate()) ConfigService.set(MARKER, INCOMPLETE + model);
+        if (upToDate() || nextPass() == Pass.FILL_DUE) {
+            var model = MemoryVectorSettings.model();
+            if (!model.isBlank()) ConfigService.set(MARKER, INCOMPLETE + model);
+        }
     }
 
     /**
-     * Whether every stored memory has a vector from the model now configured. False after a model
-     * switch or a failed embedding, which is what the Settings panel turns into a prompt to re-embed.
+     * Whether every stored memory has a vector from the model now configured, or was refused one. False after a
+     * model switch or a failed embedding, which is what the Settings panel turns into a prompt to re-embed.
      */
     public static boolean upToDate() {
         return MemoryVectorSettings.model().equals(ConfigService.get(MARKER, ""));

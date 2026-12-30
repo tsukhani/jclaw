@@ -8,6 +8,7 @@ import models.Agent;
 import models.Conversation;
 import models.Memory;
 import models.MemoryDerivation;
+import models.MemoryEmbeddingGap;
 import models.MemoryScope;
 import org.jspecify.annotations.Nullable;
 import play.Play;
@@ -1007,28 +1008,50 @@ public class JpaMemoryStore implements MemoryStore {
     public EmbedOutcome embedStored(String id) {
         if (!vectorEnabled) return EmbedOutcome.VECTOR_DISABLED;
         long pk = Long.parseLong(id);
+        MemoryEmbeddingGap before = null;
+        EmbedOutcome outcome;
         try {
             var target = Tx.run(() -> {
                 Memory m = Memory.findById(pk);
-                return m == null ? null
-                        : new EmbedTarget(m.id, searchText(m.text, m.retrievalKey), String.valueOf(m.agent.id));
+                return m == null ? null : new EmbedTarget(m.id, searchText(m.text, m.retrievalKey),
+                        String.valueOf(m.agent.id), m.embeddingGap);
             });
             if (target == null) return EmbedOutcome.MISSING_ROW;
-            var embedding = generateEmbedding(target.text());   // blocking HTTP — no tx held
-            if (embedding == null) return EmbedOutcome.FAILED;
-            if (isPostgres) return Tx.run(() -> storeEmbeddingSql(target.id(), embedding));
-            return LuceneIndexer.upsert(LuceneIndexer.Scope.MEMORY, target.id(), target.text(), target.agentId(), embedding)
-                    ? EmbedOutcome.EMBEDDED : EmbedOutcome.FAILED;
+            before = target.gap();
+            outcome = embed(target);
         } catch (RuntimeException e) {
             // A pool timeout, or a commit Postgres refuses after the UPDATE failed inside it.
             EventLogger.warn(EVENT_CATEGORY_MEMORY, "Memory %d was not embedded: %s".formatted(pk, e.getMessage()));
-            return EmbedOutcome.FAILED;
+            outcome = EmbedOutcome.FAILED;
+        }
+        var gap = outcome.leavesRowDue() ? MemoryEmbeddingGap.DUE : null;
+        // A memory embedded at the first attempt, which is nearly every one, costs no write here.
+        if (gap != before) recordGap(pk, gap);
+        return outcome;
+    }
+
+    private EmbedOutcome embed(EmbedTarget target) {
+        var embedding = generateEmbedding(target.text());   // blocking HTTP — no tx held
+        if (embedding == null) return EmbedOutcome.NO_VECTOR;
+        if (isPostgres) return Tx.run(() -> storeEmbeddingSql(target.id(), embedding));
+        return LuceneIndexer.upsert(LuceneIndexer.Scope.MEMORY, target.id(), target.text(), target.agentId(), embedding)
+                ? EmbedOutcome.EMBEDDED : EmbedOutcome.FAILED;
+    }
+
+    private static void recordGap(long id, @Nullable MemoryEmbeddingGap gap) {
+        try {
+            Tx.run(() -> Memory.setEmbeddingGap(id, gap));
+        } catch (RuntimeException e) {
+            EventLogger.warn(EVENT_CATEGORY_MEMORY,
+                    "Could not record whether memory %d needs its vector: %s".formatted(id, e.getMessage()));
+            // The row cannot say that it is due, so the next start has to go through all of them.
+            if (gap != null) MemoryReembedService.invalidateBackfillMarker();
         }
     }
 
     /** Fields carried out of the snapshot tx so {@link #embedStored} can embed a
      *  row without holding a connection across the embedding HTTP call. */
-    private record EmbedTarget(Long id, String text, String agentId) {}
+    private record EmbedTarget(Long id, String text, String agentId, @Nullable MemoryEmbeddingGap gap) {}
 
     /**
      * Cache for {@link #generateEmbedding} results (JCLAW-206). Embeddings are

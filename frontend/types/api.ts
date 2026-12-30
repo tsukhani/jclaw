@@ -1827,7 +1827,10 @@ export interface EmbeddingProbeResponse {
   error: string | null
 }
 
-/** Progress of a memory re-embed (JCLAW-933). `upToDate` is false after a model switch or a failed embedding. */
+/**
+ * Progress of a memory re-embed (JCLAW-933). `upToDate` is false after a model switch or a failed embedding.
+ * `refused` counts the memories the model gives no vector for, which leave it true (JF-1793).
+ */
 export interface MemoryReembedStatus {
   running: boolean
   processed: number
@@ -1835,6 +1838,7 @@ export interface MemoryReembedStatus {
   model: string
   error: string | null
   upToDate: boolean
+  refused: number
 }
 
 /** A provider model's id paired with its display name. */

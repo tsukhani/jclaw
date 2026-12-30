@@ -135,7 +135,7 @@ public final class MemoryKeyBackfillService {
             // column is set and retrieval behaves exactly as it did before.
             switch (store.embedStored(String.valueOf(row.id()))) {
                 case EMBEDDED -> keyed.incrementAndGet();
-                case FAILED -> MemoryReembedService.invalidateBackfillMarker();
+                case NO_VECTOR, FAILED -> MemoryReembedService.memoriesAreDue();
                 case VECTOR_DISABLED, MISSING_ROW -> { /* no key reached an index, and none is due */ }
             }
         }

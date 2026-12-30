@@ -1,10 +1,12 @@
 import memory.JpaMemoryStore;
 import memory.MemoryReembedService;
+import memory.MemoryStore.EmbedOutcome;
 import memory.MemoryStore.MemoryEntry;
 import memory.MemoryStoreFactory;
 import memory.MemoryVectorSettings;
 import models.Agent;
 import models.Memory;
+import models.MemoryEmbeddingGap;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,7 +27,8 @@ import java.util.stream.Collectors;
 
 /**
  * JF-78: a re-embed counts only the memories whose vector landed, says how many did not, and never trades good vectors
- * for an embedding model that is down. The pass runs on a thread of its own, so the rows it reads are committed.
+ * for an embedding model that is down. JF-1793: the next start tries only the memories that failed, and one the model
+ * refuses is counted apart and left alone. The pass runs on a thread of its own, so the rows it reads are committed.
  */
 class MemoryReembedServiceTest extends UnitTest {
 
@@ -43,7 +46,10 @@ class MemoryReembedServiceTest extends UnitTest {
     private volatile int dimensions = 4;
     private volatile boolean down;
     private volatile Consumer<String> onTry = _ -> { };
+    /** The texts the model gives no vector for while it embeds the others. */
     private final Set<String> failing = ConcurrentHashMap.newKeySet();
+    /** The texts whose vector has a size the index does not take, so it is made and not saved. */
+    private final Set<String> unsaved = ConcurrentHashMap.newKeySet();
     private final List<String> tried = new CopyOnWriteArrayList<>();
     private Agent agent;
 
@@ -84,6 +90,7 @@ class MemoryReembedServiceTest extends UnitTest {
         if (row == null) return down ? null : axis(0);
         tried.add(text);
         onTry.accept(text);
+        if (unsaved.contains(text)) return new float[] {1f, 0f};
         return down || failing.contains(text) ? null : axis(row);
     }
 
@@ -109,6 +116,11 @@ class MemoryReembedServiceTest extends UnitTest {
                 .map(MemoryEntry::text).collect(Collectors.toUnmodifiableSet());
     }
 
+    private List<String> foundByWords(String query) {
+        return Tx.run(() -> new JpaMemoryStore(false, false).search(String.valueOf(agent.id), query, 5)).stream()
+                .map(MemoryEntry::text).toList();
+    }
+
     private static MemoryReembedService.Status pass(Supplier<String> start) {
         assertNull(start.get(), "the pass must start");
         AwaitFixture.await().until(() -> !MemoryReembedService.status().running());
@@ -129,27 +141,114 @@ class MemoryReembedServiceTest extends UnitTest {
     }
 
     @Test
-    void aPassInWhichEveryEmbedFailsSaysSoAndIsNotUpToDate() {
-        seed(TEA, BIKE);
-        failing.addAll(Set.of(TEA, BIKE));
-
-        var status = pass(MemoryReembedService::start);
-
-        assertEquals("2 of 2 memories could not be embedded." + AGAIN, status.error());
-        assertFalse(status.upToDate());
-    }
-
-    @Test
-    void aMemoryTheModelRefusesIsCountedAndTheOthersAreStillEmbedded() {
+    void aMemoryTheModelRefusesIsCountedApartAndLeavesNothingForTheNextStart() {
         seed(TEA, BIKE, DISK);
         failing.add(BIKE);
 
         var status = pass(MemoryReembedService::start);
 
+        assertNull(status.error());
+        assertTrue(status.upToDate(), "a start embeds only while the memories are not up to date");
+        assertEquals(1, status.refused());
+        assertEquals(List.of(TEA, BIKE, BIKE, DISK), tried);
+        assertEquals(Set.of(TEA, DISK), withAVector());
+        assertEquals(List.of(BIKE), foundByWords("bicycle"));
+    }
+
+    @Test
+    void aMemoryRefusedOnceAndThenEmbeddedIsNotRefused() {
+        seed(TEA, BIKE);
+        failing.add(TEA);
+        onTry = text -> {
+            if (tried.size() == 2) failing.clear();
+        };
+
+        var status = pass(MemoryReembedService::start);
+
+        assertEquals(List.of(TEA, TEA, BIKE), tried);
+        assertTrue(status.upToDate());
+        assertEquals(0, status.refused());
+        assertEquals(Set.of(TEA, BIKE), withAVector());
+    }
+
+    @Test
+    void aVectorThatCannotBeSavedIsNoRefusalAndStaysDue() {
+        seed(TEA, BIKE, DISK);
+        unsaved.add(BIKE);
+
+        var status = pass(MemoryReembedService::start);
+
         assertEquals("1 of 3 memories could not be embedded." + AGAIN, status.error());
         assertFalse(status.upToDate());
+        assertEquals(0, status.refused());
         assertEquals(List.of(TEA, BIKE, DISK), tried);
         assertEquals(Set.of(TEA, DISK), withAVector());
+
+        unsaved.clear();
+        tried.clear();
+        assertTrue(pass(MemoryReembedService::resume).upToDate());
+        assertEquals(List.of(BIKE), tried);
+    }
+
+    // ─── A refused memory gets another try ───
+
+    @Test
+    void reembedNowTriesARefusedMemoryAgain() {
+        refuseBike();
+
+        var status = pass(MemoryReembedService::start);
+
+        assertEquals(0, status.refused());
+        assertEquals(Set.of(TEA, BIKE), withAVector());
+    }
+
+    @Test
+    void anotherModelTriesARefusedMemoryAgain() {
+        refuseBike();
+        ConfigService.set(MARKER, "another-model");
+        assertEquals(0, MemoryReembedService.status().refused(), "the other model refused it, not this one");
+
+        var status = pass(MemoryReembedService::resume);
+
+        assertEquals(0, status.refused());
+        assertEquals(Set.of(TEA, BIKE), withAVector());
+    }
+
+    @Test
+    void aRefusedMemoryWhoseTextChangesIsNoLongerRefused() {
+        refuseBike();
+        var id = Tx.run(() -> {
+            Memory memory = Memory.find("text", BIKE).first();
+            memory.text = DISK;
+            memory.save();
+            return memory.id;
+        });
+
+        assertEquals(EmbedOutcome.EMBEDDED, MemoryStoreFactory.get().embedStored(String.valueOf(id)));
+
+        assertEquals(0, MemoryReembedService.status().refused());
+        assertEquals(Set.of(TEA, DISK), withAVector());
+    }
+
+    /** Leaves TEA with its vector and BIKE refused, by a model that has since learned to embed it. */
+    private void refuseBike() {
+        seed(TEA, BIKE);
+        failing.add(BIKE);
+        assertEquals(1, pass(MemoryReembedService::start).refused());
+        failing.clear();
+    }
+
+    @Test
+    void savingAMemoryReadEarlierKeepsWhatItsVectorLacks() {
+        seed(TEA);
+        Tx.run(() -> {
+            Memory read = Memory.find("text", TEA).first();
+            SeparateTx.run(() -> Memory.setEmbeddingGap(read.id, MemoryEmbeddingGap.DUE));
+            read.importance = 0.9;
+            read.save();
+        });
+
+        assertEquals(1L, Tx.run(() -> Memory.countEmbeddingGap(MemoryEmbeddingGap.DUE)));
     }
 
     @Test
@@ -193,17 +292,102 @@ class MemoryReembedServiceTest extends UnitTest {
     }
 
     @Test
-    void aMemoryThatFailsWhileAPassRunsKeepsItFromBeingUpToDate() {
+    void aMemorySavedDuringAPassWithoutItsVectorIsTheOneTheNextStartTries() {
         seed(TEA);
-        onTry = _ -> MemoryReembedService.invalidateBackfillMarker();
+        onTry = text -> {
+            if (!TEA.equals(text)) return;
+            failing.add(BIKE);
+            remember(BIKE);
+        };
 
         var status = pass(MemoryReembedService::start);
 
         assertEquals("A memory saved during the run could not be embedded." + AGAIN, status.error());
         assertFalse(status.upToDate());
+
+        failing.clear();
+        tried.clear();
+        assertTrue(pass(MemoryReembedService::resume).upToDate());
+        assertEquals(List.of(BIKE), tried);
+    }
+
+    @Test
+    void vectorsLostWhileAPassRunsMakeTheNextStartTryEveryMemory() {
+        seed(TEA, BIKE);
+        onTry = _ -> MemoryReembedService.invalidateBackfillMarker();
+
+        var status = pass(MemoryReembedService::start);
+
+        assertEquals("Some memories may have lost their vectors during the run." + AGAIN, status.error());
+        assertFalse(status.upToDate());
+
+        onTry = _ -> { };
+        tried.clear();
+        assertTrue(pass(MemoryReembedService::resume).upToDate());
+        assertEquals(List.of(TEA, BIKE), tried);
     }
 
     // ─── The pass a start makes ───
+
+    @Test
+    void theStartAfterAnOutageTriesOnlyWhatTheRunDidNotReach() {
+        seed(TEA, BIKE, DISK);
+        onTry = text -> down = BIKE.equals(text);
+        pass(MemoryReembedService::start);
+        onTry = _ -> { };
+        down = false;
+        tried.clear();
+
+        var status = pass(MemoryReembedService::resume);
+
+        assertEquals(List.of(BIKE, DISK), tried);
+        assertTrue(status.upToDate());
+        assertEquals(Set.of(TEA, BIKE, DISK), withAVector());
+    }
+
+    @Test
+    void aStartDuringAnOutageAddsNoMemoryToTheDueOnes() {
+        failing.addAll(Set.of(TEA, DISK));
+        seed(TEA, BIKE, DISK);
+        MemoryReembedService.memoriesAreDue();
+        down = true;
+
+        assertEquals("2 of 2 memories could not be embedded." + AGAIN, pass(MemoryReembedService::resume).error());
+        assertEquals(List.of(TEA), tried);
+
+        down = false;
+        failing.clear();
+        tried.clear();
+        assertTrue(pass(MemoryReembedService::resume).upToDate());
+        assertEquals(List.of(TEA, DISK), tried);
+    }
+
+    @Test
+    void theFirstStartAfterAnUpgradeThatFindsAnUnfinishedPassTriesEveryMemoryInPlace() {
+        seed(TEA, BIKE);
+        ConfigService.set(MARKER, "incomplete:" + MODEL);
+        unsaved.add(BIKE);
+
+        assertEquals("1 of 2 memories could not be embedded." + AGAIN, pass(MemoryReembedService::resume).error());
+        assertEquals(List.of(TEA, BIKE), tried);
+        assertEquals(Set.of(TEA, BIKE), withAVector(), "a vector that is not replaced is not dropped");
+
+        tried.clear();
+        assertEquals("1 of 1 memories could not be embedded." + AGAIN, pass(MemoryReembedService::resume).error());
+        assertEquals(List.of(BIKE), tried);
+    }
+
+    @Test
+    void aPassThatFindsVectorMemoryOffLeavesTheMemoriesDue() {
+        seed(TEA);
+        ConfigService.set(MARKER, "incomplete:" + MODEL);
+        MemoryStoreFactory.setForTest(new JpaMemoryStore(false, false));
+
+        assertEquals("1 of 1 memories could not be embedded." + AGAIN, pass(MemoryReembedService::resume).error());
+
+        assertFalse(MemoryReembedService.upToDate());
+        assertEquals(0, MemoryReembedService.status().refused());
+    }
 
     @Test
     void theNextStartEmbedsWhatFailedAndMarksTheMemoriesUpToDate() {
@@ -221,28 +405,19 @@ class MemoryReembedServiceTest extends UnitTest {
     }
 
     @Test
-    void aStartThatFillsAGapDropsNoVectorItCannotReplace() {
-        seed(TEA, BIKE, DISK);
-        MemoryReembedService.invalidateBackfillMarker();
-        failing.addAll(Set.of(TEA, BIKE));
+    void theNextStartTriesOnlyTheMemoryThatFailed() {
+        seed(TEA, BIKE);
+        down = true;
+        remember(DISK);
+        down = false;
+        tried.clear();
 
         var status = pass(MemoryReembedService::resume);
 
-        assertEquals("2 of 3 memories could not be embedded." + AGAIN, status.error());
-        assertFalse(status.upToDate());
+        assertEquals(List.of(DISK), tried);
+        assertNull(status.error());
+        assertTrue(status.upToDate());
         assertEquals(Set.of(TEA, BIKE, DISK), withAVector());
-    }
-
-    @Test
-    void theStartAfterARebuildThatFellShortFillsInPlaceToo() {
-        seed(TEA, BIKE);
-        failing.add(BIKE);
-        assertEquals("1 of 2 memories could not be embedded." + AGAIN, pass(MemoryReembedService::start).error());
-        failing.add(TEA);
-
-        assertEquals("2 of 2 memories could not be embedded." + AGAIN, pass(MemoryReembedService::resume).error());
-
-        assertEquals(Set.of(TEA), withAVector());
     }
 
     @Test

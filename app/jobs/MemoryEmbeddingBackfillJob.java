@@ -23,6 +23,7 @@ import services.EventLogger;
  * Lucene's per-field dimension pin on the first write. The service also owns the
  * marker, which it sets only after a clean sweep, so a memory whose embedding failed (JF-78)
  * is retried here, once a start and with no wipe, rather than staying invisible to the KNN leg.
+ * The memories that have their vector are not embedded again (JF-1793).
  */
 @OnApplicationStart(async = true)
 @NoTransaction

@@ -333,10 +333,10 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
     }
 
     @Test
-    void embedStoredReportsAnEmbedderWithNoVectorAsFailed() {
+    void embedStoredReportsAnEmbedderWithNoVectorApartFromAFailedSave() {
         var id = store.storeDeferred(agentId("vec-outcome-null"), DEPLOY, "fact", 0.6);
 
-        assertEquals(EmbedOutcome.FAILED, store.embedStored(id));
+        assertEquals(EmbedOutcome.NO_VECTOR, store.embedStored(id));
     }
 
     @Test

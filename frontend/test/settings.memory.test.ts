@@ -241,7 +241,7 @@ describe('Settings page — Memory Embeddings', () => {
       { key: 'memory.jpa.vector.provider', value: 'lm-studio' },
       { key: 'memory.jpa.vector.model', value: EMBED_MODEL }])
     registerEndpoint('/api/memories/reembed', () => ({
-      running: false, processed: 0, total: 0, model: EMBED_MODEL, error: null, upToDate: true,
+      running: false, processed: 0, total: 0, model: EMBED_MODEL, error: null, upToDate: true, refused: 0,
     }))
     const component = await mountSettingsSection('memory')
     await flushPromises()
@@ -249,6 +249,7 @@ describe('Settings page — Memory Embeddings', () => {
     expect(component.find('[data-testid="memory-vector-state"]').text()).toBe('on')
     expect(component.find('[data-testid="memory-vector-needs-model"]').exists()).toBe(false)
     expect(component.find('[data-testid="memory-reembed-start"]').text()).toBe('Re-embed now')
+    expect(component.find('[data-testid="memory-reembed-refused"]').exists()).toBe(false)
   })
 
   it('offers provider and model pickers once vector memory is enabled', async () => {
@@ -393,6 +394,23 @@ describe('Settings page — Memory Embeddings', () => {
     expect(component.find('[data-testid="memory-reembed-last-error"]').text()).toBe(
       'Last run failed: 3 of 40 memories could not be embedded. JClaw tries again at its next start, or press Re-embed now.')
     expect(component.find('[data-testid="memory-reembed-start"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it.each([
+    [1, 'The model gave no vector for 1 memory. Recall still finds it by keywords, and Re-embed now tries it again.'],
+    [2, 'The model gave no vector for 2 memories. Recall still finds them by keywords, and Re-embed now tries them again.'],
+  ])('counts %i refused without asking for a re-embed', async (refused, text) => {
+    baseEndpoints([...vectorEnabledConfig(), { key: 'memory.jpa.vector.provider', value: 'lm-studio' },
+      { key: 'memory.jpa.vector.model', value: EMBED_MODEL }])
+    registerEndpoint('/api/memories/reembed', () => ({
+      running: false, processed: 40, total: 40, model: EMBED_MODEL, error: null, upToDate: true, refused,
+    }))
+    const component = await mountSettingsSection('memory')
+    await flushPromises()
+
+    expect(component.find('[data-testid="memory-reembed-refused"]').text().replace(/\s+/g, ' ')).toBe(text)
+    expect(component.find('[data-testid="memory-reembed-due"]').exists()).toBe(false)
+    expect(component.text()).toContain('up to date')
   })
 
   it('surfaces a refusal rather than leaving the button looking inert', async () => {

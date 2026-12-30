@@ -45,7 +45,9 @@ import java.util.stream.Collectors;
         @Index(name = "idx_memory_agent", columnList = "agent_id"),
         // JCLAW-40: core-memory auto-load ranks by importance within an agent.
         @Index(name = "idx_memory_agent_importance", columnList = "agent_id,importance"),
-        @Index(name = "idx_memory_extends", columnList = "extends_id")
+        @Index(name = "idx_memory_extends", columnList = "extends_id"),
+        // The Settings panel and the chat page poll how many memories the model refused.
+        @Index(name = "idx_memory_embedding_gap", columnList = "embedding_gap")
 })
 public class Memory extends Model {
 
@@ -182,6 +184,14 @@ public class Memory extends Model {
     @Column(name = "corroboration_count", nullable = false)
     @ColumnDefault("0")
     public int corroborationCount;
+
+    /**
+     * Written by {@link #setEmbeddingGap} only. Not updatable, or saving an entity read before the gap was recorded
+     * would write the old value back.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "embedding_gap", length = 20, updatable = false)
+    public @Nullable MemoryEmbeddingGap embeddingGap;
 
     /**
      * Mark this memory superseded by {@code newerId} (JCLAW-525). Saving fires
@@ -332,6 +342,31 @@ public class Memory extends Model {
                 .createQuery("UPDATE Memory m SET m.corroborationCount = m.corroborationCount + 1 WHERE m.id = :id")
                 .setParameter("id", id)
                 .executeUpdate();
+    }
+
+    /** Record why this memory has no vector, or null once it has one. Bulk JPQL for the reason {@link #corroborate} gives. */
+    public static void setEmbeddingGap(Long id, @Nullable MemoryEmbeddingGap gap) {
+        JPA.em()
+                .createQuery("UPDATE Memory m SET m.embeddingGap = :gap WHERE m.id = :id")
+                .setParameter("gap", gap)
+                .setParameter("id", id)
+                .executeUpdate();
+    }
+
+    /** Mark every live memory from {@code firstId} to {@code lastId} as due: the ones a pass did not get to. */
+    public static void markEmbeddingDue(Long firstId, Long lastId) {
+        JPA.em()
+                .createQuery("UPDATE Memory m SET m.embeddingGap = :due "
+                        + "WHERE m.id BETWEEN :first AND :last AND m.supersededAt IS NULL")
+                .setParameter("due", MemoryEmbeddingGap.DUE)
+                .setParameter("first", firstId)
+                .setParameter("last", lastId)
+                .executeUpdate();
+    }
+
+    /** How many live memories have no vector for this reason. */
+    public static long countEmbeddingGap(MemoryEmbeddingGap gap) {
+        return count("embeddingGap = ?1 AND supersededAt IS NULL", gap);
     }
 
     /**

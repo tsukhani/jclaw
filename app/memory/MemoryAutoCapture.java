@@ -748,13 +748,13 @@ public final class MemoryAutoCapture {
             // pooled connection across up to maxPerTurn sequential embedding calls).
             var storedIds = Tx.run(() -> applyPlan(agentKey, agentName, plan, judgment, provenance));
             var outcomes = embedStored(storedIds);
-            if (outcomes.contains(EmbedOutcome.FAILED)) {
+            if (outcomes.stream().anyMatch(EmbedOutcome::leavesRowDue)) {
                 // Distinct from "Auto-capture failed", which reads as "nothing was captured".
                 // Every row here IS stored and keyword-searchable; some lack a vector.
                 EventLogger.warn(EVENT_CATEGORY, agentName, null,
                         "Auto-capture stored %d memory(ies) but embedded only %d"
                                 .formatted(storedIds.size(), Collections.frequency(outcomes, EmbedOutcome.EMBEDDED)));
-                MemoryReembedService.invalidateBackfillMarker();
+                MemoryReembedService.memoriesAreDue();
             }
             return logged(agentName, new CaptureResult(storedIds.size(),
                     ranked.size() - storedIds.size(), null));

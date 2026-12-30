@@ -465,6 +465,15 @@ async function saveSelection() {
           detection miss them until they are re-embedded.
         </p>
         <p
+          v-if="reembed && !reembed.running && reembed.refused > 0"
+          class="text-xs text-fg-muted"
+          data-testid="memory-reembed-refused"
+        >
+          The model gave no vector for {{ reembed.refused }} {{ reembed.refused === 1 ? 'memory' : 'memories' }}.
+          Recall still finds {{ reembed.refused === 1 ? 'it' : 'them' }} by keywords, and Re-embed now
+          tries {{ reembed.refused === 1 ? 'it' : 'them' }} again.
+        </p>
+        <p
           v-if="reembedError"
           class="text-xs text-red-700 dark:text-red-400"
           data-testid="memory-reembed-error"

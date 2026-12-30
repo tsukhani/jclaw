@@ -9,6 +9,7 @@ import memory.MemoryVectorSettings;
 import models.Agent;
 import models.Memory;
 import models.MemoryAuthorType;
+import models.MemoryEmbeddingGap;
 import models.MemoryVerification;
 import models.MemoryVerification.Kind;
 import models.TaskRunMessage;
@@ -912,6 +913,19 @@ class ApiMemoryControllerTest extends FunctionalTest {
         var resp = GET("/api/memories/reembed");
         assertIsOk(resp);
         assertTrue(getContent(resp).trim().startsWith("{"), getContent(resp));
+    }
+
+    @Test
+    void reembedStatusCountsTheMemoriesTheModelRefused() {
+        var refused = Long.valueOf(seedMemory("reembed-refused", "The user keeps a very long diary", "fact", 0.5));
+        seedMemory("reembed-embedded", "The user drinks tea", "fact", 0.5);
+        Tx.run(() -> Memory.setEmbeddingGap(refused, MemoryEmbeddingGap.REFUSED));
+        login();
+
+        var status = JsonParser.parseString(getContent(GET("/api/memories/reembed"))).getAsJsonObject();
+
+        assertEquals(1, status.get("refused").getAsInt());
+        assertTrue(status.get("upToDate").getAsBoolean());
     }
 
     @Test

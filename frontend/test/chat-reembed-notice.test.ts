@@ -13,7 +13,7 @@ import ChatReembedNotice from '~/components/chat/ChatReembedNotice.vue'
 function status(o: Record<string, unknown> = {}) {
   return {
     running: false, processed: 0, total: 0,
-    model: 'qwen3-embedding:0.6b', error: null, upToDate: true, ...o,
+    model: 'qwen3-embedding:0.6b', error: null, upToDate: true, refused: 0, ...o,
   }
 }
 
