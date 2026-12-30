@@ -135,8 +135,8 @@ If you stop your agent while it waits for one subagent, that subagent stops too.
 | Status | Meaning |
 |---|---|
 | `RUNNING` | It is working. |
-| `COMPLETED` | It finished and gave its reply. |
-| `FAILED` | An error ended it. |
+| `COMPLETED` | It finished and gave its reply. If its model could not answer, the reply is an error message. |
+| `FAILED` | An error stopped it before it could reply, such as a coding run that failed or a restart of JClaw. |
 | `KILLED` | You stopped it, or stopped the agent that was waiting for it. |
 | `TIMEOUT` | It did nothing for too long, or reached the total time limit. |
 
