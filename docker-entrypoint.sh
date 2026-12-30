@@ -102,9 +102,17 @@ fi
 # Keep only the two newest OOM heap dumps: each is up to -Xmx, and with
 # ExitOnOutOfMemoryError plus `restart: unless-stopped` an OOM that recurs
 # on every start would otherwise fill the disk. Names begin with the UTC
-# start time, so glob order is age order. Twin of prune_heap_dumps in jclaw.sh.
+# start time, so glob order is age order. A dump holds every key and password
+# JClaw had decrypted, and the main agent reads logs/, so one an earlier release
+# left there moves to data/, which no agent reads (JF-1767). Twin of
+# prune_heap_dumps in jclaw.sh.
 prune_heap_dumps() {
+    mkdir -p /app/data/heap-dumps || true
     set -- /app/logs/heap-oom-*.hprof
+    if [ -e "$1" ] && ! mv -f "$@" /app/data/heap-dumps/; then
+        echo "Warning: could not move the memory dumps in logs/ to data/heap-dumps/. They hold JClaw's passwords and keys: move or delete them." >&2
+    fi
+    set -- /app/data/heap-dumps/heap-oom-*.hprof
     [ -e "$1" ] || return 0
     while [ "$#" -gt 2 ]; do
         rm -f "$1"

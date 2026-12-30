@@ -15,6 +15,10 @@ Open [Logs](/logs) and set **Level** to **ERROR** first. Most problems show as o
 | Why did a tool fail? | Category `tool`, then search for the tool's name |
 | What did an agent change in JClaw? | Category `jclaw_api` |
 
+You can also ask the Main Agent what went wrong. It can read JClaw's log files, but not change them. What it reads goes to its model's provider.
+
+If JClaw runs out of memory, it saves a copy of its memory in `data/heap-dumps/`. That file can hold your passwords and keys, so no agent can read it. Don't share it.
+
 ## The Logs page {#logs}
 
 Three filters work together: **Category**, **Level** and **Search**. Search looks in the message text. The page updates every 5 seconds. Untick the box at the top right to hold it still.

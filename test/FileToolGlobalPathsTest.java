@@ -113,7 +113,7 @@ class FileToolGlobalPathsTest extends UnitTest {
 
     @Test
     void jclawsOwnFoldersStayClosedForReadingAndWritingThroughAnyPath() throws IOException {
-        for (var folder : List.of("data", "certs", "logs")) {
+        for (var folder : List.of("data", "certs")) {
             var dir = Play.applicationPath.toPath().resolve(folder);
             var created = !Files.isDirectory(dir);
             Files.createDirectories(dir);
@@ -122,10 +122,11 @@ class FileToolGlobalPathsTest extends UnitTest {
             Files.writeString(probe, "probe");
             var path = probe.toString();
             var refusal = """
-                    Error: '%s' is in one of JClaw's own folders (data, certs, logs or backups), which no agent tool reads or writes.
+                    Error: '%s' is in one of JClaw's own folders (data, certs, logs or backups). No agent tool changes any of them, \
+                    and the main agent may read only the logs and the backups.
 
-                    What to check: They hold JClaw's database, its keys and its logs. JClaw's own data is reached through the \
-                    jclaw_api tool; the backup folder alone can be read.""".formatted(path);
+                    What to check: data and certs hold JClaw's database and its keys. JClaw's own data is reached through the \
+                    jclaw_api tool.""".formatted(path);
             assertEquals(refusal, run(main, action("readFile", path, null)), folder);
             assertEquals(refusal, run(main, action("writeFile", path, "changed")), folder);
             var link = outside.resolve(folder + "-link.txt");
@@ -134,6 +135,23 @@ class FileToolGlobalPathsTest extends UnitTest {
                     run(main, action("readFile", link.toString(), null)), folder + " through a link");
             assertEquals("probe", Files.readString(probe), folder);
         }
+    }
+
+    /** JF-1767: the operator's ruling of 2026-12-30. */
+    @Test
+    void theLogsAreReadableButNotWritable() throws IOException {
+        var logs = Play.applicationPath.toPath().resolve("logs");
+        var created = !Files.isDirectory(logs);
+        Files.createDirectories(logs);
+        if (created) remember(logs);
+        var probe = remember(SandboxHiddenRoots.canonical(logs.resolve("jf1767-probe-" + UUID.randomUUID() + ".log")));
+        Files.writeString(probe, "a line");
+        var refusal = ToolErrorTemplates.render(ToolErrorTemplates.fsJclawFolder(probe.toString()));
+
+        assertEquals("a line", run(main, action("readFile", probe.toString(), null)));
+        assertEquals(refusal, run(main, action("writeFile", probe.toString(), "changed")));
+        assertEquals(refusal, run(main, action("appendFile", probe.toString(), "changed")));
+        assertEquals("a line", Files.readString(probe));
     }
 
     @Test

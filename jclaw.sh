@@ -3272,12 +3272,20 @@ check_stale_h2_lock_or_exit() {
     rm -f "$lock_file"
 }
 
-# Keep only the two newest OOM heap dumps in $1: each is up to -Xmx, and an
-# OOM that recurs after every restart would otherwise fill the disk. Names
-# begin with the UTC start time, so glob order is age order. Twin of the
-# function in docker-entrypoint.sh.
+# Keep only the two newest OOM heap dumps under $1/data/heap-dumps: each is up to
+# -Xmx, and an OOM that recurs after every restart would otherwise fill the disk.
+# Names begin with the UTC start time, so glob order is age order. A dump holds
+# every key and password JClaw had decrypted, and the main agent reads logs/, so
+# one an earlier release left there moves to data/, which no agent reads
+# (JF-1767). Twin of the function in docker-entrypoint.sh.
 prune_heap_dumps() {
-    set -- "$1"/heap-oom-*.hprof
+    local kept="$1/data/heap-dumps"
+    mkdir -p "$kept" || true
+    set -- "$1"/logs/heap-oom-*.hprof
+    if [ -e "$1" ] && ! mv -f "$@" "$kept/"; then
+        echo "Warning: could not move the memory dumps in logs/ to data/heap-dumps/. They hold JClaw's passwords and keys: move or delete them." >&2
+    fi
+    set -- "$kept"/heap-oom-*.hprof
     [ -e "$1" ] || return 0
     while [ "$#" -gt 2 ]; do
         rm -f "$1"
@@ -4301,7 +4309,7 @@ do_start_prod() {
         echo "==> Dist install detected (no app/, no frontend/) — skipping precompile + SPA build"
     fi
     mkdir -p "$SCRIPT_DIR/logs"
-    prune_heap_dumps "$SCRIPT_DIR/logs"
+    prune_heap_dumps "$SCRIPT_DIR"
 
     # JVM tuning for production. Rationale for each flag:
     #   - ZGC: sub-millisecond pause collector. Matters because SSE streams
@@ -4333,7 +4341,8 @@ do_start_prod() {
     #     The dump name carries the start time and the pid: the JVM never
     #     overwrites an existing dump, and in a container the pid repeats on
     #     every start (7 in the Docker image), so a name without the time left
-    #     every OOM after the first with none. HeapDumpPath expands only %p.
+    #     every OOM after the first with none. HeapDumpPath expands only %p,
+    #     and the JVM does not create its folder: prune_heap_dumps does.
     #   - ErrorFile: a JVM crash log goes to logs/ with the rest, not the cwd,
     #     named the same way.
     #   - MaxDirectMemorySize: caps Netty off-heap buffer allocation so a
@@ -4389,7 +4398,7 @@ do_start_prod() {
         # inherits it. Absolute breaks Windows, where the bundle runs under Git Bash against a
         # native java.exe: /c/Users/... is unresolvable, and -Xlog splits its spec on ':', so a
         # translated C:/... path fails the parser instead of fixing it.
-        "-XX:HeapDumpPath=logs/heap-oom-${started}-%p.hprof"
+        "-XX:HeapDumpPath=data/heap-dumps/heap-oom-${started}-%p.hprof"
         "-XX:+ExitOnOutOfMemoryError"
         "-XX:ErrorFile=logs/hs_err-${started}-%p.log"
         "-XX:MaxDirectMemorySize=256m"

@@ -108,7 +108,7 @@ public class FileSystemTools implements ToolRegistry.Tool {
                 'editLines' edits by 1-indexed inclusive line numbers when you already know which lines to change (e.g., after readFile). The file's native line endings (LF vs CRLF) and UTF-8 encoding are preserved. All operations validate before any are written. \
                 'applyPatch' applies a multi-file patch in OpenClaw/unified-diff format (*** Update File: / *** Add File: / *** Delete File: / *** Move to:). All files are validated before any are written. \
                 'listFiles' lists a directory. \
-                Paths are relative to the workspace. The main agent, when its operator allows global paths, may also give an absolute or ~/ path outside it, except into JClaw's own data, certs and logs folders and its program files, which it may only read. For rich document formats use the 'documents' tool — and for large rich documents, draft the markdown here via writeFile + appendFile, then call documents.renderDocument with the source path.""";
+                Paths are relative to the workspace. The main agent, when its operator allows global paths, may also give an absolute or ~/ path outside it, except into JClaw's own data and certs folders. It may read JClaw's logs and program files, not change them. For rich document formats use the 'documents' tool — and for large rich documents, draft the markdown here via writeFile + appendFile, then call documents.renderDocument with the source path.""";
     }
 
     @Override

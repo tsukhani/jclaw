@@ -292,10 +292,13 @@ class JavaBesideTheInstallTest extends UnitTest {
         for (var fence : FencedCommands.FENCES) {
             install(Kind.BUNDLE);
             Files.writeString(install.resolve("jclaw.sh"), "old\n");
-            // The Main Agent's commands may read the backups.
-            var hidden = FencedCommands.hiddenIn(install).stream().filter(folder -> !folder.endsWith("data/backups")).toList();
+            // The Main Agent's commands may read the backups and the logs, an MCP server's the backups.
+            var mayRead = fence == FencedCommands.Fence.MAIN ? List.of("data/backups", "logs") : List.of("data/backups");
+            var hidden = FencedCommands.hiddenIn(install).stream()
+                    .filter(folder -> mayRead.stream().noneMatch(folder::endsWith)).toList();
             assertEquals(Stream.of("data", "certs", "logs", "data/skill-kept", "workspace/.skill-staging",
-                    "workspace/.mcp-runner-files").map(install::resolve).toList(), hidden);
+                            "workspace/.mcp-runner-files").filter(folder -> !mayRead.contains(folder)).map(install::resolve)
+                    .toList(), hidden);
             for (var folder : hidden) Files.writeString(Files.createDirectories(folder).resolve("kept"), "a secret\n");
             var release = Files.createDirectories(install.resolve(".jclaw-upgrade/release.1/jclaw"));
             Files.writeString(release.resolve("jclaw.sh"), "new\n");

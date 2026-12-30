@@ -410,7 +410,8 @@ does (`LockedMountCheck`, below; JF-1491).
 **The Main Agent's shell is fenced from JClaw's own files (JF-325).** While `shell.sandbox` does not
 confine it, `main`'s `exec` and its copies run through `HarnessSandbox.wrapMainFence` (`Confinement.FENCE`):
 everything stays as it was except `HarnessSandbox.MainFence` and, on Linux, the folders of the services that run as
-JClaw's own user (below). The secret folders (`SandboxHiddenRoots.secretsButBackups()`) can be neither read nor written.
+JClaw's own user (below). The secret folders (`SandboxHiddenRoots.closedToMainAgent()`) can be neither read nor written.
+`logs/` is read-only (`MainFence.mainAgent`, JF-1767), so the agent can look into a failed start, restart or upgrade.
 The backup folder is read-only, because the operator's backup task uploads it: reopened inside a secret folder, and an entry
 of `MainFence.readOnly` elsewhere, which keeps it in place too (JF-1611, below). The program files (`Play.applicationPath`,
 `Play.frameworkPath` and `~/.gradle`, which a restart loads its jars from) are read-only, with the workspace root
@@ -425,6 +426,26 @@ from JClaw's memory what the fence hides on disk; any other JVM still attaches
 (`SandboxJvmAttachTest.theMainAgentsFencedShellCannotAttachToJclawsOwnJvm`). Another process's environment is not a
 route on macOS 27: `ps -E` prints none for a same-user process (measured).
 `ShellExecSandboxTest` pins both platform forms and probes the real one on the host.
+
+What the Main Agent may read of JClaw's own folders, each looked at for JF-1767 (the operator's ruling of 2026-12-30:
+read-only where it is safe, never `certs/` or `data/`). It changes none of them, and its file tool follows the same list:
+
+| Folder | Main Agent | Why |
+|---|---|---|
+| `conf/`, the program files, `docs/`, `skills/` | reads | No secret is in them. |
+| The backup folder | reads | The operator's backup task uploads it (JF-325). |
+| `logs/` | reads | What it is asked to explain is there, and `EventLogger` masks credentials. Lines from before the mask (2026-10-13) go with Log4j's 30-day archives. |
+| `certs/` | closed | The key every stored credential is encrypted under. |
+| `data/`: the database, `credential-encryption.json`, `whatsapp-cobalt/`, `skill-kept/` | closed | Credentials and channel sessions. |
+| `data/heap-dumps/` | closed | A memory dump holds every key and password JClaw had decrypted. The launch options write it here, never to `logs/`, and a start moves one an earlier release left there. |
+| `data/`: `jclaw-lucene/`, `voice-refs/`, `graph-eval/` | closed | The text of every chat, people's voices, and the held-out answers of an eval. |
+| `data/`: the model folders, `playwright-driver/`, the status files | closed | Nothing secret is in them, but nothing the agent was found to need either, so `data/` stays one rule. |
+| `.skill-staging/`, `.mcp-runner-files/` in the workspace root | closed | Credentials an update carries over, and an MCP server's own files. |
+
+`data/` is hidden whole, so a folder added to it later starts closed. The other fences keep `logs/` hidden: a stdio MCP
+server runs other people's code, a custom agent's customers may steer it, and a coding run was ruled out on JF-339. A
+guest's turn of main reaches neither route: it is offered no file tool, and its shell call is refused
+([trust](trust.md)). A `logs/` that is a link into a closed folder, or to a folder commands write, stays hidden.
 
 On Linux (JF-345) the fence shares `/tmp`, where HotSpot binds the socket whatever `java.io.tmpdir` says, and the PID
 namespace, which keeps `ps` and an attach to any other JVM, though Landlock's signal scope (JF-793, below) takes

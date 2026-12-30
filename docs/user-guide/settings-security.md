@@ -104,7 +104,7 @@ The sandbox limits which files and programs a command can reach. How strict it i
 | Commands of | What they can reach |
 |---|---|
 | **A custom agent** | Always the full sandbox. They write only in the agent's workspace, temporary folders and [folders you add](/guide#tools-folders). They cannot read the rest of your home folder. |
-| **The Main Agent, sandbox off** | Your files, as you can. They cannot open JClaw's data, certificates or logs, or change its code or, in Docker, system folders. They can read its database backups, but not change them. |
+| **The Main Agent, sandbox off** | Your files, as you can. They cannot open JClaw's data or certificates, or change its code or, in Docker, system folders. They can read its logs and database backups, but not change them. |
 | **The Main Agent, sandbox on** | They write only in its workspace and temporary folders. On a Mac they can still read your home folder, except secrets such as `~/.ssh` and `~/.aws`. On Linux your home folder looks empty. |
 
 A subagent gets the same limits as the agent it was copied from.

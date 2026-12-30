@@ -1070,7 +1070,7 @@ public final class HarnessSandbox {
      *                 and never writable
      * @param writable the agents' workspaces, writable inside the read-only checkout
      * @param hidden   JClaw's secret folders, neither readable nor writable:
-     *                 {@link SandboxHiddenRoots#secretsButBackups()}
+     *                 {@link SandboxHiddenRoots#secretsButBackups()}, without {@code logs/} for the Main Agent
      * @param readable paths inside a hidden one that stay readable, never writable: a backup folder kept there, which
      *                 the operator's backup task uploads (JF-325), and for a stdio MCP server the files the operator
      *                 lists for it (JF-396)
@@ -1122,6 +1122,24 @@ public final class HarnessSandbox {
             var fence = new MainFence(List.copyOf(readOnly), writable, hidden, reopened ? List.of(backups) : List.of(),
                     ProcessHandle.current().pid());
             return keepsSystem(RUNS_AS_ROOT, onLinux(), UpgradeService.isContainer()) ? fence.keepingSystem() : fence;
+        }
+
+        /**
+         * {@link #current} for the Main Agent's own commands and file tool, which read {@code logs/} and change nothing in it
+         * (the operator's ruling of 2026-12-30, JF-1767). A stdio MCP server runs other people's code, so its fence hides it.
+         * A {@code logs/} that leads into a folder still closed, or to one the fence cannot make read-only, stays hidden.
+         */
+        public static MainFence mainAgent(File workspaceRoot) {
+            var fence = current(workspaceRoot);
+            var closed = SandboxHiddenRoots.closedToMainAgent();
+            var logs = SandboxHiddenRoots.logs().stream().filter(p -> !beneathOrAt(p, closed)
+                    && !p.startsWith(fence.writable()) && !holdsWhatIsInUse(p, fence.readOnly(), fence.writable(), closed))
+                    .toList();
+            var readOnly = Stream.concat(fence.readOnly().stream(),
+                    logs.stream().filter(p -> !beneathOrAt(p, fence.readOnly()))).toList();
+            return new MainFence(readOnly, fence.writable(),
+                    fence.hidden().stream().filter(p -> !logs.contains(p)).toList(), fence.readable(), fence.jvmPid(),
+                    fence.launchServices(), fence.programs(), fence.ownFolders(), fence.openAsRoot());
         }
 
         /**
@@ -1540,7 +1558,7 @@ public final class HarnessSandbox {
 
         MainFence fence(File workspaceRoot) {
             return switch (this) {
-                case MAIN, MAIN_MAC_AUTOMATION -> MainFence.current(workspaceRoot);
+                case MAIN, MAIN_MAC_AUTOMATION -> MainFence.mainAgent(workspaceRoot);
                 case MCP_SERVER -> MainFence.current(workspaceRoot).withHidden(SandboxHiddenRoots.repository());
                 case CODING_RUN -> MainFence.codingRun(workspaceRoot);
             };

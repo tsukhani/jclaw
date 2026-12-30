@@ -5,6 +5,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.Play;
 import play.test.UnitTest;
 import services.ConfigService;
@@ -147,7 +149,7 @@ class LinkedOwnFoldersTest extends UnitTest {
                         List<Path> used) {
         static Seen now() {
             var workspaces = WorkspaceFiles.workspaceRoot().toFile();
-            return new Seen(MainFence.current(workspaces), MainFence.codingRun(workspaces),
+            return new Seen(MainFence.mainAgent(workspaces), MainFence.codingRun(workspaces),
                     MainFence.codingRun(workspaces, true), SandboxHiddenRoots.confined(),
                     HarnessSandbox.customAgentHiddenRoots(), HarnessSandbox.ownSecretFolders(),
                     List.of(WorkspaceFiles.workspaceRoot(), SkillLoader.globalSkillsPath(), KeptSkillFiles.root(),
@@ -394,6 +396,53 @@ class LinkedOwnFoldersTest extends UnitTest {
         }
     }
 
+    /** JF-1767: the Main Agent reads the logs. An MCP server, a coding run and a custom agent still do not. */
+    @Test
+    void theLogsOpenReadOnlyForTheMainAgentAlone() {
+        var workspaces = WorkspaceFiles.workspaceRoot().toFile();
+        var install = real(Own.INSTALL);
+        var logs = install.resolve("logs");
+
+        var main = MainFence.mainAgent(workspaces);
+
+        assertFalse(main.hidden().contains(logs));
+        assertTrue(main.hidden().containsAll(List.of(install.resolve("data"), install.resolve("certs"), real(Own.KEPT))));
+        assertTrue(main.readOnly().stream().anyMatch(logs::startsWith));
+        assertTrue(MainFence.current(workspaces).hidden().contains(logs), "what an MCP server's fence is made from");
+        assertTrue(MainFence.codingRun(workspaces).hidden().contains(logs));
+        assertTrue(HarnessSandbox.customAgentHiddenRoots().contains(logs));
+    }
+
+    @Test
+    void logsTheOperatorKeepsElsewhereAreReadOnlyThere() throws IOException {
+        var elsewhere = Files.createDirectory(root.resolve("logs-elsewhere"));
+        linkLogsTo(elsewhere);
+
+        var main = MainFence.mainAgent(WorkspaceFiles.workspaceRoot().toFile());
+
+        assertFalse(main.hidden().contains(elsewhere));
+        assertTrue(main.readOnly().contains(elsewhere));
+    }
+
+    /** The data folder, a folder in it, one a command may write, and one that holds JClaw's own. */
+    @ParameterizedTest
+    @ValueSource(strings = {"real/install/data", "real/install/data/logs", "real/workspaces/main", "."})
+    void logsThatLeadIntoAClosedFolderOrToOneInUseStayHidden(String place) throws IOException {
+        var target = Files.createDirectories(root.resolve(place).normalize());
+        linkLogsTo(target);
+
+        var main = MainFence.mainAgent(WorkspaceFiles.workspaceRoot().toFile());
+
+        assertTrue(main.hidden().contains(target));
+        assertFalse(main.readOnly().contains(target));
+    }
+
+    private void linkLogsTo(Path folder) throws IOException {
+        var logs = real(Own.INSTALL).resolve("logs");
+        Files.delete(logs);
+        Files.createSymbolicLink(logs, folder);
+    }
+
     @Test
     void aFolderNamedWithNoLinkOnTheWayIsUsedAsItIsWritten() {
         Play.configuration.setProperty(WORKSPACE_PATH_KEY, "workspace");
@@ -479,6 +528,41 @@ class LinkedOwnFoldersTest extends UnitTest {
         delete(link(own));
         Files.createSymbolicLink(link(own), real(own));
         Files.writeString(real(own).resolve("kept.txt"), "JClaw's own\n");
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void theMainAgentReadsTheLogsAndChangesNothingInThem() throws Exception {
+        assumeWorkingSandbox();
+        var install = real(Own.INSTALL);
+        var elsewhere = Files.createDirectory(root.resolve("logs-elsewhere"));
+        for (var logs : List.of(install.resolve("logs"), elsewhere)) {
+            if (logs.equals(elsewhere)) {
+                Files.delete(install.resolve("logs/application.log"));
+                linkLogsTo(elsewhere);
+            }
+            var log = Files.writeString(logs.resolve("application.log"), "a line\n");
+            var changes = """
+                    cat %1$s/application.log
+                    (echo changed > %1$s/application.log) 2>/dev/null
+                    rm -f %1$s/application.log 2>/dev/null
+                    mv %1$s/application.log %1$s/moved.log 2>/dev/null
+                    (echo forged > %1$s/system-events.json) 2>/dev/null
+                    mv %1$s %1$s.old 2>/dev/null
+                    true""".formatted(logs);
+
+            assertEquals("a line\nexit 0", fenced(Fence.MAIN, changes), logs + "");
+
+            assertEquals("a line\n", Files.readString(log));
+            try (var left = Files.list(logs)) {
+                assertEquals(List.of(log), left.toList());
+            }
+            for (var fence : List.of(Fence.MCP_SERVER, Fence.CODING_RUN)) {
+                assertEquals("unread\nexit 0", fenced(fence, "cat %s 2>/dev/null || echo unread".formatted(log)), fence + "");
+            }
+            assertEquals("unread\nexit 0", fenced(Fence.MAIN, "cat %s 2>/dev/null || echo unread"
+                    .formatted(install.resolve("data/notes.txt"))));
+        }
     }
 
     /** With the folder moved away, a link at its name would have JClaw take the folder that leads to for the backups. */

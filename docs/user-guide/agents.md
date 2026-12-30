@@ -132,7 +132,7 @@ The workspace is the agent's own folder. The **Workspace** panel lists everythin
 | Switch | What it allows |
 |---|---|
 | **Bypass allowlist** | Any shell command, not only those on the allowlist. Switch it on only if you accept that risk. |
-| **Allow global paths** | Commands can start in any folder, and the file tool can open files outside the workspace. JClaw's data, certificates and logs stay closed. Its program files are read-only, and in Docker so are system folders such as `/usr`. |
+| **Allow global paths** | Commands can start in any folder, and the file tool can open files outside the workspace. JClaw's data and certificates stay closed. Its logs and program files are read-only, and in Docker so are system folders such as `/usr`. |
 
 Neither switch loosens the sandbox.
 

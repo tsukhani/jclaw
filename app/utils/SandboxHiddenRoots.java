@@ -22,13 +22,16 @@ import java.util.stream.Stream;
  * state, where the H2 file keeps third-party credentials in plaintext, its lock file the key
  * a client must present to the {@code AUTO_SERVER} TCP port, {@code certs/.env} the instance
  * secret, and {@code logs/application.log} the {@code exec:} and {@code args:} lines written
- * before {@link SecretRedactor} masked them. {@code tools.HarnessSandbox} hides each one, then
- * reopens a write root or allowance that lies beneath it.
+ * before {@link SecretRedactor} masked them, which the Main Agent alone may read
+ * ({@link #closedToMainAgent}). {@code tools.HarnessSandbox} hides each one, then reopens a write
+ * root or allowance that lies beneath it.
  */
 public final class SandboxHiddenRoots {
 
     private static final List<String> STATE_DIRS = List.of("data", "certs", "conf", "logs");
-    private static final List<String> SECRET_STATE_DIRS = List.of("data", "certs", "logs");
+    private static final String LOGS_DIR = "logs";
+    private static final List<String> CLOSED_STATE_DIRS = List.of("data", "certs");
+    private static final List<String> SECRET_STATE_DIRS = List.of("data", "certs", LOGS_DIR);
     private static final List<String> REPOSITORY_DIRS = List.of(".git", ".claude");
     /** Where macOS mounts its data volume, most of whose folders it shows at the root too, the name Seatbelt goes by. */
     private static final Path MAC_DATA_VOLUME = Path.of("/System/Volumes/Data");
@@ -102,6 +105,16 @@ public final class SandboxHiddenRoots {
         return found(asNamed(SECRET_STATE_DIRS, List.of()));
     }
 
+    /** {@link #secretsButBackups()} without {@code logs/}: what the Main Agent may not read either (JF-1767). */
+    public static List<Path> closedToMainAgent() {
+        return found(asNamed(CLOSED_STATE_DIRS, List.of()));
+    }
+
+    /** {@code logs/}, in each place {@link #current()} takes it from. */
+    public static List<Path> logs() {
+        return found(stateAsNamed(List.of(LOGS_DIR)).toList());
+    }
+
     /**
      * Whether the operator names the backup folder by a path inside one of {@link #secretsButBackups}, by any name JClaw has
      * for that one and no link followed. A path from elsewhere may lead into one by a link a command made.
@@ -127,16 +140,19 @@ public final class SandboxHiddenRoots {
     }
 
     private static List<Path> asNamed(List<String> stateDirs, List<Path> backups) {
+        var workspaces = WorkspaceFiles.workspaceRootAsNamed().toAbsolutePath().normalize();
+        var inWorkspaces = Stream.of(WorkspaceFiles.skillStagingRoot(), WorkspaceFiles.mcpRunnerFilesRoot())
+                .map(dir -> workspaces.resolve(dir.getFileName()));
+        return Stream.of(stateAsNamed(stateDirs), backups.stream(), Stream.of(KeptSkillFiles.rootAsNamed()), inWorkspaces)
+                .flatMap(named -> named).toList();
+    }
+
+    private static Stream<Path> stateAsNamed(List<String> stateDirs) {
         var bases = new ArrayList<Path>();
         bases.add(Play.applicationPath.toPath());
         var cwd = System.getProperty("user.dir", "");
         if (!cwd.isBlank()) bases.add(Path.of(cwd));
-        var workspaces = WorkspaceFiles.workspaceRootAsNamed().toAbsolutePath().normalize();
-        var state = bases.stream().flatMap(base -> stateDirs.stream().map(base::resolve));
-        var inWorkspaces = Stream.of(WorkspaceFiles.skillStagingRoot(), WorkspaceFiles.mcpRunnerFilesRoot())
-                .map(dir -> workspaces.resolve(dir.getFileName()));
-        return Stream.of(state, backups.stream(), Stream.of(KeptSkillFiles.rootAsNamed()), inWorkspaces)
-                .flatMap(named -> named).toList();
+        return bases.stream().flatMap(base -> stateDirs.stream().map(base::resolve));
     }
 
     /**

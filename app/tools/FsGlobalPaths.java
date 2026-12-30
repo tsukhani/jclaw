@@ -20,10 +20,10 @@ import java.util.stream.Stream;
 
 /**
  * JF-394: an absolute or home-relative path the Main Agent's file tool takes while its {@code allowGlobalPaths} toggle
- * is on. It reaches what the Main Agent's shell reaches: everything but what {@link HarnessSandbox.MainFence} keeps
- * from it, JClaw's own folders hidden, its program files read-only and, where JClaw runs as root in a container, the system's
- * folders read-only too. A path inside its own workspace resolves as a
- * relative one, so every workspace rule stays.
+ * is on. It reaches what the Main Agent's shell reaches: everything but what
+ * {@link HarnessSandbox.MainFence#mainAgent} keeps from it, JClaw's own folders hidden, its logs and program files
+ * read-only and, where JClaw runs as root in a container, the system's folders read-only too. A path inside its own
+ * workspace resolves as a relative one, so every workspace rule stays.
  */
 final class FsGlobalPaths {
 
@@ -51,7 +51,7 @@ final class FsGlobalPaths {
     }
 
     static Resolution resolve(Agent agent, String path, boolean mutating) {
-        return resolve(agent, path, mutating, () -> HarnessSandbox.MainFence.current(WorkspaceFiles.workspaceRoot().toFile()));
+        return resolve(agent, path, mutating, () -> HarnessSandbox.MainFence.mainAgent(WorkspaceFiles.workspaceRoot().toFile()));
     }
 
     private static Resolution resolve(Agent agent, String path, boolean mutating,
@@ -86,7 +86,7 @@ final class FsGlobalPaths {
         }
         if (mutating && !target.startsWith(fence.writable()) && fence.readOnly().stream().anyMatch(target::startsWith)) {
             var program = Stream.concat(OwnFolders.program().stream(), Stream.ofNullable(JavaRuntimeService.besideInstall()))
-                    .anyMatch(target::startsWith);
+                    .anyMatch(target::startsWith) && SandboxHiddenRoots.logs().stream().noneMatch(target::startsWith);
             return Resolution.refused(program ? ToolErrorTemplates.fsProgramFiles(path)
                     : ToolErrorTemplates.fsJclawFolder(path));
         }
