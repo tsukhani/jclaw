@@ -46,16 +46,21 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
     private static final String MARKER = "HARNESS_SAW:";
     /** What {@link #KEEPS_STARTING} starts, told by its length from what any other test JVM starts. */
     private static final String SECONDS = "4794." + ProcessHandle.current().pid();
-    /** Speaks ACP, starts a program every few milliseconds once it has its task, and ends when its input does. */
+    /**
+     * Speaks ACP, starts a program every 5 ms once it has its task, and ends when its input does. Its 1,000 last past
+     * the idle limit below; with no end to them, a stop that hung took every file handle of the build host (JF-1769).
+     */
     private static final String KEEPS_STARTING = """
             import { spawn } from 'node:child_process'
             import readline from 'node:readline'
             const answers = { initialize: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
               'session/new': { sessionId: 's1' } }
+            let left = 1000
+            const start = () => { if (left-- > 0) spawn('sleep', [process.argv[2]], { stdio: 'ignore' }) }
             readline.createInterface({ input: process.stdin }).on('line', line => {
               const { id, method } = JSON.parse(line)
               if (answers[method]) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: answers[method] }) + '\\n')
-              if (method === 'session/prompt') setInterval(() => spawn('sleep', [process.argv[2]], { stdio: 'ignore' }), 5)
+              if (method === 'session/prompt') setInterval(start, 5)
             }).on('close', () => process.exit())
             """;
     private Path harness;

@@ -7,6 +7,7 @@ import org.jspecify.annotations.Nullable;
 import play.Logger;
 import play.Play;
 import utils.HttpFactories;
+import utils.ProcessTable;
 import utils.ProcessTree;
 
 import javax.crypto.Mac;
@@ -542,7 +543,7 @@ public final class LocalSidecarDaemon {
     }
 
     private List<ProcessHandle> orphanedSquatters() {
-        return ProcessHandle.allProcesses()
+        return ProcessTable.all().stream()
                 .filter(this::matchesThisSidecar)
                 .filter(LocalSidecarDaemon::hasNoLiveOwner)
                 .toList();

@@ -58,7 +58,7 @@ public final class ProcessTree {
         while (!found.isEmpty()) {
             pause.accept(found);
             paused.addAll(found);
-            found = root.descendants().filter(p -> !paused.contains(p)).toList();
+            found = ProcessTable.descendants(root).stream().filter(p -> !paused.contains(p)).toList();
         }
         return List.copyOf(paused);
     }

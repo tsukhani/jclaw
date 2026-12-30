@@ -47,7 +47,7 @@ class ProcessTreeTest extends UnitTest {
 
     @Test
     void whatAProgramThatIgnoresSigtermStartsDuringItsGraceIsKilledWithIt() throws Exception {
-        var program = started("trap '' TERM; echo ready; while :; do sleep 4793 & sleep 0.01; done");
+        var program = started("trap '' TERM; echo ready; i=0; while [ $i -lt 200 ]; do sleep 4793 & sleep 0.01; i=$((i+1)); done; wait");
         ProcessTree.terminate(program.toHandle(), Duration.ofMillis(200));
         assertEquals(128 + 9, program.waitFor(), "ended by SIGKILL");
         assertNoneLeft("4793");
