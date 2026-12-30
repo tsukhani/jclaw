@@ -1,8 +1,9 @@
 package tools;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * Pure parser for the OpenClaw patch envelope format:
@@ -108,9 +109,9 @@ public final class UnifiedPatchParser {
     private static int parseUpdateFile(String[] lines, int start, String headerTrimmed, List<FileOp> ops) {
         var path = headerTrimmed.substring(UPDATE_FILE_PREFIX.length()).strip();
         int i = start + 1;
-        Optional<String> newPath = Optional.empty();
+        String newPath = null;
         if (i < lines.length && lines[i].strip().startsWith(MOVE_TO_PREFIX)) {
-            newPath = Optional.of(lines[i].strip().substring(MOVE_TO_PREFIX.length()).strip());
+            newPath = lines[i].strip().substring(MOVE_TO_PREFIX.length()).strip();
             i++;
         }
         var collector = new ChunkCollector();
@@ -133,7 +134,7 @@ public final class UnifiedPatchParser {
     private static final class ChunkCollector {
         final List<PatchChunk> chunks = new ArrayList<>();
         List<PatchLine> currentLines = new ArrayList<>();
-        Optional<String> currentAnchor = Optional.empty();
+        @Nullable String currentAnchor;
         boolean inChunk;
 
         void feed(String chunkLine, int lineNo) {
@@ -141,7 +142,7 @@ public final class UnifiedPatchParser {
                 closeCurrent();
                 var anchorText = chunkLine.strip();
                 anchorText = anchorText.substring(2, anchorText.length() - 2).strip();
-                currentAnchor = anchorText.isEmpty() ? Optional.empty() : Optional.of(anchorText);
+                currentAnchor = anchorText.isEmpty() ? null : anchorText;
                 inChunk = true;
             } else if (chunkLine.startsWith("+")) {
                 ensureInChunk();
@@ -172,7 +173,7 @@ public final class UnifiedPatchParser {
             if (!inChunk) {
                 inChunk = true;
                 currentLines = new ArrayList<>();
-                currentAnchor = Optional.empty();
+                currentAnchor = null;
             }
         }
 
@@ -188,11 +189,11 @@ public final class UnifiedPatchParser {
     public sealed interface FileOp permits FileOp.Add, FileOp.Update, FileOp.Delete {
         String path();
         record Add(String path, String content) implements FileOp {}
-        record Update(String path, Optional<String> newPath, List<PatchChunk> chunks) implements FileOp {}
+        record Update(String path, @Nullable String newPath, List<PatchChunk> chunks) implements FileOp {}
         record Delete(String path) implements FileOp {}
     }
 
-    public record PatchChunk(Optional<String> anchor, List<PatchLine> lines) {}
+    public record PatchChunk(@Nullable String anchor, List<PatchLine> lines) {}
     public sealed interface PatchLine {
         String text();
         record ContextLine(String text) implements PatchLine {}

@@ -4,9 +4,6 @@ import tools.UnifiedPatchParser;
 import tools.UnifiedPatchParser.FileOp;
 import tools.UnifiedPatchParser.PatchParseException;
 
-import java.util.Optional;
-
-
 /**
  * Pure grammar coverage for {@link UnifiedPatchParser}: the OpenClaw patch envelope
  * (*** Begin Patch / *** Add File / *** Update File / *** Delete File / *** Move to /
@@ -48,10 +45,10 @@ class UnifiedPatchParserTest extends UnitTest {
         assertEquals(1, ops.size());
         var upd = assertInstanceOf(FileOp.Update.class, ops.getFirst());
         assertEquals("existing.md", upd.path());
-        assertTrue(upd.newPath().isEmpty());
+        assertNull(upd.newPath());
         assertEquals(1, upd.chunks().size());
         var chunk = upd.chunks().getFirst();
-        assertTrue(chunk.anchor().isEmpty());
+        assertNull(chunk.anchor());
         assertEquals(2, chunk.lines().size());
         var removed = assertInstanceOf(UnifiedPatchParser.PatchLine.RemoveLine.class, chunk.lines().getFirst());
         assertEquals("old line", removed.text());
@@ -76,9 +73,9 @@ class UnifiedPatchParserTest extends UnitTest {
                 """);
         var upd = assertInstanceOf(FileOp.Update.class, ops.getFirst());
         assertEquals(2, upd.chunks().size());
-        assertEquals(Optional.of("first anchor"), upd.chunks().getFirst().anchor());
+        assertEquals("first anchor", upd.chunks().getFirst().anchor());
         assertEquals(2, upd.chunks().getFirst().lines().size());
-        assertEquals(Optional.of("second anchor"), upd.chunks().get(1).anchor());
+        assertEquals("second anchor", upd.chunks().get(1).anchor());
         assertEquals(2, upd.chunks().get(1).lines().size());
     }
 
@@ -235,7 +232,7 @@ class UnifiedPatchParserTest extends UnitTest {
                 """);
         var upd = assertInstanceOf(FileOp.Update.class, ops.getFirst());
         assertEquals("old-name.md", upd.path());
-        assertEquals(Optional.of("new-name.md"), upd.newPath());
+        assertEquals("new-name.md", upd.newPath());
     }
 
     @Test
@@ -250,7 +247,7 @@ class UnifiedPatchParserTest extends UnitTest {
                 *** End Patch
                 """);
         var upd = assertInstanceOf(FileOp.Update.class, ops.getFirst());
-        assertTrue(upd.chunks().getFirst().anchor().isEmpty());
+        assertNull(upd.chunks().getFirst().anchor());
     }
 
     @Test

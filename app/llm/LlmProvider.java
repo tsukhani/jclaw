@@ -2087,12 +2087,13 @@ public abstract sealed class LlmProvider
         }
 
         if (reply.statusCode() >= 400 && reply.statusCode() < 500) {
-            var failure = site.classifying(reply.statusCode(), reply.body(), reply.retryAfterSeconds().orElse(null));
+            var failure = site.classifying(reply.statusCode(), reply.body(), reply.retryAfterSeconds());
             if (failure.remedy().clearsWithTime()) {
                 return new AttemptOutcome(null, new LlmException.RateLimited("HTTP %d from %s: %s%s".formatted(
                         reply.statusCode(), config.name(),
                         failure.remedy() == Remedy.IN_FLIGHT_BUDGET ? "its in-flight budget is full" : "rate limited",
-                        reply.retryAfterSeconds().map(" (retry-after %ds)"::formatted).orElse("")), null, failure));
+                        reply.retryAfterSeconds() == null ? "" : " (retry-after %ds)".formatted(reply.retryAfterSeconds())),
+                        null, failure));
             }
             var body = sanitizeErrorBody(reply.body(), config.apiKey());
             ReportedWindows.learn(failure);

@@ -19,7 +19,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * The {@code applyPatch} family for {@link FileSystemTools}: parse a multi-file unified-diff
@@ -116,19 +115,16 @@ final class FsPatchApplier {
                 return PatchResolution.err(ToolErrorTemplates.fsCredentials(op.path()));
             }
 
-            // Capture the Optional once so the isPresent check and the get share
-            // a single reference — addresses SonarQube S3655, which can't prove
-            // u.newPath() is referentially transparent across two calls.
-            var newPathOpt = (op instanceof FileOp.Update u) ? u.newPath() : Optional.<String>empty();
+            var newPath = op instanceof FileOp.Update u ? u.newPath() : null;
             Path moveTarget = null;
-            if (newPathOpt.isPresent()) {
-                var resolvedMove = FsPaths.resolvePath(agent, newPathOpt.orElseThrow(), true);
+            if (newPath != null) {
+                var resolvedMove = FsPaths.resolvePath(agent, newPath, true);
                 if (resolvedMove.error() != null) return PatchResolution.err(resolvedMove.resolvedError());
                 moveTarget = resolvedMove.resolvedTarget();
                 var moveGuard = FsPaths.checkBuiltInSkillReadOnly(agent, workspace, moveTarget);
                 if (moveGuard != null) return PatchResolution.err(moveGuard);
                 if (WorkspacePathGuard.isInSkillCredentials(workspace, moveTarget)) {
-                    return PatchResolution.err(ToolErrorTemplates.fsCredentials(newPathOpt.orElseThrow()));
+                    return PatchResolution.err(ToolErrorTemplates.fsCredentials(newPath));
                 }
             }
             resolved.add(new ResolvedOp(op, target, moveTarget));
@@ -258,7 +254,7 @@ final class FsPatchApplier {
         var writeResult = FsWriter.writeFile(moveTarget, plan.content());
         if (writeResult.failed()) {
             return "applying Update+Move '%s'→'%s' failed: %s"
-                    .formatted(upd.path(), upd.newPath().orElse(""), writeResult.resolvedError().whatBroke());
+                    .formatted(upd.path(), upd.newPath(), writeResult.resolvedError().whatBroke());
         }
         committed.add(new CommittedOp.Added(moveTarget));
         try {
@@ -267,7 +263,7 @@ final class FsPatchApplier {
             return null;
         } catch (IOException e) {
             return "applying Update+Move '%s'→'%s' failed: %s"
-                    .formatted(upd.path(), upd.newPath().orElse(""), e.getMessage());
+                    .formatted(upd.path(), upd.newPath(), e.getMessage());
         }
     }
 
@@ -334,10 +330,9 @@ final class FsPatchApplier {
                             .formatted(opIndex, path, chunkIndex)));
         }
 
-        var anchorOpt = chunk.anchor();
+        var anchor = chunk.anchor();
         int searchStart = 0;
-        if (anchorOpt.isPresent() && !anchorOpt.orElseThrow().isEmpty()) {
-            var anchor = anchorOpt.orElseThrow();
+        if (anchor != null && !anchor.isEmpty()) {
             var anchorIdx = working.indexOf(anchor);
             if (anchorIdx < 0) {
                 return EditResult.err(ToolErrorTemplates.fsPatchRejected(
@@ -355,7 +350,7 @@ final class FsPatchApplier {
                             .formatted(opIndex, path, chunkIndex)));
         }
         // For non-anchored chunks, require uniqueness to avoid accidental mis-apply.
-        if (anchorOpt.isEmpty()) {
+        if (anchor == null) {
             var second = working.indexOf(oldText, hit + oldText.length());
             if (second >= 0) {
                 return EditResult.err(ToolErrorTemplates.fsPatchRejected(

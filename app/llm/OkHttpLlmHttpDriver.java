@@ -52,7 +52,7 @@ final class OkHttpLlmHttpDriver {
     private static final MediaType JSON = MediaType.get(HttpKeys.APPLICATION_JSON);
 
     /** Single-shot HTTP response. */
-    record HttpReply(int statusCode, String body, Optional<Long> retryAfterSeconds) { }
+    record HttpReply(int statusCode, String body, @Nullable Long retryAfterSeconds) { }
 
     /**
      * The headers that authenticate one call, and the key among them that no error message may show: a provider error
@@ -89,7 +89,7 @@ final class OkHttpLlmHttpDriver {
         try (var resp = call.execute()) {
             // OkHttp 5 Response.body() is non-null (an empty body yields ""), so no null guard.
             var body = resp.body().string();
-            return new HttpReply(resp.code(), body, retryAfterOf(resp));
+            return new HttpReply(resp.code(), body, retryAfterOf(resp).orElse(null));
         }
     }
 
