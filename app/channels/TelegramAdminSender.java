@@ -23,10 +23,9 @@ import java.util.List;
 
 /**
  * Bot-management and non-text send primitives for a single bound Telegram bot
- * token (JCLAW-724, extracted from {@code TelegramSender}). Groups the
- * fire-and-log operations that manage the bot rather than deliver prose:
- * slash-command registration ({@link #setMyCommands}), the reaction / pin /
- * unpin / delete message-admin actions, webhook lifecycle
+ * token (JCLAW-724). Groups the fire-and-log operations that manage the bot
+ * rather than deliver prose: slash-command registration ({@link #setMyCommands}),
+ * the reaction / pin / unpin / delete message-admin actions, webhook lifecycle
  * ({@link #setWebhook}/{@link #deleteWebhook}), the topic-aware typing indicator
  * ({@link #sendTypingAction}), and native polls ({@link #sendPoll}). Every method
  * follows the same swallow-and-log contract — a failure is logged and mapped to

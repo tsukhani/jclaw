@@ -14,11 +14,9 @@ import java.util.stream.IntStream;
  * General filesystem-boundary guard: resolve a caller-supplied relative path
  * inside a "must stay inside" root and reject anything that would escape it.
  *
- * <p>Extracted from {@code services.AgentService} (JCLAW-703) because this is
- * cross-cutting filesystem security, not agent-domain logic — a GRASP Pure
- * Fabrication. Every fs sink that writes/reads/execs a caller-supplied path
- * (agent workspaces, upload staging, skill fetch/import, shell workdir) routes
- * through here so containment is enforced in exactly one place.
+ * <p>Every fs sink that writes/reads/execs a caller-supplied path (agent
+ * workspaces, upload staging, skill fetch/import, shell workdir) routes through
+ * here so containment is enforced in exactly one place.
  *
  * <p>Defends against four escape vectors:
  * <ul>

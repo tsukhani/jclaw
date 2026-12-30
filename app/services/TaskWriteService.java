@@ -15,13 +15,13 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 /**
- * JCLAW-676: pure create/update entity-mapping and the FK-cascade delete for
- * the Task write path, extracted from {@code ApiTasksController} so the write
- * actions ({@code create}, {@code update}, {@code delete}) stay thin. Only pure
+ * JCLAW-676: pure create/update entity-mapping and the FK-cascade delete for the
+ * Task write path, kept out of {@code ApiTasksController} so the write actions
+ * ({@code create}, {@code update}, {@code delete}) stay thin. Only pure
  * JSON→entity mapping and the cascade DELETE move here — every Result-throwing
  * validation guard (required-field 400s, duplicate-name 409, the invalid-schedule
- * and invalid-timezone 400s) stays in the controller so the halt boundary and
- * its ordering are preserved. Relies on the caller's ambient JPA transaction.
+ * and invalid-timezone 400s) stays in the controller so the halt boundary and its
+ * ordering are preserved. Relies on the caller's ambient JPA transaction.
  */
 public final class TaskWriteService {
 

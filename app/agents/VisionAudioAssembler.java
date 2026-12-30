@@ -37,9 +37,8 @@ import java.util.stream.IntStream;
 
 /**
  * Build-time assembly of a historical user turn into the OpenAI-style
- * {@link ChatMessage} shape, including the multipart content used for
- * images and audio (JCLAW-25 / JCLAW-132 / JCLAW-165). Extracted from
- * {@link AgentRunner} as part of JCLAW-299.
+ * {@link ChatMessage} shape, including the multipart content used for images
+ * and audio (JCLAW-25 / JCLAW-132 / JCLAW-165).
  *
  * <h2>Output shapes</h2>
  * Plain-text turns with no attachments emit the compact single-string

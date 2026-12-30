@@ -23,9 +23,9 @@ import java.util.Map;
 
 
 /**
- * JCLAW-677: all {@link SubagentRun} audit-row DB access for the spawn flow,
- * extracted from {@link SubagentSpawnTool}: the RUNNING insert, the terminal
- * updates (sync + async), and the lookups the run paths need.
+ * JCLAW-677: all {@link SubagentRun} audit-row DB access for the spawn flow:
+ * the RUNNING insert, the terminal updates (sync + async), and the lookups the
+ * run paths need.
  */
 final class SubagentRunStore {
 

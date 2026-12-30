@@ -13,9 +13,9 @@ import java.util.Map;
 
 /**
  * Normalizes a provider's model catalog into the one map shape the frontend and the
- * agent editor consume (JCLAW-999, moved out of {@code ModelDiscoveryService} so the
- * discovery strategies no longer reach back into the service that dispatches them).
- * Three parsers — OpenAI-compatible {@code /models}, LM Studio's native
+ * agent editor consume (JCLAW-999), apart from {@code ModelDiscoveryService} so the
+ * discovery strategies never reach back into the service that dispatches them. Three
+ * parsers — OpenAI-compatible {@code /models}, LM Studio's native
  * {@code /api/v0/models}, Ollama's {@code /api/show} — share the capability detectors,
  * the pricing inference and the {@link ModelInfo} projection, so every path emits the
  * full key set by construction. Pure functions over JSON; no I/O.

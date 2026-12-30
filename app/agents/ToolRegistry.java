@@ -669,18 +669,11 @@ public class ToolRegistry {
 
     /** The refusal {@link #executeRich} gives arguments that reach no tool, empty or not JSON; null when they parse. */
     private static @Nullable ToolResult argumentsRefusal(@Nullable String toolName, @Nullable String argsJson) {
-        // Defense-in-depth: validate the args JSON is parseable BEFORE invoking the
-        // tool. When the LLM hits its output-token budget mid-tool-call, the
-        // streaming accumulator emits a truncated arguments string (e.g. for
-        // writeDocument: "{\"action\":\"writeDocument\",\"path\":\"foo.docx\"" — no
-        // closing brace, no content field). The tool loops' truncation guards
-        // catch finish_reason="length"/"max_tokens", but some providers
-        // (notably OpenRouter's Bedrock route for Anthropic models) can end a
-        // stream without a clear finish_reason, letting the malformed call reach
-        // the tool. Gson then throws EOFException deep inside the tool and the LLM
-        // sees a cryptic "End of input at line 1 column N" error that doesn't
-        // teach it to retry with smaller content. Pre-validate here and return a
-        // message the LLM can actually act on.
+        // An LLM that hits its output budget mid-call sends truncated arguments JSON. The tool
+        // loops' guards catch finish_reason="length"/"max_tokens", but some providers (notably
+        // OpenRouter's Bedrock route for Anthropic models) end a stream without a clear
+        // finish_reason. Gson would then throw a cryptic EOFException deep inside the tool, which
+        // doesn't teach the model to retry with smaller content; this answer does.
         if (argsJson == null || argsJson.isEmpty()) {
             return ToolResult.refused(
                     "Error: Tool '%s' received empty arguments. The model's response was likely truncated before the tool call completed. Try breaking the task into smaller steps — for example, write large files in multiple smaller operations instead of one big call."
@@ -712,8 +705,7 @@ public class ToolRegistry {
      * Text-only view of {@link #executeRich}. There is no production caller — the live
      * dispatch path is {@link ParallelToolExecutor} via {@code executeRich} — but tests that
      * only assert on the model-visible text read better through this. It delegates so the
-     * guard chain has exactly one definition; the two variants previously duplicated it,
-     * error prose included.
+     * guard chain, error prose included, has exactly one definition.
      *
      * <p>Equivalent to the rich path for every registered tool: non-overriders inherit
      * {@link Tool#executeRich}'s default, which wraps {@code execute}, and every tool that
@@ -914,13 +906,11 @@ public class ToolRegistry {
      * Per-agent cache of disabled-tool names. AgentToolConfig's writers
      * ({@link controllers.ApiToolsController}, EvalCapture, SubagentChildBootstrap,
      * McpGrants' revokes) call {@link #invalidateDisabledToolsCache}. Every other caller
-     * is a read, and each streaming turn reads once, so caching here eliminates a
-     * DB round-trip per turn. Keyed by agent ID; values are unmodifiable to guard
-     * against callers accidentally mutating the cached set. JCLAW-203 moved from
-     * a hand-rolled ConcurrentHashMap to Caches.named — Hibernate L2 doesn't
-     * cover this path because the value is a derived projection (Set of disabled
-     * tool names) computed across multiple AgentToolConfig rows, not a single
-     * entity by ID.
+     * is a read, and each streaming turn reads once, so caching here eliminates a DB
+     * round-trip per turn. Keyed by agent ID; values are unmodifiable to guard against
+     * callers accidentally mutating the cached set. Hibernate L2 doesn't cover this path
+     * (JCLAW-203) because the value is a derived projection (Set of disabled tool names)
+     * computed across multiple AgentToolConfig rows, not a single entity by ID.
      */
     private static final Cache<Long, Set<String>> DISABLED_TOOLS_CACHE = Caches.named(
             "agent-disabled-tools",

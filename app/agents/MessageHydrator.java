@@ -23,10 +23,8 @@ import static utils.GsonHolder.GSON;
 
 /**
  * History → {@link ChatMessage} list hydration: walks the persisted
- * {@code Message} rows for a conversation, normalizes tool-call IDs,
- * and emits a system-prompt-prefixed {@code ChatMessage} list ready
- * for the LLM. Extracted from {@link AgentRunner} as part of
- * JCLAW-299.
+ * {@code Message} rows for a conversation, normalizes tool-call IDs, and emits
+ * a system-prompt-prefixed {@code ChatMessage} list ready for the LLM.
  *
  * <h2>What this class owns</h2>
  * <ul>
@@ -64,9 +62,7 @@ public final class MessageHydrator {
     /**
      * Result of {@link #buildMessages}: the hydrated {@link ChatMessage} list
      * plus the three attachment-bearer side-maps (audio / image / video) that
-     * the post-Tx capability rewrites re-target. Replaces the JCLAW-165 /
-     * JCLAW-224 out-parameter overloads — one call now returns everything the
-     * caller previously hand-assembled from mutable out-lists.
+     * the post-Tx capability rewrites re-target.
      */
     public record Hydration(
             List<ChatMessage> messages,

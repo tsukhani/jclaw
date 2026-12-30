@@ -6,9 +6,9 @@ import org.jspecify.annotations.Nullable;
 import services.ConfigService;
 
 /**
- * JCLAW-677: recursion caps for subagent
- * spawning, extracted from {@link SubagentSpawnTool}. Depth/breadth enforcement
- * reads the operator-editable limits off the facade's config keys.
+ * JCLAW-677: recursion caps for subagent spawning. Depth/breadth enforcement
+ * reads the operator-editable limits off {@link SubagentSpawnTool}'s config
+ * keys.
  */
 final class SubagentLimits {
 

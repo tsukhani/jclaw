@@ -21,17 +21,17 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Text-turn send path for a single bound Telegram bot token (JCLAW-724,
- * extracted from {@code TelegramSender}). Owns everything that turns agent prose
- * into delivered chat messages: the {@link Channel}-contract {@link #sendText}
- * entries, the reply/topic-aware {@link #sendTurn} planner dispatch, the native
- * quote reply ({@link #sendReplyWithQuote}), the low-level {@link #trySend} +
- * HTML-parse fallback + single scheduled retry, and the plain
- * {@link #editMessageText} used by the streaming-recovery job. File and album
- * segments encountered while dispatching a turn are handed to the injected
- * {@link TelegramMediaSender}, so this class stays focused on the text/turn
- * machinery. Reads its send policy from {@link TelegramSendPolicy} and its HTML
- * formatting from {@link TelegramMarkdownFormatter}.
+ * Text-turn send path for a single bound Telegram bot token (JCLAW-724). Owns
+ * everything that turns agent prose into delivered chat messages: the
+ * {@link Channel}-contract {@link #sendText} entries, the reply/topic-aware
+ * {@link #sendTurn} planner dispatch, the native quote reply
+ * ({@link #sendReplyWithQuote}), the low-level {@link #trySend} + HTML-parse
+ * fallback + single scheduled retry, and the plain {@link #editMessageText} used
+ * by the streaming-recovery job. File and album segments encountered while
+ * dispatching a turn are handed to the injected {@link TelegramMediaSender}, so
+ * this class stays focused on the text/turn machinery. Reads its send policy
+ * from {@link TelegramSendPolicy} and its HTML formatting from
+ * {@link TelegramMarkdownFormatter}.
  */
 final class TelegramMessageSender {
 

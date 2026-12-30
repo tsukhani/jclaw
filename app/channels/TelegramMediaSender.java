@@ -24,8 +24,8 @@ import java.util.stream.IntStream;
 
 /**
  * Native file-upload send path for a single bound Telegram bot token
- * (JCLAW-724, extracted from {@code TelegramSender}). Owns every multipart
- * upload — the {@code trySend{Photo,Document,Voice,Audio,Video}} family, the
+ * (JCLAW-724). Owns every multipart upload — the
+ * {@code trySend{Photo,Document,Voice,Audio,Video}} family, the
  * {@link #sendMediaGroup} album path, and the {@link Channel}-contract
  * {@link #sendPhoto}/{@link #sendDocument} — plus the shared upload tail
  * ({@link #uploadVia}) that times, records, and logs each upload. All uploads

@@ -27,8 +27,8 @@ import java.util.stream.Collectors;
  * parsing + notification gating, forwarded-message detection, and polling-error
  * classification.
  *
- * <p>JCLAW-831: extracted from {@code TelegramPollingRunner} so a webhook-only
- * deployment no longer depends on the POLLING class for this logic. Every member
+ * <p>JCLAW-831: kept out of {@code TelegramPollingRunner} so a webhook-only
+ * deployment does not depend on the POLLING class for this logic. Every member
  * is pure/stateless and static — no polling lifecycle state lives here.
  */
 public final class TelegramReactionNotifier {

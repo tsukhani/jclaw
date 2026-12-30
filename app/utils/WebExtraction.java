@@ -47,10 +47,9 @@ import java.util.Set;
  * SSRF-guarded fetch plus readable-content extraction, shared by {@code web_fetch}
  * and {@code web_scrape} (JCLAW-1082).
  *
- * <p>Extracted from {@code WebFetchTool} rather than duplicated: a crawl runs this
- * chain once per page, and two copies would drift on exactly the details that took
- * bug reports to get right — the manual redirect loop, the byte-bounded read, the
- * Readability-then-Jsoup fallback.
+ * <p>One copy, because a crawl runs this chain once per page, and two copies would
+ * drift on exactly the details that took bug reports to get right — the manual
+ * redirect loop, the byte-bounded read, the Readability-then-Jsoup fallback.
  *
  * <p>The OkHttp client is a parameter, not a static here. {@code WebFetchTool} owns
  * its guarded client as the seam its tests substitute, and passing it in keeps that

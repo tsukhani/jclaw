@@ -380,15 +380,9 @@ public class SystemPromptAssembler {
                                      float @Nullable [] queryEmbedding,
                                      @Nullable Conversation conversation,
                                      @Nullable TurnMemories turnMemories) {
-        // Loadtest agent: emit only the static behavioral sections (safety,
-        // execution bias, channel guidance) so cross-provider tokens-per-sec
-        // measurements aren't dragged down by prompt-prefill costs that
-        // depend on the operator's other agents' workspace state. Skips
-        // everything else this method would append — role, workspace files,
-        // skills, tool catalog, retrieval discipline, workspace-file-delivery
-        // convention, environment info, core memories, and memories. The
-        // breakdown path (settings UI introspection) sees the same minimal
-        // output, since it shares this method.
+        // Loadtest agent: only the static behavioral sections, so cross-provider tokens-per-sec
+        // measurements aren't dragged down by prefill that depends on the operator's workspace
+        // state. The settings breakdown shares this method and shows the same minimal output.
         if (LoadTestRunner.LOADTEST_AGENT_NAME.equals(agent.name)) {
             b.startSection("Safety");
             appendSafetySection(b.sb);
@@ -466,14 +460,9 @@ public class SystemPromptAssembler {
         if (!mcpCatalog.isEmpty()) {
             b.startSection("MCP Servers");
             b.sb.append("\n## MCP Servers\n");
-            // Keep this section content lean — the behavioral rule that
-            // MCP servers are NOT tools for the purposes of user-facing
-            // answers lives in the Execution Bias section below, where
-            // the model treats text as policy rather than as descriptive
-            // content it can quote back. Smaller models (e.g. nemotron-
-            // nano) will dutifully echo a paragraph that explains what
-            // MCP servers "are" if it lives in the section header; the
-            // shorter invocation-only blurb below stays narrowly scoped
+            // Keep this section lean: smaller models (e.g. nemotron-nano) echo a paragraph here that
+            // explains what MCP servers "are". The rule that they are NOT tools for user-facing
+            // answers lives in Execution Bias below, where the model reads text as policy.
             // to the practical "how to call" question.
             b.sb.append("To invoke an action: call `mcp_<server>` with no arguments to list the server's actions. A large server lists names and summaries only: call it with `{\"describe\": [\"<action>\", ...]}` for the input schemas of the actions you will use. Then call with `{\"tool\": \"<action>\", \"args\": {...}}` to execute one.");
             if (McpServerCatalog.anyOffersResources(mcpDisabled)) {

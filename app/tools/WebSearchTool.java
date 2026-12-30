@@ -359,10 +359,9 @@ public class WebSearchTool implements ToolRegistry.Tool {
          *  the response has no results. */
         List<SearchResult> parseResults(String responseJson);
 
-        /** Render the markdown text handed to the LLM. Default delegates to
-         *  the shared renderer so every provider produces the same shape the
-         *  pre-refactor callers saw. Felo overrides to prepend its
-         *  answer-summary prefix. */
+        /** Render the markdown text handed to the LLM. Default delegates to the
+         *  shared renderer so every provider produces the same shape. Felo
+         *  overrides to prepend its answer-summary prefix. */
         default String formatResults(String responseJson, List<SearchResult> parsed) {
             return renderMarkdown(parsed, displayName());
         }

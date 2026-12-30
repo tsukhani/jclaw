@@ -33,11 +33,9 @@ import java.util.stream.IntStream;
 import static utils.GsonHolder.GSON;
 
 /**
- * Three-tier scheduler for a batch of tool calls. Extracted from
- * {@link AgentRunner} as part of JCLAW-299; the class owns the
- * {@code JCLAW-80 + JCLAW-81} dispatch policy plus the {@code JCLAW-281}
- * MCP per-action log expansion, which are coupled by the per-call
- * dispatch path.
+ * Three-tier scheduler for a batch of tool calls. The class owns the
+ * {@code JCLAW-80 + JCLAW-81} dispatch policy plus the {@code JCLAW-281} MCP
+ * per-action log expansion, which are coupled by the per-call dispatch path.
  *
  * <h2>Scheduling model</h2>
  * <ul>

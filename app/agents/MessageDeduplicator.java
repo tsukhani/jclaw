@@ -9,7 +9,7 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
- * Image / link deduplication helpers extracted from {@link AgentRunner} (JCLAW-284).
+ * Image / link deduplication helpers (JCLAW-284).
  *
  * <p>Pure string transforms: given a list of collected image-markdown entries
  * scraped from tool results and the assistant's reply content, decide which

@@ -5,10 +5,10 @@ import slash.Commands;
 
 /**
  * JCLAW-370: pure, side-effect-free Telegram conversation-keying and
- * sender-attribution helpers. Extracted from {@link AgentRunner} (JCLAW-678);
- * {@code AgentRunner.telegramConversationPeerId} / {@code telegramSenderAttributed}
- * remain as public delegators for the channel callers. Public so the channel side
- * reads a key back with {@link #chatAddress} rather than a copy of its format.
+ * sender-attribution helpers. {@code AgentRunner.telegramConversationPeerId} /
+ * {@code telegramSenderAttributed} are public delegators for the channel callers.
+ * Public so the channel side reads a key back with {@link #chatAddress} rather than
+ * a copy of its format.
  */
 public final class TelegramMessageAddressing {
 

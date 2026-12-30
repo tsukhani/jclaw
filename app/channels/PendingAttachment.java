@@ -5,12 +5,11 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Inbound file attachment extracted from a Telegram Update before the actual
- * bytes are downloaded (JCLAW-136). The webhook handler returns the 200 fast;
- * a virtual thread then resolves each {@code telegramFileId} via the Bot API
+ * bytes are downloaded (JCLAW-136). The webhook handler returns the 200 fast; a
+ * virtual thread then resolves each {@code telegramFileId} via the Bot API
  * {@code getFile} call, streams the payload into workspace staging, and
- * produces an {@link services.AttachmentService.Input} the runner can feed
- * into the existing JCLAW-25 multimodal assembly path. Extracted from
- * {@code TelegramChannel} in JCLAW-151.
+ * produces an {@link services.AttachmentService.Input} the runner can feed into
+ * the existing JCLAW-25 multimodal assembly path.
  *
  * @param telegramFileId    opaque Telegram file id used with the Bot API
  *                          {@code getFile} call to resolve a download URL

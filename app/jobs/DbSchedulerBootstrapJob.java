@@ -170,63 +170,33 @@ public class DbSchedulerBootstrapJob extends ServingStartJob {
 
         SchedulerBuilder builder = Scheduler.create(datasource, jclawTask)
                 .pollingInterval(Duration.ofSeconds(2))
-                // Bound Scheduler.stop()'s internal wait BELOW ShutdownJob's
-                // 15s parallel-shutdown cap. Without this, stop() waits
-                // db-scheduler's 30s default, the ShutdownJob latch abandons
-                // the await (which does NOT kill the poll threads), Play dev
-                // reload swaps classloaders, and the orphaned scheduler polls
-                // the closed Hikari pool every 2s forever — the "HikariDataSource
-                // has been closed / Will keep running" ERROR spam (14k+
-                // occurrences in one dev morning). At 5s, stop() completes and
-                // the executor is force-terminated inside the shutdown window.
+                // Keep Scheduler.stop()'s internal wait BELOW ShutdownJob's 15s cap. At db-scheduler's
+                // 30s default the ShutdownJob latch abandons the await, which does NOT kill the poll
+                // threads, and after a Play dev reload the orphaned scheduler polls the closed Hikari
+                // pool every 2s forever (14k+ ERROR lines in one dev morning).
                 .shutdownMaxWait(Duration.ofSeconds(5))
-                // JCLAW-258: shorten heartbeat from db-scheduler's default to
-                // 30 s so a crash-interrupted fire surfaces faster. 30 s × 4
-                // missed = 120 s before db-scheduler declares an execution
-                // dead and hands it to TaskDeadExecutionHandler, which does
-                // not run a cut-off fire again (JF-355); LostTaskDetector flips the visible
-                // Task.status to LOST at the 60 s mark (2 missed heartbeats),
-                // so operator visibility consistently leads scheduler
-                // recovery by roughly 60 s. Floor of missedHeartbeatsLimit
-                // is 4 (SchedulerBuilder refuses less) — pinning to the floor (rather
-                // than 2 to mirror the visibility threshold) keeps the
-                // safety margin db-scheduler's authors mandate for the
-                // re-fire path.
+                // JCLAW-258: a 30 s heartbeat surfaces a crash-interrupted fire faster. After 4 missed
+                // (120 s) db-scheduler hands the execution to TaskDeadExecutionHandler, which does not
+                // run a cut-off fire again (JF-355); LostTaskDetector flips the visible Task.status to
+                // LOST at 60 s, so the operator sees it first. 4 is the floor SchedulerBuilder accepts
+                // for missedHeartbeatsLimit.
                 .heartbeatInterval(HEARTBEAT_INTERVAL)
                 .missedHeartbeatsLimit(MISSED_HEARTBEATS_LIMIT)
                 .executorService(Executors.newVirtualThreadPerTaskExecutor())
                 .enableImmediateExecution()
-                // db-scheduler's JdbcRunner inspects connection.getAutoCommit()
-                // to decide whether to commit. Play 1.x's Hibernate
-                // configuration sets autoCommit=false on its Hikari pool
-                // connections (because Hibernate manages JPA transactions).
-                // When db-scheduler grabs a connection from that pool, it
-                // sees autoCommit=false and — without this flag — assumes
-                // "the transaction is externally managed" and silently
-                // SKIPS the commit. The INSERT into scheduled_tasks runs
-                // but is then rolled back when Hikari recycles the
-                // connection, so client.scheduleIfNotExists() appears to succeed but
-                // no row lands. .commitWhenAutocommitDisabled(true) tells
-                // db-scheduler to always commit/rollback explicitly even
-                // when autoCommit is off — which is what we need since
-                // db-scheduler is the EXTERNAL caller from JPA's view.
+                // Play's Hikari pool hands out connections with autoCommit=false, because Hibernate manages
+                // the JPA transactions. Without this flag db-scheduler takes that to mean an externally
+                // managed transaction and silently SKIPS the commit: client.scheduleIfNotExists() appears
+                // to succeed, but its INSERT is rolled back when Hikari recycles the connection.
                 .commitWhenAutocommitDisabled(true);
 
-        // db-scheduler's AutodetectJdbcCustomization only switches on
-        // MSSQL/Postgres/Oracle/MariaDB/MySQL; H2 falls through to the
-        // default and a SILENCABLE warn fires each boot ("No
-        // database-specific jdbc-overrides applied..."). Our
-        // scheduled_tasks DDL uses TIMESTAMP WITH TIME ZONE (zone-aware),
-        // which DefaultJdbcCustomization(persistTimestampInUTC=false)
-        // handles correctly via setObject(OffsetDateTime). The warn's
-        // suggested .alwaysPersistTimestampInUTC() would actually be
-        // wrong here — that flips to a setTimestamp(..., UTC_Calendar)
-        // path intended for zone-less TIMESTAMP columns.
+        // db-scheduler's AutodetectJdbcCustomization knows no H2 and warns on each boot ("No
+        // database-specific jdbc-overrides applied..."). Our scheduled_tasks DDL uses TIMESTAMP WITH
+        // TIME ZONE, which DefaultJdbcCustomization(persistTimestampInUTC=false) handles correctly;
+        // the warning's suggested .alwaysPersistTimestampInUTC() is meant for zone-less columns.
         //
-        // We only wire the explicit customization on H2 so that an
-        // operator switching to Postgres via %prod.db.url still gets
-        // PostgreSqlJdbcCustomization, which provides the single-statement
-        // claim-and-fetch (UPDATE ... RETURNING with FOR UPDATE SKIP LOCKED).
+        // Only on H2, so an operator switching to Postgres via %prod.db.url still gets
+        // PostgreSqlJdbcCustomization with its single-statement claim-and-fetch.
         if (isH2(datasource)) {
             builder = builder.jdbcCustomization(new DefaultJdbcCustomization(false));
         }

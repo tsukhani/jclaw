@@ -655,16 +655,10 @@ public class ApiSubagentRunsController extends Controller {
         var ids = runs.stream().map(r -> r.id).filter(Objects::nonNull).toList();
         if (ids.isEmpty()) return Map.of();
 
-        // JCLAW-400: bound the SUBAGENT_SPAWN scan to this page's run-ids
-        // instead of fetching a 500-row category slice and discarding the
-        // rows that aren't on the page. The details payload renders the run
-        // id as a quoted string (`"run_id":"<id>"`, see
-        // EventLogger.subagentDetails), so one `details LIKE` per page run-id
-        // ANDed onto the category filter narrows the DB result to only the
-        // rows that can match. The run-id literals are numeric — they carry
-        // no LIKE wildcards or special chars — so the only `%` are our own
-        // anchoring ones, and the trailing quote in `"run_id":"<id>"` keeps
-        // id 5 from matching id 50.
+        // JCLAW-400: bound the SUBAGENT_SPAWN scan to this page's run ids, one `details LIKE` each.
+        // The payload renders the id as a quoted string (`"run_id":"<id>"`, see
+        // EventLogger.subagentDetails), so the trailing quote keeps id 5 from matching id 50, and
+        // numeric ids carry no LIKE wildcards.
         var likeClauses = new ArrayList<String>(ids.size());
         var params = new ArrayList<Object>(ids.size() + 1);
         params.add("SUBAGENT_SPAWN");

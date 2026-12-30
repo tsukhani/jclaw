@@ -14,11 +14,11 @@ import java.io.File;
 import java.util.List;
 
 /**
- * Per-token Telegram outbound engine (JCLAW-151 Phase C2, extracted from
- * {@code TelegramChannel}). Owns the per-instance state — the bound bot token,
- * the text + upload {@link TelegramClient}s, and the bot-sent-message-id cache —
- * and hands them, via a shared {@link TelegramSendContext}, to four cohesive
- * send collaborators it delegates to (JCLAW-724):
+ * Per-token Telegram outbound engine (JCLAW-151). Owns the per-instance state —
+ * the bound bot token, the text + upload {@link TelegramClient}s, and the
+ * bot-sent-message-id cache — and hands them, via a shared
+ * {@link TelegramSendContext}, to four cohesive send collaborators it delegates
+ * to (JCLAW-724):
  *
  * <ul>
  *   <li>{@link TelegramMessageSender} — plain-text turns, the reply/topic planner

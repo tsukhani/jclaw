@@ -24,9 +24,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * JCLAW-677: synchronous child dispatch and the timeout/cancel policy,
- * extracted from {@link SubagentSpawnTool}. Dispatches the child run to a
- * virtual thread and enforces the idle/ceiling budgets via {@link #awaitFuture}.
+ * JCLAW-677: synchronous child dispatch and the timeout/cancel policy.
+ * Dispatches the child run to a virtual thread and enforces the idle/ceiling
+ * budgets via {@link #awaitFuture}.
  */
 final class SubagentSyncRunner {
 

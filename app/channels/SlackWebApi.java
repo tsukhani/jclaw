@@ -200,8 +200,7 @@ public final class SlackWebApi {
     }
 
     /** Find a channel by case-insensitive name in one {@code conversations.list} page; null if not
-     *  present in this page. Extracted from {@link #lookupChannelByNameLive} to keep it under the
-     *  cognitive-complexity bound (Sonar S3776). */
+     *  present in this page. */
     private static @Nullable ChannelInfo matchByName(List<Conversation> channels, String name) {
         if (channels == null) return null;
         return channels.stream().filter(ch -> name.equalsIgnoreCase(ch.getName())).findFirst()

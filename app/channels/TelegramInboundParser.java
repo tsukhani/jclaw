@@ -33,13 +33,12 @@ import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 /**
- * Telegram inbound-update parsing, extracted from {@link TelegramChannel} in
- * JCLAW-151. Pure static functions: turn a Bot API {@link Update} (or raw
- * {@link JsonObject}) into an {@link InboundMessage} / {@link InboundCallback},
- * apply the inbound size gate ({@link #prepareInboundAttachments}),
- * and decide bot-addressed / wake-word gating. Holds no per-token state; the
- * one network touch (attachment download) is delegated back through
- * {@link TelegramChannel#forToken}.
+ * Telegram inbound-update parsing (JCLAW-151). Pure static functions: turn a
+ * Bot API {@link Update} (or raw {@link JsonObject}) into an
+ * {@link InboundMessage} / {@link InboundCallback}, apply the inbound size gate
+ * ({@link #prepareInboundAttachments}), and decide bot-addressed / wake-word
+ * gating. Holds no per-token state; the one network touch (attachment download)
+ * is delegated back through {@link TelegramChannel#forToken}.
  */
 public final class TelegramInboundParser {
 
@@ -200,8 +199,8 @@ public final class TelegramInboundParser {
 
         // JCLAW-366: stickers, location, and venue messages carry no text and
         // (for animated/video stickers, location, venue) no downloadable
-        // attachment, so they previously hit the empty-drop below. Surface
-        // each as a text context note so the turn is no longer discarded.
+        // attachment, so the empty-drop below would discard the turn. Surface
+        // each as a text context note.
         String note = inboundContextNote(msg);
         if (!note.isEmpty()) {
             text = text.isEmpty() ? note : text + "\n" + note;

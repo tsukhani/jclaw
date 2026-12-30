@@ -23,10 +23,10 @@ import java.util.UUID;
 import static utils.TikaHolder.TIKA;
 
 /**
- * The single, shared multipart-upload staging path (JCLAW-765). Extracted from
- * {@code ApiChatController} so the chat upload endpoint and the App→Agent invoke
- * endpoint enforce the <em>same</em> size/type limits and containment — one code
- * path, no second staging surface that could drift into a bypass.
+ * The single, shared multipart-upload staging path (JCLAW-765). The chat upload
+ * endpoint and the App→Agent invoke endpoint both go through it, so they enforce
+ * the <em>same</em> size/type limits and containment — one code path, no second
+ * staging surface that could drift into a bypass.
  *
  * <p>{@link #stage} validates the batch, sniffs each file's MIME with Tika
  * (authoritative over the browser Content-Type), picks the per-kind size cap from

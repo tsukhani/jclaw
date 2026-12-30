@@ -21,11 +21,9 @@ import java.util.stream.IntStream;
  * command prints to the terminal — into PNG files and rewrites the command
  * output to reference them as markdown image links.
  *
- * <p>Extracted from {@link ShellExecTool} (JCLAW-736): rendering half-block art
- * with Java2D is an image-processing concern independent of running a shell
- * command. {@code ShellExecTool} keeps only the streaming detector that decides
- * when a run has emitted enough block-art to short-circuit, delegating the
- * "is this a block-art line?" predicate ({@link #isBlockArtLine}) and the
+ * <p>{@link ShellExecTool} (JCLAW-736) keeps only the streaming detector that
+ * decides when a run has emitted enough block-art to short-circuit, delegating
+ * the "is this a block-art line?" predicate ({@link #isBlockArtLine}) and the
  * render ({@link #replaceTerminalImagesInOutput}) here.
  */
 public final class TerminalImageRenderer {

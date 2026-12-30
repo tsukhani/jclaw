@@ -30,10 +30,8 @@ import java.util.function.Function;
 /**
  * JCLAW-678: inbound-message orchestration for external channels — webhook
  * dispatch, binding-first Telegram dispatch (sync + streaming), and best-effort
- * outbound delivery back through the originating channel. Extracted from
- * {@link AgentRunner}; the {@code AgentRunner.process*} / {@code dispatchToChannel}
- * public/package delegators forward here so the channel and controller call sites
- * are unchanged.
+ * outbound delivery back through the originating channel. {@link AgentRunner}'s
+ * {@code process*} and {@code dispatchToChannel} methods forward here.
  */
 final class ChannelInboundDispatcher {
 

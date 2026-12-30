@@ -24,10 +24,9 @@ import org.jspecify.annotations.Nullable;
 /**
  * Shared flexmark AST walker for the channel markdown formatters (JCLAW-720):
  * {@link TelegramMarkdownFormatter} (Markdown → Telegram-safe HTML) and
- * {@link SlackMarkdownFormatter} (Markdown → Slack mrkdwn). Both previously carried
- * their own copy of the same recursive descent — iterate a node's children,
- * dispatch each on its flexmark type — differing only in the per-node syntax they
- * emit.
+ * {@link SlackMarkdownFormatter} (Markdown → Slack mrkdwn). Both make the same
+ * recursive descent — iterate a node's children, dispatch each on its flexmark type
+ * — and differ only in the per-node syntax they emit.
  *
  * <p>This type owns the walk exactly once: {@link #emitChildren} recurses and
  * {@link #emit} dispatches on node type to the abstract emit hooks a subclass

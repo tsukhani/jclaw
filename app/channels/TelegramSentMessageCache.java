@@ -6,7 +6,7 @@ import java.util.Map;
 
 /**
  * Bounded, thread-safe cache of the message ids this bot sent, keyed by chat
- * (JCLAW-383; extracted from {@code TelegramSender} in JCLAW-702).
+ * (JCLAW-383).
  *
  * <p>To make {@code telegram.reactions.notify=own} work in groups (where the
  * reacted message's author is NOT carried on the {@code message_reaction}

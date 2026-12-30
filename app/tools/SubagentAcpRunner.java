@@ -58,11 +58,11 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * JCLAW-677 / JCLAW-499: external-harness ({@code runtime=acp}) integration,
- * extracted from {@link SubagentSpawnTool}. Runtime validation, the per-run
- * harness command registry, channel-approval gating, workdir resolution, and the
- * batch / streaming / rpc launch + line-parse machinery. The native
- * {@link AgentRunner} path also flows through {@link #executeChildRun}.
+ * JCLAW-677 / JCLAW-499: external-harness ({@code runtime=acp}) integration.
+ * Runtime validation, the per-run harness command registry, channel-approval
+ * gating, workdir resolution, and the batch / streaming / rpc launch +
+ * line-parse machinery. The native {@link AgentRunner} path also flows through
+ * {@link #executeChildRun}.
  */
 final class SubagentAcpRunner {
 

@@ -39,12 +39,12 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * JCLAW-678: the streaming execution engine extracted from {@link AgentRunner}.
- * Owns the {@code agent-stream} virtual thread, the prologue/queue phase, the
- * streaming LLM call loop (round-1 retry + audio-format fallback, tool-call
- * continuation, truncation handling, usage reporting), and the terminal-callback
- * trace wrapper. {@link AgentRunner#runStreaming} is a thin delegator into
- * {@link #runStreaming}; the public {@link AgentRunner.StreamingCallbacks},
+ * JCLAW-678: {@link AgentRunner}'s streaming execution engine. Owns the
+ * {@code agent-stream} virtual thread, the prologue/queue phase, the streaming LLM
+ * call loop (round-1 retry + audio-format fallback, tool-call continuation,
+ * truncation handling, usage reporting), and the terminal-callback trace wrapper.
+ * {@link AgentRunner#runStreaming} is a thin delegator into {@link #runStreaming};
+ * the public {@link AgentRunner.StreamingCallbacks},
  * {@link AgentRunner.ToolCallEvent}, and {@link AgentRunner.RunResult} records stay
  * declared on {@link AgentRunner}.
  */

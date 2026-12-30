@@ -197,17 +197,10 @@ public final class TelegramPollingRunner {
                 .<Runnable>map(target -> () -> registerInternal(target, now)).toList();
         VirtualThreads.runAll("telegram-register", toStart);
 
-        // No app.start() here — and there must not be one. JCLAW-431:
-        // telegrambots 9.5.0 constructs TelegramBotsLongPollingApplication with
-        // isAppRunning=true (the ctor does `new AtomicBoolean(true)`), so the app
-        // is "running" from construction and registerBot auto-starts each
-        // session's poller on registration. app.start() can therefore ONLY throw
-        // "App is already running" — it never has anything to start — which
-        // logged a spurious ERROR on every binding add/delete/rotation. We
-        // deliberately leave the app instance in place
-        // when the registration set drops to zero so a later reconcile reuses the
-        // dispatcher without recreating threads; the next register's session
-        // auto-starts the same way.
+        // No app.start() here, and there must not be one (JCLAW-431): telegrambots 9.5.0 constructs
+        // the app already running and registerBot auto-starts each session's poller, so start() can
+        // only throw "App is already running". The app also stays in place when the registration
+        // set drops to zero, so a later reconcile reuses the dispatcher without recreating threads.
     }
 
     /**

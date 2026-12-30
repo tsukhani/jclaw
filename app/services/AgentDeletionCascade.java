@@ -35,11 +35,10 @@ import java.util.Set;
 import java.util.stream.Gatherers;
 
 /**
- * Deletion-cascade collaborator for agents (JCLAW-728), extracted from {@link AgentService#delete}.
- * The DB-level {@code ON DELETE CASCADE} (JCLAW-542) removes every FK-linked child when the root
- * Agent row goes, but what lives outside the FK graph needs an explicit sweep over the sub-agent
- * subtree. This class owns that out-of-band teardown, listed on {@link #delete}, then triggers the
- * single cascading root delete.
+ * Deletion-cascade collaborator for agents (JCLAW-728). The DB-level {@code ON DELETE CASCADE}
+ * (JCLAW-542) removes every FK-linked child when the root Agent row goes, but what lives outside
+ * the FK graph needs an explicit sweep over the sub-agent subtree. This class owns that out-of-band
+ * teardown, listed on {@link #delete}, then triggers the single cascading root delete.
  *
  * <p>Coordinates with the FK/cascade design (JCLAW-540): introduces <b>no new DB-level cascades</b>.
  * It only reaches the stores the DB cascade structurally cannot (external index, string-keyed config,

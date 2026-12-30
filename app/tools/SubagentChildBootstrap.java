@@ -28,9 +28,8 @@ import java.util.function.Supplier;
 
 /**
  * JCLAW-677: materialize the child {@link Agent} + child {@link Conversation}
- * and reconcile the tool/MCP grants for a spawn, extracted from
- * {@link SubagentSpawnTool}. Also owns the inherit-mode parent-context summary
- * pre-step and the session model resolution.
+ * and reconcile the tool/MCP grants for a spawn. Also owns the inherit-mode
+ * parent-context summary pre-step and the session model resolution.
  */
 final class SubagentChildBootstrap {
 
@@ -284,17 +283,11 @@ final class SubagentChildBootstrap {
         if (inlineMode && parentConv != null) {
             return parentConv;
         }
-        // JCLAW-327 AC-5: the child Conversation inherits the parent's
-        // channelType + peerId. Two reasons. (a) The new {@link MessageTool}
-        // infers its default delivery channel + target from the calling
-        // agent's active Conversation; without inheritance, a subagent
-        // spawned inside a Telegram thread would default to
-        // channelType="subagent" and have nowhere to push progress
-        // updates. (b) The /conversations + /subagents UIs filter by
-        // {@code parentConversation IS NULL}, so subagent children stay
-        // hidden from the main listings regardless of channelType — no UI
-        // regression. {@code SUBAGENT_CHANNEL} is the EventLogger category,
-        // and a task-started child's channel when its fire has no origin.
+        // JCLAW-327 AC-5: the child Conversation inherits the parent's channelType + peerId, since
+        // {@link MessageTool} infers its default delivery channel + target from the calling agent's
+        // active Conversation and SUBAGENT_CHANNEL has nowhere to push progress updates. The
+        // /conversations + /subagents UIs filter by {@code parentConversation IS NULL}, so the
+        // children stay hidden whatever their channelType.
         // A task-started child has no chat to take a channel from, so it takes the fire's origin
         // and DangerousActionGate judges its tool calls as it judges the fire's, bar the owner-only tools,
         // which follow this chat (ownerReadsAlone).

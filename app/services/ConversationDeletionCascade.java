@@ -11,11 +11,10 @@ import java.util.List;
 import java.util.stream.Gatherers;
 
 /**
- * Deletion-cascade collaborator for conversations, extracted from
- * {@link ConversationService#deleteByIds} (JCLAW-829) and mirroring the
- * established {@link AgentDeletionCascade} pattern. A Conversation delete
- * carries {@code ON DELETE CASCADE} for its FK-linked children (JCLAW-542), but
- * five things live outside the FK graph and need an explicit sweep over the
+ * Deletion-cascade collaborator for conversations (JCLAW-829), as
+ * {@link AgentDeletionCascade} is for agents. A Conversation delete carries
+ * {@code ON DELETE CASCADE} for its FK-linked children (JCLAW-542), but five
+ * things live outside the FK graph and need an explicit sweep over the
  * subagent-child subtree before the root rows go:
  * <ul>
  *   <li>the on-disk attachment bytes under {@code workspace/{agent}/attachments/{conversationId}/}, and the images

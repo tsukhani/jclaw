@@ -6,10 +6,10 @@ import services.DeliverySpec;
 import services.Tx;
 
 /**
- * JCLAW-726: the task-listing concern lifted out of {@link TaskTool} — the two
- * agent-facing "show me what's configured" renders. Both are agent-scoped (one
- * agent must not see another's schedule), a guest's turn of main sees only its own
- * chat's tasks (JF-1066), and both produce the plain-text summaries the LLM reads back.
+ * JCLAW-726: {@link TaskTool}'s task listing — the two agent-facing "show me what's
+ * configured" renders. Both are agent-scoped (one agent must not see another's
+ * schedule), a guest's turn of main sees only its own chat's tasks (JF-1066), and both
+ * produce the plain-text summaries the LLM reads back.
  */
 final class TaskListRenderer {
 

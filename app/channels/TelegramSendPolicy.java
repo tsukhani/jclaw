@@ -9,13 +9,12 @@ import services.ConfigService;
 
 /**
  * Config- and binding-driven send-policy resolver for the Telegram outbound
- * path (JCLAW-702, extracted from {@code TelegramSender}). Answers the "how
- * should this send behave?" questions — reply-targeting mode, link-preview
- * suppression, forum-topic stripping, and the HTML-parse-error retry gate —
- * so {@link TelegramSender} can stay a focused send engine. Pure policy: no
- * per-instance state, no I/O; every method reads the Config DB
- * (and, for the effective mode, the per-binding override) and returns a
- * decision.
+ * path (JCLAW-702). Answers the "how should this send behave?" questions —
+ * reply-targeting mode, link-preview suppression, forum-topic stripping, and
+ * the HTML-parse-error retry gate — so {@link TelegramSender} can stay a
+ * focused send engine. Pure policy: no per-instance state, no I/O; every method
+ * reads the Config DB (and, for the effective mode, the per-binding override)
+ * and returns a decision.
  */
 final class TelegramSendPolicy {
 

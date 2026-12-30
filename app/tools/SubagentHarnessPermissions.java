@@ -19,10 +19,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * JCLAW-677 / JCLAW-665: rpc-mode permission arbitration for an external
- * harness, extracted from {@link SubagentSpawnTool}. Detects a permission-request
- * frame in a streamed harness event, routes it through the operator approval
- * gate, and writes the approve/deny decision back to the harness on stdin.
+ * JCLAW-677 / JCLAW-665: rpc-mode permission arbitration for an external harness.
+ * Detects a permission-request frame in a streamed harness event, routes it
+ * through the operator approval gate, and writes the approve/deny decision back
+ * to the harness on stdin.
  */
 final class SubagentHarnessPermissions {
 

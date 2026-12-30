@@ -15,12 +15,11 @@ import java.util.function.Supplier;
  * the first probe lands, exposes the current value, and offers a test seam to
  * force a result without invoking the underlying probe.
  *
- * <p>Extracted from the per-engine probe classes ({@link OllamaLocalProbe},
+ * <p>Shared by the per-engine probe classes ({@link OllamaLocalProbe},
  * {@link LmStudioProbe}, {@link services.transcription.FfmpegProbe},
- * {@link services.UvProbe}), which all wrapped their own typed
- * result record in this identical holder scaffolding. Each probe keeps its own
- * public {@code ProbeResult} record and static facade; only the caching
- * mechanism is shared here.
+ * {@link services.UvProbe}). Each probe keeps its own public
+ * {@code ProbeResult} record and static facade; only the caching mechanism is
+ * shared here.
  *
  * @param <T> the probe's result type
  */

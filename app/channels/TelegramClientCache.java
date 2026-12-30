@@ -6,13 +6,13 @@ import org.telegram.telegrambots.meta.TelegramUrl;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Per-bot-token registry of {@link TelegramChannel} instances (JCLAW-151,
- * extracted from {@code TelegramChannel}). Post-JCLAW-89 each operator-managed
- * bot token has its own {@link TelegramChannel} so send paths carry the correct
- * token without a global "current bot" lookup; {@code OkHttpTelegramClient} owns
- * a dispatcher thread pool, so one instance per token is reused across that
- * token's lifetime. Instances are created on demand via {@link #forToken} and
- * evicted via {@link #evictToken} when the polling runner unregisters a binding.
+ * Per-bot-token registry of {@link TelegramChannel} instances (JCLAW-151). Each
+ * operator-managed bot token has its own {@link TelegramChannel} so send paths
+ * carry the correct token without a global "current bot" lookup;
+ * {@code OkHttpTelegramClient} owns a dispatcher thread pool, so one instance
+ * per token is reused across that token's lifetime. Instances are created on
+ * demand via {@link #forToken} and evicted via {@link #evictToken} when the
+ * polling runner unregisters a binding.
  */
 public final class TelegramClientCache {
 

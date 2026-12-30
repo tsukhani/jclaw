@@ -17,10 +17,10 @@ import java.util.concurrent.TimeUnit;
 /**
  * Shared inbound-media staging for the channel file downloaders (JCLAW-719):
  * {@link SlackFileDownloader}, {@link TelegramFileDownloader}, and
- * {@link WhatsAppMediaDownloader}. Each previously carried its own copy of the same
- * download policy — the 20 MiB size cap, the SSRF-hardened OkHttp client, the stream
+ * {@link WhatsAppMediaDownloader}. All three share one download policy — the 20 MiB
+ * size cap, the SSRF-hardened OkHttp client, the stream
  * a-200-body-into-a-staged-temp-file transfer, and the best-effort cleanup — so a
- * tightening of the SSRF stance had to be made in three places or it drifted.
+ * tightening of the SSRF stance reaches every channel.
  *
  * <p>This type single-sources that policy: {@link #MAX_FILE_BYTES}, the
  * {@link #newSsrfClient() SSRF client recipe}, {@link #DOWNLOAD_TIMEOUT}, the

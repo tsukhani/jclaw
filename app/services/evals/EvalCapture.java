@@ -122,14 +122,10 @@ public final class EvalCapture {
         var main = Agent.findByName(Agent.MAIN_AGENT_NAME);
         if (main == null) return null;
 
-        // JCLAW-906: the agent must be COMMITTED before it is returned, not merely
-        // saved into the caller's transaction. calibrate() writes the tool grants on
-        // its own committed transaction (see commitInFreshTx), and that thread cannot
-        // see an uncommitted row — the AgentToolConfig insert then violates its
-        // foreign key, the whole request rolls back, and the agent this method
-        // claimed to provision does not exist. Which made "auto-provisioned on first
-        // capture" false in every doc that promised it, and made the failure
-        // self-perpetuating: every retry took the same path.
+        // JCLAW-906: the agent must be COMMITTED before it is returned, not merely saved into the
+        // caller's transaction. calibrate() writes the tool grants on its own committed transaction
+        // (see commitInFreshTx), which cannot see an uncommitted row, so the AgentToolConfig insert
+        // would violate its foreign key and roll the whole request back, on every retry too.
         //
         // Read main's fields on this thread; it belongs to the caller's persistence
         // context and must not be touched from the provisioning thread.

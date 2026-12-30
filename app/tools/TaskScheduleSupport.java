@@ -7,9 +7,9 @@ import services.TimezoneResolver;
 import utils.AppClock;
 
 /**
- * JCLAW-726: the schedule-parsing concern lifted out of {@link TaskTool} —
- * turning the LLM's {@code schedule} shorthand + optional {@code timezone}
- * into a {@link ScheduleShorthandParser.ScheduleSpec}, copying that spec onto a
+ * JCLAW-726: {@link TaskTool}'s schedule parsing — turning the LLM's
+ * {@code schedule} shorthand + optional {@code timezone} into a
+ * {@link ScheduleShorthandParser.ScheduleSpec}, copying that spec onto a
  * {@link Task}, and formatting a scheduled fire instant for the agent-facing
  * response. Pure functions over their arguments; no JSON / arg-accessor
  * coupling (the caller extracts the raw strings).

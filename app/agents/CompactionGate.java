@@ -30,14 +30,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
- * JCLAW-38 / JCLAW-268 compaction trigger. Extracted from
- * {@link AgentRunner} as part of JCLAW-299. {@link #maybeCompactAndRebuild} runs between the prep Tx and the LLM
+ * JCLAW-38 / JCLAW-268 compaction trigger. {@link #maybeCompactAndRebuild} runs between the prep Tx and the LLM
  * call, deciding whether the conversation's rows since its floor have passed the history limit, or the assembled
  * message list has reached the token trigger or crossed the per-model window budget. A request the model's window
  * still takes goes as it is, and {@link SessionCompactor#compact} runs on the turn's own request on another thread,
  * storing the summary for the next turn; only a request the window does not take waits, compacting inline and
- * re-hydrating the message list with the stored summary injected (JF-367). {@link #afterReply} starts the same
- * work after a reply whose next turn comes near the trigger, so that turn usually finds its summary stored.
+ * re-hydrating the message list with the stored summary injected (JF-367). {@link #afterReply} starts the same work
+ * after a reply whose next turn comes near the trigger, so that turn usually finds its summary stored.
  *
  * <p>A conversation runs one compaction at a time: the background start skips one that is running, the inline path
  * and {@code /compact} wait for it ({@link #runExclusive}). The summarizer call MUST run outside any JPA

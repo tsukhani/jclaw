@@ -27,10 +27,9 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
- * Token-estimation and context-window arithmetic for the agent loop.
- * Extracted from {@link AgentRunner} as part of JCLAW-299; the cluster
- * here is provider-facing token measurement plus the JCLAW-291 reservation
- * policy that keeps the assistant reply from collapsing into
+ * Token-estimation and context-window arithmetic for the agent loop. The
+ * cluster here is provider-facing token measurement plus the JCLAW-291
+ * reservation policy that keeps the assistant reply from collapsing into
  * {@code finish_reason=length}.
  *
  * <h2>Token measurement</h2>

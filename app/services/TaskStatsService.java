@@ -13,7 +13,7 @@ import java.util.function.Consumer;
 
 /**
  * JCLAW-676: dashboard-KPI read aggregates and the stats-reset delete for the
- * Tasks surface, extracted from {@code ApiTasksController} so the controller
+ * Tasks surface, kept out of {@code ApiTasksController} so the controller
  * actions ({@code stats}, {@code resetStats}) stay thin parse-delegate-render.
  *
  * <p>Every method relies on the caller's ambient JPA transaction — no

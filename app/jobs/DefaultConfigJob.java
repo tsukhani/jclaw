@@ -306,18 +306,9 @@ public class DefaultConfigJob extends Job<Void> {
         seedIfAbsent("shell.maxTimeoutSeconds", "600");
         seedIfAbsent("shell.maxOutputBytes", "102400");
 
-        // Web search providers — independent engines, first enabled + keyed one is used.
-        // All config lives in the Config DB (editable via Settings UI), not application.conf.
-        // See WebSearchTool.SearchProvider for the read paths that consume these values.
-        //
-        // First-run defaults: every provider is seeded `enabled=false` because each
-        // requires an operator-supplied API key (or, for Ollama, an account/key bound
-        // to the same endpoint as the chat provider). Ordering by priority is
-        // Ollama → Exa → Perplexity → Brave → Tavily → Felo, matching the seed
-        // block below; the operator enables the ones they have keys for via the
-        // Settings UI, and the first enabled+keyed provider in priority order wins.
-        // seedIfAbsent only writes when the key is absent, so this change is a
-        // no-op against existing installations — operator-tuned values are preserved.
+        // Web search providers: the first enabled and keyed one, in the priority order seeded below,
+        // is used (WebSearchTool.SearchProvider reads these). Each is seeded `enabled=false` because
+        // it needs an operator-supplied API key or, for Ollama, an account.
         seedIfAbsent("search.ollama.enabled", CONFIG_VALUE_FALSE);
         seedIfAbsent("search.ollama.apiKey", "");
         seedIfAbsent("search.ollama.baseUrl", "https://ollama.com/api/web_search");

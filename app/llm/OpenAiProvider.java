@@ -68,18 +68,10 @@ public final class OpenAiProvider extends LlmProvider {
 
     @Override
     protected @Nullable String extractReasoningFromDelta(ChunkDelta delta) {
-        // JCLAW-850: ProviderRegistry routes every unrecognized provider here,
-        // which is how LM Studio, vLLM, SGLang and Groq are served. They stream
-        // thinking as `reasoning_content` on the delta — verified against a live
-        // LM Studio capture:
-        //   "delta":{"role":"assistant","reasoning_content":"Thinking"}
-        // Without this override the base returned null, so onReasoning never
-        // fired and a reasoning model showed a silent multi-second gap followed
-        // by a bare answer. Token counts were unaffected; they come off usage.
-        //
-        // Fall back to the plain `reasoning` string, which some OpenAI-compatible
-        // servers emit instead. OpenAI proper streams no reasoning at all, so
-        // both fields are absent there and this stays null.
+        // JCLAW-850: ProviderRegistry routes every unrecognized provider here, which is how LM
+        // Studio, vLLM, SGLang and Groq are served. They stream thinking as `reasoning_content` on
+        // the delta (verified against a live LM Studio capture); some OpenAI-compatible servers emit
+        // the plain `reasoning` string instead. OpenAI proper streams neither, so this stays null.
         if (delta.reasoningContent() != null) return delta.reasoningContent();
         return delta.reasoning();
     }

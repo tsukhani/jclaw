@@ -9,15 +9,15 @@ import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import services.EventLogger;
 
 /**
- * Inline-keyboard send + callback plumbing for a single bound Telegram bot
- * token (JCLAW-109; JCLAW-724, extracted from {@code TelegramSender}). Owns the
- * interactive-message surface: sending a keyboard-bearing message
- * ({@link #sendMessageWithKeyboard}), editing one in place to drill down / return
- * without cluttering the chat ({@link #editMessageText}), and acknowledging a
- * callback tap within Telegram's three-second window
- * ({@link #answerCallbackQuery}). Keyboard messages stay well under the 4096-char
- * limit by construction, so they bypass the chunker/planner and go out as a
- * single Bot-API call on the fast text {@link TelegramSendContext#client}.
+ * Inline-keyboard send + callback plumbing for a single bound Telegram bot token
+ * (JCLAW-109, JCLAW-724). Owns the interactive-message surface: sending a
+ * keyboard-bearing message ({@link #sendMessageWithKeyboard}), editing one in
+ * place to drill down / return without cluttering the chat
+ * ({@link #editMessageText}), and acknowledging a callback tap within Telegram's
+ * three-second window ({@link #answerCallbackQuery}). Keyboard messages stay well
+ * under the 4096-char limit by construction, so they bypass the chunker/planner
+ * and go out as a single Bot-API call on the fast text
+ * {@link TelegramSendContext#client}.
  */
 final class TelegramKeyboardSender {
 

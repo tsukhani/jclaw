@@ -12,11 +12,10 @@ import java.util.function.Supplier;
 
 /**
  * Shared skeleton for the local inference-sidecar HTTP clients (ASR /
- * diarization / TTS), extracted from the triplicated boilerplate they carried
- * (JCLAW-828). Each concrete sidecar is one-inference-at-a-time by design
- * (HTTP 409 when busy), so calls are serialized JVM-wide through a FAIR lock:
- * concurrent conversations queue instead of surfacing a retryable busy
- * condition as a user-facing failure.
+ * diarization / TTS) (JCLAW-828). Each concrete sidecar is
+ * one-inference-at-a-time by design (HTTP 409 when busy), so calls are
+ * serialized JVM-wide through a FAIR lock: concurrent conversations queue
+ * instead of surfacing a retryable busy condition as a user-facing failure.
  *
  * <p>The lock is owned by each subclass (one JVM-wide lock per sidecar), not by
  * this base, on purpose: the three sidecars are independent processes, and the

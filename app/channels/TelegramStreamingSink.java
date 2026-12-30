@@ -1195,9 +1195,8 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
     private static final long DEFAULT_NOTIFIER_RATE_LIMIT_MS = 60_000;
 
     /**
-     * Error-reply policy + cooldown (JCLAW-362). Replaces the previously
-     * hardcoded 60 s cooldown with operator-configurable values, read from
-     * the Config DB:
+     * Error-reply policy + cooldown (JCLAW-362). Both are the operator's, read
+     * from the Config DB:
      *
      * <ul>
      *   <li>{@code telegram.notifier.policy} — {@code reply} (default) sends

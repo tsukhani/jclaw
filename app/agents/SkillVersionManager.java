@@ -16,9 +16,6 @@ import java.util.stream.IntStream;
 /**
  * Skill version lifecycle management: semver comparison, patch bumping,
  * content diffing, frontmatter splitting, and directory hashing.
- *
- * <p>Extracted from {@link SkillLoader} to separate the version/diff concerns
- * from skill loading and caching.
  */
 public final class SkillVersionManager {
 

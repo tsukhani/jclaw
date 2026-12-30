@@ -373,7 +373,7 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
     }
 
     /** One retry: routers occasionally land a request on an upstream host
-     *  without input_audio support (S1141: lifted out of the caller's try). */
+     *  without input_audio support. */
     private static String chatWithAudioRetrying(String baseUrl, String provider, String model,
                                                 String prompt, String base64, String format,
                                                 Map<String, String> references) throws IOException {

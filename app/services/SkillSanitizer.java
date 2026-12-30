@@ -15,12 +15,11 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * The LLM sanitizer pass of the skill-promotion pipeline (JCLAW-727), extracted from
- * {@link SkillPromotionService}. Given the text payload of a skill folder, it batches the files by
- * size and asks an LLM to redact any embedded secrets / PII, replacing each with a descriptive
- * placeholder. Every failure mode degrades to the original content — a missing provider, an absent
- * main agent, a non-JSON model response, or a per-batch transport error all fall back so a sanitizer
- * outage never blocks (or silently corrupts) a promotion.
+ * The LLM sanitizer pass of the skill-promotion pipeline (JCLAW-727). Given the text payload of a
+ * skill folder, it batches the files by size and asks an LLM to redact any embedded secrets / PII,
+ * replacing each with a descriptive placeholder. Every failure mode degrades to the original content
+ * — a missing provider, an absent main agent, a non-JSON model response, or a per-batch transport
+ * error all fall back so a sanitizer outage never blocks (or silently corrupts) a promotion.
  *
  * <p>Provider/model resolution prefers the dedicated {@code skillsPromotion.*} config, then falls
  * back to the main agent's provider/model — the same resolution the rest of the pipeline uses.

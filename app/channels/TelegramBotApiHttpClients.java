@@ -10,17 +10,17 @@ import java.time.Duration;
 
 /**
  * Builder for the two hand-tuned Bot-API {@link TelegramClient}s a
- * {@link TelegramSender} needs (JCLAW-702, extracted from that class's
- * constructor). The timeouts here are deliberately NOT one of the
- * {@code HttpFactories} tiers: the text path fails fast (2 s connect / 3 s read
- * / 2 s write) into the streaming-sink retry tick, while the upload path is
- * tolerant of multi-second file bodies (5 s / 60 s / 60 s) and disables OkHttp's
- * unbounded connection-retry — neither profile matches the general 10/30/30 tier,
- * so a dedicated builder is the right home rather than forcing a bad fit.
+ * {@link TelegramSender} needs (JCLAW-702). The timeouts here are deliberately
+ * NOT one of the {@code HttpFactories} tiers: the text path fails fast (2 s
+ * connect / 3 s read / 2 s write) into the streaming-sink retry tick, while the
+ * upload path is tolerant of multi-second file bodies (5 s / 60 s / 60 s) and
+ * disables OkHttp's unbounded connection-retry — neither profile matches the
+ * general 10/30/30 tier, so a dedicated builder is the right home rather than
+ * forcing a bad fit.
  *
  * <p>Each call constructs a fresh {@link OkHttpClient} (its own default pool +
- * dispatcher) wrapped for the given bot token, preserving the per-instance,
- * per-token client ownership {@code TelegramSender} had before the split.
+ * dispatcher) wrapped for the given bot token, so every {@code TelegramSender}
+ * owns its clients.
  */
 final class TelegramBotApiHttpClients {
 

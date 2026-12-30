@@ -14,7 +14,7 @@ import java.util.Objects;
 
 /**
  * JCLAW-676: TaskRun / TaskRunMessage read queries and the {@code list()} bulk
- * aggregation passes, extracted from {@code ApiTasksController} so the run-read
+ * aggregation passes, kept out of {@code ApiTasksController} so the run-read
  * controller actions ({@code runs}, {@code runMessages}, {@code recentRuns})
  * and {@code list} stay thin. Pure queries only — the Result-throwing HTTP
  * guards (notFound / the malformed-instant 400) and response rendering stay in

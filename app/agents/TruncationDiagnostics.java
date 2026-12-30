@@ -12,8 +12,7 @@ import java.util.List;
 
 /**
  * Provider {@code finish_reason} interpretation and the JCLAW-291
- * structured-warn diagnostic when a turn truncates. Extracted from
- * {@link AgentRunner} as part of JCLAW-299.
+ * structured-warn diagnostic when a turn truncates.
  *
  * <h2>Why "max_tokens" must alias to "length"</h2>
  * OpenAI-compatible routes emit {@code "length"} when the model

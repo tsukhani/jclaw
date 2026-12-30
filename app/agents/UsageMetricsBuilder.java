@@ -23,10 +23,8 @@ import java.util.List;
 import static utils.GsonHolder.GSON;
 
 /**
- * Token-counting, reasoning-duration, and pricing-JSON assembly for one
- * agent turn. Extracted from {@link AgentRunner} as part of JCLAW-299;
- * pure functions on {@link TurnUsage} plus a thin terminal
- * callback emit, no behavior change.
+ * Token-counting, reasoning-duration, and pricing-JSON assembly for one agent
+ * turn. Pure functions on {@link TurnUsage} plus a thin terminal callback emit.
  *
  * <p>The JCLAW-76 invariant is owned here: token counts are turn-level
  * cumulative — every LLM round's per-round usage folds into the same

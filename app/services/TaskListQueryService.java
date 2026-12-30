@@ -14,7 +14,7 @@ import java.util.stream.IntStream;
 
 /**
  * JCLAW-676: {@code GET /api/tasks} query assembly — JpqlFilter construction,
- * FTS id resolution, the paged fetch and the independent COUNT — extracted from
+ * FTS id resolution, the paged fetch and the independent COUNT — kept out of
  * {@code ApiTasksController} so {@code list()} stays a thin
  * delegate-and-render. Returns a {@link TaskListResult}; the controller keeps
  * the {@code X-Total-Count} header set, the empty-FTS short-circuit render, the

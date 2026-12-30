@@ -8,10 +8,10 @@ import java.nio.file.Path;
 import java.util.Comparator;
 
 /**
- * Atomic directory staging/swap filesystem operations (JCLAW-727), extracted from
- * {@link SkillPromotionService}. Pure fabrication: a staging directory is populated by a caller
- * callback, then swapped into the target location with a backup of any existing target, so a
- * partially-written directory never becomes visible and a mid-write failure rolls back cleanly.
+ * Atomic directory staging/swap filesystem operations (JCLAW-727). A staging directory is
+ * populated by a caller callback, then swapped into the target location with a backup of any
+ * existing target, so a partially-written directory never becomes visible and a mid-write
+ * failure rolls back cleanly.
  *
  * <p>Deliberately knows only about directories. Domain policy that used to ride inside the swap
  * (skill-cache invalidation, registry sync, notifications) belongs at the call site, which runs it

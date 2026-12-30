@@ -1,11 +1,10 @@
 package agents;
 
 /**
- * A single action exposed by a {@link ToolRegistry.Tool}. Used by the
- * {@code GET /api/tools/{name}} endpoint so the admin UI can enumerate and
- * describe each action without re-deriving them from the JSON parameter
- * schema; the catalogs carry only the count. The backend is the authoritative source of this metadata —
- * JCLAW-72 removed the duplicated list previously hardcoded on the frontend.
+ * A single action exposed by a {@link ToolRegistry.Tool}. Used by the {@code GET /api/tools/{name}}
+ * endpoint so the admin UI can enumerate and describe each action without re-deriving them from the
+ * JSON parameter schema; the catalogs carry only the count. The backend is the authoritative source of
+ * this metadata; the frontend holds no list of its own (JCLAW-72).
  *
  * @param name        human-facing action name (e.g. {@code "readFile"},
  *                    {@code "scheduleRecurringTask"})

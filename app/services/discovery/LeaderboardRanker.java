@@ -22,10 +22,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Orders a discovered catalog by a provider's configured leaderboard (JCLAW-999, moved
- * out of {@code ModelDiscoveryService}). The leaderboard URL comes from
- * {@code provider.<name>.leaderboardUrl}; a missing, rejected or unreachable one degrades
- * to a name sort, never an error, because the ranking is a convenience for the picker.
+ * Orders a discovered catalog by a provider's configured leaderboard (JCLAW-999). The
+ * leaderboard URL comes from {@code provider.<name>.leaderboardUrl}; a missing, rejected
+ * or unreachable one degrades to a name sort, never an error, because the ranking is a
+ * convenience for the picker.
  */
 public final class LeaderboardRanker {
 

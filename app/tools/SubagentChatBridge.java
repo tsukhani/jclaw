@@ -17,9 +17,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * JCLAW-677 / JCLAW-661: Rail A bridge between an open chat turn and the subagents it waits on, extracted from
- * {@link SubagentSpawnTool}: a coding run spawned mid-turn streams its harness events into the turn that spawned it,
- * and a long wait relays that the subagent is still working.
+ * JCLAW-677 / JCLAW-661: Rail A bridge between an open chat turn and the subagents it waits on: a coding run spawned
+ * mid-turn streams its harness events into the turn that spawned it, and a long wait relays that the subagent is
+ * still working.
  *
  * <p>A turn a chat stream tab holds ({@code POST /api/chat/stream}) registers its callbacks under its conversation,
  * and they get these frames, so the tab shows them and its idle timer hears the wait; the registered set publishes

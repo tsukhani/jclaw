@@ -40,15 +40,12 @@ public class AuthCheck extends Controller {
 
         // Webhook endpoints are verified by their own signature mechanisms.
         //
-        // Belt-and-braces: this branch does not currently fire. The webhook controllers
-        // carry no @With(AuthCheck.class), and Play builds a request's @Before set solely
-        // from the resolved controller's own class hierarchy plus its @With chain
-        // (ActionInvoker.handleBefores -> Java.findAllAnnotatedMethods), so this
-        // interceptor is not in their chain to begin with. Kept because it is the
-        // cheap half of a fail-safe: it only becomes load-bearing if a webhook
-        // controller is ever annotated, and then it is the difference between a
-        // working webhook and a 401 nobody can explain. The surface it guards is
-        // pinned by WebhookControllerTest.theUnauthenticatedWebhookSurfaceIsExactlyTheseRoutes.
+        // Belt-and-braces: this branch does not currently fire. The webhook controllers carry no
+        // @With(AuthCheck.class), so Play never puts this interceptor in their chain
+        // (ActionInvoker.handleBefores -> Java.findAllAnnotatedMethods). Kept as the cheap half of
+        // a fail-safe: if one is ever annotated, it is the difference between a working webhook and
+        // a 401 nobody can explain. The surface it guards is pinned by
+        // WebhookControllerTest.theUnauthenticatedWebhookSurfaceIsExactlyTheseRoutes.
         if (path.startsWith("/api/webhooks/")) {
             return;
         }
@@ -164,13 +161,10 @@ public class AuthCheck extends Controller {
      *  downstream code reads identity the same way it does after a
      *  cookie login. Renders 401 directly on rejection. */
     private static void authenticateByBearer(String plaintext) {
-        // JCLAW-849: this interceptor runs before actions that opt out of
-        // Play's per-request transaction with @NoTransaction — streamChat and
-        // the other SSE endpoints on ApiChatController, ApiAppInvokeController
-        // and ApiEventsController. Without an explicit transaction the lookup
-        // below threw "No active EntityManager" and every bearer-authenticated
-        // call to those routes 500'd. Tx.run opens one only when none is
-        // already open, so transactional routes keep sharing the request's tx
+        // JCLAW-849: this interceptor also runs before @NoTransaction actions — the SSE endpoints
+        // on ApiChatController, ApiAppInvokeController and ApiEventsController — where the lookup
+        // below would throw "No active EntityManager". Tx.run opens a transaction only when none is
+        // already open, so transactional routes keep sharing the request's.
         // exactly as before.
         //
         // The lookup, the usage audit and the save must sit inside the SAME

@@ -47,10 +47,10 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * Workspace path-security + file I/O for agents (JCLAW-728), extracted from {@link AgentService}.
- * Owns the on-disk side of an agent's workspace: resolving the (traversal-guarded) workspace root
- * and per-agent directory, the read/write/create/reset helpers controllers and tools call, the
- * short-lived read cache, and the rename-move / delete of a workspace directory.
+ * Workspace path-security + file I/O for agents (JCLAW-728). Owns the on-disk side of an agent's
+ * workspace: resolving the (traversal-guarded) workspace root and per-agent directory, the
+ * read/write/create/reset helpers controllers and tools call, the short-lived read cache, and the
+ * rename-move / delete of a workspace directory.
  *
  * <p>Path containment is delegated to {@link WorkspacePathGuard} (JCLAW-703); this class is the
  * file-I/O layer that <em>uses</em> that guard — it does not re-implement the lexical/canonical

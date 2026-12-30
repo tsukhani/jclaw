@@ -11,12 +11,10 @@ import services.Tx;
 import java.util.List;
 
 /**
- * Runtime retry policy for the JCLAW-165 audio-passthrough path.
- * Extracted from {@link AgentRunner} as part of JCLAW-299. The four
- * members here are what the streaming loop and the sync tool loop
- * consult when a provider rejects an audio-bearing request, plus the
- * structured outcome log that grows the provider/format/outcome
- * field-data matrix.
+ * Runtime retry policy for the JCLAW-165 audio-passthrough path. The four
+ * members here are what the streaming loop and the sync tool loop consult when
+ * a provider rejects an audio-bearing request, plus the structured outcome log
+ * that grows the provider/format/outcome field-data matrix.
  *
  * <h2>Where the cluster sits in the retry flow</h2>
  * <ol>

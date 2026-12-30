@@ -32,15 +32,14 @@ import java.util.Set;
  * compression → compaction → context-window trim → audio/vision/video capability
  * rewrites before the LLM call.
  *
- * <p>Extracted from {@link AgentRunner}. The sync ({@link #prepareSyncData} +
- * {@link #rewriteSyncMedia}) and streaming ({@link #buildStreamingPrologue} +
- * {@link #applyMediaRewrite}) shapes are deliberately kept as separate methods:
- * the two paths pass different argument values (the sync path assembles with
- * {@link #turnDisabled}'s set, null unless a fence or a guest applies, and
- * threads a once-resolved {@code modelInfo}; the streaming path loads
- * {@code disabledTools} and takes the model its caller resolved). Preserving each
- * path's exact arguments is the responsibility-preserving contract — see the
- * JCLAW-678 blueprint risk note.
+ * <p>The sync ({@link #prepareSyncData} + {@link #rewriteSyncMedia}) and
+ * streaming ({@link #buildStreamingPrologue} + {@link #applyMediaRewrite}) shapes
+ * are deliberately kept as separate methods: the two paths pass different
+ * argument values (the sync path assembles with {@link #turnDisabled}'s set, null
+ * unless a fence or a guest applies, and threads a once-resolved
+ * {@code modelInfo}; the streaming path loads {@code disabledTools} and takes the
+ * model its caller resolved). Preserving each path's exact arguments is the
+ * responsibility-preserving contract — see the JCLAW-678 blueprint risk note.
  *
  * <p>Tx-boundary invariant: {@link #prepareSyncData} / {@link #buildStreamingPrologue}
  * return fully-materialized, Tx-committed data. No lazily-loaded entity or open
@@ -73,9 +72,8 @@ final class AgentPromptPreparer {
     /**
      * Bundle of read-only prologue data computed in the prologue's JPA transaction,
      * with the memories {@link SystemPromptAssembler#recallForTurn} read just before
-     * it. Used by the streaming path to fold what used to be 5+ separate
-     * {@code Tx.run} blocks into one round-trip to the connection pool, after the
-     * memories' own.
+     * it. The streaming path reads it in one round-trip to the connection pool,
+     * after the memories' own.
      */
     record PreparedPrologue(
         SystemPromptAssembler.AssembledPrompt assembled,
@@ -153,15 +151,10 @@ final class AgentPromptPreparer {
      */
     static PreparedData rewriteSyncMedia(PreparedData prepared, Agent agent, Conversation conversation,
                                          Long conversationId) {
-        // JCLAW-38: if the just-built context exceeds the compaction
-        // budget, summarize older turns (LLM call, outside Tx) and
-        // rebuild. trimToContextWindow below stays as a drop-oldest
-        // fallback for when compaction is skipped (too few turns) or
-        // fails.
-        // JCLAW-465: content-aware compression of TOOL-role outputs, before
-        // compaction so the budget check sees the smaller payload. No-op
-        // unless the agent's compression is on. When compaction fires it
-        // rebuilds from originals; trimToContextWindow below stays the net.
+        // JCLAW-465: compress TOOL-role outputs first, so the compaction budget check sees the
+        // smaller payload. JCLAW-38: compaction then summarizes older turns (an LLM call, outside
+        // Tx) and rebuilds from the originals; trimToContextWindow below stays as the drop-oldest
+        // fallback for when it is skipped or fails.
         var compressedMessages = prunedAndCompressed(prepared.messages(), agent, conversation, prepared.tools());
         // Recall and the withheld skills join the list after compaction and the trim, so both count them here (JF-152).
         int trailingTokens = ContextWindowManager.reservedTokens(prepared.recalledMemories() + prepared.withheldSkills(),

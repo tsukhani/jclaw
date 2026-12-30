@@ -8,9 +8,8 @@ import java.util.Locale;
 
 /**
  * JCLAW-677: request parsing and schema-level validation of a single subagent
- * spawn call, extracted from {@link SubagentSpawnTool}. The parsed bundle is
- * the same shape the tool has always produced; {@code error} non-null
- * short-circuits {@link SubagentSpawnTool#execute}.
+ * spawn call. A non-null {@code error} short-circuits
+ * {@link SubagentSpawnTool#execute}.
  */
 record SubagentSpawnArgs(
         @Nullable String error,
@@ -81,15 +80,10 @@ record SubagentSpawnArgs(
                     + SubagentSpawnTool.GOT_LITERAL + requestedContext + "').");
         }
 
-        // JCLAW-270: async parameter — false (default) preserves the synchronous
-        // JCLAW-265 flow; true dispatches the child run to a background VT and
-        // returns the run id immediately. Async + inline is rejected because
-        // inline mode embeds the child's messages directly into the parent
-        // transcript; returning control to the LLM before the child finishes
-        // would leave a half-written nested block dangling. The completion-card
-        // post-flow (announce Message into the parent conversation) is the
-        // async equivalent of inline's inline-rendering — they're alternatives
-        // for surfacing child output, not complements.
+        // JCLAW-270: true dispatches the child run to a background VT and returns the run id at once.
+        // Async + inline is rejected because inline mode embeds the child's messages in the parent
+        // transcript, and returning control before the child finishes would leave a half-written
+        // nested block dangling. The announce card is async's alternative to inline rendering.
         var asyncRequested = optBool(args, "async");
         if (asyncRequested && SubagentSpawnTool.MODE_INLINE.equals(mode)) {
             return fail("Error: 'async' is only compatible with mode=\"session\" (inline mode embeds child messages directly into the parent transcript, which has no meaningful semantics before the child finishes).");

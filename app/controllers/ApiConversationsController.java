@@ -417,16 +417,9 @@ public class ApiConversationsController extends Controller {
                 .eq(STARRED, starred)
                 .eq(PINNED, pinned);
 
-        // JCLAW-304: when q is non-blank, resolve it against the
-        // CONVERSATION_MESSAGE Lucene scope, derive the distinct set of
-        // conversation ids whose messages matched, and add it as an
-        // additional `c.id IN (:fts)` predicate intersected with the
-        // existing equality filters. A blank q is a no-op so legacy
-        // callers without the parameter see identical behavior.
-        //
-        // Cap the FTS search at 500 matches — operators rarely scroll
-        // past the first page of hits, and the IN-list grows linearly
-        // with this cap, so an unbounded fetch would balloon the
+        // JCLAW-304: a non-blank q resolves against the CONVERSATION_MESSAGE Lucene scope to the
+        // conversation ids whose messages matched, intersected with the other filters. Capped at
+        // 500 matches: the IN-list grows with the cap, and an unbounded fetch would balloon the
         // generated SQL for popular keywords.
         var ftsConvIds = ftsConversationIds(q);
 

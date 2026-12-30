@@ -371,14 +371,8 @@ public abstract sealed class LlmProvider
     protected int extractCacheCreationTokens(JsonObject usageObj) {
         // Three spellings, because providers disagree and OpenRouter changed theirs.
         // Anthropic native: top-level cache_creation_input_tokens. Some normalizations
-        // nest it as prompt_tokens_details.cache_creation_tokens. OpenRouter today
-        // emits prompt_tokens_details.cache_write_tokens.
-        //
-        // JCLAW-901: only the first two were read, so cache WRITES came back 0 on every
-        // OpenRouter call. That is not a provider gap, which is what it was previously
-        // recorded as — a live probe on 2026-08-02 (anthropic/claude-haiku-4.5, a 4432-
-        // token prompt with cache_control) returned cache_write_tokens=4421 on the cold
-        // call and cached_tokens=4421 on the warm one. We were reading the wrong key.
+        // nest it as prompt_tokens_details.cache_creation_tokens. OpenRouter emits
+        // prompt_tokens_details.cache_write_tokens (JCLAW-901, a live probe on 2026-08-02).
         int top = readUsageInt(usageObj, "cache_creation_input_tokens");
         if (top > 0) return top;
         int nested = readUsageInt(usageObj, JSON_PROMPT_TOKENS_DETAILS, "cache_creation_tokens");
@@ -1081,15 +1075,11 @@ public abstract sealed class LlmProvider
                                   Consumer<String> onToken,
                                   Consumer<String> onReasoning) {
         var delta = choice.delta();
-        // Skip empty-content chunks: OpenAI-compatible providers
-        // (e.g. OpenRouter routing Gemini-3-flash-preview, Kimi K2.5)
-        // emit `content: ""` interleaved with every reasoning chunk
-        // because the schema requires the field. Counting these as
-        // real content stamps firstContentNanos at the same instant
-        // as reasoningStartNanos → reasoningDurationMs collapses to 0
-        // → the frontend renders the generic "Thinking" label after
-        // reload. Mirrors the frontend's `if (!event.content) return`
-        // guard in useChatStream.ts.
+        // OpenAI-compatible providers (e.g. OpenRouter routing Gemini-3-flash-preview, Kimi K2.5)
+        // emit `content: ""` with every reasoning chunk because the schema requires the field.
+        // Counted as real content, it stamps firstContentNanos at reasoningStartNanos, so
+        // reasoningDurationMs collapses to 0 and the chat shows the generic "Thinking" label after
+        // reload. Mirrors the `if (!event.content) return` guard in useChatStream.ts.
         if (delta.content() != null && !delta.content().isEmpty()) {
             accumulator.deltaSent = true;
             accumulator.textSent = true;

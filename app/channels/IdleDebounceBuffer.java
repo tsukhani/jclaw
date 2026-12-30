@@ -17,15 +17,13 @@ import java.util.function.Supplier;
  * inbound buffers — long-message text reassembly
  * ({@link TelegramInboundTextBuffer}), forwarded-burst coalescing
  * ({@link TelegramForwardCoalesceBuffer}), and media-group albums
- * ({@link TelegramMediaGroupBuffer}). Each lane previously carried its own copy
- * of the same machinery: a {@link ConcurrentHashMap} of per-key buckets, a
- * single-threaded daemon {@link ScheduledExecutorService} that fires an
- * idle-timeout flush, the (re)start-the-timer-on-every-arrival idiom, and a
- * flush path that swallows {@link Throwable} so a dispatcher failure can't kill
- * the scheduler thread and silently freeze the lane for the JVM lifetime. That
- * duplication had already drifted (one lane lost {@code resetForTest} and used a
- * lossy merge ctor), and the swallow is correctness-load-bearing, so a fix to
- * one copy and not the others was the live risk.
+ * ({@link TelegramMediaGroupBuffer}). All three need the same machinery: a
+ * {@link ConcurrentHashMap} of per-key buckets, a single-threaded daemon
+ * {@link ScheduledExecutorService} that fires an idle-timeout flush, the
+ * (re)start-the-timer-on-every-arrival idiom, and a flush path that swallows
+ * {@link Throwable} so a dispatcher failure can't kill the scheduler thread and
+ * silently freeze the lane for the JVM lifetime. Separate copies had already
+ * drifted, and the swallow is correctness-load-bearing.
  *
  * <p>This type owns that machinery once. A lane supplies only what differs: a
  * bucket factory, how to fold an incoming message into its bucket

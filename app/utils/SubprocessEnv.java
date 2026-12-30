@@ -21,11 +21,10 @@ import java.util.stream.Collectors;
  * prompt-injected agent that reaches any spawn site could then exfiltrate them
  * with a plain {@code env}/{@code printenv}.
  *
- * <p>The secret filter (extracted from {@code tools.ShellExecTool}) is
- * centralized here so every spawn site builds its child env the same way: a
- * filtered copy of the host env (PATH/HOME/LANG survive; anything
- * {@link #isSensitive} matches is dropped), with any operator-supplied config
- * env layered on top (operator config wins).
+ * <p>The secret filter is centralized here so every spawn site builds its child
+ * env the same way: a filtered copy of the host env (PATH/HOME/LANG survive;
+ * anything {@link #isSensitive} matches is dropped), with any operator-supplied
+ * config env layered on top (operator config wins).
  */
 public final class SubprocessEnv {
 

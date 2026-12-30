@@ -143,17 +143,12 @@ public final class LoadTestHarness {
         // in mock loadtests too. Per-chunk timing comes from the shared scheduler below, NOT
         // from Thread.sleep on the VT.
         s.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
-        // Tiny platform-thread pool whose only job is to fire scheduled
-        // chunk writes at their absolute deadlines. 2 threads is plenty
-        // even at c=50 × 150 tps = 7500 writes/sec because each write is
-        // a few µs of socket work; the chunked-write order across streams
-        // is independent so two scheduler threads can serve them in
-        // parallel without any cross-stream ordering risk. Within a stream the
-        // deadlines can be ~1 ms apart and a stalled pool brings several due at
-        // once, so streamResponse tracks frame completion explicitly instead of
-        // inferring it from deadline order (JCLAW-1141). Never park a pool thread
-        // waiting on another frame: with 2 threads, frames 1 and 2 would hold both
-        // while frame 0 waits for one.
+        // Fires scheduled chunk writes at their absolute deadlines. 2 threads are plenty even at
+        // c=50 × 150 tps = 7500 writes/sec, since each write is a few µs of socket work. Within a
+        // stream the deadlines can be ~1 ms apart and a stalled pool brings several due at once, so
+        // streamResponse tracks frame completion explicitly instead of inferring it from deadline
+        // order (JCLAW-1141). Never park a pool thread waiting on another frame: with 2 threads,
+        // frames 1 and 2 would hold both while frame 0 waits for one.
         scheduler.set(Executors.newScheduledThreadPool(2, r -> {
             var t = new Thread(r, "loadtest-mock-scheduler");
             t.setDaemon(true);
@@ -289,21 +284,11 @@ public final class LoadTestHarness {
     private static void streamResponse(ScheduledExecutorService sch, OutputStream out, Scenario scn)
             throws IOException, InterruptedException {
         int n = scn.responseTokens();
-        // How long the whole response should take to generate, and how many SSE frames
-        // that affords at the scheduler's usable 1 ms resolution (JCLAW-942).
-        //
-        // One token per frame caps the mock at ~1000 tokens/sec, because a frame cannot be
-        // scheduled less than a millisecond after the one before it. Rates above that
-        // silently clamped: `--tokens-per-second 100000` streamed at 1000, and the 1 ms per
-        // token showed up in the server's stream_body segment as if it were serving cost.
-        // Real providers already exceed 1000 tok/s, so the ceiling was inside the range
-        // being measured.
-        //
-        // Packing several tokens into one frame removes the ceiling without needing finer
-        // scheduling — 100 tokens per frame at 1 ms is 100k tok/s on the same timer. It is
-        // also the more faithful shape: an SSE delta carries whatever text was decoded since
-        // the last frame, not exactly one token, so one-token frames overstate the per-frame
-        // write+flush+chunk-encode work a real stream would cost.
+        // How long the whole response should take to generate, and how many SSE frames that affords at
+        // the scheduler's usable 1 ms resolution (JCLAW-942). One token per frame would cap the mock
+        // at ~1000 tokens/sec, which real providers exceed, and the clamped time would show up in the
+        // server's stream_body segment as if it were serving cost. Several tokens per frame remove the
+        // ceiling, and match a real SSE delta, which carries whatever was decoded since the last one.
         double totalMs = scn.tokensPerSecond() > 0
                 ? 1000.0 * n / scn.tokensPerSecond()
                 : 20.0 * n;
@@ -322,14 +307,10 @@ public final class LoadTestHarness {
         // writeLock — that frame then wrote to a closed stream, and its IOException landed on
         // an already-completed future where completeExceptionally is a no-op.
         var pending = new ArrayList<CompletableFuture<Void>>(frames);
-        // Schedule each frame at an absolute deadline. TTFT is honored exactly for the first
-        // frame (so ttftDelayIsHonored() stays correct). Subsequent frames are spaced by a
-        // jittered cadence centered on spacingMs — uniform over ±50%, so the mean is the
-        // requested rate rather than under it. The previous form, `spacing/2 +
-        // nextInt(spacing)`, averaged spacing-0.5 in integer arithmetic and delivered
-        // measurably faster than asked: at 500 tok/s it streamed 40 tokens in 58 ms against
-        // the nominal 80. Accumulating in double and rounding only at schedule time keeps
-        // that bias out.
+        // Schedule each frame at an absolute deadline: TTFT exactly for the first, then a jittered
+        // cadence uniform over spacingMs ±50%, so the mean is the requested rate. Accumulated in
+        // double and rounded only at schedule time: integer arithmetic averages under the spacing and
+        // streams measurably faster than asked (40 tokens at 500 tok/s in 58 ms, not 80).
         //
         // Deadlines are forced strictly increasing so two frames never target the same
         // millisecond; writeLock guards the byte interleaving when they overlap anyway.

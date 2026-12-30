@@ -326,25 +326,14 @@ public class VoiceController extends WebSocketController {
                     ConfigService.getInt(VoiceSettings.MIN_UTTERANCE_MS, VoiceSettings.DEFAULT_MIN_UTTERANCE_MS),
                     confirmer);
             var boundAgent = agent;
-            // Interim transcripts (JCLAW-798): show partial text as the user
-            // speaks. Skipped for audio-capable models (they receive the raw audio,
-            // not a transcript) and disableable via config. Single-flight + the
-            // session's throttle keep interims from starving the final transcribe.
-            // The active model's audio capability decides the input leg (native
-            // audio vs local ASR) and whether interim transcripts run — resolve it
-            // once. When the model is text-only, warm the local ASR now so the
-            // first utterance doesn't eat the worker+model cold start (JCLAW-800).
-            // JCLAW-862: one conversation per voice session, created here rather
-            // than resolved per turn. create() not findOrCreate() — the latter
-            // would hand back the previous session's row and defeat the reset.
-            // JCLAW-863: warm the TTS model now, while the operator is still
-            // speaking their first sentence. This is the only moment in the voice
-            // flow where nothing is waiting on audio — by the time the first turn
-            // needs synthesis, a cold load (up to ~52s for Chatterbox) is either
-            // done or well underway instead of starting from scratch.
+            // JCLAW-863: warm the TTS model now, while the operator is still speaking their first
+            // sentence — the only moment in the voice flow where nothing waits on audio. A cold load
+            // takes up to ~52s for Chatterbox.
             if (TtsRouter.currentEngine() == TtsEngine.SIDECAR) {
                 TtsSidecarManager.prewarmModelAsync();
             }
+            // JCLAW-862: one conversation per voice session. create() not findOrCreate() — the
+            // latter would hand back the previous session's row and defeat the reset.
             var binding = newSessionBinding(boundAgent, username);
             var overlay = openOverlay(binding, out, writeLock, current, turnSeq);
             // A re-init on the same socket replaces the binding; discard the
@@ -353,7 +342,11 @@ public class VoiceController extends WebSocketController {
             closeOverlay(superseded);
             discardSessionConversation(superseded == null ? null : superseded.binding);
             boolean modelHearsAudio = modelHearsAudioAtInit(binding);
+            // So the first utterance doesn't eat the worker+model cold start (JCLAW-800).
             if (!modelHearsAudio) prewarmAsr(asr);
+            // Interim transcripts (JCLAW-798) are skipped for audio-capable models, which receive the
+            // raw audio. Single-flight + the session's throttle keep them from starving the final
+            // transcribe.
             boolean partialsOff = "false".equalsIgnoreCase(ConfigService.get(VoiceSettings.PARTIALS_ENABLED))
                     || modelHearsAudio;
             var interimBusy = new AtomicBoolean(false);

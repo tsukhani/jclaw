@@ -12,10 +12,8 @@ import java.util.Set;
 
 /**
  * Merges streaming {@code tool_calls} delta chunks into per-call builders
- * (JCLAW-120). Extracted from {@link LlmProvider} (JCLAW-725) to separate the
- * chunk-merging concern from wire protocol and stream accumulation. Only the
- * streaming accumulator in {@link LlmProvider} and the unit tests drive this;
- * no {@code app/} caller references it directly.
+ * (JCLAW-120). Only the streaming accumulator in {@link LlmProvider} and the
+ * unit tests drive this; no {@code app/} caller references it directly.
  */
 public final class ToolCallChunkMerger {
 

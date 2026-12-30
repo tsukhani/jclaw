@@ -4,9 +4,8 @@ import org.telegram.telegrambots.meta.api.objects.Update;
 
 /**
  * Inbound callback_query payload (JCLAW-109). Emitted by
- * {@link TelegramInboundParser#parseCallback(Update)}
- * when the update is a tap on an inline keyboard button. Extracted from
- * {@code TelegramChannel} in JCLAW-151.
+ * {@link TelegramInboundParser#parseCallback(Update)} when the update is a tap
+ * on an inline keyboard button.
  *
  * @param callbackId callback id passed back to
  *                   {@code answerCallbackQuery} to dismiss the spinner
