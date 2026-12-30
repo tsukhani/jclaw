@@ -42,8 +42,9 @@ import static utils.GsonHolder.GSON;
  * Instead the restart and upgrade preflights report what is in flight and the UI
  * makes the operator confirm against it. The restart alone is gated on the chats
  * still writing a reply (JF-1751): it answers 409 until the request names each of
- * them in {@code confirmedConversationIds}, so a chat that went live after the
- * operator confirmed blocks again. That never locks the operator out, since naming
+ * them in {@code confirmedConversationIds}. The chats are checked when the POST
+ * arrives, so one that went live after the confirmation and before the POST blocks
+ * it. That never locks the operator out, since naming
  * the chats goes ahead over them. The Java runtime download stops nothing, so its
  * only 409 for work in flight is its own download.
  */
@@ -150,8 +151,9 @@ public class ApiSystemController extends Controller {
      *
      * <p>Every other chat still writing a reply must be named in the body's
      * {@code confirmedConversationIds}, or the answer is 409 listing them in
-     * {@code runningConversations}: the confirmation covers the chats the operator
-     * saw, never one that went live since.
+     * {@code runningConversations}. The chats are checked once, when the POST
+     * arrives, so one that went live after the operator's confirmation and before
+     * the POST blocks it.
      */
     @AgentAccess(value = OPEN, reason = "the operator and main only (JF-350): stops and relaunches the instance")
     public static void restart() {

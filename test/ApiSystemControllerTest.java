@@ -454,6 +454,53 @@ class ApiSystemControllerTest extends FunctionalTest {
     }
 
     @Test
+    void aChatANoticeHoldsIsListedWithNoRunningSinceAndBlocksTheRestart() {
+        var chat = chat("Trip plans");
+        var gen = ConversationQueue.holdForNotice(chat);
+        try {
+            login();
+            var rows = json(GET("/api/system/restart")).getAsJsonArray("runningConversations");
+            assertEquals(1, rows.size());
+            var row = rows.get(0).getAsJsonObject();
+            assertEquals(chat, row.get("id").getAsLong());
+            assertTrue(row.get("runningSince").isJsonNull(), row.toString());
+
+            var resp = POST("/api/system/restart", "application/json", "{}");
+
+            assertEquals(409, resp.status.intValue());
+            var body = json(resp);
+            assertEquals(UNCONFIRMED_CHATS, body.get("message").getAsString());
+            assertEquals(List.of(chat), liveIds(body));
+            assertEquals(0, spawned.size());
+        } finally {
+            ConversationQueue.handOn(chat, gen);
+        }
+    }
+
+    @Test
+    void aBusyIdWhoseConversationIsGoneIsNotListedAndDoesNotBlockTheRestart() {
+        long gone = 987_654_321L;
+        ConversationQueue.forgetForTest(gone);
+        chats.add(gone);
+        Agent agent = Tx.run(() -> {
+            var found = Agent.findByName(Agent.MAIN_AGENT_NAME);
+            return found != null ? found : AgentService.create(Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1");
+        });
+        var gen = ConversationQueue.tryAcquireOwnership(gone, new QueuedMessage("hi", "web", "admin", agent), null);
+        try {
+            login();
+            assertEquals(List.of(), liveIds(json(GET("/api/system/restart"))));
+
+            var resp = POST("/api/system/restart", "application/json", "{}");
+
+            assertEquals(202, resp.status.intValue(), getContent(resp));
+            assertEquals(1, spawned.size());
+        } finally {
+            ConversationQueue.releaseOwnership(gone, gen);
+        }
+    }
+
+    @Test
     void aSubagentsChildConversationIsNotListedSinceItsRunIsCountedAlready() {
         var parent = chat("parent");
         var child = Tx.run(() -> {
