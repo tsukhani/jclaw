@@ -896,7 +896,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
     /** True when the operator opted into the ack-reaction lifecycle. */
     static boolean ackReactionEnabled() {
         var raw = ConfigService.get(CFG_ACK_REACTION, "off");
-        return raw != null && raw.trim().equalsIgnoreCase(ACK_ON);
+        return raw.trim().equalsIgnoreCase(ACK_ON);
     }
 
     /**
@@ -1089,10 +1089,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      * assert the config-read contract.
      */
     public static @Nullable LinkPreviewOptions streamingLinkPreviewOptions() {
-        if (!TelegramChannel.suppressLinkPreview()) return null;
-        return LinkPreviewOptions.builder()
-                .isDisabled(true)
-                .build();
+        return TelegramSendPolicy.linkPreviewOptions();
     }
 
     /**
@@ -1233,7 +1230,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
     /** True when the operator opted out of the user-facing delivery-failure reply. */
     static boolean notifierSilent() {
         var raw = ConfigService.get(CFG_NOTIFIER_POLICY, "reply");
-        return raw != null && raw.trim().equalsIgnoreCase(POLICY_SILENT);
+        return raw.trim().equalsIgnoreCase(POLICY_SILENT);
     }
 
     /**

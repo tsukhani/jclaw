@@ -523,11 +523,6 @@ public class ApiSkillsController extends Controller {
         return SkillLoader.isTextFile(p.getFileName().toString(), p);
     }
 
-    /** Format a list of scanner violations for user-facing error messages. */
-    private static String formatViolations(List<SkillBinaryScanner.Violation> violations) {
-        return SkillPromotionService.formatViolations(violations);
-    }
-
     /** DELETE /api/skills/{name} — Delete a global skill. */
     @SuppressWarnings("java:S2259")
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SkillStatusResponse.class)))
@@ -707,7 +702,7 @@ public class ApiSkillsController extends Controller {
         if (!copyViolations.isEmpty()) {
             response.status = 400;
             renderText("Cannot add skill '%s' to agent '%s': malware detected — %s"
-                    .formatted(name, agent.name, formatViolations(copyViolations)));
+                    .formatted(name, agent.name, SkillPromotionService.formatViolations(copyViolations)));
         }
 
         var agentSkillsDir = AgentService.workspacePath(agent.name).resolve(SKILLS_DIR);

@@ -122,9 +122,6 @@ public final class TailscaleFunnel {
         return status();
     }
 
-    /** The node's public HTTPS base URL (e.g. {@code https://host.tailnet.ts.net}), or null. */
-    public static @Nullable String publicBaseUrl() { return publicBaseUrl(runner()); }
-
     /** True once this JVM has started a funnel, or taken over one a restart left on. Teardown consults
      *  this instead of the config table so shutdown needs no database (JCLAW-1143), and it is also the
      *  question teardown actually has: an operator who toggles the config off while a funnel is live
@@ -419,12 +416,6 @@ public final class TailscaleFunnel {
                     "Tailscale is installed but not connected (state: " + (state != null ? state : "unknown") + ")");
         }
         return new Status(true, publicBaseUrlFrom(res.stdout()), null);
-    }
-
-    static @Nullable String publicBaseUrl(Runner runner) {
-        var bin = detectBinary(runner);
-        var res = runner.run(statusCmd(bin), STATUS_TIMEOUT);
-        return res.ok() ? publicBaseUrlFrom(res.stdout()) : null;
     }
 
     public static boolean enable(int localPort, Runner runner) {

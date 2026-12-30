@@ -34,10 +34,6 @@ public class ToolCatalog {
      * only declares in skill frontmatter — tools it can actually call. Returns the
      * empty string if no tools are enabled for the agent.
      */
-    public static String formatCatalogForPrompt(Agent agent) {
-        return formatCatalogForPrompt(ToolRegistry.loadDisabledTools(agent));
-    }
-
     public static String formatCatalogForPrompt(Set<String> disabledForAgent) {
         // JCLAW-281: this catalog is now native-tools-only. MCP servers
         // render in their own ## MCP Servers section, built by

@@ -208,14 +208,13 @@ public class UserGuideTool implements ToolRegistry.Tool {
     /**
      * A heading-delimited slice of a user-guide page.
      *
-     * @param page      source filename, e.g. {@code tasks.md}
      * @param pageTitle the page's display title (its leading heading)
      * @param link      in-app deep link to the page's guide section, e.g.
      *                  {@code /guide#tasks} — cite this, never invent one
      * @param heading   the section's own heading within the page
      * @param text      the section body
      */
-    private record Section(String page, String pageTitle, String link, String heading, String text) {}
+    private record Section(String pageTitle, String link, String heading, String text) {}
 
     private List<Section> loadSections() throws IOException {
         var dir = docsDir();
@@ -244,24 +243,24 @@ public class UserGuideTool implements ToolRegistry.Tool {
         for (var line : content.split("\n", -1)) {
             var m = HEADING.matcher(line);
             if (m.matches()) {
-                flush(sections, page, pageTitle, link, heading, body);
+                flush(sections, pageTitle, link, heading, body);
                 heading = m.group(2).trim();
                 body.setLength(0);
             } else {
                 body.append(line).append('\n');
             }
         }
-        flush(sections, page, pageTitle, link, heading, body);
+        flush(sections, pageTitle, link, heading, body);
         return sections;
     }
 
-    private static void flush(List<Section> out, String page, String pageTitle, String link,
+    private static void flush(List<Section> out, String pageTitle, String link,
                        @Nullable String heading, StringBuilder body) {
         var text = body.toString().strip();
         if (heading == null && text.isEmpty()) {
             return;
         }
-        out.add(new Section(page, pageTitle, link, heading == null ? "(intro)" : heading, text));
+        out.add(new Section(pageTitle, link, heading == null ? "(intro)" : heading, text));
     }
 
     /**

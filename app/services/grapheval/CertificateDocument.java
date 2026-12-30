@@ -171,10 +171,6 @@ public record CertificateDocument(JsonObject json) {
         return json.get("digest").getAsString();
     }
 
-    public String status() {
-        return json.get("status").getAsString();
-    }
-
     public String schema() {
         return json.get("schema").getAsString();
     }

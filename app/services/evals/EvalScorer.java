@@ -93,11 +93,6 @@ public final class EvalScorer {
             this(output, toolsCalled, toolsCalled, Map.of(), Map.of(), llmCalls, null, null, null, null);
         }
 
-        /** A turn where some attempts were refused: {@code toolsCalled} is the dispatched subset. */
-        public Response(String output, List<String> toolsCalled, List<String> toolsAttempted, int llmCalls) {
-            this(output, toolsCalled, toolsAttempted, Map.of(), Map.of(), llmCalls, null, null, null, null);
-        }
-
         /** This response, recorded for a turn that started at {@code startedAt} (an ISO-8601 instant) in {@code zone}. */
         public Response withTurn(String startedAt, String zone) {
             return new Response(output, toolsCalled, toolsAttempted, toolArgs, toolResults, llmCalls, error,

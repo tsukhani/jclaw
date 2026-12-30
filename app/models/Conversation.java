@@ -322,12 +322,4 @@ public class Conversation extends TimestampedModel {
                 + " AND c.sideOfId IS NULL AND " + ConversationService.TOP_LEVEL + " ORDER BY c.id DESC",
                 agent, channelType, peerId).first();
     }
-
-    public static List<Conversation> findByChannel(String channelType) {
-        return findByChannel(channelType, 100);
-    }
-
-    public static List<Conversation> findByChannel(String channelType, int limit) {
-        return Conversation.find("channelType = ?1 ORDER BY updatedAt DESC", channelType).fetch(limit);
-    }
 }

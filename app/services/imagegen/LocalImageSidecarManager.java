@@ -45,10 +45,6 @@ public final class LocalImageSidecarManager {
 
     private LocalImageSidecarManager() {}
 
-    static String baseUrl() {
-        return DAEMON.baseUrl();
-    }
-
     /**
      * Ensure the sidecar is up and return its base URL. Idempotent and
      * single-flight (JCLAW-830): the spawn + health-await run under the daemon's

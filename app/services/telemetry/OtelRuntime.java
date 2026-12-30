@@ -3,7 +3,6 @@ package services.telemetry;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
-import io.opentelemetry.api.metrics.Meter;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
@@ -219,10 +218,6 @@ public final class OtelRuntime {
         return api.getTracer(INSTRUMENTATION_SCOPE);
     }
 
-    public static Meter meter() {
-        return api.getMeter(INSTRUMENTATION_SCOPE);
-    }
-
     private static volatile @Nullable OkHttpTelemetry okHttp;
     private static volatile @Nullable OpenTelemetry okHttpApi;
 
@@ -249,10 +244,6 @@ public final class OtelRuntime {
     public static void agentAttachedForTest(boolean attached) {
         agentAttached = attached;
         TelemetryState.agentAttached = attached;
-    }
-
-    public static boolean isEnabled() {
-        return applied.enabled();
     }
 
     public static Status status() {

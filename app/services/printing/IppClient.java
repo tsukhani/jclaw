@@ -20,7 +20,6 @@ import okio.BufferedSink;
 import org.jspecify.annotations.Nullable;
 import utils.HttpFactories;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
@@ -77,16 +76,6 @@ public final class IppClient {
      *                       when null the printer is left to sniff it, which is what
      *                       {@code application/octet-stream} means to a conforming printer
      * @param document       the bytes to print
-     */
-    public static PrintResult print(String printerUri, String jobName, String user,
-                                    String documentFormat, byte[] document,
-                                    JobAttributes job) throws IOException {
-        return print(printerUri, jobName, user, documentFormat, document, job, Map.of());
-    }
-
-    /**
-     * Submit a Print-Job carrying arbitrary job-template attributes.
-     *
      * @param options IPP attribute → value for everything the printer announced;
      *                the three in {@code job} are folded in and take precedence,
      *                since they are what the raster was actually rendered for
@@ -506,12 +495,5 @@ public final class IppClient {
                 return in.readPacket();
             }
         }
-    }
-
-    /** Encode a packet to bytes. Exposed for tests, which assert the wire form without a printer. */
-    static byte[] encode(IppPacket packet) {
-        var out = new ByteArrayOutputStream();
-        new IppOutputStream(out).write(packet);
-        return out.toByteArray();
     }
 }

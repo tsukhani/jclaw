@@ -202,8 +202,6 @@ public class McpClient implements AutoCloseable {
         this.opening = opening;
     }
 
-    public String name() { return name; }
-
     public State state() { return Objects.requireNonNull(state.get()); }
 
     public @Nullable String lastError() { return lastError; }

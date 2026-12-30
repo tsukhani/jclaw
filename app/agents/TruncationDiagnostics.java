@@ -58,7 +58,7 @@ public final class TruncationDiagnostics {
                                              @Nullable String finishReason, List<ChatMessage> messages,
                                              @Nullable List<ToolDef> tools) {
         var modelInfo = ModelResolver.resolveModelInfo(agent, conversation, provider).orElse(null);
-        var providerName = provider != null && provider.config() != null ? provider.config().name() : null;
+        var providerName = provider.config().name();
         var modelId = ModelResolver.effectiveModelId(agent, conversation);
         int promptTokens = ContextWindowManager.adjustedPromptTokens(providerName, modelId,
                 ContextWindowManager.estimateProviderPromptTokens(

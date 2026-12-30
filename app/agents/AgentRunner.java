@@ -1474,32 +1474,6 @@ public class AgentRunner {
     }
 
     /**
-     * JCLAW-136 overload: accepts inbound file attachments (images, audio,
-     * documents, video) alongside the text. The caller (webhook or polling
-     * runner) has already resolved Telegram file_ids via Bot API getFile and
-     * streamed the bytes into the agent's {@code attachments/staging}
-     * directory, so each {@link services.AttachmentService.Input} points at
-     * a real staged file the runner can finalize. Empty list is the
-     * text-only path — same behavior as before.
-     *
-     * @param agent       the bound agent
-     * @param channelType channel identifier
-     * @param peerId      channel-specific peer id
-     * @param text        inbound message text
-     * @param sinkFactory factory that returns a streaming sink for the
-     *                    given message id
-     * @param attachments staged file metadata to finalize against the new
-     *                    user message; empty list is the text-only path
-     */
-    public static CompletionStage<?> processInboundForAgentStreaming(
-            Agent agent, String channelType, String peerId, String text,
-            Function<Long, ChannelStreamingSink> sinkFactory,
-            List<AttachmentService.Input> attachments) {
-        return ChannelInboundDispatcher.processInboundForAgentStreaming(agent, channelType, peerId, text,
-                sinkFactory, attachments);
-    }
-
-    /**
      * Chat-type-aware variant: stamps the Telegram {@code chat.type} onto the
      * conversation at creation so {@link ConversationService#effectiveHistoryLimit}
      * (and any other chat-type-scoped behavior) can distinguish a plain DM from a
@@ -1584,15 +1558,6 @@ public class AgentRunner {
     }
 
     /**
-     * {@link #dispatchToChannel}, for the reply of the turn that ran in {@code conversationId}: on Telegram the
-     * messages it went out as are recorded as that conversation's reply (JF-723).
-     */
-    public static void dispatchReplyToChannel(Agent agent, String channelType, @Nullable String peerId, String text,
-                                              long conversationId) {
-        ChannelInboundDispatcher.dispatchReplyToChannel(agent, channelType, peerId, text, conversationId);
-    }
-
-    /**
      * {@link #dispatchToChannel} into {@code thread}, the one a waiting Slack message was sent in (JF-1403); the channel's
      * own flow, or any other channel, as {@link #dispatchToChannel}.
      */
@@ -1601,7 +1566,10 @@ public class AgentRunner {
         return ChannelInboundDispatcher.dispatchToChannel(agent, channelType, peerId, thread, text);
     }
 
-    /** {@link #dispatchReplyToChannel} into {@code thread}, as {@link #dispatchToChannel(Agent, String, String, String, String)}. */
+    /**
+     * {@link #dispatchToChannel(Agent, String, String, String, String)}, for the reply of the turn that ran in
+     * {@code conversationId}: on Telegram the messages it went out as are recorded as that conversation's reply (JF-723).
+     */
     public static void dispatchReplyToChannel(Agent agent, String channelType, @Nullable String peerId,
                                               @Nullable String thread, String text, long conversationId) {
         if (ChannelInboundDispatcher.inSlackThread(channelType, thread)) {

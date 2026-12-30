@@ -1040,7 +1040,6 @@ public abstract sealed class LlmProvider
             accumulator.usage = chunk.usage();
             if (chunk.usage().reasoningTokens() > 0) {
                 accumulator.reasoningDetected = true;
-                accumulator.reasoningTokens = chunk.usage().reasoningTokens();
             }
         }
         for (var choice : chunk.choices()) {
@@ -1958,13 +1957,7 @@ public abstract sealed class LlmProvider
      *               to name the one actually rejected (JCLAW-1134). */
     protected String executeWithRetry(String path, String json, String model,
                                       @Nullable Integer timeoutSeconds, @Nullable String channel) {
-        return executeWithRetry(buildUri(path), json, model, timeoutSeconds, channel);
-    }
-
-    /** The same retry loop against an absolute endpoint, for a wire not rooted at {@link ProviderConfig#baseUrl} (JCLAW-1158). */
-    protected String executeWithRetry(URI uri, String json, String model,
-                                      @Nullable Integer timeoutSeconds, @Nullable String channel) {
-        return executeWithRetry(uri, json, model, timeoutSeconds, channel, false);
+        return executeWithRetry(buildUri(path), json, model, timeoutSeconds, channel, false);
     }
 
     /**

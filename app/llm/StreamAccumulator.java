@@ -35,7 +35,6 @@ public final class StreamAccumulator {
     volatile boolean deltaSent;
     volatile boolean textSent;
     volatile boolean reasoningDetected;
-    volatile int reasoningTokens;
     /**
      * Accumulated reasoning text across all streamed deltas. Populated even
      * when the provider doesn't report {@code reasoning_tokens} in the usage
@@ -123,7 +122,6 @@ public final class StreamAccumulator {
         usage = null;
         providerContent = null;
         reasoningDetected = false;
-        reasoningTokens = 0;
         lastToolCallChunkNanos = 0L;
         secondToolCallNanos = 0L;
         reasoningLock.lock();
@@ -257,8 +255,6 @@ public final class StreamAccumulator {
     public @Nullable String finishReason() { return finishReason; }
     public @Nullable Usage usage() { return usage; }
     public @Nullable ProviderContent providerContent() { return providerContent; }
-    public @Nullable String servedProvider() { return servedProvider; }
-    public @Nullable String servedModel() { return servedModel; }
     public @Nullable Exception error() { return error; }
     public TokenUsageEstimator.@Nullable ChatRequestTokens promptTokenEstimate() { return promptTokenEstimate; }
     public TokenUsageEstimator.@Nullable TokenCount completionTokenEstimate() { return completionTokenEstimate; }
@@ -277,7 +273,6 @@ public final class StreamAccumulator {
         private final StreamAccumulator acc = new StreamAccumulator();
 
         public Builder usage(Usage usage) { acc.usage = usage; return this; }
-        public Builder providerContent(ProviderContent content) { acc.providerContent = content; return this; }
         public Builder servedBy(String provider, String model) {
             acc.servedProvider = provider;
             acc.servedModel = model;

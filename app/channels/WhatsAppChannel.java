@@ -46,7 +46,7 @@ import java.util.concurrent.TimeUnit;
 public class WhatsAppChannel implements Channel {
 
     private static final Gson gson = GsonHolder.GSON;
-    private static final String API_BASE = "https://graph.facebook.com/v21.0/";
+    private static final String API_BASE = WhatsAppCloudApiProbe.API_BASE;
     /** phone number id → the stand-in Graph API {@link #installForTest} put in its place; empty outside a test. */
     private static final Map<String, String> API_BASES_FOR_TEST = new ConcurrentHashMap<>();
     private static final MediaType JSON_MEDIA_TYPE = MediaType.get(HttpKeys.APPLICATION_JSON);

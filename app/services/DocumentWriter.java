@@ -2,7 +2,6 @@ package services;
 
 import com.vladsch.flexmark.ast.BlockQuote;
 import com.vladsch.flexmark.ast.BulletList;
-import com.vladsch.flexmark.ast.BulletListItem;
 import com.vladsch.flexmark.ast.Code;
 import com.vladsch.flexmark.ast.Emphasis;
 import com.vladsch.flexmark.ast.FencedCodeBlock;
@@ -13,7 +12,6 @@ import com.vladsch.flexmark.ast.HtmlInline;
 import com.vladsch.flexmark.ast.IndentedCodeBlock;
 import com.vladsch.flexmark.ast.Link;
 import com.vladsch.flexmark.ast.OrderedList;
-import com.vladsch.flexmark.ast.OrderedListItem;
 import com.vladsch.flexmark.ast.Paragraph;
 import com.vladsch.flexmark.ast.SoftLineBreak;
 import com.vladsch.flexmark.ast.StrongEmphasis;
@@ -177,8 +175,6 @@ public final class DocumentWriter {
         private @Nullable XWPFParagraph currentParagraph;
         private int listDepth;
         private int orderedCounter;
-        private boolean inOrderedList;
-
         DocxVisitor(XWPFDocument doc) { this.doc = doc; }
 
         void visitChildren(Node parent) {
@@ -222,18 +218,10 @@ public final class DocumentWriter {
         }
 
         private void visitParagraph(Paragraph node) {
-            // Tight paragraphs inside list items don't get extra spacing.
-            var parent = node.getParent();
-            boolean inListItem = parent instanceof BulletListItem || parent instanceof OrderedListItem;
-            if (inListItem) {
-                // Reuse the list item's current paragraph.
-                emitInline(node, false, false, false, false, BODY_FONT_SIZE, null);
-            } else {
-                var p = doc.createParagraph();
-                currentParagraph = p;
-                emitInline(node, false, false, false, false, BODY_FONT_SIZE, null);
-                currentParagraph = null;
-            }
+            var p = doc.createParagraph();
+            currentParagraph = p;
+            emitInline(node, false, false, false, false, BODY_FONT_SIZE, null);
+            currentParagraph = null;
         }
 
         private void visitParagraphWithText(String text) {
@@ -243,20 +231,15 @@ public final class DocumentWriter {
         }
 
         private void visitBulletList(BulletList node) {
-            boolean wasOrdered = inOrderedList;
-            inOrderedList = false;
             listDepth++;
             for (Node child = node.getFirstChild(); child != null; child = child.getNext()) {
                 visitListItem(child, "• ");
             }
             listDepth--;
-            inOrderedList = wasOrdered;
         }
 
         private void visitOrderedList(OrderedList node) {
-            boolean wasOrdered = inOrderedList;
             int previousCounter = orderedCounter;
-            inOrderedList = true;
             orderedCounter = 0;
             listDepth++;
             for (Node child = node.getFirstChild(); child != null; child = child.getNext()) {
@@ -264,7 +247,6 @@ public final class DocumentWriter {
                 visitListItem(child, orderedCounter + ". ");
             }
             listDepth--;
-            inOrderedList = wasOrdered;
             orderedCounter = previousCounter;
         }
 

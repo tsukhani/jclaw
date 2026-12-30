@@ -34,7 +34,6 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -794,7 +793,7 @@ public final class SkillSecrets {
     /** The secrets {@code skillMd}'s declaration block declares; empty when it has none. */
     public static List<Declared> declaredIn(String skillMd) {
         var block = splitDeclaration(skillMd).block();
-        return block == null ? List.of() : declarationsIn(block);
+        return block == null ? List.of() : parse(block).secrets();
     }
 
     /**
@@ -866,7 +865,7 @@ public final class SkillSecrets {
     }
 
     /** {@code fenced} is the declaration block with its fences; {@code text} has {@code replacement} in its place. */
-    public record Lifted(String fenced, String block, String text) {}
+    public record Lifted(String fenced, String text) {}
 
     /** {@code skillMd} with its declaration block, fences included, replaced by {@code replacement}; null when none. */
     public static @Nullable Lifted liftDeclaration(String skillMd, String replacement) {
@@ -874,12 +873,10 @@ public final class SkillSecrets {
         var at = declarationFences(lines);
         if (at == null) return null;
         var fenced = String.join("\n", Arrays.asList(lines).subList(at.open(), at.close() + 1));
-        var block = new StringBuilder();
-        IntStream.range(at.open() + 1, at.close()).forEach(i -> block.append(lines[i]).append('\n'));
         var text = new ArrayList<String>(Arrays.asList(lines).subList(0, at.open()));
         text.add(replacement);
         text.addAll(Arrays.asList(lines).subList(at.close() + 1, lines.length));
-        return new Lifted(fenced, block.toString(), String.join("\n", text));
+        return new Lifted(fenced, String.join("\n", text));
     }
 
     private record Fences(int open, int close) {}
@@ -909,10 +906,6 @@ public final class SkillSecrets {
     private static boolean closes(String line, String fence) {
         var run = line.strip();
         return run.length() >= fence.length() && run.chars().allMatch(c -> c == fence.charAt(0));
-    }
-
-    private static List<Declared> declarationsIn(String block) {
-        return parse(block).secrets();
     }
 
     /** The settings {@code skillMd}'s declaration block declares; empty when it has none. */

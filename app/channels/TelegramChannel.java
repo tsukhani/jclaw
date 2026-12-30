@@ -640,18 +640,6 @@ public class TelegramChannel implements Channel {
         return sender.trySend(peerId, text);
     }
 
-    /**
-     * JCLAW-369: reply-targeting + topic-aware single text send. {@code replyParams}
-     * (null to omit) attaches {@code reply_parameters}; {@code messageThreadId}
-     * (already General-stripped by the caller; null to omit) scopes the send to a
-     * forum topic. The {@link Channel#trySend(String, String)} override delegates
-     * here with both null so the interface contract is unchanged.
-     */
-    public SendResult trySend(String peerId, String text,
-                              @Nullable ReplyParameters replyParams, @Nullable Integer messageThreadId) {
-        return sender.trySend(peerId, text, replyParams, messageThreadId);
-    }
-
     // ── JCLAW-109: inline-keyboard send + callback plumbing ────────────
 
     /**

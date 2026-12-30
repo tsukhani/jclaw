@@ -61,7 +61,4 @@ public final class WhisperTranscriber {
         }
         return new AsrSidecarClient().transcribe(audioFile, model.id(), language);
     }
-
-
-
 }

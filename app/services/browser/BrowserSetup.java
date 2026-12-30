@@ -110,8 +110,6 @@ public final class BrowserSetup {
                            String nodeVersion, boolean chromiumInstalled) {}
 
     public static void begin() { CURRENT.begin(); }
-    public static void step(String what) { CURRENT.step(what); }
-    public static void percent(int value) { CURRENT.percent(value); }
     public static void end() { CURRENT.end(); }
     public static void failed(String why) { CURRENT.failed(why); }
     public static boolean active() { return CURRENT.active(); }

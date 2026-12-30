@@ -292,7 +292,7 @@ public class ApiChatController extends Controller {
     }
 
     private static List<AttachmentService.Input> parseAttachments(JsonObject body) {
-        if (body == null || !body.has(KEY_ATTACHMENTS) || body.get(KEY_ATTACHMENTS).isJsonNull()) {
+        if (!body.has(KEY_ATTACHMENTS) || body.get(KEY_ATTACHMENTS).isJsonNull()) {
             return List.of();
         }
         return body.getAsJsonArray(KEY_ATTACHMENTS).asList().stream()

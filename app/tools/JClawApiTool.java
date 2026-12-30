@@ -650,7 +650,7 @@ public class JClawApiTool implements ToolRegistry.Tool {
         if (rb == null) return "";
         for (var content : rb.content()) {
             Class<?> impl = content.schema().implementation();
-            if (impl != null && impl != Void.class && impl.isRecord()) {
+            if (impl != Void.class && impl.isRecord()) {
                 var names = Arrays.stream(impl.getRecordComponents()).map(RecordComponent::getName)
                         .collect(Collectors.joining(", "));
                 if (!names.isEmpty()) return names;

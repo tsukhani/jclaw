@@ -53,7 +53,7 @@ public final class JsonArgs {
         var el = obj.get(key);
         if (el == null || el.isJsonNull()) return null;
         var s = el.getAsString();
-        return (s == null || s.isBlank()) ? null : s;
+        return s.isBlank() ? null : s;
     }
 
     /**

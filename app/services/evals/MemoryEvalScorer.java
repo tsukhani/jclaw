@@ -29,11 +29,7 @@ public final class MemoryEvalScorer {
      * @param groupsTotal     distinct gold facts the question needs
      */
     public record CaseResult(String caseId, String shape, int rank, int groupsCovered,
-                             int groupsTotal, int retrievedCount) {
-        public boolean hit(int k) {
-            return rank > 0 && rank <= k;
-        }
-    }
+                             int groupsTotal, int retrievedCount) {}
 
     /**
      * Aggregate over a suite.

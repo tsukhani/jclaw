@@ -69,10 +69,6 @@ public final class TokenUsageEstimator {
             this(tokens, encodingName, modelMatched, 0);
         }
 
-        public static TokenCount zero(String encodingName, boolean modelMatched) {
-            return new TokenCount(0, encodingName, modelMatched);
-        }
-
         public TokenCount withoutImages() {
             return imageTokens == 0 ? this : new TokenCount(tokens - imageTokens, encodingName, modelMatched);
         }

@@ -764,7 +764,7 @@ public class ApiMemoryController extends Controller {
     }
 
     private static @Nullable String stringField(JsonObject obj, String key) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return null;
+        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
         var v = obj.get(key).getAsString();
         return (v == null || v.isBlank()) ? null : v;
     }

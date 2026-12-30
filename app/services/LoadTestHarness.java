@@ -98,7 +98,6 @@ public final class LoadTestHarness {
     public static int port() { return port; }
     public static boolean isRunning() { return server.get() != null; }
     public static void setScenario(Scenario s) { scenario = s; }
-    public static Scenario scenario() { return scenario; }
 
     public static int start(int requestedPort) throws IOException {
         // First attempt under the lock. If the port is busy (stale server from

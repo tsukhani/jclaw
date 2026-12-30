@@ -157,7 +157,7 @@ public final class PrinterDefaults {
         // tray setting from an office laser silently riding along to a home inkjet
         // that has no such tray. Deleted rather than blanked, so no row is left
         // for an option the printer lacks.
-        for (var stale : List.copyOf(loadOptions().keySet())) {
+        for (var stale : loadOptions().keySet()) {
             ConfigService.delete(KEY_OPTION_PREFIX + stale);
         }
         for (var option : d.options().entrySet()) {

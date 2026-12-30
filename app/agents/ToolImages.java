@@ -239,10 +239,6 @@ public final class ToolImages {
         this(MediaAccess.ALL);
     }
 
-    MediaAccess access() {
-        return access;
-    }
-
     /** A turn's images for an agent that takes media as {@code access} says, captioned by the configured caption model. */
     public ToolImages(MediaAccess access) {
         this(ToolImages::configuredCaption, access);

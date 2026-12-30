@@ -575,11 +575,7 @@ public final class WebExtraction {
         }
         result.append(markdown);
 
-        if (result.length() > MAX_TEXT_LENGTH) {
-            return result.substring(0, MAX_TEXT_LENGTH)
-                    + "\n\n[Truncated: extracted text exceeds %d characters]".formatted(MAX_TEXT_LENGTH);
-        }
-        return result.toString();
+        return truncate(result.toString(), "extracted text");
     }
 
     /** flexmark re-runs a regex over each cell's rendered text, doubling the work per nesting level (26 unclosed tables

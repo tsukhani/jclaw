@@ -166,7 +166,7 @@ public class ApiEvalsController extends Controller {
             ApiResponses.error(404, ApiResponses.NOT_FOUND, "No agent named '%s'".formatted(agentName));
             throw ApiResponses.unreachable();
         }
-        if (body == null || !body.has("pairs") || !body.get("pairs").isJsonArray()) {
+        if (!body.has("pairs") || !body.get("pairs").isJsonArray()) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "pairs must be a JSON array");
             throw ApiResponses.unreachable();
         }

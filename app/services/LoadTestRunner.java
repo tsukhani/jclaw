@@ -622,7 +622,7 @@ public final class LoadTestRunner {
      * hide why the run died.
      */
     private static void restoreNamedAgent(AgentSetup setup) {
-        if (setup == null || setup.namedAgent() == null) return;
+        if (setup.namedAgent() == null) return;
         try {
             Tx.inOwnTransaction(() -> {
                 var agent = Agent.findByName(setup.namedAgent());

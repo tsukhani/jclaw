@@ -160,24 +160,9 @@ public class ConversationQueue {
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
                              List<AttachmentService.Input> attachments, @Nullable Long pendingId,
-                             boolean ownerInitiated, @Nullable String senderId, @Nullable Waiter waiter,
-                             @Nullable Long notice) {
-            this(text, channelType, peerId, agent, skipUserAppend, attachments, pendingId, ownerInitiated, senderId,
-                    waiter, notice, null);
-        }
-
-        public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
-                             List<AttachmentService.Input> attachments, @Nullable Long pendingId,
-                             boolean ownerInitiated, @Nullable String senderId, @Nullable Waiter waiter) {
-            this(text, channelType, peerId, agent, skipUserAppend, attachments, pendingId, ownerInitiated, senderId,
-                    waiter, null);
-        }
-
-        public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
-                             List<AttachmentService.Input> attachments, @Nullable Long pendingId,
                              boolean ownerInitiated, @Nullable String senderId) {
             this(text, channelType, peerId, agent, skipUserAppend, attachments, pendingId, ownerInitiated, senderId,
-                    null);
+                    null, null, null);
         }
 
         /** The wake that starts the turn reading {@code notice}, which is already a saved row of {@code chat}. */

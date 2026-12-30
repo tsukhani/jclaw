@@ -1394,7 +1394,7 @@ public class ApiConversationsController extends Controller {
     }
 
     private static @Nullable String stringField(JsonObject obj, String key) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return null;
+        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
         var s = obj.get(key).getAsString();
         return (s == null || s.isBlank()) ? null : s;
     }
@@ -1422,7 +1422,7 @@ public class ApiConversationsController extends Controller {
     }
 
     private static @Nullable Long longField(JsonObject obj, String key) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return null;
+        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
         return obj.get(key).getAsLong();
     }
 

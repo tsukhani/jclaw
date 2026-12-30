@@ -67,7 +67,7 @@ final class FsLineEditor {
     private static LineEdit applyOps(String original, JsonArray opsJson) {
         // Detect native line ending before splitting so we can preserve it on write.
         var nativeEol = detectLineEnding(original);
-        var hadTrailingNewline = original.endsWith("\n") || original.endsWith("\r\n");
+        var hadTrailingNewline = original.endsWith("\n");
         // split with -1 keeps trailing empty segments; we drop the final empty slot
         // produced by a trailing newline so lineCount reflects authored lines.
         var lines = new ArrayList<>(List.of(original.split("\r\n|\n|\r", -1)));

@@ -425,7 +425,7 @@ public final class WhatsAppMediaDownloader {
         var originalFilename = part.filename() != null && !part.filename().isBlank()
                 ? part.filename() : "whatsapp-" + uuid + extension;
         return new AttachmentService.Input(
-                uuid, originalFilename, part.mimeType(), bytes.length, kindFor(part.mimeType()));
+                uuid, originalFilename, part.mimeType(), bytes.length, MessageAttachment.kindForMime(part.mimeType()));
     }
 
     /** Best-effort staging extension: from the declared filename, else the MIME
@@ -435,9 +435,5 @@ public final class WhatsAppMediaDownloader {
         if (!fromName.isEmpty()) return fromName;
         var mime = part.mimeType();
         return mime != null ? MIME_EXT.getOrDefault(mime.toLowerCase(Locale.ROOT), "") : "";
-    }
-
-    private static String kindFor(@Nullable String mime) {
-        return MessageAttachment.kindForMime(mime);
     }
 }

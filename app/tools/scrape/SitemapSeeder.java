@@ -97,7 +97,6 @@ public final class SitemapSeeder {
                                OkHttpClient client, RobotsCache.Identity identity,
                                List<URI> out, int maxUrls, int documentsLeft,
                                Predicate<URI> acceptable) {
-        if (documentsLeft <= 0) return 0;
         AbstractSiteMap parsed;
         try {
             // Paced like any other fetch too: a sitemap index can name several children,

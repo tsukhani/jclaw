@@ -672,8 +672,8 @@ public final class TemporalExpressions {
 
     public enum Polarity { FAVORABLE, UNFAVORABLE }
 
-    /** The frame that matched, at {@code [start, end)}. */
-    public record Valence(Polarity polarity, boolean ending, int start, int end) {}
+    /** The frame that matched. */
+    public record Valence(Polarity polarity, boolean ending) {}
 
     public static final List<Frame> FAVORABLE_FRAMES = List.of(
             new Frame(Pattern.compile("(?i)\\b" + NEG + "\\s+like\\b[^.;!?]*?\\b(?:anymore|any\\s+more|any\\s+longer)\\b"),
@@ -733,7 +733,7 @@ public final class TemporalExpressions {
         for (var frame : frames) {
             if (frame.ending() != ending) continue;
             var m = frame.pattern().matcher(text);
-            if (m.find()) return Optional.of(new Valence(polarity, ending, m.start(), m.end()));
+            if (m.find()) return Optional.of(new Valence(polarity, ending));
         }
         return Optional.empty();
     }

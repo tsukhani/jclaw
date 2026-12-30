@@ -452,9 +452,8 @@ public class SystemPromptAssembler {
         // servers exist for invocation purposes even when no skill
         // references one. Filtered per-agent so an operator who's
         // disabled a server for this agent doesn't see it advertised.
-        var mcpDisabled = disabledTools != null ? disabledTools : ToolRegistry.loadDisabledTools(agent);
         // The breakdown has no conversation, so its channel alone says whether views draw.
-        var mcpCatalog = McpServerCatalog.formatCatalogForPrompt(mcpDisabled, conversation == null
+        var mcpCatalog = McpServerCatalog.formatCatalogForPrompt(effectiveDisabled, conversation == null
                 ? () -> ChannelOriginTrust.WEB.equals(channelType)
                 : () -> McpViewTools.webChatTurn(conversation.id));
         if (!mcpCatalog.isEmpty()) {
@@ -464,7 +463,7 @@ public class SystemPromptAssembler {
             // explains what MCP servers "are". The rule that they are NOT tools for user-facing
             // answers lives in Execution Bias below, where the model reads text as policy.
             b.sb.append("To invoke an action: call `mcp_<server>` with no arguments to list the server's actions. A large server lists names and summaries only: call it with `{\"describe\": [\"<action>\", ...]}` for the input schemas of the actions you will use. Then call with `{\"tool\": \"<action>\", \"args\": {...}}` to execute one.");
-            if (McpServerCatalog.anyOffersResources(mcpDisabled)) {
+            if (McpServerCatalog.anyOffersResources(effectiveDisabled)) {
                 b.sb.append(" A server whose row mentions `read` also lists resources and resource templates; when one documents an action you will call, read it with `{\"read\": \"<uri>\"}` instead of guessing the action's arguments.");
             }
             b.sb.append("\n\n");
@@ -614,8 +613,7 @@ public class SystemPromptAssembler {
      * constant and the enum's {@code value} field is not. The values must
      * therefore stay in step with that enum by hand.
      */
-    private static Optional<String> channelGuidanceFor(@Nullable String channelType) {
-        if (channelType == null) return Optional.empty();
+    private static Optional<String> channelGuidanceFor(String channelType) {
         return switch (channelType.toLowerCase()) {
             case "web" -> Optional.of(webChannelGuidance());
             case "telegram" -> Optional.of(TELEGRAM_CHANNEL_GUIDANCE);

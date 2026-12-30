@@ -1084,8 +1084,7 @@ public class ApiMetricsController extends Controller {
         // absent field to List.of(), not null) — only a non-empty array must
         // cover every turn. Checking size on the empty default rejected every
         // promptless run with a bogus 400.
-        if (input.prompts() != null && !input.prompts().isEmpty()
-                && input.prompts().size() < input.turns()) {
+        if (!input.prompts().isEmpty() && input.prompts().size() < input.turns()) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "prompts array has " + input.prompts().size() + " entries but turns=" + input.turns()
                     + "; provide at least one prompt per turn");
         }

@@ -348,7 +348,6 @@ public final class TelegramInboundParser {
      */
     private static List<Pattern> compiledWakeWords() {
         var raw = ConfigService.get(CFG_MENTION_PATTERNS, "");
-        if (raw == null) raw = "";
         var cached = wakeWordCache.get();
         if (cached != null && cached.source().equals(raw)) return cached.patterns();
         var compiled = compileWakeWords(raw);

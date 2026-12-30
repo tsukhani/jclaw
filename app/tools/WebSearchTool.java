@@ -268,7 +268,7 @@ public class WebSearchTool implements ToolRegistry.Tool {
      * no host — the UI falls back to a generic globe icon on null.
      */
     static @Nullable String faviconUrlFor(String url) {
-        if (url == null || url.isBlank()) return null;
+        if (url.isBlank()) return null;
         try {
             var host = URI.create(url).getHost();
             if (host == null || host.isBlank()) return null;
@@ -292,8 +292,8 @@ public class WebSearchTool implements ToolRegistry.Tool {
     }
 
     private static void appendMarkdownResult(StringBuilder sb, int number, SearchResult result) {
-        sb.append("### %d. %s\n".formatted(number, result.title() == null ? "Untitled" : result.title()));
-        sb.append("URL: %s\n".formatted(result.url() == null ? "" : result.url()));
+        sb.append("### %d. %s\n".formatted(number, result.title()));
+        sb.append("URL: %s\n".formatted(result.url()));
         if (result.snippet() != null && !result.snippet().isBlank()) {
             sb.append("> %s\n".formatted(result.snippet().strip()));
         }

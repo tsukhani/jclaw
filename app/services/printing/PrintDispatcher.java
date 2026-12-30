@@ -128,19 +128,16 @@ public final class PrintDispatcher {
             try {
                 var outcome = attempt(protocol, printer, jobName, user, documentFormat,
                         document, requested, options == null ? Map.of() : options);
-                if (outcome != null) {
-                    // Carry why the earlier backends declined, so a fallback
-                    // success does not read as a clean first-choice success.
-                    outcome = new Outcome(outcome.protocol(), outcome.jobId(), outcome.state(),
-                            outcome.verified(), outcome.droppedAttributes(), failures, outcome.detail());
-                    if (outcome.jobId() != null) {
-                        RECENT_JOBS.put(outcome.jobId(), printer.ippUri());
-                    }
-                    EventLogger.info(CATEGORY, "Printed to %s via %s: %s"
-                            .formatted(printer.name(), protocol, outcome.detail()));
-                    return outcome;
+                // Carry why the earlier backends declined, so a fallback
+                // success does not read as a clean first-choice success.
+                outcome = new Outcome(outcome.protocol(), outcome.jobId(), outcome.state(),
+                        outcome.verified(), outcome.droppedAttributes(), failures, outcome.detail());
+                if (outcome.jobId() != null) {
+                    RECENT_JOBS.put(outcome.jobId(), printer.ippUri());
                 }
-                failures.add(protocol + ": printer rejected the job");
+                EventLogger.info(CATEGORY, "Printed to %s via %s: %s"
+                        .formatted(printer.name(), protocol, outcome.detail()));
+                return outcome;
             } catch (PrinterRefusal e) {
                 // A printer answered and declined. That is the point of trying IPP
                 // first, and it is not a transport signal — reaching it takes a real
@@ -240,8 +237,8 @@ public final class PrintDispatcher {
         }
     }
 
-    /** One backend attempt. Returns null when the backend ran but the printer refused. */
-    private static @Nullable Outcome attempt(PrintProtocol protocol, DiscoveredPrinter printer,
+    /** One backend attempt; a printer that answers and declines throws {@link PrinterRefusal}. */
+    private static Outcome attempt(PrintProtocol protocol, DiscoveredPrinter printer,
                                    String jobName, String user, String documentFormat,
                                    byte[] document, JobAttributes job,
                                    Map<String, String> options) throws IOException {

@@ -184,7 +184,7 @@ public final class StaticDumpCatalog implements Catalog {
         var facets = new ArrayList<CategoryFacet>();
         facets.add(new CategoryFacet(ALL, "", base.size()));
         facets.addAll(counts.entrySet().stream()
-                .filter(e -> e.getValue() > 0 && !SkillCategoryClassifier.OTHER.equals(e.getKey()))
+                .filter(e -> !SkillCategoryClassifier.OTHER.equals(e.getKey()))
                 .sorted(Map.Entry.<String, Integer>comparingByValue().reversed())
                 .map(e -> new CategoryFacet(e.getKey(), SkillCategoryClassifier.iconFor(e.getKey()), e.getValue()))
                 .toList());

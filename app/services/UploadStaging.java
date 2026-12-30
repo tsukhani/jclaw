@@ -204,12 +204,12 @@ public final class UploadStaging {
         }
     }
 
-    private static @Nullable Path acquireContainedOr400(Path stagingDir, String leaf, String originalName) {
+    private static Path acquireContainedOr400(Path stagingDir, String leaf, String originalName) {
         try {
             return WorkspacePathGuard.acquireContained(stagingDir, leaf);
         } catch (SecurityException _) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Invalid filename: " + originalName);
-            return null; // unreachable — ApiResponses.error() throws
+            throw ApiResponses.unreachable();
         }
     }
 

@@ -36,17 +36,6 @@ public final class McpServerCatalog {
     private McpServerCatalog() {}
 
     /**
-     * Build the catalog for {@code agent}, honoring its disabled-tools set
-     * so an operator who's turned off a particular MCP server for this
-     * agent doesn't see it advertised. Returns the empty string when no
-     * server-level handles are reachable, so callers can omit the whole
-     * section without emitting a stray header.
-     */
-    public static String formatCatalogForPrompt(Agent agent) {
-        return formatCatalogForPrompt(ToolRegistry.loadDisabledTools(agent));
-    }
-
-    /**
      * Pure variant taking a pre-loaded disabled-tools set; the hot
      * streaming path passes one set through both this catalog and the
      * function-calling defs to avoid a redundant DB query per turn.

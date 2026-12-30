@@ -119,16 +119,6 @@ public class SkillLoader {
         return SkillVersionManager.compareVersions(a, b);
     }
 
-    /** Parse "X.Y.Z" into int[3]. Delegates to {@link SkillVersionManager}. */
-    public static int[] parseVersion(String v) {
-        return SkillVersionManager.parseVersion(v);
-    }
-
-    /** Bump the patch component. Delegates to {@link SkillVersionManager}. */
-    public static String bumpPatch(String v) {
-        return SkillVersionManager.bumpPatch(v);
-    }
-
     /**
      * A skill installed, switched on and with its tools that the agent is not offered, because a required secret or
      * setting it declares has no value it can be given (JF-348, JF-357): its folder and those names, never a value.

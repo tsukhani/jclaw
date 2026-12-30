@@ -72,11 +72,7 @@ public abstract class ApiBindingController extends Controller {
     protected static <T extends AgentBoundBinding> void applyAgentUpdate(T binding, JsonObject body,
             Function<Agent, T> findByAgent, String channelLabel, String conflictCode) {
         if (!body.has(KEY_AGENT_ID) || body.get(KEY_AGENT_ID).isJsonNull()) return;
-        Agent agent = AgentService.findById(body.get(KEY_AGENT_ID).getAsLong());
-        if (agent == null || !agent.enabled) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "agentId must reference an enabled agent");
-            throw ApiResponses.unreachable();
-        }
+        Agent agent = requireEnabledAgent(body.get(KEY_AGENT_ID).getAsLong());
         if (binding.agent == null || !agent.id.equals(binding.agent.id)) {
             var other = findByAgent.apply(agent);
             if (other != null && !other.id.equals(binding.id)) {

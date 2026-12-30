@@ -426,7 +426,6 @@ public final class SkillConformanceService {
     }
 
     static @Nullable String kebabCase(String s) {
-        if (s == null) return null;
         var kebab = s.strip().toLowerCase()
                 .replaceAll("[^a-z0-9]+", "-")
                 .replaceAll("^-++", "")

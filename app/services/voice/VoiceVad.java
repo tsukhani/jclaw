@@ -86,11 +86,6 @@ public final class VoiceVad implements SpeechDetector {
         return vad.isSpeechDetected();
     }
 
-    /** Clear the VAD's streaming state at a turn/session boundary. */
-    public void reset() {
-        vad.reset();
-    }
-
     @Override
     public void close() {
         vad.release();

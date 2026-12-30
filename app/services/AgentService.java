@@ -220,12 +220,6 @@ public final class AgentService {
     }
 
     public static Agent update(Agent agent, String name, String modelProvider, String modelId,
-                                boolean enabled, String thinkingMode) {
-        return update(agent, name, modelProvider, modelId, enabled, thinkingMode,
-                agent.description);
-    }
-
-    public static Agent update(Agent agent, String name, String modelProvider, String modelId,
                                 boolean enabled, @Nullable String thinkingMode,
                                 @Nullable String description) {
         // JCLAW-533: an agent's workspace directory and its agent.<name>.* config

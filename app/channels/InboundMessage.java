@@ -118,23 +118,6 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
                 attachments, mediaGroupId, null, null, null, false, false);
     }
 
-    /**
-     * JCLAW-368 convenience overload preserved for callers that carry the
-     * full sender/attachment shape but pre-date the {@code replyContext}
-     * field (JCLAW-366) — defaults it to null so those call sites compile
-     * unchanged.
-     */
-    public InboundMessage(String chatId, @Nullable String chatType, String text,
-                          @Nullable String fromId, @Nullable String fromUsername,
-                          @Nullable String fromDisplayName, boolean botMentioned,
-                          List<PendingAttachment> attachments,
-                          @Nullable String mediaGroupId,
-                          @Nullable Integer messageId, @Nullable Integer messageThreadId) {
-        this(chatId, chatType, text, fromId, fromUsername, fromDisplayName,
-                botMentioned, attachments, mediaGroupId, messageId,
-                messageThreadId, null, false, false);
-    }
-
     /** Whether the turn this message becomes carries words its sender did not write here, quoted or forwarded. */
     public boolean carriesOutsideText() {
         return quotesOutsideText || forwardsOutsideText;

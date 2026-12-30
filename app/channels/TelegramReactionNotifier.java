@@ -71,7 +71,6 @@ public final class TelegramReactionNotifier {
      */
     public static String reactionNotifyMode() {
         var raw = ConfigService.get(CFG_REACTIONS_NOTIFY, NOTIFY_OWN);
-        if (raw == null) return NOTIFY_OWN;
         var v = raw.trim().toLowerCase();
         return switch (v) {
             case NOTIFY_OFF, NOTIFY_OWN, NOTIFY_ALL -> v;

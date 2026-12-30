@@ -19,7 +19,6 @@ import services.TaskSchedulingService;
 import services.TaskWriteService;
 import services.Tx;
 import services.WebDeliveryScope;
-import utils.AppClock;
 import utils.ChannelOriginTrust;
 
 import java.util.ArrayList;
@@ -477,15 +476,7 @@ public class TaskTool implements ToolRegistry.Tool {
         task.agent = agent;
         task.name = name;
         task.description = description;
-        task.type = spec.type();
-        // CRON / INTERVAL start ACTIVE (ongoing), IMMEDIATE / SCHEDULED start
-        // PENDING (waiting to fire). Override the entity default.
-        task.status = Task.initialStatusFor(spec.type());
-        task.scheduledAt = spec.scheduledAt();
-        task.cronExpression = spec.cronExpression();
-        task.intervalSeconds = spec.intervalSeconds();
-        task.scheduleDisplay = spec.scheduleDisplay();
-        task.nextRunAt = spec.scheduledAt() != null ? spec.scheduledAt() : AppClock.now();
+        TaskScheduleSupport.applyScheduleSpec(task, spec);
 
         // Delivery inference (resolveDeliverySpec) exists so a task created from a chat
         // auto-delivers back to it on completion (TaskExecutor.dispatchDelivery →

@@ -134,11 +134,7 @@ public class ApiSubagentRunsController extends Controller {
                             String sort, String dir,
                             Integer limit, Integer offset) {
         Instant sinceInstant = parseSinceFilter(since);
-        if (sinceInstant == null && since != null && !since.isBlank()) return;
-
         SubagentRun.Status statusEnum = parseStatusFilter(status);
-        if (statusEnum == null && status != null && !status.isBlank()) return;
-
         // JCLAW-806: qualify every filter path with the root alias `r.`. The
         // JOIN FETCH below pulls the four associated entities into query scope,
         // so an unqualified attribute (e.g. `status`, `parentAgent.id`) is now
@@ -383,10 +379,8 @@ public class ApiSubagentRunsController extends Controller {
             var f = body.getAsJsonObject("filter");
             String statusRaw = stringField(f, STATUS);
             SubagentRun.Status statusEnum = parseStatusFilter(statusRaw);
-            if (statusEnum == null && statusRaw != null && !statusRaw.isBlank()) return;
             String sinceRaw = stringField(f, "since");
             Instant sinceInstant = parseSinceFilter(sinceRaw);
-            if (sinceInstant == null && sinceRaw != null && !sinceRaw.isBlank()) return;
             String q = stringField(f, "q");
             if (q != null) ApiSearchController.refuseDeleteWhileRebuilding(SEARCHED);
             var matchingIds = findMatchingRunIds(

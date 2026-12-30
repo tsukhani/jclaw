@@ -17,6 +17,7 @@ import org.jspecify.annotations.Nullable;
 import play.mvc.With;
 import services.EventLogger;
 import utils.ApiResponses;
+import utils.Strings;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
 import static controllers.BindingKeys.EVENT_CATEGORY_CHANNEL;
@@ -101,10 +102,7 @@ public class ApiSlackBindingsController extends ApiBindingController {
                     || b.webhookBaseUrl == null || b.webhookBaseUrl.isBlank() || b.id == null) {
                 return null;
             }
-            var base = b.webhookBaseUrl.endsWith("/")
-                    ? b.webhookBaseUrl.substring(0, b.webhookBaseUrl.length() - 1)
-                    : b.webhookBaseUrl;
-            return base + WEBHOOK_PATH + b.id;
+            return Strings.trimTrailingSlash(b.webhookBaseUrl) + WEBHOOK_PATH + b.id;
         }
     }
 

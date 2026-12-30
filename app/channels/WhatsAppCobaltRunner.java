@@ -56,8 +56,8 @@ public final class WhatsAppCobaltRunner {
     /** How long a send held for a session that is still connecting waits before it is given up (JF-278). */
     public static final Duration CONNECT_WAIT = Duration.ofMinutes(2);
 
-    /** A held send and what runs if it is never sent; whichever claims it first runs, and only once. */
-    private record Held(Runnable send, Runnable expire, AtomicBoolean claimed) {
+    /** A held send. It and what runs if it is never sent each claim it first, so only one of them runs, and only once. */
+    private record Held(Runnable send, AtomicBoolean claimed) {
         boolean claim() {
             return claimed.compareAndSet(false, true);
         }
@@ -81,7 +81,7 @@ public final class WhatsAppCobaltRunner {
             send.run();
             return;
         }
-        var held = new Held(send, expire, new AtomicBoolean());
+        var held = new Held(send, new AtomicBoolean());
         HELD.computeIfAbsent(bindingId, _ -> new ConcurrentLinkedQueue<>()).add(held);
         RetryScheduler.schedule(() -> {
             if (held.claim()) {

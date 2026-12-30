@@ -111,7 +111,7 @@ public final class LoosenedServerPrograms {
      */
     private static final int LINK_DEPTH = 40;
 
-    /** execvp's search path where the environment has none: macOS's {@code _PATH_DEFPATH}. */
+    /** execvp's path with no {@code PATH}: macOS's {@code _PATH_DEFPATH}, and glibc's two folders the other way round. */
     private static final String DEFAULT_PATH = "/usr/bin:/bin";
 
     /** npm's programs by the name of the file: its npx-cli.js runs as npx under any name (npm 11.21.3 and 12.2.1). */
@@ -257,9 +257,6 @@ public final class LoosenedServerPrograms {
 
     private static final Set<String> SHELL_NAMES =
             Stream.concat(SHELLS.keySet().stream(), PWSH.stream()).collect(Collectors.toUnmodifiableSet());
-
-    /** Where execvp looks with no {@code PATH}: macOS's {@code _PATH_DEFPATH}, and glibc's two folders the other way round. */
-    private static final String EXECVP_DEFAULT_PATH = "/usr/bin:/bin";
 
     /**
      * npx's options that take no next word: npm 12.2.1's npx-cli.js lists {@code --yes}, {@code --quiet} and
@@ -1044,12 +1041,12 @@ public final class LoosenedServerPrograms {
 
         private void clear() {
             env.clear();
-            inherited = EXECVP_DEFAULT_PATH;
+            inherited = DEFAULT_PATH;
         }
 
         private void unset(String name) {
             env.remove(name);
-            if ("PATH".equals(name)) inherited = EXECVP_DEFAULT_PATH;
+            if ("PATH".equals(name)) inherited = DEFAULT_PATH;
         }
 
         private void assign(String word) {

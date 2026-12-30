@@ -556,13 +556,10 @@ public final class MemoryAutoCapture {
         var target = ModelRouter.concrete(agent.autocaptureProviderEffective(), agent.autocaptureModelEffective());
         var provider = target != null ? ProviderRegistry.get(target.provider()) : null;
         var fallback = resolveFallback(agent);
-        if (provider != null) return new ExtractContext(provider, resolveModelId(agent), channelType, fallback);
+        if (target != null && provider != null) {
+            return new ExtractContext(provider, target.modelId(), channelType, fallback);
+        }
         return fallback != null ? new ExtractContext(fallback.provider(), fallback.modelId(), channelType, null) : null;
-    }
-
-    private static String resolveModelId(Agent agent) {
-        var target = ModelRouter.concrete(agent.autocaptureProviderEffective(), agent.autocaptureModelEffective());
-        return target != null ? target.modelId() : agent.autocaptureModelEffective();
     }
 
     // ─── Testable core pipeline ──────────────────────────────────────────────
@@ -1667,11 +1664,7 @@ public final class MemoryAutoCapture {
         try {
             return el.getAsDouble();
         } catch (Exception _) {
-            try {
-                return Double.parseDouble(el.getAsString().trim());
-            } catch (Exception _) {
-                return MemoryCategory.BASELINE_IMPORTANCE;
-            }
+            return MemoryCategory.BASELINE_IMPORTANCE;
         }
     }
 

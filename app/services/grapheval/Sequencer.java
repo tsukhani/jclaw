@@ -182,12 +182,6 @@ public final class Sequencer {
         return GraphEvalScorer.THRESHOLDS.stream().filter(t -> t <= start + 1e-9 && t >= floor - 1e-9).toList();
     }
 
-    /** {@link #sequence(GateBounds, String, double, List, double, Function)} for a development run: nothing routed. */
-    public static Sequencing sequence(GateBounds bounds, double start, List<String> relationOrder, double recallFloor,
-                                      Function<Configuration, Evaluation> evaluate) {
-        return sequence(bounds, null, start, relationOrder, recallFloor, evaluate);
-    }
-
     /**
      * Sequences the gates: Terms walked from {@code start} down while their bound passes at {@link #BASE_GATE_TAIL}
      * and recall-checked once at the bottom of that run; each relation in {@code relationOrder} walked the same way,

@@ -1166,16 +1166,7 @@ public class JpaMemoryStore implements MemoryStore {
     // --- Helpers ---
 
     private static MemoryEntry toEntry(Memory m) {
-        return new MemoryEntry(
-                m.id.toString(),
-                String.valueOf(m.agent.id),   // lazy proxy supplies the id without loading the Agent
-                m.text,
-                m.category,
-                m.importance,
-                m.createdAt,
-                1.0,
-                m.recencyAnchor()
-        );
+        return toEntry(m, 1.0);
     }
 
     private static MemoryEntry toEntry(Memory m, double relevance) {

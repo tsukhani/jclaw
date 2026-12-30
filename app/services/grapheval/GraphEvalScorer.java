@@ -85,15 +85,6 @@ public final class GraphEvalScorer {
                         int wrongUnasserted, int ruleStatus, ClassTally status, ClassTally time, ClassTally negation,
                         ClassTally valence, int gWritten, int gWrong, int trapGold, int trapViolations, int conflict,
                         int vetoed) {
-
-        /** A base-only point: no qualifier, denial or trap counts, so its trap set is empty. */
-        public Point(double threshold, int written, int right, int wrong, int wrongMatch, int wrongType,
-                     int wrongDuplicate, int wrongRelation, int noise, int gold, @Nullable Double recall,
-                     @Nullable Double wrongShare, int failures, int ruleWritten) {
-            this(threshold, written, right, wrong, wrongMatch, wrongType, wrongDuplicate, wrongRelation, noise, gold,
-                    recall, wrongShare, failures, ruleWritten, 0, 0, 0, ClassTally.EMPTY, ClassTally.EMPTY,
-                    ClassTally.EMPTY, ClassTally.EMPTY, written - noise, wrong, 0, 0, 0, 0);
-        }
     }
 
     public record Scored(Point point, List<WrongRecord> wrong) {

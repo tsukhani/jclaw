@@ -87,7 +87,7 @@ final class TelegramSendPolicy {
      */
     public static boolean suppressLinkPreview() {
         var raw = ConfigService.get(CFG_LINK_PREVIEW, LINK_PREVIEW_ON);
-        return raw != null && raw.trim().equalsIgnoreCase(LINK_PREVIEW_OFF);
+        return raw.trim().equalsIgnoreCase(LINK_PREVIEW_OFF);
     }
 
     /**
@@ -130,7 +130,6 @@ final class TelegramSendPolicy {
     /** Normalize a raw reply-mode value (config or per-binding override) to a
      *  known constant, falling back to {@code fallback} on blank/unknown. */
     private static String normalizeReplyMode(String raw, String fallback) {
-        if (raw == null) return fallback;
         var v = raw.trim().toLowerCase();
         return switch (v) {
             case REPLY_MODE_OFF, REPLY_MODE_FIRST, REPLY_MODE_ALL -> v;

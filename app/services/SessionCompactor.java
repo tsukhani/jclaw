@@ -2090,7 +2090,7 @@ public final class SessionCompactor {
             head += tokens[i];
         }
         if (enough < 0) return -1;
-        int user = latestUserRow(roles, 0, n - 1);
+        int user = latestUserRow(roles, n - 1);
         if (user >= enough) return fits <= user ? earliestAnyCut(roles, Math.max(fits, enough), user) : user;
         int cut = earliestAnyCut(roles, Math.max(fits, enough), n - 1);
         return cut >= 0 ? cut : latestAnyCut(roles, enough, fits - 1);
@@ -2184,9 +2184,9 @@ public final class SessionCompactor {
         return MessageRole.USER.value.equals(roles.get(i)) || opensToolRound(roles, i);
     }
 
-    /** The last user row at an index from {@code from} to {@code to}, or -1. */
-    private static int latestUserRow(List<@Nullable String> roles, int from, int to) {
-        for (int i = Math.min(to, roles.size() - 1); i >= from; i--) {
+    /** The last user row at or below index {@code to}, or -1. */
+    private static int latestUserRow(List<@Nullable String> roles, int to) {
+        for (int i = Math.min(to, roles.size() - 1); i >= 0; i--) {
             if (MessageRole.USER.value.equals(roles.get(i))) return i;
         }
         return -1;

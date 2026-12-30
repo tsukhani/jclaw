@@ -146,7 +146,6 @@ public final class ImpersonatedFetcher {
 
     /** Collapse a sidecar error body to one short line for an exception message. */
     private static String truncate(String s) {
-        if (s == null) return "";
         var oneLine = s.replaceAll("\\s+", " ").strip();
         return oneLine.length() > 200 ? oneLine.substring(0, 200) + "\u2026" : oneLine;
     }

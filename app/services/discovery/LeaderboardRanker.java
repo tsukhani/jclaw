@@ -184,7 +184,7 @@ public final class LeaderboardRanker {
                 var ranked = rankings.get(i);
                 if (modelBase.equals(ranked) || modelId.equals(ranked)
                         || modelBaseStripped.equals(strippedRankings.get(i))) {
-                    if (i + 1 < bestRank) bestRank = i + 1;
+                    bestRank = i + 1;
                     break;
                 }
             }

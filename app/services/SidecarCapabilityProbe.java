@@ -125,7 +125,6 @@ public final class SidecarCapabilityProbe {
     }
 
     private static String tail(String s, int max) {
-        if (s == null) return "";
         s = s.strip();
         return s.length() <= max ? s : s.substring(s.length() - max);
     }

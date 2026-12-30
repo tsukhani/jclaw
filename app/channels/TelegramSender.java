@@ -55,10 +55,6 @@ class TelegramSender {
     private final TelegramAdminSender adminSender;
     private final TelegramKeyboardSender keyboardSender;
 
-    TelegramSender(String botToken) {
-        this(botToken, null);
-    }
-
     TelegramSender(String botToken, @Nullable TelegramUrl urlOverride) {
         this.botToken = botToken;
         this.client = TelegramBotApiHttpClients.textClient(botToken, urlOverride);
@@ -135,12 +131,6 @@ class TelegramSender {
     /** JCLAW-141/369: single HTML text send (Channel contract; both extra args null → default). */
     public SendResult trySend(String peerId, String text) {
         return messageSender.trySend(peerId, text);
-    }
-
-    /** JCLAW-369: reply-targeting + topic-aware single text send. */
-    public SendResult trySend(String peerId, String text,
-                              @Nullable ReplyParameters replyParams, @Nullable Integer messageThreadId) {
-        return messageSender.trySend(peerId, text, replyParams, messageThreadId);
     }
 
     // ── Media sender delegation (native file + album uploads) ──

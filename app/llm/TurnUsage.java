@@ -170,7 +170,6 @@ public final class TurnUsage {
         }
         public List<ProviderPart> providerParts() { return List.copyOf(providerParts.values()); }
         public boolean someCallUnnamed() { return someCallUnnamed; }
-        public boolean providerUsage() { return providerUsage; }
         public boolean jtokkitUsage() { return jtokkitUsage; }
         public int jtokkitPromptTokens() { return jtokkitPromptTokens; }
         public int jtokkitImageTokens() { return jtokkitImageTokens; }
@@ -423,9 +422,6 @@ public final class TurnUsage {
     public boolean hasProviderUsage() { return hasProviderUsage; }
     public boolean hasJtokkitUsage() { return hasJtokkitUsage; }
     public boolean anyReasoningDetected() { return anyReasoningDetected; }
-    public int firstPromptTokens() { return own.firstPromptTokens; }
-    public int firstJtokkitPromptTokens() { return own.firstJtokkitPromptTokens; }
-    public int firstCachedTokens() { return own.firstCachedTokens; }
     public int calls() { return own.calls; }
     public int promptTokens() { return own.promptTokens; }
     public int completionTokens() { return own.completionTokens; }
@@ -435,16 +431,9 @@ public final class TurnUsage {
     public int cacheCreationTokens() { return own.cacheCreationTokens; }
     public double costUsd() { return own.costUsd; }
     public ProviderMetrics providerMetrics() { return own.providerMetrics; }
-    public List<String> servingProviders() { return own.servingProviders(); }
-    public List<ProviderPart> providerParts() { return own.providerParts(); }
-    public boolean someCallUnnamed() { return own.someCallUnnamed; }
     public int reasoningChars() { return own.reasoningChars; }
     public boolean reasoningDetected() { return own.reasoningDetected; }
     public int jtokkitPromptTokens() { return own.jtokkitPromptTokens; }
-    public int jtokkitImageTokens() { return own.jtokkitImageTokens; }
     public int jtokkitCompletionTokens() { return own.jtokkitCompletionTokens; }
-    public int jtokkitReasoningTokens() { return own.jtokkitReasoningTokens; }
     public int jtokkitTotalTokens() { return own.jtokkitTotalTokens; }
-    public @Nullable String jtokkitEncoding() { return own.jtokkitEncoding; }
-    public boolean jtokkitModelMatched() { return own.jtokkitModelMatched; }
 }

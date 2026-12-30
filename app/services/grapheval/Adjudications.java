@@ -184,10 +184,6 @@ public final class Adjudications {
             }
         }
 
-        public static Book empty(String guide) {
-            return new Book(List.of(), guide, 0, DEFAULT_SHARE, DEFAULT_CHECK_SHARE);
-        }
-
         public long seed() {
             return seed;
         }

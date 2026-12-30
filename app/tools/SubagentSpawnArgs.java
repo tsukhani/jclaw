@@ -84,7 +84,7 @@ record SubagentSpawnArgs(
         // Async + inline is rejected because inline mode embeds the child's messages in the parent
         // transcript, and returning control before the child finishes would leave a half-written
         // nested block dangling. The announce card is async's alternative to inline rendering.
-        var asyncRequested = optBool(args, "async");
+        var asyncRequested = JsonArgs.optBool(args, "async");
         if (asyncRequested && SubagentSpawnTool.MODE_INLINE.equals(mode)) {
             return fail("Error: 'async' is only compatible with mode=\"session\" (inline mode embeds child messages directly into the parent transcript, which has no meaningful semantics before the child finishes).");
         }
@@ -120,21 +120,12 @@ record SubagentSpawnArgs(
     /** The {@code runTimeoutSeconds} a call asks for, or the configured default when it names none or a non-positive one. */
     static int timeoutSeconds(JsonObject args) {
         var runDefault = SubagentSpawnTool.defaultRunTimeoutSeconds();
-        var timeoutSeconds = optInt(args, SubagentSpawnTool.ARG_RUN_TIMEOUT_SECONDS, runDefault);
+        var timeoutSeconds = JsonArgs.optInt(args, SubagentSpawnTool.ARG_RUN_TIMEOUT_SECONDS, runDefault);
         return timeoutSeconds > 0 ? timeoutSeconds : runDefault;
     }
 
-    // Thin forwarders to the shared {@link JsonArgs} accessors (JCLAW-729). Kept
-    // package-visible because SubagentSpawnTool / SubagentAcpRunner call them.
+    // Thin forwarder to the shared {@link JsonArgs} accessor (JCLAW-729), for the spawn tools.
     static @Nullable String optString(JsonObject obj, String key) {
         return JsonArgs.optString(obj, key);
-    }
-
-    static int optInt(JsonObject obj, String key, int fallback) {
-        return JsonArgs.optInt(obj, key, fallback);
-    }
-
-    static boolean optBool(JsonObject obj, String key) {
-        return JsonArgs.optBool(obj, key);
     }
 }

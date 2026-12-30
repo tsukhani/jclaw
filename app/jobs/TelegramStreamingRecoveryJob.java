@@ -164,7 +164,7 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
             try {
                 if (orphan.id.equals(heldAsker)) {
                     askerPlaceholder = takePlaceholder(orphan, tokensByAgentId);
-                } else if (recoverOne(orphan, tokensByAgentId, INTERRUPT_NOTE)) {
+                } else if (recoverOne(orphan, tokensByAgentId)) {
                     edited.add(orphan.id);
                 }
             } catch (Exception e) {
@@ -190,12 +190,13 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
     }
 
     /** Returns whether the placeholder now carries the note. */
-    private static boolean recoverOne(Conversation orphan, Map<Long, String> tokensByAgentId, String note)
+    private static boolean recoverOne(Conversation orphan, Map<Long, String> tokensByAgentId)
             throws TelegramApiException {
         var placeholder = takePlaceholder(orphan, tokensByAgentId);
         if (placeholder == null) return false;
 
-        TelegramChannel.editMessageText(placeholder.botToken(), placeholder.chatId(), placeholder.messageId(), note);
+        TelegramChannel.editMessageText(placeholder.botToken(), placeholder.chatId(), placeholder.messageId(),
+                INTERRUPT_NOTE);
 
         EventLogger.info(EVENT_CATEGORY_CHANNEL, orphan.agent.name, CHANNEL_TELEGRAM,
                 "Recovery: note written to orphan messageId=%d for conversation %d"

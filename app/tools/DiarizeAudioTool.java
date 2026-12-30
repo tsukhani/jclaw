@@ -253,15 +253,14 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
             return enrollVoice(path, JsonArgs.optString(args, ARG_SPEAKER_NAME));
         }
 
-        boolean emotionsArg = JsonArgs.optBool(args, ARG_EMOTIONS);
+        boolean emotions = JsonArgs.optBool(args, ARG_EMOTIONS);
         if (local) {
             return diarizeLocal(path, att.originalFilename, JsonArgs.optString(args, ARG_LANGUAGE),
-                    JsonArgs.optInteger(args, ARG_NUM_SPEAKERS), emotionsArg);
+                    JsonArgs.optInteger(args, ARG_NUM_SPEAKERS), emotions);
         }
 
         try {
             var audio = LlmAudio.prepare(path, att.mimeType);
-            boolean emotions = emotionsArg;
             var references = loadReferences();
             var prompt = buildPrompt(JsonArgs.optString(args, ARG_SPEAKER_NAMES),
                     JsonArgs.optString(args, ARG_LANGUAGE), emotions, references.keySet());

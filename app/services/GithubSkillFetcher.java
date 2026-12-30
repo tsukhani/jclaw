@@ -217,7 +217,7 @@ public final class GithubSkillFetcher {
      */
     private static boolean underPrefix(String path, String prefix) {
         if (prefix.isEmpty()) return true;
-        return path.equals(prefix + "/" + SKILL_MD) || path.startsWith(prefix + "/");
+        return path.startsWith(prefix + "/");
     }
 
     private static String relativize(String path, String prefix) {

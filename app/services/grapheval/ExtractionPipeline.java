@@ -309,11 +309,6 @@ public final class ExtractionPipeline {
                     sent, schema, null);
         }
 
-        public CaseRun(String caseId, List<Candidate> candidates, int prunedPairs, List<Decision> decisions) {
-            this(caseId, candidates, prunedPairs, decisions, "", DEFAULT_ANCHOR, List.of(), List.of(), List.of(),
-                    Map.of(), Set.of(), null);
-        }
-
         public List<Decision> stage(String stage) {
             return decisions.stream().filter(d -> d.stage().equals(stage)).toList();
         }

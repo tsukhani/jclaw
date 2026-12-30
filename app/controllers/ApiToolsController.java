@@ -234,8 +234,7 @@ public class ApiToolsController extends Controller {
         // configuration. Deferred to the commit (JCLAW-1042): the save above is in this
         // request's transaction, so evicting now lets a concurrent tool call recompute the set
         // from the pre-commit rows and re-cache it — leaving a freshly-disabled tool callable.
-        var toggled = agent;
-        Tx.afterCommit(() -> ToolRegistry.invalidateDisabledToolsCache(toggled));
+        Tx.afterCommit(() -> ToolRegistry.invalidateDisabledToolsCache(agent));
         // A skill whose tools just became unmet is no longer offered and gives no secret, to a running command either.
         SecretGrants.reconcileAfterCommit(agent);
 
@@ -308,8 +307,7 @@ public class ApiToolsController extends Controller {
 
         // Deferred for the same reason as the per-tool toggle above (JCLAW-1042) — and this
         // path also runs a bulk DELETE, which bypasses the entity lifecycle entirely.
-        var toggled = agent;
-        Tx.afterCommit(() -> ToolRegistry.invalidateDisabledToolsCache(toggled));
+        Tx.afterCommit(() -> ToolRegistry.invalidateDisabledToolsCache(agent));
         SecretGrants.reconcileAfterCommit(agent);
 
         renderJSON(gson.toJson(new ToolGroupToggleResponse(group, enabled, 1, "ok")));

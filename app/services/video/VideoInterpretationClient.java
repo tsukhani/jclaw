@@ -87,11 +87,6 @@ public class VideoInterpretationClient {
         this.client = client;
     }
 
-    /** Back-compat: provider-only defaults to {@link WireMode#NATIVE_VIDEO}. */
-    public VideoInterpretationClient(String providerName) {
-        this(providerName, WireMode.NATIVE_VIDEO);
-    }
-
     /** Back-compat test seam: provider + client defaults to {@link WireMode#NATIVE_VIDEO}. */
     public VideoInterpretationClient(String providerName, OkHttpClient client) {
         this(providerName, WireMode.NATIVE_VIDEO, client);

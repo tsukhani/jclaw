@@ -2,8 +2,6 @@ package controllers;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
-
 /**
  * JCLAW-741: per-source failed-login throttle. A simple, thread-safe,
  * in-memory fixed-window counter of <em>failed</em> login attempts keyed by
@@ -31,10 +29,10 @@ public final class LoginRateLimiter {
     private LoginRateLimiter() {}
 
     private static final class Window {
-        final AtomicLong windowStartMs;
+        final long windowStartMs;
         final AtomicInteger count;
         Window(long startMs) {
-            this.windowStartMs = new AtomicLong(startMs);
+            this.windowStartMs = startMs;
             this.count = new AtomicInteger(0);
         }
     }
@@ -53,7 +51,7 @@ public final class LoginRateLimiter {
         Window w = windows.get(key);
         if (w == null) return true;
         long now = System.currentTimeMillis();
-        if (now - w.windowStartMs.get() >= windowSeconds * 1000L) return true;
+        if (now - w.windowStartMs >= windowSeconds * 1000L) return true;
         return w.count.get() < maxFailures;
     }
 
@@ -67,7 +65,7 @@ public final class LoginRateLimiter {
         long now = System.currentTimeMillis();
         long windowMs = windowSeconds * 1000L;
         windows.compute(key, (_, existing) -> {
-            if (existing == null || now - existing.windowStartMs.get() >= windowMs) {
+            if (existing == null || now - existing.windowStartMs >= windowMs) {
                 var fresh = new Window(now);
                 fresh.count.set(1);
                 return fresh;

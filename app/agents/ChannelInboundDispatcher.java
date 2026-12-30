@@ -136,32 +136,6 @@ final class ChannelInboundDispatcher {
     }
 
     /**
-     * JCLAW-136 overload: accepts inbound file attachments (images, audio,
-     * documents, video) alongside the text. The caller (webhook or polling
-     * runner) has already resolved Telegram file_ids via Bot API getFile and
-     * streamed the bytes into the agent's {@code attachments/staging}
-     * directory, so each {@link services.AttachmentService.Input} points at
-     * a real staged file the runner can finalize. Empty list is the
-     * text-only path — same behavior as before.
-     *
-     * @param agent       the bound agent
-     * @param channelType channel identifier
-     * @param peerId      channel-specific peer id
-     * @param text        inbound message text
-     * @param sinkFactory factory that returns a streaming sink for the
-     *                    given message id
-     * @param attachments staged file metadata to finalize against the new
-     *                    user message; empty list is the text-only path
-     */
-    static CompletionStage<?> processInboundForAgentStreaming(
-            Agent agent, String channelType, String peerId, String text,
-            Function<Long, ChannelStreamingSink> sinkFactory,
-            List<AttachmentService.Input> attachments) {
-        return processInboundForAgentStreaming(agent, channelType, peerId, text, sinkFactory,
-                attachments, null, false);
-    }
-
-    /**
      * Chat-type-aware variant: stamps the Telegram {@code chat.type} onto the
      * conversation at creation so {@link ConversationService#effectiveHistoryLimit}
      * (and any other chat-type-scoped behavior) can distinguish a plain DM from a

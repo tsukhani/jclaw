@@ -103,7 +103,7 @@ public class WebhookTelegramController extends Controller {
         // is rejected before the body is read at all; the read-length backstop
         // below guards a missing / lying Content-Length header.
         long maxBodyBytes = maxBodyBytes();
-        if (contentLengthExceeds(maxBodyBytes)) {
+        if (WebhookIngressGate.contentLengthExceeds(maxBodyBytes)) {
             EventLogger.warn(CATEGORY_CHANNEL, null, CHANNEL_TELEGRAM,
                     "Oversized webhook body (Content-Length) for binding %d from %s".formatted(bindingId, clientIp));
             ApiResponses.errorWithTemplate(413, ApiResponses.PAYLOAD_TOO_LARGE, "Payload Too Large",
@@ -155,21 +155,6 @@ public class WebhookTelegramController extends Controller {
     /** M1: maximum accepted body size in bytes ({@code telegram.webhook.max-body-bytes}, default 1 MiB). */
     private static long maxBodyBytes() {
         return PlayConfig.longOr(CFG_MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES);
-    }
-
-    /**
-     * M1: true when the request's {@code Content-Length} header is present and
-     * exceeds {@code maxBodyBytes}. A missing / unparseable header returns false
-     * here; the read-length backstop in {@link #webhook} catches those.
-     */
-    private static boolean contentLengthExceeds(long maxBodyBytes) {
-        var header = Http.Request.current().headers.get("content-length");
-        if (header == null || header.value() == null) return false;
-        try {
-            return Long.parseLong(header.value().trim()) > maxBodyBytes;
-        } catch (NumberFormatException _) {
-            return false;
-        }
     }
 
     /**

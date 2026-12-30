@@ -981,6 +981,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * invokes the CLI with {@code install chromium} once per JVM lifetime
      * so only Chromium (+ headless shell + ffmpeg) are fetched. Subsequent
      * calls are no-ops — the CLI detects the browser is already present.
+     * The caller holds {@link #INSTALL_LOCK}.
      *
      * <p>Uses ProcessBuilder instead of {@code CLI.main()} directly because
      * the CLI calls {@code System.exit()} on some error paths, which would
@@ -988,46 +989,40 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      */
     private static void ensureBrowserInstalled() {
         if (browserInstalled) return;
-        INSTALL_LOCK.lock();
+        // Revision-exact, not "any chromium* directory": a Playwright upgrade leaves the old
+        // revision on a persistent PLAYWRIGHT_BROWSERS_PATH, and it would not launch.
+        if (BrowserSetup.chromiumInstalled()) {
+            browserInstalled = true;
+            return;
+        }
         try {
-            if (browserInstalled) return;
-            // Revision-exact, not "any chromium* directory": a Playwright upgrade leaves the old
-            // revision on a persistent PLAYWRIGHT_BROWSERS_PATH, and it would not launch.
-            if (BrowserSetup.chromiumInstalled()) {
-                browserInstalled = true;
-                return;
+            EventLogger.info("tool", "Installing Chromium browser (skipping Firefox/WebKit)");
+            var cp = System.getProperty("java.class.path");
+            PlaywrightDriverDir.pin();
+            var command = new ArrayList<>(List.of(ProcessHandle.current().info().command().orElse("java")));
+            command.addAll(PlaywrightDriverDir.jvmOptions());
+            command.addAll(List.of("-cp", cp, "com.microsoft.playwright.CLI", "install", "chromium"));
+            var pb = new ProcessBuilder(command.toArray(String[]::new));
+            pb.environment().putAll(HelperHome.settings());
+            var node = BrowserSetup.driver().node();
+            if (node != null) pb.environment().put("PLAYWRIGHT_NODEJS_PATH", node.toString());
+            pb.redirectErrorStream(true);
+            var proc = pb.start();
+            // Read, not inherited: the lines drive the chat and Settings progress bars.
+            try (var out = proc.inputReader()) {
+                out.lines().forEach(BrowserSetup::onInstallLine);
             }
-            try {
-                EventLogger.info("tool", "Installing Chromium browser (skipping Firefox/WebKit)");
-                var cp = System.getProperty("java.class.path");
-                PlaywrightDriverDir.pin();
-                var command = new ArrayList<>(List.of(ProcessHandle.current().info().command().orElse("java")));
-                command.addAll(PlaywrightDriverDir.jvmOptions());
-                command.addAll(List.of("-cp", cp, "com.microsoft.playwright.CLI", "install", "chromium"));
-                var pb = new ProcessBuilder(command.toArray(String[]::new));
-                pb.environment().putAll(HelperHome.settings());
-                var node = BrowserSetup.driver().node();
-                if (node != null) pb.environment().put("PLAYWRIGHT_NODEJS_PATH", node.toString());
-                pb.redirectErrorStream(true);
-                var proc = pb.start();
-                // Read, not inherited: the lines drive the chat and Settings progress bars.
-                try (var out = proc.inputReader()) {
-                    out.lines().forEach(BrowserSetup::onInstallLine);
-                }
-                var exitCode = proc.waitFor();
-                if (exitCode != 0) {
-                    BrowserSetup.failed("The Chromium install exited with code %d".formatted(exitCode));
-                    EventLogger.warn("tool", "Playwright chromium install exited with code %d".formatted(exitCode));
-                }
-                browserInstalled = true;
-            } catch (Exception e) {
-                if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-                browserInstalled = true; // don't retry on every session
-                BrowserSetup.failed("The Chromium install failed: " + e.getMessage());
-                EventLogger.warn("tool", "Playwright chromium install failed: %s".formatted(e.getMessage()));
+            var exitCode = proc.waitFor();
+            if (exitCode != 0) {
+                BrowserSetup.failed("The Chromium install exited with code %d".formatted(exitCode));
+                EventLogger.warn("tool", "Playwright chromium install exited with code %d".formatted(exitCode));
             }
-        } finally {
-            INSTALL_LOCK.unlock();
+            browserInstalled = true;
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            browserInstalled = true; // don't retry on every session
+            BrowserSetup.failed("The Chromium install failed: " + e.getMessage());
+            EventLogger.warn("tool", "Playwright chromium install failed: %s".formatted(e.getMessage()));
         }
     }
 }

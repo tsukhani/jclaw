@@ -47,14 +47,6 @@ public class AsrSidecarClient extends SidecarHttpClient {
         return SIDECAR_LOCK;
     }
 
-
-
-
-
-
-
-
-
     /**
      * GPU ASR via the sidecar (JCLAW-627): mlx-whisper on Apple silicon,
      * faster-whisper elsewhere — same weights as whisper.cpp, 5-20x faster.

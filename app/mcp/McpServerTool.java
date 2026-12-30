@@ -164,7 +164,7 @@ public final class McpServerTool implements ToolRegistry.Tool {
     @Override
     public List<ToolAction> actions() {
         var defs = McpConnectionManager.tools(serverName);
-        if (defs == null || defs.isEmpty()) return List.of();
+        if (defs.isEmpty()) return List.of();
         return defs.stream().map(def -> new ToolAction(def.name(), def.description())).toList();
     }
 
@@ -375,7 +375,7 @@ public final class McpServerTool implements ToolRegistry.Tool {
     private ToolRegistry.ToolResult enumerateActions(BooleanSupplier webChat, @Nullable Fence fence) {
         var defs = offeredActions(webChat, fence);
         var resources = McpConnectionManager.offersResources(serverName);
-        if ((defs == null || defs.isEmpty()) && !resources) return noActionsOffered(fence);
+        if (defs.isEmpty() && !resources) return noActionsOffered(fence);
         if (!resources) return catalog(serverName, defs);
         ToolRegistry.ToolResult listed;
         try {
@@ -461,7 +461,7 @@ public final class McpServerTool implements ToolRegistry.Tool {
     /** An action the run's list leaves out is answered apart from a name the server lacks, so the model does not hunt for a spelling. */
     private ToolRegistry.ToolResult describeActions(List<String> names, BooleanSupplier webChat, @Nullable Fence fence) {
         var defs = offeredActions(webChat, null);
-        if (defs == null || defs.isEmpty()) return noActionsOffered(fence);
+        if (defs.isEmpty()) return noActionsOffered(fence);
         if (fence == null) return describe(serverName, defs, names);
         var notAllowed = names.stream()
                 .filter(n -> !fence.actions().contains(n) && defs.stream().anyMatch(d -> d.name().equals(n)))
@@ -674,7 +674,7 @@ public final class McpServerTool implements ToolRegistry.Tool {
      */
     private String enumerateActionNames(BooleanSupplier webChat, @Nullable Fence fence) {
         var defs = offeredActions(webChat, fence);
-        if (defs == null || defs.isEmpty()) {
+        if (defs.isEmpty()) {
             return actionsKeptForWebChat() ? "(none here: this server offers its actions in " + WEB_CHAT_ONLY + ")"
                     : "(none — server not connected or advertises no actions)";
         }

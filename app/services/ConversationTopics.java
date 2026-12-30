@@ -467,7 +467,7 @@ public final class ConversationTopics {
      * One exchange: an operator's prompt and every row after it up to the next, the requests steered into its reply
      * among them.
      */
-    record Exchange(long promptId, long lastId, Instant endedAt) {}
+    record Exchange(long lastId, Instant endedAt) {}
 
     /**
      * What is left to summarize: the rows after the last topic, as the exchanges that have ended.
@@ -554,19 +554,18 @@ public final class ConversationTopics {
                 .setParameter("t", through)
                 .getResultList();
         var out = new ArrayList<Exchange>();
-        Long prompt = null;
+        boolean open = false;
         long lastId = 0;
         Instant endedAt = Instant.EPOCH;
         for (var r : rows) {
-            if (opensExchange(r) && prompt != null) {
-                out.add(new Exchange(prompt, lastId, endedAt));
-                prompt = null;
+            if (opensExchange(r)) {
+                if (open) out.add(new Exchange(lastId, endedAt));
+                open = true;
             }
-            if (prompt == null && opensExchange(r)) prompt = (Long) r[0];
             lastId = (Long) r[0];
             endedAt = (Instant) r[4];
         }
-        if (prompt != null && !ConversationQueue.isBusy(conversationId)) out.add(new Exchange(prompt, lastId, endedAt));
+        if (open && !ConversationQueue.isBusy(conversationId)) out.add(new Exchange(lastId, endedAt));
         return out;
     }
 

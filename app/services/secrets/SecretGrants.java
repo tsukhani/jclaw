@@ -568,7 +568,7 @@ public final class SecretGrants {
             }
             String placeholder;
             do {
-                placeholder = PLACEHOLDER_PREFIX + random(32);
+                placeholder = newPlaceholder();
             } while (!used.add(placeholder));
             bindings.add(new SecretGrant.Binding(s.skill(), s.name(), s.value(), s.hosts(), placeholder));
         }

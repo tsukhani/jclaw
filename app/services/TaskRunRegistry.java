@@ -206,11 +206,4 @@ public final class TaskRunRegistry {
     public static Set<Long> activeRunIds() {
         return Set.copyOf(ACTIVE.keySet());
     }
-
-    /** Test-only: clear the entire registry. Production code must never call
-     *  this — concurrent cancels would race. */
-    public static void clear() {
-        ACTIVE.clear();
-        ACTIVE_TASKS.clear();
-    }
 }

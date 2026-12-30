@@ -80,12 +80,6 @@ public final class AcpCapabilityCatalog {
         LAUNCH_COMMANDS_FOR_TEST.clear();
     }
 
-    /** The ACP launch command for a harness id, or {@code null} if it has none. */
-    public static @Nullable String acpCommand(String id) {
-        var cap = CATALOG.get(id);
-        return cap == null ? null : cap.acpCommand();
-    }
-
     /**
      * The ACP launch command to drive a harness over STDIO on THIS host, or
      * {@code null} when it isn't stdio-ACP-usable: not in the catalog, or its

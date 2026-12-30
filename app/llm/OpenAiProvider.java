@@ -44,17 +44,14 @@ public final class OpenAiProvider extends LlmProvider {
         // turned thinking off AND when the model never supported it. Ordinary
         // non-reasoning traffic would then carry reasoning_effort, which OpenAI-shaped
         // servers reject on models that have no reasoning mode.
-        if (!modelSupportsThinking(request)) return;
+        if (!modelSupportsThinking(model)) return;
         request.addProperty("reasoning_effort", "none");
     }
 
     /** True when the request's model is configured as thinking-capable. Unknown
      *  models return false: silence is the safe default, since an unrecognized
      *  model is more likely a plain chat model than a reasoner. */
-    private boolean modelSupportsThinking(JsonObject request) {
-        var modelEl = request.get("model");
-        if (modelEl == null || modelEl.isJsonNull()) return false;
-        var modelId = modelEl.getAsString();
+    private boolean modelSupportsThinking(String modelId) {
         var models = config().models();
         if (models == null) return false;
         return models.stream()
