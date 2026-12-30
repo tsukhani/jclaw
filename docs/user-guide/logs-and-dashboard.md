@@ -104,7 +104,7 @@ The trash can deletes all of these measurements, not only the ones you filtered.
 
 ### Chat Compression
 
-JClaw shortens large tool results before the model reads them, which saves tokens. If the agent needs the full text, it fetches it back.
+JClaw shortens tool results, which saves tokens. It shortens a very large result before the model reads it, and the others once the work on a reply has grown long. If the agent needs the full text, it fetches it back.
 
 Look at **Fetch-back rate by tool**. A tool with a high rate usually needs its results in full, so compression does not help it. You choose which agents use compression on their [Agents](/agents) page.
 

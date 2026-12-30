@@ -350,9 +350,9 @@ public final class ToolCallLoopRunner {
                                               ContextWindowManager.OverflowBudget overflow,
                                               ContextWindowManager.Additions images) {
         var retrievable = CompressionPipeline.retrievable(tools);
-        return overflow.apply(CompressionPipeline.compress(
-                ToolResultPruner.prune(messages, agent, conversation, retrievable), agent, conversation, retrievable),
-                agent, conversation, provider, tools, images);
+        return overflow.apply(CompressionPipeline.compressRound(
+                ToolResultPruner.prune(messages, agent, conversation, retrievable), agent, conversation, provider, tools,
+                retrievable), agent, conversation, provider, tools, images);
     }
 
     /**

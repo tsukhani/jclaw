@@ -164,8 +164,8 @@ public final class ContextWindowManager {
      * {@code message} counted as {@link #asSent} counts a request, and scaled as {@link #adjustedPromptTokens} scales
      * one.
      */
-    private static int messageTokens(ChatMessage message, boolean pictures, @Nullable String providerName,
-                                     @Nullable String modelId) {
+    static int messageTokens(ChatMessage message, boolean pictures, @Nullable String providerName,
+                             @Nullable String modelId) {
         var count = TokenUsageEstimator.estimateMessage(modelId, message);
         if (!pictures) count = count.withoutImages();
         return adjustedMessageTokens(count.tokens() - count.imageTokens(), count.modelMatched(), providerName, modelId)
@@ -1125,7 +1125,7 @@ public final class ContextWindowManager {
         return null;
     }
 
-    private static @Nullable String providerNameFor(@Nullable LlmProvider provider) {
+    static @Nullable String providerNameFor(@Nullable LlmProvider provider) {
         return provider != null && provider.config() != null ? provider.config().name() : null;
     }
 }

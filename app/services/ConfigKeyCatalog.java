@@ -64,6 +64,7 @@ public final class ConfigKeyCatalog {
             chat.compactionReserveTokensFloor
             chat.compression.firstViewMaxTokens
             chat.compression.minTokens
+            chat.compression.wholeResultsPercent
             chat.historyLimitFloorApplied
             chat.maxContextMessages
             chat.maxToolRounds

@@ -1,4 +1,5 @@
 import agents.CompressionPipeline;
+import agents.ResultRoom;
 import agents.ToolRegistry;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.compression.ContentHash;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -290,6 +292,97 @@ class CompressionPipelineTest extends UnitTest {
         var out = CompressionPipeline.compressMessages(
                 List.of(call("c1", "web_search", "{}"), result), MODEL, 250, 0);
         assertNotSame(result, out.get(1), "0 turns the first-view rule off");
+    }
+
+    // ---- a round of a turn: read results stay whole while the request has room, then go together ----
+
+    /** One character is one token, so a test can put the limit exactly where it wants it. */
+    private static int chars(ChatMessage m) {
+        return m.content() instanceof String s ? s.length() : 0;
+    }
+
+    private static ResultRoom room(int limit, int step) {
+        return new ResultRoom(0, limit, step, CompressionPipelineTest::chars);
+    }
+
+    private static int size(List<ChatMessage> messages) {
+        return messages.stream().mapToInt(CompressionPipelineTest::chars).sum();
+    }
+
+    /** A turn's messages after {@code rounds} tool rounds, each with a result of its own. */
+    private static List<ChatMessage> turn(int rounds) {
+        var out = new ArrayList<ChatMessage>();
+        out.add(ChatMessage.user("find it"));
+        IntStream.range(0, rounds).forEach(r -> {
+            out.add(call("c" + r, "web_search", "{}"));
+            out.add(ChatMessage.toolResult("c" + r, "web_search", mediumJsonArray().replace("Result", "Round " + r)));
+        });
+        return out;
+    }
+
+    private static List<Boolean> shortened(List<ChatMessage> turn, List<ChatMessage> view) {
+        return IntStream.range(0, turn.size()).filter(i -> "tool".equals(turn.get(i).role()))
+                .mapToObj(i -> !turn.get(i).content().equals(view.get(i).content())).toList();
+    }
+
+    @Test
+    void readResultsStayWholeInARequestOfExactlyTheLimit() {
+        var turn = turn(3);
+        assertSame(turn, CompressionPipeline.compressMessages(turn, MODEL, 250, FIRST_VIEW_CAP, room(size(turn), 1)));
+    }
+
+    @Test
+    void aRequestOneTokenPastTheLimitShortensEveryReadResultAndLeavesTheUnreadOneWhole() {
+        var turn = turn(3);
+        var view = CompressionPipeline.compressMessages(turn, MODEL, 250, FIRST_VIEW_CAP, room(size(turn) - 1, 1));
+        assertEquals(List.of(true, true, false), shortened(turn, view));
+    }
+
+    @Test
+    void theToolDefinitionsCountTowardTheLimit() {
+        var turn = turn(3);
+        var room = new ResultRoom(1, size(turn), 1, CompressionPipelineTest::chars);
+        assertEquals(List.of(true, true, false), shortened(turn,
+                CompressionPipeline.compressMessages(turn, MODEL, 250, FIRST_VIEW_CAP, room)));
+    }
+
+    @Test
+    void eachRoundRepeatsTheEarlierOnesAndShortensAgainOnlyOnceTheRequestHasGrownByTheStep() {
+        int one = size(turn(1));
+        var room = room(one * 5 / 2, one * 7 / 2); // two and a half results, then three and a half more
+        var views = IntStream.rangeClosed(1, 12)
+                .mapToObj(r -> CompressionPipeline.compressMessages(turn(r), MODEL, 250, FIRST_VIEW_CAP, room)).toList();
+
+        var rewrote = IntStream.range(1, views.size()).filter(r -> {
+            var before = views.get(r - 1).stream().map(ChatMessage::content).toList();
+            var now = views.get(r).stream().map(ChatMessage::content).toList();
+            return !before.equals(now.subList(0, before.size()));
+        }).map(r -> r + 1).boxed().toList();
+        assertEquals(List.of(3, 7, 11), rewrote, "the rounds whose request changes what the one before it sent");
+        assertEquals(List.of(true, true, false), shortened(turn(3), views.get(2)));
+        assertEquals(List.of(true, true, false, false, false, false), shortened(turn(6), views.get(5)));
+        assertEquals(List.of(true, true, true, true, true, true, false), shortened(turn(7), views.get(6)));
+    }
+
+    @Test
+    void aResultThatGetsNoShorterDoesNotMakeTheNextOneWaitForTheStep() {
+        var shortFields = IntStream.range(0, 200).mapToObj(i -> "\"key" + i + "\":" + i)
+                .collect(Collectors.joining(",", "{", "}"));
+        var turn = new ArrayList<>(List.of(ChatMessage.user("find it"), call("c0", "web_search", "{}"),
+                ChatMessage.toolResult("c0", "web_search", shortFields)));
+        turn.addAll(turn(2).subList(1, 5));
+        assertSame(turn.get(2), CompressionPipeline.compressMessages(turn, MODEL, 250).get(2),
+                "the fixture must be a result compression leaves alone");
+
+        var view = CompressionPipeline.compressMessages(turn, MODEL, 250, FIRST_VIEW_CAP, room(1, 1_000_000));
+        assertEquals(List.of(false, true, false), shortened(turn, view));
+    }
+
+    @Test
+    void aResultAboveTheFirstViewCapIsShortenedUnreadHoweverMuchRoomIsLeft() {
+        var turn = List.of(call("c1", "web_search", "{}"), ChatMessage.toolResult("c1", "web_search", bigJsonArray()));
+        assertEquals(List.of(true), shortened(turn,
+                CompressionPipeline.compressMessages(turn, MODEL, 250, FIRST_VIEW_CAP, room(Integer.MAX_VALUE, 1))));
     }
 
     // ---- verbatim: a call whose tool declares its result a catalog is never compressed ----
