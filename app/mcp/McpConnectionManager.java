@@ -64,9 +64,8 @@ import java.util.stream.Collectors;
  * run on a small {@link ScheduledExecutorService} of <em>platform</em>
  * threads. The platform-thread choice is deliberate: per JDK-8373224,
  * many concurrent VTs sleeping inside {@code Thread.sleep} starve the
- * ForkJoinPool work queue and produce multi-second tail latency. Our
- * memory note (jdk25 vt_thread_sleep) calls this out — the timer pool
- * stays platform-only and only schedules work onto the VT pool.
+ * ForkJoinPool work queue and produce multi-second tail latency. The timer
+ * pool stays platform-only and only schedules work onto the VT pool.
  *
  * <p><b>Backoff schedule.</b> {@link Backoff}: 1 s doubling to 30 s for the
  * first ten attempts in a row, then 5, 15 and 60 minutes, reset on a

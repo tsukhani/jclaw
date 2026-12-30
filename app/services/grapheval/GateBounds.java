@@ -5,7 +5,7 @@ import java.util.List;
 /** Every bound the certifier reads. RecordBounds pools records; MemoryBounds clusters them by memory. */
 public interface GateBounds {
     /**
-     * One memory's counts for one gate at one threshold. written leaves noise out, as today; wrong counts its unmatched
+     * One memory's counts for one gate at one threshold. written leaves noise out; wrong counts its unmatched
      * written records; agreedWrongWeight sums 1 / inclusion probability over its sampled agreed records judged wrong.
      */
     record MemoryCounts(String memoryId, int written, int wrong, double agreedWrongWeight, int gold, int right) {}

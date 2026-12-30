@@ -22,12 +22,12 @@ import java.util.function.Supplier;
  * key, and the handler decodes it back to a row before invoking
  * {@link TaskExecutor#runTask}.
  *
- * <h2>Self-rescheduling for CRON</h2>
+ * <h2>Self-rescheduling for CRON and INTERVAL</h2>
  * IMMEDIATE / SCHEDULED Tasks fire exactly once: db-scheduler's default
  * {@code OnCompleteRemove} handler drops the {@code scheduled_tasks}
  * row after the fire returns.
  *
- * <p>CRON Tasks use a custom {@link CompletionHandler} that runs
+ * <p>CRON and INTERVAL Tasks use a custom {@link CompletionHandler} that runs
  * <em>after</em> {@code executeOnce} completes: first
  * {@code executionOperations.stop()} removes the current row, then a
  * fresh {@code scheduleIfNotExists} call inserts the
@@ -239,11 +239,10 @@ public final class TaskExecutionHandler {
      * relies on for its untimed park.
      *
      * <p>Loops against an absolute deadline because {@code parkNanos} may
-     * return early on a spurious wakeup; this preserves the full
-     * {@link #FIND_TASK_BACKOFF_MS}-ms budget between attempts unchanged.
-     * Returns {@code false} if the thread was interrupted (mirroring the
-     * prior {@code Thread.sleep} catch: re-assert the interrupt and let
-     * the caller bail to {@code null}).
+     * return early on a spurious wakeup; this keeps the full
+     * {@link #FIND_TASK_BACKOFF_MS}-ms budget between attempts.
+     * Returns {@code false} if the thread was interrupted, with the
+     * interrupt re-asserted, so the caller bails to {@code null}.
      */
     private static boolean backoffWait() {
         long deadlineNanos = System.nanoTime()

@@ -16,11 +16,9 @@ import java.util.Set;
  * /api/metrics/loadtest. Parallel to {@link AuthCheck} — NOT a bypass.
  *
  * <p>The loadtest endpoint exists to drive the in-process mock LLM
- * provider against the running JVM. After commit caf9422 moved the
- * admin password to a PBKDF2 hash in the Config DB, neither the
- * jclaw.sh shell driver nor LoadTestRunner has plaintext admin
- * credentials to log in with through /api/auth/login. JCLAW-181
- * replaces that flow with this two-factor guard:
+ * provider against the running JVM. The admin password is stored only as a PBKDF2
+ * hash, so neither the jclaw.sh shell driver nor LoadTestRunner can log in through
+ * /api/auth/login; JCLAW-181 gives them this two-factor guard instead:
  *
  * <ul>
  *   <li>The request must originate from a loopback address

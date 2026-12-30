@@ -64,13 +64,9 @@ import java.util.stream.Collectors;
  *
  * <h2>Invocation</h2>
  * Called by {@link DbSchedulerBootstrapJob}'s gate thread
- * immediately after {@code scheduler.start()} so the ordering is
- * deterministic. Pre-fix this class was its own
- * {@code @OnApplicationStart} job, but Play 1.x doesn't order
- * sibling startup jobs — on some restarts it fired BEFORE the
- * bootstrap and logged "scheduler not bootstrapped; skipping
- * sweep", stranding pre-existing PENDING Tasks until the next
- * restart. Driving it from the bootstrap removes the race.
+ * immediately after {@code scheduler.start()}, not by its own
+ * {@code @OnApplicationStart}: a sweep that runs with no live scheduler skips,
+ * stranding pre-existing PENDING Tasks until the next restart.
  *
  * <p>The class is still a Play {@link Job} for the test hook
  * {@link #runForTest} that exists so test classes can re-trigger

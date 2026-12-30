@@ -16,7 +16,7 @@ import java.util.function.Supplier;
  * force a result without invoking the underlying probe.
  *
  * <p>Shared by the per-engine probe classes ({@link OllamaLocalProbe},
- * {@link LmStudioProbe}, {@link services.transcription.FfmpegProbe},
+ * {@link LmStudioProbe}, {@link OcrHealthProbe}, {@link services.transcription.FfmpegProbe},
  * {@link services.UvProbe}). Each probe keeps its own public
  * {@code ProbeResult} record and static facade; only the caching mechanism is
  * shared here.

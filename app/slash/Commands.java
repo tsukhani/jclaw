@@ -1648,6 +1648,8 @@ public final class Commands {
         return sb.toString();
     }
 
+    private record TokenUsage(int prompt, int completion) {}
+
     /**
      * Walk messages newest-first, returning a {@code TokenUsage} from the
      * most recent assistant turn that has usage data. Skips user, tool, and
@@ -1655,8 +1657,6 @@ public final class Commands {
      * usage, slash-command acks). Returns an empty Optional when no such turn
      * exists — callers render zeros in that case.
      */
-    private record TokenUsage(int prompt, int completion) {}
-
     private static Optional<TokenUsage> findLatestAssistantUsage(List<Message> messages) {
         if (messages == null || messages.isEmpty()) return Optional.empty();
         for (var m : messages.reversed()) {
@@ -2051,9 +2051,8 @@ public final class Commands {
         return rows.isEmpty() ? null : rows.getFirst().details;
     }
 
-    /** Tiny JSON-field extractor — Gson is heavy for a single-key lookup
-     *  in a known-shape payload. Returns null on missing key or unparseable
-     *  input (the SUBAGENT_* details payload is always a flat object). */
+    /** A top-level field of a SUBAGENT_* details payload (always a flat object), or null on a
+     *  missing key or unparseable input. */
     private static @Nullable String extractJsonField(String json, String key) {
         if (json == null || json.isBlank()) return null;
         try {

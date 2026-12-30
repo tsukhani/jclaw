@@ -36,7 +36,7 @@ import java.time.zone.ZoneRulesProvider;
  * those types.
  *
  * <p>Invalid IANA strings at any layer fall through to the next step
- * with a one-time warn. Validation belongs at the write boundary, which
+ * with a warn. Validation belongs at the write boundary, which
  * takes only what {@link #rejectionFor} lets through; this resolver is
  * read-time, takes any id {@link ZoneId#of} parses and never throws.
  */
@@ -115,7 +115,7 @@ public final class TimezoneResolver {
      * <p>Unlike {@link #resolve(Task)}, this never consults
      * {@code tasks.defaultTimezone}: the operator's clock
      * and the task scheduler's default zone are independent settings. Invalid
-     * IANA strings fall through with a one-time warn; never throws.
+     * IANA strings fall through with a warn; never throws.
      */
     public static ZoneId appZone() {
         var configValue = ConfigService.get(APP_CONFIG_KEY);

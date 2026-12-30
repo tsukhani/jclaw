@@ -112,7 +112,7 @@ public final class SkillVersionManager {
     /**
      * Deterministically finalize a SKILL.md write inside a skill directory:
      * auto-bump patch on material change, preserve on no-op, inject version
-     * if missing. See {@link SkillLoader#finalizeSkillMdWrite} for full contract.
+     * if missing.
      */
     public static String finalizeSkillMdWrite(Path targetPath, @Nullable String newContent) {
         try {

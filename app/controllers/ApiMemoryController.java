@@ -136,9 +136,8 @@ public class ApiMemoryController extends Controller {
     }
 
     /**
-     * The list()/bulkDelete(filter) query core: memories matching the filter
-     * set, newest first. Returns an empty list where list() used to
-     * short-circuit (unknown agent name, empty FTS hit set).
+     * The bulkDelete(filter) query: memories matching the filter set, resolved and queried as
+     * {@link #list} does. Empty for an unknown agent name or an empty FTS hit set.
      */
     private static List<Memory> selectMemories(@Nullable String q, @Nullable String agent,
                                                @Nullable String category, @Nullable String importance,
@@ -203,10 +202,9 @@ public class ApiMemoryController extends Controller {
     /** The ids of the memories Lucene matches to {@code q}, none when the search failed. */
     private static List<Long> searchMemoryIds(String q) {
         try {
-            // JCLAW-969: was a hard 500 with no signal to the caller. X-Total-Count is a COUNT
-            // over this id set, so it could never exceed 500 — and because orderByClause
-            // re-sorts by updatedAt while the surviving ids were chosen by Lucene relevance,
-            // the truncation was invisible in the UI rather than merely undocumented.
+            // JCLAW-969: X-Total-Count is a COUNT over this id set, and orderByClause re-sorts by
+            // updatedAt while the ids were chosen by Lucene relevance, so hits past the cap are
+            // invisible in the UI. Hence the warning below.
             int cap = ConfigService.getInt("memory.search.maxHits", 5000);
             var ids = MessageSearch.searchIds(LuceneIndexer.Scope.MEMORY, q.strip(), cap);
             if (ids.size() >= cap) {

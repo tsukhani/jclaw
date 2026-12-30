@@ -357,8 +357,7 @@ final class ChannelInboundDispatcher {
      * switch.
      * The agent-aware overload lets Telegram's planner resolve workspace file
      * links; the other channels ignore the agent. A null channel (unknown type,
-     * or a Telegram conversation with no enabled binding) drops the dispatch,
-     * matching the prior null-branch behavior.
+     * or a Telegram conversation with no enabled binding) drops the dispatch.
      */
     static boolean dispatchToChannel(Agent agent, String channelType, @Nullable String peerId, String text) {
         if (peerId == null || text == null) return false;

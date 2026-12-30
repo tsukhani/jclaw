@@ -165,7 +165,6 @@ public class AuthCheck extends Controller {
         // on ApiChatController, ApiAppInvokeController and ApiEventsController — where the lookup
         // below would throw "No active EntityManager". Tx.run opens a transaction only when none is
         // already open, so transactional routes keep sharing the request's.
-        // exactly as before.
         //
         // The lookup, the usage audit and the save must sit inside the SAME
         // block: markUsed()/save() need `token` to still be managed. Only the

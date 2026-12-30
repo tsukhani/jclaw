@@ -20,7 +20,7 @@ import org.jspecify.annotations.Nullable;
 public record GeneratedAttachment(byte[] bytes, String mimeType, @Nullable String metadata,
                                   @Nullable String filename) {
 
-    /** Original three-arg shape — default generated filename. */
+    /** Default generated filename. */
     public GeneratedAttachment(byte[] bytes, String mimeType, @Nullable String metadata) {
         this(bytes, mimeType, metadata, null);
     }

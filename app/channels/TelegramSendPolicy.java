@@ -128,7 +128,7 @@ final class TelegramSendPolicy {
     }
 
     /** Normalize a raw reply-mode value (config or per-binding override) to a
-     *  known constant, falling back to {@code fallback} on null/blank/unknown. */
+     *  known constant, falling back to {@code fallback} on blank/unknown. */
     private static String normalizeReplyMode(String raw, String fallback) {
         if (raw == null) return fallback;
         var v = raw.trim().toLowerCase();

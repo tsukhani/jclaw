@@ -34,8 +34,8 @@ public interface VideoGenerationService {
     PollResult poll(String providerJobId);
 
     /**
-     * A generation request. {@code model} may be null/blank to use the configured/default model
-     * ({@code videogen.cloud.model}); {@code durationSeconds}, {@code aspectRatio}, and {@code fps} may be
+     * A generation request. {@code model} may be null/blank to use the engine's configured/default model
+     * (such as {@code videogen.cloud.model}); {@code durationSeconds}, {@code aspectRatio}, and {@code fps} may be
      * null to use provider defaults. For the local sidecar, {@code num_frames = durationSeconds * fps} and
      * the clip is exported at {@code fps} (default 24).
      */

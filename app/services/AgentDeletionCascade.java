@@ -79,8 +79,8 @@ public final class AgentDeletionCascade {
      *   <li>Lucene index docs for each agent's memories — an external store the DB
      *       cascade of the memory rows themselves cannot reach, so deletion is
      *       routed through {@link MemoryStoreFactory};</li>
-     *   <li>the Lucene docs of the subtree's subagent runs and tasks, whose {@code @PostRemove} the cascade never
-     *       fires;</li>
+     *   <li>the Lucene docs of the subtree's subagent runs, tasks, task-run messages and conversation messages, whose
+     *       {@code @PostRemove} the cascade never fires;</li>
      *   <li>{@link DangerousActionGate}'s in-process grant cache, which the gate ORs
      *       against the cascaded {@code tool_approval_grant} rows;</li>
      *   <li>each agent's knowledge graph, once the delete commits;</li>
@@ -166,9 +166,9 @@ public final class AgentDeletionCascade {
         // The FK cascade takes the secrets without a trace, so the running commands' grants are checked once it commits.
         SecretGrants.reconcileAfterCommit(agent);
         ConfigService.clearCache();
-        // JCLAW-673: evict the subtree's SUBAGENT_RUN + TASK full-text docs while
-        // the rows still exist. The DB cascade removes the rows but never fires
-        // SubagentRun/Task @PostRemove, so their Lucene docs would orphan — the
+        // JCLAW-673: collect the subtree's full-text doc ids while the rows still
+        // exist. The DB cascade removes the rows but never fires their
+        // @PostRemove, so their Lucene docs would orphan — the
         // same problem MEMORY avoids above by routing through MemoryStoreFactory.
         evictSubtreeLuceneDocs(em, subtree);
         em.flush();
@@ -289,7 +289,7 @@ public final class AgentDeletionCascade {
      * full-text docs would linger after the rows are gone. Collects the doc ids
      * by querying the still-present rows (SubagentRun on either agent end of the
      * subtree; Task owned by any subtree agent; TaskRunMessage under those
-     * tasks' runs, which cascade-delete transitively when the agent is removed),
+     * tasks' runs, which cascade-delete transitively when the agent is removed; Message under the subtree's conversations),
      * removes each doc, and commits each scope once. No-op scopes (empty result,
      * or a closed index) cost nothing.
      */

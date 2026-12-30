@@ -38,11 +38,7 @@ public final class OpenAiProvider extends LlmProvider {
 
     @Override
     protected void disableReasoning(JsonObject request, String model) {
-        // JCLAW-851: the base is a no-op, so before this the Think toggle sent no
-        // off-signal at all on any OpenAI-compatible provider — the same omission
-        // as extractReasoningFromDelta below, in the opposite direction.
-        //
-        // Gated on the model advertising thinking, because a naive emit here would be
+        // JCLAW-851. Gated on the model advertising thinking, because a naive emit here would be
         // a regression rather than a fix: serializeRequest calls this on EVERY request
         // whose thinking mode is unset, and thinkingMode is null both when the operator
         // turned thinking off AND when the model never supported it. Ordinary

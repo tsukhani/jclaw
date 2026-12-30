@@ -1132,11 +1132,8 @@ public class JpaMemoryStore implements MemoryStore {
      * Cache-through for {@link #embeddingCache} that never holds a monitor
      * across the blocking embeddings round-trip (JCLAW-807). A synchronous
      * {@code Cache.get(key, loader)} computes the loader under Caffeine's
-     * per-bin {@code ConcurrentHashMap} monitor — a synchronized block wrapped
-     * around the blocking OkHttp call — pinning the virtual thread's carrier
-     * for the whole request. The fork is virtual-thread-only, so this fires on
-     * every recall cache miss (recall text is usually novel), shrinking the
-     * ForkJoinPool carrier pool under concurrent recall. Instead: read via
+     * per-bin {@code ConcurrentHashMap} monitor, so another key in the same bin
+     * would wait for the whole request, and recall text is usually novel. Instead: read via
      * {@link Cache#getIfPresent}, compute outside any cache lock on a miss,
      * then {@link Cache#put} — no monitor is held across the I/O. A rare
      * duplicate compute under a race is correct because embeddings are

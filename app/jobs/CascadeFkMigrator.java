@@ -53,6 +53,12 @@ public final class CascadeFkMigrator {
     public record ForeignKey(String childTable, String childColumn,
                              String parentTable, String parentColumn) {}
 
+    private static final String AGENT = "AGENT";
+    private static final String AGENT_ID = "AGENT_ID";
+    private static final String CONVERSATION = "CONVERSATION";
+    private static final String CONVERSATION_ID = "CONVERSATION_ID";
+    private static final String SUBAGENT_RUN = "SUBAGENT_RUN";
+
     /**
      * The 29 ownership FKs JClaw relies on the cascade for (JCLAW-135). Every
      * parent PK column is {@code ID}. Scoped deliberately: the migration touches
@@ -62,12 +68,6 @@ public final class CascadeFkMigrator {
      * (JCLAW-984): it is the job's result rather than its owner, and stays an unconstrained
      * id for the reason recorded on {@code VideoGenerationJob#resultAttachmentId}.
      */
-    private static final String AGENT = "AGENT";
-    private static final String AGENT_ID = "AGENT_ID";
-    private static final String CONVERSATION = "CONVERSATION";
-    private static final String CONVERSATION_ID = "CONVERSATION_ID";
-    private static final String SUBAGENT_RUN = "SUBAGENT_RUN";
-
     static final List<ForeignKey> OWNERSHIP_FKS = List.of(
             new ForeignKey(AGENT, "PARENT_AGENT_ID", AGENT, "ID"),
             new ForeignKey("AGENT_BINDING", AGENT_ID, AGENT, "ID"),

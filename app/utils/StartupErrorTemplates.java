@@ -12,8 +12,7 @@ import static utils.ErrorTemplateSupport.e;
  * <p>Every caller here renders {@link ErrorRendering#PLAIN}: the destination is the console and
  * the log, where there is no request, no markup parser and no guarantee of terminal color.
  *
- * <p>Public, unlike its sibling tables, because the codes are referenced from {@code services}
- * and {@code jobs} rather than only from this package.
+ * <p>Public because {@code services} and {@code jobs} call it, not only this package.
  *
  * <p>The factories build the same remedy the registered row carries but with the specifics a
  * person needs in order to act — the offending key and the value that was rejected, or the

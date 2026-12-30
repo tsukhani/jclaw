@@ -207,7 +207,7 @@ public final class LocalSidecarDaemon {
      * <p>A per-spawn random token is unknowable to any JVM that did not do the spawning,
      * so every {@code /health} from a restarted JVM answers 401: orphan adoption
      * (JCLAW-637) stops working, {@link #evict()} becomes unreachable, and a second JVM
-     * on the same clone — {@code play autotest} beside a running app — can no longer
+     * on the same clone — a test run beside a running app — can no longer
      * share a warm sidecar and collides on the port instead.
      *
      * <p>Deriving it from {@code application.secret} keyed by the sidecar's name gives
@@ -236,7 +236,7 @@ public final class LocalSidecarDaemon {
 
     /** JCLAW-626: after a spawn failure, fail fast for a cooldown instead
      *  of letting every caller pay the full startup timeout in a row.
-     *  Cleared by a successful spawn or config change won't rescue it —
+     *  Cleared by a successful spawn; a config change does not clear it,
      *  the memo simply expires. */
     private volatile long spawnFailedUntil;
     private volatile @Nullable String spawnFailureMessage;

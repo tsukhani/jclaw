@@ -23,7 +23,7 @@ public sealed interface DiscoveryStrategy
      *
      * @param providerName configured provider name; leaderboard config is keyed on it
      * @param baseUrl      provider base URL, already SSRF-screened by the caller
-     * @param apiKey       provider credential; may be null for unauthenticated local backends
+     * @param apiKey       provider credential; empty for unauthenticated local backends
      * @return the discovered models, or a {@link DiscoveryResult.Error}
      */
     DiscoveryResult discover(String providerName, String baseUrl, String apiKey);

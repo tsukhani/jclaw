@@ -26,9 +26,7 @@ import java.util.List;
  *
  * <p>This interface intentionally covers ONLY the write surface. Read-side
  * concerns (channel metadata, peer id, conversation history loading) stay on
- * the caller's side; the few AgentRunner code paths that need
- * conversation-specific metadata downcast via
- * {@link ConversationSink#conversation()}.
+ * the caller's side.
  *
  * <p>Lifecycle methods ({@link #onStart}, {@link #onComplete},
  * {@link #onFailure}) are no-ops by default. {@link ConversationSink}

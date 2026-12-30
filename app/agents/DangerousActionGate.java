@@ -40,21 +40,14 @@ import java.util.stream.IntStream;
  *
  * <p>Sits between {@link ParallelToolExecutor#runToolCall} and
  * {@link ToolRegistry#executeRich}. For every tool dispatch it answers one
- * question — <em>may this action proceed?</em> — and the answer is a no-op
- * "yes" in all but one narrow case:
+ * question — <em>may this action proceed?</em> — and the answer is an immediate
+ * "yes" for any call not judged {@link ToolRegistry.Tool#dangerous() dangerous}
+ * (e.g. {@code exec} is dangerous). A dangerous call is arbitrated: see below.
  *
- * <ol>
- *   <li>the tool is marked {@link ToolRegistry.Tool#dangerous() dangerous}
- *       (e.g. {@code exec}); AND</li>
- *   <li>the running agent (or an ancestor, for sub-agents) is bound to a
- *       Telegram bot via {@link TelegramBinding#findByAgentOrAncestor(Agent)}; AND</li>
- *   <li>JCLAW-423: the conversation that triggered the action is itself on
- *       Telegram, or on a Slack binding with an owner — the channels with an
- *       approve/deny surface.</li>
- * </ol>
- *
- * <p>When both hold, the gate raises an interactive approve/deny prompt in
- * the bound user's private chat and blocks the calling (virtual) thread on
+ * <p>JCLAW-423: a turn on Telegram, or on a Slack binding with an owner, has an
+ * approve/deny surface. There, unless the owner started the turn (JCLAW-1061),
+ * the gate raises an interactive prompt in the bound user's private chat and blocks
+ * the calling (virtual) thread on
  * {@link TelegramApprovalService#await} until the user taps a button or the
  * request times out. {@code APPROVED_*} proceeds; {@code DENIED} /
  * {@code TIMED_OUT} / {@code EXPIRED} aborts.

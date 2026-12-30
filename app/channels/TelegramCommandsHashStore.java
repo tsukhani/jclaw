@@ -57,7 +57,7 @@ public final class TelegramCommandsHashStore {
     /**
      * Test override for the command-hash directory (mirrors
      * {@link TelegramOffsetStore#OFFSET_PATH_PROPERTY}). When set, the store reads
-     * and writes here instead of {@code data/telegram-command-hashes}, so autotest
+     * and writes here instead of {@code data/telegram-command-hashes}, so test
      * runs never touch production state.
      */
     public static final String HASH_PATH_PROPERTY = "jclaw.telegram.commandHashPath";
@@ -111,7 +111,7 @@ public final class TelegramCommandsHashStore {
             return Path.of(override);
         }
         // JCLAW-387: in test mode (no override) isolate to a fresh per-run temp
-        // dir so autotest never persists into data/telegram-command-hashes — a
+        // dir so a test run never persists into data/telegram-command-hashes — a
         // hash left by a prior run would otherwise make registerOne skip a
         // setMyCommands that ApiTelegramBindingsControllerTest asserts. Prod
         // uses the durable data/ path below.

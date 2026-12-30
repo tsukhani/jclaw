@@ -671,9 +671,8 @@ public final class WorkspaceFiles {
      * the chain is walked to the root and the root's name is returned.
      *
      * <p>For unknown names (no matching {@link models.Agent} row) the
-     * input is returned verbatim — this preserves the pre-2026-05
-     * behavior for callers that resolve workspace paths before an agent
-     * row has been committed (admin tooling, tests that use
+     * input is returned verbatim, for callers that resolve workspace
+     * paths before an agent row has been committed (admin tooling, tests that use
      * {@link play.test.Fixtures#deleteDatabase}).
      *
      * <p>Performance note: one indexed {@code SELECT … WHERE name = ?}

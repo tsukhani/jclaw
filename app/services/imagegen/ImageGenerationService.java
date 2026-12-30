@@ -4,7 +4,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Single contract for any image-generation backend in jclaw (JCLAW-225) — the cloud BFL and Replicate
- * clients (and the local image sidecar in the JCLAW-226 phase) all implement this so the
+ * clients and the local sidecar's client (JCLAW-226) all implement this so the
  * {@code generate_image} tool can pick one via the {@code imagegen.provider} config key without
  * caring about the transport. This is the producing counterpart to
  * {@code services.caption.ImageCaptionService} (which consumes images).
@@ -29,10 +29,8 @@ public interface ImageGenerationService {
     /**
      * JCLAW-694: generate with an optional reference image for image-to-image / style transfer /
      * visual consistency. {@code referenceImage == null} is exactly the text-to-image path (the
-     * 4-arg form). The default ignores the reference and delegates to text-to-image; each backend
-     * overrides this as it gains reference support (BFL, Replicate, local — per the
-     * JCLAW-693 phase stories), so an unsupported backend degrades to plain generation rather than
-     * failing.
+     * 4-arg form). The default ignores the reference and delegates to text-to-image, so a backend without
+     * reference support degrades to plain generation rather than failing (JCLAW-693).
      *
      * @throws ImageGenerationException on any failure
      */

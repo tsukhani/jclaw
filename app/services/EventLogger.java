@@ -430,7 +430,7 @@ public final class EventLogger {
                                           @Nullable String runId, @Nullable String mode, @Nullable String context,
                                           @Nullable String outcome, @Nullable String reason) {
         // LinkedHashMap preserves field order in the rendered JSON, which keeps
-        // tail -f tail of details readable when humans skim the events page.
+        // a tail -f of details readable when humans skim the events page.
         var payload = new LinkedHashMap<String, Object>();
         payload.put("parent_agent_id", parentAgentId);
         payload.put("child_agent_id", childAgentId);

@@ -34,10 +34,7 @@ import java.util.function.Predicate;
  * tool with multiple actions; the {@code action} parameter dispatches.
  *
  * <h2>Schedule shorthand</h2>
- * The four typed creation actions
- * ({@code createTask}/{@code scheduleTask}/{@code scheduleRecurringTask}/{@code scheduleIntervalTask})
- * that JCLAW-21 shipped collapsed into a single {@code createTask} that
- * takes a {@code schedule} parameter routed through
+ * A single {@code createTask} takes a {@code schedule} parameter routed through
  * {@link ScheduleShorthandParser}. The agent picks one of:
  * <ul>
  *   <li>{@code "now"} — IMMEDIATE</li>
@@ -490,7 +487,6 @@ public class TaskTool implements ToolRegistry.Tool {
         task.scheduleDisplay = spec.scheduleDisplay();
         task.nextRunAt = spec.scheduledAt() != null ? spec.scheduledAt() : AppClock.now();
 
-        // Plumbing fields (consumed by JCLAW-295/297).
         // Delivery inference (resolveDeliverySpec) exists so a task created from a chat
         // auto-delivers back to it on completion (TaskExecutor.dispatchDelivery →
         // DeliveryDispatcher.dispatchTaskDelivery), and so a bare channel name from the LLM is

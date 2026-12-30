@@ -154,9 +154,9 @@ public final class MemoryAutoCapture {
     /**
      * Output of the plan phase: the candidates that will be stored (after the
      * deterministic near-dup NOOP and per-turn cap) plus the same-subject
-     * shortlist — active memories whose token-Jaccard overlap with a survivor
-     * sits in the moderate band below the dup threshold, i.e. plausibly the
-     * same subject with changed content.
+     * shortlist — active memories below the dup threshold whose token-Jaccard
+     * overlap with a survivor, or share of its content words, reaches the
+     * configured minimum, i.e. plausibly the same subject with changed content.
      *
      * <p>{@code overflow} counts candidates the {@code maxPerTurn} cut never examined. It is
      * reported because it is the one loss in this pipeline with no other trace: a duplicate
@@ -360,7 +360,7 @@ public final class MemoryAutoCapture {
      * behind it (JCLAW-942 eval corpus ingestion).
      *
      * <p>Exists so a benchmark corpus can be loaded through the pipeline that is actually
-     * under test — the gate, the extractor, all six content guards, dedup and the
+     * under test — the gate, the extractor, all seven content guards, dedup and the
      * consolidation judge — rather than by writing rows straight to the store, which would
      * measure retrieval against memories capture would never have produced.
      *
@@ -495,13 +495,7 @@ public final class MemoryAutoCapture {
     }
 
     /**
-     * Whether a just-completed turn on {@code agent} is eligible for auto-capture,
-     * independent of the async / test-mode plumbing in {@link #captureAsync}.
-     * Capture is for operator-facing (root) agents only — subagents process
-     * delegated work, not the operator's own turns (JCLAW-539) — and only when the
-     * agent has auto-capture enabled (JCLAW-534, on by default).
-     *
-     * <p>The benchmark agents are excluded too (JCLAW-942). Their turns are generated
+     * The benchmark agents are excluded from capture (JCLAW-942). Their turns are generated
      * traffic, so anything distilled from them is a memory of a load test: a run left
      * five rows in the store, which then rank against real recalls. It also cost the
      * run — capture fires per turn against whatever the agent is pointed at, and in
@@ -516,6 +510,13 @@ public final class MemoryAutoCapture {
                 || LoadTestRunner.LOADTEST_TOOLS_AGENT_NAME.equals(agent.name);
     }
 
+    /**
+     * Whether a just-completed turn on {@code agent} is eligible for auto-capture,
+     * independent of the async / test-mode plumbing in {@link #captureAsync}.
+     * Capture is for operator-facing (root) agents only — subagents process
+     * delegated work, not the operator's own turns (JCLAW-539) — and only when the
+     * agent has auto-capture enabled (JCLAW-534, on by default).
+     */
     public static boolean captureEligible(Agent agent) {
         return agent != null
                 && !agent.isSubagent()

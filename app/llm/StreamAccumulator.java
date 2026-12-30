@@ -42,13 +42,7 @@ public final class StreamAccumulator {
      * block, so callers can estimate a token count from the text length when
      * needed (see {@code UsageMetricsBuilder.effectiveReasoningTokens}).
      *
-     * <p>Guarded by {@link #reasoningLock} (a {@link java.util.concurrent.locks.ReentrantLock}
-     * rather than {@code synchronized}). The streaming callback fires on
-     * an OkHttp virtual thread; under JEP-444 a {@code synchronized} block
-     * pins the carrier for the duration of the lock — directly contradicting
-     * the architecture rationale ("zero Thread is pinned events"). A
-     * {@code ReentrantLock} parks the virtual thread instead, allowing
-     * the carrier to be reused for other work.
+     * <p>Guarded by {@link #reasoningLock}: the streaming callback writes it from an OkHttp virtual thread.
      */
     private final StringBuilder reasoningTextBuffer = new StringBuilder();
     private final ReentrantLock reasoningLock =

@@ -115,9 +115,8 @@ public class TaskCleanupJob extends PeriodicJob {
      *
      * <p>FK chain ({@code TaskRunMessage → TaskRun → Task}) is swept in
      * dependency order via JPQL bulk deletes — three statements regardless
-     * of count. The per-row {@code scheduled_tasks} cancel iterates the
-     * eligible ids before any bulk delete fires so we don't try to drop
-     * scheduler rows for tasks we've already evicted from the DB.
+     * of count. The per-row {@code scheduled_tasks} cancel runs before the
+     * {@code Task} rows are deleted.
      */
     private static int deleteExpired(Instant cutoff) {
         var em = JPA.em();

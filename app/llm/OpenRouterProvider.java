@@ -114,9 +114,9 @@ public final class OpenRouterProvider extends LlmProvider {
 
     /**
      * Find the first system message and split its text at
-     * {@link SystemPromptAssembler#CACHE_BOUNDARY_MARKER} into two blocks:
-     * a stable-prefix block tagged with {@code cache_control: ephemeral} and a
-     * dynamic-suffix block without cache_control. The marker text itself is
+     * {@link SystemPromptAssembler#CACHE_BOUNDARY_MARKER} into up to three blocks:
+     * the stable prefix, split again at the core-memory marker (JCLAW-978), each tagged with
+     * {@code cache_control: ephemeral}, and an untagged dynamic suffix. The marker texts are
      * consumed by the split.
      *
      * When the marker is absent (older prompts, test fixtures, or the edge

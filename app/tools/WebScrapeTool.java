@@ -1249,9 +1249,8 @@ public class WebScrapeTool implements ToolRegistry.Tool {
         return ConfigService.getInt(WebScrapeSettings.MAX_PAGES, DEFAULT_MAX_PAGES);
     }
 
-    /** Runtime config, matching web_scrape.concurrency and .respect-robots. JCLAW-1099
-     *  described this as operator-tunable but read it from application.conf, which needs
-     *  a restart to change — not tunable in the sense the ticket meant. */
+    /** Runtime config, matching web_scrape.concurrency and .respect-robots, so it is tunable
+     *  without a restart (JCLAW-1099). */
     private static int maxEscalations() {
         return ConfigService.getInt(WebScrapeSettings.MAX_ESCALATIONS, DEFAULT_MAX_ESCALATIONS);
     }

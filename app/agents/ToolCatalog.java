@@ -54,7 +54,7 @@ public class ToolCatalog {
 
     /**
      * Group the supplied tools by {@link ToolRegistry.Tool#category()} and emit a
-     * markdown section per category in canonical order (System → Files → Web → Utilities).
+     * markdown section per category in {@link #CANONICAL_CATEGORY_ORDER}.
      * Categories outside the canonical set are appended at the end in the order the LLM
      * first encountered them, so a future custom category doesn't silently disappear.
      */

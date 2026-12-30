@@ -16,9 +16,10 @@ import java.util.Map;
  * agent editor consume (JCLAW-999), apart from {@code ModelDiscoveryService} so the
  * discovery strategies never reach back into the service that dispatches them. Three
  * parsers — OpenAI-compatible {@code /models}, LM Studio's native
- * {@code /api/v0/models}, Ollama's {@code /api/show} — share the capability detectors,
- * the pricing inference and the {@link ModelInfo} projection, so every path emits the
- * full key set by construction. Pure functions over JSON; no I/O.
+ * {@code /api/v0/models}, Ollama's {@code /api/show} — share the capability detectors
+ * and the pricing inference; they and {@link AnthropicDiscoveryStrategy} share the
+ * {@link ModelInfo} projection, so every path emits the full key set by construction.
+ * Pure functions over JSON; no I/O.
  */
 public final class ModelCatalogParser {
 
@@ -78,11 +79,11 @@ public final class ModelCatalogParser {
     private static final String INSTRUCT_TYPE_DEEPSEEK_R1 = "deepseek-r1";
 
     /**
-     * The single normalized model shape emitted by all three discovery parsers
+     * The single normalized model shape emitted by every discovery path
      * ({@link #parseModels}, {@link #parseLmStudioNativeResponse},
-     * {@link #parseOllamaShow}). Centralizing the field set — and the
-     * {@code key -> value} projection in {@link #toMap()} — keeps the three
-     * paths from drifting: every parser emits the full key set by construction.
+     * {@link #parseOllamaShow}, {@link AnthropicDiscoveryStrategy}). Centralizing the
+     * field set — and the {@code key -> value} projection in {@link #toMap()} — keeps
+     * the paths from drifting: every one emits the full key set by construction.
      */
     record ModelInfo(
             String id, String name, int contextWindow, int maxTokens,

@@ -196,9 +196,8 @@ public class ApiToolsController extends Controller {
      * <p>Per-action MCP tool names (e.g. {@code mcp_jira_create_issue}) are
      * rejected with 400. MCP tools toggle at the server level only: the
      * caller should use {@code PUT /api/agents/{id}/tool-groups/{group}}
-     * instead. This is the post-Phase-6 contract — the per-action toggle
-     * is no longer surfaced in the UI and the consolidated server-level
-     * row is the single source of truth for MCP enablement.
+     * instead. The per-action toggle is not surfaced in the UI: the consolidated
+     * server-level row is the single source of truth for MCP enablement.
      */
     @SuppressWarnings("java:S2259")
     @RequestBody(required = true, content = @Content(schema = @Schema(implementation = ToolToggleRequest.class)))

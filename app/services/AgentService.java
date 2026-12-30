@@ -54,11 +54,8 @@ public final class AgentService {
 
     /**
      * Resolve a {@code provider:modelId} pair to its registered
-     * {@link llm.LlmTypes.ModelInfo}. Empty when either id is null, the
-     * provider isn't registered, or the model isn't in that provider's list.
-     * Centralizes the {@code ProviderRegistry.get → models().stream().filter}
-     * lookup shared by {@link #supportsVision}, {@link #normalizeThinkingMode},
-     * and {@link #isProviderConfigured}.
+     * {@link llm.LlmTypes.ModelInfo}, the router's included. Empty when
+     * {@link ModelRouter#findModel} finds none.
      */
     private static Optional<LlmTypes.ModelInfo> findModel(String providerName, String modelId) {
         return ModelRouter.findModel(providerName, modelId);

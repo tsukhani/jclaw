@@ -104,9 +104,7 @@ public final class ToolCallChunkMerger {
 
     /**
      * Pick the destination slot for {@code chunk}. See
-     * {@link #mergeToolCallChunks} for the detection rules. Package-visible
-     * so unit tests can exercise the decision in isolation without driving
-     * a full streaming call.
+     * {@link #mergeToolCallChunks} for the detection rules.
      */
     static int pickSlotForToolCall(
             ToolCallChunk chunk,

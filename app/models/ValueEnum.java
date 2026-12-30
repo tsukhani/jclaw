@@ -25,7 +25,7 @@ public interface ValueEnum {
 
     /**
      * Build a {@code value -> constant} lookup over an enum's constants, for
-     * a {@code fromValue} resolver. Preserves the prior switch semantics:
+     * a {@code fromValue} resolver.
      * {@link #fromValue} returns {@code null} for {@code null} or unrecognized
      * input rather than throwing.
      */

@@ -329,10 +329,6 @@ public final class VisionAudioAssembler {
      * so package-private access is unreachable from the test.
      */
     public static ChatMessage userMessageFor(Message msg) {
-        // Default behavior preserves the pre-JCLAW-165 input_audio shape;
-        // audio-capable models still go through this overload from
-        // buildMessages and from any caller that wants the Telegram
-        // happy-path (Gemini accepting OGG Opus natively).
         return userMessageFor(msg, true);
     }
 

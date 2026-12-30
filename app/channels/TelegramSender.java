@@ -92,8 +92,9 @@ class TelegramSender {
      * JCLAW-383: test-only seam to populate the bot-sent-id cache directly,
      * mirroring {@link TelegramChannel#installForTest} / {@link TelegramChannel#clearForTest} — the
      * eviction-boundary tests would otherwise need hundreds of real HTTP sends
-     * to reach the caps. Production never calls this; the real send paths feed
-     * the cache via the shared {@link TelegramSendContext#recordSent}.
+     * to reach the caps. The direct send paths feed the cache via the shared
+     * {@link TelegramSendContext#recordSent}; the streaming sink reaches this
+     * through {@link TelegramChannel#recordSentMessage}.
      */
     public void recordSentForTest(String chatId, Integer messageId) {
         sentCache.remember(chatId, messageId);
@@ -101,12 +102,7 @@ class TelegramSender {
 
     // ── Message sender delegation (text turns, retry, quote reply, plain edit) ──
 
-    /**
-     * Public helper for callers outside the {@code channels} package that
-     * need to edit a specific Telegram message by id (e.g. JCLAW-95's
-     * streaming-recovery job). Exceptions propagate so callers can decide
-     * whether to retry or log-and-continue.
-     */
+    /** Plain-text edit behind {@link TelegramChannel#editMessageText}; exceptions propagate. */
     public void editMessageText(@Nullable String chatId,
                                 @Nullable Integer messageId,
                                 @Nullable String text) throws TelegramApiException {

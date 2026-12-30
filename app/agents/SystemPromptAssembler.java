@@ -463,7 +463,6 @@ public class SystemPromptAssembler {
             // Keep this section lean: smaller models (e.g. nemotron-nano) echo a paragraph here that
             // explains what MCP servers "are". The rule that they are NOT tools for user-facing
             // answers lives in Execution Bias below, where the model reads text as policy.
-            // to the practical "how to call" question.
             b.sb.append("To invoke an action: call `mcp_<server>` with no arguments to list the server's actions. A large server lists names and summaries only: call it with `{\"describe\": [\"<action>\", ...]}` for the input schemas of the actions you will use. Then call with `{\"tool\": \"<action>\", \"args\": {...}}` to execute one.");
             if (McpServerCatalog.anyOffersResources(mcpDisabled)) {
                 b.sb.append(" A server whose row mentions `read` also lists resources and resource templates; when one documents an action you will call, read it with `{\"read\": \"<uri>\"}` instead of guessing the action's arguments.");

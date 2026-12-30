@@ -343,7 +343,7 @@ public final class SlackApprovalService {
      * only needs to ack 200; this record is for logging/symmetry with Telegram.
      *
      * @param resolved    whether the pending future was completed by this tap
-     * @param outcome     the resolved outcome when {@code resolved}; empty otherwise
+     * @param outcome     the resolved outcome when {@code resolved}; null otherwise
      * @param userMessage short human-readable status
      */
     public record Resolution(boolean resolved, @Nullable Outcome outcome, String userMessage) {}

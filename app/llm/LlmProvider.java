@@ -84,11 +84,8 @@ import java.util.stream.IntStream;
  * to handle provider-specific differences (reasoning params, response parsing, etc.).
  *
  * <p>Outbound HTTP runs through {@link OkHttpLlmHttpDriver} (OkHttp 5.x +
- * {@code okhttp-sse} for streaming). The previous JDK alternative and the
- * {@code play.llm.client} flag that toggled between them were deleted in
- * JCLAW-187 once cloud benchmarks confirmed parity (median 0.94x avg
- * across 7 cloud runs, 0.85x local with NUM_PARALLEL=8). Validation for
- * the streaming SSE path lives in {@code test/ChatStreamSseTest}.
+ * {@code okhttp-sse} for streaming). Validation for the streaming SSE path
+ * lives in {@code test/ChatStreamSseTest}.
  */
 public abstract sealed class LlmProvider
         permits OpenAiProvider, OllamaProvider, OpenRouterProvider, TogetherAiProvider, AnthropicProvider {
@@ -438,9 +435,9 @@ public abstract sealed class LlmProvider
     }
 
     /**
-     * Scrub {@link SystemPromptAssembler#CACHE_BOUNDARY_MARKER} from the first system
-     * message. Runs on every outbound request after {@link #applyCacheDirectives}, so a
-     * provider whose cache protocol already consumed the marker by splitting on it sees
+     * Scrub {@link SystemPromptAssembler#CORE_MEMORY_BOUNDARY_MARKER} and
+     * {@link SystemPromptAssembler#CACHE_BOUNDARY_MARKER} from every message. Runs on every
+     * outbound request after {@link #applyCacheDirectives}, so a provider whose cache protocol already consumed the marker by splitting on it sees
      * a no-op; every other route would otherwise ship the literal HTML comment, which
      * some models echo back when asked to quote their instructions.
      *

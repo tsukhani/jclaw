@@ -133,9 +133,8 @@ public class Memory extends Model {
 
     /**
      * The id of the memory that superseded this one. A plain id, not a foreign
-     * key — this schema has no cascades beyond the agent FK (JCLAW-540 policy),
-     * and a dangling pointer after the newer memory is itself deleted is
-     * harmless provenance.
+     * key, so nothing in the database stops it dangling; {@link #deleteWithLineage}
+     * re-points it when the newer memory is deleted.
      */
     @Column(name = "superseded_by_id")
     public Long supersededById;

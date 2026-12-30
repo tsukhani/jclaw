@@ -97,8 +97,8 @@ public final class GitCheckout {
             var out = new AtomicReference<>("");
             // readAllBytes blocks until EOF, which a wedged child never reaches — drain
             // off this thread so the bounded waitFor below still bounds us. Mirrors
-            // ExecutableProbeSupport.probeCapturing, whose binary+one-arg shape cannot
-            // express `git -C <path> …`.
+            // ExecutableProbeSupport.probeCapturing, which takes no added env or timeout
+            // and merges stderr into stdout.
             var drainer = Thread.ofVirtual().start(() -> {
                 try (var in = p.getInputStream()) {
                     out.set(new String(in.readAllBytes(), StandardCharsets.UTF_8));

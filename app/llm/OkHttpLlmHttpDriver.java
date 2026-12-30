@@ -29,8 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
- * OkHttp 5.x-backed LLM transport. The only HTTP path for outbound LLM
- * traffic since JCLAW-187 deleted the JDK alternative; static utility
+ * OkHttp 5.x-backed LLM transport, the only HTTP path for outbound LLM
+ * traffic (JCLAW-187); static utility
  * methods because the class has no per-instance state — clients are
  * sourced via {@link utils.HttpFactories#llmStreamingGuarded()}, which a
  * stream's caller resolves and passes in, and
@@ -41,11 +41,6 @@ import java.util.function.Consumer;
  * screened. The relaxed provider guard permits loopback and RFC-1918, so
  * self-hosted Ollama and LM Studio are unaffected — see
  * {@code SsrfGuard.isBlockedForProvider}.
- *
- * <p>OkHttp does not issue an {@code Upgrade: h2c} on plain HTTP, so the
- * LM-Studio Express upgrade-event hang the previous JDK driver had to
- * dodge with the {@code forLlmProvider} routing rule is structurally
- * absent — JCLAW-187 deleted that helper as well.
  */
 final class OkHttpLlmHttpDriver {
 

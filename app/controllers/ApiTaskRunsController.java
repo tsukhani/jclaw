@@ -255,7 +255,7 @@ public class ApiTaskRunsController extends Controller {
         TaskRun run = requireRun(runId);
         if (run.status != TaskRun.Status.RUNNING) {
             // Only an in-flight run can be canceled; a terminal run has nothing
-            // to stop. (S2259: notFound() above halts on null, so run is non-null.)
+            // to stop.
             badRequest();
         }
 

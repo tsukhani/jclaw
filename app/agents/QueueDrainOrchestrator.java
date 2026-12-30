@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
- * Post-turn conversation-queue draining + ownership-release machinery. The two
+ * Post-turn conversation-queue draining + ownership-release machinery. The
  * operations here cooperate to make sure that, no matter how a turn
  * terminates (normal complete, error, cancel, or exception), the
  * conversation's queue lock is released exactly once and any messages
@@ -30,7 +30,7 @@ import java.util.function.Consumer;
  * {@code QueueDrainOwnershipTest} regression suite pins the underlying
  * invariant.
  *
- * <h2>Release timing (JCLAW-…fast-loop race)</h2>
+ * <h2>Release timing (fast-loop race)</h2>
  * The terminal callbacks (onComplete / onError / onCancel) call
  * {@link #releaseQueueOnce} BEFORE invoking the wrapped caller's handler,
  * so the queue lock is freed before the SSE terminal frame flushes to

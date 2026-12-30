@@ -18,8 +18,9 @@ import org.jspecify.annotations.Nullable;
  * @param mimeType          MIME type reported by Telegram
  * @param sizeBytes         size in bytes reported by Telegram
  * @param kind              derived at parse time from which Telegram
- *                          field the attachment came from (photo →
- *                          IMAGE, voice/audio → AUDIO, document/video →
+ *                          field the attachment came from (photo, static
+ *                          sticker or image/* document → IMAGE, voice/audio →
+ *                          AUDIO, other document, video or video note →
  *                          FILE). The stored MessageAttachment
  *                          row's kind is re-sniffed from disk by
  *                          {@code finalizeAttachment}.

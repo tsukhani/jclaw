@@ -273,7 +273,7 @@ public final class DeliveryDispatcher {
         // ancestor with a Telegram binding) should reach the user via that
         // binding. Sub-agents don't have their own bot — only user-facing
         // root agents do — so a strict findByAgent on the sub-agent always
-        // misses. Mirror's the workspace-path parent-walk pattern.
+        // misses. Mirrors the workspace-path parent-walk pattern.
         var binding = TelegramBinding.findByAgentOrAncestor(agent);
         if (binding == null) {
             return DispatchResult.noConfig(TELEGRAM,

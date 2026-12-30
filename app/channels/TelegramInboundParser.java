@@ -191,10 +191,7 @@ public final class TelegramInboundParser {
         // animated/video stickers stage nothing (placeholder note only).
         collectStickerAttachment(msg, attachments);
 
-        // Caption wins over plain-text when both exist is impossible per
-        // Telegram's shape — a given Message carries either text or caption,
-        // never both. Pick whichever is populated; empty string is fine
-        // (means "user attached a file with no prose context").
+        // A Telegram Message carries text or caption, never both; empty means a file with no prose.
         String text = pickInboundText(msg);
 
         // JCLAW-366: stickers, location, and venue messages carry no text and

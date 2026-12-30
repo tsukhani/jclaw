@@ -63,7 +63,7 @@ import static utils.GsonHolder.GSON;
  * filters because Play 1.x's {@code @With} annotation is class-level only
  * (cannot be applied per-action):
  * <ul>
- *   <li>{@link AuthCheck#checkAuthentication} on the latency endpoints —
+ *   <li>{@link AuthCheck#checkAuthentication} on every other endpoint —
  *       standard admin session check, same as the rest of the API.</li>
  *   <li>{@link LoadtestAuthCheck#checkLoadtestAuth} on the loadtest
  *       endpoints — loopback origin plus X-Loadtest-Auth header
@@ -1083,7 +1083,7 @@ public class ApiMetricsController extends Controller {
         // Empty means "no varied-prompts mode" (parsePromptsField normalizes an
         // absent field to List.of(), not null) — only a non-empty array must
         // cover every turn. Checking size on the empty default rejected every
-        // promptless run with a bogus 400 (regression from the S2259 cleanup).
+        // promptless run with a bogus 400.
         if (input.prompts() != null && !input.prompts().isEmpty()
                 && input.prompts().size() < input.turns()) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "prompts array has " + input.prompts().size() + " entries but turns=" + input.turns()

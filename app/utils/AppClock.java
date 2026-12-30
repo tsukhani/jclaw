@@ -24,9 +24,9 @@ import java.time.Instant;
  * silently reading a stale value.
  *
  * <p>Out of scope: {@code System.nanoTime()}, which measures elapsed intervals and has
- * no relation to wall-clock time. {@link utils.LatencyStats} and the throttle/rate-limit
- * call sites that read {@code System.currentTimeMillis()} as an interval baseline are
- * frozen in {@code archunit_store}, not migrated — see {@code WallClockDisciplineTest}.
+ * no relation to wall-clock time. The throttle, rate-limit and other call sites that read
+ * {@code System.currentTimeMillis()} as an interval baseline are frozen in
+ * {@code archunit_store}, not migrated — see {@code WallClockDisciplineTest}.
  */
 public final class AppClock {
 

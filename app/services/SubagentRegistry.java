@@ -117,7 +117,7 @@ public final class SubagentRegistry {
 
     /**
      * JCLAW-664: the live external-harness {@link Process} per runId (the acp
-     * runtime). Populated by {@link tools.SubagentSpawnTool} right after it
+     * runtime). Populated by {@code tools.SubagentAcpRunner} right after it
      * launches a coding harness so {@link #kill} and {@link #requestStop} can
      * force-terminate the OS process (and its descendants). A harness has no
      * cooperative-cancel checkpoint like the native {@link agents.AgentRunner}
@@ -701,7 +701,7 @@ public final class SubagentRegistry {
     }
 
     /**
-     * Read names + mode/context outside the kill Tx to avoid dragging the
+     * Read the agent names outside the kill Tx to avoid dragging the
      * event-emit into the critical path's transaction.
      */
     private static void emitKillEvent(Long runId, String reason) {

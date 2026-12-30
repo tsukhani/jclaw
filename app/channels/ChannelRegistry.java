@@ -13,9 +13,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * JCLAW-141: resolves a {@link Channel} instance for a conversation so dispatch
  * sites call the generic {@link Channel} send methods instead of branching on
- * the channel-type string. Replaces the old {@code ChannelType.resolve()} switch
- * that returned {@code null} for the two commonest channels (Telegram, Web) and
- * forced every caller to special-case them.
+ * the channel-type string.
  *
  * <p>Telegram and Slack are per-binding: the bot token lives on the matching
  * {@link TelegramBinding} / {@link SlackBinding} (looked up from the
@@ -24,7 +22,7 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Returns {@code null} when no usable channel exists — an unknown
  * channel-type string, or a Telegram/Slack conversation with no enabled binding
- * — so callers can drop the dispatch (the same way the old null branch did)
+ * — so callers can drop the dispatch
  * rather than throwing.
  */
 public final class ChannelRegistry {

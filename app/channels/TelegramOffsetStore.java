@@ -45,7 +45,7 @@ public final class TelegramOffsetStore {
     /**
      * Test override for the offset directory (mirrors
      * {@code LuceneIndexer.INDEX_PATH_PROPERTY}). When set, the store reads and
-     * writes here instead of {@code data/telegram-offsets}, so autotest runs
+     * writes here instead of {@code data/telegram-offsets}, so test runs
      * never touch production state.
      */
     public static final String OFFSET_PATH_PROPERTY = "jclaw.telegram.offsetPath";

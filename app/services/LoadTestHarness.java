@@ -64,7 +64,7 @@ public final class LoadTestHarness {
                             int simulatedToolCalls, int toolSleepMs) {
         public static Scenario defaults() { return new Scenario(100, 50, 40, 0, 200); }
 
-        /** Backwards-compat overload — content-only scenario, no tool calls. */
+        /** A content-only scenario, no tool calls. */
         public Scenario(int ttftMs, int tokensPerSecond, int responseTokens) {
             this(ttftMs, tokensPerSecond, responseTokens, 0, 200);
         }

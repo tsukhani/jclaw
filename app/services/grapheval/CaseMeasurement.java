@@ -59,7 +59,7 @@ public final class CaseMeasurement {
 
     record RunData(Stages stages, List<CaseRun> e2e, List<StageRun> stageRuns) {}
 
-    /** What a committed-set measurement leaves: every run's data by model, a single run's spot-checks, and integrity. */
+    /** What a measurement of either set leaves: every run's data by model, a single run's spot-checks, and integrity. */
     record MeasuredCases(Map<String, List<RunData>> measured, Map<String, SpotCheck> spotChecks,
                          MemoryIntegrity integrity) {}
 

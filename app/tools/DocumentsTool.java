@@ -56,7 +56,7 @@ public class DocumentsTool implements ToolRegistry.Tool {
 
     /**
      * Every valid action, single-sourced so the schema enum and the unknown-action
-     * error cannot drift — the same shape as {@code WRITE_FORMATS} below. The enum
+     * error cannot drift — the same shape as {@code WRITE_FORMATS} above. The enum
      * is advisory: JCLAW-905 recorded a model sending action names outside it and
      * burning nine calls guessing, so the error has to name the alternatives rather
      * than only reject the input.

@@ -77,10 +77,10 @@ public class ApiConfigController extends Controller {
     public record ConfigUpdateResponse(Map<String, String> set, List<String> cleared, List<String> notSet) {}
 
     /** True for any key the user must not see or mutate through the
-     *  Config API: the load-test reservation plus the
-     *  {@code auth.internal.*} prefix. The latter is
-     *  not just hidden but rejected outright on save/delete so an
-     *  operator typing the key by mistake gets a clear error. */
+     *  Config API: the load-test reservation, every {@code auth.*} key and the
+     *  {@code logging.level.*} overrides. They are not just hidden but rejected
+     *  outright on save/delete, so an operator typing one by mistake gets a
+     *  clear error. */
     private static boolean isReservedKey(String key) {
         if (key == null) return false;
         return key.startsWith(RESERVED_KEY_PREFIX)

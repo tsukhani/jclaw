@@ -33,19 +33,13 @@ import services.search.MessageSearch;
  * the second call.
  *
  * <h2>Test-mode skip</h2>
- * Pre-Lucene-10 the test-mode skip was necessary because H2's
- * {@code FullTextLucene} installed FT_* artifacts that clashed with
- * Play 1.x's {@code Fixtures.deleteDatabase}. The direct Lucene path
- * no longer has that interaction (it lives entirely on disk, outside
- * the JDBC metadata Fixtures iterates over), but we keep the skip:
- * test runs don't need an open FSDirectory locked against the
+ * Test runs don't need an open FSDirectory locked against the
  * file, and skipping avoids cross-suite contention when parallel
  * worktrees run the suite.
  *
  * <p>Sibling to {@link DbSchedulerSchemaInitJob} — both are
- * {@code @OnApplicationStart} schema-readiness jobs. Play 1.x
- * doesn't strictly order siblings, but neither depends on the
- * other.
+ * {@code @OnApplicationStart} schema-readiness jobs, and neither
+ * depends on the other.
  */
 @OnApplicationStart
 public class FullTextSearchInitJob extends Job<Void> {

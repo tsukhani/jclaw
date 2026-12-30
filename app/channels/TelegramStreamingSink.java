@@ -83,7 +83,7 @@ import java.util.stream.Stream;
  * </ul>
  *
  * <p>Concurrency: {@link #update(String)} runs on whichever LLM streaming
- * thread pushes tokens; {@link #flush()} runs on {@link #scheduler()}. All
+ * thread pushes tokens; {@link #flush()} runs on a virtual thread that {@link #scheduler()} starts. All
  * mutable state is guarded by {@code stateLock}.
  */
 public final class TelegramStreamingSink implements ChannelStreamingSink {
@@ -241,8 +241,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
     private final List<String> generatedAttachmentUuids = new CopyOnWriteArrayList<>();
 
     // Why: flush()/seal()/update() run on virtual threads (telegram-stream-flush
-    // / telegram-typing); under JEP-444 a synchronized block pins the carrier,
-    // ReentrantLock parks cleanly. Mirrors StreamAccumulator.reasoningLock.
+    // / telegram-typing). Mirrors StreamAccumulator.reasoningLock.
     private final ReentrantLock stateLock = new ReentrantLock();
 
     private final StringBuilder pending = new StringBuilder();
@@ -288,7 +287,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
 
     /**
      * JCLAW-342: hard cap on the typing heartbeat's total lifetime. The
-     * heartbeat is normally canceled at seal / onCancel; this TTL is the
+     * heartbeat is normally canceled at seal / cancel; this TTL is the
      * safety net for a turn that hangs without ever sealing, so the indicator
      * can't run forever. OpenClaw's typing driver uses 60s.
      */
@@ -315,8 +314,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
 
     /**
      * Test-friendly constructor: no conversation id, so checkpoint
-     * persistence is a no-op. Production call sites should use
-     * {@link #TelegramStreamingSink(String, String, Agent, Long)}.
+     * persistence is a no-op. The inbound turn uses the eight-argument constructor.
      *
      * @param botToken the Telegram bot token used to authenticate API calls
      * @param chatId   the Telegram chat id (target of edits)
@@ -394,7 +392,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
     }
 
     /**
-     * Full constructor (JCLAW-105).
+     * JCLAW-105: adds Telegram's chat type.
      *
      * <p>The streaming path is always placeholder + edit: one
      * {@code sendMessage} on first flush, subsequent flushes do
@@ -820,7 +818,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
             if (typingHeartbeat != null && !typingHeartbeat.isDone()) return;
             consecutiveTypingAuthFailures.set(0); // JCLAW-342: fresh run
             // JCLAW-342: hard TTL — the heartbeat self-stops after
-            // typingHeartbeatMaxMs even if seal()/onCancel never fires, so a
+            // typingHeartbeatMaxMs even if seal()/cancel() never fires, so a
             // hung turn can't leave the "typing…" indicator running forever.
             final long deadlineNanos = System.nanoTime()
                     + TimeUnit.MILLISECONDS.toNanos(typingHeartbeatMaxMs);
@@ -852,9 +850,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
         }
     }
 
-    /** Cancel the typing heartbeat if running. Idempotent, and safe to call from inside
-     *  another stateLock critical section — the lock is reentrant, which is what the four
-     *  callers under update/seal/cancel rely on. */
+    /** Cancel the typing heartbeat if running. Idempotent. */
     private void cancelTypingHeartbeat() {
         stateLock.lock();
         try {
@@ -1088,13 +1084,9 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
     }
 
     /**
-     * D2: the {@link LinkPreviewOptions} to attach to a streaming send/edit, or
-     * null to leave Telegram's default preview-on behavior. Reads the public
-     * {@link TelegramChannel#suppressLinkPreview()} accessor so the live
-     * placeholder + every streaming edit honor {@code telegram.linkPreview=off}
-     * the same way the non-streaming send paths do. Public so the
-     * default-package test can assert the config-read contract, mirroring
-     * {@link TelegramChannel#suppressLinkPreview()}'s own public-for-tests scope.
+     * D2: the {@link LinkPreviewOptions} for the live placeholder and every streaming edit, so both honor
+     * {@code telegram.linkPreview=off} as the non-streaming sends do. Public so the default-package test can
+     * assert the config-read contract.
      */
     public static @Nullable LinkPreviewOptions streamingLinkPreviewOptions() {
         if (!TelegramChannel.suppressLinkPreview()) return null;

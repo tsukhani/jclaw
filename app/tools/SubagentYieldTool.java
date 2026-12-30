@@ -33,9 +33,9 @@ import java.util.Map;
  * next user-role message and the parent's loop re-invoking — happens later,
  * inside {@link SubagentSpawnTool#runAsyncAndAnnounce} when the async child
  * VT reaches its terminal state. This tool just records the parent's intent
- * to suspend; the announce VT reads {@link SubagentRun#yielded} to decide
- * which announce-shape (SYSTEM-role fire-and-forget vs USER-role resume) to
- * post.
+ * to suspend; the announce VT reads {@link SubagentRun#yielded}: a yielded parent is
+ * woken with the result, and one that did not yield is woken too only while
+ * {@link agents.BackgroundCompletion#WAKE_KEY} is on (JF-206), else it gets a SYSTEM-role card.
  *
  * <p>A run that resumes no turn, a {@code tasks[]} batch child or any run of a
  * task fire, is block-awaited instead and its outcome returned inline (JF-169).

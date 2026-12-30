@@ -43,6 +43,8 @@ import java.util.regex.Pattern;
  *       which stores as a durable, well-keyed memory that the model then reads
  *       as standing policy and refuses the whole subject on. The prompt already
  *       bars one-off task instructions; a live model ignored it.
+ *   <li>{@link #looksLikeToolInstruction} (JCLAW-1051) — an instruction to operate the memory tool is not a
+ *       fact about the user.
  *   <li>{@link #assertsOnlyPresupposition} (JCLAW-1055) — a request or question
  *       presupposes its subject without stating it, and the extractor writes the
  *       presupposition down as a fact: "forget my dentist's name" produced "The

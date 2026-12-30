@@ -185,10 +185,8 @@ final class SubagentAcpRunner {
         }
     }
 
-    /** JCLAW-659: harness-id → adapter registry. JCLAW-660 seeds the {@code pi}
-     *  (streaming JSONL) and {@code generic} (line-tail) adapters; JCLAW-667 adds
-     *  the {@code claude} (streaming NDJSON) adapter; the {@code codex} adapter
-     *  lands in a later JCLAW-657 story. */
+    /** JCLAW-659: harness-id → adapter registry: {@code pi} (streaming JSONL), {@code claude}
+     *  (streaming NDJSON) and {@code generic} (line-tail). */
     private static final Map<String, HarnessAdapter> HARNESS_ADAPTERS = new ConcurrentHashMap<>();
 
     static {
@@ -226,7 +224,7 @@ final class SubagentAcpRunner {
     }
 
     /** JCLAW-659: register a harness adapter under a harness id (see
-     *  {@link #ACP_HARNESS_IDS}). Called by later stories' adapter classes. */
+     *  {@link #ACP_HARNESS_IDS}). Only the static block above calls it. */
     static void registerAdapter(String id, HarnessAdapter adapter) {
         HARNESS_ADAPTERS.put(id, adapter);
     }
@@ -1203,9 +1201,8 @@ final class SubagentAcpRunner {
     }
 
     /** JCLAW-659: the {@link HarnessAdapter} for the configured harness, falling
-     *  back to the {@link SubagentSpawnTool#DEFAULT_ACP_HARNESS} adapter. JCLAW-660
-     *  wires this into {@link #runAcpStreaming} for the json/rpc modes; returns
-     *  {@code null} only if no adapter is registered for the configured harness. */
+     *  back to the {@link SubagentSpawnTool#DEFAULT_ACP_HARNESS} adapter; returns
+     *  {@code null} only if neither is registered. */
     static @Nullable HarnessAdapter resolveAdapter() {
         var adapter = HARNESS_ADAPTERS.get(resolveHarnessId());
         if (adapter == null) {

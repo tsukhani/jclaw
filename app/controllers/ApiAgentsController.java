@@ -356,8 +356,8 @@ public class ApiAgentsController extends Controller {
     public static void effectiveShellAllowlist(Long id) {
         var agent = requireAgent(id);
 
-        // Global portion: reparse the raw config string rather than call
-        // parsedAllowlist() directly, which lives on a tool instance. The parse
+        // Global portion: reparse the raw config string, as ShellExecTool.parsedAllowlist()
+        // is private. The parse
         // is cheap (bounded length, split-and-trim).
         var rawGlobal = ConfigService.get("shell.allowlist",
                 ShellExecTool.DEFAULT_ALLOWLIST);

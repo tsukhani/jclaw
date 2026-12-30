@@ -42,7 +42,7 @@ import static utils.GsonHolder.GSON;
  * fallback answered in its place under the fallback's own provider and model,
  * in a {@code failover} part (JF-1251). The aggregator
  * (JCLAW-28 dashboard) reads those without needing live provider
- * lookups, so the values must remain accurate across this extraction.
+ * lookups, so the values must be accurate.
  */
 public final class UsageMetricsBuilder {
 

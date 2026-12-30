@@ -24,8 +24,8 @@ import java.util.List;
  * {@link SlackBinding}/{@link TelegramBinding}'s per-agent model: each agent
  * owns its own WhatsApp credentials, so multiple WhatsApp bots can coexist on
  * one instance, one per agent. Replaces the pre-444 app-global
- * {@code ChannelConfig("whatsapp")} (single Cloud-API token) as the new source
- * of truth; the inbound/outbound paths migrate onto it in JCLAW-446/447.
+ * {@code ChannelConfig("whatsapp")} (single Cloud-API token) as the source
+ * of truth.
  *
  * <p>A binding carries a {@link WhatsAppTransport}: {@link WhatsAppTransport#CLOUD_API}
  * stores Cloud-API credentials ({@link #phoneNumberId} + {@link #accessToken},

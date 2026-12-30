@@ -521,7 +521,8 @@ public final class WhatsAppCobaltSession {
      * <ul>
      *   <li>{@link DisconnectReason#LOGGED_OUT} — the session is invalid (the user
      *       unlinked the device). Clear {@code pairedJid} so the card shows
-     *       "needs re-pair"; the runner's next reconcile re-opens with a QR.</li>
+     *       "needs re-pair". The session stays in the runner's handles, so no reconcile re-opens it:
+     *       disabling and re-enabling the binding, or a restart, pairs again.</li>
      *   <li>{@link DisconnectReason#BANNED} — the number was banned. Disable the
      *       binding so we stop hammering a dead account.</li>
      *   <li>{@link DisconnectReason#DISCONNECTED} / {@link DisconnectReason#RECONNECTING}

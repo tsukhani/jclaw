@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Client-disconnect cancellation primitives for the streaming agent loop. The
- * four operations here are the checkpoint-detection plus early-exit-fallback
+ * operations here are the checkpoint-detection plus early-exit-fallback
  * contract that the rest of the loop composes around.
  *
  * <p>Cancellation in JClaw flows from one source — the {@code AtomicBoolean

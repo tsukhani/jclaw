@@ -107,12 +107,8 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
     }
 
     /**
-     * JCLAW-367: pre-sender-capture convenience overload. Callers that
-     * carry attachments + media-group context but no per-message sender
-     * display name / addressed-bot signal (tests)
-     * use this; {@code fromDisplayName} defaults to null and
-     * {@code botMentioned} to false. {@code messageId}, {@code messageThreadId}
-     * and {@code replyContext} default to null.
+     * JCLAW-367: attachments and media-group context with no sender display name or addressed-bot signal, for tests.
+     * The other components default to null or false.
      */
     public InboundMessage(String chatId, @Nullable String chatType, String text,
                           @Nullable String fromId, @Nullable String fromUsername,

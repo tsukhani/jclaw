@@ -18,7 +18,7 @@ import java.time.Instant;
 
 /**
  * One execution of a {@link Task}. Created when db-scheduler fires the task,
- * closed when the agent loop (or script-only path) finishes.
+ * closed when the agent loop (or a reminder's verbatim delivery) finishes.
  *
  * <p>A Task has one row in {@code task}; a fire produces one row in
  * {@code task_run} plus N rows in {@code task_run_message}. Recurring tasks

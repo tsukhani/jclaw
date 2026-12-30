@@ -36,7 +36,7 @@ import java.util.function.Supplier;
  * therefore occupies <em>at most one</em> row in
  * {@code scheduled_tasks} at any moment — IMMEDIATE/SCHEDULED fires
  * remove the row on completion via the default
- * {@code OnCompleteRemove} handler; CRON fires
+ * {@code OnCompleteRemove} handler; CRON and INTERVAL fires
  * {@code stop()}-then-{@code schedule()} inside their
  * CompletionHandler to keep the slot occupied for the next fire.
  *
@@ -49,6 +49,8 @@ import java.util.function.Supplier;
  *       (caller validates non-null at form-bind time; defensive
  *       fall-through to {@code now()} keeps the system live if a stale
  *       row sneaks through)</li>
+ *   <li>{@link Task.Type#INTERVAL} → {@code AppClock.now()}; skipped with a warn when
+ *       {@link Task#intervalSeconds} is not positive</li>
  *   <li>{@link Task.Type#CRON} → {@link JClawCronUtils#nextExecution}
  *       computed from {@link Task#cronExpression}; if the parser
  *       returns null the registration is skipped and a warn is

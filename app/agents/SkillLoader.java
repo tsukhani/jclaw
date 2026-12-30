@@ -670,8 +670,6 @@ public class SkillLoader {
         };
     }
 
-    // --- Internal ---
-
     /**
      * The rest of the first line {@code key} starts, past an opening quote; {@link #extractYamlValue} cuts the closing one.
      * A value on a later line counts only where that line is indented: one that is not is the next key.

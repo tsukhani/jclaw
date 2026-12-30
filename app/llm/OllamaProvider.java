@@ -20,7 +20,7 @@ import services.ConfigService;
  * reasoning disabled. Google's API clamps {@code thinking_budget} to a non-zero
  * floor for Gemini 2.5 Pro / 3, and Ollama's OpenAI-compat shim does not document
  * a passthrough for Google-native fields. The frontend locks the Thinking toggle
- * off for the {@code ollama-cloud} + {@code gemini-*} combination to surface this
+ * for Gemini 2.5 Pro and Gemini 3 on {@code ollama-cloud} to surface this
  * to the user rather than silently ignoring their preference.
  *
  * @see <a href="https://docs.ollama.com/capabilities/thinking">Ollama Thinking Docs</a>
@@ -52,11 +52,10 @@ public final class OllamaProvider extends LlmProvider {
     @Override
     protected void disableReasoning(JsonObject request, String model) {
         // The OpenAI-compat /v1 endpoint accepts reasoning_effort: "none" as the
-        // first-class "off" signal (confirmed in Ollama docs). We previously sent
-        // {@code "think": false}, which is a native-API field the /v1 shim silently
-        // ignores — so models that think by default (Kimi K2.5, Qwen 3.5, glm-5.1)
-        // kept reasoning anyway. Still send {@code think: false} as a belt-and-braces
-        // fallback in case the local shim forwards it to the native scheduler.
+        // first-class "off" signal (confirmed in Ollama docs). {@code "think": false} is a
+        // native-API field the /v1 shim silently ignores, so alone it leaves models that think
+        // by default (Kimi K2.5, Qwen 3.5, glm-5.1) reasoning; it is still sent in case the
+        // local shim forwards it to the native scheduler.
         request.addProperty("reasoning_effort", "none");
         request.addProperty("think", false);
     }

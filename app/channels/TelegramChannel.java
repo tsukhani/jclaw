@@ -147,8 +147,8 @@ public class TelegramChannel implements Channel {
      * JCLAW-383: test-only seam to populate the bot-sent-id cache directly,
      * mirroring {@link #installForTest} / {@link #clearForTest} — the
      * eviction-boundary tests would otherwise need hundreds of real HTTP sends
-     * to reach the caps. Production never calls this; the real send paths feed
-     * the cache.
+     * to reach the caps. Production reaches it through {@link #recordSentMessage},
+     * for the streaming sink's reply.
      */
     public void recordSentForTest(String chatId, Integer messageId) {
         sender.recordSentForTest(chatId, messageId);

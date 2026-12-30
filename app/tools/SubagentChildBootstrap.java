@@ -393,17 +393,10 @@ final class SubagentChildBootstrap {
      * enabled by default — no row needed. We never write a brand-new
      * {@code enabled=true} row for a tool that's already default-enabled;
      * that would only bloat the table.
-     *
-     * <p>Toolset-restriction caveat: the AC references "JCLAW-252 patterns"
-     * for an additional restriction layer on top of the union. That ticket
-     * does not exist in this codebase.
      */
     private static void unionParentToolGrants(Agent parentAgent, Agent childAgent) {
         var parentDisabled = ToolRegistry.loadDisabledTools(parentAgent);
         var allRegistered = ToolRegistry.listTools();
-        // Parent's enabled set: every registered tool not in the parent's
-        // disabled set. Avoids materializing the full registry as a set just
-        // to negate the disabled set.
         var childRows = AgentToolConfig.findByAgent(childAgent);
         boolean anyFlipped = false;
         for (var row : childRows) {
@@ -460,7 +453,7 @@ final class SubagentChildBootstrap {
         var toGrant = ToolRegistry.listTools().stream()
                 .filter(t -> t.group() != null)                     // MCP-grouped tools only
                 .filter(t -> !parentDisabled.contains(t.name()))    // parent doesn't grant it
-                .filter(t -> childDisabled.contains(t.name()))      // child already has it
+                .filter(t -> childDisabled.contains(t.name()))      // child does not have it yet
                 .toList();
         if (!toGrant.isEmpty()) {
             McpGrants.grantAll(childAgent, toGrant);

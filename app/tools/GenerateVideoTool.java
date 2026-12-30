@@ -124,9 +124,6 @@ public class GenerateVideoTool implements ToolRegistry.Tool {
 
         var req = new VideoGenRequest(prompt, null, JsonArgs.optInteger(args, ARG_DURATION), JsonArgs.optString(args, ARG_ASPECT),
                 JsonArgs.optInteger(args, ARG_FPS));
-        // Tool execution runs on the [agent-stream] thread, which Play's JPAPlugin never wraps in a JPA
-        // transaction, so submit()'s job.save() has no EntityManager of its own. Open one here — the same
-        // Tx.run convention every other DB-touching tool (ShellExecTool, TaskTool, …) follows.
         // Validate containment NOW, in front of the agent that asked. The write itself
         // happens minutes later on a background poller, where a rejection would go
         // unseen and the caller would wait for a file that is never coming.
@@ -149,6 +146,9 @@ public class GenerateVideoTool implements ToolRegistry.Tool {
         }
 
         final var requestedPath = saveTo == null || saveTo.isBlank() ? null : saveTo.trim();
+        // Tool execution runs on the [agent-stream] thread, which Play's JPAPlugin never wraps in a JPA
+        // transaction, so submit()'s job.save() has no EntityManager of its own. Open one here — the same
+        // Tx.run convention every other DB-touching tool (ShellExecTool, TaskTool, …) follows.
         var job = Tx.run(() -> {
             var submitted = VideoGenerationJobService.submit(agent.id, null, req);
             if (requestedPath != null) {

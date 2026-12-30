@@ -55,12 +55,7 @@ final class TelegramMessageSender {
         this.media = media;
     }
 
-    /**
-     * Public helper for callers outside the {@code channels} package that
-     * need to edit a specific Telegram message by id (e.g. JCLAW-95's
-     * streaming-recovery job). Exceptions propagate so callers can decide
-     * whether to retry or log-and-continue.
-     */
+    /** Plain-text edit behind {@link TelegramChannel#editMessageText}; exceptions propagate. */
     void editMessageText(@Nullable String chatId, @Nullable Integer messageId,
                          @Nullable String text) throws TelegramApiException {
         var builder = EditMessageText.builder()

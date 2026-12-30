@@ -143,8 +143,8 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * ever stores holders, and installing one is an O(1), non-blocking
      * {@code computeIfAbsent} — the blocking work (browser launch in seconds,
      * Chromium install in minutes) runs under {@link #lock}, never inside a
-     * ConcurrentHashMap bin-node monitor where a synchronized-around-blocking-IO
-     * stall would pin the virtual-thread carrier (JCLAW-821).
+     * ConcurrentHashMap bin monitor, where another agent in the same bin would wait
+     * for it (JCLAW-821).
      *
      * <p>{@link #lock} is stable for the agent's lifetime and is held for the
      * full duration of each {@code execute()} call, so parallel browser tool
@@ -500,14 +500,8 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * page-description portion of its reply rather than juggling embed / link
      * directives.
      *
-     * <p>Pre-JCLAW-104 this string carried two explicit directives ("Do NOT
-     * re-embed" and "SHOULD include the link") that papered over two gaps in
-     * the runtime — the first fixed by filename-aware dedup in buildImagePrefix
-     * + the Telegram planner canonical-path dedup, the second fixed by the
-     * deterministic download-link suffix. Both directives became redundant
-     * once the runtime guarantees those outcomes, and the "SHOULD include the
-     * link" directive became actively harmful (some models produced duplicate
-     * links). The replacement is descriptive rather than prescriptive.
+     * <p>Descriptive, not prescriptive (JCLAW-104): told to link the image although the runtime already
+     * does, some models produced duplicate links.
      *
      * <p>Shared with ChromeControlTool and the unit tests; not part of the public tool API.
      */
@@ -977,6 +971,10 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         });
     }
 
+    private static volatile boolean browserInstalled;
+    // Held across the (potentially minutes-long) Chromium download, so a second caller waits for the one install.
+    private static final ReentrantLock INSTALL_LOCK = new ReentrantLock();
+
     /**
      * Ensure only Chromium is installed. Playwright's driver auto-install
      * downloads ALL browsers (Chromium, Firefox, WebKit) by default. This
@@ -988,13 +986,6 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * the CLI calls {@code System.exit()} on some error paths, which would
      * kill the application server.
      */
-    private static volatile boolean browserInstalled;
-    // ReentrantLock, not synchronized: the install holds the lock across a
-    // (potentially minutes-long) Chromium-download waitFor(); on a virtual
-    // thread an intrinsic monitor would pin the carrier, whereas a ReentrantLock
-    // releases it while blocked.
-    private static final ReentrantLock INSTALL_LOCK = new ReentrantLock();
-
     private static void ensureBrowserInstalled() {
         if (browserInstalled) return;
         INSTALL_LOCK.lock();

@@ -55,8 +55,8 @@ final class SubagentSyncRunner {
      * <p>JCLAW-267: inline mode wraps the runner in
      * {@link services.ConversationService#withSubagentRunIdMarker} so every Message
      * AgentRunner persists during the child run carries the SubagentRun id
-     * for the chat UI's nested-turn folding. Session mode passes the null
-     * marker through.
+     * for the chat UI's nested-turn folding. Session mode runs the child
+     * unmarked, in its own Conversation.
      *
      * <p>JCLAW-291: cooperative-cancel registration via
      * {@link services.SubagentRegistry}. We deliberately do NOT capture the

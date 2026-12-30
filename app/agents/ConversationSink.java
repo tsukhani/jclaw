@@ -49,14 +49,6 @@ import java.util.concurrent.atomic.AtomicInteger;
  * {@link #onFailure} because the TaskRun row's lifecycle bookends the
  * agent loop one-to-one with a single fire.
  *
- * <p>Exposes the underlying {@link #conversation()} via accessor so the
- * subset of AgentRunner code that still needs conversation-specific
- * metadata (channelType, peerId, id) can reach it without going through
- * the sink interface. The read-side fields used on AgentRunner's paths
- * (channelType, id, agent.name) are eager primitives or strings that
- * stay readable on the detached entity, so no re-fetch is needed for
- * metadata access.
- *
  * <p>Part of JCLAW-21's Tasks foundation.
  */
 public class ConversationSink implements AgentExecutionSink {

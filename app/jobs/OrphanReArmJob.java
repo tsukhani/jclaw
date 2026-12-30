@@ -16,7 +16,7 @@ import services.EventLogger;
  * <p>Hourly cadence: orphan recovery is far less time-sensitive than LOST
  * detection, the boot sweep already covers the restart case, and an
  * orphaned recurring Task is rare now that the JCLAW-294 race
- * (commit {@code 9d9d6bf}) is fixed. The literal {@code @Every} matches the
+ * is fixed. The literal {@code @Every} matches the
  * cadence convention of the other cleanup jobs
  * ({@code EventLogCleanupJob}, {@code ConversationQueueEvictionJob}).
  * Idempotent — a Task already holding a row is skipped, so a tick that

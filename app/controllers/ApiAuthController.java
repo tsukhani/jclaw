@@ -180,10 +180,8 @@ public class ApiAuthController extends Controller {
             ApiResponses.error(429, ApiResponses.TOO_MANY_ATTEMPTS, "Too many login attempts. Try again later.");
         }
 
-        // JCLAW-674: same migration as setup() — malformed body → 400 via
-        // JsonBodyReader; ConfigService.get / PasswordHasher.verify run outside
-        // any catch so a genuine infra failure surfaces as 500, not a
-        // misleading 400.
+        // JCLAW-674: as in setup(), only a malformed body maps to 400; ConfigService.get /
+        // PasswordHasher.verify run outside any catch so an infra failure surfaces as 500.
         var body = JsonBodyReader.readJsonBody();
         if (body == null) {
             badRequest();

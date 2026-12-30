@@ -941,11 +941,11 @@ public final class ContextWindowManager {
      */
     static final int DEFAULT_TOOL_TRUNCATE_MIN_CHARS = 5000;
     /**
-     * Bytes kept from the start of an oversized tool result.
+     * Chars kept from the start of an oversized tool result.
      */
     static final int DEFAULT_TOOL_TRUNCATE_KEEP_HEAD_CHARS = 500;
     /**
-     * Bytes kept from the end of an oversized tool result.
+     * Chars kept from the end of an oversized tool result.
      */
     static final int DEFAULT_TOOL_TRUNCATE_KEEP_TAIL_CHARS = 500;
     /**
@@ -957,6 +957,13 @@ public final class ContextWindowManager {
         void report(Agent agent) {
             EventLogger.warn("llm", agent.name, null, summary);
         }
+    }
+
+    private record Candidate(int index, int contentLength) {
+    }
+
+    private static void report(@Nullable TruncationOutcome truncation, Agent agent) {
+        if (truncation != null) truncation.report(agent);
     }
 
     /**
@@ -977,13 +984,6 @@ public final class ContextWindowManager {
      * <p>Preserves tool results in the last {@code preserveRecent} messages
      * regardless of size — recency wins over size for the model's immediate context.
      */
-    private record Candidate(int index, int contentLength) {
-    }
-
-    private static void report(@Nullable TruncationOutcome truncation, Agent agent) {
-        if (truncation != null) truncation.report(agent);
-    }
-
     private static @Nullable TruncationOutcome truncateOversizedToolResults(
             List<ChatMessage> messages, @Nullable String providerName, @Nullable String modelId,
             boolean modelMatched, int trimTarget, int estimatedTokens, int preserveRecent) {

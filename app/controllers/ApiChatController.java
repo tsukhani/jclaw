@@ -144,9 +144,8 @@ public class ApiChatController extends Controller {
      * entry is the per-file metadata the frontend roundtripped from a prior
      * {@code /api/chat/upload} response.
      *
-     * <p>JCLAW-215: images are universally accepted now (mirroring the JCLAW-165
-     * audio change). A vision-capable model receives the image as a native
-     * {@code image_url} part; a non-vision model receives a generated caption as
+     * <p>JCLAW-215: every model accepts images, as with audio (JCLAW-165). A vision-capable
+     * model receives the image as a native {@code image_url} part; a non-vision model receives a generated caption as
      * a text part (via the captioning pipeline + capability routing in
      * {@code AgentRunner} / {@code VisionAudioAssembler.userMessageFor}). No
      * model-side gate; the rest of the pipeline handles the downgrade.

@@ -1409,10 +1409,6 @@ public class AgentRunner {
         return agent == null || agent.id == null ? null : agent.id.toString();
     }
 
-
-    // --- Internal ---
-
-
     /**
      * Shared webhook message handler: resolve agent route, find/create conversation,
      * run the agent synchronously, and send the response via the provided sender.
@@ -1581,8 +1577,7 @@ public class AgentRunner {
      * switch.
      * The agent-aware overload lets Telegram's planner resolve workspace file
      * links; the other channels ignore the agent. A null channel (unknown type,
-     * or a Telegram conversation with no enabled binding) drops the dispatch,
-     * matching the prior null-branch behavior.
+     * or a Telegram conversation with no enabled binding) drops the dispatch.
      */
     public static boolean dispatchToChannel(Agent agent, String channelType, @Nullable String peerId, String text) {
         return ChannelInboundDispatcher.dispatchToChannel(agent, channelType, peerId, text);

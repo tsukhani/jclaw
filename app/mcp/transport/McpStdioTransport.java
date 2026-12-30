@@ -43,9 +43,8 @@ import java.util.stream.Stream;
  * and dispatches every received line as a {@link JsonRpc.Message}; one drains
  * stderr to the log and keeps its last lines, masked, for the error a closed
  * stdout or a failed write to an exited server reports. {@link #send} is guarded
- * by a {@link ReentrantLock} (not {@code synchronized}) so a virtual-thread writer
- * blocked on the subprocess pipe releases its carrier instead of pinning it; a
- * failed write waits for the exit after releasing it.
+ * by a {@link ReentrantLock}, which {@link #close} only tries, since a write to a server
+ * that stopped reading may never end; a failed write waits for the exit after releasing it.
  */
 public final class McpStdioTransport implements McpTransport {
 

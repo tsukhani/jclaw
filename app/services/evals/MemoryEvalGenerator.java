@@ -98,9 +98,11 @@ public final class MemoryEvalGenerator {
      * How a coverage question's set of distinct facts is decided.
      *
      * @param by        {@code "lexical"} groups on shared content tokens; {@code "semantic"}
-     *                  groups on embedding neighbors. This choice decides what the A/B can
-     *                  conclude — see {@link #generateCoverage}
-     * @param threshold lexical: minimum token Jaccard. semantic: minimum cosine
+     *                  groups on embedding neighbors; {@code "temporal"} groups on time. This
+     *                  choice decides what the A/B can conclude — see {@link #generateCoverage}
+     * @param threshold lexical: minimum token Jaccard. semantic: minimum cosine. temporal: a
+     *                  span in days
+     * @param minFacts  floor on distinct facts per question
      * @param maxFacts  ceiling on distinct facts per question; past it the cluster is a
      *                  topic rather than a question and its retrieval is too diffuse to
      *                  compare rankers with

@@ -12,11 +12,9 @@ import java.util.List;
  * attachment finalization — while the sink owns the channel-specific live-reply
  * mechanics.
  *
- * <p>The six core methods are exactly what {@code processInboundForAgentStreaming}
- * invokes on its sink: a typing cue before the first token, per-token updates,
- * completion, error delivery, cancellation, and a stop. {@link TelegramStreamingSink},
- * {@link SlackStreamingSink} and {@link WhatsAppStreamingSink} implement it. {@link #toolProgress} is an
- * optional hook (default no-op) a channel can override to surface tool activity.
+ * <p>The six abstract methods are what every sink supplies: a typing cue before the first token, per-token updates,
+ * completion, error delivery, cancellation, and a stop. {@link TelegramStreamingSink}, {@link SlackStreamingSink}
+ * and {@link WhatsAppStreamingSink} implement it. The other methods are optional, with defaults a channel overrides.
  */
 public interface ChannelStreamingSink {
 

@@ -113,8 +113,7 @@ public class TelegramCommandsRegistrationJob extends Job<Void> {
      * shape. Single source of truth — adding a new enum entry
      * automatically flows through here on the next boot.
      *
-     * <p>Package access plus {@code public} exposure so the default-package
-     * test file can assert the mapping without reflection. Not intended
+     * <p>Public so the default-package test classes can assert the mapping without reflection. Not intended
      * as a public API — callers should invoke {@link #registerAll}.
      */
     public static List<BotCommand> toBotCommands() {

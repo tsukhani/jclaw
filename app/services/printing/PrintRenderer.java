@@ -74,16 +74,13 @@ public final class PrintRenderer {
         /**
          * Page size from a PWG media name at {@code dpi}, defaulting to A4.
          *
-         * <p>Only the two common sizes are recognized. Guessing dimensions from an
+         * <p>Only A4, Letter and Legal are recognized. Guessing dimensions from an
          * arbitrary PWG name would produce a page that is subtly the wrong size,
          * which wastes paper more quietly than an obvious failure.
          */
         public static PageSize fromMedia(@Nullable String media, int dpi) {
             var resolved = dpi > 0 ? dpi : DEFAULT_DPI;
             var name = media == null ? "" : media.toLowerCase();
-            // Legal before Letter: "na_legal_8.5x14in" contains neither substring
-            // of the other, but checking the longer name first keeps the intent
-            // obvious if more sizes are added.
             var w = A4_IN_W;
             var h = A4_IN_H;
             if (name.contains("legal")) {

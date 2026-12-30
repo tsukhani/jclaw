@@ -33,7 +33,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *   provider.{name}.apiKey
  *   provider.{name}.models  (JSON array)
  *
- * Provider type is resolved by name (substring match, case-insensitive):
+ * A {@code provider.{name}.type} row decides the provider type ({@link ProviderType}, JF-1463). With none,
+ * it is resolved by name (substring match, case-insensitive):
  *   "openrouter" → {@link OpenRouterProvider}
  *   "ollama"     → {@link OllamaProvider}  (covers ollama-cloud, ollama-local)
  *   "together"   → {@link TogetherAiProvider}

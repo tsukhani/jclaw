@@ -74,7 +74,7 @@ public final class RobotsCache {
     }
 
     /**
-     * Whether robots.txt permits fetching this URL for {@code userAgent}.
+     * Whether robots.txt permits fetching this URL for {@code identity}.
      *
      * <p>Fails open. A robots.txt that 404s, times out, or comes back unparseable
      * yields allow-all, because this is a politeness control and a broken file on

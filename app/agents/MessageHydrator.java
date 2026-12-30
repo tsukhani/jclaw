@@ -45,13 +45,6 @@ import static utils.GsonHolder.GSON;
  * class composes its output via {@link VisionAudioAssembler#userMessageFor}.
  * Splitting them keeps the JCLAW-25 / JCLAW-132 / JCLAW-165 attachment
  * logic separable from the history-walk loop.
- *
- * <p>{@link #buildMessages}, {@link #contentAsString}, and
- * {@link #parseToolCalls} are static helpers exposed for direct invocation
- * by {@code MessageHydratorTest}. The test lives in the default package,
- * so package-private visibility wouldn't reach it; the helpers don't really
- * justify a curated public API surface, but the audit cost of reflection-based
- * test access exceeded the visibility-widening cost.
  */
 public final class MessageHydrator {
 

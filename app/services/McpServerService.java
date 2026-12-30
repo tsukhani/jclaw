@@ -546,7 +546,7 @@ public final class McpServerService {
 
     // ==================== validation ====================
 
-    /** Lower bound on what a sane {@code mcp_server.name} can hold so the
+    /** What an {@code mcp_server.name} may hold: short and plain enough that the
      *  prefixed allowlist {@code skill_name} ("mcp:&lt;name&gt;") fits into
      *  the existing column and stays readable in event-log messages. */
     public static final Pattern NAME_RE =

@@ -24,8 +24,8 @@ public final class OcrInstallHint {
     }
 
     /**
-     * Visible for testing: os.name is process-global and the suite runs tests
-     * concurrently, so the platform branches have to be reachable without setting it.
+     * Visible for testing: os.name is process-global, so the platform branches have to be
+     * reachable without setting it.
      */
     public static String forOs(String osName) {
         var os = osName == null ? "" : osName;

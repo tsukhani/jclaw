@@ -21,8 +21,7 @@ import java.util.function.LongConsumer;
  * The speaking half of a voice turn (JCLAW-869): drains reply sentences as the
  * agent streams them, emits the growing reply text, and speaks each one.
  *
- * <p>Split out of {@code VoiceController.runTurn}, which had grown to do STT, the
- * agent run, and this, in one frame. Everything that survives here is behavior
+ * <p>Everything here is behavior
  * that was arrived at by fixing a real bug, so each rule is stated with the
  * failure it prevents rather than left as folklore.
  *

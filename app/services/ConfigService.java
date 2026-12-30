@@ -956,12 +956,12 @@ public final class ConfigService {
         if (key.startsWith(LlmResilience.BREAKER_KEY_PREFIX)) {
             LlmResilience.applyConfig();
         }
-        // JCLAW-930: see setWithSideEffects — clearing a vector key changes the
+        // JCLAW-930: see SIDE_EFFECTS — clearing a vector key changes the
         // effective setting just as writing one does, so the store must rebuild too.
         if (key.startsWith(MemoryVectorSettings.KEY_PREFIX)) {
             MemoryStoreFactory.reset();
         }
-        // JCLAW-172: see setWithSideEffects for the rationale — only the
+        // JCLAW-172: see SIDE_EFFECTS for the rationale — only the
         // loadtest mock still triggers a tool re-registration on toggle.
         if (key.equals("provider.loadtest-mock.enabled")) {
             ToolRegistrationJob.registerAll();

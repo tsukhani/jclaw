@@ -544,11 +544,6 @@ public final class TelegramPollingRunner {
             // parsing stays uncluttered. parseCallback returns null for any
             // non-callback update, so we fall through to the message path below.
             var callback = TelegramChannel.parseCallback(update);
-            // JCLAW-371: resolve the bot's own identity so parseUpdate can
-            // detect an @mention / text_mention / /cmd@botname / reply-to-bot
-            // addressing THIS bot — the group access gate in handleMessage
-            // reads InboundMessage.botMentioned. We only need it for the
-            // message path; callbacks stay owner-only and don't consult it.
             // JCLAW-375: an inbound message_reaction is neither a callback nor a
             // parseable message — surface it as a gated system event before the
             // non-message short-circuit below would drop it.
@@ -564,8 +559,9 @@ public final class TelegramPollingRunner {
 
             InboundMessage msg = null;
             if (callback == null && reaction == null) {
-                // Resolve the bot's identity from the same Ctx snapshot owner/agent
-                // derive from, rather than ACTIVE — keeps token/owner/agent consistent.
+                // JCLAW-371: the bot's own identity lets parseUpdate detect an @mention, text_mention,
+                // /cmd@botname or reply-to-bot, which the group gate in handleMessage reads. Resolved from the same
+                // Ctx snapshot as owner/agent, rather than ACTIVE, so token/owner/agent stay consistent.
                 var identity = TelegramBotIdentity.resolve(ctx.botToken());
                 msg = TelegramChannel.parseUpdate(update, identity.username(), identity.userId());
             }

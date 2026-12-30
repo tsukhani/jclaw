@@ -33,9 +33,8 @@ import java.util.stream.Collectors;
  * {@link DB#datasource} for the DDL run, separate from anything Hibernate
  * is managing.
  *
- * <p>Play 1.x doesn't strictly order {@code @OnApplicationStart} jobs, so
- * {@link DbSchedulerBootstrapJob} calls {@link #ensureSchema()} explicitly
- * rather than rely on this job having already run.
+ * <p>{@link DbSchedulerBootstrapJob} also calls {@link #ensureSchema()} itself,
+ * so it stays correct if the startup priorities are ever changed.
  */
 @OnApplicationStart
 @NoTransaction

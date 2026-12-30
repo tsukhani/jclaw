@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit;
  * lazily to {@code data/voice-models/} on first construction, mirroring
  * {@link services.tts.TtsJvmEngine}'s download-on-demand convention. Not
  * thread-safe: sherpa's {@code Vad} holds streaming state, so hold one instance
- * per voice session (each turn resets it via {@link #reset()}).
+ * per voice session.
  *
  * <p>This is the speech-signal source for the JCLAW-795 Tier-1 cascade; it is
  * driven by a live continuous audio stream in JCLAW-799.

@@ -10,7 +10,7 @@ import java.util.function.Function;
 /**
  * Shared boot-probe logic for the local-LLM provider probe jobs
  * (LM Studio, Ollama, vLLM). Each probes a
- * configured local provider once at boot and log the same three-way outcome —
+ * configured local provider once at boot and logs the same three-way outcome —
  * INFO with a model count when reachable, DEBUG (silent under default logging)
  * when connection-refused so a fresh install without the provider running stays
  * quiet, and WARN with an install hint when reachable-but-broken. The jobs
