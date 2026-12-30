@@ -22,6 +22,7 @@ import play.db.jpa.JPA;
 import services.search.LuceneIndexer;
 import services.secrets.SecretGrants;
 import tools.HarnessSandbox;
+import utils.InListChunks;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -79,8 +80,8 @@ public final class AgentDeletionCascade {
      *   <li>Lucene index docs for each agent's memories — an external store the DB
      *       cascade of the memory rows themselves cannot reach, so deletion is
      *       routed through {@link MemoryStoreFactory};</li>
-     *   <li>the Lucene docs of the subtree's subagent runs, tasks, task-run messages and conversation messages, whose
-     *       {@code @PostRemove} the cascade never fires;</li>
+     *   <li>the Lucene docs of the subtree's tasks and task-run messages, and of the messages and subagent runs of each
+     *       conversation the delete takes, whose {@code @PostRemove} the cascade never fires;</li>
      *   <li>{@link DangerousActionGate}'s in-process grant cache, which the gate ORs
      *       against the cascaded {@code tool_approval_grant} rows;</li>
      *   <li>each agent's knowledge graph, once the delete commits;</li>
@@ -170,7 +171,7 @@ public final class AgentDeletionCascade {
         // exist. The DB cascade removes the rows but never fires their
         // @PostRemove, so their Lucene docs would orphan — the
         // same problem MEMORY avoids above by routing through MemoryStoreFactory.
-        evictSubtreeLuceneDocs(em, subtree);
+        evictLuceneDocs(em, subtreeIds, deletedConversationIds);
         em.flush();
         em.clear();
         // Re-fetch the root as a managed entity; its delete cascades the whole
@@ -283,37 +284,37 @@ public final class AgentDeletionCascade {
     }
 
     /**
-     * JCLAW-673: remove the Lucene docs of four scopes
-     * for an entire agent subtree before its rows cascade-delete. A cascade /
-     * bulk delete never fires the entities' {@code @PostRemove} hooks, so their
-     * full-text docs would linger after the rows are gone. Collects the doc ids
-     * by querying the still-present rows (SubagentRun on either agent end of the
-     * subtree; Task owned by any subtree agent; TaskRunMessage under those
-     * tasks' runs, which cascade-delete transitively when the agent is removed; Message under the subtree's conversations),
-     * removes each doc, and commits each scope once. No-op scopes (empty result,
-     * or a closed index) cost nothing.
+     * JCLAW-673: remove the Lucene docs of four scopes for all this delete takes: what
+     * the subtree's agents own, and what goes with {@code conversationIds}, those handed to
+     * another agent included (JF-1770). A cascade / bulk delete never fires the entities'
+     * {@code @PostRemove} hooks, so their full-text docs would linger after the rows are gone.
+     * Collects the doc ids by querying the still-present rows, removes each doc, and commits
+     * each scope once. No-op scopes (empty result, or a closed index) cost nothing.
      */
-    private static void evictSubtreeLuceneDocs(EntityManager em, List<Agent> subtree) {
-        var subtreeIds = subtree.stream().map(a -> a.id).toList();
-        List<Long> subagentRunIds = em.createQuery(
+    private static void evictLuceneDocs(EntityManager em, List<Long> subtreeIds, List<Long> conversationIds) {
+        // A run's row cascades from either of its agents and from either of its conversations.
+        var subagentRunIds = new LinkedHashSet<>(em.createQuery(
                 "SELECT sr.id FROM SubagentRun sr "
                         + "WHERE sr.parentAgent.id IN :ids OR sr.childAgent.id IN :ids", Long.class)
-                .setParameter("ids", subtreeIds).getResultList();
+                .setParameter("ids", subtreeIds).getResultList());
+        subagentRunIds.addAll(InListChunks.lookup(conversationIds, ids -> em.createQuery(
+                "SELECT sr.id FROM SubagentRun sr "
+                        + "WHERE sr.parentConversation.id IN :ids OR sr.childConversation.id IN :ids", Long.class)
+                .setParameter("ids", ids).getResultList()));
         List<Long> taskIds = em.createQuery(
                 "SELECT t.id FROM Task t WHERE t.agent.id IN :ids", Long.class)
                 .setParameter("ids", subtreeIds).getResultList();
         List<Long> taskRunMessageIds = em.createQuery(
                 "SELECT m.id FROM TaskRunMessage m WHERE m.taskRun.task.agent.id IN :ids", Long.class)
                 .setParameter("ids", subtreeIds).getResultList();
-        List<Long> conversationMessageIds = em.createQuery(
-                "SELECT m.id FROM Message m WHERE m.conversation.agent.id IN :ids", Long.class)
-                .setParameter("ids", subtreeIds).getResultList();
+        var conversationMessageIds = InListChunks.lookup(conversationIds, ids -> em.createQuery(
+                "SELECT m.id FROM Message m WHERE m.conversation.id IN :ids", Long.class)
+                .setParameter("ids", ids).getResultList());
         evictAfterCommit(LuceneIndexer.Scope.SUBAGENT_RUN, subagentRunIds);
         evictAfterCommit(LuceneIndexer.Scope.TASK, taskIds);
         // TASK_RUN_MESSAGE docs orphan too: an agent delete cascades
         // Task -> TaskRun -> TaskRunMessage, and none of those fire @PostRemove.
         evictAfterCommit(LuceneIndexer.Scope.TASK_RUN_MESSAGE, taskRunMessageIds);
-        // And CONVERSATION_MESSAGE, down Agent -> Conversation -> Message.
         evictAfterCommit(LuceneIndexer.Scope.CONVERSATION_MESSAGE, conversationMessageIds);
     }
 
@@ -328,7 +329,7 @@ public final class AgentDeletionCascade {
      * {@code docCount < rowCount} and rebuilt the whole scope. The MEMORY scope of this same
      * cascade was given exactly this treatment by JCLAW-1014; these three were not.
      */
-    private static void evictAfterCommit(LuceneIndexer.Scope scope, List<Long> ids) {
+    private static void evictAfterCommit(LuceneIndexer.Scope scope, Collection<Long> ids) {
         if (ids.isEmpty()) return;
         var snapshot = List.copyOf(ids);
         Tx.afterCommit(() -> {

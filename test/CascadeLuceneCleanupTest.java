@@ -18,6 +18,7 @@ import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 import tools.TaskTool;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.stream.IntStream;
@@ -144,6 +145,60 @@ class CascadeLuceneCleanupTest extends UnitTest {
 
         assertTrue(repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, msgToken, 10).isEmpty(),
                 "agent delete must evict the subtree conversations' CONVERSATION_MESSAGE docs");
+    }
+
+    @Test
+    void agentDeleteEvictsTheDocsOfTheConversationsItHandedToAnotherAgent() throws Exception {
+        long agentId = Tx.run(() -> {
+            var agent = newAgent("cl-handing");
+            agent.save();
+            var other = newAgent("cl-receiving");
+            other.save();
+            var othersSubagent = newAgent("cl-receiving-sub");
+            othersSubagent.parentAgent = other;
+            othersSubagent.save();
+
+            var chat = ConversationService.create(agent, "web", "h-" + System.nanoTime());
+            var handOff = ConversationService.create(other, "subagent", null);
+            handOff.parentConversation = chat;
+            handOff.save();
+            ConversationService.appendUserMessage(handOff, "handedoffmessagetoken");
+            var below = ConversationService.create(othersSubagent, "subagent", null);
+            below.parentConversation = handOff;
+            below.save();
+            ConversationService.appendUserMessage(below, "belowhandoffmessagetoken");
+            // Neither of its agents is deleted: it goes because its conversations do.
+            var run = new SubagentRun();
+            run.parentAgent = other;
+            run.childAgent = othersSubagent;
+            run.parentConversation = handOff;
+            run.childConversation = below;
+            run.outcome = "belowhandoffruntoken";
+            run.status = SubagentRun.Status.COMPLETED;
+            run.endedAt = Instant.now();
+            run.save();
+
+            var ownChat = ConversationService.create(other, "web", "o-" + System.nanoTime());
+            ConversationService.appendUserMessage(ownChat, "receiversownmessagetoken");
+            return agent.id;
+        });
+        assertEquals(List.of(1, 1, 1, 1), docsOfTheHandOff(), "all indexed before the delete");
+
+        Tx.run(() -> {
+            AgentService.delete(Agent.findById(agentId));
+            return null;
+        });
+
+        assertEquals(List.of(0, 0, 0, 1), docsOfTheHandOff(), "only the other agent's own chat stays");
+    }
+
+    /** Docs of the handed-over message, the one below it, the run below it and the receiving agent's own message. */
+    private List<Integer> docsOfTheHandOff() throws IOException {
+        return List.of(
+                repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "handedoffmessagetoken", 10).size(),
+                repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "belowhandoffmessagetoken", 10).size(),
+                repo.searchIds(LuceneIndexer.Scope.SUBAGENT_RUN, "belowhandoffruntoken", 10).size(),
+                repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "receiversownmessagetoken", 10).size());
     }
 
     // ── SUBAGENT_RUN via ConversationService.deleteByIds ──────────────────
