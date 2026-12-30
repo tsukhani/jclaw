@@ -17,9 +17,9 @@ import static utils.GsonHolder.GSON;
  * (JCLAW-448). Its own controller, separate from
  * {@link ApiWhatsAppBindingsController}.
  *
- * <p>The {@link channels.WhatsAppCobaltRunner} populates a process-global map of
- * pending QR strings as Cobalt emits them during pairing; this endpoint surfaces
- * the latest one plus a paired/unpaired flag so the pairing UI can poll
+ * <p>The binding's session keeps the latest pairing QR string Cobalt emitted
+ * for as long as it can be scanned; this endpoint surfaces it
+ * plus a paired/unpaired flag so the pairing UI can poll
  * (render the QR, then flip to "connected" once the user scans it). It never
  * mutates session state — pairing is driven entirely by the runner.
  */
@@ -27,9 +27,9 @@ import static utils.GsonHolder.GSON;
 public class WhatsAppQrController extends Controller {
 
     /** JSON shape the pairing UI polls. {@code qr} is the latest pending QR
-     *  string (null once paired or before the first QR is emitted); {@code paired}
-     *  is true once the session is connected with an owner JID; {@code problem} says why pairing stopped with no code,
-     *  null while it has not. */
+     *  string (null once paired, before the first QR is emitted and once its connection has ended); {@code paired}
+     *  is true once the session is connected with an owner JID; {@code problem} says why pairing stopped, null while it
+     *  has not. */
     private record QrStatus(Long bindingId, String transport, boolean paired, @Nullable String qr,
                             @Nullable String problem) {}
 

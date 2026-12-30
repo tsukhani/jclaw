@@ -6,10 +6,8 @@ import com.google.gson.JsonParser;
 import it.auties.whatsapp.api.DisconnectReason;
 import it.auties.whatsapp.api.ErrorHandler;
 import it.auties.whatsapp.api.OptionsBuilder;
-import it.auties.whatsapp.api.QrHandler;
 import it.auties.whatsapp.api.WebOptionsBuilder;
 import it.auties.whatsapp.api.Whatsapp;
-import it.auties.whatsapp.controller.ControllerSerializer;
 import it.auties.whatsapp.model.jid.Jid;
 import models.Agent;
 import models.WhatsAppBinding;
@@ -203,7 +201,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
     @Test
     void aReusedConnectionGetsItsListenersOnce() {
-        var reused = unconnectedCobalt();
+        var reused = CobaltSocket.unconnected();
         var listenersBeforeTheRetry = new CopyOnWriteArrayList<Integer>();
         var cobalt = new FakeCobalt(reused, (n, c) -> {
             if (n == 2) {
@@ -283,14 +281,13 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
     @Test
     void aLoginThroughCobaltsOwnListenerPersistsThePairedJid() {
-        var cobaltsOwn = unconnectedCobalt();
+        var cobaltsOwn = CobaltSocket.unconnected();
         var cobalt = new FakeCobalt(cobaltsOwn, (n, c) -> c.pairing(n).qrHandler().accept("2@abc,def,ghi,1"));
         var binding = seedWebBinding();
 
         withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            cobaltsOwn.store().setJid(PAIRED);
-            fireLoggedIn(cobaltsOwn);
+            CobaltSocket.logsIn(cobaltsOwn, PAIRED);
         });
 
         assertEquals(PAIRED.toString(), storedPairedJid(binding));
@@ -298,7 +295,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
     @Test
     void aLoginThroughCobaltsOwnListenerAfterAGiveUpAndPairReachesTheNewSession() {
-        var cobaltsOwn = unconnectedCobalt();
+        var cobaltsOwn = CobaltSocket.unconnected();
         var cobalt = new FakeCobalt(cobaltsOwn, (_, _) -> { });
         var binding = seedWebBinding();
 
@@ -306,8 +303,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
             WhatsAppCobaltRunner.register(binding);
             awaitGiveUp(binding);
             assertTrue(pair(binding).get("started").getAsBoolean());
-            cobaltsOwn.store().setJid(PAIRED);
-            fireLoggedIn(cobaltsOwn);
+            CobaltSocket.logsIn(cobaltsOwn, PAIRED);
         });
 
         assertEquals(PAIRED.toString(), storedPairedJid(binding));
@@ -316,23 +312,97 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
     @Test
     void aLogOutThroughCobaltsOwnListenerClearsThePairedJid() {
-        var cobaltsOwn = unconnectedCobalt();
+        var cobaltsOwn = CobaltSocket.unconnected();
         var cobalt = new FakeCobalt(cobaltsOwn, (n, c) -> c.pairing(n).qrHandler().accept("2@abc,def,ghi,1"));
         var binding = seedWebBinding();
 
         withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            cobaltsOwn.store().setJid(PAIRED);
-            fireLoggedIn(cobaltsOwn);
+            CobaltSocket.logsIn(cobaltsOwn, PAIRED);
             assertEquals(PAIRED.toString(), storedPairedJid(binding));
 
             for (var listener : cobaltsOwn.store().listeners()) {
                 listener.onDisconnected(cobaltsOwn, DisconnectReason.LOGGED_OUT);
                 listener.onDisconnected(DisconnectReason.LOGGED_OUT);
             }
-        });
 
-        assertNull(storedPairedJid(binding));
+            AwaitFixture.await().untilAsserted(() -> assertNull(storedPairedJid(binding)));
+        });
+    }
+
+    @Test
+    void aLoginTakesTheCodeOffThePanelForGood() {
+        var cobaltsOwn = CobaltSocket.unconnected();
+        var cobalt = new FakeCobalt(cobaltsOwn, (n, c) -> c.pairing(n).qrHandler().accept("2@abc,def,ghi,1"));
+        var binding = seedWebBinding();
+
+        withCobalt(cobalt, () -> {
+            WhatsAppCobaltRunner.register(binding);
+            CobaltSocket.opens(cobaltsOwn);
+            assertEquals("2@abc,def,ghi,1", text(qrStatus(binding), "qr"));
+
+            CobaltSocket.logsIn(cobaltsOwn, PAIRED);
+            CobaltSocket.isClosedByCobalt(cobaltsOwn);
+            assertNull(text(qrStatus(binding), "qr"));
+
+            // Back up, and not logged in yet.
+            CobaltSocket.opens(cobaltsOwn);
+            assertNull(WhatsAppCobaltRunner.pendingQr(binding.id));
+        });
+    }
+
+    @Test
+    void aCodeWhoseConnectionIsDownIsNotShown() {
+        var cobaltsOwn = CobaltSocket.unconnected();
+        var cobalt = new FakeCobalt(cobaltsOwn, (n, c) -> c.pairing(n).qrHandler().accept("2@abc,def,ghi,1"));
+        var binding = seedWebBinding();
+
+        withCobalt(cobalt, () -> {
+            WhatsAppCobaltRunner.register(binding);
+            CobaltSocket.opens(cobaltsOwn);
+            assertEquals("2@abc,def,ghi,1", text(qrStatus(binding), "qr"));
+
+            CobaltSocket.isClosedByWhatsApp(cobaltsOwn);
+
+            var status = qrStatus(binding);
+            assertNull(text(status, "qr"));
+            assertFalse(status.get("paired").getAsBoolean());
+        });
+    }
+
+    @Test
+    void aCodeNobodyScansEndsThePairingAndPairStartsANewOne() {
+        var held = new HeldBotRetries();
+        var cobaltsOwn = CobaltSocket.unconnected();
+        var cobalt = new FakeCobalt(cobaltsOwn, (n, c) -> c.pairing(n).qrHandler().accept("2@code" + n + ",def,ghi,1"));
+        var binding = seedWebBinding();
+
+        held.hold();
+        try {
+            withCobalt(cobalt, () -> {
+                WhatsAppCobaltRunner.register(binding);
+                CobaltSocket.opens(cobaltsOwn);
+                CobaltSocket.isClosedByWhatsApp(cobaltsOwn);
+                held.fire();
+                assertNull(text(qrStatus(binding), "problem"));
+                held.fire();
+
+                var status = qrStatus(binding);
+                assertEquals("The pairing code is no longer valid. Close this panel and pair again.",
+                        text(status, "problem"));
+                assertNull(text(status, "qr"));
+                assertEquals(2, held.waits().size(), "a pairing nobody watches was started again");
+                assertEquals(1, cobalt.connects());
+
+                assertEquals("{\"started\":true}", pair(binding).toString());
+                CobaltSocket.opens(cobaltsOwn);
+                status = qrStatus(binding);
+                assertEquals("2@code2,def,ghi,1", text(status, "qr"));
+                assertNull(text(status, "problem"));
+            });
+        } finally {
+            held.release();
+        }
     }
 
     @Test
@@ -450,7 +520,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
     @Test
     void cobaltsErrorsReachTheEventLogAndCobaltStillDecides() {
-        var cobaltsOwn = unconnectedCobalt();
+        var cobaltsOwn = CobaltSocket.unconnected();
         var results = new CopyOnWriteArrayList<ErrorHandler.Result>();
         var cobalt = new FakeCobalt((n, c) -> {
             c.pairing(n).qrHandler().accept("2@abc,def,ghi,1");
@@ -472,7 +542,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
     @Test
     void theBuilderOfARealConnectionGivesCobaltTheHandlerThatLogsItsErrors() throws ReflectiveOperationException {
-        var cobaltsOwn = unconnectedCobalt();
+        var cobaltsOwn = CobaltSocket.unconnected();
         var boom = new IllegalStateException("boom");
         var results = new ArrayList<ErrorHandler.Result>();
         var binding = seedWebBinding();
@@ -539,12 +609,6 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
         }
     }
 
-    /** A real Cobalt instance, never connected and writing nothing: the instance Cobalt keeps for a session id. */
-    private static Whatsapp unconnectedCobalt() {
-        return Whatsapp.webBuilder().serializer(ControllerSerializer.discarding())
-                .newConnection(UUID.randomUUID()).unregistered(QrHandler.toPlainString(_ -> { }));
-    }
-
     private WhatsAppBinding seedWebBinding() {
         return seedWebBinding(null);
     }
@@ -568,14 +632,6 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
         bindings.add(binding.id);
         agents.add(binding.agent.id);
         return binding;
-    }
-
-    /** Fires Cobalt's login on every listener of {@code wa}, both forms, as Cobalt's own dispatch does. */
-    private static void fireLoggedIn(Whatsapp wa) {
-        for (var listener : wa.store().listeners()) {
-            listener.onLoggedIn(wa);
-            listener.onLoggedIn();
-        }
     }
 
     private static String storedPairedJid(WhatsAppBinding binding) {

@@ -31,7 +31,7 @@ in place of the spawned process's own exit, JF-1766),
 document copy before returning, in place of 60 s, JF-263), `ToolImages.callWithLockWaitForTest` (any positive wait an
 image write, or an agent delete's removal of its workspace, gives a write under way there, in place of 10 s, JF-944),
 `WhatsAppCobaltSession.callWithConnectionForTest` (what
-a WhatsApp-Web binding's unpaired connections go to in place of Cobalt, which a session in test mode never reaches:
+a WhatsApp-Web binding's connections go to in place of Cobalt, which a session in test mode never reaches:
 the binding's first opened inside the call and its later ones on any thread, a request's or a retry's, until the call
 returns, as Cobalt's own instance outlives the session that built it, JF-1265), `WhatsAppCobaltSession.builderForTest`
 (a plain accessor, not a `ScopedValue`: the builder a real connection starts from, so a test reads the error handler it
@@ -174,9 +174,10 @@ once its host check passes, an upload whose token has none logging `Slack's file
 (JF-1459). `SlackChannel.drainRefusalsForTest`
 hands each refusal to the suite's `SlackRefusalGuard`, which fails the test that made it (JF-1457).
 `WhatsAppMediaDownloader` and `WhatsAppCloudApiProbe` still call graph.facebook.com under them.
-`BotConnector.holdRetriesForTest` hands a test each retry of a Telegram or Slack bot with its wait, in place of the
-scheduler, so the test reads the waits and runs a retry itself, through `HeldBotRetries` (JF-1613; process-global, since
-a retry that fails asks for the next one on a thread of its own).
+`BotConnector.holdRetriesForTest` hands a test each retry of a Telegram or Slack bot, and each look at a WhatsApp-Web
+connection and replacement of one that ended (JF-45), with its wait, in place of the scheduler, so the test reads the
+waits and runs a retry itself, through `HeldBotRetries` (JF-1613; process-global, since a retry that fails asks for the
+next one on a thread of its own).
 `WorkspaceFiles.failPersonaWritesForTest` makes the next persona files a workspace write reaches fail with an I/O
 error, so a test sees a create whose own write fails after its folder exists (JF-1216; a process-global setter, listed
 since no hook in `app/` calls it). `WorkspaceFiles.callWithPathHooksForTest` runs one hook before each path is looked up in

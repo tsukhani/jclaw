@@ -16,7 +16,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -34,6 +33,9 @@ import java.util.stream.Collectors;
  * {@code pairedJid}, else {@link WhatsAppCobaltSession#connect} (QR pairing);
  * resume falls back to a QR when nothing is on disk.
  *
+ * <p>A paired session that has ended tells the runner, which opens another in its place after a wait that grows from
+ * session to session until one stays up ({@link BotConnector#waitMs}); a {@link #reconcile} does not wait (JF-45).
+ *
  * <p>The latest pending QR string per binding is exposed via
  * {@link #pendingQr(Long)} so {@link controllers.WhatsAppQrController} can return it
  * to the pairing UI without reaching into a session.
@@ -43,15 +45,16 @@ public final class WhatsAppCobaltRunner {
     private static final String LOG_CATEGORY = "channel";
     private static final String LOG_SOURCE = "whatsapp";
 
-    /** bindingId → live session. The presence of a key means "active". */
+    /** bindingId → its session, live or {@link WhatsAppCobaltSession#isTerminated() ended} and waiting to be replaced. */
     private static final ConcurrentHashMap<Long, WhatsAppCobaltSession> HANDLES = new ConcurrentHashMap<>();
-    /** bindingId → latest QR string awaiting a scan (cleared when the session closes). */
-    private static final ConcurrentHashMap<Long, String> PENDING_QR = new ConcurrentHashMap<>();
-    /** bindingId → why pairing stopped without a code, for the panel; cleared with {@link #PENDING_QR}. */
+    /** bindingId → how many of its sessions have ended since one stayed up. */
+    private static final ConcurrentHashMap<Long, Integer> ENDED = new ConcurrentHashMap<>();
+    /** bindingId → why pairing stopped, for the panel; cleared when the binding gets or loses a session. */
     private static final ConcurrentHashMap<Long, String> PAIRING_PROBLEMS = new ConcurrentHashMap<>();
 
     private static final String NO_PAIRING_CODE = "WhatsApp sent no pairing code. Close this panel and pair again in a "
             + "few minutes; WhatsApp may be limiting new connections.";
+    private static final String CODE_LAPSED = "The pairing code is no longer valid. Close this panel and pair again.";
 
     /** How long a send held for a session that is still connecting waits before it is given up (JF-278). */
     public static final Duration CONNECT_WAIT = Duration.ofMinutes(2);
@@ -114,7 +117,8 @@ public final class WhatsAppCobaltRunner {
     /**
      * Reconcile live sessions against the desired set
      * ({@link WhatsAppBinding#findAllEnabledByTransport} for {@code WHATSAPP_WEB}):
-     * close sessions whose binding vanished or was disabled, open new ones.
+     * close sessions whose binding vanished or was disabled, open new ones, and
+     * replace those that have ended.
      * Synchronized so concurrent admin saves don't race, exactly like
      * {@link SlackSocketModeRunner#reconcile()}.
      */
@@ -137,7 +141,7 @@ public final class WhatsAppCobaltRunner {
             }
         }
         for (var target : desired) {
-            if (!HANDLES.containsKey(target.id)) {
+            if (!hasLiveSession(target.id)) {
                 register(target);
             }
         }
@@ -148,11 +152,52 @@ public final class WhatsAppCobaltRunner {
         for (var bindingId : new HashSet<>(HANDLES.keySet())) {
             unregister(bindingId);
         }
-        PENDING_QR.clear();
+        ENDED.clear();
         PAIRING_PROBLEMS.clear();
     }
 
-    /** Test/admin introspection: binding ids with a live session. */
+    private static boolean hasLiveSession(Long bindingId) {
+        var session = HANDLES.get(bindingId);
+        return session != null && !session.isTerminated();
+    }
+
+    /** From a paired session that has ended: another takes its place after a wait, unless a save, a stop or a login gets
+     *  there first. */
+    static synchronized void sessionEnded(Long bindingId, WhatsAppCobaltSession session, String why) {
+        if (HANDLES.get(bindingId) != session || EventLogger.isShuttingDown()) return;
+        long waitMs = BotConnector.waitMs(ENDED.merge(bindingId, 1, Integer::sum));
+        EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
+                "WhatsApp-Web session for binding %s ended: %s; JClaw opens a new one in %d s"
+                        .formatted(bindingId, why, waitMs / 1000));
+        replaceLater(bindingId, session, waitMs);
+    }
+
+    private static void replaceLater(Long bindingId, WhatsAppCobaltSession ended, long waitMs) {
+        BotConnector.later("whatsapp-session-replace-" + bindingId, waitMs, () -> replace(bindingId, ended));
+    }
+
+    private static synchronized void replace(Long bindingId, WhatsAppCobaltSession ended) {
+        if (HANDLES.get(bindingId) != ended || !ended.isTerminated() || EventLogger.isShuttingDown()) return;
+        WhatsAppBinding binding;
+        try {
+            binding = Tx.run(() -> WhatsAppBinding.<WhatsAppBinding>findById(bindingId));
+        } catch (RuntimeException e) {
+            EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
+                    "Could not read binding %s before opening its WhatsApp-Web session: %s"
+                            .formatted(bindingId, e.getMessage()));
+            replaceLater(bindingId, ended, BotConnector.waitMs(ENDED.merge(bindingId, 1, Integer::sum)));
+            return;
+        }
+        if (binding != null && binding.enabled && binding.transport == WhatsAppTransport.WHATSAPP_WEB) register(binding);
+        else unregister(bindingId);
+    }
+
+    /** From a look at a logged-in session's connection that found it up: its next end waits the shortest time again. */
+    static void sessionStaysUp(Long bindingId, WhatsAppCobaltSession session) {
+        if (HANDLES.get(bindingId) == session) ENDED.remove(bindingId);
+    }
+
+    /** Test/admin introspection: binding ids with a session, one that waits to be replaced included. */
     public static Set<Long> activeBindingIds() {
         return new HashSet<>(HANDLES.keySet());
     }
@@ -160,10 +205,11 @@ public final class WhatsAppCobaltRunner {
     /** The latest pending QR string for a binding (awaiting a scan), or null when
      *  none is pending (not yet generated, or the session closed). */
     public static @Nullable String pendingQr(Long bindingId) {
-        return PENDING_QR.get(bindingId);
+        var session = HANDLES.get(bindingId);
+        return session != null ? session.pendingQr() : null;
     }
 
-    /** Why the binding's pairing stopped without a code, or null while none has. */
+    /** Why the binding's pairing stopped, or null while it has not. */
     public static @Nullable String pairingProblem(Long bindingId) {
         return PAIRING_PROBLEMS.get(bindingId);
     }
@@ -172,10 +218,19 @@ public final class WhatsAppCobaltRunner {
      * From a session that has closed because its reconnect got no code either: the panel says so, and nothing retries
      * on its own until the panel's Pair, or the next {@link #reconcile}, starts a new attempt.
      */
-    static synchronized void noPairingCode(Long bindingId, WhatsAppCobaltSession session) {
+    static void noPairingCode(Long bindingId, WhatsAppCobaltSession session) {
+        pairingStopped(bindingId, session, NO_PAIRING_CODE);
+    }
+
+    /** {@link #noPairingCode}, from a session whose code nobody scanned before its connection ended. */
+    static void pairingCodeLapsed(Long bindingId, WhatsAppCobaltSession session) {
+        pairingStopped(bindingId, session, CODE_LAPSED);
+    }
+
+    private static synchronized void pairingStopped(Long bindingId, WhatsAppCobaltSession session, String problem) {
         if (!HANDLES.remove(bindingId, session)) return;
-        PENDING_QR.remove(bindingId);
-        PAIRING_PROBLEMS.put(bindingId, NO_PAIRING_CODE);
+        ENDED.remove(bindingId);
+        PAIRING_PROBLEMS.put(bindingId, problem);
     }
 
     /**
@@ -190,7 +245,7 @@ public final class WhatsAppCobaltRunner {
                 || binding.transport != WhatsAppTransport.WHATSAPP_WEB
                 || !binding.enabled
                 || (paired && !PAIRING_PROBLEMS.containsKey(binding.id))
-                || HANDLES.containsKey(binding.id)) {
+                || hasLiveSession(binding.id)) {
             return false;
         }
         register(binding);
@@ -203,9 +258,11 @@ public final class WhatsAppCobaltRunner {
      * stay on disk.
      */
     public static void deleted(Long bindingId) {
-        var writes = WhatsAppCobaltSession.stopWriting(bindingId);
+        CompletableFuture<Void> writes;
         CompletableFuture<?> closing;
+        // Both under the lock, or a replacement that read the binding before its delete could write again in between.
         synchronized (WhatsAppCobaltRunner.class) {
+            writes = WhatsAppCobaltSession.stopWriting(bindingId);
             closing = unregister(bindingId);
         }
         WhatsAppCobaltSession.removeSessionDir(bindingId, closing, writes);
@@ -228,9 +285,7 @@ public final class WhatsAppCobaltRunner {
     }
 
     /**
-     * Open (and connect) a session for {@code binding}. A QR consumer feeds the
-     * latest pairing QR into {@link #PENDING_QR}; {@link #unregister} clears it;
-     * once paired, callers check {@link #isPaired} first. Mirrors
+     * Open (and connect) a session for {@code binding}, in place of the one that has ended if it has one. Mirrors
      * {@link SlackSocketModeRunner#register}.
      */
     public static void register(WhatsAppBinding binding) {
@@ -238,18 +293,19 @@ public final class WhatsAppCobaltRunner {
         PAIRING_PROBLEMS.remove(bindingId);
         try {
             var session = new WhatsAppCobaltSession(bindingId);
-            HANDLES.put(bindingId, session);
+            var ended = HANDLES.put(bindingId, session);
+            var predecessor = ended != null ? ended.handOver() : null;
             // An already-paired binding (pairedJid persisted) resumes silently; a
             // fresh one shows a QR. Resume is attempted first; if there's no stored
             // session, the session falls back to a QR open itself.
-            Consumer<String> qrConsumer = qr -> PENDING_QR.put(bindingId, qr);
-            if (binding.pairedJid != null && !binding.pairedJid.isBlank()) {
-                session.resume(binding, qrConsumer);
+            if (predecessor != null || (binding.pairedJid != null && !binding.pairedJid.isBlank())) {
+                session.resume(binding, predecessor);
             } else {
-                session.connect(binding, qrConsumer);
+                session.connect(binding);
             }
             EventLogger.info(LOG_CATEGORY, agentName(binding), LOG_SOURCE,
-                    "WhatsApp-Web session registered for binding %s".formatted(bindingId));
+                    "WhatsApp-Web session %s for binding %s"
+                            .formatted(ended != null ? "replaced" : "registered", bindingId));
         } catch (Exception e) {
             HANDLES.remove(bindingId);
             EventLogger.error(LOG_CATEGORY, agentName(binding), LOG_SOURCE,
@@ -259,7 +315,7 @@ public final class WhatsAppCobaltRunner {
 
     /** Returns the session's close, done once Cobalt has closed it. */
     private static CompletableFuture<?> unregister(Long bindingId) {
-        PENDING_QR.remove(bindingId);
+        ENDED.remove(bindingId);
         PAIRING_PROBLEMS.remove(bindingId);
         var session = HANDLES.remove(bindingId);
         if (session == null) return CompletableFuture.completedFuture(null);

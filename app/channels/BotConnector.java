@@ -253,15 +253,15 @@ public final class BotConnector<C> {
     }
 
     /** How long the {@code retry}th retry in a row waits, counted from 1. */
-    private static long waitMs(int retry) {
+    static long waitMs(int retry) {
         long first = PlayConfig.intAtLeast(FIRST_WAIT_PROPERTY, 1, DEFAULT_FIRST_WAIT_MS);
         return Math.min(first << Math.min(retry - 1, 20), LONGEST_WAIT_MS);
     }
 
     /**
-     * Test-only: gives {@code held} each retry of any bot and the milliseconds it would wait, in place of the scheduler, so
-     * a test reads the waits and runs a retry when it chooses (JF-1613). Process-wide, since a retry that fails asks for
-     * the next one on a thread of its own. Returns the handle that puts the scheduler back.
+     * Test-only: gives {@code held} everything {@link #later} is asked to run and the milliseconds it would wait, in place
+     * of the scheduler, so a test reads the waits and runs a retry when it chooses (JF-1613). Process-wide, since a retry
+     * that fails asks for the next one on a thread of its own. Returns the handle that puts the scheduler back.
      */
     public static Runnable holdRetriesForTest(ObjLongConsumer<Runnable> held) {
         RETRIES_FOR_TEST.set(held);
@@ -269,14 +269,18 @@ public final class BotConnector<C> {
     }
 
     private void retryLater(Outage outage) {
-        var waitMs = waitMs(outage.failures + outage.notSaved);
+        later("bot-reconnect", waitMs(outage.failures + outage.notSaved), () -> retry(outage));
+    }
+
+    /** Runs {@code task} in {@code waitMs}, on a thread of its own, as the scheduler's one thread serves every retry in
+     *  JClaw. */
+    static void later(String threadName, long waitMs, Runnable task) {
         var held = RETRIES_FOR_TEST.get();
         if (held != null) {
-            held.accept(() -> retry(outage), waitMs);
+            held.accept(task, waitMs);
             return;
         }
-        // The scheduler's one thread serves every retry in JClaw, so the network call runs on a thread of its own.
-        RetryScheduler.schedule(() -> VirtualThreads.startUnbound("bot-reconnect", () -> retry(outage)), waitMs);
+        RetryScheduler.schedule(() -> VirtualThreads.startUnbound(threadName, task), waitMs);
     }
 
     private void retry(Outage outage) {

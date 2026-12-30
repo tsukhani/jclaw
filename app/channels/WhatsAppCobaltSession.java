@@ -16,6 +16,7 @@ import services.EventLogger;
 import services.Tx;
 import utils.PlayConfig;
 import utils.RetryScheduler;
+import utils.VirtualThreads;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -44,17 +45,19 @@ import java.util.function.Supplier;
  * {@link UUID} derived from the binding id, so the same binding always resumes the
  * same on-disk session:
  * <ul>
- *   <li>{@link #connect(WhatsAppBinding, Consumer)} — an UNPAIRED binding: builds
- *       {@code unregistered(QrHandler)} and feeds each emitted QR string to the
- *       supplied consumer (the runner stores it for {@code WhatsAppQrController}).</li>
- *   <li>{@link #resume(WhatsAppBinding, Consumer)} — an already-paired binding: builds
+ *   <li>{@link #connect(WhatsAppBinding)} — an UNPAIRED binding: builds
+ *       {@code unregistered(QrHandler)} and keeps the latest QR string it emits as
+ *       {@link #pendingQr()}, for {@code WhatsAppQrController}.</li>
+ *   <li>{@link #resume(WhatsAppBinding, Whatsapp)} — an already-paired binding: builds
  *       {@code registered()} and reconnects without a QR.</li>
  * </ul>
  *
- * <p><b>Disconnect handling.</b> Cobalt owns transient reconnection internally; on
- * {@link DisconnectReason#LOGGED_OUT} we surface the binding as needing re-pair
- * (clear {@code pairedJid}); on {@link DisconnectReason#BANNED} we disable the
- * binding in a Tx so the runner stops trying to reconnect a banned number.
+ * <p><b>When a session ends.</b> Cobalt 0.0.10 reconnects by itself after some drops, but gives up, telling no
+ * listener, once a connect or reconnect fails or WhatsApp closes the connection, and the ends it does report all carry
+ * the reason {@link DisconnectReason#DISCONNECTED}. So the session judges for itself (JF-45): from its connect's result,
+ * from looks at the connection every {@link #CONNECTION_CHECK_PROPERTY}, and from Cobalt deleting the stored session, its
+ * one sign that WhatsApp unlinked the device. A paired session that has ended is {@link #isTerminated()}, and the runner
+ * opens another in its place; an unpaired one closes, and the panel's Pair starts the next.
  *
  * <p><b>Inbound.</b> A new-chat-message listener parses via
  * {@link WhatsAppCobaltParser} and hands the result to the single shared seam
@@ -77,6 +80,10 @@ public final class WhatsAppCobaltSession {
     /** The Play setting for how long an unpaired connection waits for a pairing code before its one reconnect. */
     public static final String PAIRING_TIMEOUT_PROPERTY = "whatsapp.cobalt.pairingTimeoutMs";
     private static final int DEFAULT_PAIRING_TIMEOUT_MS = 20_000;
+
+    /** The Play setting for how often a session looks at its connection; one found down at two looks in a row has ended. */
+    static final String CONNECTION_CHECK_PROPERTY = "whatsapp.cobalt.connectionCheckMs";
+    private static final int DEFAULT_CONNECTION_CHECK_MS = 30_000;
 
     /** How long a reconnect or a binding's delete waits for Cobalt to finish closing the old connection. */
     private static final long CLOSE_WAIT_MS = 5_000;
@@ -108,13 +115,21 @@ public final class WhatsAppCobaltSession {
 
     private final Long bindingId;
     private volatile @Nullable Whatsapp whatsapp;
+    /** The account this session has logged in as, null until it has. */
     private volatile @Nullable Jid pairedJid;
     /** The unpaired connection now open, which every code for the binding counts for. */
     private volatile @Nullable Attempt attempt;
-    /** Where the binding's codes go while an attempt is open: the runner's store for the QR endpoint. */
-    private volatile @Nullable Consumer<String> qrConsumer;
-    /** Set once the runner closes the session, so a reconnect already under way opens nothing. Guarded by this. */
+    private volatile @Nullable String pendingQr;
+    private volatile boolean terminated;
+    // The rest is guarded by this.
+    /** Set once the runner closes the session, so a reconnect already under way opens nothing. */
     private boolean closed;
+    /** Whether the session is a linked device's: it resumed a stored session, or has logged in. */
+    private boolean linked;
+    /** Set as the session's end begins, ahead of {@link #terminated}, which waits for the clearing up. */
+    private boolean ending;
+    private boolean watching;
+    private boolean downAtLastLook;
 
     /** One unpaired connection: whether it is the reconnect, and whether WhatsApp has sent it a code. */
     private static final class Attempt {
@@ -139,11 +154,23 @@ public final class WhatsAppCobaltSession {
         this.bindingId = bindingId;
     }
 
-    /** What a test puts in place of an unpaired Cobalt connection, given what that connection would have been given. */
+    /** What a test puts in place of a binding's Cobalt connections. */
     @FunctionalInterface
     public interface ConnectionForTest {
-        /** Returns the Cobalt instance that stands for the connection, whose listeners the session wires, or null. */
+        /** An unpaired connection, given what Cobalt's would have been given. Returns the Cobalt instance that stands for
+         *  it, whose listeners the session wires, or null. */
         @Nullable Whatsapp connect(Pairing pairing);
+
+        /** The instance Cobalt builds from the binding's stored session, or null when none is stored. */
+        default @Nullable Whatsapp stored() {
+            return null;
+        }
+
+        /** Connects an instance {@link #stored} gave, as {@link Whatsapp#connect} does: the result fails when the
+         *  connection cannot be opened and completes once it logs in. */
+        default CompletableFuture<Whatsapp> resume(Whatsapp whatsapp) {
+            return new CompletableFuture<>();
+        }
     }
 
     /**
@@ -153,7 +180,7 @@ public final class WhatsAppCobaltSession {
     public record Pairing(Path sessionDir, QrHandler qrHandler, ErrorHandler errorHandler, Consumer<Jid> loggedIn) {}
 
     /**
-     * Test-only: every unpaired connection opened inside {@code body} goes to {@code connection} instead of Cobalt, and
+     * Test-only: every connection opened inside {@code body} goes to {@code connection} instead of Cobalt, and
      * so does every later one for the same binding until {@code body} returns, on any thread, as Cobalt's own instance
      * outlives the session that built it. Outside one, a session in test mode connects nowhere.
      */
@@ -182,6 +209,18 @@ public final class WhatsAppCobaltSession {
     public boolean isConnected() {
         var wa = whatsapp;
         return wa != null && wa.isConnected();
+    }
+
+    /** True once the session has ended and waits for the runner to put another in its place, unless Cobalt logs it in
+     *  again first. */
+    public boolean isTerminated() {
+        return terminated;
+    }
+
+    /** The latest pairing code, or null when there is none to scan: a code is good only on the connection it came on. */
+    @Nullable String pendingQr() {
+        var wa = whatsapp;
+        return wa == null || wa.isConnected() ? pendingQr : null;
     }
 
     /** The paired account's JID (the bot's own identity), or null before pairing. */
@@ -214,50 +253,51 @@ public final class WhatsAppCobaltSession {
 
     /**
      * Connect an UNPAIRED binding: show a QR. The session folder is emptied first, since Cobalt loads whatever keys it
-     * finds there and then hangs with no code. Each pairing reference Cobalt emits is passed to {@code qrConsumer} (the
-     * runner stores the latest for the QR endpoint). With no code within {@link #PAIRING_TIMEOUT_PROPERTY}, the session
-     * reconnects once, and if that gets none either, it closes and tells the runner. On successful login the paired
-     * JID is captured and persisted to {@code binding.pairedJid}. Cobalt hands a retry, or a later session's attempt,
-     * the instance it built first, with that one's QR handler, listeners and keys, so the retry reuses the connection,
-     * and codes and logins reach whichever session the runner holds for the binding, not the one that built it.
+     * finds there and then hangs with no code. The latest pairing reference Cobalt emits is {@link #pendingQr()}. With
+     * no code within {@link #PAIRING_TIMEOUT_PROPERTY}, the session reconnects once, and if that gets none either, it
+     * closes and tells the runner. On successful login the paired JID is captured and persisted to {@code
+     * binding.pairedJid}. Cobalt hands a retry, or a later session's attempt, the instance it built first, with that
+     * one's QR handler, listeners and keys, so the retry reuses the connection, and codes and logins reach whichever
+     * session the runner holds for the binding, not the one that built it.
      */
-    public void connect(WhatsAppBinding binding, Consumer<String> qrConsumer) {
+    public void connect(WhatsAppBinding binding) {
         if (skippedInTestMode(binding)) return;
-        this.qrConsumer = qrConsumer;
         pair(binding, false);
     }
 
     /**
-     * Resume an already-paired binding without a QR. If Cobalt has no serialized
-     * session on disk for this binding (e.g. the {@code pairedJid} is persisted but
-     * the data dir was wiped), {@code registered()} is empty — we fall back to
-     * {@link #connect} so a fresh QR surfaces and the operator can re-pair, rather
-     * than silently doing nothing. {@code qrConsumer} receives that fallback QR.
+     * Resume an already-paired binding without a QR, on {@code predecessor}, the instance of the session this one replaces,
+     * or on one Cobalt builds from the stored session. A second instance beside a predecessor would leave two writing one
+     * folder, the old keys over the new. If Cobalt has no serialized session on disk for this binding (e.g. the
+     * {@code pairedJid} is persisted but the data dir was wiped), {@code registered()} is empty — we fall back to
+     * {@link #connect} so a fresh QR surfaces and the operator can re-pair, rather than silently doing nothing.
      */
-    public void resume(WhatsAppBinding binding, Consumer<String> qrConsumer) {
+    public void resume(WhatsAppBinding binding, @Nullable Whatsapp predecessor) {
         if (skippedInTestMode(binding)) return;
-        // A stand-in replaces only a connection from an empty folder, so under one a resume pairs anew.
-        if (standIn() != null) {
-            connect(binding, qrConsumer);
-            return;
-        }
         try {
-            var registered = builder(binding).registered();
-            if (registered.isEmpty()) {
+            var standIn = standIn();
+            var wa = predecessor;
+            if (wa == null) wa = standIn != null ? standIn.stored() : builder(binding).registered().orElse(null);
+            if (wa == null) {
                 EventLogger.warn(LOG_CATEGORY, agentName(binding), LOG_SOURCE,
                         "No stored WhatsApp-Web session for binding %s; falling back to QR re-pair".formatted(bindingId));
-                connect(binding, qrConsumer);
+                connect(binding);
                 return;
             }
-            var wa = registered.orElseThrow();
             wireListeners(bindingId, wa);
-            this.whatsapp = wa;
-            wa.connect();
+            synchronized (this) {
+                linked = true;
+                whatsapp = wa;
+            }
+            var connecting = standIn != null ? standIn.resume(wa) : wa.connect();
             EventLogger.info(LOG_CATEGORY, agentName(binding), LOG_SOURCE,
-                    "WhatsApp-Web session resumed for binding %s".formatted(bindingId));
+                    "WhatsApp-Web session resuming for binding %s".formatted(bindingId));
+            connecting.whenComplete((_, failure) -> {
+                if (failure != null) connectFailed(failure);
+            });
+            watch();
         } catch (Exception e) {
-            EventLogger.error(LOG_CATEGORY, agentName(binding), LOG_SOURCE,
-                    "WhatsApp-Web resume failed for binding %s: %s".formatted(bindingId, e.getMessage()));
+            connectFailed(e);
         }
     }
 
@@ -265,14 +305,18 @@ public final class WhatsAppCobaltSession {
      *  {@link #resume} reconnects), and open nothing more. Best-effort; never throws. Returns Cobalt's close, done
      *  once its socket is closed, or a completed future when there was nothing to close. */
     public CompletableFuture<Void> disconnect() {
-        Whatsapp wa;
-        synchronized (this) {
-            closed = true;
-            attempt = null;
-            wa = whatsapp;
-            whatsapp = null;
-        }
-        return closeCobalt(wa);
+        return closeCobalt(handOver());
+    }
+
+    /** Ends this session's part for good and returns its Cobalt instance, still as it was, or null when it has none or the
+     *  binding's next session must start from a new one. */
+    synchronized @Nullable Whatsapp handOver() {
+        closed = true;
+        attempt = null;
+        pendingQr = null;
+        var wa = whatsapp;
+        whatsapp = null;
+        return wa;
     }
 
     private CompletableFuture<Void> closeCobalt(@Nullable Whatsapp wa) {
@@ -385,10 +429,7 @@ public final class WhatsAppCobaltSession {
         Whatsapp wa;
         synchronized (this) {
             if (!stillSilent(silent)) return;
-            closed = true;
-            attempt = null;
-            wa = whatsapp;
-            whatsapp = null;
+            wa = handOver();
         }
         EventLogger.warn(LOG_CATEGORY, agentName(binding), LOG_SOURCE,
                 "WhatsApp sent no pairing code for binding %s after a retry".formatted(bindingId));
@@ -406,10 +447,116 @@ public final class WhatsAppCobaltSession {
 
     private synchronized void codeArrived(String qr) {
         var current = attempt;
-        var consumer = qrConsumer;
-        if (current == null || consumer == null) return;
+        if (current == null) return;
         current.answered = true;
-        consumer.accept(qr);
+        pendingQr = qr;
+        watch();
+    }
+
+    /** Starts the looks at the connection, unless they are under way. */
+    private synchronized void watch() {
+        if (watching || closed || ending) return;
+        watching = true;
+        lookLater();
+    }
+
+    private void lookLater() {
+        BotConnector.later("whatsapp-connection-check-" + bindingId,
+                PlayConfig.intAtLeast(CONNECTION_CHECK_PROPERTY, 1, DEFAULT_CONNECTION_CHECK_MS), this::look);
+    }
+
+    /** Down at one look, the connection may be Cobalt's to bring back; down at the next as well, it is not coming back. */
+    private void look() {
+        boolean down = !isConnected();
+        boolean lost;
+        synchronized (this) {
+            if (closed || ending) {
+                watching = false;
+                return;
+            }
+            lost = down && downAtLastLook;
+            downAtLastLook = down;
+            watching = !lost;
+            if (watching) lookLater();
+        }
+        if (lost) lost();
+        else if (!down && pairedJid != null) WhatsAppCobaltRunner.sessionStaysUp(bindingId, this);
+    }
+
+    private void lost() {
+        boolean paired;
+        Whatsapp left = null;
+        synchronized (this) {
+            if (closed || ending) return;
+            paired = linked;
+            if (!paired) {
+                left = handOver();
+            } else {
+                ending = true;
+                // One that never logged in may be stuck in its handshake, where Cobalt ignores every later connect.
+                if (pairedJid == null) {
+                    left = whatsapp;
+                    whatsapp = null;
+                }
+            }
+        }
+        if (paired) {
+            if (left != null) leaveBehind(left);
+            ended("its connection was lost");
+        } else {
+            // Opens no other: a code nobody scans lapses each time, and each one costs WhatsApp a connection.
+            WhatsAppCobaltRunner.pairingCodeLapsed(bindingId, this);
+            closeCobalt(left);
+        }
+    }
+
+    /** From a resume's connect, on Cobalt's thread. Cobalt does not try it again. */
+    private void connectFailed(Throwable failure) {
+        synchronized (this) {
+            if (closed || ending) return;
+            ending = true;
+            terminated = true;
+        }
+        VirtualThreads.startUnbound("whatsapp-connect-failed-" + bindingId,
+                () -> ended("it could not connect: " + BotConnector.rootText(failure)));
+    }
+
+    /**
+     * WhatsApp unlinked the device, refused its keys or banned the number, on Cobalt's thread, which Cobalt may interrupt,
+     * so the database is left to another. A pairing refused this way has its own retry and give-up, and a replacement for
+     * each would never end.
+     */
+    private void unlinked() {
+        Whatsapp wa;
+        synchronized (this) {
+            if (closed || ending || !linked) return;
+            ending = true;
+            wa = whatsapp;
+            whatsapp = null;
+        }
+        VirtualThreads.startUnbound("whatsapp-unlinked-" + bindingId, () -> {
+            if (wa != null) leaveBehind(wa);
+            persistPairedJid(null);
+            ended("WhatsApp unlinked the device or banned the number");
+        });
+    }
+
+    private void ended(String why) {
+        synchronized (this) {
+            // Closed, or logged in again, since.
+            if (closed || !ending) return;
+            terminated = true;
+        }
+        WhatsAppCobaltRunner.sessionEnded(bindingId, this, why);
+    }
+
+    /** Makes the binding's next connection start from a new Cobalt instance: {@code wa} writes nothing more, and Cobalt
+     *  forgets it, which it otherwise does only in its own disconnected listener, on a close it may never see. */
+    private void leaveBehind(Whatsapp wa) {
+        awaitClose(bindingId, stopWriting(bindingId));
+        for (var listener : wa.store().listeners()) {
+            listener.onDisconnected(DisconnectReason.DISCONNECTED);
+        }
     }
 
     /** Runs {@code action} on the session the runner holds for the binding now, if any. */
@@ -467,19 +614,35 @@ public final class WhatsAppCobaltSession {
 
     private static void wireListeners(Long bindingId, Whatsapp wa) {
         if (!WIRED.add(wa)) return;
-        wa.addLoggedInListener(w -> toCurrent(bindingId, s -> s.onLoggedIn(w)));
+        wa.addLoggedInListener(w -> loggedIn(bindingId, w));
         wa.addNewChatMessageListener(info -> toCurrent(bindingId, s -> s.onNewChatMessage(info)));
         wa.addDisconnectedListener(reason -> toCurrent(bindingId, s -> s.onDisconnected(reason)));
     }
 
-    private void onLoggedIn(Whatsapp wa) {
-        var jid = wa.store().jid().orElse(null);
-        if (jid != null) loggedInAs(jid);
+    /** Closes a connection that logs in once the binding has none or another: two of one device make WhatsApp close each
+     *  in turn, and Cobalt reconnect it, without end. */
+    private static void loggedIn(Long bindingId, Whatsapp wa) {
+        var session = WhatsAppCobaltRunner.session(bindingId);
+        if (session == null || !session.takesLoginOf(wa)) {
+            var _ = wa.disconnect();
+            return;
+        }
+        wa.store().jid().ifPresent(session::loggedInAs);
+    }
+
+    private synchronized boolean takesLoginOf(Whatsapp wa) {
+        return !closed && (whatsapp == wa || (whatsapp == null && !ending));
     }
 
     private void loggedInAs(Jid jid) {
         synchronized (this) {
-            this.pairedJid = jid;
+            pairedJid = jid;
+            pendingQr = null;
+            linked = true;
+            ending = false;
+            terminated = false;
+            downAtLastLook = false;
+            watch();
         }
         persistPairedJid(jid.toString());
         EventLogger.info(LOG_CATEGORY, null, LOG_SOURCE,
@@ -516,27 +679,18 @@ public final class WhatsAppCobaltSession {
     }
 
     /**
-     * React to a disconnect. Cobalt reconnects transient drops itself; we only
-     * act on the terminal reasons:
+     * React to what Cobalt says of a disconnect. Cobalt 0.0.10 says {@link DisconnectReason#DISCONNECTED} of every one it
+     * reports, whether it is reconnecting, WhatsApp unlinked the device or the connection is gone, so that reason only gets
+     * a log line, and the looks at the connection decide. The others are for a Cobalt that gives them:
      * <ul>
-     *   <li>{@link DisconnectReason#LOGGED_OUT} — the session is invalid (the user
-     *       unlinked the device). Clear {@code pairedJid} so the card shows
-     *       "needs re-pair". The session stays in the runner's handles, so no reconcile re-opens it:
-     *       disabling and re-enabling the binding, or a restart, pairs again.</li>
+     *   <li>{@link DisconnectReason#LOGGED_OUT} — the device was unlinked.</li>
      *   <li>{@link DisconnectReason#BANNED} — the number was banned. Disable the
      *       binding so we stop hammering a dead account.</li>
-     *   <li>{@link DisconnectReason#DISCONNECTED} / {@link DisconnectReason#RECONNECTING}
-     *       — transient; log only, Cobalt handles it.</li>
      * </ul>
      */
     void onDisconnected(DisconnectReason reason) {
         switch (reason) {
-            case LOGGED_OUT -> {
-                this.pairedJid = null;
-                persistPairedJid(null);
-                EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
-                        "WhatsApp-Web binding %s logged out; awaiting re-pair".formatted(bindingId));
-            }
+            case LOGGED_OUT -> unlinked();
             case BANNED -> {
                 disableBinding();
                 EventLogger.error(LOG_CATEGORY, null, LOG_SOURCE,
@@ -597,11 +751,12 @@ public final class WhatsAppCobaltSession {
 
     /** The serializer Cobalt writes a binding's session through. Public for the default-package test seam. */
     public static ControllerSerializer serializer(Long bindingId) {
-        return SERIALIZERS.computeIfAbsent(bindingId, id -> new WhatsAppSessionSerializer(sessionDir(id)));
+        return SERIALIZERS.computeIfAbsent(bindingId, id -> new WhatsAppSessionSerializer(sessionDir(id),
+                () -> toCurrent(id, WhatsAppCobaltSession::unlinked)));
     }
 
-    /** After a binding's delete: Cobalt writes nothing more for it; the result completes once its writes under way
-     *  have finished. */
+    /** Every Cobalt instance the binding has had so far writes nothing more for it; the result completes once their writes
+     *  under way have finished. */
     static CompletableFuture<Void> stopWriting(Long bindingId) {
         var serializer = SERIALIZERS.remove(bindingId);
         return serializer == null ? CompletableFuture.completedFuture(null) : serializer.stopWriting();

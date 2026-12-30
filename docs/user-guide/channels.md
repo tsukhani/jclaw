@@ -124,7 +124,9 @@ This is an unofficial client, and it breaks WhatsApp's terms. Use a second numbe
 3. Pick the **agent**, press **Save**, then press **Pair** on the card.
 4. On the phone with the bot's number, open WhatsApp → Settings → Linked Devices → Link a Device. Scan the code. The panel then says **Connected ✓**.
 
-If the panel says **WhatsApp sent no pairing code**, close it and wait a few minutes. Then press **Pair** again.
+If the panel says **WhatsApp sent no pairing code**, close it and wait a few minutes. Then press **Pair** again. If it says **The pairing code is no longer valid**, close it and press **Pair** again.
+
+**If you remove the bot under Linked Devices**, it goes offline. To bring it back, press **Pair** and scan a new code.
 
 ## Give JClaw a public address {#public-access}
 
