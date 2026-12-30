@@ -55,12 +55,12 @@ public final class UvProbe {
     }
 
     /**
-     * {@link #settings()} in a container or not. In one, uv takes no settings from the home folder, which agents may change
-     * (JF-1746). On a machine of its own they are the operator's, such as a package mirror. Never {@code UV_FROZEN}: the
-     * image ships no {@code uv.lock}, and uv then starts nothing.
+     * {@link #settings()} in a container or not. In one, neither uv nor the git it fetches packages with (JF-1747) takes
+     * settings from the home folder, which agents may change (JF-1746). On a machine of its own they are the operator's,
+     * such as a package mirror. Never {@code UV_FROZEN}: the image ships no {@code uv.lock}, and uv then starts nothing.
      */
     public static Map<String, String> settings(boolean container) {
-        return container ? Map.of("UV_NO_CONFIG", "1") : Map.of();
+        return container ? Map.of("UV_NO_CONFIG", "1", "GIT_CONFIG_GLOBAL", "/dev/null") : Map.of();
     }
 
     public static void setForTest(ProbeResult forced) {

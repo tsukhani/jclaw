@@ -57,19 +57,20 @@ class SidecarEnvironmentTest extends UnitTest {
             AwaitFixture.await().untilAsserted(() -> assertTrue(envFile.exists(), "the stand-in never wrote its environment"));
 
             var seen = Files.readAllLines(envFile.toPath()).stream()
-                    .filter(l -> l.startsWith("MALLOC_ARENA_MAX=") || l.startsWith("JF1505_CONTROL=") || l.startsWith("UV_NO_CONFIG="))
+                    .filter(l -> l.startsWith("MALLOC_ARENA_MAX=") || l.startsWith("JF1505_CONTROL=") || l.startsWith("UV_NO_CONFIG=")
+                            || l.equals("GIT_CONFIG_GLOBAL=/dev/null"))
                     .sorted().toList();
-            assertEquals(UpgradeService.isContainer() ? List.of("JF1505_CONTROL=kept", "UV_NO_CONFIG=1")
+            assertEquals(UpgradeService.isContainer() ? List.of("GIT_CONFIG_GLOBAL=/dev/null", "JF1505_CONTROL=kept", "UV_NO_CONFIG=1")
                     : List.of("JF1505_CONTROL=kept"), seen);
         } finally {
             daemon.stop();
         }
     }
 
-    /** JF-1746: a package mirror the operator set on their machine still counts, and in a container none is read. */
+    /** JF-1746, JF-1747: a package mirror the operator set on their machine still counts, and in a container none is read. */
     @Test
-    void uvReadsNoUserSettingsInAContainerAndTheOperatorsOnAMachine() {
-        assertEquals(Map.of("UV_NO_CONFIG", "1"), UvProbe.settings(true));
+    void uvAndItsGitReadNoUserSettingsInAContainerAndTheOperatorsOnAMachine() {
+        assertEquals(Map.of("UV_NO_CONFIG", "1", "GIT_CONFIG_GLOBAL", "/dev/null"), UvProbe.settings(true));
         assertEquals(Map.of(), UvProbe.settings(false));
         assertEquals(UvProbe.settings(UpgradeService.isContainer()), UvProbe.settings());
     }

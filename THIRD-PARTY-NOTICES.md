@@ -747,16 +747,16 @@ They were read from the packages' macOS arm64 and Linux x86_64 wheels.
 
 ## Docker image packages (not in the release bundle)
 
-The Docker image, ghcr.io/tsukhani/jclaw:v1.0.36 (Ubuntu 26.04.1 LTS), carries these packages: its Ubuntu base system, the packages
+The Docker image, built from this repository's Dockerfile on 2026-12-30 (Ubuntu 26.04.1 LTS), carries these packages: its Ubuntu base system, the packages
 its build names to apt or copies in from another image, and what apt installs with them. They are on a Docker install
 only, never on a bundle install, and the image holds each one's copyright or license files under `/usr/share/doc`.
 
 | Package | Version | License | In the image as | Source |
 |---|---|---|---|---|
 | adduser | 3.153ubuntu1 | GPL-2.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/adduser |
-| apt | 3.2.1ubuntu0.1 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/apt |
+| apt | 3.2.0 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/apt |
 | at-spi2-common | 2.60.4-0ubuntu0.1 | LGPL-2.0-or-later | dependency of libatk-bridge2.0-0t64, libatk1.0-0t64 | https://launchpad.net/ubuntu/+source/at-spi2-core |
-| base-files | 14ubuntu6.3 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/base-files |
+| base-files | 14ubuntu6.2 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/base-files |
 | base-passwd | 3.6.8 | GPL-2.0-only | Ubuntu base system | https://launchpad.net/ubuntu/+source/base-passwd |
 | bash | 5.3-2ubuntu1 | GPL-3.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/bash |
 | bsdutils | 1:2.41.3-3ubuntu2.2 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/util-linux |
@@ -764,12 +764,12 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | ca-certificates | 20261130ubuntu0.26.04.1 | GPL-2.0-or-later | named by the image's build | https://launchpad.net/ubuntu/+source/ca-certificates |
 | coreutils | 9.5-1ubuntu2+0.0.0~ubuntu25 | GPL-3.0-only | Ubuntu base system | https://launchpad.net/ubuntu/+source/coreutils-from |
 | coreutils-from-uutils | 0.0.0~ubuntu25 | GPL-3.0-only | Ubuntu base system | https://launchpad.net/ubuntu/+source/coreutils-from |
-| curl | 8.18.0-1ubuntu2.8 | curl | named by the image's build | https://launchpad.net/ubuntu/+source/curl |
+| curl | 8.18.0-1ubuntu2.9 | curl | named by the image's build | https://launchpad.net/ubuntu/+source/curl |
 | dash | 0.5.12-12ubuntu3 | BSD-3-Clause | Ubuntu base system | https://launchpad.net/ubuntu/+source/dash |
 | debconf | 1.5.92 | BSD-2-Clause | Ubuntu base system | https://launchpad.net/ubuntu/+source/debconf |
 | debianutils | 5.23.2build1 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/debianutils |
 | diffutils | 1:3.12-1ubuntu0.1 | GPL-3.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/diffutils |
-| dirmngr | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/gnupg2 |
+| dirmngr | 2.4.8-4ubuntu3.2 | GPL-3.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/gnupg2 |
 | dpkg | 1.23.7ubuntu1 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/dpkg |
 | e2fsprogs | 1.47.2-3ubuntu4 | GPL-2.0-only | Ubuntu base system | https://launchpad.net/ubuntu/+source/e2fsprogs |
 | ffmpeg | 7:8.0.1-3ubuntu2 | GPL-2.0-or-later | named by the image's build | https://launchpad.net/ubuntu/+source/ffmpeg |
@@ -778,15 +778,17 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | fontconfig-config | 2.17.1-3ubuntu1 | HPND-sell-variant | dependency of ffmpeg, libcairo2, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless | https://launchpad.net/ubuntu/+source/fontconfig |
 | fonts-dejavu-core | 2.37-8build1 | bitstream-vera | dependency of ffmpeg, libcairo2, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless | https://launchpad.net/ubuntu/+source/fonts-dejavu |
 | fonts-dejavu-mono | 2.37-8build1 | bitstream-vera | dependency of ffmpeg, libcairo2, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless | https://launchpad.net/ubuntu/+source/fonts-dejavu |
-| gcc-16-base | 16-20260322-1ubuntu1 | GPL-3.0-or-later WITH GCC-exception-3.1 | Ubuntu base system | https://launchpad.net/ubuntu/+source/gcc-16 |
+| gcc-16-base | 16-20260322-1ubuntu1.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | Ubuntu base system | https://launchpad.net/ubuntu/+source/gcc-16 |
+| git | 1:2.53.0-1ubuntu1.2 | GPL-2.0-only | named by the image's build | https://launchpad.net/ubuntu/+source/git |
+| git-man | 1:2.53.0-1ubuntu1.2 | GPL-2.0-only | dependency of git | https://launchpad.net/ubuntu/+source/git |
 | glycin-loaders | 2.1.5+ds-0ubuntu0.2 | LGPL-2.1-or-later OR MPL-2.0 | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/glycin |
 | glycin-thumbnailers | 2.1.5+ds-0ubuntu0.2 | LGPL-2.1-or-later OR MPL-2.0 | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/glycin |
 | gnu-coreutils | 9.7-3ubuntu2.1 | GPL-3.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/coreutils |
-| gnupg | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | named by the image's build | https://launchpad.net/ubuntu/+source/gnupg2 |
-| gpg | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/gnupg2 |
-| gpg-agent | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/gnupg2 |
-| gpgconf | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/gnupg2 |
-| gpgsm | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/gnupg2 |
+| gnupg | 2.4.8-4ubuntu3.2 | GPL-3.0-or-later | named by the image's build | https://launchpad.net/ubuntu/+source/gnupg2 |
+| gpg | 2.4.8-4ubuntu3.2 | GPL-3.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/gnupg2 |
+| gpg-agent | 2.4.8-4ubuntu3.2 | GPL-3.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/gnupg2 |
+| gpgconf | 2.4.8-4ubuntu3.2 | GPL-3.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/gnupg2 |
+| gpgsm | 2.4.8-4ubuntu3.2 | GPL-3.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/gnupg2 |
 | gpgv | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/gnupg2 |
 | grep | 3.12-1 | GPL-3.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/grep |
 | gzip | 1.14-1~exp2ubuntu1.1 | GPL-3.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/gzip |
@@ -796,23 +798,23 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | libacl1 | 2.3.2-2 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/acl |
 | libaom3 | 3.13.1-2ubuntu0.1 | BSD-2-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/aom |
 | libapparmor1 | 5.0.2-0ubuntu1~26.04.1 | GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/apparmor |
-| libapt-pkg7.0 | 3.2.1ubuntu0.1 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/apt |
-| libarchive13t64 | 3.8.5-1ubuntu2.3 | BSD-2-Clause | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/libarchive |
-| libasound2-data | 1.2.15.3-1ubuntu1.2 | LGPL-2.1-or-later | dependency of ffmpeg, libasound2t64 | https://launchpad.net/ubuntu/+source/alsa-lib |
-| libasound2t64 | 1.2.15.3-1ubuntu1.2 | LGPL-2.1-or-later | named by the image's build | https://launchpad.net/ubuntu/+source/alsa-lib |
+| libapt-pkg7.0 | 3.2.0 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/apt |
+| libarchive13t64 | 3.8.5-1ubuntu2.4 | BSD-2-Clause | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/libarchive |
+| libasound2-data | 1.2.15.3-1ubuntu1.3 | LGPL-2.1-or-later | dependency of ffmpeg, libasound2t64 | https://launchpad.net/ubuntu/+source/alsa-lib |
+| libasound2t64 | 1.2.15.3-1ubuntu1.3 | LGPL-2.1-or-later | named by the image's build | https://launchpad.net/ubuntu/+source/alsa-lib |
 | libass9 | 1:0.17.4-2 | ISC | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libass |
 | libassuan9 | 3.0.2-2build1 | LGPL-2.1-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/libassuan |
 | libasyncns0 | 0.8-7 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libasyncns |
 | libatk-bridge2.0-0t64 | 2.60.4-0ubuntu0.1 | LGPL-2.0-or-later | named by the image's build | https://launchpad.net/ubuntu/+source/at-spi2-core |
 | libatk1.0-0t64 | 2.60.4-0ubuntu0.1 | LGPL-2.0-or-later | named by the image's build | https://launchpad.net/ubuntu/+source/at-spi2-core |
-| libatomic1 | 16-20260322-1ubuntu1 | GPL-3.0-or-later WITH GCC-exception-3.1 | dependency of ffmpeg, libatk-bridge2.0-0t64, libatk1.0-0t64, libatspi2.0-0t64, libglib2.0-0t64, libpango-1.0-0, tesseract-ocr | https://launchpad.net/ubuntu/+source/gcc-16 |
+| libatomic1 | 16-20260322-1ubuntu1.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | dependency of ffmpeg, libatk-bridge2.0-0t64, libatk1.0-0t64, libatspi2.0-0t64, libglib2.0-0t64, libpango-1.0-0, tesseract-ocr | https://launchpad.net/ubuntu/+source/gcc-16 |
 | libatspi2.0-0t64 | 2.60.4-0ubuntu0.1 | LGPL-2.0-or-later | named by the image's build | https://launchpad.net/ubuntu/+source/at-spi2-core |
 | libattr1 | 1:2.5.2-4ubuntu0.1 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/attr |
 | libaudit-common | 1:4.1.2-1ubuntu0.1 | GPL-2.0-only | Ubuntu base system | https://launchpad.net/ubuntu/+source/audit |
 | libaudit1 | 1:4.1.2-1ubuntu0.1 | GPL-2.0-only | Ubuntu base system | https://launchpad.net/ubuntu/+source/audit |
-| libavahi-client3 | 0.8-18ubuntu1.1 | LGPL-2.1-or-later | dependency of libcups2t64 | https://launchpad.net/ubuntu/+source/avahi |
-| libavahi-common-data | 0.8-18ubuntu1.1 | LGPL-2.1-or-later | dependency of libcups2t64 | https://launchpad.net/ubuntu/+source/avahi |
-| libavahi-common3 | 0.8-18ubuntu1.1 | LGPL-2.1-or-later | dependency of libcups2t64 | https://launchpad.net/ubuntu/+source/avahi |
+| libavahi-client3 | 0.8-18ubuntu1.1.26.04.1 | LGPL-2.1-or-later | dependency of libcups2t64 | https://launchpad.net/ubuntu/+source/avahi |
+| libavahi-common-data | 0.8-18ubuntu1.1.26.04.1 | LGPL-2.1-or-later | dependency of libcups2t64 | https://launchpad.net/ubuntu/+source/avahi |
+| libavahi-common3 | 0.8-18ubuntu1.1.26.04.1 | LGPL-2.1-or-later | dependency of libcups2t64 | https://launchpad.net/ubuntu/+source/avahi |
 | libavc1394-0 | 0.5.4-5build4 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libavc1394 |
 | libavcodec62 | 7:8.0.1-3ubuntu2 | GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/ffmpeg |
 | libavdevice62 | 7:8.0.1-3ubuntu2 | GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/ffmpeg |
@@ -821,13 +823,13 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | libavutil60 | 7:8.0.1-3ubuntu2 | GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/ffmpeg |
 | libblkid1 | 2.41.3-3ubuntu2.2 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/util-linux |
 | libbluray3 | 1:1.4.1-1 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libbluray |
-| libbrotli1 | 1.2.0-3ubuntu0.1 | MIT | dependency of curl, ffmpeg, libcairo2, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless | https://launchpad.net/ubuntu/+source/brotli |
+| libbrotli1 | 1.2.0-3ubuntu0.1 | MIT | dependency of curl, ffmpeg, git, libcairo2, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless | https://launchpad.net/ubuntu/+source/brotli |
 | libbs2b0 | 3.1.0+dfsg-8build1 | MIT | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libbs2b |
 | libbsd0 | 0.12.2-2build2 | BSD-3-Clause | Ubuntu base system | https://launchpad.net/ubuntu/+source/libbsd |
 | libbz2-1.0 | 1.0.8-6ubuntu0.1 | BSD-variant | Ubuntu base system | https://launchpad.net/ubuntu/+source/bzip2 |
-| libc-bin | 2.43-2ubuntu2.7 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/glibc |
-| libc-gconv-modules-extra | 2.43-2ubuntu2.7 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/glibc |
-| libc6 | 2.43-2ubuntu2.7 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/glibc |
+| libc-bin | 2.43-2ubuntu2.4 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/glibc |
+| libc-gconv-modules-extra | 2.43-2ubuntu2.4 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/glibc |
+| libc6 | 2.43-2ubuntu2.4 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/glibc |
 | libcairo-gobject2 | 1.18.4-3 | LGPL-2.1-only OR MPL-1.1 | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/cairo |
 | libcairo2 | 1.18.4-3 | LGPL-2.1-only OR MPL-1.1 | named by the image's build | https://launchpad.net/ubuntu/+source/cairo |
 | libcap-ng0 | 0.8.5-4build5 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/libcap-ng |
@@ -840,12 +842,13 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | libcodec2-1.2 | 1.2.0-4 | LGPL-2.1-only | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/codec2 |
 | libcom-err2 | 1.47.2-3ubuntu4 | GPL-2.0-only | Ubuntu base system | https://launchpad.net/ubuntu/+source/e2fsprogs |
 | libcrypt1 | 1:4.5.1-1 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/libxcrypt |
-| libcups2t64 | 2.4.16-1ubuntu1.3 | Apache-2.0-with-GPL2-LGPL2-Exception | named by the image's build | https://launchpad.net/ubuntu/+source/cups |
-| libcurl4t64 | 8.18.0-1ubuntu2.8 | curl | dependency of curl, tesseract-ocr | https://launchpad.net/ubuntu/+source/curl |
+| libcups2t64 | 2.4.16-1ubuntu1.6 | Apache-2.0-with-GPL2-LGPL2-Exception | named by the image's build | https://launchpad.net/ubuntu/+source/cups |
+| libcurl3t64-gnutls | 8.18.0-1ubuntu2.9 | curl | dependency of git | https://launchpad.net/ubuntu/+source/curl |
+| libcurl4t64 | 8.18.0-1ubuntu2.9 | curl | dependency of curl, tesseract-ocr | https://launchpad.net/ubuntu/+source/curl |
 | libdatrie1 | 0.2.14-1 | LGPL-2.1-or-later | dependency of ffmpeg, libpango-1.0-0, tesseract-ocr | https://launchpad.net/ubuntu/+source/libdatrie |
 | libdav1d7 | 1.5.3-1 | BSD-2-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/dav1d |
 | libdb5.3t64 | 5.3.28+dfsg2-10ubuntu1 | Sleepycat AND BSD-3-Clause | Ubuntu base system | https://launchpad.net/ubuntu/+source/db5.3 |
-| libdbus-1-3 | 1.16.2-2ubuntu4 | (GPL-2.0-or-later OR AFL-2.1) AND MIT AND Tcl-BSDish | named by the image's build | https://launchpad.net/ubuntu/+source/dbus |
+| libdbus-1-3 | 1.16.2-2ubuntu4.1 | (GPL-2.0-or-later OR AFL-2.1) AND MIT AND Tcl-BSDish | named by the image's build | https://launchpad.net/ubuntu/+source/dbus |
 | libdc1394-25 | 2.2.6-6 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libdc1394 |
 | libdebconfclient0 | 0.280ubuntu1 | BSD-2-Clause | Ubuntu base system | https://launchpad.net/ubuntu/+source/cdebconf |
 | libdecor-0-0 | 0.2.5-1 | MIT | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libdecor-0 |
@@ -858,9 +861,10 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | libdvdread8t64 | 7.0.1-1 | GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libdvdread |
 | libedit2 | 3.1-20251016-1 | BSD-3-Clause | dependency of ffmpeg, libgbm1 | https://launchpad.net/ubuntu/+source/libedit |
 | libelf1t64 | 0.194-4 | GPL-3.0-or-later | dependency of ffmpeg, libgbm1 | https://launchpad.net/ubuntu/+source/elfutils |
-| libexpat1 | 2.7.4-1ubuntu0.4 | MIT | dependency of ffmpeg, libcairo2, libgbm1, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless | https://launchpad.net/ubuntu/+source/expat |
+| liberror-perl | 0.17030-1ubuntu0.26.04.1 | Artistic OR GPL-1.0-or-later | dependency of git | https://launchpad.net/ubuntu/+source/liberror-perl |
+| libexpat1 | 2.7.4-1ubuntu0.6 | MIT | dependency of ffmpeg, git, libcairo2, libgbm1, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless | https://launchpad.net/ubuntu/+source/expat |
 | libext2fs2t64 | 1.47.2-3ubuntu4 | GPL-2.0-only | Ubuntu base system | https://launchpad.net/ubuntu/+source/e2fsprogs |
-| libffi8 | 3.5.2-4 | MIT | dependency of curl, ffmpeg, gnupg, libatk-bridge2.0-0t64, libatk1.0-0t64, libatspi2.0-0t64, libcups2t64, libgbm1, libglib2.0-0t64, libpango-1.0-0, libwayland-client0, tesseract-ocr | https://launchpad.net/ubuntu/+source/libffi |
+| libffi8 | 3.5.2-4 | MIT | dependency of curl, ffmpeg, git, gnupg, libatk-bridge2.0-0t64, libatk1.0-0t64, libatspi2.0-0t64, libcups2t64, libgbm1, libglib2.0-0t64, libpango-1.0-0, libwayland-client0, tesseract-ocr | https://launchpad.net/ubuntu/+source/libffi |
 | libfftw3-double3 | 3.3.10-2fakesync1build3 | GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/fftw3 |
 | libflac14 | 1.5.0+ds-5 | GPL-2.0-or-later OR LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/flac |
 | libflite1 | 2.2-7build1 | LicenseRef-Flite | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/flite |
@@ -868,8 +872,10 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | libfreetype6 | 2.14.2+dfsg-1ubuntu0.2 | FTL | dependency of ffmpeg, libcairo2, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless | https://launchpad.net/ubuntu/+source/freetype |
 | libfribidi0 | 1.0.16-5 | LGPL-2.1-or-later | dependency of ffmpeg, libpango-1.0-0, tesseract-ocr | https://launchpad.net/ubuntu/+source/fribidi |
 | libgbm1 | 26.2.4-1ubuntu1~26.04.1 | MIT | named by the image's build | https://launchpad.net/ubuntu/+source/mesa |
-| libgcc-s1 | 16-20260322-1ubuntu1 | GPL-3.0-or-later WITH GCC-exception-3.1 | Ubuntu base system | https://launchpad.net/ubuntu/+source/gcc-16 |
+| libgcc-s1 | 16-20260322-1ubuntu1.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | Ubuntu base system | https://launchpad.net/ubuntu/+source/gcc-16 |
 | libgcrypt20 | 1.12.0-2ubuntu1.1 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/libgcrypt20 |
+| libgdbm-compat4t64 | 1.26-1build1 | GPL-3.0-or-later | dependency of git | https://launchpad.net/ubuntu/+source/gdbm |
+| libgdbm6t64 | 1.26-1build1 | GPL-3.0-or-later | dependency of git | https://launchpad.net/ubuntu/+source/gdbm |
 | libgdk-pixbuf-2.0-0 | 2.44.5+dfsg-4ubuntu1 | LGPL-2.0-or-later AND LGPL-2.1-or-later AND CC0-1.0 | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/gdk-pixbuf |
 | libgdk-pixbuf2.0-common | 2.44.5+dfsg-4ubuntu1 | LGPL-2.0-or-later AND LGPL-2.1-or-later AND CC0-1.0 | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/gdk-pixbuf |
 | libgif7 | 5.2.2-1ubuntu3.2 | MIT | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/giflib |
@@ -877,39 +883,39 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | libglycin-2-0 | 2.1.5+ds-0ubuntu0.2 | LGPL-2.1-or-later OR MPL-2.0 | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/glycin |
 | libgme0 | 0.6.4-1 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/game-music-emu |
 | libgmp10 | 2:6.3.0+dfsg-5ubuntu2 | GPL-2.0-or-later OR LGPL-3.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/gmp |
-| libgnutls30t64 | 3.8.12-2ubuntu1.1 | LGPL-2.1-or-later | dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/gnutls28 |
-| libgomp1 | 16-20260322-1ubuntu1 | GPL-3.0-or-later WITH GCC-exception-3.1 | dependency of ffmpeg, tesseract-ocr | https://launchpad.net/ubuntu/+source/gcc-16 |
+| libgnutls30t64 | 3.8.12-2ubuntu1.1 | LGPL-2.1-or-later | dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/gnutls28 |
+| libgomp1 | 16-20260322-1ubuntu1.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | dependency of ffmpeg, tesseract-ocr | https://launchpad.net/ubuntu/+source/gcc-16 |
 | libgpg-error0 | 1.58-2 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/libgpg-error |
 | libgraphite2-3 | 1.3.14-11ubuntu1.1 | LGPL-2.1-or-later OR MPL-1.1 OR GPL-2.0-or-later | dependency of ffmpeg, libpango-1.0-0, tesseract-ocr | https://launchpad.net/ubuntu/+source/graphite2 |
 | libgsm1 | 1.0.23-2 | TU-Berlin-2.0 | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libgsm |
-| libgssapi-krb5-2 | 1.22.1-2ubuntu4.3 | BSD-2-Clause | dependency of curl, ffmpeg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/krb5 |
+| libgssapi-krb5-2 | 1.22.1-2ubuntu4.4 | BSD-2-Clause | dependency of curl, ffmpeg, git, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/krb5 |
 | libharfbuzz0b | 12.3.2-2 | MIT | dependency of ffmpeg, libpango-1.0-0, tesseract-ocr | https://launchpad.net/ubuntu/+source/harfbuzz |
-| libheif-plugin-aomdec | 1.21.2-3ubuntu0.7 | LGPL-3.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libheif |
-| libheif1 | 1.21.2-3ubuntu0.7 | LGPL-3.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libheif |
-| libhogweed6t64 | 3.10.2-1 | LGPL-3.0-or-later OR GPL-2.0-or-later | dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/nettle |
+| libheif-plugin-aomdec | 1.21.2-3ubuntu0.8 | LGPL-3.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libheif |
+| libheif1 | 1.21.2-3ubuntu0.8 | LGPL-3.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libheif |
+| libhogweed6t64 | 3.10.2-1 | LGPL-3.0-or-later OR GPL-2.0-or-later | dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/nettle |
 | libhwy1t64 | 1.3.0-2 | Apache-2.0 | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/highway |
-| libicu78 | 78.2-2ubuntu1 | MIT | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/icu |
-| libidn2-0 | 2.3.8-4build1 | GPL-3.0-or-later | dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/libidn2 |
+| libicu78 | 78.2-2ubuntu1.1 | MIT | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/icu |
+| libidn2-0 | 2.3.8-4build1 | GPL-3.0-or-later | dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/libidn2 |
 | libiec61883-0 | 1.2.0-8 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libiec61883 |
 | libjack-jackd2-0 | 1.9.22~dfsg-5build1 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/jackd2 |
 | libjbig0 | 2.1-6.1ubuntu3 | GPL-2.0-or-later | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/jbigkit |
 | libjpeg-turbo8 | 2.1.5-4ubuntu4 | BSD-BY-LC-NE | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/libjpeg-turbo |
 | libjpeg8 | 8c-2ubuntu12 | LGPL-2.0-or-later | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/libjpeg8-empty |
-| libjxl0.11 | 0.11.1-6ubuntu4.3 | BSD-3-clause-Google | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/jpeg-xl |
-| libk5crypto3 | 1.22.1-2ubuntu4.3 | BSD-2-Clause | dependency of curl, ffmpeg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/krb5 |
-| libkeyutils1 | 1.6.3-6ubuntu3 | GPL-2.0-or-later | dependency of curl, ffmpeg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/keyutils |
-| libkrb5-3 | 1.22.1-2ubuntu4.3 | BSD-2-Clause | dependency of curl, ffmpeg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/krb5 |
-| libkrb5support0 | 1.22.1-2ubuntu4.3 | BSD-2-Clause | dependency of curl, ffmpeg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/krb5 |
+| libjxl0.11 | 0.11.1-6ubuntu4.5 | BSD-3-clause-Google | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/jpeg-xl |
+| libk5crypto3 | 1.22.1-2ubuntu4.4 | BSD-2-Clause | dependency of curl, ffmpeg, git, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/krb5 |
+| libkeyutils1 | 1.6.3-6ubuntu3 | GPL-2.0-or-later | dependency of curl, ffmpeg, git, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/keyutils |
+| libkrb5-3 | 1.22.1-2ubuntu4.4 | BSD-2-Clause | dependency of curl, ffmpeg, git, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/krb5 |
+| libkrb5support0 | 1.22.1-2ubuntu4.4 | BSD-2-Clause | dependency of curl, ffmpeg, git, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/krb5 |
 | libksba8 | 1.6.7-2build1 | LGPL-3.0-or-later OR GPL-2.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/libksba |
 | liblcms2-2 | 2.17-1ubuntu0.2 | MIT | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/lcms2 |
-| libldap-common | 2.6.10+dfsg-1ubuntu5 | OpenLDAP-2.8 | dependency of curl, gnupg, tesseract-ocr | https://launchpad.net/ubuntu/+source/openldap |
-| libldap2 | 2.6.10+dfsg-1ubuntu5 | OpenLDAP-2.8 | dependency of curl, gnupg, tesseract-ocr | https://launchpad.net/ubuntu/+source/openldap |
+| libldap-common | 2.6.13+dfsg-0ubuntu0.26.04.1 | OpenLDAP-2.8 | dependency of curl, git, gnupg, tesseract-ocr | https://launchpad.net/ubuntu/+source/openldap |
+| libldap2 | 2.6.13+dfsg-0ubuntu0.26.04.1 | OpenLDAP-2.8 | dependency of curl, git, gnupg, tesseract-ocr | https://launchpad.net/ubuntu/+source/openldap |
 | libleptonica6 | 1.86.0-1 | BSD-2-Clause | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/leptonlib |
 | liblerc4 | 4.0.0+ds-5ubuntu2 | Apache-2.0 | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/lerc |
 | liblilv-0-0 | 0.26.2-1 | ISC | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/lilv |
 | libllvm22 | 1:22.1.2-1ubuntu1 | APACHE-2-LLVM-EXCEPTIONS | dependency of ffmpeg, libgbm1 | https://launchpad.net/ubuntu/+source/llvm-toolchain-22 |
 | liblz4-1 | 1.10.0-8 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/lz4 |
-| liblzma5 | 5.8.3-1ubuntu0.1 | 0BSD | Ubuntu base system | https://launchpad.net/ubuntu/+source/xz-utils |
+| liblzma5 | 5.8.3-1 | 0BSD | Ubuntu base system | https://launchpad.net/ubuntu/+source/xz-utils |
 | libmbedcrypto16 | 3.6.5-0.1ubuntu2 | Apache-2.0 OR GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/mbedtls |
 | libmd0 | 1.1.0-2build4 | BSD-3-Clause | Ubuntu base system | https://launchpad.net/ubuntu/+source/libmd |
 | libmount1 | 2.41.3-3ubuntu2.2 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/util-linux |
@@ -917,8 +923,8 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | libmpg123-0t64 | 1.33.3-2 | LGPL-2.1-only | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/mpg123 |
 | libmysofa1 | 1.3.3+dfsg-1ubuntu2 | BSD-3-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libmysofa |
 | libncursesw6 | 6.6+20251231-1 | MIT/X11 | Ubuntu base system | https://launchpad.net/ubuntu/+source/ncurses |
-| libnettle8t64 | 3.10.2-1 | LGPL-3.0-or-later OR GPL-2.0-or-later | dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/nettle |
-| libnghttp2-14 | 1.68.0-2ubuntu0.3 | MIT | dependency of curl, tesseract-ocr | https://launchpad.net/ubuntu/+source/nghttp2 |
+| libnettle8t64 | 3.10.2-1 | LGPL-3.0-or-later OR GPL-2.0-or-later | dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/nettle |
+| libnghttp2-14 | 1.68.0-2ubuntu0.3 | MIT | dependency of curl, git, tesseract-ocr | https://launchpad.net/ubuntu/+source/nghttp2 |
 | libnorm1t64 | 1.5.9+dfsg-4 | NRL-2-clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/norm |
 | libnpth0t64 | 1.8-3build1 | LGPL-2.1-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/npth |
 | libnspr4 | 2:4.38.2-1ubuntu1 | MPL-2.0 | named by the image's build | https://launchpad.net/ubuntu/+source/nspr |
@@ -927,25 +933,26 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | libogg0 | 1.3.6-2 | BSD-3-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libogg |
 | libopenal-data | 1:1.25.1-2 | LGPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/openal-soft |
 | libopenal1 | 1:1.25.1-2 | LGPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/openal-soft |
-| libopenjp2-7 | 2.5.4-1ubuntu0.1 | BSD-2 | dependency of ffmpeg, tesseract-ocr | https://launchpad.net/ubuntu/+source/openjpeg2 |
+| libopenjp2-7 | 2.5.4-1ubuntu0.2 | BSD-2 | dependency of ffmpeg, tesseract-ocr | https://launchpad.net/ubuntu/+source/openjpeg2 |
 | libopenmpt0t64 | 0.8.4-1 | BSD-3-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libopenmpt |
 | libopus0 | 1.6.1-1 | BSD-3-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/opus |
-| libp11-kit0 | 0.26.2-2 | BSD-3-Clause | dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/p11-kit |
+| libp11-kit0 | 0.26.2-2 | BSD-3-Clause | dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/p11-kit |
 | libpam-modules | 1.7.0-5ubuntu3.2 | BSD-3-Clause OR GPL | Ubuntu base system | https://launchpad.net/ubuntu/+source/pam |
 | libpam-modules-bin | 1.7.0-5ubuntu3.2 | BSD-3-Clause OR GPL | Ubuntu base system | https://launchpad.net/ubuntu/+source/pam |
 | libpam-runtime | 1.7.0-5ubuntu3.2 | BSD-3-Clause OR GPL | Ubuntu base system | https://launchpad.net/ubuntu/+source/pam |
 | libpam0g | 1.7.0-5ubuntu3.2 | BSD-3-Clause OR GPL | Ubuntu base system | https://launchpad.net/ubuntu/+source/pam |
-| libpango-1.0-0 | 1.57.0-1 | LGPL-2.0-or-later AND LGPL-2.1-or-later | named by the image's build | https://launchpad.net/ubuntu/+source/pango1.0 |
-| libpangocairo-1.0-0 | 1.57.0-1 | LGPL-2.0-or-later AND LGPL-2.1-or-later | dependency of ffmpeg, tesseract-ocr | https://launchpad.net/ubuntu/+source/pango1.0 |
-| libpangoft2-1.0-0 | 1.57.0-1 | LGPL-2.0-or-later AND LGPL-2.1-or-later | dependency of ffmpeg, tesseract-ocr | https://launchpad.net/ubuntu/+source/pango1.0 |
+| libpango-1.0-0 | 1.57.0-1ubuntu0.1 | LGPL-2.0-or-later AND LGPL-2.1-or-later | named by the image's build | https://launchpad.net/ubuntu/+source/pango1.0 |
+| libpangocairo-1.0-0 | 1.57.0-1ubuntu0.1 | LGPL-2.0-or-later AND LGPL-2.1-or-later | dependency of ffmpeg, tesseract-ocr | https://launchpad.net/ubuntu/+source/pango1.0 |
+| libpangoft2-1.0-0 | 1.57.0-1ubuntu0.1 | LGPL-2.0-or-later AND LGPL-2.1-or-later | dependency of ffmpeg, tesseract-ocr | https://launchpad.net/ubuntu/+source/pango1.0 |
 | libpciaccess0 | 0.18.1-1ubuntu4.1 | MIT | dependency of ffmpeg, libgbm1; linux/amd64 only | https://launchpad.net/ubuntu/+source/libpciaccess |
-| libpcre2-8-0 | 10.46-1ubuntu0.1 | BSD-3-clause-Cambridge with BINARY LIBRARY-LIKE PACKAGES exception | Ubuntu base system | https://launchpad.net/ubuntu/+source/pcre2 |
+| libpcre2-8-0 | 10.46-1build1 | BSD-3-clause-Cambridge with BINARY LIBRARY-LIKE PACKAGES exception | Ubuntu base system | https://launchpad.net/ubuntu/+source/pcre2 |
+| libperl5.40 | 5.40.1-7ubuntu0.7 | GPL-1.0-or-later OR Artistic | dependency of git | https://launchpad.net/ubuntu/+source/perl |
 | libpgm-5.3-0t64 | 5.3.128~dfsg-2.1build2 | LGPL-2.1-only | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libpgm |
 | libpixman-1-0 | 0.46.4-1 | MIT | dependency of ffmpeg, libcairo2, tesseract-ocr | https://launchpad.net/ubuntu/+source/pixman |
 | libplacebo360 | 7.360.0-3 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libplacebo |
 | libpng16-16t64 | 1.6.57-1ubuntu0.1 | libpng | dependency of ffmpeg, libcairo2, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless | https://launchpad.net/ubuntu/+source/libpng1.6 |
 | libproc2-0 | 2:4.0.4-9ubuntu1 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/procps |
-| libpsl5t64 | 0.21.2-1.1build2 | MIT | dependency of curl, tesseract-ocr | https://launchpad.net/ubuntu/+source/libpsl |
+| libpsl5t64 | 0.21.2-1.1build2 | MIT | dependency of curl, git, tesseract-ocr | https://launchpad.net/ubuntu/+source/libpsl |
 | libpulse0 | 1:17.0+dfsg1-2ubuntu4 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/pulseaudio |
 | librabbitmq4 | 0.15.0-1ubuntu0.26.04.2 | MIT | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/librabbitmq |
 | librav1e0.8 | 0.8.1-7 | BSD-2-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/rust-rav1e |
@@ -953,11 +960,11 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | libreadline8t64 | 8.3-4 | GPL-3.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/readline |
 | librist4 | 0.2.11+dfsg-1build1 | BSD-2-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/librist |
 | librsvg2-2 | 2.61.3+dfsg-3ubuntu0.1 | LGPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/librsvg |
-| librtmp1 | 2.4+20151223.gitfa8646d.1-3 | GPL-2.0-or-later | dependency of curl, tesseract-ocr | https://launchpad.net/ubuntu/+source/rtmpdump |
+| librtmp1 | 2.4+20151223.gitfa8646d.1-3 | GPL-2.0-or-later | dependency of curl, git, tesseract-ocr | https://launchpad.net/ubuntu/+source/rtmpdump |
 | librubberband3 | 4.0.0+dfsg-2ubuntu1 | GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/rubberband |
 | libsamplerate0 | 0.2.2-4build2 | BSD-2-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libsamplerate |
-| libsasl2-2 | 2.1.28+dfsg1-9ubuntu3.1 | BSD-3-Clause-Attribution | dependency of curl, gnupg, tesseract-ocr | https://launchpad.net/ubuntu/+source/cyrus-sasl2 |
-| libsasl2-modules-db | 2.1.28+dfsg1-9ubuntu3.1 | BSD-3-Clause-Attribution | dependency of curl, gnupg, tesseract-ocr | https://launchpad.net/ubuntu/+source/cyrus-sasl2 |
+| libsasl2-2 | 2.1.28+dfsg1-9ubuntu3.1 | BSD-3-Clause-Attribution | dependency of curl, git, gnupg, tesseract-ocr | https://launchpad.net/ubuntu/+source/cyrus-sasl2 |
+| libsasl2-modules-db | 2.1.28+dfsg1-9ubuntu3.1 | BSD-3-Clause-Attribution | dependency of curl, git, gnupg, tesseract-ocr | https://launchpad.net/ubuntu/+source/cyrus-sasl2 |
 | libsdl2-2.0-0 | 2.32.10+dfsg-6 | zlib/libpng AND zlib-libpng-like-permissive | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libsdl2 |
 | libsdl2-classic | 2.32.10+dfsg-6 | zlib/libpng AND zlib-libpng-like-permissive | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libsdl2 |
 | libseccomp2 | 2.6.0-2ubuntu5 | LGPL-2.1-only | Ubuntu base system | https://launchpad.net/ubuntu/+source/libseccomp |
@@ -972,41 +979,41 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | libshine3 | 3.1.1-3build1 | LGPL-2.0-only | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/shine |
 | libsmartcols1 | 2.41.3-3ubuntu2.2 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/util-linux |
 | libsnappy1v5 | 1.2.2-2 | BSD-3-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/snappy |
-| libsndfile1 | 1.2.2-4ubuntu0.26.04.1 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libsndfile |
+| libsndfile1 | 1.2.2-4ubuntu0.26.04.2 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libsndfile |
 | libsodium23 | 1.0.18-2 | ISC | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libsodium |
 | libsord-0-0 | 0.16.20-1 | ISC | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/sord |
 | libsoxr0 | 0.1.3-4.1 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libsoxr |
 | libspeex1 | 1.2.1-3ubuntu0.26.04.1 | BSD-3-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/speex |
-| libsqlite3-0 | 3.46.1-9ubuntu0.5 | LicenseRef-Public-Domain | dependency of gnupg, libnss3 | https://launchpad.net/ubuntu/+source/sqlite3 |
+| libsqlite3-0 | 3.46.1-9ubuntu0.7 | LicenseRef-Public-Domain | dependency of gnupg, libnss3 | https://launchpad.net/ubuntu/+source/sqlite3 |
 | libsratom-0-0 | 0.6.20-1 | ISC | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/sratom |
 | libsrt1.5-gnutls | 1.5.4-3 | MPL-2.0 | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/srt |
 | libss2 | 1.47.2-3ubuntu4 | GPL-2.0-only | Ubuntu base system | https://launchpad.net/ubuntu/+source/e2fsprogs |
 | libssh-4 | 0.11.3-1ubuntu2.1 | LGPL-2.1+~OpenSSL | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libssh |
-| libssh2-1t64 | 1.11.1-1ubuntu0.26.04.4 | BSD3 | dependency of curl, tesseract-ocr | https://launchpad.net/ubuntu/+source/libssh2 |
-| libssl3t64 | 3.5.5-1ubuntu3.7 | Apache-2.0 | Ubuntu base system | https://launchpad.net/ubuntu/+source/openssl |
-| libstdc++6 | 16-20260322-1ubuntu1 | GPL-3.0-or-later WITH GCC-exception-3.1 | Ubuntu base system | https://launchpad.net/ubuntu/+source/gcc-16 |
+| libssh2-1t64 | 1.11.1-1ubuntu0.26.04.4 | BSD3 | dependency of curl, git, tesseract-ocr | https://launchpad.net/ubuntu/+source/libssh2 |
+| libssl3t64 | 3.5.5-1ubuntu3.8 | Apache-2.0 | Ubuntu base system | https://launchpad.net/ubuntu/+source/openssl |
+| libstdc++6 | 16-20260322-1ubuntu1.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | Ubuntu base system | https://launchpad.net/ubuntu/+source/gcc-16 |
 | libsvtav1enc2 | 2.3.0+dfsg-1build1 | BSD-3-Clause-Clear | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/svt-av1 |
 | libswresample6 | 7:8.0.1-3ubuntu2 | GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/ffmpeg |
 | libswscale9 | 7:8.0.1-3ubuntu2 | GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/ffmpeg |
-| libsystemd0 | 259.9-0ubuntu0.1 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/systemd |
-| libtasn1-6 | 4.21.0-2 | LGPL-2.1-or-later | dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/libtasn1-6 |
+| libsystemd0 | 259.5-0ubuntu3.4 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/systemd |
+| libtasn1-6 | 4.21.0-2 | LGPL-2.1-or-later | dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/libtasn1-6 |
 | libtesseract5 | 5.5.0-1build1 | Apache-2.0 | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/tesseract |
 | libthai-data | 0.1.30-1 | LGPL-2.1-or-later | dependency of ffmpeg, libpango-1.0-0, tesseract-ocr | https://launchpad.net/ubuntu/+source/libthai |
 | libthai0 | 0.1.30-1 | LGPL-2.1-or-later | dependency of ffmpeg, libpango-1.0-0, tesseract-ocr | https://launchpad.net/ubuntu/+source/libthai |
 | libtheoradec2 | 1.2.0+dfsg-6 | BSD-3-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libtheora |
 | libtheoraenc2 | 1.2.0+dfsg-6 | BSD-3-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libtheora |
-| libtiff6 | 4.7.0-3ubuntu5.1 | Hylafax | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/tiff |
+| libtiff6 | 4.7.0-3ubuntu5.2 | Hylafax | dependency of tesseract-ocr | https://launchpad.net/ubuntu/+source/tiff |
 | libtinfo6 | 6.6+20251231-1 | MIT/X11 | Ubuntu base system | https://launchpad.net/ubuntu/+source/ncurses |
 | libtwolame0 | 0.4.0-2build4 | LGPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/twolame |
-| libudev1 | 259.9-0ubuntu0.1 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/systemd |
+| libudev1 | 259.5-0ubuntu3.4 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/systemd |
 | libudfread3 | 1.2.0-2 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libudfread |
 | libunibreak6 | 6.1-3build1 | Zlib | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libunibreak |
-| libunistring5 | 1.3-2build1 | GPL-3.0-or-later | dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/libunistring |
+| libunistring5 | 1.3-2build1 | GPL-3.0-or-later | dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr | https://launchpad.net/ubuntu/+source/libunistring |
 | libusb-1.0-0 | 2:1.0.29-2build1 | LGPL-2.1-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libusb-1.0 |
 | libuuid1 | 2.41.3-3ubuntu2.2 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/util-linux |
-| libva-drm2 | 2.23.0-1ubuntu1 | MIT | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libva |
-| libva-x11-2 | 2.23.0-1ubuntu1 | MIT | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libva |
-| libva2 | 2.23.0-1ubuntu1 | MIT | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libva |
+| libva-drm2 | 2.23.0-1ubuntu1.1 | MIT | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libva |
+| libva-x11-2 | 2.23.0-1ubuntu1.1 | MIT | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libva |
+| libva2 | 2.23.0-1ubuntu1.1 | MIT | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libva |
 | libvdpau1 | 1.5-4 | MIT | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libvdpau |
 | libvidstab1.1 | 1.1.0-2.1 | GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libvidstab |
 | libvorbis0a | 1.3.7-3build2 | BSD-3-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/libvorbis |
@@ -1041,7 +1048,7 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | libxdmcp6 | 1:1.1.5-2 | OpenGroup-MIT | dependency of ffmpeg, libatk-bridge2.0-0t64, libatspi2.0-0t64, libcairo2, libgbm1, libx11-6, libxcb1, libxcomposite1, libxdamage1, libxext6, libxfixes3, libxrandr2, tesseract-ocr | https://launchpad.net/ubuntu/+source/libxdmcp |
 | libxext6 | 2:1.3.4-1build3 | HPND-sell-variant | named by the image's build | https://launchpad.net/ubuntu/+source/libxext |
 | libxfixes3 | 1:6.0.0-2build2 | HPND-sell-variant | named by the image's build | https://launchpad.net/ubuntu/+source/libxfixes |
-| libxi6 | 2:1.8.2-2ubuntu0.26.04.1 | HPND-sell-variant | dependency of ffmpeg, libatk-bridge2.0-0t64, libatspi2.0-0t64 | https://launchpad.net/ubuntu/+source/libxi |
+| libxi6 | 2:1.8.2-2ubuntu0.26.04.2 | HPND-sell-variant | dependency of ffmpeg, libatk-bridge2.0-0t64, libatspi2.0-0t64 | https://launchpad.net/ubuntu/+source/libxi |
 | libxkbcommon0 | 1.13.1-1 | MIT | named by the image's build | https://launchpad.net/ubuntu/+source/libxkbcommon |
 | libxml2-16 | 2.15.2+dfsg-0.1ubuntu0.3 | MIT-1 | dependency of ffmpeg, libgbm1, tesseract-ocr | https://launchpad.net/ubuntu/+source/libxml2 |
 | libxrandr2 | 2:1.5.4-1build1 | HPND-sell-variant | named by the image's build | https://launchpad.net/ubuntu/+source/libxrandr |
@@ -1068,14 +1075,16 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | ncurses-base | 6.6+20251231-1 | MIT/X11 | Ubuntu base system | https://launchpad.net/ubuntu/+source/ncurses |
 | ncurses-bin | 6.6+20251231-1 | MIT/X11 | Ubuntu base system | https://launchpad.net/ubuntu/+source/ncurses |
 | ocl-icd-libopencl1 | 2.3.4-1 | BSD-2-Clause | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/ocl-icd |
-| openssl | 3.5.5-1ubuntu3.7 | Apache-2.0 | named by the image's build | https://launchpad.net/ubuntu/+source/openssl |
-| openssl-provider-legacy | 3.5.5-1ubuntu3.7 | Apache-2.0 | Ubuntu base system | https://launchpad.net/ubuntu/+source/openssl |
+| openssl | 3.5.5-1ubuntu3.8 | Apache-2.0 | named by the image's build | https://launchpad.net/ubuntu/+source/openssl |
+| openssl-provider-legacy | 3.5.5-1ubuntu3.8 | Apache-2.0 | Ubuntu base system | https://launchpad.net/ubuntu/+source/openssl |
 | passwd | 1:4.17.4-2ubuntu3 | BSD-3-Clause | Ubuntu base system | https://launchpad.net/ubuntu/+source/shadow |
-| perl-base | 5.40.1-7ubuntu0.4 | GPL-1.0-or-later OR Artistic | Ubuntu base system | https://launchpad.net/ubuntu/+source/perl |
+| perl | 5.40.1-7ubuntu0.7 | GPL-1.0-or-later OR Artistic | dependency of git | https://launchpad.net/ubuntu/+source/perl |
+| perl-base | 5.40.1-7ubuntu0.7 | GPL-1.0-or-later OR Artistic | Ubuntu base system | https://launchpad.net/ubuntu/+source/perl |
+| perl-modules-5.40 | 5.40.1-7ubuntu0.7 | GPL-1.0-or-later OR Artistic | dependency of git | https://launchpad.net/ubuntu/+source/perl |
 | pinentry-curses | 1.3.2-3ubuntu1 | GPL-2.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/pinentry |
 | procps | 2:4.0.4-9ubuntu1 | LGPL-2.1-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/procps |
 | readline-common | 8.3-4 | GPL-3.0-or-later | dependency of gnupg | https://launchpad.net/ubuntu/+source/readline |
-| rust-coreutils | 0.10.0-1ubuntu2~26.04.1 | MIT | Ubuntu base system | https://launchpad.net/ubuntu/+source/rust-coreutils |
+| rust-coreutils | 0.8.0-0ubuntu3 | MIT | Ubuntu base system | https://launchpad.net/ubuntu/+source/rust-coreutils |
 | sed | 4.9-2ubuntu1 | GPL-3.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/sed |
 | sensible-utils | 0.0.26build1 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/sensible-utils |
 | shared-mime-info | 2.4-5build3 | GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/shared-mime-info |
@@ -1090,7 +1099,7 @@ only, never on a bundle install, and the image holds each one's copyright or lic
 | uv | 0.14.0 | MIT OR Apache-2.0 | named by the image's build | https://github.com/astral-sh/uv |
 | x11-common | 1:7.7+26ubuntu1 | MIT AND GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/xorg |
 | xkb-data | 2.46-2 | MIT | dependency of ffmpeg, libxkbcommon0 | https://launchpad.net/ubuntu/+source/xkeyboard-config |
-| zlib1g | 1:1.3.dfsg+really1.3.1-1ubuntu3.2 | Zlib | Ubuntu base system | https://launchpad.net/ubuntu/+source/zlib |
+| zlib1g | 1:1.3.dfsg+really1.3.1-1ubuntu3.1 | Zlib | Ubuntu base system | https://launchpad.net/ubuntu/+source/zlib |
 | zulu25-ca-jre-headless | 25.0.5.1-1 | GPL-2.0-only with exceptions | dependency of zulu25-jre-headless | https://www.azul.com/products/core/ |
 | zulu25-jre-headless | 25.0.5.1-1 | GPL-2.0-only with exceptions | named by the image's build | https://www.azul.com/products/core/ |
 
@@ -1114,9 +1123,9 @@ below in place outside the bundle, each under such licenses only, for the reason
 |---|---|---|---|---|---|
 | adduser | 3.153ubuntu1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/adduser | the Docker image, for gnupg | docker-gnupg |
 | ALSA library | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-2.1-or-later | https://www.alsa-project.org | the asr sidecar; the video sidecar | pyav-libraries |
-| apt | 3.2.1ubuntu0.1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/apt | the Docker image's Ubuntu base | docker-ubuntu-base |
+| apt | 3.2.0 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/apt | the Docker image's Ubuntu base | docker-ubuntu-base |
 | at-spi2-common | 2.60.4-0ubuntu0.1 | LGPL-2.0-or-later | https://launchpad.net/ubuntu/+source/at-spi2-core | the Docker image, for libatk-bridge2.0-0t64; the Docker image, for libatk1.0-0t64 | docker-chromium-libraries |
-| base-files | 14ubuntu6.3 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/base-files | the Docker image's Ubuntu base | docker-ubuntu-base |
+| base-files | 14ubuntu6.2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/base-files | the Docker image's Ubuntu base | docker-ubuntu-base |
 | base-passwd | 3.6.8 | GPL-2.0-only | https://launchpad.net/ubuntu/+source/base-passwd | the Docker image's Ubuntu base | docker-ubuntu-base |
 | bash | 5.3-2ubuntu1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/bash | the Docker image's Ubuntu base | docker-ubuntu-base |
 | bsdutils | 1:2.41.3-3ubuntu2.2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/util-linux | the Docker image's Ubuntu base | docker-ubuntu-base |
@@ -1126,7 +1135,7 @@ below in place outside the bundle, each under such licenses only, for the reason
 | coreutils-from-uutils | 0.0.0~ubuntu25 | GPL-3.0-only | https://launchpad.net/ubuntu/+source/coreutils-from | the Docker image's Ubuntu base | docker-ubuntu-base |
 | debianutils | 5.23.2build1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/debianutils | the Docker image's Ubuntu base | docker-ubuntu-base |
 | diffutils | 1:3.12-1ubuntu0.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/diffutils | the Docker image's Ubuntu base | docker-ubuntu-base |
-| dirmngr | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
+| dirmngr | 2.4.8-4ubuntu3.2 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
 | dpkg | 1.23.7ubuntu1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/dpkg | the Docker image's Ubuntu base | docker-ubuntu-base |
 | e2fsprogs | 1.47.2-3ubuntu4 | GPL-2.0-only | https://launchpad.net/ubuntu/+source/e2fsprogs | the Docker image's Ubuntu base | docker-ubuntu-base |
 | eSpeak NG | as bundled in espeakng-loader 0.2.4, as compiled into sherpa-onnx native library 1.13.4 | GPL-3.0-or-later | https://github.com/espeak-ng/espeak-ng | the JVM-native speech engine; the tts sidecar; the voice detector | tts-sidecar-speech, jvm-voice-espeak-ng |
@@ -1138,18 +1147,20 @@ below in place outside the bundle, each under such licenses only, for the reason
 | FFmpeg libraries (PyAV build) | 8.1.1, 8.1.3, 9.1 | LGPL-3.0-or-later | https://ffmpeg.org | the asr sidecar; the video sidecar | pyav-libraries |
 | GCC libquadmath | as bundled in numpy 1.26.4, 2.2.6, 2.4.6, as bundled in scipy 1.15.3, 1.17.1, 1.18.1 | LGPL-2.1-or-later | https://gcc.gnu.org | the asr sidecar; the diarize sidecar; the image sidecar; the tts sidecar; the video sidecar | gcc-runtime |
 | GCC runtime libraries | as bundled in ctranslate2 4.9.5, as bundled in numpy 1.26.4, 2.2.6, 2.4.6, as bundled in scikit-learn 1.7.2, 1.9.1, 1.10.0, as bundled in scipy 1.15.3, 1.17.1, 1.18.1, as bundled in sentencepiece 0.2.3, as bundled in torch 2.6.0, 2.16.0, 2.16.0+cu132 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://gcc.gnu.org | the asr sidecar; the diarize sidecar; the image sidecar; the tts sidecar; the video sidecar | gcc-runtime |
-| gcc-16-base | 16-20260322-1ubuntu1 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://launchpad.net/ubuntu/+source/gcc-16 | the Docker image's Ubuntu base | docker-ubuntu-base |
+| gcc-16-base | 16-20260322-1ubuntu1.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://launchpad.net/ubuntu/+source/gcc-16 | the Docker image's Ubuntu base | docker-ubuntu-base |
+| git | 1:2.53.0-1ubuntu1.2 | GPL-2.0-only | https://launchpad.net/ubuntu/+source/git | the Docker image, for git | docker-git |
+| git-man | 1:2.53.0-1ubuntu1.2 | GPL-2.0-only | https://launchpad.net/ubuntu/+source/git | the Docker image, for git | docker-git |
 | GNU FriBidi | as bundled in av 19.1.0 | LGPL-2.1-or-later | https://github.com/fribidi/fribidi | the asr sidecar; the video sidecar | pyav-libraries |
 | GNU Libtasn1 | as bundled in av 19.1.0 | LGPL-2.1-or-later | https://www.gnu.org/software/libtasn1/ | the asr sidecar; the video sidecar | pyav-libraries |
 | GNU libunistring | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://www.gnu.org/software/libunistring/ | the asr sidecar; the video sidecar | pyav-libraries |
 | GNU MP | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://gmplib.org | the asr sidecar; the video sidecar | pyav-libraries |
 | gnu-coreutils | 9.7-3ubuntu2.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/coreutils | the Docker image's Ubuntu base | docker-ubuntu-base |
-| gnupg | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
+| gnupg | 2.4.8-4ubuntu3.2 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
 | GnuTLS | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-2.1-or-later | https://gnutls.org | the asr sidecar; the video sidecar | pyav-libraries |
-| gpg | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
-| gpg-agent | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
-| gpgconf | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
-| gpgsm | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
+| gpg | 2.4.8-4ubuntu3.2 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
+| gpg-agent | 2.4.8-4ubuntu3.2 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
+| gpgconf | 2.4.8-4ubuntu3.2 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
+| gpgsm | 2.4.8-4ubuntu3.2 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
 | gpgv | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image's Ubuntu base | docker-ubuntu-base |
 | grep | 3.12-1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/grep | the Docker image's Ubuntu base | docker-ubuntu-base |
 | gzip | 1.14-1~exp2ubuntu1.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gzip | the Docker image's Ubuntu base | docker-ubuntu-base |
@@ -1158,21 +1169,21 @@ below in place outside the bundle, each under such licenses only, for the reason
 | LAME | as bundled in av 17.1.0 | LGPL-2.0-or-later | https://lame.sourceforge.io | the asr sidecar; the video sidecar | pyav-libraries |
 | libacl1 | 2.3.2-2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/acl | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libapparmor1 | 5.0.2-0ubuntu1~26.04.1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/apparmor | the Docker image, for ffmpeg | docker-ffmpeg |
-| libapt-pkg7.0 | 3.2.1ubuntu0.1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/apt | the Docker image's Ubuntu base | docker-ubuntu-base |
-| libasound2-data | 1.2.15.3-1ubuntu1.2 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/alsa-lib | the Docker image, for ffmpeg; the Docker image, for libasound2t64 | docker-ffmpeg, docker-chromium-libraries |
-| libasound2t64 | 1.2.15.3-1ubuntu1.2 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/alsa-lib | the Docker image, for libasound2t64 | docker-chromium-libraries |
+| libapt-pkg7.0 | 3.2.0 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/apt | the Docker image's Ubuntu base | docker-ubuntu-base |
+| libasound2-data | 1.2.15.3-1ubuntu1.3 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/alsa-lib | the Docker image, for ffmpeg; the Docker image, for libasound2t64 | docker-ffmpeg, docker-chromium-libraries |
+| libasound2t64 | 1.2.15.3-1ubuntu1.3 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/alsa-lib | the Docker image, for libasound2t64 | docker-chromium-libraries |
 | libassuan9 | 3.0.2-2build1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libassuan | the Docker image, for gnupg | docker-gnupg |
 | libasyncns0 | 0.8-7 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libasyncns | the Docker image, for ffmpeg | docker-ffmpeg |
 | libatk-bridge2.0-0t64 | 2.60.4-0ubuntu0.1 | LGPL-2.0-or-later | https://launchpad.net/ubuntu/+source/at-spi2-core | the Docker image, for libatk-bridge2.0-0t64 | docker-chromium-libraries |
 | libatk1.0-0t64 | 2.60.4-0ubuntu0.1 | LGPL-2.0-or-later | https://launchpad.net/ubuntu/+source/at-spi2-core | the Docker image, for libatk1.0-0t64 | docker-chromium-libraries |
-| libatomic1 | 16-20260322-1ubuntu1 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://launchpad.net/ubuntu/+source/gcc-16 | the Docker image, for ffmpeg; the Docker image, for libatk-bridge2.0-0t64; the Docker image, for libatk1.0-0t64; the Docker image, for libatspi2.0-0t64; the Docker image, for libglib2.0-0t64; the Docker image, for libpango-1.0-0; the Docker image, for tesseract-ocr | docker-ffmpeg, docker-chromium-libraries, docker-tesseract |
+| libatomic1 | 16-20260322-1ubuntu1.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://launchpad.net/ubuntu/+source/gcc-16 | the Docker image, for ffmpeg; the Docker image, for libatk-bridge2.0-0t64; the Docker image, for libatk1.0-0t64; the Docker image, for libatspi2.0-0t64; the Docker image, for libglib2.0-0t64; the Docker image, for libpango-1.0-0; the Docker image, for tesseract-ocr | docker-ffmpeg, docker-chromium-libraries, docker-tesseract |
 | libatspi2.0-0t64 | 2.60.4-0ubuntu0.1 | LGPL-2.0-or-later | https://launchpad.net/ubuntu/+source/at-spi2-core | the Docker image, for libatspi2.0-0t64 | docker-chromium-libraries |
 | libattr1 | 1:2.5.2-4ubuntu0.1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/attr | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libaudit-common | 1:4.1.2-1ubuntu0.1 | GPL-2.0-only | https://launchpad.net/ubuntu/+source/audit | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libaudit1 | 1:4.1.2-1ubuntu0.1 | GPL-2.0-only | https://launchpad.net/ubuntu/+source/audit | the Docker image's Ubuntu base | docker-ubuntu-base |
-| libavahi-client3 | 0.8-18ubuntu1.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/avahi | the Docker image, for libcups2t64 | docker-chromium-libraries |
-| libavahi-common-data | 0.8-18ubuntu1.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/avahi | the Docker image, for libcups2t64 | docker-chromium-libraries |
-| libavahi-common3 | 0.8-18ubuntu1.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/avahi | the Docker image, for libcups2t64 | docker-chromium-libraries |
+| libavahi-client3 | 0.8-18ubuntu1.1.26.04.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/avahi | the Docker image, for libcups2t64 | docker-chromium-libraries |
+| libavahi-common-data | 0.8-18ubuntu1.1.26.04.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/avahi | the Docker image, for libcups2t64 | docker-chromium-libraries |
+| libavahi-common3 | 0.8-18ubuntu1.1.26.04.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/avahi | the Docker image, for libcups2t64 | docker-chromium-libraries |
 | libavc1394-0 | 0.5.4-5build4 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libavc1394 | the Docker image, for ffmpeg | docker-ffmpeg |
 | libavcodec62 | 7:8.0.1-3ubuntu2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/ffmpeg | the Docker image, for ffmpeg | docker-ffmpeg |
 | libavdevice62 | 7:8.0.1-3ubuntu2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/ffmpeg | the Docker image, for ffmpeg | docker-ffmpeg |
@@ -1181,9 +1192,9 @@ below in place outside the bundle, each under such licenses only, for the reason
 | libavutil60 | 7:8.0.1-3ubuntu2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/ffmpeg | the Docker image, for ffmpeg | docker-ffmpeg |
 | libblkid1 | 2.41.3-3ubuntu2.2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/util-linux | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libbluray3 | 1:1.4.1-1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libbluray | the Docker image, for ffmpeg | docker-ffmpeg |
-| libc-bin | 2.43-2ubuntu2.7 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/glibc | the Docker image's Ubuntu base | docker-ubuntu-base |
-| libc-gconv-modules-extra | 2.43-2ubuntu2.7 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/glibc | the Docker image's Ubuntu base | docker-ubuntu-base |
-| libc6 | 2.43-2ubuntu2.7 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/glibc | the Docker image's Ubuntu base | docker-ubuntu-base |
+| libc-bin | 2.43-2ubuntu2.4 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/glibc | the Docker image's Ubuntu base | docker-ubuntu-base |
+| libc-gconv-modules-extra | 2.43-2ubuntu2.4 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/glibc | the Docker image's Ubuntu base | docker-ubuntu-base |
+| libc6 | 2.43-2ubuntu2.4 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/glibc | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libcap-ng0 | 0.8.5-4build5 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libcap-ng | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libcdio-cdda2t64 | 10.2+2.0.2-2 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/libcdio-paranoia | the Docker image, for ffmpeg | docker-ffmpeg |
 | libcdio-paranoia2t64 | 10.2+2.0.2-2 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/libcdio-paranoia | the Docker image, for ffmpeg | docker-ffmpeg |
@@ -1200,38 +1211,40 @@ below in place outside the bundle, each under such licenses only, for the reason
 | libfftw3-double3 | 3.3.10-2fakesync1build3 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/fftw3 | the Docker image, for ffmpeg | docker-ffmpeg |
 | libflac14 | 1.5.0+ds-5 | GPL-2.0-or-later OR LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/flac | the Docker image, for ffmpeg | docker-ffmpeg |
 | libfribidi0 | 1.0.16-5 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/fribidi | the Docker image, for ffmpeg; the Docker image, for libpango-1.0-0; the Docker image, for tesseract-ocr | docker-ffmpeg, docker-chromium-libraries, docker-tesseract |
-| libgcc-s1 | 16-20260322-1ubuntu1 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://launchpad.net/ubuntu/+source/gcc-16 | the Docker image's Ubuntu base | docker-ubuntu-base |
+| libgcc-s1 | 16-20260322-1ubuntu1.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://launchpad.net/ubuntu/+source/gcc-16 | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libgcrypt20 | 1.12.0-2ubuntu1.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libgcrypt20 | the Docker image's Ubuntu base | docker-ubuntu-base |
+| libgdbm-compat4t64 | 1.26-1build1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gdbm | the Docker image, for git | docker-git |
+| libgdbm6t64 | 1.26-1build1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gdbm | the Docker image, for git | docker-git |
 | libgdk-pixbuf-2.0-0 | 2.44.5+dfsg-4ubuntu1 | LGPL-2.0-or-later AND LGPL-2.1-or-later AND CC0-1.0 | https://launchpad.net/ubuntu/+source/gdk-pixbuf | the Docker image, for ffmpeg | docker-ffmpeg |
 | libgdk-pixbuf2.0-common | 2.44.5+dfsg-4ubuntu1 | LGPL-2.0-or-later AND LGPL-2.1-or-later AND CC0-1.0 | https://launchpad.net/ubuntu/+source/gdk-pixbuf | the Docker image, for ffmpeg | docker-ffmpeg |
 | libglib2.0-0t64 | 2.88.0-1ubuntu0.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/glib2.0 | the Docker image, for libglib2.0-0t64 | docker-chromium-libraries |
 | libgme0 | 0.6.4-1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/game-music-emu | the Docker image, for ffmpeg | docker-ffmpeg |
 | libgmp10 | 2:6.3.0+dfsg-5ubuntu2 | GPL-2.0-or-later OR LGPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gmp | the Docker image's Ubuntu base | docker-ubuntu-base |
-| libgnutls30t64 | 3.8.12-2ubuntu1.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/gnutls28 | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for gnupg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-gnupg, docker-chromium-libraries, docker-tesseract |
-| libgomp1 | 16-20260322-1ubuntu1 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://launchpad.net/ubuntu/+source/gcc-16 | the Docker image, for ffmpeg; the Docker image, for tesseract-ocr | docker-ffmpeg, docker-tesseract |
+| libgnutls30t64 | 3.8.12-2ubuntu1.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/gnutls28 | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for git; the Docker image, for gnupg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-git, docker-gnupg, docker-chromium-libraries, docker-tesseract |
+| libgomp1 | 16-20260322-1ubuntu1.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://launchpad.net/ubuntu/+source/gcc-16 | the Docker image, for ffmpeg; the Docker image, for tesseract-ocr | docker-ffmpeg, docker-tesseract |
 | libgpg-error0 | 1.58-2 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libgpg-error | the Docker image's Ubuntu base | docker-ubuntu-base |
-| libheif-plugin-aomdec | 1.21.2-3ubuntu0.7 | LGPL-3.0-or-later | https://launchpad.net/ubuntu/+source/libheif | the Docker image, for ffmpeg | docker-ffmpeg |
-| libheif1 | 1.21.2-3ubuntu0.7 | LGPL-3.0-or-later | https://launchpad.net/ubuntu/+source/libheif | the Docker image, for ffmpeg | docker-ffmpeg |
-| libhogweed6t64 | 3.10.2-1 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/nettle | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for gnupg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-gnupg, docker-chromium-libraries, docker-tesseract |
-| libidn2-0 | 2.3.8-4build1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/libidn2 | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for gnupg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-gnupg, docker-chromium-libraries, docker-tesseract |
+| libheif-plugin-aomdec | 1.21.2-3ubuntu0.8 | LGPL-3.0-or-later | https://launchpad.net/ubuntu/+source/libheif | the Docker image, for ffmpeg | docker-ffmpeg |
+| libheif1 | 1.21.2-3ubuntu0.8 | LGPL-3.0-or-later | https://launchpad.net/ubuntu/+source/libheif | the Docker image, for ffmpeg | docker-ffmpeg |
+| libhogweed6t64 | 3.10.2-1 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/nettle | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for git; the Docker image, for gnupg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-git, docker-gnupg, docker-chromium-libraries, docker-tesseract |
+| libidn2-0 | 2.3.8-4build1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/libidn2 | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for git; the Docker image, for gnupg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-git, docker-gnupg, docker-chromium-libraries, docker-tesseract |
 | libiec61883-0 | 1.2.0-8 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libiec61883 | the Docker image, for ffmpeg | docker-ffmpeg |
 | libjack-jackd2-0 | 1.9.22~dfsg-5build1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/jackd2 | the Docker image, for ffmpeg | docker-ffmpeg |
 | libjbig0 | 2.1-6.1ubuntu3 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/jbigkit | the Docker image, for tesseract-ocr | docker-tesseract |
 | libjpeg8 | 8c-2ubuntu12 | LGPL-2.0-or-later | https://launchpad.net/ubuntu/+source/libjpeg8-empty | the Docker image, for tesseract-ocr | docker-tesseract |
-| libkeyutils1 | 1.6.3-6ubuntu3 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/keyutils | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-chromium-libraries, docker-tesseract |
+| libkeyutils1 | 1.6.3-6ubuntu3 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/keyutils | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for git; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-git, docker-chromium-libraries, docker-tesseract |
 | libksba8 | 1.6.7-2build1 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/libksba | the Docker image, for gnupg | docker-gnupg |
 | liblz4-1 | 1.10.0-8 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/lz4 | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libmount1 | 2.41.3-3ubuntu2.2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/util-linux | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libmp3lame0 | 3.101~svn6525+dfsg-2ubuntu0.1 | LGPL-2.0-or-later | https://launchpad.net/ubuntu/+source/lame | the Docker image, for ffmpeg | docker-ffmpeg |
 | libmpg123-0t64 | 1.33.3-2 | LGPL-2.1-only | https://launchpad.net/ubuntu/+source/mpg123 | the Docker image, for ffmpeg | docker-ffmpeg |
-| libnettle8t64 | 3.10.2-1 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/nettle | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for gnupg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-gnupg, docker-chromium-libraries, docker-tesseract |
+| libnettle8t64 | 3.10.2-1 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/nettle | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for git; the Docker image, for gnupg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-git, docker-gnupg, docker-chromium-libraries, docker-tesseract |
 | libnpth0t64 | 1.8-3build1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/npth | the Docker image, for gnupg | docker-gnupg |
 | libnuma1 | 2.0.19-1build1 | LGPL-2.1-only | https://launchpad.net/ubuntu/+source/numactl | the Docker image, for ffmpeg | docker-ffmpeg |
 | libopenal-data | 1:1.25.1-2 | LGPL-2.0-or-later | https://launchpad.net/ubuntu/+source/openal-soft | the Docker image, for ffmpeg | docker-ffmpeg |
 | libopenal1 | 1:1.25.1-2 | LGPL-2.0-or-later | https://launchpad.net/ubuntu/+source/openal-soft | the Docker image, for ffmpeg | docker-ffmpeg |
-| libpango-1.0-0 | 1.57.0-1 | LGPL-2.0-or-later AND LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/pango1.0 | the Docker image, for libpango-1.0-0 | docker-chromium-libraries |
-| libpangocairo-1.0-0 | 1.57.0-1 | LGPL-2.0-or-later AND LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/pango1.0 | the Docker image, for ffmpeg; the Docker image, for tesseract-ocr | docker-ffmpeg, docker-tesseract |
-| libpangoft2-1.0-0 | 1.57.0-1 | LGPL-2.0-or-later AND LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/pango1.0 | the Docker image, for ffmpeg; the Docker image, for tesseract-ocr | docker-ffmpeg, docker-tesseract |
+| libpango-1.0-0 | 1.57.0-1ubuntu0.1 | LGPL-2.0-or-later AND LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/pango1.0 | the Docker image, for libpango-1.0-0 | docker-chromium-libraries |
+| libpangocairo-1.0-0 | 1.57.0-1ubuntu0.1 | LGPL-2.0-or-later AND LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/pango1.0 | the Docker image, for ffmpeg; the Docker image, for tesseract-ocr | docker-ffmpeg, docker-tesseract |
+| libpangoft2-1.0-0 | 1.57.0-1ubuntu0.1 | LGPL-2.0-or-later AND LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/pango1.0 | the Docker image, for ffmpeg; the Docker image, for tesseract-ocr | docker-ffmpeg, docker-tesseract |
 | libpgm-5.3-0t64 | 5.3.128~dfsg-2.1build2 | LGPL-2.1-only | https://launchpad.net/ubuntu/+source/libpgm | the Docker image, for ffmpeg | docker-ffmpeg |
 | libplacebo360 | 7.360.0-3 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libplacebo | the Docker image, for ffmpeg | docker-ffmpeg |
 | libproc2-0 | 2:4.0.4-9ubuntu1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/procps | the Docker image's Ubuntu base | docker-ubuntu-base |
@@ -1239,7 +1252,7 @@ below in place outside the bundle, each under such licenses only, for the reason
 | libraw1394-11 | 2.1.2-2build4 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libraw1394 | the Docker image, for ffmpeg | docker-ffmpeg |
 | libreadline8t64 | 8.3-4 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/readline | the Docker image, for gnupg | docker-gnupg |
 | librsvg2-2 | 2.61.3+dfsg-3ubuntu0.1 | LGPL-2.0-or-later | https://launchpad.net/ubuntu/+source/librsvg | the Docker image, for ffmpeg | docker-ffmpeg |
-| librtmp1 | 2.4+20151223.gitfa8646d.1-3 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/rtmpdump | the Docker image, for curl; the Docker image, for tesseract-ocr | docker-curl, docker-tesseract |
+| librtmp1 | 2.4+20151223.gitfa8646d.1-3 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/rtmpdump | the Docker image, for curl; the Docker image, for git; the Docker image, for tesseract-ocr | docker-curl, docker-git, docker-tesseract |
 | librubberband3 | 4.0.0+dfsg-2ubuntu1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/rubberband | the Docker image, for ffmpeg | docker-ffmpeg |
 | libseccomp2 | 2.6.0-2ubuntu5 | LGPL-2.1-only | https://launchpad.net/ubuntu/+source/libseccomp | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libsemanage-common | 3.9-1build1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libsemanage | the Docker image's Ubuntu base | docker-ubuntu-base |
@@ -1250,21 +1263,21 @@ below in place outside the bundle, each under such licenses only, for the reason
 | libshine3 | 3.1.1-3build1 | LGPL-2.0-only | https://launchpad.net/ubuntu/+source/shine | the Docker image, for ffmpeg | docker-ffmpeg |
 | libsmartcols1 | 2.41.3-3ubuntu2.2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/util-linux | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libsndfile | as bundled in soundfile 0.14.0 | LGPL-2.1-or-later | https://github.com/libsndfile/libsndfile | the asr sidecar; the diarize sidecar; the tts sidecar | libsndfile |
-| libsndfile1 | 1.2.2-4ubuntu0.26.04.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libsndfile | the Docker image, for ffmpeg | docker-ffmpeg |
+| libsndfile1 | 1.2.2-4ubuntu0.26.04.2 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libsndfile | the Docker image, for ffmpeg | docker-ffmpeg |
 | libsoxr0 | 0.1.3-4.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libsoxr | the Docker image, for ffmpeg | docker-ffmpeg |
 | libss2 | 1.47.2-3ubuntu4 | GPL-2.0-only | https://launchpad.net/ubuntu/+source/e2fsprogs | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libssh-4 | 0.11.3-1ubuntu2.1 | LGPL-2.1+~OpenSSL | https://launchpad.net/ubuntu/+source/libssh | the Docker image, for ffmpeg | docker-ffmpeg |
-| libstdc++6 | 16-20260322-1ubuntu1 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://launchpad.net/ubuntu/+source/gcc-16 | the Docker image's Ubuntu base | docker-ubuntu-base |
+| libstdc++6 | 16-20260322-1ubuntu1.1 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://launchpad.net/ubuntu/+source/gcc-16 | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libswresample6 | 7:8.0.1-3ubuntu2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/ffmpeg | the Docker image, for ffmpeg | docker-ffmpeg |
 | libswscale9 | 7:8.0.1-3ubuntu2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/ffmpeg | the Docker image, for ffmpeg | docker-ffmpeg |
-| libsystemd0 | 259.9-0ubuntu0.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/systemd | the Docker image's Ubuntu base | docker-ubuntu-base |
-| libtasn1-6 | 4.21.0-2 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libtasn1-6 | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for gnupg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-gnupg, docker-chromium-libraries, docker-tesseract |
+| libsystemd0 | 259.5-0ubuntu3.4 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/systemd | the Docker image's Ubuntu base | docker-ubuntu-base |
+| libtasn1-6 | 4.21.0-2 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libtasn1-6 | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for git; the Docker image, for gnupg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-git, docker-gnupg, docker-chromium-libraries, docker-tesseract |
 | libthai-data | 0.1.30-1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libthai | the Docker image, for ffmpeg; the Docker image, for libpango-1.0-0; the Docker image, for tesseract-ocr | docker-ffmpeg, docker-chromium-libraries, docker-tesseract |
 | libthai0 | 0.1.30-1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libthai | the Docker image, for ffmpeg; the Docker image, for libpango-1.0-0; the Docker image, for tesseract-ocr | docker-ffmpeg, docker-chromium-libraries, docker-tesseract |
 | libtwolame0 | 0.4.0-2build4 | LGPL-2.0-or-later | https://launchpad.net/ubuntu/+source/twolame | the Docker image, for ffmpeg | docker-ffmpeg |
-| libudev1 | 259.9-0ubuntu0.1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/systemd | the Docker image's Ubuntu base | docker-ubuntu-base |
+| libudev1 | 259.5-0ubuntu3.4 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/systemd | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libudfread3 | 1.2.0-2 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libudfread | the Docker image, for ffmpeg | docker-ffmpeg |
-| libunistring5 | 1.3-2build1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/libunistring | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for gnupg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-gnupg, docker-chromium-libraries, docker-tesseract |
+| libunistring5 | 1.3-2build1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/libunistring | the Docker image, for curl; the Docker image, for ffmpeg; the Docker image, for git; the Docker image, for gnupg; the Docker image, for libcups2t64; the Docker image, for tesseract-ocr | docker-curl, docker-ffmpeg, docker-git, docker-gnupg, docker-chromium-libraries, docker-tesseract |
 | libusb-1.0-0 | 2:1.0.29-2build1 | LGPL-2.1-or-later | https://launchpad.net/ubuntu/+source/libusb-1.0 | the Docker image, for ffmpeg | docker-ffmpeg |
 | libuuid1 | 2.41.3-3ubuntu2.2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/util-linux | the Docker image's Ubuntu base | docker-ubuntu-base |
 | libvidstab1.1 | 1.1.0-2.1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/libvidstab | the Docker image, for ffmpeg | docker-ffmpeg |
@@ -1303,6 +1316,7 @@ below in place outside the bundle, each under such licenses only, for the reason
 - **docker-chromium-libraries:** The Chromium that JClaw's browser tool downloads on first use loads these shared libraries, so the image's build installs them, and apt the packages they need, for the browser tool to work in a container.
 - **docker-curl:** The container's health check in docker-compose.yml calls JClaw with curl; these are what apt installs with it.
 - **docker-ffmpeg:** JClaw converts audio for transcription and samples frames from videos by running Ubuntu's ffmpeg as a separate process. The image installs it with apt, which brings in the libraries Ubuntu builds it with.
+- **docker-git:** uv fetches the video sidecar's packages from their git repositories by running Ubuntu's git (GPL 2) as a separate process. The image installs it with apt, which brings in Perl and the libraries Ubuntu builds it with.
 - **docker-gnupg:** The image's build reads the key of Azul's apt repository with gpg, to install the Java runtime from it; gnupg and what apt installs with it stay in the image.
 - **docker-java-runtime:** The Java runtime JClaw runs on, Azul's Zulu 25 build of OpenJDK, under the GPL 2 with the Classpath Exception, and what apt installs with it. The epic counts the JDK as the runtime, not a bundled library (JF-519).
 - **docker-tesseract:** JClaw reads the text in images (OCR) by running Ubuntu's tesseract-ocr as a separate process; these are what apt installs with it.

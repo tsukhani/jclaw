@@ -96,7 +96,7 @@ On Linux, a server that opens windows on your screen can also need **Run without
 With either of the last two settings, an agent may be able to reach JClaw's data and saved keys through the server's tools. Use them only for servers you fully trust.
 :::
 
-Only you can change these settings. While one is on, only you can change how that server starts. JClaw also stops agents from changing the program it starts, but it cannot protect every file that the program loads. So the Main Agent also cannot update the Node.js, `uv` or Python that the server uses.
+Only you can change these settings. While one is on, only you can change how that server starts. JClaw also stops agents from changing the program it starts, but it cannot protect every file that the program loads. Loosen only a server whose package comes from npm, PyPI or a folder on your computer, not straight from a git repository. The Main Agent also cannot update the Node.js, `uv` or Python that the server uses.
 
 ### When JClaw refuses a loosened server {#fence-refusals}
 

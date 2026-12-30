@@ -180,12 +180,12 @@
       }
     },
     "image": {
-      "read": "2026-12-03",
-      "ref": "ghcr.io/tsukhani/jclaw:v1.0.36",
+      "read": "2026-12-30",
+      "ref": "built from this repository's Dockerfile on 2026-12-30",
       "os": "Ubuntu 26.04.1 LTS",
       "platforms": {
-        "linux/amd64": "sha256:ba14f9f8bef5a5f1da5570946bdb5d73544729006e3dbebb313b552ce5e749c1",
-        "linux/arm64": "sha256:fad3e2028fc2f98f0b03cfcc12a4eb793e571716d946c0f514007f890efd634b"
+        "linux/amd64": "sha256:1bab9a46380abe81acc0cbbb9a955bb50da0daf9754ab60c6a99228c2206d7b2",
+        "linux/arm64": "sha256:f7c453254fb16444e676b565ce260bcdf312dbaf0f58f71514d995e043c666c5"
       }
     },
     "playwright": {
@@ -7585,7 +7585,7 @@
       "kind": "image-package",
       "name": "apt",
       "versions": [
-        "3.2.1ubuntu0.1"
+        "3.2.0"
       ],
       "license": "GPL-2.0-or-later",
       "licenseFrom": "/usr/share/doc/apt/copyright (machine-readable, its Files: * stanza)",
@@ -7637,7 +7637,7 @@
       "kind": "image-package",
       "name": "base-files",
       "versions": [
-        "14ubuntu6.3"
+        "14ubuntu6.2"
       ],
       "license": "GPL-2.0-or-later",
       "licenseFrom": "/usr/share/doc/base-files/copyright (machine-readable, its Files: * stanza)",
@@ -7800,7 +7800,7 @@
       "kind": "image-package",
       "name": "curl",
       "versions": [
-        "8.18.0-1ubuntu2.8"
+        "8.18.0-1ubuntu2.9"
       ],
       "license": "curl",
       "licenseFrom": "/usr/share/doc/curl/copyright (machine-readable, its Files: * stanza)",
@@ -7916,7 +7916,7 @@
       "kind": "image-package",
       "name": "dirmngr",
       "versions": [
-        "2.4.8-4ubuntu3.1"
+        "2.4.8-4ubuntu3.2"
       ],
       "license": "GPL-3.0-or-later",
       "licenseFrom": "/usr/share/doc/dirmngr/copyright (machine-readable, its Files: * stanza)",
@@ -8168,7 +8168,7 @@
       "kind": "image-package",
       "name": "gcc-16-base",
       "versions": [
-        "16-20260322-1ubuntu1"
+        "16-20260322-1ubuntu1.1"
       ],
       "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
       "licenseFrom": "/usr/share/doc/gcc-16-base/copyright (free-form, read by hand: the GCC runtime libraries, under the GPL with the GCC Runtime Library Exception)",
@@ -8178,6 +8178,65 @@
       ],
       "install": "Installed in the Docker image (Ubuntu base system)",
       "installedAs": "base",
+      "copyleftOnly": true
+    },
+    {
+      "kind": "image-package",
+      "name": "git",
+      "versions": [
+        "1:2.53.0-1ubuntu1.2"
+      ],
+      "license": "GPL-2.0-only",
+      "licenseFrom": "/usr/share/doc/git/copyright (machine-readable, its Files: * stanza)",
+      "source": "https://launchpad.net/ubuntu/+source/git",
+      "usedBy": [
+        "Docker image"
+      ],
+      "install": "Installed in the Docker image (named by the image's build)",
+      "installedAs": "named",
+      "otherLicenses": [
+        "BSD-3-Clause",
+        "Boost",
+        "EDL-1.0",
+        "GPL-1.0-or-later OR Artistic-1",
+        "GPL-2.0-or-later",
+        "ISC",
+        "LGPL-2.1-or-later",
+        "MIT",
+        "dlmalloc",
+        "mingw-runtime"
+      ],
+      "copyleftOnly": true
+    },
+    {
+      "kind": "image-package",
+      "name": "git-man",
+      "versions": [
+        "1:2.53.0-1ubuntu1.2"
+      ],
+      "license": "GPL-2.0-only",
+      "licenseFrom": "/usr/share/doc/git-man/copyright (machine-readable, its Files: * stanza)",
+      "source": "https://launchpad.net/ubuntu/+source/git",
+      "usedBy": [
+        "Docker image"
+      ],
+      "install": "Installed in the Docker image (a dependency of git)",
+      "installedAs": "dependency",
+      "dependencyOf": [
+        "git"
+      ],
+      "otherLicenses": [
+        "BSD-3-Clause",
+        "Boost",
+        "EDL-1.0",
+        "GPL-1.0-or-later OR Artistic-1",
+        "GPL-2.0-or-later",
+        "ISC",
+        "LGPL-2.1-or-later",
+        "MIT",
+        "dlmalloc",
+        "mingw-runtime"
+      ],
       "copyleftOnly": true
     },
     {
@@ -8254,7 +8313,7 @@
       "kind": "image-package",
       "name": "gnupg",
       "versions": [
-        "2.4.8-4ubuntu3.1"
+        "2.4.8-4ubuntu3.2"
       ],
       "license": "GPL-3.0-or-later",
       "licenseFrom": "/usr/share/doc/gnupg/copyright (machine-readable, its Files: * stanza)",
@@ -8281,7 +8340,7 @@
       "kind": "image-package",
       "name": "gpg",
       "versions": [
-        "2.4.8-4ubuntu3.1"
+        "2.4.8-4ubuntu3.2"
       ],
       "license": "GPL-3.0-or-later",
       "licenseFrom": "/usr/share/doc/gpg/copyright (machine-readable, its Files: * stanza)",
@@ -8311,7 +8370,7 @@
       "kind": "image-package",
       "name": "gpg-agent",
       "versions": [
-        "2.4.8-4ubuntu3.1"
+        "2.4.8-4ubuntu3.2"
       ],
       "license": "GPL-3.0-or-later",
       "licenseFrom": "/usr/share/doc/gpg-agent/copyright (machine-readable, its Files: * stanza)",
@@ -8341,7 +8400,7 @@
       "kind": "image-package",
       "name": "gpgconf",
       "versions": [
-        "2.4.8-4ubuntu3.1"
+        "2.4.8-4ubuntu3.2"
       ],
       "license": "GPL-3.0-or-later",
       "licenseFrom": "/usr/share/doc/gpgconf/copyright (machine-readable, its Files: * stanza)",
@@ -8371,7 +8430,7 @@
       "kind": "image-package",
       "name": "gpgsm",
       "versions": [
-        "2.4.8-4ubuntu3.1"
+        "2.4.8-4ubuntu3.2"
       ],
       "license": "GPL-3.0-or-later",
       "licenseFrom": "/usr/share/doc/gpgsm/copyright (machine-readable, its Files: * stanza)",
@@ -8603,7 +8662,7 @@
       "kind": "image-package",
       "name": "libapt-pkg7.0",
       "versions": [
-        "3.2.1ubuntu0.1"
+        "3.2.0"
       ],
       "license": "GPL-2.0-or-later",
       "licenseFrom": "/usr/share/doc/libapt-pkg7.0/copyright (machine-readable, its Files: * stanza)",
@@ -8624,7 +8683,7 @@
       "kind": "image-package",
       "name": "libarchive13t64",
       "versions": [
-        "3.8.5-1ubuntu2.3"
+        "3.8.5-1ubuntu2.4"
       ],
       "license": "BSD-2-Clause",
       "licenseFrom": "/usr/share/doc/libarchive13t64/copyright (machine-readable, its Files: * stanza)",
@@ -8655,7 +8714,7 @@
       "kind": "image-package",
       "name": "libasound2-data",
       "versions": [
-        "1.2.15.3-1ubuntu1.2"
+        "1.2.15.3-1ubuntu1.3"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libasound2-data/copyright (machine-readable, its Files: * stanza)",
@@ -8675,7 +8734,7 @@
       "kind": "image-package",
       "name": "libasound2t64",
       "versions": [
-        "1.2.15.3-1ubuntu1.2"
+        "1.2.15.3-1ubuntu1.3"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libasound2t64/copyright (machine-readable, its Files: * stanza)",
@@ -8821,7 +8880,7 @@
       "kind": "image-package",
       "name": "libatomic1",
       "versions": [
-        "16-20260322-1ubuntu1"
+        "16-20260322-1ubuntu1.1"
       ],
       "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
       "licenseFrom": "/usr/share/doc/libatomic1/copyright (free-form, read by hand: the GCC runtime libraries, under the GPL with the GCC Runtime Library Exception)",
@@ -8930,7 +8989,7 @@
       "kind": "image-package",
       "name": "libavahi-client3",
       "versions": [
-        "0.8-18ubuntu1.1"
+        "0.8-18ubuntu1.1.26.04.1"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libavahi-client3/copyright (free-form, read by hand: Avahi's libraries; only its build and man-page tools are GPL)",
@@ -8949,7 +9008,7 @@
       "kind": "image-package",
       "name": "libavahi-common-data",
       "versions": [
-        "0.8-18ubuntu1.1"
+        "0.8-18ubuntu1.1.26.04.1"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libavahi-common-data/copyright (free-form, read by hand: Avahi's libraries; only its build and man-page tools are GPL)",
@@ -8968,7 +9027,7 @@
       "kind": "image-package",
       "name": "libavahi-common3",
       "versions": [
-        "0.8-18ubuntu1.1"
+        "0.8-18ubuntu1.1.26.04.1"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libavahi-common3/copyright (free-form, read by hand: Avahi's libraries; only its build and man-page tools are GPL)",
@@ -9278,11 +9337,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, libcairo2, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, libcairo2, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "libcairo2",
         "libpango-1.0-0",
         "tesseract-ocr",
@@ -9370,7 +9430,7 @@
       "kind": "image-package",
       "name": "libc-bin",
       "versions": [
-        "2.43-2ubuntu2.7"
+        "2.43-2ubuntu2.4"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libc-bin/copyright (machine-readable, its Files: * stanza)",
@@ -9425,7 +9485,7 @@
       "kind": "image-package",
       "name": "libc-gconv-modules-extra",
       "versions": [
-        "2.43-2ubuntu2.7"
+        "2.43-2ubuntu2.4"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libc-gconv-modules-extra/copyright (machine-readable, its Files: * stanza)",
@@ -9480,7 +9540,7 @@
       "kind": "image-package",
       "name": "libc6",
       "versions": [
-        "2.43-2ubuntu2.7"
+        "2.43-2ubuntu2.4"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libc6/copyright (machine-readable, its Files: * stanza)",
@@ -9801,7 +9861,7 @@
       "kind": "image-package",
       "name": "libcups2t64",
       "versions": [
-        "2.4.16-1ubuntu1.3"
+        "2.4.16-1ubuntu1.6"
       ],
       "license": "Apache-2.0-with-GPL2-LGPL2-Exception",
       "licenseFrom": "/usr/share/doc/libcups2t64/copyright (machine-readable, its Files: * stanza)",
@@ -9821,9 +9881,41 @@
     },
     {
       "kind": "image-package",
+      "name": "libcurl3t64-gnutls",
+      "versions": [
+        "8.18.0-1ubuntu2.9"
+      ],
+      "license": "curl",
+      "licenseFrom": "/usr/share/doc/libcurl3t64-gnutls/copyright (machine-readable, its Files: * stanza)",
+      "source": "https://launchpad.net/ubuntu/+source/curl",
+      "usedBy": [
+        "Docker image"
+      ],
+      "install": "Installed in the Docker image (a dependency of git)",
+      "installedAs": "dependency",
+      "dependencyOf": [
+        "git"
+      ],
+      "otherLicenses": [
+        "BSD-4-Clause-UC",
+        "FSFUL OR curl",
+        "FSFULLR",
+        "FSFULLR OR GPL-2.0-or-later with Libtool exception",
+        "GPL-2.0-or-later with Autoconf-data exception",
+        "GPL-2.0-or-later with Libtool exception",
+        "GPL-3.0-or-later with Autoconf-data exception",
+        "ISC",
+        "OLDAP-2.8",
+        "X11",
+        "curl OR ISC"
+      ],
+      "copyleftOnly": false
+    },
+    {
+      "kind": "image-package",
       "name": "libcurl4t64",
       "versions": [
-        "8.18.0-1ubuntu2.8"
+        "8.18.0-1ubuntu2.9"
       ],
       "license": "curl",
       "licenseFrom": "/usr/share/doc/libcurl4t64/copyright (machine-readable, its Files: * stanza)",
@@ -9933,7 +10025,7 @@
       "kind": "image-package",
       "name": "libdbus-1-3",
       "versions": [
-        "1.16.2-2ubuntu4"
+        "1.16.2-2ubuntu4.1"
       ],
       "license": "(GPL-2.0-or-later OR AFL-2.1) AND MIT AND Tcl-BSDish",
       "licenseFrom": "/usr/share/doc/libdbus-1-3/copyright (machine-readable, its Files: * stanza)",
@@ -10220,9 +10312,31 @@
     },
     {
       "kind": "image-package",
+      "name": "liberror-perl",
+      "versions": [
+        "0.17030-1ubuntu0.26.04.1"
+      ],
+      "license": "Artistic OR GPL-1.0-or-later",
+      "licenseFrom": "/usr/share/doc/liberror-perl/copyright (machine-readable, its Files: * stanza)",
+      "source": "https://launchpad.net/ubuntu/+source/liberror-perl",
+      "usedBy": [
+        "Docker image"
+      ],
+      "install": "Installed in the Docker image (a dependency of git)",
+      "installedAs": "dependency",
+      "dependencyOf": [
+        "git"
+      ],
+      "otherLicenses": [
+        "MIT/X11"
+      ],
+      "copyleftOnly": false
+    },
+    {
+      "kind": "image-package",
       "name": "libexpat1",
       "versions": [
-        "2.7.4-1ubuntu0.4"
+        "2.7.4-1ubuntu0.6"
       ],
       "license": "MIT",
       "licenseFrom": "/usr/share/doc/libexpat1/copyright (machine-readable, its Files: * stanza)",
@@ -10230,10 +10344,11 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of ffmpeg, libcairo2, libgbm1, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless)",
+      "install": "Installed in the Docker image (a dependency of ffmpeg, git, libcairo2, libgbm1, libpango-1.0-0, tesseract-ocr, zulu25-jre-headless)",
       "installedAs": "dependency",
       "dependencyOf": [
         "ffmpeg",
+        "git",
         "libcairo2",
         "libgbm1",
         "libpango-1.0-0",
@@ -10285,11 +10400,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, gnupg, libatk-bridge2.0-0t64, libatk1.0-0t64, libatspi2.0-0t64, libcups2t64, libgbm1, libglib2.0-0t64, libpango-1.0-0, libwayland-client0, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, gnupg, libatk-bridge2.0-0t64, libatk1.0-0t64, libatspi2.0-0t64, libcups2t64, libgbm1, libglib2.0-0t64, libpango-1.0-0, libwayland-client0, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "gnupg",
         "libatk-bridge2.0-0t64",
         "libatk1.0-0t64",
@@ -10491,7 +10607,7 @@
       "kind": "image-package",
       "name": "libgcc-s1",
       "versions": [
-        "16-20260322-1ubuntu1"
+        "16-20260322-1ubuntu1.1"
       ],
       "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
       "licenseFrom": "/usr/share/doc/libgcc-s1/copyright (free-form, read by hand: the GCC runtime libraries, under the GPL with the GCC Runtime Library Exception)",
@@ -10517,6 +10633,52 @@
       ],
       "install": "Installed in the Docker image (Ubuntu base system)",
       "installedAs": "base",
+      "copyleftOnly": true
+    },
+    {
+      "kind": "image-package",
+      "name": "libgdbm-compat4t64",
+      "versions": [
+        "1.26-1build1"
+      ],
+      "license": "GPL-3.0-or-later",
+      "licenseFrom": "/usr/share/doc/libgdbm-compat4t64/copyright (machine-readable, its Files: * stanza)",
+      "source": "https://launchpad.net/ubuntu/+source/gdbm",
+      "usedBy": [
+        "Docker image"
+      ],
+      "install": "Installed in the Docker image (a dependency of git)",
+      "installedAs": "dependency",
+      "dependencyOf": [
+        "git"
+      ],
+      "otherLicenses": [
+        "GFDL-NIV-1.3+",
+        "GPL-2.0-or-later"
+      ],
+      "copyleftOnly": true
+    },
+    {
+      "kind": "image-package",
+      "name": "libgdbm6t64",
+      "versions": [
+        "1.26-1build1"
+      ],
+      "license": "GPL-3.0-or-later",
+      "licenseFrom": "/usr/share/doc/libgdbm6t64/copyright (machine-readable, its Files: * stanza)",
+      "source": "https://launchpad.net/ubuntu/+source/gdbm",
+      "usedBy": [
+        "Docker image"
+      ],
+      "install": "Installed in the Docker image (a dependency of git)",
+      "installedAs": "dependency",
+      "dependencyOf": [
+        "git"
+      ],
+      "otherLicenses": [
+        "GFDL-NIV-1.3+",
+        "GPL-2.0-or-later"
+      ],
       "copyleftOnly": true
     },
     {
@@ -10699,11 +10861,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "gnupg",
         "libcups2t64",
         "tesseract-ocr"
@@ -10714,7 +10877,7 @@
       "kind": "image-package",
       "name": "libgomp1",
       "versions": [
-        "16-20260322-1ubuntu1"
+        "16-20260322-1ubuntu1.1"
       ],
       "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
       "licenseFrom": "/usr/share/doc/libgomp1/copyright (free-form, read by hand: the GCC runtime libraries, under the GPL with the GCC Runtime Library Exception)",
@@ -10802,7 +10965,7 @@
       "kind": "image-package",
       "name": "libgssapi-krb5-2",
       "versions": [
-        "1.22.1-2ubuntu4.3"
+        "1.22.1-2ubuntu4.4"
       ],
       "license": "BSD-2-Clause",
       "licenseFrom": "/usr/share/doc/libgssapi-krb5-2/copyright (free-form, read by hand: MIT Kerberos's main notice; contributed files carry other permissive notices)",
@@ -10810,11 +10973,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, libcups2t64, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, libcups2t64, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "libcups2t64",
         "tesseract-ocr"
       ],
@@ -10856,7 +11020,7 @@
       "kind": "image-package",
       "name": "libheif-plugin-aomdec",
       "versions": [
-        "1.21.2-3ubuntu0.7"
+        "1.21.2-3ubuntu0.8"
       ],
       "license": "LGPL-3.0-or-later",
       "licenseFrom": "/usr/share/doc/libheif-plugin-aomdec/copyright (machine-readable, its Files: * stanza)",
@@ -10883,7 +11047,7 @@
       "kind": "image-package",
       "name": "libheif1",
       "versions": [
-        "1.21.2-3ubuntu0.7"
+        "1.21.2-3ubuntu0.8"
       ],
       "license": "LGPL-3.0-or-later",
       "licenseFrom": "/usr/share/doc/libheif1/copyright (machine-readable, its Files: * stanza)",
@@ -10918,11 +11082,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "gnupg",
         "libcups2t64",
         "tesseract-ocr"
@@ -10961,7 +11126,7 @@
       "kind": "image-package",
       "name": "libicu78",
       "versions": [
-        "78.2-2ubuntu1"
+        "78.2-2ubuntu1.1"
       ],
       "license": "MIT",
       "licenseFrom": "/usr/share/doc/libicu78/copyright (machine-readable, its Files: * stanza)",
@@ -10991,11 +11156,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "gnupg",
         "libcups2t64",
         "tesseract-ocr"
@@ -11130,7 +11296,7 @@
       "kind": "image-package",
       "name": "libjxl0.11",
       "versions": [
-        "0.11.1-6ubuntu4.3"
+        "0.11.1-6ubuntu4.5"
       ],
       "license": "BSD-3-clause-Google",
       "licenseFrom": "/usr/share/doc/libjxl0.11/copyright (machine-readable, its Files: * stanza)",
@@ -11152,7 +11318,7 @@
       "kind": "image-package",
       "name": "libk5crypto3",
       "versions": [
-        "1.22.1-2ubuntu4.3"
+        "1.22.1-2ubuntu4.4"
       ],
       "license": "BSD-2-Clause",
       "licenseFrom": "/usr/share/doc/libk5crypto3/copyright (free-form, read by hand: MIT Kerberos's main notice; contributed files carry other permissive notices)",
@@ -11160,11 +11326,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, libcups2t64, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, libcups2t64, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "libcups2t64",
         "tesseract-ocr"
       ],
@@ -11182,11 +11349,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, libcups2t64, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, libcups2t64, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "libcups2t64",
         "tesseract-ocr"
       ],
@@ -11199,7 +11367,7 @@
       "kind": "image-package",
       "name": "libkrb5-3",
       "versions": [
-        "1.22.1-2ubuntu4.3"
+        "1.22.1-2ubuntu4.4"
       ],
       "license": "BSD-2-Clause",
       "licenseFrom": "/usr/share/doc/libkrb5-3/copyright (free-form, read by hand: MIT Kerberos's main notice; contributed files carry other permissive notices)",
@@ -11207,11 +11375,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, libcups2t64, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, libcups2t64, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "libcups2t64",
         "tesseract-ocr"
       ],
@@ -11221,7 +11390,7 @@
       "kind": "image-package",
       "name": "libkrb5support0",
       "versions": [
-        "1.22.1-2ubuntu4.3"
+        "1.22.1-2ubuntu4.4"
       ],
       "license": "BSD-2-Clause",
       "licenseFrom": "/usr/share/doc/libkrb5support0/copyright (free-form, read by hand: MIT Kerberos's main notice; contributed files carry other permissive notices)",
@@ -11229,11 +11398,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, libcups2t64, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, libcups2t64, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "libcups2t64",
         "tesseract-ocr"
       ],
@@ -11286,7 +11456,7 @@
       "kind": "image-package",
       "name": "libldap-common",
       "versions": [
-        "2.6.10+dfsg-1ubuntu5"
+        "2.6.13+dfsg-0ubuntu0.26.04.1"
       ],
       "license": "OpenLDAP-2.8",
       "licenseFrom": "/usr/share/doc/libldap-common/copyright (machine-readable, its Files: * stanza)",
@@ -11294,10 +11464,11 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, gnupg, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, git, gnupg, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
+        "git",
         "gnupg",
         "tesseract-ocr"
       ],
@@ -11333,7 +11504,7 @@
       "kind": "image-package",
       "name": "libldap2",
       "versions": [
-        "2.6.10+dfsg-1ubuntu5"
+        "2.6.13+dfsg-0ubuntu0.26.04.1"
       ],
       "license": "OpenLDAP-2.8",
       "licenseFrom": "/usr/share/doc/libldap2/copyright (machine-readable, its Files: * stanza)",
@@ -11341,10 +11512,11 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, gnupg, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, git, gnupg, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
+        "git",
         "gnupg",
         "tesseract-ocr"
       ],
@@ -11485,7 +11657,7 @@
       "kind": "image-package",
       "name": "liblzma5",
       "versions": [
-        "5.8.3-1ubuntu0.1"
+        "5.8.3-1"
       ],
       "license": "0BSD",
       "licenseFrom": "/usr/share/doc/liblzma5/copyright (machine-readable, its Files: * stanza)",
@@ -11690,11 +11862,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "gnupg",
         "libcups2t64",
         "tesseract-ocr"
@@ -11722,10 +11895,11 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, git, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
+        "git",
         "tesseract-ocr"
       ],
       "otherLicenses": [
@@ -11912,7 +12086,7 @@
       "kind": "image-package",
       "name": "libopenjp2-7",
       "versions": [
-        "2.5.4-1ubuntu0.1"
+        "2.5.4-1ubuntu0.2"
       ],
       "license": "BSD-2",
       "licenseFrom": "/usr/share/doc/libopenjp2-7/copyright (machine-readable, its Files: * stanza)",
@@ -12000,11 +12174,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "gnupg",
         "libcups2t64",
         "tesseract-ocr"
@@ -12130,7 +12305,7 @@
       "kind": "image-package",
       "name": "libpango-1.0-0",
       "versions": [
-        "1.57.0-1"
+        "1.57.0-1ubuntu0.1"
       ],
       "license": "LGPL-2.0-or-later AND LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libpango-1.0-0/copyright (machine-readable, its Files: * stanza)",
@@ -12155,7 +12330,7 @@
       "kind": "image-package",
       "name": "libpangocairo-1.0-0",
       "versions": [
-        "1.57.0-1"
+        "1.57.0-1ubuntu0.1"
       ],
       "license": "LGPL-2.0-or-later AND LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libpangocairo-1.0-0/copyright (machine-readable, its Files: * stanza)",
@@ -12184,7 +12359,7 @@
       "kind": "image-package",
       "name": "libpangoft2-1.0-0",
       "versions": [
-        "1.57.0-1"
+        "1.57.0-1ubuntu0.1"
       ],
       "license": "LGPL-2.0-or-later AND LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libpangoft2-1.0-0/copyright (machine-readable, its Files: * stanza)",
@@ -12236,7 +12411,7 @@
       "kind": "image-package",
       "name": "libpcre2-8-0",
       "versions": [
-        "10.46-1ubuntu0.1"
+        "10.46-1build1"
       ],
       "license": "BSD-3-clause-Cambridge with BINARY LIBRARY-LIKE PACKAGES exception",
       "licenseFrom": "/usr/share/doc/libpcre2-8-0/copyright (machine-readable, its Files: * stanza)",
@@ -12251,6 +12426,51 @@
         "BSD-3-Clause",
         "LicenseRef-Public-Domain",
         "X11"
+      ],
+      "copyleftOnly": false
+    },
+    {
+      "kind": "image-package",
+      "name": "libperl5.40",
+      "versions": [
+        "5.40.1-7ubuntu0.7"
+      ],
+      "license": "GPL-1.0-or-later OR Artistic",
+      "licenseFrom": "/usr/share/doc/libperl5.40/copyright (machine-readable, its Files: * stanza)",
+      "source": "https://launchpad.net/ubuntu/+source/perl",
+      "usedBy": [
+        "Docker image"
+      ],
+      "install": "Installed in the Docker image (a dependency of git)",
+      "installedAs": "dependency",
+      "dependencyOf": [
+        "git"
+      ],
+      "otherLicenses": [
+        "(GPL-1.0-or-later OR Artistic) AND BSD-3-clause-GENERIC",
+        "(GPL-1.0-or-later OR Artistic) AND BSD-4-clause-POWERDOG",
+        "(GPL-1.0-or-later OR Artistic) AND MIT",
+        "(GPL-1.0-or-later OR Artistic) AND Unicode",
+        "Artistic",
+        "Artistic OR GPL-1.0-or-later",
+        "Artistic OR GPL-1.0-or-later OR Artistic-dist",
+        "Artistic-dist",
+        "BSD-3-Clause",
+        "BSD-3-clause-with-weird-numbering",
+        "BZIP",
+        "CC0-1.0",
+        "DONT-CHANGE-THE-GPL",
+        "FSFAP",
+        "GPL-1.0-or-later OR Artistic OR Artistic-dist",
+        "GPL-2.0-or-later OR Artistic",
+        "GPL-3+-WITH-BISON-EXCEPTION",
+        "MIT",
+        "MIT OR GPL-1.0-or-later OR Artistic",
+        "REGCOMP AND (GPL-1.0-or-later OR Artistic)",
+        "SDBM-PUBLIC-DOMAIN",
+        "TEXT-TABS",
+        "Unicode",
+        "ZLIB"
       ],
       "copyleftOnly": false
     },
@@ -12385,10 +12605,11 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, git, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
+        "git",
         "tesseract-ocr"
       ],
       "otherLicenses": [
@@ -12568,10 +12789,11 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, git, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
+        "git",
         "tesseract-ocr"
       ],
       "otherLicenses": [
@@ -12640,10 +12862,11 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, gnupg, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, git, gnupg, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
+        "git",
         "gnupg",
         "tesseract-ocr"
       ],
@@ -12678,10 +12901,11 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, gnupg, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, git, gnupg, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
+        "git",
         "gnupg",
         "tesseract-ocr"
       ],
@@ -13054,7 +13278,7 @@
       "kind": "image-package",
       "name": "libsndfile1",
       "versions": [
-        "1.2.2-4ubuntu0.26.04.1"
+        "1.2.2-4ubuntu0.26.04.2"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libsndfile1/copyright (machine-readable, its Files: * stanza)",
@@ -13179,7 +13403,7 @@
       "kind": "image-package",
       "name": "libsqlite3-0",
       "versions": [
-        "3.46.1-9ubuntu0.5"
+        "3.46.1-9ubuntu0.7"
       ],
       "license": "LicenseRef-Public-Domain",
       "licenseFrom": "/usr/share/doc/libsqlite3-0/copyright (machine-readable, its Files: * stanza)",
@@ -13316,10 +13540,11 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, git, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
+        "git",
         "tesseract-ocr"
       ],
       "otherLicenses": [
@@ -13331,7 +13556,7 @@
       "kind": "image-package",
       "name": "libssl3t64",
       "versions": [
-        "3.5.5-1ubuntu3.7"
+        "3.5.5-1ubuntu3.8"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "/usr/share/doc/libssl3t64/copyright (machine-readable, its Files: * stanza)",
@@ -13350,7 +13575,7 @@
       "kind": "image-package",
       "name": "libstdc++6",
       "versions": [
-        "16-20260322-1ubuntu1"
+        "16-20260322-1ubuntu1.1"
       ],
       "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
       "licenseFrom": "/usr/share/doc/libstdc++6/copyright (free-form, read by hand: the GCC runtime libraries, under the GPL with the GCC Runtime Library Exception)",
@@ -13474,7 +13699,7 @@
       "kind": "image-package",
       "name": "libsystemd0",
       "versions": [
-        "259.9-0ubuntu0.1"
+        "259.5-0ubuntu3.4"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libsystemd0/copyright (machine-readable, its Files: * stanza)",
@@ -13505,11 +13730,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "gnupg",
         "libcups2t64",
         "tesseract-ocr"
@@ -13638,7 +13864,7 @@
       "kind": "image-package",
       "name": "libtiff6",
       "versions": [
-        "4.7.0-3ubuntu5.1"
+        "4.7.0-3ubuntu5.2"
       ],
       "license": "Hylafax",
       "licenseFrom": "/usr/share/doc/libtiff6/copyright (machine-readable, its Files: * stanza)",
@@ -13696,7 +13922,7 @@
       "kind": "image-package",
       "name": "libudev1",
       "versions": [
-        "259.9-0ubuntu0.1"
+        "259.5-0ubuntu3.4"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "/usr/share/doc/libudev1/copyright (machine-readable, its Files: * stanza)",
@@ -13771,11 +13997,12 @@
       "usedBy": [
         "Docker image"
       ],
-      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, gnupg, libcups2t64, tesseract-ocr)",
+      "install": "Installed in the Docker image (a dependency of curl, ffmpeg, git, gnupg, libcups2t64, tesseract-ocr)",
       "installedAs": "dependency",
       "dependencyOf": [
         "curl",
         "ffmpeg",
+        "git",
         "gnupg",
         "libcups2t64",
         "tesseract-ocr"
@@ -13860,7 +14087,7 @@
       "kind": "image-package",
       "name": "libva-drm2",
       "versions": [
-        "2.23.0-1ubuntu1"
+        "2.23.0-1ubuntu1.1"
       ],
       "license": "MIT",
       "licenseFrom": "/usr/share/doc/libva-drm2/copyright (machine-readable, its Files: * stanza)",
@@ -13884,7 +14111,7 @@
       "kind": "image-package",
       "name": "libva-x11-2",
       "versions": [
-        "2.23.0-1ubuntu1"
+        "2.23.0-1ubuntu1.1"
       ],
       "license": "MIT",
       "licenseFrom": "/usr/share/doc/libva-x11-2/copyright (machine-readable, its Files: * stanza)",
@@ -13908,7 +14135,7 @@
       "kind": "image-package",
       "name": "libva2",
       "versions": [
-        "2.23.0-1ubuntu1"
+        "2.23.0-1ubuntu1.1"
       ],
       "license": "MIT",
       "licenseFrom": "/usr/share/doc/libva2/copyright (machine-readable, its Files: * stanza)",
@@ -14651,7 +14878,7 @@
       "kind": "image-package",
       "name": "libxi6",
       "versions": [
-        "2:1.8.2-2ubuntu0.26.04.1"
+        "2:1.8.2-2ubuntu0.26.04.2"
       ],
       "license": "HPND-sell-variant",
       "licenseFrom": "/usr/share/doc/libxi6/copyright (free-form, read by hand: X.Org's permission notices in the HPND form)",
@@ -15264,7 +15491,7 @@
       "kind": "image-package",
       "name": "openssl",
       "versions": [
-        "3.5.5-1ubuntu3.7"
+        "3.5.5-1ubuntu3.8"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "/usr/share/doc/openssl/copyright (machine-readable, its Files: * stanza)",
@@ -15283,7 +15510,7 @@
       "kind": "image-package",
       "name": "openssl-provider-legacy",
       "versions": [
-        "3.5.5-1ubuntu3.7"
+        "3.5.5-1ubuntu3.8"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "/usr/share/doc/openssl-provider-legacy/copyright (machine-readable, its Files: * stanza)",
@@ -15320,9 +15547,54 @@
     },
     {
       "kind": "image-package",
+      "name": "perl",
+      "versions": [
+        "5.40.1-7ubuntu0.7"
+      ],
+      "license": "GPL-1.0-or-later OR Artistic",
+      "licenseFrom": "/usr/share/doc/perl/copyright (machine-readable, its Files: * stanza)",
+      "source": "https://launchpad.net/ubuntu/+source/perl",
+      "usedBy": [
+        "Docker image"
+      ],
+      "install": "Installed in the Docker image (a dependency of git)",
+      "installedAs": "dependency",
+      "dependencyOf": [
+        "git"
+      ],
+      "otherLicenses": [
+        "(GPL-1.0-or-later OR Artistic) AND BSD-3-clause-GENERIC",
+        "(GPL-1.0-or-later OR Artistic) AND BSD-4-clause-POWERDOG",
+        "(GPL-1.0-or-later OR Artistic) AND MIT",
+        "(GPL-1.0-or-later OR Artistic) AND Unicode",
+        "Artistic",
+        "Artistic OR GPL-1.0-or-later",
+        "Artistic OR GPL-1.0-or-later OR Artistic-dist",
+        "Artistic-dist",
+        "BSD-3-Clause",
+        "BSD-3-clause-with-weird-numbering",
+        "BZIP",
+        "CC0-1.0",
+        "DONT-CHANGE-THE-GPL",
+        "FSFAP",
+        "GPL-1.0-or-later OR Artistic OR Artistic-dist",
+        "GPL-2.0-or-later OR Artistic",
+        "GPL-3+-WITH-BISON-EXCEPTION",
+        "MIT",
+        "MIT OR GPL-1.0-or-later OR Artistic",
+        "REGCOMP AND (GPL-1.0-or-later OR Artistic)",
+        "SDBM-PUBLIC-DOMAIN",
+        "TEXT-TABS",
+        "Unicode",
+        "ZLIB"
+      ],
+      "copyleftOnly": false
+    },
+    {
+      "kind": "image-package",
       "name": "perl-base",
       "versions": [
-        "5.40.1-7ubuntu0.4"
+        "5.40.1-7ubuntu0.7"
       ],
       "license": "GPL-1.0-or-later OR Artistic",
       "licenseFrom": "/usr/share/doc/perl-base/copyright (machine-readable, its Files: * stanza)",
@@ -15332,6 +15604,51 @@
       ],
       "install": "Installed in the Docker image (Ubuntu base system)",
       "installedAs": "base",
+      "otherLicenses": [
+        "(GPL-1.0-or-later OR Artistic) AND BSD-3-clause-GENERIC",
+        "(GPL-1.0-or-later OR Artistic) AND BSD-4-clause-POWERDOG",
+        "(GPL-1.0-or-later OR Artistic) AND MIT",
+        "(GPL-1.0-or-later OR Artistic) AND Unicode",
+        "Artistic",
+        "Artistic OR GPL-1.0-or-later",
+        "Artistic OR GPL-1.0-or-later OR Artistic-dist",
+        "Artistic-dist",
+        "BSD-3-Clause",
+        "BSD-3-clause-with-weird-numbering",
+        "BZIP",
+        "CC0-1.0",
+        "DONT-CHANGE-THE-GPL",
+        "FSFAP",
+        "GPL-1.0-or-later OR Artistic OR Artistic-dist",
+        "GPL-2.0-or-later OR Artistic",
+        "GPL-3+-WITH-BISON-EXCEPTION",
+        "MIT",
+        "MIT OR GPL-1.0-or-later OR Artistic",
+        "REGCOMP AND (GPL-1.0-or-later OR Artistic)",
+        "SDBM-PUBLIC-DOMAIN",
+        "TEXT-TABS",
+        "Unicode",
+        "ZLIB"
+      ],
+      "copyleftOnly": false
+    },
+    {
+      "kind": "image-package",
+      "name": "perl-modules-5.40",
+      "versions": [
+        "5.40.1-7ubuntu0.7"
+      ],
+      "license": "GPL-1.0-or-later OR Artistic",
+      "licenseFrom": "/usr/share/doc/perl-modules-5.40/copyright (machine-readable, its Files: * stanza)",
+      "source": "https://launchpad.net/ubuntu/+source/perl",
+      "usedBy": [
+        "Docker image"
+      ],
+      "install": "Installed in the Docker image (a dependency of git)",
+      "installedAs": "dependency",
+      "dependencyOf": [
+        "git"
+      ],
       "otherLicenses": [
         "(GPL-1.0-or-later OR Artistic) AND BSD-3-clause-GENERIC",
         "(GPL-1.0-or-later OR Artistic) AND BSD-4-clause-POWERDOG",
@@ -15433,7 +15750,7 @@
       "kind": "image-package",
       "name": "rust-coreutils",
       "versions": [
-        "0.10.0-1ubuntu2~26.04.1"
+        "0.8.0-0ubuntu3"
       ],
       "license": "MIT",
       "licenseFrom": "/usr/share/doc/rust-coreutils/copyright (machine-readable, its Files: * stanza)",
@@ -15444,7 +15761,6 @@
       "install": "Installed in the Docker image (Ubuntu base system)",
       "installedAs": "base",
       "otherLicenses": [
-        "CC-BY-4.0",
         "MIT OR Apache-2.0",
         "permissive"
       ],
@@ -15740,7 +16056,7 @@
       "kind": "image-package",
       "name": "zlib1g",
       "versions": [
-        "1:1.3.dfsg+really1.3.1-1ubuntu3.2"
+        "1:1.3.dfsg+really1.3.1-1ubuntu3.1"
       ],
       "license": "Zlib",
       "licenseFrom": "/usr/share/doc/zlib1g/copyright (machine-readable, its Files: * stanza)",

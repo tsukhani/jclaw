@@ -57,6 +57,21 @@ class CommandHelpScriptTest extends UnitTest {
         assertEquals(banner, jclaw("help", "no-such-command"));
     }
 
+    /** The copy sits inside this checkout, whose repository git would find from it (JF-1747). */
+    @Test
+    void aPackagedInstallInsideSomeoneElsesRepositoryIsNotOfferedTheDevelopersCommands() throws Exception {
+        var install = Files.createTempDirectory(Files.createDirectories(REPO.resolve("tmp")), "packaged-help-");
+        var script = Files.copy(REPO.resolve("jclaw.sh"), install.resolve("jclaw.sh"));
+        try {
+            assertEquals("Usage: ./jclaw.sh [options] <https|no-https|secret|reset|start|stop|restart|status|logs|upgrade|"
+                    + "backup|restore|repair|compact|db-clean|db-status|completion|shim|uninstall|help>",
+                    jclaw(script, "help").lines().findFirst().orElseThrow());
+        } finally {
+            Files.delete(script);
+            Files.delete(install);
+        }
+    }
+
     // --- helpers ---
 
     /** The command names a {@code case} in the jclaw.sh function {@code name} matches, its {@code *)} arm aside. */
@@ -74,7 +89,11 @@ class CommandHelpScriptTest extends UnitTest {
     }
 
     private static String jclaw(String... args) throws Exception {
-        var command = new ArrayList<>(List.of("/bin/bash", REPO.resolve("jclaw.sh").toString()));
+        return jclaw(REPO.resolve("jclaw.sh"), args);
+    }
+
+    private static String jclaw(Path script, String... args) throws Exception {
+        var command = new ArrayList<>(List.of("/bin/bash", script.toString()));
         command.addAll(List.of(args));
         var pb = new ProcessBuilder(command).directory(REPO.toFile()).redirectErrorStream(true);
         pb.environment().keySet().removeIf(variable -> variable.startsWith("GIT_"));

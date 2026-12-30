@@ -40,20 +40,30 @@ public final class GitCheckout {
      * serving the page.
      */
     public static @Nullable String describe() {
-        var head = run("rev-parse", "--short=8", "HEAD");
+        return describe(Play.applicationPath);
+    }
+
+    /**
+     * {@link #describe()} of the JClaw at {@code install}. No git starts where it holds no {@code .git}: git would look for
+     * a repository in the folders above, and read the home folder's settings, which agents may change in a container
+     * (JF-1747).
+     */
+    public static @Nullable String describe(File install) {
+        if (!new File(install, ".git").exists()) return null;
+        var head = run(install, "rev-parse", "--short=8", "HEAD");
         if (head == null || head.isBlank()) return null;
-        var status = run("status", "--porcelain");
+        var status = run(install, "status", "--porcelain");
         // A failed status read leaves the plain id rather than guessing "-dirty":
         // claiming modifications that may not exist is the worse of the two errors.
         return status != null && !status.isBlank() ? head + "-dirty" : head;
     }
 
     /**
-     * Run {@code git -C <appPath> <args>} and return trimmed stdout, or null when git
+     * Run {@code git -C <install> <args>} and return trimmed stdout, or null when git
      * is absent, the directory is not a repository, or the call outlives its timeout.
      */
-    private static @Nullable String run(String... args) {
-        var out = output(Play.applicationPath, TIMEOUT, Map.of(), args);
+    private static @Nullable String run(File install, String... args) {
+        var out = output(install, TIMEOUT, Map.of(), args);
         return out == null ? null : out.trim();
     }
 
@@ -80,8 +90,7 @@ public final class GitCheckout {
         cmd.addAll(List.of(args));
         var pb = new ProcessBuilder(cmd);
         pb.environment().putAll(env);
-        // A dist install fails every one of these; without this the JVM's stderr
-        // collects a "not a git repository" line per Settings page load.
+        // Without this the JVM's stderr collects git's complaint about a broken checkout on every Settings page load.
         pb.redirectError(ProcessBuilder.Redirect.DISCARD);
         try {
             var p = pb.start();

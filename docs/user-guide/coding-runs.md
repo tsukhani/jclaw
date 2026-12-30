@@ -4,7 +4,7 @@ A coding run gives a job to a separate coding agent, such as Claude Code, Codex 
 
 ## Set it up {#set-up}
 
-1. Install the coding agent on the computer that runs JClaw, and sign in to it there.
+1. Install the coding agent on the computer that runs JClaw, and sign in to it there. In Docker, put it in a system folder of the image, such as `/usr/local/bin`, not in the home folder.
 2. Open [Settings](/settings) › **Coding**. Under **detected**, click the coding agent. This fills in **acp.command**.
 3. To let an agent other than the Main Agent start runs, switch on **ACP External Harness** on its [Agents](/agents) page.
 4. Ask in chat: "Use the coding agent to write a script that renames my photos by date."

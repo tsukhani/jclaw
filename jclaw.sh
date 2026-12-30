@@ -173,8 +173,11 @@ use_bundled_jre
 # arg) to render an appropriately-scoped command surface — no point
 # offering `setup` to someone who can't run it. Anchored at SCRIPT_DIR
 # so the classification follows where jclaw.sh lives, not where the
-# user happened to cd.
+# user happened to cd. No git starts without a .git here: it would look for
+# a repository in the folders above and read the home folder's settings,
+# which agents may change in a container (JF-1747).
 is_developer_clone() {
+    [[ -e "$SCRIPT_DIR/.git" ]] || return 1
     /usr/bin/git -C "$SCRIPT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1
 }
 

@@ -13,7 +13,7 @@ waits, re-checks health and short-circuits, because a double spawn on a fixed po
 spawn-failure cooldown of the healthy process. An idle sidecar exits on its own timer and is
 respawned by the next call.
 
-**In a container a sidecar's uv reads no user settings (JF-1746).** The home folder is open to agents there, while the system
+**In a container a sidecar's uv, and the git it runs, read no user settings (JF-1746, JF-1747).** The home folder is open to agents there, while the system
 and JClaw's program are not ([process sandboxing](process-sandboxing.md)), so every `uv run` JClaw starts for itself takes
 `UvProbe.settings()` into its environment. A sidecar's `[tool.uv.sources]` still counts, being the project's own and not a
 setting (measured, uv 0.14.0). On a machine the operator's settings, such as a package mirror, count as before. For the same

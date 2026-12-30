@@ -28,13 +28,15 @@ class DockerSandboxConfigTest extends UnitTest {
     }
 
     @Test
-    void theRuntimeStageInstallsBubblewrap() throws Exception {
+    void theRuntimeStageInstallsBubblewrapAndGit() throws Exception {
         var dockerfile = Files.readString(root().resolve("Dockerfile"));
         var runtime = dockerfile.substring(dockerfile.indexOf("FROM ubuntu:26.04 AS runtime"));
         var packages = Arrays.stream(runtime.split("apt-get install"))
                 .flatMap(install -> Arrays.stream(install.split("&&")[0].replace("\\\n", " ").trim().split("\\s+")))
                 .toList();
         assertTrue(packages.contains("bubblewrap"), "runtime apt packages: " + packages);
+        // uv fetches the video sidecar's packages from git repositories (JF-1747).
+        assertTrue(packages.contains("git"), "runtime apt packages: " + packages);
     }
 
     /** JF-1746: curl stops at the first folder with a .curlrc in it, and looks in CURL_HOME before the home folder. */

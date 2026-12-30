@@ -210,6 +210,15 @@
       ],
       "reason": "On Linux, JClaw confines the commands an agent runs inside bubblewrap (shell.sandbox), running it as a separate process."
     },
+    "docker-git": {
+      "names": [
+        "*"
+      ],
+      "usedBy": [
+        "the Docker image, for git"
+      ],
+      "reason": "uv fetches the video sidecar's packages from their git repositories by running Ubuntu's git (GPL 2) as a separate process. The image installs it with apt, which brings in Perl and the libraries Ubuntu builds it with."
+    },
     "docker-chromium-libraries": {
       "names": [
         "*"
