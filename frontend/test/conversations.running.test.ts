@@ -263,6 +263,20 @@ describe('Conversations — following turns as they start and end', () => {
     expect(sectionsAsked()).toEqual(['false/false', 'true/false', 'undefined/true'])
   })
 
+  it('goes on updating while events keep coming', async () => {
+    const page = await mountPage()
+    server.running = [runningRow(101, 'Invoices')]
+
+    const events = setInterval(() => emitBus('conversation.busy', { conversationId: 102, busy: true }), 100)
+    try {
+      // The name alone: each check of this wait moves the faked date on, and the badge's time with it.
+      await vi.waitFor(() => expect(rows(page, 'running-conversations').map(r => r.split(' | ')[0])).toEqual(['Invoices']), 3500)
+    }
+    finally {
+      clearInterval(events)
+    }
+  })
+
   it('reads every section again when the event stream reconnects, since it replays nothing missed', async () => {
     const page = await mountPage()
     server.running = [runningRow(101, 'Invoices')]

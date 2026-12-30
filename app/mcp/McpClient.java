@@ -127,6 +127,8 @@ public class McpClient implements AutoCloseable {
     public static final int MAX_TOOL_PAGES = 50;
     /** A {@code ttlMs} of zero or none is stale at once, so this bounds how often a turn may refetch. */
     public static final Duration MIN_TOOLS_REFRESH_INTERVAL = Duration.ofSeconds(60);
+    /** The pause between two refreshes: a server that announces a change on every listing kept JClaw listing without end (JF-1773). */
+    private static final Duration REFRESH_PAUSE = Duration.ofSeconds(1);
     /** Resources, and templates, one listing shows; each list is paged until one more than this arrives. */
     public static final int MAX_LISTED_RESOURCES = 50;
     /** A listing records nothing on the breaker, so a hung server must not cost each one the request budget. */
@@ -150,6 +152,7 @@ public class McpClient implements AutoCloseable {
     private final AtomicBoolean refreshing = new AtomicBoolean();
     /** A list_changed arrived during a refresh, whose result may predate the change. */
     private final AtomicBoolean rerun = new AtomicBoolean();
+    private volatile long refreshedAtNanos = System.nanoTime() - REFRESH_PAUSE.toNanos();
     private final AtomicReference<@Nullable Subscription> subscription = new AtomicReference<>();
     private volatile boolean toolsListChangedOffered;
     private volatile boolean resourcesOffered;
@@ -715,16 +718,32 @@ public class McpClient implements AutoCloseable {
         var startNanos = System.nanoTime();
         Thread.ofVirtual().name("mcp-tools-refresh-" + name).start(() -> {
             do {
-                rerun.set(false);
-                var at = startedAt.plusNanos(System.nanoTime() - startNanos);
-                toolList.updateAndGet(l -> new ToolList(l.tools(), l.ttl(), l.fetchedAt(), at));
                 try {
+                    if (!pausedSinceLastRefresh()) return;
+                    // After the pause, since the fetch below also covers a change announced during it.
+                    rerun.set(false);
+                    refreshedAtNanos = System.nanoTime();
+                    var at = startedAt.plusNanos(refreshedAtNanos - startNanos);
+                    toolList.updateAndGet(l -> new ToolList(l.tools(), l.ttl(), l.fetchedAt(), at));
                     refreshOnce(startedAt, startNanos);
                 } finally {
                     refreshing.set(false);
                 }
             } while (rerun.get() && refreshing.compareAndSet(false, true));
         });
+    }
+
+    /** Waits out {@link #REFRESH_PAUSE}; false when the connection ended meanwhile, so there is nothing left to refresh. */
+    private boolean pausedSinceLastRefresh() {
+        var left = REFRESH_PAUSE.minusNanos(System.nanoTime() - refreshedAtNanos);
+        if (!left.isPositive()) return true;
+        try {
+            Thread.sleep(left);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return state.get() == State.READY;
     }
 
     private void refreshOnce(Instant base, long baseNanos) {

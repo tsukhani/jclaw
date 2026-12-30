@@ -401,15 +401,10 @@ function noteWaiting(scope: number) {
 // A turn or background work starting or ending anywhere moves its row between Running and the rest. No event's payload
 // is trusted, since two threads can publish theirs out of order: every section is read again, once for a burst.
 const LIVE_REFRESH_MS = 300
-let liveRefresh: ReturnType<typeof setTimeout> | undefined
+const scheduleLiveRefresh = useLiveRefresh(() => void refreshLive(), LIVE_REFRESH_MS)
 let liveRefreshOwed = false
-function scheduleLiveRefresh() {
-  clearTimeout(liveRefresh)
-  liveRefresh = setTimeout(() => void refreshLive(), LIVE_REFRESH_MS)
-}
 
 async function refreshLive() {
-  liveRefresh = undefined
   // A read re-renders the rows, which would drop a rename's draft (and its blur would save it half typed) or the tag
   // editor's focus: it waits for the edit to end.
   if (renamingId.value != null || taggingId.value != null) {
@@ -440,10 +435,7 @@ for (const type of ['codingrun.jclawedit', 'codingrun.jclawedit.closed', 'mcp.el
 }
 // The bus replays nothing, so a turn that started or ended while it was down is read here.
 onOpen(scheduleLiveRefresh)
-onUnmounted(() => {
-  clearTimeout(liveRefresh)
-  clearTimeout(announceTimer)
-})
+onUnmounted(() => clearTimeout(announceTimer))
 
 // Rows keyed by conversation, so a refresh that moves rows leaves the keyboard on the same conversation.
 const conversationRowId = (c: Conversation) => String(c.id)

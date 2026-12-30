@@ -825,23 +825,16 @@ function elapsedSince(startedAt: string | null): string {
 // by TaskLifecycleEvents) refreshes the list and the open task's run history.
 // Debounced so a burst of events collapses to one refetch; skipped mid-edit
 // so an in-progress step edit isn't disrupted.
-let liveRefreshHandle: ReturnType<typeof setTimeout> | undefined
-function scheduleLiveRefresh() {
-  if (liveRefreshHandle) clearTimeout(liveRefreshHandle)
-  liveRefreshHandle = setTimeout(() => {
-    if (editingId.value != null || editingDeliveryId.value != null || editingNameId.value != null
-      || editingTimezoneId.value != null) return
-    refreshAll()
-    for (const id of expandedIds) void loadRuns(id)
-  }, 400)
-}
+const scheduleLiveRefresh = useLiveRefresh(() => {
+  if (editingId.value != null || editingDeliveryId.value != null || editingNameId.value != null
+    || editingTimezoneId.value != null) return
+  refreshAll()
+  for (const id of expandedIds) void loadRuns(id)
+}, 400)
 
 for (const evt of ['task.started', 'task.completed', 'task.failed', 'task.delivered', 'task.delivery_failed', 'task.lost']) {
   onEvent(evt, scheduleLiveRefresh)
 }
-onUnmounted(() => {
-  if (liveRefreshHandle) clearTimeout(liveRefreshHandle)
-})
 
 // LOST sits between RUNNING (blue) and FAILED (red) on the heat axis —
 // the task is stuck but db-scheduler will auto-recover it. Orange

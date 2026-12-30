@@ -2363,10 +2363,35 @@ class McpClientTest extends UnitTest {
             t.deliver(new JsonRpc.Notification("notifications/tools/list_changed", null));
             release.countDown();
             assertEquals(3, server.refetches.poll(5, TimeUnit.SECONDS), "the change may postdate the fetch in flight");
-            assertNull(server.refetches.poll(300, TimeUnit.MILLISECONDS), "exactly one more");
+            assertNull(server.refetches.poll(1500, TimeUnit.MILLISECONDS), "exactly one more");
             assertNotNull(changes.poll(5, TimeUnit.SECONDS));
             assertNotNull(changes.poll(5, TimeUnit.SECONDS));
             assertEquals(List.of("t3"), names(client));
+        }
+    }
+
+    @Test
+    void aServerThatAnnouncesAChangeOnEveryListingIsListedOnceASecond() throws Exception {
+        var server = new ToolServer();
+        var change = new JsonRpc.Notification("notifications/tools/list_changed", null);
+        var listedAt = new LinkedBlockingQueue<Long>();
+        var t = new ScriptedTransport((transport, r) -> {
+            if (r.method().equals("tools/list")) {
+                listedAt.add(System.nanoTime());
+                transport.deliver(change);
+            }
+            return server.answer(transport, r);
+        });
+        try (var client = connectedAt(T0, t)) {
+            assertNotNull(listedAt.poll(5, TimeUnit.SECONDS), "the connect's own listing");
+            long first = Objects.requireNonNull(listedAt.poll(5, TimeUnit.SECONDS));
+            long second = Objects.requireNonNull(listedAt.poll(5, TimeUnit.SECONDS));
+            long third = Objects.requireNonNull(listedAt.poll(5, TimeUnit.SECONDS));
+            // Half the pause, since a busy machine can note one listing later than the next.
+            var least = Duration.ofMillis(500).toNanos();
+            assertTrue(second - first > least && third - second > least,
+                    "listed after %d and %d ms".formatted((second - first) / 1_000_000, (third - second) / 1_000_000));
+            assertEquals(McpClient.State.READY, client.state());
         }
     }
 

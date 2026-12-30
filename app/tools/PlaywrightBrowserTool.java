@@ -67,6 +67,9 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
     private static final long IDLE_TIMEOUT_MS = 5L * 60 * 1000; // 5 minutes
     private static final ConcurrentHashMap<String, SessionHolder> sessions = new ConcurrentHashMap<>();
     private static final double TAB_WAIT_MS = 5_000;
+    private static final Duration SETTLE_BOUND = Duration.ofSeconds(10);
+    private static final String STILL_LOADING = "\n[The page was still loading after %d seconds, so more may follow.]"
+            .formatted(SETTLE_BOUND.toSeconds());
     /**
      * How long a lookup the tool screens with may go unanswered (JF-619). The route runs on the thread
      * Playwright dispatches on, so a lookup holds the page's every other request too, and a resolver
@@ -393,11 +396,10 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
     }
 
     /**
-     * Navigate, returning the refusal when the URL is unsafe and null once the page has loaded. With
-     * {@code idleOptional}, a page that never goes network-idle (a news site's polling) counts as loaded.
+     * Navigate, returning the refusal when the URL is unsafe and null once the page has loaded.
      * A {@code local} url opens the local network, which {@link #screen} closes once the page leaves for a public one.
      */
-    private static @Nullable String load(BrowserSession session, String url, boolean local, boolean idleOptional) {
+    private static @Nullable String load(BrowserSession session, String url, boolean local) {
         var page = session.page();
         // JCLAW-116: validate the entry URL before handing it to Chromium.
         // The route interceptor installed by screen() catches subresources
@@ -413,24 +415,34 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
             }
         }
         page.navigate(url);
-        try {
-            page.waitForLoadState(LoadState.NETWORKIDLE);
-        } catch (TimeoutError e) {
-            if (!idleOptional) throw e;
-        }
         return null;
+    }
+
+    /**
+     * Waits until {@code page} has made no request for half a second, for {@link #SETTLE_BOUND} at most: one that polls
+     * never does, and the timeout then reported a click that had worked as failed (JF-1773). Returns what the answer
+     * adds, empty for a page that settled.
+     */
+    private static String settle(Page page) {
+        try {
+            page.waitForLoadState(LoadState.NETWORKIDLE, new Page.WaitForLoadStateOptions().setTimeout(SETTLE_BOUND.toMillis()));
+            return "";
+        } catch (TimeoutError _) {
+            return STILL_LOADING;
+        }
     }
 
     private static String navigate(BrowserSession session, String url, boolean local) {
         var page = session.page();
-        var refused = load(session, url, local, false);
+        var refused = load(session, url, local);
         if (refused != null) return refused;
+        var stillLoading = settle(page);
         var title = page.title();
         var text = page.textContent("body");
         if (text != null && text.length() > MAX_TEXT_LENGTH) {
             text = text.substring(0, MAX_TEXT_LENGTH) + "\n[Truncated]";
         }
-        return "Page: %s\n\n%s".formatted(title, text != null ? text : "(empty page)");
+        return "Page: %s\n\n%s%s".formatted(title, text != null ? text : "(empty page)", stillLoading);
     }
 
     /**
@@ -446,8 +458,9 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
             return "Error: the browser driver could not be identified, so a frozen page could not be stopped. "
                     + "Ask the operator to switch Settings → Browser to Playwright.";
         }
-        var refused = load(session, url, local, true);
+        var refused = load(session, url, local);
         if (refused != null) return refused;
+        settle(session.page());
         var jev = new JevPage(session.cdp(), JevPage.callLimit(), () -> killDriver(driver));
         var result = JevRun.run(jev, apiKey, goal, JevRun.agentModel(agent), agent.name).format();
         // A run can last minutes; without this the idle sweep could retire the session just after it.
@@ -458,9 +471,8 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
 
     private static String click(Page page, String selector) {
         page.locator(selector).first().click();
-        page.waitForLoadState(LoadState.NETWORKIDLE);
-        var title = page.title();
-        return "Clicked '%s'. Page: %s".formatted(selector, title);
+        var stillLoading = settle(page);
+        return "Clicked '%s'. Page: %s%s".formatted(selector, page.title(), stillLoading);
     }
 
     private static String fill(Page page, String selector, String value) {

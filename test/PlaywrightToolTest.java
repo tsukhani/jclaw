@@ -1592,6 +1592,29 @@ class PlaywrightToolTest extends TransactionalUnitTest {
         return Integer.parseInt(executeAt(tool, origin, evaluate("window.__frames")).split("\n", 2)[0]);
     }
 
+    /** A live dashboard asks its server again and again, so it is never without a request for the half second that counts as idle. */
+    @Test
+    void aPageThatNeverStopsLoadingIsReadAndClickedAndSaidToBeStillLoading() throws IOException {
+        Assumptions.assumeTrue(isPlaywrightTestEnabled(), "JCLAW_PLAYWRIGHT_TEST is not set");
+        var server = loopbackServer(new AtomicInteger(), Map.of("/orders", """
+                <!doctype html><title>Orders</title><h1>3 orders</h1>
+                <button id="confirm" onclick="document.title = 'Confirmed'">Confirm</button>
+                <script>setInterval(() => fetch('/news'), 100)</script>"""));
+        var tool = new PlaywrightBrowserTool();
+        try {
+            var origin = origin(server);
+            var read = executeAt(tool, origin, navigateTo(origin + "/orders"));
+            assertTrue(read.startsWith("Page: Orders\n\n"), read);
+            assertTrue(read.contains("3 orders"), read);
+            assertTrue(read.endsWith("\n[The page was still loading after 10 seconds, so more may follow.]"), read);
+            assertEquals("Clicked '#confirm'. Page: Confirmed\n[The page was still loading after 10 seconds, so more may follow.]",
+                    executeAt(tool, origin, "{\"action\":\"click\",\"selector\":\"#confirm\"}"));
+        } finally {
+            PlaywrightBrowserTool.closeSession(agent.name);
+            server.stop(0);
+        }
+    }
+
     /**
      * Fail closed: with the session's proxy gone, Chromium reports a failure rather than dialing the
      * destination itself. Every response from this fixture closes its connection, so the navigation
