@@ -134,8 +134,8 @@ public final class SubagentRegistry {
     /**
      * Cancellation hooks for harness runs whose subprocess is owned by a library
      * (the ACP SDK's stdio transport) rather than started directly — so there's
-     * no {@link Process} to register. Closing the hook ({@code AcpSyncClient})
-     * tears down the transport and its subprocess, which unblocks the run's
+     * no {@link Process} to register. The hook stops the subprocess with all it
+     * started and closes the {@code AcpSyncClient}, which unblocks the run's
      * blocking {@code prompt()} call. Closed alongside the process on
      * kill/timeout via {@link #destroyHarnessProcess}. Best-effort, like the
      * process handle.
@@ -304,6 +304,7 @@ public final class SubagentRegistry {
     public static void registerProcess(Long runId, Process proc) {
         if (runId == null || proc == null) return;
         HARNESS_PROCS.put(runId, proc);
+        endIfStopped(runId);
     }
 
     /** JCLAW-664: drop the harness-process handle for {@code runId} once the run
@@ -314,11 +315,21 @@ public final class SubagentRegistry {
         HARNESS_PROCS.remove(runId);
     }
 
-    /** Register a cancellation hook (the ACP {@code AcpSyncClient}) for a run
-     *  whose subprocess the SDK owns; closed on kill/timeout to tear it down. */
+    /** Register a cancellation hook for a run whose subprocess the ACP SDK owns;
+     *  closed on kill/timeout, when it has to stop that subprocess itself. */
     public static void registerCloser(Long runId, AutoCloseable closer) {
         if (runId == null || closer == null) return;
         HARNESS_CLOSERS.put(runId, closer);
+        endIfStopped(runId);
+    }
+
+    /**
+     * Carries out a stop that came while the harness was being started, when nothing was registered for it to end. Reads
+     * the flag the thread holds, since the waiting side may have unregistered the run by now.
+     */
+    private static void endIfStopped(Long runId) {
+        var run = currentRun();
+        if (run != null && run.runId().equals(runId) && run.stopRequested()) destroyHarnessProcess(runId);
     }
 
     /** Drop the cancellation hook once the run ends (from a {@code finally}). */
@@ -334,8 +345,7 @@ public final class SubagentRegistry {
      * because the harness reader VT touches the DB.
      */
     private static void destroyHarnessProcess(Long runId) {
-        // SDK-owned runs (ACP): close the client to tear down its transport +
-        // subprocess and unblock the run's prompt() call. Best-effort.
+        // SDK-owned runs (ACP): stops the subprocess and unblocks the run's prompt() call. Best-effort.
         var closer = HARNESS_CLOSERS.remove(runId);
         if (closer != null) {
             try {

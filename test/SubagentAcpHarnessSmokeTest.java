@@ -8,16 +8,23 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.AcpCapabilityCatalog;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
+import services.SubagentRegistry;
 import services.Tx;
 import tools.SubagentSpawnTool;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * JCLAW-658 smoke test: the {@code runtime:"acp"} external-harness path end to
@@ -37,6 +44,20 @@ import java.util.concurrent.atomic.AtomicReference;
 class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
 
     private static final String MARKER = "HARNESS_SAW:";
+    /** What {@link #KEEPS_STARTING} starts, told by its length from what any other test JVM starts. */
+    private static final String SECONDS = "4794." + ProcessHandle.current().pid();
+    /** Speaks ACP, starts a program every few milliseconds once it has its task, and ends when its input does. */
+    private static final String KEEPS_STARTING = """
+            import { spawn } from 'node:child_process'
+            import readline from 'node:readline'
+            const answers = { initialize: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
+              'session/new': { sessionId: 's1' } }
+            readline.createInterface({ input: process.stdin }).on('line', line => {
+              const { id, method } = JSON.parse(line)
+              if (answers[method]) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: answers[method] }) + '\\n')
+              if (method === 'session/prompt') setInterval(() => spawn('sleep', [process.argv[2]], { stdio: 'ignore' }), 5)
+            }).on('close', () => process.exit())
+            """;
     private Path harness;
 
     @BeforeEach
@@ -55,6 +76,12 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
 
     @AfterEach
     void teardown() throws Exception {
+        // The harness first: one that a failed stop left running goes on starting programs.
+        running(harness.toString()).forEach(ProcessHandle::destroyForcibly);
+        running(SECONDS).forEach(ProcessHandle::destroyForcibly);
+        AcpCapabilityCatalog.clearLaunchCommandsForTest();
+        ConfigService.delete(SubagentSpawnTool.ACP_HARNESS_KEY);
+        ShellSandboxDefaults.reset();
         EventLogger.clear();
         if (harness != null) Files.deleteIfExists(harness);
     }
@@ -106,6 +133,70 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
 
         assertNotEquals(SubagentRun.Status.COMPLETED, run.status);
         assertTrue(run.outcome.contains("3-second ceiling") || run.outcome.contains("3s ceiling"), run.outcome);
+    }
+
+    @Test
+    void stoppingAnAcpRunLeavesNoneOfTheProgramsItWasStarting() throws Exception {
+        var run = startingPrograms("p-acp-stopped", "{\"task\":\"go\",\"runtime\":\"acp\"}");
+
+        var running = Tx.run(() -> ((SubagentRun) SubagentRun.find("status", SubagentRun.Status.RUNNING).first()).id);
+        assertTrue(SubagentRegistry.kill(running, "stopped by the test").killed());
+
+        assertNoProgramLeft();
+        var ended = run.get(30, TimeUnit.SECONDS);
+        assertEquals(SubagentRun.Status.KILLED, ended.status);
+        assertEquals("stopped by the test", ended.outcome);
+    }
+
+    @Test
+    void anAcpRunStoppedAtItsIdleLimitLeavesNoneOfTheProgramsItWasStarting() throws Exception {
+        var run = startingPrograms("p-acp-idle", "{\"task\":\"go\",\"runtime\":\"acp\",\"runTimeoutSeconds\":3}");
+
+        var ended = run.get(30, TimeUnit.SECONDS);
+        assertEquals(SubagentRun.Status.TIMEOUT, ended.status, ended.outcome);
+        assertNoProgramLeft();
+    }
+
+    /** Starts a coding run that goes over ACP to {@link #KEEPS_STARTING}, and returns once its programs are running. */
+    private CompletableFuture<SubagentRun> startingPrograms(String name, String argsJson) throws Exception {
+        assumeTrue(HarnessPermissionModeTest.nodeAvailable(), "node is not on PATH");
+        // The stand-in is what these tests watch; the sandbox around it has tests of its own.
+        ShellSandboxDefaults.resetUnconfined();
+        Files.delete(harness);
+        harness = Files.writeString(Files.createTempFile("jclaw-acp-harness-", ".mjs"), KEEPS_STARTING);
+        ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "antigravity");
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, "agy -p");
+        AcpCapabilityCatalog.setLaunchCommandForTest("antigravity", "node " + harness + " " + SECONDS);
+        var parent = createAgent(name);
+        parent.acpAllowed = true;
+        parent.save();
+        ConversationService.create(parent, "web", "u-" + name);
+        commitAndReopen();
+        var parentId = parent.id;
+        var run = CompletableFuture.supplyAsync(() -> spawnedRun(parentId, argsJson));
+        AwaitFixture.await().untilAsserted(() -> assertTrue(running(SECONDS).size() > 5, "the run starts programs"));
+        return run;
+    }
+
+    private SubagentRun spawnedRun(Long parentAgentId, String argsJson) {
+        try {
+            var reply = JsonParser.parseString(invokeOnVirtualThread(parentAgentId, argsJson)).getAsJsonObject();
+            var runId = Long.parseLong(reply.get("run_id").getAsString());
+            return Tx.run(() -> (SubagentRun) SubagentRun.findById(runId));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Waits, since a killed program is still listed until its new parent has collected it; one that was missed sleeps on. */
+    private static void assertNoProgramLeft() {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(), running(SECONDS), "programs still running"));
+    }
+
+    private static List<ProcessHandle> running(String argument) {
+        return ProcessHandle.allProcesses()
+                .filter(p -> p.info().arguments().filter(a -> List.of(a).contains(argument)).isPresent())
+                .toList();
     }
 
     /** Runs a batch harness of {@code body} with a one-second idle limit and the given total limit. */

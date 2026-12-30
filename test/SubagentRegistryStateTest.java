@@ -13,6 +13,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * In-memory state-transition coverage for {@link SubagentRegistry} (JCLAW-707).
@@ -68,6 +69,48 @@ class SubagentRegistryStateTest extends UnitTest {
         var id = reg(707_1003L, new CompletableFuture<>());
         SubagentRegistry.unregister(null);
         assertTrue(SubagentRegistry.isActive(id), "null unregister must not touch other entries");
+    }
+
+    // ─── a stop that comes while the harness is being started (JF-1769) ──────
+
+    @Test
+    void aHarnessRegisteredAfterItsRunWasStoppedIsEndedAtOnce() throws Exception {
+        var id = reg(707_1005L, new CompletableFuture<>());
+        var program = new ProcessBuilder("sleep", "60").start();
+        var closed = new AtomicInteger();
+        try {
+            SubagentRegistry.callAsRun(id, () -> {
+                SubagentRegistry.requestStop(id);
+                SubagentRegistry.unregister(id);   // as the waiting side does once it has recorded the timeout
+                SubagentRegistry.registerProcess(id, program);
+                SubagentRegistry.registerCloser(id, closed::incrementAndGet);
+                return null;
+            });
+            assertTrue(program.waitFor(Duration.ofSeconds(10)), "the program is ended");
+            assertEquals(1, closed.get());
+        } finally {
+            program.destroyForcibly();
+        }
+    }
+
+    @Test
+    void aHarnessRegisteredForARunThatGoesOnIsLeftRunning() throws Exception {
+        var id = reg(707_1006L, new CompletableFuture<>());
+        var program = new ProcessBuilder("sleep", "60").start();
+        var closed = new AtomicInteger();
+        try {
+            SubagentRegistry.callAsRun(id, () -> {
+                SubagentRegistry.registerProcess(id, program);
+                SubagentRegistry.registerCloser(id, closed::incrementAndGet);
+                return null;
+            });
+            assertTrue(program.isAlive());
+            assertEquals(0, closed.get());
+        } finally {
+            SubagentRegistry.unregisterProcess(id);
+            SubagentRegistry.unregisterCloser(id);
+            program.destroyForcibly();
+        }
     }
 
     // ─── touch / nanosSinceActivity ──────────────────────────────────────────

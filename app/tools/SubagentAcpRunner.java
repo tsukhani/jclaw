@@ -5,7 +5,6 @@ import agents.DangerousActionGate;
 import com.agentclientprotocol.sdk.client.AcpClient;
 import com.agentclientprotocol.sdk.client.AcpSyncClient;
 import com.agentclientprotocol.sdk.client.transport.AgentParameters;
-import com.agentclientprotocol.sdk.client.transport.StdioAcpClientTransport;
 import com.agentclientprotocol.sdk.spec.AcpSchema;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
@@ -632,9 +631,9 @@ final class SubagentAcpRunner {
      * session/request_permission} requests through {@link
      * agents.DangerousActionGate}, and decline fs/terminal capabilities so the
      * harness keeps its own {@link HarnessSandbox}-wrapped filesystem access.
-     * Kill/timeout closes the client (registered as a {@link
-     * SubagentRegistry#registerCloser closer}), tearing down the transport +
-     * subprocess and unblocking the blocking {@code prompt()}.
+     * Kill/timeout stops the harness with all it started and closes the client
+     * (registered as a {@link SubagentRegistry#registerCloser closer}), which
+     * unblocks the blocking {@code prompt()}.
      */
     private static AgentRunner.RunResult runAcpSdk(Long runId, String acpCommand, String task,
                                                    Agent childAgent, Workplace place,
@@ -657,19 +656,7 @@ final class SubagentAcpRunner {
         var params = AgentParameters.builder(argv.getFirst()).args(argv.subList(1, argv.size()))
                 .env(launch.environment()).build();
 
-        // JCLAW-779: the SDK's StdioAcpClientTransport spawns the harness with
-        // pb.environment().putAll(params.getEnv()) on top of the FULL inherited
-        // host env — putAll never removes, so host secrets would survive. Override
-        // getProcessBuilder to hand it an empty base; the SDK then puts the launch's
-        // whole environment, already secret-filtered, on it.
-        var transport = new StdioAcpClientTransport(params) {
-            @Override
-            protected ProcessBuilder getProcessBuilder() {
-                var pb = super.getProcessBuilder();
-                pb.environment().clear();
-                return pb;
-            }
-        };
+        var transport = new AcpHarnessTransport(params);
         // No promptTimeout: SubagentSyncRunner.awaitFuture's idle and wall-clock budget bounds the
         // turn and closes this client through the registered closer.
         var client = AcpClient.sync(transport)
@@ -691,7 +678,13 @@ final class SubagentAcpRunner {
                 })
                 .build();
 
-        SubagentRegistry.registerCloser(runId, client);
+        SubagentRegistry.registerCloser(runId, () -> {
+            try {
+                transport.killHarness();
+            } finally {
+                client.close();
+            }
+        });
         try (client) {
             client.initialize();
             var session = client.newSession(new AcpSchema.NewSessionRequest(place.dir().getAbsolutePath(), List.of()));
