@@ -173,7 +173,7 @@ select the tests that use it (JF-1503). It prints one of three things:
   build files, `.play-version`, `lib/`, or a non-Java file under `app/`.
 - **A comma-separated class list**, each one a `--tests` of `./gradlew test`, as `./jclaw.sh test` passes it, made
   of:
-  - every test class within `--depth` hops (default 2) above a changed `app/` or `test/` class;
+  - every test class within `--depth` hops (default 2; the factory's gate asks for 1) above a changed `app/` or `test/` class;
   - for a changed controller, the tests that call its `conf/routes` paths over HTTP;
   - for any other changed file, `frontend/`, `docs/` and `.sandcastle/` ones included, the tests whose source
     names it;

@@ -19,7 +19,7 @@ const before = git(CLONE, ["rev-parse", "main"]);
 {
   await using sandbox = await sandcastle.createSandbox({ cwd: CLONE, branch: BRANCH, sandbox: factorySandbox(), hooks: planHooks });
   const r = await sandbox.exec([
-    "echo \"memory.max=$(cat /sys/fs/cgroup/memory.max) pids.max=$(cat /sys/fs/cgroup/pids.max)\"",
+    "echo \"memory.max=$(cat /sys/fs/cgroup/memory.max) pids.max=$(cat /sys/fs/cgroup/pids.max) testJvms=$ORG_GRADLE_PROJECT_testJvms\"",
     "gc=$(git rev-parse --path-format=absolute --git-common-dir)",
     "for t in hooks/post-checkout config info/attributes refs/heads/main packed-refs commondir worktrees/other/commondir; do " +
       "(mkdir -p \"$(dirname \"$gc/$t\")\" && echo x >> \"$gc/$t\") 2>/dev/null && echo \"WRITABLE $t\" || echo \"refused  $t\"; done",

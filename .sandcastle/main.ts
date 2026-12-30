@@ -29,7 +29,7 @@ for (const level of ["log", "error", "warn"] as const) {
 const REPO = CLONE;
 const MODEL = process.env.FACTORY_MODEL ?? "claude-opus-5-5";
 const MAX_REPAIRS = 2;
-// Each sandbox peaks near 5 GB during the full suite.
+// Each sandbox peaks near 5.5 GB during its gate.
 const LIMIT = Number(process.env.FACTORY_MAX_PARALLEL || 2);
 if (!Number.isInteger(LIMIT) || LIMIT < 1) throw new Error(`FACTORY_MAX_PARALLEL must be a positive integer, got "${process.env.FACTORY_MAX_PARALLEL}"`);
 const gitIn = (repo: string, ...args: string[]) => execFileSync("/usr/bin/git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
@@ -85,7 +85,7 @@ const PASSED_CLASSES =
   `grep -l -E '<testsuite [^>]*failures="0" errors="0"' ${REPORTS}/TEST-*.xml 2>/dev/null | sed -e 's|.*/TEST-||' -e 's|\\.xml$||' || true`;
 
 // The gate on the sandbox's branch, returning only the failures that are new relative to main. It runs the backend test
-// classes the branch reaches (bin/select-tests.mjs, against main), and Jenkins runs the full suite once it is pushed. A
+// classes one hop above the branch's changes (bin/select-tests.mjs, against main), and Jenkins runs the full suite once it is pushed. A
 // branch that changes what the SPA is built from gets the frontend checks too, which the backend suite does not run.
 const gateIn = (sandbox: sandcastle.Sandbox, log: GateLog) => {
   const suiteOf = (r: Diagnostic) => r.message.split(".")[0];
@@ -118,8 +118,10 @@ const gateIn = (sandbox: sandcastle.Sandbox, log: GateLog) => {
       if (check.fresh.length > 0 || check.environment.length > 0) log.gates.push(`${label}: ${check.summary}`);
     },
     () => log.timed(label, async () => {
-      // A branch built before diagnostics took --select would refuse it (exit 2), so it runs the whole suite.
-      const select = (await sandbox.exec("grep -q -e '--select' bin/diagnostics.mjs")).exitCode === 0 ? " --select main" : "";
+      // One hop where the pre-push hook follows two: Jenkins runs the rest once the work lands. The branch's own script
+      // runs, and one from before --depth or --select would refuse it (exit 2), so it runs two hops or the whole suite.
+      const takes = async (option: string) => (await sandbox.exec(`grep -q -e '"${option}"' bin/diagnostics.mjs`)).exitCode === 0;
+      const select = (await takes("--depth")) ? " --select main --depth 1" : (await takes("--select")) ? " --select main" : "";
       const run = await sandbox.exec(`timeout ${GATE_DEADLINE_SECONDS} ./jclaw.sh diagnostics --tests${select} --out /tmp/diag.json > /tmp/gate.log 2>&1`);
       // A hung suite would otherwise hold the sandbox, and the story, forever.
       if (run.exitCode === 124) throw new Error(`the gate did not finish within ${GATE_DEADLINE_SECONDS / 60} minutes`);

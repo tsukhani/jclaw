@@ -18,7 +18,8 @@ It parses, it does not add builds. It runs `./gradlew compileTestJava` — with 
 `./gradlew test --rerun` as well — and reads javac's output plus the JUnit XML reports
 Gradle wrote. Parsing the ~1,000 reports costs milliseconds against a compile measured in seconds
 and a suite measured in minutes. `--select BASE` narrows `--tests` to the classes
-`bin/select-tests.mjs` picks for `BASE...HEAD`, as the factory's gate does: a change no
+`bin/select-tests.mjs` picks for `BASE...HEAD`, two hops above a changed class unless
+`--depth N` says otherwise; the factory's gate passes `--depth 1`. A change no
 backend test reaches runs none, and a selection that fails runs the whole suite.
 
 Three contracts make the output safe to believe. A clean tree prints `[]`, never nothing:

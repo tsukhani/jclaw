@@ -1335,7 +1335,7 @@ EOF
 usage_diagnostics() {
     if is_developer_clone; then
         cat <<EOF
-Usage: ${INVOKE} diagnostics [--tests [--select <base>]] [--out <file>]
+Usage: ${INVOKE} diagnostics [--tests [--select <base> [--depth <n>]]] [--out <file>]
 
 Report every compile error, test failure and ArchUnit violation as one JSON
 array (JCLAW-1157). Same facts \`${INVOKE} test\` prints for a human, in the
@@ -1360,6 +1360,8 @@ Options:
                      (~6 minutes; without it only the compile is checked)
   --select <base>    With --tests, run only the classes bin/select-tests.mjs
                      picks for <base>...HEAD
+  --depth <n>        With --select, how many hops above a changed class to
+                     follow (default 2)
   --out <file>       Write the JSON there; stdout stays empty
 
 Exit codes: 0 nothing to report, 1 diagnostics reported, 2 the harness itself

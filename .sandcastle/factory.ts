@@ -222,6 +222,8 @@ const dockerSandbox = () => {
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       DISABLE_AUTOUPDATER: "1",
       GRADLE_RO_DEP_CACHE: "/opt/gradle-seed/caches",
+      // One test JVM: the build's default of 6 runs past SANDBOX_MEMORY, which kills the Gradle daemon mid-gate.
+      ORG_GRADLE_PROJECT_testJvms: "1",
       // The clone's .git is read-only here apart from objects and agent refs, so gc could only fail.
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: "gc.auto",
@@ -230,7 +232,7 @@ const dockerSandbox = () => {
   });
 };
 
-// Sandcastle's Docker provider takes no memory or process limit; each sandbox peaks near 5 GB during the full suite.
+// Sandcastle's Docker provider takes no memory or process limit; each sandbox peaks near 5.5 GB during its gate.
 const SANDBOX_MEMORY = "6g";
 const SANDBOX_PIDS = "8192";
 const COMMON_GIT = path.join(CLONE, ".git");
@@ -280,6 +282,11 @@ export const factorySandbox = () => {
 // WebFetch's preflight goes straight to api.anthropic.com, which the allowlist refuses by design.
 const CLAUDE_SETTINGS = `mkdir -p ~/.claude && printf '{"skipWebFetchPreflight":true}' > ~/.claude/settings.json`;
 
+// Without this the one test JVM gets a quarter of the sandbox's memory, 1.5 GB, and runs out 124 classes in (2026-12-30).
+// It is set once the projects are evaluated, or the play plugin's own value replaces it.
+const TEST_HEAP = "2560m";
+const TEST_HEAP_SCRIPT = `gradle.projectsEvaluated { rootProject.tasks.named("test") { maxHeapSize = "${TEST_HEAP}" } }`;
+
 // One chained command: Sandcastle runs hooks in parallel, and init-worktree's `play secret` is a Gradle build that needs
 // the proxy settings copied first.
 export const factoryHooks = {
@@ -289,6 +296,7 @@ export const factoryHooks = {
         command: [
           "mkdir -p ~/.gradle",
           "cp -a /opt/gradle-seed/wrapper /opt/gradle-seed/gradle.properties ~/.gradle/",
+          `mkdir -p ~/.gradle/init.d && echo '${TEST_HEAP_SCRIPT}' > ~/.gradle/init.d/test-heap.gradle`,
           CLAUDE_SETTINGS,
           "./jclaw.sh init-worktree > /tmp/setup.log 2>&1",
         ].join(" && "),

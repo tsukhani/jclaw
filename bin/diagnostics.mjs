@@ -12,10 +12,11 @@ const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), "..", "..");
 const TEST_RESULT_DIR = join(PROJECT_ROOT, "build", "test-results", "test");
 const WINDOWS = process.platform === "win32";
 
-const USAGE = `Usage: node bin/diagnostics.mjs [--tests [--select BASE]] [--out FILE]
+const USAGE = `Usage: node bin/diagnostics.mjs [--tests [--select BASE [--depth N]]] [--out FILE]
 
   --tests        also run './gradlew test' and report its failures
   --select BASE  with --tests, run only the classes bin/select-tests.mjs picks for BASE...HEAD
+  --depth N      with --select, follow dependents N hops above a changed class (default: that script's own)
   --out FILE     write the JSON document there instead of stdout
 
 Exit: 0 nothing to report, 1 diagnostics reported, 2 the harness itself failed.`;
@@ -194,6 +195,7 @@ function fail(message) {
 function main(argv) {
   let runTests = false;
   let selectBase;
+  let depth;
   let out;
   for (let i = 0; i < argv.length; i++) {
     switch (argv[i]) {
@@ -201,6 +203,10 @@ function main(argv) {
       case "--select":
         selectBase = argv[++i];
         if (selectBase === undefined || selectBase.startsWith("-")) return fail("Error: --select needs a base ref");
+        break;
+      case "--depth":
+        depth = argv[++i];
+        if (!/^\d+$/.test(depth ?? "")) return fail("Error: --depth needs a whole number");
         break;
       case "--out":
         out = argv[++i];
@@ -210,6 +216,8 @@ function main(argv) {
       default: return fail(`Error: unknown option '${argv[i]}'\n${USAGE}`);
     }
   }
+
+  if (depth !== undefined && selectBase === undefined) return fail("Error: --depth needs --select");
 
   process.stderr.write("==> Compiling (./gradlew compileTestJava)...\n");
   const gradlew = join(PROJECT_ROOT, WINDOWS ? "gradlew.bat" : "gradlew");
@@ -232,7 +240,8 @@ function main(argv) {
     rmSync(TEST_RESULT_DIR, { recursive: true, force: true });
     let selection;
     if (selectBase !== undefined) {
-      const select = spawnSync(process.execPath, [join(PROJECT_ROOT, "bin", "select-tests.mjs"), "--base", selectBase, "--head", "HEAD"],
+      const select = spawnSync(process.execPath, [join(PROJECT_ROOT, "bin", "select-tests.mjs"), "--base", selectBase, "--head", "HEAD",
+        ...(depth === undefined ? [] : ["--depth", depth])],
         { cwd: PROJECT_ROOT, encoding: "utf8" });
       if (select.status === 0) selection = select.stdout;
       else process.stderr.write(`==> The selection failed, so the whole suite runs: ${(select.stderr || select.error?.message || "").trim()}\n`);

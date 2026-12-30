@@ -5,7 +5,7 @@
 
 import { deepStrictEqual, strictEqual } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -221,6 +221,29 @@ test("ALL, an empty or failed selection, or one that is not a class list runs th
   for (const answer of ["ALL\n", "", undefined, "not a list of classes"]) {
     deepStrictEqual(backendRun(answer, "./gradlew"),
       { command: "./gradlew", args: ["test", "--rerun"], label: "the whole suite" }, String(answer));
+  }
+});
+
+test("--depth reaches the selection, and is refused without --select or a whole number", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "diagnostics-")));
+  try {
+    mkdirSync(join(root, "bin"));
+    copyFileSync(fileURLToPath(new URL("./diagnostics.mjs", import.meta.url)), join(root, "bin", "diagnostics.mjs"));
+    writeFileSync(join(root, "bin", "select-tests.mjs"),
+      'import { writeFileSync } from "node:fs";\nwriteFileSync("asked.json", JSON.stringify(process.argv.slice(2)));\nconsole.log("NONE");\n');
+    writeFileSync(join(root, "gradlew"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const run = (...args) => spawnSync(process.execPath, [join(root, "bin", "diagnostics.mjs"), "--tests", ...args], { cwd: root, encoding: "utf8" });
+    const asked = () => JSON.parse(readFileSync(join(root, "asked.json"), "utf8"));
+
+    strictEqual(run("--select", "main", "--depth", "1").status, 0);
+    deepStrictEqual(asked(), ["--base", "main", "--head", "HEAD", "--depth", "1"]);
+    strictEqual(run("--select", "main").status, 0);
+    deepStrictEqual(asked(), ["--base", "main", "--head", "HEAD"]);
+    for (const refused of [["--depth", "1"], ["--select", "main", "--depth"], ["--select", "main", "--depth", "one"]]) {
+      strictEqual(run(...refused).status, 2, refused.join(" "));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

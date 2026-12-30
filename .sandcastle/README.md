@@ -61,7 +61,8 @@ lockfile changes. Every two minutes it:
      BMAD instead (see [BMAD stories](#bmad-stories)).
    - **Gate:** first `./jclaw.sh check --backend-only`, whose wildcard-import and import-order checks nothing else in
      the gate runs. A failure goes to a repair round without starting the tests, unless it also fails on `main`. Then
-     the backend test classes the branch reaches, as `bin/select-tests.mjs` picks them against `main`;
+     the backend test classes the branch reaches, as `bin/select-tests.mjs` picks them against `main` one hop above a
+     changed class, where the pre-push hook follows two (a branch made before 2026-12-30 follows two as well);
      Jenkins runs the full suite once the work is pushed. A failing class is re-run alone. If it passes alone, or
      also fails on `main`, it is not counted, but the brief names it. There are up to two repair rounds and a
      30-minute deadline. A branch that changes
@@ -107,6 +108,9 @@ your dev container. It also means one toolchain to maintain, where a separate fa
   or the harness runs it in the clone, so a sandbox that could write them could run code outside Docker. As a second
   guard, the harness runs git on the Mac with hooks and fsmonitor switched off.
 - **Limits:** no root, no sudo, no setuid binaries, no Docker socket, 6 GB of memory and 8192 processes.
+- **One test JVM:** Gradle runs the tests in one JVM here, for the agents and the gate alike, not the build's default of
+  six, which need more than the 6 GB. That JVM has a 2.5 GB heap. The whole suite takes it about 20 minutes, so it still
+  fits the gate's 30-minute deadline.
 - **Network:** the `jclaw-factory` network is internal. It has no DNS and no route out, and the Mac's
   `host.docker.internal` is unreachable. The only way out is the gateway.
 
@@ -441,7 +445,7 @@ with the reason in the log. A model name is checked only when the first story ru
 
 | Variable | Default | |
 |---|---|---|
-| `FACTORY_MAX_PARALLEL` | 2 | Stories at once; each sandbox peaks near 5 GB |
+| `FACTORY_MAX_PARALLEL` | 2 | Stories at once; each sandbox peaks near 5.5 GB |
 | `FACTORY_CPUS` | 6 | CPU quota per sandbox, at most the Docker VM's CPU count |
 | `FACTORY_POLL_SECONDS` | 120 | How often Jira and GitHub are polled |
 | `FACTORY_MODEL` | `claude-opus-5-5` | |
