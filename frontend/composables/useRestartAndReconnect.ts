@@ -4,6 +4,14 @@
  * narrating jclaw.sh's phases from GET /api/system/restart/progress while it does.
  */
 
+/** A chat still writing a reply, which a restart cuts off unless it is confirmed. */
+export interface RestartLiveChat {
+  id: number
+  name: string | null
+  channel: string
+  runningSince: string | null
+}
+
 export interface RestartPreflight {
   available: boolean
   unavailableReason: string | null
@@ -12,6 +20,8 @@ export interface RestartPreflight {
   mayRebuild: boolean
   runningTasks: number
   activeSubagentRuns: number
+  runningConversations: RestartLiveChat[]
+  requestingConversation: RestartLiveChat | null
   aotCacheEnabled: boolean
   aotCacheStatus: string | null
   aotCacheStatusAt: string | null
@@ -20,6 +30,17 @@ export interface RestartPreflight {
 
 /** Human summary of what this restart interrupts, for the confirm dialog. */
 export function interruptionSummary(p: RestartPreflight): string {
+  return chatSummary(p.runningConversations) + runSummary(p)
+}
+
+function chatSummary(chats: RestartLiveChat[]): string {
+  const n = chats.length
+  if (n === 0) return ''
+  const list = chats.map(c => `${c.name ?? 'Untitled chat'} (${c.channel})`).join(', ')
+  return `Restarting cuts off the reply still being written in ${n} chat${n === 1 ? '' : 's'}: ${list}. `
+}
+
+function runSummary(p: RestartPreflight): string {
   const parts: string[] = []
   if (p.runningTasks > 0) {
     parts.push(`${p.runningTasks} task run${p.runningTasks === 1 ? '' : 's'}`)
@@ -105,10 +126,14 @@ export function useRestartAndReconnect() {
   }
 
   /** POST the restart, then follow it; the caller has already confirmed against `p`. */
-  async function restart(p: Pick<RestartPreflight, 'mayRebuild'>) {
+  async function restart(p: Pick<RestartPreflight, 'mayRebuild' | 'runningConversations'>) {
     steps.value = []
     phase.value = 'requesting'
-    const res = await mutate('/api/system/restart', { method: 'POST' })
+    // Names the chats the operator confirmed over, so one that went live since makes the server refuse.
+    const res = await mutate('/api/system/restart', {
+      method: 'POST',
+      body: { confirmedConversationIds: p.runningConversations.map(c => c.id) },
+    })
     if (!res) {
       phase.value = 'idle'
       // The backend names the reason it refused; the generic line only stands in

@@ -1,9 +1,11 @@
 package services;
 
 import mcp.McpConnectionManager;
+import models.Conversation;
 import models.McpServer;
 import org.jspecify.annotations.Nullable;
 import play.Play;
+import play.db.jpa.JPA;
 import utils.AppClock;
 import utils.HandoffShell;
 import utils.JvmShutdown;
@@ -19,6 +21,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -152,6 +155,46 @@ public final class RestartService {
     }
 
     private RestartService() {}
+
+    /**
+     * A chat whose reply a restart would cut off (JF-1751).
+     *
+     * @param name         the conversation's title, or null when it has none
+     * @param channel      the conversation's channel ({@code web}, {@code slack}, …)
+     * @param runningSince when the running turn took the chat (ISO-8601), or null while a notice holds it
+     */
+    public record LiveChat(long id, @Nullable String name, String channel, @Nullable String runningSince) {}
+
+    /**
+     * The chats still writing a reply, ordered by id: those the Conversations page marks Running for a turn or a
+     * notice ({@link ConversationQueue#busyIds}) that {@link ConversationService#TOP_LEVEL} admits. A subagent's child
+     * is left out, since the preflight's subagent count already covers it. Must run inside a JPA transaction.
+     *
+     * @param requesting the conversation asking for the restart, left out; null for none
+     */
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
+    public static List<LiveChat> liveChats(@Nullable Long requesting) {
+        var ids = new HashSet<>(ConversationQueue.busyIds());
+        if (requesting != null) ids.remove(requesting);
+        if (ids.isEmpty()) return List.of();
+        return JPA.em().createQuery("SELECT c FROM Conversation c WHERE c.id IN :ids AND "
+                        + ConversationService.TOP_LEVEL + " ORDER BY c.id", Conversation.class)
+                .setParameter("ids", ids)
+                .getResultList().stream().map(RestartService::liveChat).toList();
+    }
+
+    /** The asking conversation as a {@link LiveChat} row, or null when there is none or its row is gone. */
+    public static @Nullable LiveChat requestingChat(@Nullable Long id) {
+        if (id == null) return null;
+        Conversation conversation = Conversation.findById(id);
+        return conversation == null ? null : liveChat(conversation);
+    }
+
+    private static LiveChat liveChat(Conversation c) {
+        var since = ConversationQueue.runningSince(c.id);
+        return new LiveChat(c.id, c.preview == null || c.preview.isBlank() ? null : c.preview, c.channelType,
+                since == null ? null : since.toString());
+    }
 
     /** The {@code jclaw.sh} that manages this installation. */
     public static File script() {

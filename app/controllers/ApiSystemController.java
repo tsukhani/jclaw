@@ -1,5 +1,9 @@
 package controllers;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -19,8 +23,10 @@ import utils.AppClock;
 import utils.RestartNarrator;
 
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static controllers.AgentAccess.Level.OPEN;
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -34,8 +40,12 @@ import static utils.GsonHolder.GSON;
  * most wants to reboot is usually the moment something is wedged, so a 409 while
  * a stuck task "runs" would lock them out of the one control that clears it.
  * Instead the restart and upgrade preflights report what is in flight and the UI
- * makes the operator confirm against it. The Java runtime download stops nothing,
- * so its only 409 for work in flight is its own download.
+ * makes the operator confirm against it. The restart alone is gated on the chats
+ * still writing a reply (JF-1751): it answers 409 until the request names each of
+ * them in {@code confirmedConversationIds}, so a chat that went live after the
+ * operator confirmed blocks again. That never locks the operator out, since naming
+ * the chats goes ahead over them. The Java runtime download stops nothing, so its
+ * only 409 for work in flight is its own download.
  */
 @With(AuthCheck.class)
 public class ApiSystemController extends Controller {
@@ -45,6 +55,10 @@ public class ApiSystemController extends Controller {
     static final String TASK_FIRE_REFUSAL = "A scheduled task can't restart JClaw: the restart cuts the task's own "
             + "run off before it finishes, and a run a restart cuts off does not run again. Ask for the restart in a "
             + "conversation instead.";
+    static final String UNCONFIRMED_CHATS_REFUSAL = "Chats are still writing a reply, and a restart now would cut "
+            + "them off: wait until runningConversations is empty, or send their ids in confirmedConversationIds to "
+            + "restart over them.";
+    private static final String CONFIRMED_IDS = "confirmedConversationIds";
 
     /**
      * @param available          whether a restart can be performed at all —
@@ -62,6 +76,11 @@ public class ApiSystemController extends Controller {
      *                           interrupts
      * @param activeSubagentRuns subagent runs live in THIS JVM, which a restart
      *                           interrupts
+     * @param runningConversations the chats still writing a reply, which a restart
+     *                           cuts off and which the POST must confirm; the
+     *                           requesting conversation is never among them
+     * @param requestingConversation main's own conversation that asks, which never
+     *                           blocks its restart, or null for the operator
      * @param aotCacheEnabled    whether the next production start uses the JDK's
      *                           AOT cache (the switch jclaw.sh reads)
      * @param aotCacheStatus     jclaw.sh's line about how the last start used the
@@ -73,6 +92,8 @@ public class ApiSystemController extends Controller {
     public record RestartPreflight(boolean available, @Nullable String unavailableReason, String mode,
                                    boolean backendOnly, boolean mayRebuild,
                                    long runningTasks, int activeSubagentRuns,
+                                   List<RestartService.LiveChat> runningConversations,
+                                   RestartService.@Nullable LiveChat requestingConversation,
                                    boolean aotCacheEnabled, @Nullable String aotCacheStatus,
                                    @Nullable String aotCacheStatusAt, boolean container) {}
 
@@ -89,12 +110,14 @@ public class ApiSystemController extends Controller {
         var unavailable = RestartService.unavailableReason();
         var aot = RestartService.aotCacheState();
         var aotAt = aot.lastStatusAt();
+        var requesting = RequestPrincipal.callerConversationId();
 
         renderJSON(GSON.toJson(new RestartPreflight(
                 unavailable == null, unavailable, plan.mode(),
                 plan.backendOnly(), plan.mayRebuild(),
                 TaskRun.count("status = ?1", TaskRun.Status.RUNNING),
                 SubagentRegistry.activeRunIds().size(),
+                RestartService.liveChats(requesting), RestartService.requestingChat(requesting),
                 aot.enabled(), aot.lastStatus(), aotAt == null ? null : aotAt.toString(),
                 JavaRuntimeService.environment().container())));
     }
@@ -124,6 +147,11 @@ public class ApiSystemController extends Controller {
      * This JVM keeps serving for a couple more seconds so this very response
      * can reach the browser, then the helper stops it. Main's restart waits
      * for the turn that asked for it to end first, so that turn's reply is saved.
+     *
+     * <p>Every other chat still writing a reply must be named in the body's
+     * {@code confirmedConversationIds}, or the answer is 409 listing them in
+     * {@code runningConversations}: the confirmation covers the chats the operator
+     * saw, never one that went live since.
      */
     @AgentAccess(value = OPEN, reason = "the operator and main only (JF-350): stops and relaunches the instance")
     public static void restart() {
@@ -135,6 +163,7 @@ public class ApiSystemController extends Controller {
             ApiResponses.error(409, ApiResponses.CONFLICT, TASK_FIRE_REFUSAL);
             return;
         }
+        refuseOverUnconfirmedChats(askingConversationId);
         // The success render stays OUT of the try. Play signals results by
         // throwing, and RenderJson is a RuntimeException — inside the try below
         // the catch-all would swallow its own 202 and answer 500 instead.
@@ -157,6 +186,39 @@ public class ApiSystemController extends Controller {
                 "backendOnly", plan.backendOnly(),
                 "mayRebuild", plan.mayRebuild(),
                 "note", plan.restartNote(caller != null));
+    }
+
+    /**
+     * Answers 400 for a malformed {@code confirmedConversationIds}, and 409 while a chat other than {@code asking}
+     * is writing a reply the body does not confirm. Ids that are not live are ignored.
+     */
+    private static void refuseOverUnconfirmedChats(@Nullable Long asking) {
+        var confirmed = confirmedConversationIds(JsonBodyReader.readJsonBody());
+        if (confirmed == null) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, CONFIRMED_IDS + " must be an array of conversation ids.");
+            return;
+        }
+        var live = RestartService.liveChats(asking);
+        if (live.stream().anyMatch(chat -> !confirmed.contains(chat.id()))) {
+            ApiResponses.error(409, ApiResponses.CONFLICT, UNCONFIRMED_CHATS_REFUSAL, "runningConversations", live);
+        }
+    }
+
+    /** The ids the body confirms: none for a missing or empty body, null when the field is not an array of ids. */
+    private static @Nullable Set<Long> confirmedConversationIds(@Nullable JsonObject body) {
+        if (body == null || !body.has(CONFIRMED_IDS)) return Set.of();
+        if (!(body.get(CONFIRMED_IDS) instanceof JsonArray array)) return null;
+        var ids = new HashSet<Long>();
+        for (JsonElement element : array) {
+            if (!(element instanceof JsonPrimitive primitive) || !primitive.isNumber()) return null;
+            try {
+                // A fraction or an exponent is no id.
+                ids.add(Long.parseLong(primitive.getAsString()));
+            } catch (NumberFormatException _) {
+                return null;
+            }
+        }
+        return ids;
     }
 
     /**

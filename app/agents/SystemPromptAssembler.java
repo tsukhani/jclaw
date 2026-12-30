@@ -533,9 +533,10 @@ public class SystemPromptAssembler {
         // scoped to groups applies only in one. Fixed for the conversation, so cacheable.
         appendChatAudience(b, conversation);
 
-        // 9. Environment info — JVM-stable values plus the turn's effective model, so
-        // the section is byte-identical for every turn on the same model and never
-        // busts the prompt-prefix cache (the clock lives in CurrentTimeInjector; see 10).
+        // 9. Environment info — JVM-stable values plus the conversation's id and the turn's
+        // effective model, so the section is byte-identical for every turn of the same
+        // conversation and never busts the prompt-prefix cache (the clock lives in
+        // CurrentTimeInjector; see 10).
         b.startSection("Environment");
         appendEnvironmentSection(b.sb, agent, conversation);
 
@@ -868,6 +869,10 @@ public class SystemPromptAssembler {
         sb.append("\n## Environment\n");
         sb.append("- Agent name: %s\n".formatted(agent.name));
         sb.append("- Agent ID: %d\n".formatted(agent.id));
+        // The restart preflight names chats by id, and the agent must tell its own from the ones it would cut off.
+        if (conversation != null && conversation.id != null) {
+            sb.append("- Conversation ID: %d\n".formatted(conversation.id));
+        }
         // A service agent faces customers, who are not told the model or provider it runs on (JF-1247), and a subagent
         // under it is held to its root's type, since its own flag is never set (JF-1252).
         if (!WorkspaceFiles.ownedByServiceAgent(agent)) {

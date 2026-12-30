@@ -2,6 +2,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.RequestPrincipal;
 import models.Agent;
+import models.Conversation;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -12,6 +13,8 @@ import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.ConversationQueue;
+import services.ConversationQueue.QueuedMessage;
 import services.ConversationService;
 import services.InternalApiTokenService;
 import services.JavaRuntimePatchCheck;
@@ -37,6 +40,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -91,6 +95,8 @@ class ApiSystemControllerTest extends FunctionalTest {
             Files.deleteIfExists(RestartService.statusFile());
             Files.deleteIfExists(SystemEvents.file());
         } finally {
+            chats.forEach(ConversationQueue::forgetForTest);
+            chats.clear();
             SystemEventDelivery.forgetPublishedForTest();
             RestartService.spawnerForTest = null;
             RestartService.resetHandOffForTest();
@@ -398,6 +404,231 @@ class ApiSystemControllerTest extends FunctionalTest {
         assertEquals("none", body.get("state").getAsString(), "no restart brought this test JVM up");
         assertTrue(body.get("failure").isJsonNull());
         assertEquals(0, body.getAsJsonArray("steps").size());
+    }
+
+    // --- Live chats (JF-1751) ---
+
+    @Test
+    void aPreflightWithNoChatReplyingListsNoneAndNoRequestingChat() {
+        login();
+        var body = json(GET("/api/system/restart"));
+
+        assertEquals(List.of(), liveIds(body));
+        assertTrue(body.get("requestingConversation").isJsonNull());
+        assertEquals(0, spawned.size());
+    }
+
+    @Test
+    void aPreflightListsAChatStillReplyingWithItsNameChannelAndWhenItsTurnBegan() {
+        var chat = chat("Trip plans");
+        var gen = takeAt(chat, TOOK_AT);
+        try {
+            login();
+            var body = json(GET("/api/system/restart"));
+
+            var rows = body.getAsJsonArray("runningConversations");
+            assertEquals(1, rows.size());
+            var row = rows.get(0).getAsJsonObject();
+            assertEquals(chat, row.get("id").getAsLong());
+            assertEquals("Trip plans", row.get("name").getAsString());
+            assertEquals("web", row.get("channel").getAsString());
+            assertEquals("2026-12-30T10:15:00Z", row.get("runningSince").getAsString());
+            assertEquals(0, spawned.size());
+        } finally {
+            ConversationQueue.releaseOwnership(chat, gen);
+        }
+    }
+
+    @Test
+    void anUntitledChatIsListedWithNoName() {
+        var chat = chat(" ");
+        var gen = takeAt(chat, TOOK_AT);
+        try {
+            login();
+            var row = json(GET("/api/system/restart")).getAsJsonArray("runningConversations").get(0).getAsJsonObject();
+            assertTrue(row.get("name").isJsonNull(), row.toString());
+            assertEquals(0, spawned.size());
+        } finally {
+            ConversationQueue.releaseOwnership(chat, gen);
+        }
+    }
+
+    @Test
+    void aSubagentsChildConversationIsNotListedSinceItsRunIsCountedAlready() {
+        var parent = chat("parent");
+        var child = Tx.run(() -> {
+            Conversation c = Conversation.findById(chat("child"));
+            c.parentConversation = Conversation.findById(parent);
+            c.save();
+            return c.id;
+        });
+        var gen = takeAt(child, TOOK_AT);
+        try {
+            login();
+            assertEquals(List.of(), liveIds(json(GET("/api/system/restart"))));
+            assertEquals(0, spawned.size());
+        } finally {
+            ConversationQueue.releaseOwnership(child, gen);
+        }
+    }
+
+    @Test
+    void theOperatorsRestartIsRefusedWhileAChatIsReplyingAndNothingIsSpawned() {
+        var chat = chat("Trip plans");
+        var gen = takeAt(chat, TOOK_AT);
+        try {
+            login();
+            for (var request : new String[] {"{}", ""}) {
+                var resp = POST("/api/system/restart", "application/json", request);
+
+                assertEquals(409, resp.status.intValue(), request);
+                var body = json(resp);
+                assertEquals("conflict", body.get("code").getAsString());
+                assertEquals(UNCONFIRMED_CHATS, body.get("message").getAsString());
+                assertEquals(List.of(chat), liveIds(body));
+            }
+            assertEquals(0, spawned.size(), "a refused restart spawns nothing");
+        } finally {
+            ConversationQueue.releaseOwnership(chat, gen);
+        }
+    }
+
+    @Test
+    void confirmingTheOneChatReplyingRestartsOverIt() {
+        var chat = chat("Trip plans");
+        var gen = takeAt(chat, TOOK_AT);
+        try {
+            login();
+            var resp = POST("/api/system/restart", "application/json", confirming(chat));
+
+            assertEquals(202, resp.status.intValue(), getContent(resp));
+            assertEquals(1, spawned.size());
+        } finally {
+            ConversationQueue.releaseOwnership(chat, gen);
+        }
+    }
+
+    @Test
+    void confirmingOneOfTwoChatsReplyingIsRefusedListingBoth() {
+        var first = chat("first");
+        var second = chat("second");
+        var firstGen = takeAt(first, TOOK_AT);
+        var secondGen = takeAt(second, TOOK_AT);
+        try {
+            login();
+            var resp = POST("/api/system/restart", "application/json", confirming(first));
+
+            assertEquals(409, resp.status.intValue());
+            var body = json(resp);
+            assertEquals(UNCONFIRMED_CHATS, body.get("message").getAsString());
+            assertEquals(List.of(first, second), liveIds(body));
+            assertEquals(0, spawned.size());
+        } finally {
+            ConversationQueue.releaseOwnership(first, firstGen);
+            ConversationQueue.releaseOwnership(second, secondGen);
+        }
+    }
+
+    @Test
+    void aConfirmedIdThatIsNotReplyingIsIgnored() {
+        var chat = chat("Trip plans");
+        var gen = takeAt(chat, TOOK_AT);
+        try {
+            login();
+            var resp = POST("/api/system/restart", "application/json", confirming(chat, 999_999L));
+
+            assertEquals(202, resp.status.intValue(), getContent(resp));
+            assertEquals(1, spawned.size());
+        } finally {
+            ConversationQueue.releaseOwnership(chat, gen);
+        }
+    }
+
+    @Test
+    void confirmedIdsThatAreNotAnArrayOfIdsAreA400AndNothingIsSpawned() {
+        login();
+        for (var request : new String[] {
+                "{\"confirmedConversationIds\": \"A\"}", "{\"confirmedConversationIds\": [\"x\"]}",
+                "{\"confirmedConversationIds\": [\"5\"]}", "{\"confirmedConversationIds\": [1.5]}",
+                "{\"confirmedConversationIds\": null}", "{\"confirmedConversationIds\": [null]}"}) {
+            var resp = POST("/api/system/restart", "application/json", request);
+
+            assertEquals(400, resp.status.intValue(), request);
+            var body = json(resp);
+            assertEquals("invalid_request", body.get("code").getAsString(), request);
+            assertEquals("confirmedConversationIds must be an array of conversation ids.",
+                    body.get("message").getAsString(), request);
+        }
+        assertEquals(0, spawned.size());
+    }
+
+    @Test
+    void mainsOwnReplyingChatIsTheRequestingOneAndNeverBlocksItsRestart() {
+        var main = mainWithAConversation();
+        ConversationQueue.forgetForTest(main.conversationId());
+        chats.add(main.conversationId());
+        var gen = takeAt(main.conversationId(), TOOK_AT);
+        try {
+            var preflight = json(asAgent(() -> GET(agentRequest(main.agentId(), main.conversationId()),
+                    "/api/system/restart")));
+            assertEquals(List.of(), liveIds(preflight));
+            var requesting = preflight.getAsJsonObject("requestingConversation");
+            assertEquals(main.conversationId().longValue(), requesting.get("id").getAsLong());
+            assertEquals("2026-12-30T10:15:00Z", requesting.get("runningSince").getAsString());
+
+            var resp = asAgent(() -> POST(agentRequest(main.agentId(), main.conversationId()), "/api/system/restart",
+                    "application/json", "{}"));
+
+            assertEquals(202, resp.status.intValue(), getContent(resp));
+            assertEquals(0, spawned.size(), "the restart waits for the turn that asked for it");
+            ConversationQueue.releaseOwnership(main.conversationId(), gen);
+            waitUntil(() -> spawned.size() == 1);
+            assertEquals(1, spawned.size());
+        } finally {
+            ConversationQueue.releaseOwnership(main.conversationId(), gen);
+        }
+    }
+
+    @Test
+    void mainsRestartIsRefusedOverAnotherChatReplyingWhichAloneIsListed() {
+        var main = mainWithAConversation();
+        ConversationQueue.forgetForTest(main.conversationId());
+        chats.add(main.conversationId());
+        var other = chat("other");
+        var ownGen = takeAt(main.conversationId(), TOOK_AT);
+        var otherGen = takeAt(other, TOOK_AT);
+        try {
+            var resp = asAgent(() -> POST(agentRequest(main.agentId(), main.conversationId()), "/api/system/restart",
+                    "application/json", "{}"));
+
+            assertEquals(409, resp.status.intValue());
+            var body = json(resp);
+            assertEquals(UNCONFIRMED_CHATS, body.get("message").getAsString());
+            assertEquals(List.of(other), liveIds(body));
+            assertEquals(0, spawned.size());
+        } finally {
+            ConversationQueue.releaseOwnership(main.conversationId(), ownGen);
+            ConversationQueue.releaseOwnership(other, otherGen);
+        }
+    }
+
+    @Test
+    void aScheduledTasksRestartIsRefusedForItsRunBeforeAnyChatIsLookedAt() {
+        var main = mainWithAConversation();
+        var other = chat("other");
+        var gen = takeAt(other, TOOK_AT);
+        try {
+            var resp = asAgent(() -> POST(agentRequest(main.agentId(), null), "/api/system/restart",
+                    "application/json", "{}"));
+
+            assertEquals(409, resp.status.intValue());
+            assertEquals("A scheduled task can't restart JClaw: the restart cuts the task's own run off before it "
+                    + "finishes, and a run a restart cuts off does not run again. Ask for the restart in a "
+                    + "conversation instead.", json(resp).get("message").getAsString());
+            assertEquals(0, spawned.size());
+        } finally {
+            ConversationQueue.releaseOwnership(other, gen);
+        }
     }
 
     // --- JClaw is back ---
@@ -1091,6 +1322,47 @@ class ApiSystemControllerTest extends FunctionalTest {
     private static void writeRestartStatus(String json) throws IOException {
         Files.createDirectories(RestartService.statusFile().getParent());
         Files.writeString(RestartService.statusFile(), json);
+    }
+
+    private static final Instant TOOK_AT = Instant.parse("2026-12-30T10:15:00Z");
+
+    private static final String UNCONFIRMED_CHATS = "Chats are still writing a reply, and a restart now would cut them "
+            + "off: wait until runningConversations is empty, or send their ids in confirmedConversationIds to restart "
+            + "over them.";
+
+    /** Every chat {@link #chat} made, whose queue teardown forgets. */
+    private final List<Long> chats = new ArrayList<>();
+
+    /** A web chat of main's titled {@code preview}, whose queue no earlier class left behind. */
+    private long chat(String preview) {
+        long id = Tx.run(() -> {
+            var found = Agent.findByName(Agent.MAIN_AGENT_NAME);
+            var main = found != null ? found : AgentService.create(Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1");
+            var c = ConversationService.create(main, "web", "admin-" + UUID.randomUUID());
+            c.preview = preview;
+            c.save();
+            return c.id;
+        });
+        ConversationQueue.forgetForTest(id);
+        chats.add(id);
+        return id;
+    }
+
+    /** Makes {@code conversationId} busy with a turn that took it at {@code at}; returns the generation to release. */
+    private static long takeAt(long conversationId, Instant at) {
+        Agent agent = Tx.run(() -> Conversation.<Conversation>findById(conversationId).agent);
+        return AppClock.callWith(Clock.fixed(at, ZoneOffset.UTC), () -> ConversationQueue.tryAcquireOwnership(
+                conversationId, new QueuedMessage("hi", "web", "admin", agent), null));
+    }
+
+    private static String confirming(Long... ids) {
+        return GSON.toJson(Map.of("confirmedConversationIds", List.of(ids)));
+    }
+
+    private static List<Long> liveIds(JsonObject body) {
+        var ids = new ArrayList<Long>();
+        for (var row : body.getAsJsonArray("runningConversations")) ids.add(row.getAsJsonObject().get("id").getAsLong());
+        return ids;
     }
 
     private static JsonObject json(Http.Response response) {

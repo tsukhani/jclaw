@@ -15,6 +15,7 @@ import play.Play;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
+import services.ConversationService;
 import services.LoadTestRunner;
 import services.WorkspaceFiles;
 
@@ -243,6 +244,17 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
         assertEquals("## Environment\n- Agent name: spa-env-owner\n- Agent ID: " + agent.id
                 + "\n- Model: gpt-4.1\n- Provider: openrouter\n" + hostEnvironmentLines(),
                 environmentBlock(prompt), prompt);
+    }
+
+    @Test
+    void aSavedConversationsPromptNamesItsConversationId() {
+        var agent = newAgent("spa-env-conversation");
+        var conversation = ConversationService.create(agent, "web", "admin");
+        var prompt = SystemPromptAssembler.assemble(agent, null, null, "web", null, conversation).systemPrompt();
+
+        assertEquals("## Environment\n- Agent name: spa-env-conversation\n- Agent ID: " + agent.id
+                + "\n- Conversation ID: " + conversation.id + "\n- Model: gpt-4.1\n- Provider: openrouter\n"
+                + hostEnvironmentLines(), environmentBlock(prompt), prompt);
     }
 
     @Test

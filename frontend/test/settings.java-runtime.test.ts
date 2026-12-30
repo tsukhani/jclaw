@@ -35,6 +35,7 @@ let stageBodies: unknown[] = []
 let stageReply: { status: number, body: Record<string, unknown> }
 let cancels = 0
 let restartPosts = 0
+let restartBodies: unknown[] = []
 let restartPreflight: Record<string, unknown>
 
 registerEndpoint('/api/system/java-runtime', {
@@ -77,8 +78,9 @@ registerEndpoint('/api/system/restart', {
 })
 registerEndpoint('/api/system/restart', {
   method: 'POST',
-  handler: () => {
+  handler: async (event) => {
     restartPosts += 1
+    restartBodies.push(await readBody(event))
     return { status: 'ok', mode: 'PROD', backendOnly: false, mayRebuild: false }
   },
 })
@@ -174,9 +176,10 @@ beforeEach(() => {
   stageReply = { status: 202, body: { status: 'ok', version: '25.0.5' } }
   cancels = 0
   restartPosts = 0
+  restartBodies = []
   restartPreflight = {
     available: true, unavailableReason: null, mode: 'PROD', backendOnly: false, mayRebuild: false,
-    runningTasks: 0, activeSubagentRuns: 0, aotCacheEnabled: true, aotCacheStatus: null, aotCacheStatusAt: null,
+    runningTasks: 0, activeSubagentRuns: 0, runningConversations: [], requestingConversation: null, aotCacheEnabled: true, aotCacheStatus: null, aotCacheStatusAt: null,
   }
   document.body.innerHTML = ''
   backendUp = true
@@ -709,6 +712,23 @@ describe('SettingsJavaRuntimePanel — a runtime waiting for the next start', ()
     expect(restartPosts).toBe(1)
     await vi.waitFor(() => expect(c.text()).toContain('Waiting for the backend'))
     expect(panelButton(c, 'Restarting…')!.attributes('disabled')).toBeDefined()
+    c.unmount()
+  })
+
+  it('names a chat still replying and restarts over exactly that chat once confirmed', async () => {
+    runtime = builtIn({ stagedVersion: '25.0.5' })
+    restartPreflight = { ...restartPreflight,
+      runningConversations: [{ id: 41, name: 'Trip plans', channel: 'web', runningSince: '2026-12-30T10:15:00Z' }] }
+    const c = await mounted()
+
+    await panelButton(c, 'Restart now')!.trigger('click')
+    await flushPromises()
+    expect(dialogText()).toContain('Restarting cuts off the reply still being written in 1 chat: Trip plans (web). '
+      + 'No task or subagent runs are currently active. Java 25.0.5 is installed as JClaw starts again.')
+    dialogButton('Restart')!.click()
+    await flushPromises()
+
+    await vi.waitFor(() => expect(restartBodies).toEqual([{ confirmedConversationIds: [41] }]))
     c.unmount()
   })
 

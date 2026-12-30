@@ -33,6 +33,9 @@ const Harness = defineComponent({
 
 let preflight: Record<string, unknown>
 let restartPosts = 0
+let restartBodies: Array<Record<string, unknown>> = []
+// What the backend answers a restart POST with in place of its 202; null for the 202.
+let restartRefusal: { status: number, body: Record<string, unknown> } | null = null
 let aotPosts: Array<Record<string, unknown>> = []
 
 registerEndpoint('/api/system/restart', {
@@ -41,8 +44,14 @@ registerEndpoint('/api/system/restart', {
 })
 registerEndpoint('/api/system/restart', {
   method: 'POST',
-  handler: () => {
+  handler: async (event) => {
+    const { readBody } = await import('h3')
     restartPosts += 1
+    restartBodies.push(await readBody(event) as Record<string, unknown>)
+    if (restartRefusal) {
+      setResponseStatus(event, restartRefusal.status)
+      return restartRefusal.body
+    }
     return { status: 'ok', mode: 'PROD', backendOnly: false, mayRebuild: false }
   },
 })
@@ -100,6 +109,8 @@ function available(over: Record<string, unknown> = {}) {
     mayRebuild: false,
     runningTasks: 0,
     activeSubagentRuns: 0,
+    runningConversations: [],
+    requestingConversation: null,
     aotCacheEnabled: true,
     aotCacheStatus: null,
     aotCacheStatusAt: null,
@@ -119,6 +130,8 @@ function dialogButton(label: string): HTMLButtonElement | null {
 beforeEach(() => {
   clearNuxtData()
   restartPosts = 0
+  restartBodies = []
+  restartRefusal = null
   aotPosts = []
   preflight = available()
   document.body.innerHTML = ''
@@ -276,6 +289,82 @@ describe('SettingsRestartPanel — confirmation', () => {
 
     // Stop the reconnect poll this started; nothing here is serving /api/status.
     c.unmount()
+  })
+})
+
+describe('SettingsRestartPanel — chats still replying', () => {
+  const tripPlans = { id: 41, name: 'Trip plans', channel: 'web', runningSince: '2026-12-30T10:15:00Z' }
+  const untitled = { id: 57, name: null, channel: 'telegram', runningSince: null }
+
+  async function openDialog() {
+    const c = await mountSuspended(Harness)
+    await flushPromises()
+    await c.find('button').trigger('click')
+    await flushPromises()
+    return c
+  }
+
+  it('names each chat the restart would cut off, ahead of the runs it interrupts', async () => {
+    preflight = available({ runningConversations: [tripPlans, untitled], runningTasks: 2 })
+    await openDialog()
+
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Restarting cuts off the reply still being written in 2 chats: Trip plans (web), Untitled chat (telegram). '
+      + '2 task runs currently running will be interrupted.')
+    expect(restartPosts).toBe(0)
+  })
+
+  it('names one chat in the singular', async () => {
+    preflight = available({ runningConversations: [tripPlans] })
+    await openDialog()
+
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Restarting cuts off the reply still being written in 1 chat: Trip plans (web). '
+      + 'No task or subagent runs are currently active.')
+  })
+
+  it('confirms the restart over exactly the chats the dialog named', async () => {
+    preflight = available({ runningConversations: [tripPlans, untitled] })
+    const c = await openDialog()
+    dialogButton('Restart')?.click()
+    await flushPromises()
+
+    await vi.waitFor(() => expect(restartBodies).toEqual([{ confirmedConversationIds: [41, 57] }]))
+    c.unmount()
+  })
+
+  it('confirms no chat when none is replying', async () => {
+    const c = await openDialog()
+    dialogButton('Restart')?.click()
+    await flushPromises()
+
+    await vi.waitFor(() => expect(restartBodies).toEqual([{ confirmedConversationIds: [] }]))
+    c.unmount()
+  })
+
+  it('sends nothing when the dialog naming the chats is cancelled', async () => {
+    preflight = available({ runningConversations: [tripPlans] })
+    await openDialog()
+    dialogButton('Cancel')?.click()
+    await flushPromises()
+
+    expect(restartPosts).toBe(0)
+  })
+
+  it('shows the refusal when a chat went live after the dialog, and JClaw keeps running', async () => {
+    const refusal = 'Chats are still writing a reply, and a restart now would cut them off: wait until '
+      + 'runningConversations is empty, or send their ids in confirmedConversationIds to restart over them.'
+    preflight = available({ runningConversations: [tripPlans] })
+    restartRefusal = { status: 409, body: { status: 'error', code: 'conflict', message: refusal,
+      runningConversations: [tripPlans, untitled] } }
+    const c = await openDialog()
+    dialogButton('Restart')?.click()
+    await flushPromises()
+
+    await vi.waitFor(() => expect(c.find('[data-testid="restart-failure"]').text())
+      .toBe(`${refusal} The instance is still running.`))
+    expect(restartBodies).toEqual([{ confirmedConversationIds: [41] }])
+    expect(c.find('button').attributes('disabled')).toBeUndefined()
   })
 })
 

@@ -84,9 +84,10 @@ async function toggleAotCache() {
       Restart
     </h2>
     <p class="text-xs text-fg-muted">
-      Stops this instance and starts it again via <code>jclaw.sh restart</code>. In-flight chat
-      streams, running task runs and active subagent runs are interrupted. This page reconnects
-      on its own once the backend answers again.
+      Stops this instance and starts it again via <code>jclaw.sh restart</code>. Chats still
+      writing a reply are listed in the confirmation, and the restart goes ahead only over the
+      chats you confirm there. Running task runs and active subagent runs are interrupted. This
+      page reconnects on its own once the backend answers again.
     </p>
 
     <div class="bg-surface-elevated border border-border">
@@ -186,6 +187,7 @@ async function toggleAotCache() {
         />
         <span
           v-if="failure"
+          data-testid="restart-failure"
           :class="['text-red-600 dark:text-red-400', steps.length ? 'block mt-1' : '']"
         >{{ failure }}</span>
         <span
