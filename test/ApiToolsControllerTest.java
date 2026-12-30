@@ -3,6 +3,7 @@ import agents.ToolAction;
 import agents.ToolRegistry;
 import com.google.errorprone.annotations.MustBeClosed;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -752,16 +753,12 @@ class ApiToolsControllerTest extends FunctionalTest {
     }
 
     private static @Nullable JsonObject rowNamed(JsonArray rows, String name) {
-        for (var e : rows) {
-            if (e.getAsJsonObject().get("name").getAsString().equals(name)) return e.getAsJsonObject();
-        }
-        return null;
+        return rows.asList().stream().filter(e -> e.getAsJsonObject().get("name").getAsString().equals(name))
+                .map(JsonElement::getAsJsonObject).findFirst().orElse(null);
     }
 
     private static List<String> names(JsonArray rows) {
-        var out = new ArrayList<String>();
-        for (var e : rows) out.add(e.getAsJsonObject().get("name").getAsString());
-        return out;
+        return rows.asList().stream().map(e -> e.getAsJsonObject().get("name").getAsString()).toList();
     }
 
     private static JsonObject json(String literal) {

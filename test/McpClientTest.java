@@ -51,6 +51,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 class McpClientTest extends UnitTest {
 
@@ -1812,10 +1813,10 @@ class McpClientTest extends UnitTest {
                 var cursor = param(r, "cursor");
                 var start = cursor.isEmpty() ? 0 : Integer.parseInt(cursor);
                 var items = new StringBuilder();
-                for (var i = start; i < Math.min(start + perPage, total); i++) {
+                IntStream.range(start, Math.min(start + perPage, total)).forEach(i -> {
                     if (!items.isEmpty()) items.append(',');
                     items.append("{\"uri\":\"x://r").append(i + 1).append("\",\"name\":\"r").append(i + 1).append("\"}");
-                }
+                });
                 var next = start + perPage < total ? ",\"nextCursor\":\"" + (start + perPage) + "\"" : "";
                 yield ok(r, "{\"resources\":[" + items + "]" + next + "}");
             }
@@ -1871,10 +1872,10 @@ class McpClientTest extends UnitTest {
                 var cursor = param(r, "cursor");
                 var start = cursor.isEmpty() ? 0 : Integer.parseInt(cursor);
                 var items = new StringBuilder();
-                for (var i = start; i < Math.min(start + 10, total); i++) {
+                IntStream.range(start, Math.min(start + 10, total)).forEach(i -> {
                     if (!items.isEmpty()) items.append(',');
                     items.append("{\"uriTemplate\":\"x://t").append(i + 1).append("/{id}\"}");
-                }
+                });
                 var next = start + 10 < total ? ",\"nextCursor\":\"" + (start + 10) + "\"" : "";
                 yield ok(r, "{\"resourceTemplates\":[" + items + "]" + next + "}");
             }

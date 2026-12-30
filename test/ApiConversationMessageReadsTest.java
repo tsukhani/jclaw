@@ -1,4 +1,5 @@
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.ApiConversationsController;
@@ -27,6 +28,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * A conversation's messages as an agent reads them through {@code jclaw_api}, and as the operator's chat does (JF-143):
@@ -459,14 +461,14 @@ class ApiConversationMessageReadsTest extends FunctionalTest {
             agent.save();
             var conversation = conversationFor(agent);
             var ids = new ArrayList<Long>();
-            for (int i = 0; i < shapes.size(); i++) {
+            IntStream.range(0, shapes.size()).forEach(i -> {
                 var m = new Message();
                 m.conversation = conversation;
                 m.role = MessageRole.ASSISTANT.value;
                 shapes.get(i).accept(m);
                 AppClock.runWith(Clock.fixed(BASE.plusMillis(i), ZoneOffset.UTC), m::save);
                 ids.add(m.id);
-            }
+            });
             return new Seeded(agent.id, conversation.id, ids);
         });
     }
@@ -555,15 +557,11 @@ class ApiConversationMessageReadsTest extends FunctionalTest {
     }
 
     private static List<Long> ids(JsonArray rows) {
-        var ids = new ArrayList<Long>();
-        for (var row : rows) ids.add(row.getAsJsonObject().get("id").getAsLong());
-        return ids;
+        return rows.asList().stream().map(row -> row.getAsJsonObject().get("id").getAsLong()).toList();
     }
 
     private static List<String> strings(JsonArray array) {
-        var out = new ArrayList<String>();
-        for (var el : array) out.add(el.getAsString());
-        return out;
+        return array.asList().stream().map(JsonElement::getAsString).toList();
     }
 
     private static void login() {

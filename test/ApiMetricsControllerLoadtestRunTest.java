@@ -226,7 +226,7 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
         // Ten workers' conversations, then the warmup's: each turn after an idle check, the first after subscribing.
         assertEquals(11, byConversation.size(), byConversation::toString);
         var ids = List.copyOf(byConversation.keySet());
-        for (int i = 0; i < ids.size(); i++) {
+        IntStream.range(0, ids.size()).forEach(i -> {
             long id = ids.get(i);
             var expected = new ArrayList<String>();
             IntStream.range(0, i < 10 ? 5 : 1).forEach(t -> {
@@ -235,7 +235,7 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
                 expected.add("POST /api/chat/turn " + id);
             });
             assertEquals(expected, byConversation.get(id));
-        }
+        });
     }
 
     @Test

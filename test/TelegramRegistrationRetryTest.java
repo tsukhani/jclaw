@@ -55,6 +55,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * JF-1547: a Telegram bot whose registration fails is tried again by itself, with no save and no restart. Every binding
@@ -147,7 +148,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
         failing(Map.of("803:tokCurve", Integer.MAX_VALUE));
 
         var logged = registrationFailures(id, () -> {
-            for (var i = 0; i < 7; i++) TelegramPollingRunner.reconcile();
+            IntStream.range(0, 7).forEach(_ -> TelegramPollingRunner.reconcile());
         });
 
         var failure = "Failed to register binding " + id + ": " + RESET + " [recoverable: JClaw tries again in ";

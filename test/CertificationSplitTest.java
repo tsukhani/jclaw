@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.IntStream;
 
 import static utils.GsonHolder.GSON;
 
@@ -133,12 +134,12 @@ class CertificationSplitTest extends UnitTest {
         });
         var order = split.relationOrder();
         var schemaOrder = new ArrayList<>(SCHEMA.relations().keySet());
-        for (int i = 1; i < order.size(); i++) {
+        IntStream.range(1, order.size()).forEach(i -> {
             int prev = counts.getOrDefault(order.get(i - 1), 0);
             int here = counts.getOrDefault(order.get(i), 0);
             assertTrue(prev > here || prev == here
                     && schemaOrder.indexOf(order.get(i - 1)) < schemaOrder.indexOf(order.get(i)), order.toString());
-        }
+        });
     }
 
     @Test

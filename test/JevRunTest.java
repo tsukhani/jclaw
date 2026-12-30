@@ -1,5 +1,6 @@
 import agents.ToolContext;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.microsoft.playwright.Browser;
@@ -200,12 +201,10 @@ class JevRunTest extends TransactionalUnitTest {
 
     /** The index of the element Jev was shown under {@code label}. */
     static String element(JsonArray elements, String label) {
-        for (var e : elements) {
-            if (e.getAsJsonObject().get("label").getAsString().equals(label)) {
-                return e.getAsJsonObject().get("index").getAsString();
-            }
-        }
-        throw new AssertionError("Jev was not shown '" + label + "': " + elements);
+        return elements.asList().stream().filter(e -> e.getAsJsonObject().get("label").getAsString().equals(label))
+                .map(e -> e.getAsJsonObject().get("index").getAsString())
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Jev was not shown '" + label + "': " + elements));
     }
 
     private static JsonObject field(JsonArray elements, String label) {
@@ -494,10 +493,11 @@ class JevRunTest extends TransactionalUnitTest {
     }
 
     private static JsonObject action(JsonObject state, String label) {
-        for (var a : state.getAsJsonArray("actions")) {
-            if (a.getAsJsonObject().get("label").getAsString().equals(label)) return a.getAsJsonObject();
-        }
-        throw new AssertionError("no action labeled " + label);
+        return state.getAsJsonArray("actions").asList().stream()
+                .filter(a -> a.getAsJsonObject().get("label").getAsString().equals(label))
+                .map(JsonElement::getAsJsonObject)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no action labeled " + label));
     }
 
     // --- the text helper's model (no browser) -------------------------------------------------

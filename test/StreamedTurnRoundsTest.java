@@ -1144,9 +1144,8 @@ class StreamedTurnRoundsTest extends UnitTest {
     private static List<String> mediaPartTypes(String body) {
         var content = seededQuestion(body).get("content");
         if (!content.isJsonArray()) return List.of("plain");
-        var types = new ArrayList<String>();
-        for (var part : content.getAsJsonArray()) types.add(part.getAsJsonObject().get("type").getAsString());
-        return types;
+        return content.getAsJsonArray().asList().stream()
+                .map(part -> part.getAsJsonObject().get("type").getAsString()).toList();
     }
 
     private static String mediaText(String body) {

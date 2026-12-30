@@ -214,10 +214,10 @@ class ConversationTopicsTest extends UnitTest {
             conversations.add(-other);
             assertFalse(ConversationTopics.nudge(-other, true), "no conversation " + -other);
         });
-        for (int n = 2; n <= 5; n++) {
+        IntStream.rangeClosed(2, 5).forEach(n -> {
             append(dropped.conversationId(), recent().plusSeconds(2L * n), n);
             append(kept.conversationId(), recent().plusSeconds(2L * n), n);
-        }
+        });
 
         assertFalse(ConversationTopics.nudge(dropped.conversationId(), false), "the 201st shown is forgotten");
         assertTrue(ConversationTopics.nudge(kept.conversationId(), false), "the 200th shown is still known");
@@ -1551,7 +1551,7 @@ class ConversationTopicsTest extends UnitTest {
             });
             all.addAll(List.of(shapes));
             var ids = new ArrayList<Long>();
-            for (int i = 0; i < all.size(); i++) ids.add(save(conversation, all.get(i), start.plusSeconds(i)));
+            IntStream.range(0, all.size()).forEach(i -> ids.add(save(conversation, all.get(i), start.plusSeconds(i))));
             return new Seeded(agent.id, agent.name, conversation.id, ids);
         });
         conversations.add(seeded.conversationId());

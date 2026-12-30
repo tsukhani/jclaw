@@ -636,9 +636,7 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
     }
 
     private static List<String> roles(JsonArray messages) {
-        var out = new ArrayList<String>();
-        for (var m : messages) out.add(m.getAsJsonObject().get("role").getAsString());
-        return out;
+        return messages.asList().stream().map(m -> m.getAsJsonObject().get("role").getAsString()).toList();
     }
 
     private static String content(JsonArray messages, int index) {

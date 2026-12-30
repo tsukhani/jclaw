@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -930,13 +931,13 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             ConfigService.set("caption.model", "google/gemini-2.5-flash");
             ConfigService.clearCache();
             ProviderRegistry.refresh();
-            for (int i = 0; i < 4; i++) {
+            IntStream.range(0, 4).forEach(_ -> {
                 server.enqueue(new MockResponse.Builder().code(200)
                         .addHeader("Content-Type", "application/json")
                         .body(new Buffer().writeUtf8("{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\","
                                 + "\"message\":{\"role\":\"assistant\",\"content\":\"A test pattern\"}}]}"))
                         .build());
-            }
+            });
             body.run(server);
         } finally {
             ConfigService.set("caption.provider", "");

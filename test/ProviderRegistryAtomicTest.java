@@ -14,6 +14,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 /**
  * Tests that ProviderRegistry refresh is atomic — concurrent reads never see an empty cache.
@@ -59,12 +60,12 @@ class ProviderRegistryAtomicTest extends UnitTest {
         var emptyListReads = new AtomicInteger(0);
         var successReads = new AtomicInteger(0);
 
-        for (int i = 0; i < threadCount; i++) {
+        IntStream.range(0, threadCount).forEach(_ -> {
             Thread.ofVirtual().start(() -> {
                 try {
                     barrier.await();
 
-                    for (int j = 0; j < 100; j++) {
+                    IntStream.range(0, 100).forEach(_ -> {
                         var providers = ProviderRegistry.listAll();
                         if (providers.isEmpty()) {
                             emptyListReads.incrementAndGet();
@@ -76,13 +77,13 @@ class ProviderRegistryAtomicTest extends UnitTest {
                         if (provider == null) {
                             nullReads.incrementAndGet();
                         }
-                    }
+                    });
                 } catch (Exception _) {
                 } finally {
                     latch.countDown();
                 }
             });
-        }
+        });
 
         latch.await();
 
@@ -227,7 +228,7 @@ class ProviderRegistryAtomicTest extends UnitTest {
         var latch = new CountDownLatch(threadCount);
         var errors = new AtomicInteger(0);
 
-        for (int i = 0; i < threadCount; i++) {
+        IntStream.range(0, threadCount).forEach(_ -> {
             Thread.ofVirtual().start(() -> {
                 try {
                     barrier.await();
@@ -239,7 +240,7 @@ class ProviderRegistryAtomicTest extends UnitTest {
                     latch.countDown();
                 }
             });
-        }
+        });
 
         latch.await();
         assertEquals(0, errors.get(),

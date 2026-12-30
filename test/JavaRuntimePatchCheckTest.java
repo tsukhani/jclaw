@@ -714,7 +714,7 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         var env = new Environment(app(), javaHome, "25.0.4", "Ubuntu", "Linux", "amd64", false);
         var down = catalogDown();
 
-        for (int run = 0; run < 4; run++) check(env, down, new Download());
+        IntStream.range(0, 4).forEach(_ -> check(env, down, new Download()));
 
         assertEquals(List.of("Java runtime | JClaw couldn't check Azul's catalog for a newer Java on three daily checks "
                 + "in a row, so it cannot tell whether Java 25.0.4 has a newer patch. The last check failed with: HTTP "
@@ -728,13 +728,13 @@ class JavaRuntimePatchCheckTest extends UnitTest {
         var host = new Environment(app(), javaHome, "25.0.4", "Ubuntu", "Linux", "amd64", false);
         var none = azul("[]", 200);
 
-        for (int run = 0; run < 3; run++) check(host, none, new Download());
+        IntStream.range(0, 3).forEach(_ -> check(host, none, new Download()));
 
         assertEquals(List.of(), notices());
         assertNull(JavaRuntimePatchCheck.lastFailure(host.app()));
 
         var installed = builtIn("25.0.4");
-        for (int run = 0; run < 3; run++) check(installed, none, new Download());
+        IntStream.range(0, 3).forEach(_ -> check(installed, none, new Download()));
 
         assertEquals(List.of("Java runtime | JClaw couldn't check Azul's catalog for a newer Java on three daily checks "
                 + "in a row, so it cannot tell whether Java 25.0.4 has a newer patch. The last check failed with: Azul's "

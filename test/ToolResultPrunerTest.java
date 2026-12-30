@@ -314,10 +314,10 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     void theNewestSkillsFillTheBudgetAndAnOlderOneIsStubbed() throws Exception {
         var messages = new ArrayList<ChatMessage>();
         messages.add(ChatMessage.user("first ask"));
-        for (int i = 0; i < 6; i++) {
+        IntStream.range(0, 6).forEach(i -> {
             messages.add(call("s" + i, "skill_read", "{\"name\":\"skill-" + i + "\"}"));
             messages.add(tool("s" + i, "skill_read", Character.toString('a' + i).repeat(19_000)));
-        }
+        });
         messages.add(ChatMessage.assistant("answered"));
         messages.add(ChatMessage.user("second ask"));
 
@@ -326,9 +326,9 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
 
             assertTrue(((String) pruned.get(2).content()).startsWith(ToolResultPruner.STUB_MARKER),
                     "six 19,000-char skills pass the 100,000-char budget, so the oldest is stubbed");
-            for (int i = 1; i < 6; i++) {
-                assertSame(messages.get(2 + 2 * i).content(), pruned.get(2 + 2 * i).content(), "skill " + i + " stays whole");
-            }
+            IntStream.range(1, 6).forEach(i ->
+                    assertSame(messages.get(2 + 2 * i).content(), pruned.get(2 + 2 * i).content(),
+                            "skill " + i + " stays whole"));
         });
     }
 

@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 import static com.google.gson.JsonParser.parseString;
 
@@ -52,7 +53,8 @@ class ChromeRecordingTest extends TransactionalUnitTest {
 
     private static byte[] png(int width, int height, int color) throws Exception {
         var img = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-        for (var x = 0; x < width; x++) for (var y = 0; y < height; y++) img.setRGB(x, y, color);
+        IntStream.range(0, width).forEach(x ->
+                IntStream.range(0, height).forEach(y -> img.setRGB(x, y, color)));
         var out = new ByteArrayOutputStream();
         ImageIO.write(img, "png", out);
         return out.toByteArray();
@@ -165,7 +167,7 @@ class ChromeRecordingTest extends TransactionalUnitTest {
         var fake = plainExtension();
         ChromeBridgeFixture.with(fake, () -> {
             run(call("record_start", "\"maxFrames\":3"));
-            for (var i = 0; i < 5; i++) run(call("click", "\"ref\":\"e1\""));
+            IntStream.range(0, 5).forEach(_ -> run(call("click", "\"ref\":\"e1\"")));
 
             assertEquals("![Recording](" + saved(agent, "recording-1700000000000.webp") + ")\n"
                     + "[Recording saved: 3 frames, 700 ms each, up to 800 px wide. The limit was reached, so later steps are not shown."
@@ -270,11 +272,11 @@ class ChromeRecordingTest extends TransactionalUnitTest {
     @Test
     void onlyAFewRecordingsRunAtOnce() throws Exception {
         ChromeBridgeFixture.with(plainExtension(), () -> {
-            for (var tab = 1; tab <= 4; tab++) run("{\"action\":\"record_start\",\"tabId\":" + tab + "}");
+            IntStream.rangeClosed(1, 4).forEach(tab -> run("{\"action\":\"record_start\",\"tabId\":" + tab + "}"));
             try {
                 assertEquals("Error: too many recordings are running; stop one first.", run("{\"action\":\"record_start\",\"tabId\":5}"));
             } finally {
-                for (var tab = 1; tab <= 4; tab++) run("{\"action\":\"close\",\"tabId\":" + tab + "}");
+                IntStream.rangeClosed(1, 4).forEach(tab -> run("{\"action\":\"close\",\"tabId\":" + tab + "}"));
             }
         });
     }

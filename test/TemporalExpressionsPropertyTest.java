@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
 import java.time.LocalDate;
+import java.util.stream.IntStream;
 
 class TemporalExpressionsPropertyTest extends UnitTest {
 
@@ -21,7 +22,7 @@ class TemporalExpressionsPropertyTest extends UnitTest {
                 var now = TemporalExpressions.find(probe, anchor).found();
                 var next = TemporalExpressions.find(probe, later).found();
                 assertEquals(now.size(), next.size(), () -> probe + " found differently at " + anchor + " and " + later);
-                for (int i = 0; i < now.size(); i++) {
+                IntStream.range(0, now.size()).forEach(i -> {
                     var a = now.get(i);
                     var b = next.get(i);
                     var shifted = a.relative() ? a.readings().stream().map(TemporalExpressionsPropertyTest::plusOneYear).toList()
@@ -30,7 +31,7 @@ class TemporalExpressionsPropertyTest extends UnitTest {
                             + ", at " + later + " read " + b.readings());
                     assertEquals(a.duration(), b.duration(), () -> probe + " duration moved between " + anchor
                             + " and " + later);
-                }
+                });
             }
         });
     }

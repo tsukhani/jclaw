@@ -1450,7 +1450,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         millisecondsApart(() -> {
             seedMessages(conv, 12, "Early");
             var turn = oneLongTurn(6);
-            for (int i = 0; i < turn.size(); i++) {
+            IntStream.range(0, turn.size()).forEach(i -> {
                 if (i == 2) {
                     released.set(BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE),
                             TaskRunReports.MESSAGE_KIND_RESULT, "{}"));
@@ -1463,7 +1463,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
                 var m = turn.get(i);
                 ConversationService.appendMessage(conv, MessageRole.fromValue(m.role), m.content, m.toolCalls,
                         m.toolResults, null);
-            }
+            });
         });
         BackgroundCompletion.release(conv.id, released.get().id);
         commitAndReopen();
@@ -1504,12 +1504,12 @@ class SessionCompactorTest extends TransactionalUnitTest {
             notice.set(BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE), TaskRunReports.MESSAGE_KIND_RESULT,
                     "{}"));
             assertTrue(takeNotice(conv.id, notice.get().id), "test precondition: the notice was held");
-            for (int r = 0; r < 12; r++) {
+            IntStream.range(0, 12).forEach(r -> {
                 for (var m : List.of(call("wake-" + r), result("wake-" + r))) {
                     ConversationService.appendMessage(conv, MessageRole.fromValue(m.role), m.content, m.toolCalls,
                             m.toolResults, null);
                 }
-            }
+            });
             ConversationService.appendMessage(conv, MessageRole.ASSISTANT,
                     sized(MessageRole.ASSISTANT, "the digest is filed"), null, null, null);
         });
@@ -4004,7 +4004,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             @Override public Instant instant() { return Instant.ofEpochMilli(tick.incrementAndGet()); }
         };
         AppClock.runWith(ticking, () -> {
-            for (int i = 0; i < count; i++) {
+            IntStream.range(0, count).forEach(i -> {
                 var role = roleAt.apply(i);
                 var content = "Row " + i;
                 if (rendered > 0) {
@@ -4012,7 +4012,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
                     content = (content + " " + "x".repeat(rendered)).substring(0, rendered - overhead);
                 }
                 ConversationService.appendMessage(conv, role, content, null, null, null);
-            }
+            });
         });
     }
 
@@ -4231,13 +4231,13 @@ class SessionCompactorTest extends TransactionalUnitTest {
             @Override public Instant instant() { return Instant.ofEpochMilli(tick.incrementAndGet()); }
         };
         AppClock.runWith(ticking, () -> {
-            for (int e = 0; e < exchanges; e++) {
+            IntStream.range(0, exchanges).forEach(e -> {
                 for (var m : List.of(row(MessageRole.USER, ROW_TOKENS), call("call-" + e), result("call-" + e),
                         row(MessageRole.ASSISTANT, ROW_TOKENS))) {
                     ConversationService.appendMessage(conv, MessageRole.fromValue(m.role), m.content, m.toolCalls,
                             m.toolResults, null);
                 }
-            }
+            });
         });
     }
 

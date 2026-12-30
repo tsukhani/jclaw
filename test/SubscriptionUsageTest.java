@@ -43,6 +43,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1222: reading Ollama Cloud's quota windows, and benching what fails for exhausted credit.
@@ -566,10 +567,10 @@ class SubscriptionUsageTest extends UnitTest {
     @Test
     void readingsWithoutLimitsOrIncludedCreditWarnOncePerProcessAndTheirReturnIsLogged() {
         var events = EventLogger.captureForTest(() -> {
-            for (var i = 0; i < 3; i++) {
+            IntStream.range(0, 3).forEach(_ -> {
                 HttpFactories.callWith(routed(PURCHASED_ONLY, HISTORY_BODY, new CopyOnWriteArrayList<>()),
                         () -> SubscriptionUsage.refreshNow(ollamaCloud()));
-            }
+            });
         });
         var warnings = events.stream().filter(e -> e.message().contains(GUARD_OFF)).toList();
         assertEquals(1, warnings.size(), () -> "warned once across three refreshes: " + events);

@@ -1,6 +1,7 @@
 import agents.AgentRunner;
 import agents.AgentRunner.RunResult;
 import agents.ToolResultPruner;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
@@ -271,9 +272,7 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
     /** Each request message as raw JSON, so a String content and a parts array read the same way. */
     private static List<String> messagesOf(String chatBody) {
         var root = JsonParser.parseString(chatBody).getAsJsonObject();
-        var out = new ArrayList<String>();
-        for (var el : root.getAsJsonArray("messages")) out.add(el.toString());
-        return out;
+        return root.getAsJsonArray("messages").asList().stream().map(JsonElement::toString).toList();
     }
 
     // ===== Helpers =====

@@ -1,3 +1,4 @@
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import org.h2.tools.Shell;
 import org.junit.jupiter.api.AfterEach;
@@ -115,8 +116,8 @@ class DatabaseServerLoopbackTest extends UnitTest {
     void theDockerImageGivesTheFlagToTheCacheTrainingRunAndTheServer() throws Exception {
         var cmd = Pattern.compile("(?m)^CMD (\\[.*])$").matcher(Files.readString(repo().resolve("Dockerfile")));
         assertTrue(cmd.find(), "the Dockerfile has no exec-form CMD");
-        var argv = new ArrayList<String>();
-        for (var part : JsonParser.parseString(cmd.group(1)).getAsJsonArray()) argv.add(part.getAsString());
+        var argv = JsonParser.parseString(cmd.group(1)).getAsJsonArray().asList().stream()
+                .map(JsonElement::getAsString).toList();
 
         var app = Files.createDirectories(tmp.resolve("app"));
         for (var name : List.of("jclaw.sh", "play")) {

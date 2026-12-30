@@ -15,6 +15,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /** Real cwebp output of 24x16 stills: lossy (A, B), lossless (C), lossy with alpha (D) and a 20x16 lossy (E). */
 class AnimatedImagesTest extends UnitTest {
@@ -46,7 +47,8 @@ class AnimatedImagesTest extends UnitTest {
 
     private static byte[] png(int width, int height, int color) throws IOException {
         var img = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-        for (var x = 0; x < width; x++) for (var y = 0; y < height; y++) img.setRGB(x, y, color);
+        IntStream.range(0, width).forEach(x ->
+                IntStream.range(0, height).forEach(y -> img.setRGB(x, y, color)));
         var out = new ByteArrayOutputStream();
         ImageIO.write(img, "png", out);
         return out.toByteArray();

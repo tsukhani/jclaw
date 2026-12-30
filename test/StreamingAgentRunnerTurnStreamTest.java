@@ -47,6 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JF-200: what the agent runners publish to a conversation's watchers. A streamed turn, whichever surface streams it,
@@ -154,7 +155,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         assertNull(field(expected.getFirst(), "startedAt"), "the tab's own init is as it was");
         assertDoesNotThrow(() -> Instant.parse(field(heard.getFirst().data(), "startedAt")));
         assertEquals(json(TurnFrames.complete(REPLY)), heard.getLast().data());
-        for (int i = 1; i < heard.size(); i++) assertTrue(heard.get(i).id() > heard.get(i - 1).id());
+        IntStream.range(1, heard.size()).forEach(i -> assertTrue(heard.get(i).id() > heard.get(i - 1).id()));
         assertEquals(heard, second.awaitData(expected.getLast()));
         unsubscribeFirst.run();
         unsubscribeSecond.run();
@@ -449,9 +450,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         var heard = ConversationTurnStreamTest.data(sink.awaitData(json(TurnFrames.complete(REPLY))));
         var expectedTypes = new ArrayList<String>();
         expectedTypes.add("init");
-        for (int i = 0; i < 5; i++) {
-            expectedTypes.addAll(List.of("status", "status", "status", "tool_call"));
-        }
+        IntStream.range(0, 5).forEach(_ -> expectedTypes.addAll(List.of("status", "status", "status", "tool_call")));
         expectedTypes.add("complete");
         assertEquals(expectedTypes, heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList());
         assertEquals(List.of("call_0", "call_1", "call_2", "call_3", "call_4"), heard.stream()
@@ -637,9 +636,9 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         assertEquals(frames, ConversationTurnStreamTest.data(sink.awaitData(frames.getLast())),
                 "the tab and the watchers get the same bytes, the init's start and the first token's stamp included");
         assertEquals(sent.size() - 1, publishedBefore.size(), "test precondition: the turn published each frame the tab got");
-        for (int i = 0; i < publishedBefore.size(); i++) {
-            assertSame(publishedBefore.get(i), sent.get(i), "the " + types.get(i) + " frame at " + i + " is one array, built once");
-        }
+        IntStream.range(0, publishedBefore.size()).forEach(i ->
+                assertSame(publishedBefore.get(i), sent.get(i),
+                        "the " + types.get(i) + " frame at " + i + " is one array, built once"));
         assertSame(published.get(), sent.getLast(), "the terminal is one array, built once");
         assertEquals(sent.subList(0, sent.size() - 1), sentBeforeTerminal.get(),
                 "the tab's terminal waited for its callback");

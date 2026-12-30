@@ -34,6 +34,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * {@link DocumentsTool}: the collision-avoidance path helpers behind {@link DocumentsTool#writeDocument},
@@ -113,13 +114,13 @@ class DocumentsToolTest extends TransactionalUnitTest {
         var formats = List.of("dddd, mmmm d, yyyy", "[$-F800]dddd\\,\\ mmmm\\ dd\\,\\ yyyy", "mmmm yyyy", "d-mmm-yy", "h:mm AM/PM", "#,##0.00");
         try (var book = WorkbookFactory.create(type.equals("xlsx")); var out = Files.newOutputStream(file)) {
             var row = book.createSheet("Dates").createRow(0);
-            for (int i = 0; i < formats.size(); i++) {
+            IntStream.range(0, formats.size()).forEach(i -> {
                 var style = book.createCellStyle();
                 style.setDataFormat(book.createDataFormat().getFormat(formats.get(i)));
                 var cell = row.createCell(i);
                 cell.setCellValue(DateUtil.getExcelDate(LocalDateTime.of(2026, 12, 27, 15, 4)));
                 cell.setCellStyle(style);
-            }
+            });
             book.write(out);
         }
 

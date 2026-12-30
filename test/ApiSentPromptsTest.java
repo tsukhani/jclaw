@@ -193,12 +193,12 @@ class ApiSentPromptsTest extends FunctionalTest {
             Agent agent = AgentService.create("jf1740-" + UUID.randomUUID().toString().substring(0, 12), "openrouter",
                     "gpt-4.1");
             var conversation = ConversationService.create(agent, channel, "jf1740");
-            for (int i = 0; i < shapes.length; i++) {
+            IntStream.range(0, shapes.length).forEach(i -> {
                 var m = new Message();
                 m.conversation = conversation;
                 shapes[i].accept(m);
                 AppClock.runWith(Clock.fixed(BASE.plusSeconds(i), ZoneOffset.UTC), m::save);
-            }
+            });
             return conversation;
         });
     }

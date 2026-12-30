@@ -115,7 +115,7 @@ class EvalFanOutTest extends UnitTest {
         // fail, and a hung test tells nobody anything.
         assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
             // The freed slot races the failure's record, so one pass proves little.
-            for (int run = 0; run < 100; run++) {
+            IntStream.range(0, 100).forEach(run -> {
                 var calls = new AtomicInteger();
                 var boom = new IllegalStateException("boom");
                 var cases = cases(3);
@@ -128,7 +128,7 @@ class EvalFanOutTest extends UnitTest {
 
                 assertSame(boom, thrown.getCause(), "run " + run + ": the cause must be the case that failed");
                 assertEquals(1, calls.get(), "run " + run + ": the cases queued behind the failure must never start");
-            }
+            });
         });
     }
 

@@ -80,12 +80,11 @@ class JevLoopTest extends UnitTest {
     private interface Policy extends BiFunction<Integer, JsonObject, String[]> {}
 
     private static String index(JsonObject state, String label) {
-        for (var e : state.getAsJsonArray("elements")) {
-            if (e.getAsJsonObject().get("label").getAsString().equals(label)) {
-                return e.getAsJsonObject().get("index").getAsString();
-            }
-        }
-        throw new AssertionError("Jev was not shown '" + label + "': " + state);
+        return state.getAsJsonArray("elements").asList().stream()
+                .filter(e -> e.getAsJsonObject().get("label").getAsString().equals(label))
+                .map(e -> e.getAsJsonObject().get("index").getAsString())
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Jev was not shown '" + label + "': " + state));
     }
 
     private static String value(JsonObject state, String label) {

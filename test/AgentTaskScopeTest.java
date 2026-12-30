@@ -288,15 +288,11 @@ class AgentTaskScopeTest extends FunctionalTest {
     }
 
     private static List<String> names(JsonArray rows) {
-        var out = new ArrayList<String>();
-        for (var row : rows) out.add(row.getAsJsonObject().get("name").getAsString());
-        return out;
+        return rows.asList().stream().map(row -> row.getAsJsonObject().get("name").getAsString()).toList();
     }
 
     private static List<Long> ids(JsonArray rows) {
-        var out = new ArrayList<Long>();
-        for (var row : rows) out.add(row.getAsJsonObject().get("id").getAsLong());
-        return out;
+        return rows.asList().stream().map(row -> row.getAsJsonObject().get("id").getAsLong()).toList();
     }
 
     /** An agent with one PENDING task, one run of it in {@code runStatus} with one message, and one

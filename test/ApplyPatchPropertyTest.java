@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 /** UnifiedPatchParser and FsPatchApplier round trips through the applyPatch action; FileSystemToolsPatchTest owns the named cases. */
 class ApplyPatchPropertyTest extends TransactionalUnitTest {
@@ -75,7 +76,7 @@ class ApplyPatchPropertyTest extends TransactionalUnitTest {
             // An unanchored chunk must match exactly once, so an index prefix keeps the lines from
             // containing one another: "ab" and "xab" are distinct, but "ab\n" occurs twice on disk.
             var numbered = new ArrayList<String>(update.lines().size());
-            for (int i = 0; i < update.lines().size(); i++) numbered.add("L" + i + "-" + update.lines().get(i));
+            IntStream.range(0, update.lines().size()).forEach(i -> numbered.add("L" + i + "-" + update.lines().get(i)));
             int target = update.targetSeed() % numbered.size();
 
             var name = nextFileName();

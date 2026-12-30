@@ -60,6 +60,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JF-164: {@code agent_spawn} hands a task to another of the operator's agents, which runs as itself in a conversation
@@ -886,7 +887,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         var main = createAgent("main");
         createAgent("researcher");
         var web = ConversationService.create(main, "web", "u-breadth");
-        for (int i = 0; i < SubagentSpawnTool.DEFAULT_BREADTH_LIMIT; i++) {
+        IntStream.range(0, SubagentSpawnTool.DEFAULT_BREADTH_LIMIT).forEach(i -> {
             var child = createAgent("main-sub-" + i);
             child.parentAgent = main;
             child.save();
@@ -897,7 +898,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
             run.childConversation = ConversationService.create(child, SubagentSpawnTool.SUBAGENT_CHANNEL, null);
             run.status = SubagentRun.Status.RUNNING;
             run.save();
-        }
+        });
         commitAndReopen();
         var caller = (Agent) Agent.findById(main.id);
         var result = new AtomicReference<String>();

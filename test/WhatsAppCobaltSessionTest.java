@@ -37,6 +37,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * Unit coverage for the side-effect-free seams of the Cobalt session + runner (JCLAW-448/449), for the test mode
@@ -265,7 +266,7 @@ class WhatsAppCobaltSessionTest extends UnitTest {
             CobaltSocket.logsIn(wa, PAIRED);
             CobaltSocket.isClosedByWhatsApp(wa);
 
-            for (int i = 0; i < 3; i++) held.fire();
+            IntStream.range(0, 3).forEach(_ -> held.fire());
 
             assertEquals(List.of(wa, wa), cobalt.resumed);
         }));
@@ -285,12 +286,12 @@ class WhatsAppCobaltSessionTest extends UnitTest {
             CobaltSocket.logsIn(wa, PAIRED);
             var session = WhatsAppCobaltRunner.session(binding.id);
 
-            for (int drop = 0; drop < 3; drop++) {
+            IntStream.range(0, 3).forEach(_ -> {
                 CobaltSocket.isClosedByWhatsApp(wa);
                 held.fire();
                 CobaltSocket.opens(wa);
                 held.fire();
-            }
+            });
 
             assertFalse(session.isTerminated());
             assertSame(session, WhatsAppCobaltRunner.session(binding.id));
@@ -335,10 +336,10 @@ class WhatsAppCobaltSessionTest extends UnitTest {
         withCobalt(cobalt, () -> {
             cobalt.failure = new ConnectException("Connection refused");
             WhatsAppCobaltRunner.register(binding);
-            for (int failures = 1; failures < 7; failures++) {
+            IntStream.range(1, 7).forEach(failures -> {
                 awaitWaits(failures);
                 held.fire();
-            }
+            });
             awaitWaits(7);
             assertEquals(List.of(15_000L, 30_000L, 60_000L, 120_000L, 240_000L, 300_000L, 300_000L), held.waits());
 
@@ -533,7 +534,7 @@ class WhatsAppCobaltSessionTest extends UnitTest {
         withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
             CobaltSocket.sticksInItsHandshake(stuck);
-            for (int i = 0; i < 3; i++) held.fire();
+            IntStream.range(0, 3).forEach(_ -> held.fire());
             assertEquals(List.of(stuck, fresh), cobalt.resumed);
             CobaltSocket.logsIn(fresh, PAIRED);
 

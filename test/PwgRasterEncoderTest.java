@@ -126,14 +126,14 @@ class PwgRasterEncoderTest extends UnitTest {
         var out = PwgRasterEncoder.encode(List.of(page), 300, "iso_a4_210x297mm", false, false, false);
 
         var rows = decodePage(out, SYNC_BYTES + HEADER_BYTES, w, h);
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
+        IntStream.range(0, h).forEach(y -> {
+            IntStream.range(0, w).forEach(x -> {
                 var rgb = page.getRGB(x, y);
                 assertEquals((byte) (rgb >> 16), rows[y][x * 3], "R at " + x + "," + y);
                 assertEquals((byte) (rgb >> 8), rows[y][x * 3 + 1], "G at " + x + "," + y);
                 assertEquals((byte) rgb, rows[y][x * 3 + 2], "B at " + x + "," + y);
-            }
-        }
+            });
+        });
     }
 
     @Test
@@ -146,12 +146,12 @@ class PwgRasterEncoderTest extends UnitTest {
         var out = PwgRasterEncoder.encode(List.of(page), 300, null, false, false, false);
 
         var rows = decodePage(out, SYNC_BYTES + HEADER_BYTES, w, 2);
-        for (int x = 0; x < w; x++) {
+        IntStream.range(0, w).forEach(x -> {
             var expected = page.getRGB(x, 0);
             assertEquals((byte) (expected >> 16), rows[0][x * 3], "R at " + x);
             assertEquals((byte) (expected >> 8), rows[0][x * 3 + 1], "G at " + x);
             assertEquals((byte) expected, rows[0][x * 3 + 2], "B at " + x);
-        }
+        });
     }
 
     @Test

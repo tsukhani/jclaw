@@ -653,18 +653,13 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
     }
 
     private static List<String> roles(JsonArray messages) {
-        var out = new ArrayList<String>();
-        for (var m : messages) out.add(m.getAsJsonObject().get("role").getAsString());
-        return out;
+        return messages.asList().stream().map(m -> m.getAsJsonObject().get("role").getAsString()).toList();
     }
 
     private static List<String> toolNames(JsonObject request) {
-        var out = new ArrayList<String>();
-        if (!request.has("tools")) return out;
-        for (var t : request.getAsJsonArray("tools")) {
-            out.add(t.getAsJsonObject().getAsJsonObject("function").get("name").getAsString());
-        }
-        return out;
+        if (!request.has("tools")) return List.of();
+        return request.getAsJsonArray("tools").asList().stream()
+                .map(t -> t.getAsJsonObject().getAsJsonObject("function").get("name").getAsString()).toList();
     }
 
     private static List<String> headings(String instruction) {

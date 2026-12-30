@@ -14,6 +14,7 @@ import utils.LatencyStats;
 
 import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 
 /**
@@ -74,9 +75,7 @@ class OtelRuntimeTest extends UnitTest {
     void turningExportOffFlushesWhatTheOldEndpointHasNotSeenYet() throws Exception {
         try (var collector = new MockWebServer()) {
             collector.start();
-            for (int i = 0; i < 4; i++) {
-                collector.enqueue(new MockResponse.Builder().code(200).build());
-            }
+            IntStream.range(0, 4).forEach(_ -> collector.enqueue(new MockResponse.Builder().code(200).build()));
             var endpoint = collector.url("/").toString().replaceAll("/$", "");
             assertNull(ConfigService.setWithSideEffects(OtelConfig.KEY_ENDPOINT, endpoint));
             assertNull(ConfigService.setWithSideEffects(OtelConfig.KEY_ENABLED, "true"));

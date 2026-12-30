@@ -1029,13 +1029,13 @@ class ConversationServiceTest extends TransactionalUnitTest {
     /** Persists tool rows {@code "row 1"} to {@code "row <count>"}, one millisecond apart. */
     private static void appendRows(Conversation conv, int count) {
         AppClock.runWith(new TickingClock(Instant.parse("2026-01-01T00:00:00Z")), () -> {
-            for (int i = 1; i <= count; i++) {
+            IntStream.rangeClosed(1, count).forEach(i -> {
                 var msg = new Message();
                 msg.conversation = conv;
                 msg.role = MessageRole.TOOL.value;
                 msg.content = "row " + i;
                 JPA.em().persist(msg);
-            }
+            });
             JPA.em().flush();
         });
     }

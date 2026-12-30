@@ -29,6 +29,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -901,10 +902,10 @@ class MessageToolTest extends TransactionalUnitTest {
         seedTelegramBindingAndConversation();
         // 11 options — over the 10-option agent-facing ceiling.
         var opts = new StringBuilder("[");
-        for (int i = 1; i <= 11; i++) {
+        IntStream.rangeClosed(1, 11).forEach(i -> {
             if (i > 1) opts.append(',');
             opts.append("\"opt").append(i).append("\"");
-        }
+        });
         opts.append("]");
         var result = invokeTool(agent.id,
                 "{\"action\":\"poll\",\"question\":\"Too many?\",\"options\":" + opts + "}");

@@ -2115,7 +2115,7 @@ class McpConnectionManagerTest extends UnitTest {
             var tool = new McpServerTool(name);
             var refused = ToolErrorTemplates.render(ToolErrorTemplates.mcpProtocolFailed(name, "read",
                     "[code=-32603] resources/read was refused"));
-            for (int i = 0; i < 3; i++) assertEquals(refused, tool.execute(readOf("serpapi://broken"), reader));
+            IntStream.range(0, 3).forEach(_ -> assertEquals(refused, tool.execute(readOf("serpapi://broken"), reader)));
             assertEquals(CircuitBreaker.State.OPEN, McpConnectionManager.breaker(name).state());
 
             assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.mcpProtocolFailed(name, "read",

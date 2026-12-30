@@ -1335,9 +1335,8 @@ class RenewedSecretCaptureTest extends FunctionalTest {
                 return null;
             });
             var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), _ -> {
-                for (int i = 0; i < 3; i++) {
-                    assertEquals(List.of(), Tx.run(() -> SkillSecrets.renewable(Agent.findById(agentId))));
-                }
+                IntStream.range(0, 3).forEach(_ ->
+                        assertEquals(List.of(), Tx.run(() -> SkillSecrets.renewable(Agent.findById(agentId)))));
             });
             events.stream().map(EventLogger.Captured::message).filter(m -> m.contains("stored capture rule"))
                     .forEach(warned::add);

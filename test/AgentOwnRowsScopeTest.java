@@ -1,4 +1,5 @@
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.RequestPrincipal;
@@ -445,15 +446,11 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
     }
 
     private static List<Long> ids(JsonArray rows) {
-        var out = new ArrayList<Long>();
-        for (var row : rows) out.add(row.getAsJsonObject().get("id").getAsLong());
-        return out;
+        return rows.asList().stream().map(row -> row.getAsJsonObject().get("id").getAsLong()).toList();
     }
 
     private static List<String> strings(JsonArray values) {
-        var out = new ArrayList<String>();
-        for (var value : values) out.add(value.getAsString());
-        return out;
+        return values.asList().stream().map(JsonElement::getAsString).toList();
     }
 
     /** Each cost row as {@code agentId:channelType}, in the order the route returns them. */

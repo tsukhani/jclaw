@@ -50,6 +50,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 /**
  * JF-1024: two messages from one chat that arrive together reach its conversation in the order they were sent, on
@@ -275,7 +276,7 @@ class ChannelInboundOrderTest extends UnitTest {
     private void assertAQuestionSentRightAfterIsAnsweredAfter(String... forwards) throws Exception {
         ownersChatWaits();
         telegram.respondWith("getMe", 200, GET_ME);
-        for (var i = 0; i < forwards.length; i++) pollerDispatch(update(i + 1, forwards[i], true));
+        IntStream.range(0, forwards.length).forEach(i -> pollerDispatch(update(i + 1, forwards[i], true)));
         var events = EventLogger.captureForTest(() -> pollerDispatch(update(forwards.length + 1, QUESTION, false)));
 
         assertTrue(reached.await(15, TimeUnit.SECONDS), "the first turn never reached the model");

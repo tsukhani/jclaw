@@ -102,8 +102,8 @@ class ConversationListToolTest extends TransactionalUnitTest {
                 "only caller-owned runs must surface, got: " + json);
         assertFalse(parsed.get("has_more").getAsBoolean());
         var runs = parsed.getAsJsonArray("runs");
-        for (int i = 0; i < runs.size(); i++) {
-            var label = runs.get(i).getAsJsonObject().get("label").getAsString();
+        for (var run : runs) {
+            var label = run.getAsJsonObject().get("label").getAsString();
             assertTrue(label.startsWith("mine-"),
                     "no foreign-parent runs in result, got label: " + label);
         }
@@ -119,9 +119,9 @@ class ConversationListToolTest extends TransactionalUnitTest {
         var parsed = JsonParser.parseString(json).getAsJsonObject();
         assertEquals(2, parsed.get("count").getAsInt(), json);
         var runs = parsed.getAsJsonArray("runs");
-        for (int i = 0; i < runs.size(); i++) {
+        for (var run : runs) {
             assertEquals("RUNNING",
-                    runs.get(i).getAsJsonObject().get("status").getAsString());
+                    run.getAsJsonObject().get("status").getAsString());
         }
     }
 

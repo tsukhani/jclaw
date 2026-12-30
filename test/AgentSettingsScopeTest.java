@@ -12,7 +12,6 @@ import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.Tx;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -171,15 +170,11 @@ class AgentSettingsScopeTest extends FunctionalTest {
     }
 
     private static List<String> names(JsonArray rows) {
-        var out = new ArrayList<String>();
-        for (var row : rows) out.add(row.getAsJsonObject().get("name").getAsString());
-        return out;
+        return rows.asList().stream().map(row -> row.getAsJsonObject().get("name").getAsString()).toList();
     }
 
     private static List<Long> ids(JsonArray rows) {
-        var out = new ArrayList<Long>();
-        for (var row : rows) out.add(row.getAsJsonObject().get("id").getAsLong());
-        return out;
+        return rows.asList().stream().map(row -> row.getAsJsonObject().get("id").getAsLong()).toList();
     }
 
     /** An agent with one Cloud API WhatsApp binding. */

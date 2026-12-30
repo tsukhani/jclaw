@@ -585,14 +585,14 @@ class BackgroundWorkTest extends UnitTest {
         // Started before the running run, so a cap applied to every item in start order would keep them and drop it.
         var endedLatestFirst = Tx.run(() -> {
             var ids = new ArrayList<Long>();
-            for (int i = 0; i < BackgroundWork.MAX_PER_KIND; i++) {
+            IntStream.range(0, BackgroundWork.MAX_PER_KIND).forEach(i -> {
                 var run = newRun(agent, helper, chat, helperChat);
                 run.status = SubagentRun.Status.COMPLETED;
                 run.startedAt = NOW.minusSeconds(300);
                 run.endedAt = NOW.minusMillis(10_000L + i * 100L);
                 run.save();
                 ids.add(run.id);
-            }
+            });
             return ids;
         });
         var running = subagentRun(agent, helper, chat, helperChat, r -> r.startedAt = NOW.minusSeconds(5));

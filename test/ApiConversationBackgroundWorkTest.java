@@ -270,9 +270,7 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
     }
 
     private static List<Long> ids(JsonArray items) {
-        var ids = new ArrayList<Long>();
-        for (var element : items) ids.add(element.getAsJsonObject().get("id").getAsLong());
-        return ids;
+        return items.asList().stream().map(element -> element.getAsJsonObject().get("id").getAsLong()).toList();
     }
 
     private Agent agent(String prefix) {

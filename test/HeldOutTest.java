@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 /** JCLAW-1356: sampling reads an agent's memories into a file without touching them; loading skips unlabeled rows. */
 class HeldOutTest extends TransactionalUnitTest {
@@ -36,10 +37,10 @@ class HeldOutTest extends TransactionalUnitTest {
         agentName = "heldout-" + UUID.randomUUID().toString().substring(0, 8);
         agentId = String.valueOf(AgentService.create(agentName, "test-provider", "test-model").id);
         var store = MemoryStoreFactory.get();
-        for (int i = 0; i < 5; i++) {
+        IntStream.range(0, 5).forEach(i -> {
             var text = "The user keeps notebook " + i + " at Harborlight Analytics.";
             memoryIds.add(Tx.run(() -> store.storeDeferred(agentId, text, "fact", 0.5)));
-        }
+        });
         dir = Files.createTempDirectory("heldout");
     }
 

@@ -539,11 +539,8 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     // ── helpers ───────────────────────────────────────────────────────
 
     private static List<Long> listedIds(String body) {
-        var ids = new ArrayList<Long>();
-        for (var row : JsonParser.parseString(body).getAsJsonArray()) {
-            ids.add(row.getAsJsonObject().get("id").getAsLong());
-        }
-        return ids;
+        return JsonParser.parseString(body).getAsJsonArray().asList().stream()
+                .map(row -> row.getAsJsonObject().get("id").getAsLong()).toList();
     }
 
     /** Count conversation rows by the once-per-row {@code compactionCount} field. */

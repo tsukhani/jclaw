@@ -2182,9 +2182,7 @@ class ToolImageTurnTest extends UnitTest {
     }
 
     private static List<String> partTypes(JsonArray parts) {
-        var types = new ArrayList<String>();
-        for (var part : parts) types.add(part.getAsJsonObject().get("type").getAsString());
-        return types;
+        return parts.asList().stream().map(part -> part.getAsJsonObject().get("type").getAsString()).toList();
     }
 
     /**

@@ -537,9 +537,9 @@ class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
     void editFileNotFoundShowsNearest40CharPrefixMatch() throws Exception {
         var middle = "The quick brown fox jumps over the lazy dog by the river bank";
         var sb = new StringBuilder();
-        for (int i = 1; i <= 30; i++) sb.append("padding line number ").append(i).append("\n");
+        IntStream.rangeClosed(1, 30).forEach(i -> sb.append("padding line number ").append(i).append("\n"));
         sb.append(middle).append("\n");
-        for (int i = 31; i <= 60; i++) sb.append("padding line number ").append(i).append("\n");
+        IntStream.rangeClosed(31, 60).forEach(i -> sb.append("padding line number ").append(i).append("\n"));
         Files.writeString(workspace.resolve("partial40.txt"), sb.toString());
 
         // First 40 chars exist in the file; the tail does not.
@@ -572,7 +572,7 @@ class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
     @Test
     void editFileNoPartialMatchShowsNumberedHeadWithMoreLinesMarker() throws Exception {
         var sb = new StringBuilder();
-        for (int i = 1; i <= 45; i++) sb.append("ln ").append(i).append("\n");
+        IntStream.rangeClosed(1, 45).forEach(i -> sb.append("ln ").append(i).append("\n"));
         Files.writeString(workspace.resolve("head45.txt"), sb.toString());
         var result = tool.execute("""
                 {"action": "editFile", "path": "head45.txt",
@@ -609,10 +609,10 @@ class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
         // 45 long lines → the 40-line head snippet exceeds the 1500-char cap
         // and must end with the explicit truncation marker.
         var sb = new StringBuilder();
-        for (int i = 1; i <= 45; i++) {
+        IntStream.rangeClosed(1, 45).forEach(i -> {
             sb.append("this is a deliberately long padding line number ").append(i)
               .append(" with extra words\n");
-        }
+        });
         Files.writeString(workspace.resolve("truncated.txt"), sb.toString());
         var result = tool.execute("""
                 {"action": "editFile", "path": "truncated.txt",

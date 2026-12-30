@@ -37,6 +37,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * JF-854: an image a tool saved in a task run's turn goes when that task run is deleted, by every route that deletes
@@ -102,7 +103,8 @@ class ToolImageTaskRunDeletionTest extends FunctionalTest {
         var agent = agent();
         var task = task(agent, Task.Status.ACTIVE);
         var runs = new ArrayList<Long>();
-        for (int i = 0; i <= TaskExecutor.MAX_RUNS_PER_TASK; i++) runs.add(run(task, TaskRun.Status.COMPLETED, i));
+        IntStream.rangeClosed(0, TaskExecutor.MAX_RUNS_PER_TASK).forEach(i ->
+                runs.add(run(task, TaskRun.Status.COMPLETED, i)));
         savedImage(agent, runs.getFirst());
         screenshot(agent, runs.getFirst());
         var ofTheOldestKept = savedImage(agent, runs.get(1));
@@ -120,9 +122,8 @@ class ToolImageTaskRunDeletionTest extends FunctionalTest {
         var agent = agent();
         var task = task(agent, Task.Status.ACTIVE);
         var images = new ArrayList<String>();
-        for (int i = 0; i < TaskExecutor.MAX_RUNS_PER_TASK; i++) {
-            images.add(savedImage(agent, run(task, TaskRun.Status.COMPLETED, i)));
-        }
+        IntStream.range(0, TaskExecutor.MAX_RUNS_PER_TASK).forEach(i ->
+                images.add(savedImage(agent, run(task, TaskRun.Status.COMPLETED, i))));
 
         TaskExecutor.pruneRunHistory(task);
 

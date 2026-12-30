@@ -32,7 +32,6 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
@@ -690,9 +689,8 @@ class SyncTurnMediaResendTest extends UnitTest {
     private static List<String> mediaPartTypes(String body) {
         var content = seededQuestion(body).get("content");
         if (!content.isJsonArray()) return List.of("plain");
-        var types = new ArrayList<String>();
-        for (var part : content.getAsJsonArray()) types.add(part.getAsJsonObject().get("type").getAsString());
-        return types;
+        return content.getAsJsonArray().asList().stream()
+                .map(part -> part.getAsJsonObject().get("type").getAsString()).toList();
     }
 
     private static String mediaText(String body) {

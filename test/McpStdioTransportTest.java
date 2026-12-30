@@ -1,4 +1,5 @@
 import com.google.errorprone.annotations.MustBeClosed;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.management.HotSpotDiagnosticMXBean;
@@ -18,7 +19,6 @@ import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -451,9 +451,7 @@ class McpStdioTransportTest extends UnitTest {
                 for (var thread : container.getAsJsonObject().getAsJsonArray("threads")) {
                     var t = thread.getAsJsonObject();
                     if (t.get("name").getAsString().equals("mcp-stdio-" + name)) {
-                        var stack = new ArrayList<String>();
-                        for (var frame : t.getAsJsonArray("stack")) stack.add(frame.getAsString());
-                        return stack;
+                        return t.getAsJsonArray("stack").asList().stream().map(JsonElement::getAsString).toList();
                     }
                 }
             }

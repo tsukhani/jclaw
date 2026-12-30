@@ -54,6 +54,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-310: {@link TaskExecutionHandler} call paths that TaskFireFunctionalTest does not exercise.
@@ -657,7 +658,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         var finders = new CompletableFuture<List<Thread>>();
         var holdFailure = new AtomicReference<Exception>();
         var inserter = Thread.ofVirtual().start(() -> Tx.run(() -> {
-            for (int i = 0; i < fleet; i++) {
+            IntStream.range(0, fleet).forEach(i -> {
                 var t = new Task();
                 t.agent = (Agent) Agent.findById(agentId);
                 t.name = "fleet-" + i;
@@ -670,7 +671,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
                 t.save();
                 JPA.em().flush();
                 ids.add(t.id);
-            }
+            });
             rowsStaged.countDown();
             // Hold the Tx open until every finder has missed once, then let
             // the commit make the rows visible mid-retry.

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
 import java.io.ByteArrayOutputStream;
+import java.util.stream.IntStream;
 
 /**
  * Verifies the {@code com.aspose.words} shim (JCLAW-451) satisfies Cobalt's REAL
@@ -17,7 +18,7 @@ class WhatsAppCobaltMediaShimTest extends UnitTest {
 
     private static byte[] samplePdf(int pages) throws Exception {
         try (var doc = new PDDocument(); var baos = new ByteArrayOutputStream()) {
-            for (int i = 0; i < pages; i++) doc.addPage(new PDPage());
+            IntStream.range(0, pages).forEach(_ -> doc.addPage(new PDPage()));
             doc.save(baos);
             return baos.toByteArray();
         }

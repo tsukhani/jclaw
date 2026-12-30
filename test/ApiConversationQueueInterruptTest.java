@@ -1,5 +1,6 @@
 import agents.TurnCancellation;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
@@ -141,9 +142,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     }
 
     private static List<String> answered(JsonArray answered) {
-        var out = new ArrayList<String>();
-        for (var item : answered) out.add(item.getAsJsonObject().get("text").getAsString());
-        return out;
+        return answered.asList().stream().map(item -> item.getAsJsonObject().get("text").getAsString()).toList();
     }
 
     private static long interruptedId(Conversation convo, String text) {
@@ -1029,9 +1028,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     }
 
     private static List<String> names(JsonObject item) {
-        var out = new ArrayList<String>();
-        for (var name : item.getAsJsonArray("attachmentNames")) out.add(name.getAsString());
-        return out;
+        return item.getAsJsonArray("attachmentNames").asList().stream().map(JsonElement::getAsString).toList();
     }
 
     private record Staged(AttachmentService.Input input, Path file) {}

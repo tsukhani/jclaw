@@ -162,7 +162,7 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
         Set<Thread> ran = ConcurrentHashMap.newKeySet();
         var holdFailed = new AtomicReference<Throwable>();
 
-        for (int i = 0; i < n; i++) {
+        IntStream.range(0, n).forEach(_ -> {
             threads.add(Thread.ofPlatform().unstarted(() -> {
                 ready.countDown();
                 awaitUninterruptibly(go);
@@ -175,7 +175,7 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
                     return null;
                 });
             }));
-        }
+        });
         threads.forEach(Thread::start);
         assertTrue(ready.await(2, TimeUnit.SECONDS), "all workers reached the barrier");
         go.countDown();

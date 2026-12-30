@@ -159,9 +159,8 @@ class CompressionRollupTest extends UnitTest {
         try {
             var done = IntStream.range(0, writers).mapToObj(_ -> pool.submit(() -> {
                 start.await();
-                for (int i = 0; i < each; i++) {
-                    CompressionMetrics.record(guard("jf659-race", "web", 7, HOUR.plusSeconds(i)));
-                }
+                IntStream.range(0, each).forEach(i ->
+                        CompressionMetrics.record(guard("jf659-race", "web", 7, HOUR.plusSeconds(i))));
                 return null;
             })).toList();
             start.countDown();
@@ -321,10 +320,10 @@ class CompressionRollupTest extends UnitTest {
                 var agent = "jf659-live-" + (w % 2);
                 writers.add(pool.submit(() -> {
                     start.await();
-                    for (int i = 0; i < 60; i++) {
+                    IntStream.range(0, 60).forEach(i -> {
                         CompressionMetrics.record(compression(agent, "web", "exec", "h" + (i % 3), 10, 1,
                                 HOUR.plus(i % 4, ChronoUnit.HOURS)));
-                    }
+                    });
                     return null;
                 }));
             });

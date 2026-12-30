@@ -1343,9 +1343,8 @@ class ApiSystemControllerTest extends FunctionalTest {
     }
 
     private static List<Long> liveIds(JsonObject body) {
-        var ids = new ArrayList<Long>();
-        for (var row : body.getAsJsonArray("runningConversations")) ids.add(row.getAsJsonObject().get("id").getAsLong());
-        return ids;
+        return body.getAsJsonArray("runningConversations").asList().stream()
+                .map(row -> row.getAsJsonObject().get("id").getAsLong()).toList();
     }
 
     private static JsonObject json(Http.Response response) {

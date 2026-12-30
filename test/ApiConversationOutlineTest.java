@@ -523,13 +523,13 @@ class ApiConversationOutlineTest extends FunctionalTest {
             agent.save();
             Conversation conversation = ConversationService.create(agent, "web", "outline");
             var ids = new ArrayList<Long>();
-            for (int i = 0; i < shapes.length; i++) {
+            IntStream.range(0, shapes.length).forEach(i -> {
                 var m = new Message();
                 m.conversation = conversation;
                 shapes[i].accept(m);
                 AppClock.runWith(Clock.fixed(BASE.plusSeconds(i), ZoneOffset.UTC), m::save);
                 ids.add(m.id);
-            }
+            });
             return new Seeded(agent.id, conversation.id, ids);
         });
         conversations.add(seeded.conversationId());

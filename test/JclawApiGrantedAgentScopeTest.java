@@ -1,7 +1,6 @@
 import agents.DangerousActionGate;
 import agents.ToolContext;
 import agents.ToolRegistry;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.RequestPrincipal;
@@ -263,10 +262,8 @@ class JclawApiGrantedAgentScopeTest extends FunctionalTest {
     }
 
     private static List<String> names(String body) {
-        var out = new ArrayList<String>();
-        JsonArray rows = JsonParser.parseString(body).getAsJsonArray();
-        for (var row : rows) out.add(row.getAsJsonObject().get("name").getAsString());
-        return out;
+        return JsonParser.parseString(body).getAsJsonArray().asList().stream()
+                .map(row -> row.getAsJsonObject().get("name").getAsString()).toList();
     }
 
     private static Seed seedAgent(String prefix) {

@@ -219,24 +219,27 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     }
 
     private static JsonObject ollama(JsonObject cost) {
-        for (var s : cost.getAsJsonArray("subscriptions")) {
-            if (s.getAsJsonObject().get("provider").getAsString().equals(OLLAMA)) return s.getAsJsonObject();
-        }
-        throw new AssertionError("no ollama-cloud entry: " + cost.get("subscriptions"));
+        return cost.getAsJsonArray("subscriptions").asList().stream()
+                .filter(s -> s.getAsJsonObject().get("provider").getAsString().equals(OLLAMA))
+                .map(JsonElement::getAsJsonObject)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no ollama-cloud entry: " + cost.get("subscriptions")));
     }
 
     private static JsonObject window(JsonObject subscription, String key) {
-        for (var w : subscription.getAsJsonArray("windows")) {
-            if (w.getAsJsonObject().get("key").getAsString().equals(key)) return w.getAsJsonObject();
-        }
-        throw new AssertionError("no " + key + " window: " + subscription);
+        return subscription.getAsJsonArray("windows").asList().stream()
+                .filter(w -> w.getAsJsonObject().get("key").getAsString().equals(key))
+                .map(JsonElement::getAsJsonObject)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no " + key + " window: " + subscription));
     }
 
     private static JsonObject verdict(JsonObject subscription, String key) {
-        for (var w : subscription.getAsJsonArray("verdictWindows")) {
-            if (w.getAsJsonObject().get("key").getAsString().equals(key)) return w.getAsJsonObject();
-        }
-        throw new AssertionError("no " + key + " verdict window: " + subscription);
+        return subscription.getAsJsonArray("verdictWindows").asList().stream()
+                .filter(w -> w.getAsJsonObject().get("key").getAsString().equals(key))
+                .map(JsonElement::getAsJsonObject)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no " + key + " verdict window: " + subscription));
     }
 
     private void choose(String measureFrom) {

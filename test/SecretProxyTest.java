@@ -39,6 +39,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * JF-324: what the secrets proxy does with a request from a command holding a grant. A placeholder becomes its value
@@ -439,7 +440,7 @@ class SecretProxyTest extends UnitTest {
         assertEquals("a".repeat(limit + 5_000) + VALUE + "b".repeat(70_000) + VALUE, sent);
 
         var download = new StringBuilder();
-        for (int i = 0; i < 300; i++) download.repeat("x", 16_381 + i % 7).append(VALUE);
+        IntStream.range(0, 300).forEach(i -> download.repeat("x", 16_381 + i % 7).append(VALUE));
         stub.route("/download", _ -> download.toString().getBytes(StandardCharsets.UTF_8));
         try (var r = client.newCall(new Request.Builder().url(url(SecretProxyFixture.BOUND, "/download")).build()).execute()) {
             assertEquals(download.toString().replace(VALUE, placeholder), text(r));

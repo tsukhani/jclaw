@@ -1,5 +1,6 @@
 import agents.SkillLoader;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.ProviderRegistry;
@@ -493,10 +494,11 @@ class ApiAgentsControllerTest extends FunctionalTest {
     }
 
     private static JsonObject fileNamed(JsonArray files, String filename) {
-        for (var file : files) {
-            if (file.getAsJsonObject().get("filename").getAsString().equals(filename)) return file.getAsJsonObject();
-        }
-        throw new AssertionError("no " + filename + " in " + files);
+        return files.asList().stream()
+                .filter(file -> file.getAsJsonObject().get("filename").getAsString().equals(filename))
+                .map(JsonElement::getAsJsonObject)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no " + filename + " in " + files));
     }
 
     @Test

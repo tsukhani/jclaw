@@ -212,9 +212,7 @@ class AgentToolCatalogScopeTest extends FunctionalTest {
     }
 
     private static List<String> names(JsonArray rows) {
-        var out = new ArrayList<String>();
-        for (var row : rows) out.add(row.getAsJsonObject().get("name").getAsString());
-        return out;
+        return rows.asList().stream().map(row -> row.getAsJsonObject().get("name").getAsString()).toList();
     }
 
     private static List<String> codeAndMessage(Http.Response response) {

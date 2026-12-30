@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * JF-376: the secrets proxy keeps a skill's cookie jar for the jar's hosts. A command given the jar gets its cookies
@@ -822,9 +823,8 @@ class CookieJarProxyTest extends FunctionalTest {
             echo = String.join(" ", rotated);
             // The answer's own are sess, pref and rot 70; rot 6 to 69 are the 64 last seen before it.
             var expected = new StringBuilder();
-            for (int i = 1; i <= 70; i++) {
-                expected.append(i == 1 ? "" : " ").append(i <= 5 ? rotated.get(i - 1) : "<secret " + (i - 5) + ">");
-            }
+            IntStream.rangeClosed(1, 70).forEach(i ->
+                    expected.append(i == 1 ? "" : " ").append(i <= 5 ? rotated.get(i - 1) : "<secret " + (i - 5) + ">"));
             assertEquals(expected + " | you sent " + expected, numbered(echoed(grant, "/profile")));
         }
     }

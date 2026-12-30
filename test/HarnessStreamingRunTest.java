@@ -449,9 +449,8 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
      *  {@code n} lines then EOF. */
     private Path writeStreamingHarness(String nonce, int n) throws Exception {
         var sb = new StringBuilder("#!/bin/sh\ncat >/dev/null\n");
-        for (int i = 0; i < n; i++) {
-            sb.append("printf '%s\\n' '").append(nonce).append('-').append(i).append("'\n");
-        }
+        IntStream.range(0, n).forEach(i ->
+                sb.append("printf '%s\\n' '").append(nonce).append('-').append(i).append("'\n"));
         var script = Files.createTempFile("jclaw-stream-harness-", ".sh");
         Files.writeString(script, sb.toString());
         script.toFile().setExecutable(true, false);

@@ -2638,7 +2638,8 @@ class ApiChatControllerTest extends FunctionalTest {
         var nonce = "coding-" + UUID.randomUUID().toString().substring(0, 8);
         var harness = Files.createTempFile("jclaw-chat-harness-", ".sh");
         var script = new StringBuilder("#!/bin/sh\ncat >/dev/null\n");
-        for (int i = 0; i < 3; i++) script.append("printf '%s\\n' '").append(nonce).append('-').append(i).append("'\n");
+        IntStream.range(0, 3).forEach(i ->
+                script.append("printf '%s\\n' '").append(nonce).append('-').append(i).append("'\n"));
         Files.writeString(harness, script.toString());
         assertTrue(harness.toFile().setExecutable(true, false));
         ToolRegistryFixture.canonicalForTest();

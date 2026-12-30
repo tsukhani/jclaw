@@ -11,6 +11,7 @@ import play.test.Fixtures;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-555: the Postgres arms of the dialect split, exercised on the H2 test
@@ -217,10 +218,10 @@ class JpaMemoryStorePgDialectTest extends TransactionalUnitTest {
         var entries = rankScore(store, rows);
 
         assertEquals(3, entries.size());
-        for (int i = 0; i < 3; i++) {
+        IntStream.range(0, 3).forEach(i -> {
             assertEquals(rows.get(i).id.toString(), entries.get(i).id(),
                     "input ordering (the DB score order) must be preserved");
-        }
+        });
         assertEquals(1.0, entries.getFirst().relevance(), 1e-9);
         assertEquals(0.5, entries.get(1).relevance(), 1e-9);
         assertEquals(0.0, entries.get(2).relevance(), 1e-9);

@@ -107,8 +107,8 @@ class ConversationHistoryToolTest extends TransactionalUnitTest {
 
         // Timestamps are present + ISO-8601 (the InstantTypeAdapter does
         // Instant.toString) — smoke-check by parsing them back.
-        for (int i = 0; i < messages.size(); i++) {
-            var ts = messages.get(i).getAsJsonObject().get("created_at").getAsString();
+        for (var message : messages) {
+            var ts = message.getAsJsonObject().get("created_at").getAsString();
             assertNotNull(ts);
             assertNotNull(Instant.parse(ts), "created_at must parse as Instant: " + ts);
         }

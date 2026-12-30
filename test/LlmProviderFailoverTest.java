@@ -273,14 +273,14 @@ class LlmProviderFailoverTest extends UnitTest {
     void aBrokenStreamIsRetriedAndThenFailsOver() throws Exception {
         primaryServer = new MockWebServer();
         primaryServer.start();
-        for (var i = 0; i < 4; i++) {
+        IntStream.range(0, 4).forEach(_ -> {
             primaryServer.enqueue(new MockResponse.Builder()
                     .code(200)
                     .addHeader("Content-Type", "text/event-stream")
                     .body(": keepalive\n\n".repeat(2000))
                     .onResponseBody(new SocketEffect.CloseSocket())
                     .build());
-        }
+        });
         secondaryServer = new MockWebServer();
         secondaryServer.start();
         secondaryServer.enqueue(sseResponse(LlmReplyFixture.sse(completionBody("from-secondary", "fallback answer"))));

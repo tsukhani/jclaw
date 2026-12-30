@@ -325,9 +325,7 @@ class ApiConversationsRunningTest extends FunctionalTest {
     private static List<Long> ids(Http.Response resp) {
         assertIsOk(resp);
         JsonArray rows = JsonParser.parseString(getContent(resp)).getAsJsonArray();
-        var out = new ArrayList<Long>();
-        for (JsonElement r : rows) out.add(r.getAsJsonObject().get("id").getAsLong());
-        return out;
+        return rows.asList().stream().map(r -> r.getAsJsonObject().get("id").getAsLong()).toList();
     }
 
     private static List<Long> sorted(Long... ids) {

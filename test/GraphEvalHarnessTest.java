@@ -837,10 +837,10 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
             var sequences = fixtureSequences();
             var source = source(cases, sequences);
             var ids = new ArrayList<String>();
-            for (int i = 0; i < cases.size(); i++) {
+            IntStream.range(0, cases.size()).forEach(i -> {
                 var id = cases.get(i).id();
                 if (i % 2 == 0 || id.equals("c015")) ids.add(id);
-            }
+            });
             var split = CertificationSplit.freeze(root, "cert-t", source, 1356, null, ids, 0.95, null, SCHEMA);
             var splitCases = split.casesFrom(source);
             var order = new ArrayList<String>();
@@ -1258,7 +1258,7 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
         var root = Files.createTempDirectory("grapheval-held-cert");
         try {
             var entries = new ArrayList<Map<String, Object>>();
-            for (int i = 0; i < texts.size(); i++) {
+            IntStream.range(0, texts.size()).forEach(i -> {
                 entries.add(Map.of("memoryId", Long.parseLong(memoryIds.get(i)), "labelled", true, "text", texts.get(i),
                         "capturedAt", "2026-10-03", "authorType", "human_turn",
                         "entities", List.of(Map.of("id", "operator", "mention", "The user", "type", "Person"),
@@ -1266,7 +1266,7 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
                                 Map.of("id", "kestrel", "mention", "Kestrel CI", "type", "System")),
                         "relations", List.of(Map.of("from", "operator", "type", "works_at", "to", "harborlight",
                                 "status", "holds"))));
-            }
+            });
             var file = root.resolve(HeldOut.FILE);
             Files.writeString(file, GSON.toJson(Map.of("cases", entries)));
             var loaded = HeldOut.load(file, SCHEMA);
@@ -1300,10 +1300,10 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
             for (var text : texts) {
                 assertFalse(GSON.toJson(report).contains(text), "the report carries no memory text");
             }
-            for (int i = 0; i < texts.size(); i++) {
+            IntStream.range(0, texts.size()).forEach(i -> {
                 var id = Long.parseLong(memoryIds.get(i));
                 assertEquals(texts.get(i), Tx.run(() -> Memory.<Memory>findById(id)).text);
-            }
+            });
         } finally {
             delete(root);
             for (var id : memoryIds) Tx.run(() -> store.delete(id));

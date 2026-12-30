@@ -23,6 +23,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /** JCLAW-1367: the committed sequence set parses with no model, and every break of its rules is refused by name. */
 class SequencesConformanceTest extends UnitTest {
@@ -91,7 +92,7 @@ class SequencesConformanceTest extends UnitTest {
         for (var chain : set.chains()) {
             tags.addAll(chain.tags());
             assertFalse(chain.probes().isEmpty(), () -> chain.id() + " has no probe: give it one");
-            for (int i = 0; i < chain.memories().size(); i++) {
+            IntStream.range(0, chain.memories().size()).forEach(i -> {
                 var memory = chain.memories().get(i);
                 assertTrue(memoryIds.add(memory.id()), () -> memory.id() + " is used twice: rename one");
                 if (i > 0) {
@@ -107,7 +108,7 @@ class SequencesConformanceTest extends UnitTest {
                     assertEquals(MemoryAuthorType.GUEST_TURN, memory.authorType(),
                             () -> memory.id() + ": every memory of a guest-about-owner chain is a guest turn");
                 }
-            }
+            });
             for (var p : chain.probes()) {
                 assertTrue(chain.indexOf(p.memoryId()) >= 0,
                         () -> p + " reads a memory outside its chain: point it at one of the chain's memories");

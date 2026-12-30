@@ -137,7 +137,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         var acquiredCount = new AtomicInteger(0);
         var queuedCount = new AtomicInteger(0);
 
-        for (int i = 0; i < threadCount; i++) {
+        IntStream.range(0, threadCount).forEach(i -> {
             final int idx = i;
             Thread.ofVirtual().start(() -> {
                 var msg = new QueuedMessage("Thread " + idx, "web", "admin", agent);
@@ -148,7 +148,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
                 }
                 latch.countDown();
             });
-        }
+        });
 
         assertTrue(latch.await(10, TimeUnit.SECONDS));
         assertEquals(1, acquiredCount.get(), "Exactly one thread should acquire");
@@ -183,7 +183,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             var barrier = new CyclicBarrier(threadCount);
             var latch = new CountDownLatch(threadCount);
 
-            for (int t = 0; t < threadCount; t++) {
+            IntStream.range(0, threadCount).forEach(t -> {
                 final int idx = t;
                 Thread.ofVirtual().start(() -> {
                     try {
@@ -200,7 +200,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
                         latch.countDown();
                     }
                 });
-            }
+            });
 
             assertTrue(latch.await(10, TimeUnit.SECONDS));
             ConversationQueue.drain(convId);
@@ -223,7 +223,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             var sizeError = new AtomicBoolean(false);
             var refused = new AtomicInteger();
 
-            for (int i = 0; i < threadCount; i++) {
+            IntStream.range(0, threadCount).forEach(i -> {
                 final int idx = i;
                 Thread.ofVirtual().start(() -> {
                     try {
@@ -238,18 +238,18 @@ class ConversationQueueTest extends TransactionalUnitTest {
                         latch.countDown();
                     }
                 });
-            }
+            });
 
             // Reader thread: repeatedly read size — should never throw or return negative
             Thread.ofVirtual().start(() -> {
                 try {
                     barrier.await();
-                    for (int i = 0; i < 100; i++) {
+                    IntStream.range(0, 100).forEach(_ -> {
                         int size = ConversationQueue.getQueueSize(convId);
                         if (size < 0) {
                             sizeError.set(true);
                         }
-                    }
+                    });
                 } catch (Exception _) {
                     sizeError.set(true);
                 } finally {

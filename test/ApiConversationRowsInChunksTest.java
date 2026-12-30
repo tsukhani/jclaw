@@ -94,7 +94,7 @@ class ApiConversationRowsInChunksTest extends FunctionalTest {
         long[] ids = Tx.run(() -> {
             var agent = newAgent("rows-in-chunks");
             var out = new long[n];
-            for (int i = 0; i < n; i++) {
+            IntStream.range(0, n).forEach(i -> {
                 var c = ConversationService.create(agent, "web", "peer-" + i);
                 c.preview = name(i);
                 c.save();
@@ -104,7 +104,7 @@ class ApiConversationRowsInChunksTest extends FunctionalTest {
                         .forEach(m -> message(c, m < user ? MessageRole.USER : MessageRole.ASSISTANT));
                 IntStream.range(0, i % 3).forEach(_ -> compaction(c));
                 ConversationTags.replace(c, List.of("all", "tag-" + i));
-            }
+            });
             return out;
         });
         Tx.run(() -> {

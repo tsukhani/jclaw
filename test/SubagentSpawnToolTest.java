@@ -76,6 +76,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-265 tests: subagent_spawn tool.
@@ -2170,7 +2171,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         var parentConv = ConversationService.create(parent, "web", "u-breadth");
         // Seed RUNNING rows. Each needs a distinct child Agent + Conversation
         // because of the not-null FKs; use cheap clones via AgentService.create.
-        for (int i = 0; i < 5; i++) {
+        IntStream.range(0, 5).forEach(i -> {
             var childAgent = createAgent("p-breadth-c" + i, "spawn-provider", "test-model");
             childAgent.parentAgent = parent;
             childAgent.save();
@@ -2185,7 +2186,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             run.childConversation = childConv;
             run.status = SubagentRun.Status.RUNNING;
             run.save();
-        }
+        });
 
         commitAndReopen();
 

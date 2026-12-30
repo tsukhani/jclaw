@@ -171,11 +171,11 @@ class ApiLogsControllerTest extends FunctionalTest {
     private static List<Seeded> seedCommonAndRare() {
         return Tx.run(() -> {
             var out = new ArrayList<Seeded>();
-            for (int i = 0; i < 100; i++) {
+            IntStream.range(0, 100).forEach(i -> {
                 var level = i == 41 ? "ERROR" : i % 10 == 0 ? "WARN" : "INFO";
                 out.add(seed(COMMON, level, BASE.plusSeconds(i / 2), i % 3 == 0 ? AGENT : null,
                         i % 4 == 0 ? "web" : null, "event " + i + (i % 7 == 0 ? " Needle" : "")));
-            }
+            });
             out.add(seed(RARE, "ERROR", BASE.plusSeconds(20), null, null, "rare one"));
             out.add(seed(RARE, "ERROR", BASE.plusSeconds(20), null, null, "rare two"));
             return out;

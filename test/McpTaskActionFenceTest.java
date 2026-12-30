@@ -29,7 +29,6 @@ import utils.CircuitBreakers;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -371,11 +370,8 @@ class McpTaskActionFenceTest extends TransactionalUnitTest {
 
     /** The actions a listing or a describe answer carries, by name, in order. */
     private static List<String> actionNames(String json) {
-        var names = new ArrayList<String>();
-        for (var action : JsonParser.parseString(json).getAsJsonObject().getAsJsonArray("actions")) {
-            names.add(action.getAsJsonObject().get("name").getAsString());
-        }
-        return names;
+        return JsonParser.parseString(json).getAsJsonObject().getAsJsonArray("actions").asList().stream()
+                .map(action -> action.getAsJsonObject().get("name").getAsString()).toList();
     }
 
     private static Set<String> slashEntries(Set<String> disabled) {

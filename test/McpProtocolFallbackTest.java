@@ -51,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -449,11 +450,11 @@ class McpProtocolFallbackTest extends UnitTest {
 
         var messages = new CopyOnWriteArrayList<String>();
         var calls = new ArrayList<Thread>();
-        for (var i = 0; i < 2; i++) {
+        IntStream.range(0, 2).forEach(_ -> {
             var noArgs = new JsonObject();
             calls.add(Thread.ofVirtual().start(() -> messages.add(assertThrows(McpException.class,
                     () -> McpConnectionManager.callTool("replaced", "mismatch-pair", noArgs)).getMessage())));
-        }
+        });
         for (var t : calls) t.join(TimeUnit.SECONDS.toMillis(20));
 
         assertEquals(2, messages.size(), messages.toString());

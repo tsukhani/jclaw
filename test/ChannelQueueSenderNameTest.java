@@ -265,10 +265,8 @@ class ChannelQueueSenderNameTest extends UnitTest {
     }
 
     private static boolean answeredTheProbe(JsonObject request) {
-        for (var m : request.getAsJsonArray("messages")) {
-            if ("tool".equals(m.getAsJsonObject().get("role").getAsString())) return true;
-        }
-        return false;
+        return request.getAsJsonArray("messages").asList().stream()
+                .anyMatch(m -> "tool".equals(m.getAsJsonObject().get("role").getAsString()));
     }
 
     private static String probeCall() {

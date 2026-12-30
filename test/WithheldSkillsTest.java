@@ -36,6 +36,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JF-327: a skill the agent is not offered because a value it needs is not set is named, with those names and where
@@ -296,9 +297,9 @@ class WithheldSkillsTest extends TransactionalUnitTest {
         }
 
         var expected = new StringBuilder(LEAD);
-        for (int i = 0; i < 25; i++) {
-            expected.append(" s%02d needs K%02d_KEY: add it in the skill's Secrets panel on the Skills page.".formatted(i, i));
-        }
+        IntStream.range(0, 25).forEach(i ->
+                expected.append(" s%02d needs K%02d_KEY: add it in the skill's Secrets panel on the Skills page."
+                        .formatted(i, i)));
         assertEquals(expected + " And 5 more.\n", withheldLine(agent));
     }
 

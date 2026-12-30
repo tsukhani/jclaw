@@ -227,13 +227,14 @@ class ConversationTurnStreamTest extends UnitTest {
         int perThread = 500;
         var go = new CountDownLatch(1);
         var publishers = new ArrayList<Thread>();
-        for (int t = 0; t < 3; t++) {
+        IntStream.range(0, 3).forEach(t -> {
             int publisher = t;
             publishers.add(Thread.ofPlatform().start(() -> {
                 awaitQuietly(go);
-                for (int i = 0; i < perThread; i++) turn.publish(json("{\"t\":" + publisher + ",\"i\":" + i + "}"));
+                IntStream.range(0, perThread).forEach(i ->
+                        turn.publish(json("{\"t\":" + publisher + ",\"i\":" + i + "}")));
             }));
-        }
+        });
         go.countDown();
         for (var publisher : publishers) publisher.join(10_000);
         turn.end(json(COMPLETE));
@@ -337,7 +338,8 @@ class ConversationTurnStreamTest extends UnitTest {
             turn.publish(json(token("held")));
             assertTrue(stalled.stalled.await(5, TimeUnit.SECONDS));
             var filling = EventLogger.captureForTest(() -> {
-                for (int i = 0; i < ConversationTurnStream.MAX_QUEUED_FRAMES; i++) turn.publish(json(token("q" + i)));
+                IntStream.range(0, ConversationTurnStream.MAX_QUEUED_FRAMES).forEach(i ->
+                        turn.publish(json(token("q" + i))));
             });
             var dropping = EventLogger.captureForTest(() -> turn.publish(json(token("one too many"))));
 
@@ -1092,27 +1094,27 @@ class ConversationTurnStreamTest extends UnitTest {
         var go = new CountDownLatch(1);
         var threads = new ArrayList<Thread>();
         try {
-            for (int p = 0; p < publishers; p++) {
+            IntStream.range(0, publishers).forEach(p -> {
                 int publisher = p;
                 threads.add(Thread.ofPlatform().start(() -> {
                     awaitQuietly(go);
                     var mine = new ArrayList<ConversationTurnStream.Turn>();
-                    for (int c = 0; c < perPublisher; c++) {
+                    IntStream.range(0, perPublisher).forEach(_ -> {
                         var turn = ConversationTurnStream.begin(conversation(), generation());
                         turn.publishInit(json(INIT));
                         mine.add(turn);
                         turns.add(turn);
-                    }
+                    });
                     var frame = sized(status("p" + publisher), 64 * 1024);
                     var delta = "y".repeat(8 * 1024);
-                    for (int i = 0; i < framesEach; i++) {
+                    IntStream.range(0, framesEach).forEach(_ -> {
                         for (var turn : mine) {
                             turn.publish(frame);
                             turn.publishDelta(TurnFrames.Chunk.TOKEN, delta, TurnFrames.chunk(TurnFrames.Chunk.TOKEN, delta), false);
                         }
-                    }
+                    });
                 }));
-            }
+            });
             go.countDown();
             for (var thread : threads) thread.join(60_000);
         } finally {

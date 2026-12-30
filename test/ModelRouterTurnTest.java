@@ -695,11 +695,8 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
     }
 
     private static List<String> roles(String body) {
-        var roles = new ArrayList<String>();
-        for (var message : JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages")) {
-            roles.add(message.getAsJsonObject().get("role").getAsString());
-        }
-        return roles;
+        return JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages").asList().stream()
+                .map(message -> message.getAsJsonObject().get("role").getAsString()).toList();
     }
 
     private static List<String> maxTokensAndEffort(String body) {

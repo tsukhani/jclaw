@@ -16,7 +16,6 @@ import tools.JClawApiTool;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -421,9 +420,8 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
     // ──────── GET /api/metrics/compression/rows ────────
 
     private static List<Long> ids(JsonObject page) {
-        var out = new ArrayList<Long>();
-        for (var el : page.getAsJsonArray("rows")) out.add(el.getAsJsonObject().get("id").getAsLong());
-        return out;
+        return page.getAsJsonArray("rows").asList().stream().map(el -> el.getAsJsonObject().get("id").getAsLong())
+                .toList();
     }
 
     private static List<Long> newestFirst(List<Long> ids, int from, int to) {

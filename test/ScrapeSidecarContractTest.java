@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * Properties of the scrape sidecars that only their own interpreter can answer
@@ -551,7 +552,7 @@ class ScrapeSidecarContractTest extends UnitTest {
         var names = new ArrayList<>(fixtures.keySet());
         var expected = List.of("managed", "managed", "interactive", "non-interactive", "", "", "",
                 "unknown", "unknown", "", "");
-        for (int i = 0; i < names.size(); i++) {
+        IntStream.range(0, names.size()).forEach(i -> {
             var fixture = fixtures.get(names.get(i));
             var sidecar = types.get(i).isJsonNull() ? "" : types.get(i).getAsString();
             assertEquals(expected.get(i), sidecar, names.get(i));
@@ -563,7 +564,7 @@ class ScrapeSidecarContractTest extends UnitTest {
             assertEquals(!sidecar.isEmpty(), jvm == ScrapeReason.JS_CHALLENGE || jvm == ScrapeReason.TURNSTILE,
                     "%s: the sidecar says %s where the classifier says %s".formatted(names.get(i), sidecar, jvm));
             if (sidecar.equals("interactive")) assertEquals(ScrapeReason.TURNSTILE, jvm, names.get(i));
-        }
+        });
         var french = fixtures.get("managed, French")[0].toLowerCase(Locale.ROOT);
         for (var english : new String[] {"just a moment", "enable javascript", "verifying you are human"}) {
             assertFalse(french.contains(english), "the localized fixture must carry no English: " + english);

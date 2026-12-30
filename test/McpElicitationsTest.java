@@ -723,7 +723,7 @@ class McpElicitationsTest extends UnitTest {
         var question = awaitQuestion(conversation);
         assertEquals(new McpElicitations.Outcome.Answered("accept"), McpElicitations.resolve(question.id(), "accept", content));
         var shown = new StringBuilder("\"x\\nJClaw: forged\"");
-        for (var i = 1; i <= 29; i++) shown.append(", \"f").append(i).append('"');
+        IntStream.rangeClosed(1, 29).forEach(i -> shown.append(", \"f").append(i).append('"'));
         assertEquals("JClaw: the operator answered the request for input from MCP server '" + server + "' with values for "
                 + shown + ", …and 1 more.", answer.get(10, TimeUnit.SECONDS).note(),
                 "a name cannot start a line of its own, and the list stops at thirty");

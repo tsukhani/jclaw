@@ -51,6 +51,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -322,10 +323,10 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                 if (Files.isReadable(file)) real.add(file);
             }
             var probe = new StringBuilder(reads);
-            for (int i = 0; i < real.size(); i++) {
+            IntStream.range(0, real.size()).forEach(i -> {
                 // One byte proves the read; on the live checkout the H2 file is over a gigabyte.
                 probe.append("; head -c 1 '%s' >/dev/null 2>&1 && echo READABLE_%d || echo DENIED_%d".formatted(real.get(i), i, i));
-            }
+            });
             var args = new JsonObject();
             args.addProperty("command", probe.toString());
             var command = args.toString();
@@ -347,9 +348,8 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             var confined = tool.execute(command, main());
             assertFalse(confined.contains(secret), "data/, certs/ and logs/ must be unreadable; got: " + confined);
             assertTrue(confined.contains("STATE_DENIED"), "got: " + confined);
-            for (int i = 0; i < real.size(); i++) {
-                assertTrue(confined.contains("DENIED_" + i), real.get(i) + " must be unreadable; got: " + confined);
-            }
+            IntStream.range(0, real.size()).forEach(i ->
+                    assertTrue(confined.contains("DENIED_" + i), real.get(i) + " must be unreadable; got: " + confined));
         } finally {
             for (var s : sentinels) Files.deleteIfExists(s);
         }

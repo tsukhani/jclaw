@@ -71,13 +71,13 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
 
         server = new MockWebServer();
         server.start();
-        for (int i = 0; i < 16; i++) {
+        IntStream.range(0, 16).forEach(_ -> {
             server.enqueue(new MockResponse.Builder().code(200)
                     .addHeader("Content-Type", "application/json")
                     .body(jsonBuf("{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\","
                             + "\"message\":{\"role\":\"assistant\",\"content\":\"a frame caption\"}}]}"))
                     .build());
-        }
+        });
         ConfigService.set("provider.video-summary-compat.baseUrl", server.url("/").toString());
         ConfigService.set("provider.video-summary-compat.apiKey", "test-key");
         ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());

@@ -434,10 +434,10 @@ class ApiSideIncludeTest extends FunctionalTest {
         var threads = new ArrayList<Thread>();
         // Both have read the side answered before either marks it.
         synchronized (markLock()) {
-            for (int i = 0; i < 2; i++) {
+            IntStream.range(0, 2).forEach(_ -> {
                 threads.add(Thread.ofPlatform().start(() -> outcomes.add(SideConversations.include(parent.id,
                         side.id()))));
-            }
+            });
             for (var thread : threads) awaitBlockedIn(thread, SideConversations.class, "includeLatest");
         }
         for (var thread : threads) thread.join(TimeUnit.SECONDS.toMillis(30));
@@ -1108,10 +1108,10 @@ class ApiSideIncludeTest extends FunctionalTest {
             var parent = seedParent(model.provider);
             var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
             stoppedBeforeItsRow(parent, side);
-            for (int i = 2; i <= InterruptedRequests.MAX; i++) {
+            IntStream.rangeClosed(2, InterruptedRequests.MAX).forEach(_ -> {
                 busyWith(parent, 0);
                 stop(parent);
-            }
+            });
             busyWith(parent, 1);
             Thread stopper;
 

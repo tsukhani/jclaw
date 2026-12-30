@@ -164,18 +164,18 @@ class DocumentWriterTest extends UnitTest {
 
             var grid = table.getCTTbl().getTblGrid();
             assertEquals(2, grid.sizeOfGridColArray(), "one gridCol per column");
-            for (int i = 0; i < 2; i++) {
+            IntStream.range(0, 2).forEach(i -> {
                 // getW() is an XmlBeans union type (ST_TwipsMeasure), so it comes back as
                 // Object; compare the lexical form rather than casting to a numeric type.
                 assertEquals(String.valueOf(expectedColWidth),
                         String.valueOf(grid.getGridColArray(i).getW()), "gridCol " + i + " width");
-            }
+            });
 
             String[][] expected = {{"Name", "Value"}, {"Alpha", "1"}, {"Beta", "2"}};
-            for (int r = 0; r < 3; r++) {
+            IntStream.range(0, 3).forEach(r -> {
                 var row = table.getRow(r);
                 assertEquals(2, row.getTableCells().size(), "row " + r + " cell count");
-                for (int c = 0; c < 2; c++) {
+                IntStream.range(0, 2).forEach(c -> {
                     var cell = row.getCell(c);
                     assertEquals(expected[r][c], cell.getText().trim(),
                             "cell text at r" + r + "c" + c);
@@ -184,8 +184,8 @@ class DocumentWriterTest extends UnitTest {
                             "cell width at r" + r + "c" + c);
                     assertEquals(STTblWidth.DXA, tcW.getType(),
                             "cell width type at r" + r + "c" + c);
-                }
-            }
+                });
+            });
         }
     }
 
@@ -373,7 +373,7 @@ class DocumentWriterTest extends UnitTest {
                 pdf.outline().stream().map(e -> e.replaceFirst(" p\\d+@\\d+$", "")).toList());
         float[] sizes = {22f, 18f, 15f};
         String[] titles = {"Guide", "Install", "Linux"};
-        for (int i = 0; i < titles.length; i++) {
+        IntStream.range(0, titles.length).forEach(i -> {
             var entry = pdf.outline().get(i);
             var line = pdf.line(titles[i]);
             int top = Integer.parseInt(entry.substring(entry.lastIndexOf('@') + 1));
@@ -382,7 +382,7 @@ class DocumentWriterTest extends UnitTest {
             // the destination's top is a whole number of points.
             float belowTop = line.baseline() - (PDRectangle.A4.getHeight() - top);
             assertEquals(0.93f * sizes[i], belowTop, 0.5f, titles[i] + " baseline below its destination's top");
-        }
+        });
         assertEquals(2, pdf.line("Linux").page());
     }
 
@@ -390,7 +390,7 @@ class DocumentWriterTest extends UnitTest {
     void fortyThousandSiblingHeadingsEachGetAnOutlineEntry() throws IOException {
         // Well past the chain length at which a recursive walk of the siblings overflows a thread's stack.
         var markdown = new StringBuilder("# Log\n");
-        for (int i = 1; i <= 40_000; i++) markdown.append("## Entry ").append(i).append('\n');
+        IntStream.rangeClosed(1, 40_000).forEach(i -> markdown.append("## Entry ").append(i).append('\n'));
         var target = tempDir.resolve("out/headings.pdf");
 
         DocumentWriter.writePdf(target, markdown.toString(), workspace(), FontLibrary.bundledOnly());
@@ -470,7 +470,7 @@ class DocumentWriterTest extends UnitTest {
     @Test
     void aTokenWiderThanTheLineBreaksAtItsSlashes() throws IOException {
         var path = new StringBuilder("/srv");
-        for (int i = 1; i <= 30; i++) path.append("/segment").append(i);
+        IntStream.rangeClosed(1, 30).forEach(i -> path.append("/segment").append(i));
         path.append("/report-final.txt");
 
         var pdf = renderPdf("Path: " + path + "\n");
@@ -604,13 +604,13 @@ class DocumentWriterTest extends UnitTest {
         var pdf = renderPdf(PdfCorpus.longDocument());
 
         var expected = new StringBuilder("Long document");
-        for (int i = 1; i <= 40; i++) {
+        IntStream.rangeClosed(1, 40).forEach(i -> {
             expected.append(" Paragraph ").append(i).append(" of the long document, written long enough to take two "
                     + "lines of the page so that forty of them fill more than one page on their own.");
-        }
+        });
         expected.append(" Row Value");
-        for (int i = 1; i <= 60; i++) expected.append(" Row ").append(i).append(" Value ").append(i);
-        for (int i = 1; i <= 80; i++) expected.append(" line ").append(i).append(" of the code block");
+        IntStream.rangeClosed(1, 60).forEach(i -> expected.append(" Row ").append(i).append(" Value ").append(i));
+        IntStream.rangeClosed(1, 80).forEach(i -> expected.append(" line ").append(i).append(" of the code block"));
         assertEquals(expected.toString(), pdf.words());
         assertEquals(6, pdf.pageCount());
     }
@@ -665,7 +665,7 @@ class DocumentWriterTest extends UnitTest {
     private int firstFillersMovingHeading(String paragraph) throws IOException {
         for (int fillers = 30; fillers <= 40; fillers++) {
             var markdown = new StringBuilder();
-            for (int i = 1; i <= fillers; i++) markdown.append("Filler ").append(i).append(".\n\n");
+            IntStream.rangeClosed(1, fillers).forEach(i -> markdown.append("Filler ").append(i).append(".\n\n"));
             var pdf = renderPdf(markdown + "## Kept heading\n\n" + paragraph + "\n");
             var heading = pdf.line("Kept heading");
             int next = pdf.lines().indexOf(heading) + 1;
@@ -917,9 +917,8 @@ class DocumentWriterTest extends UnitTest {
     void aDocumentFetchesAtMostTwentyRemoteImages() throws IOException {
         var requests = new AtomicInteger();
         var markdown = new StringBuilder();
-        for (int i = 1; i <= 21; i++) {
-            markdown.append("![i").append(i).append("](https://images.example.com/i").append(i).append(".png)\n\n");
-        }
+        IntStream.rangeClosed(1, 21).forEach(i ->
+                markdown.append("![i").append(i).append("](https://images.example.com/i").append(i).append(".png)\n\n"));
 
         var pdf = renderWithRemote(markdown.toString(), transport(requests, 200, pngBytes(), null));
 
@@ -1151,10 +1150,10 @@ class DocumentWriterTest extends UnitTest {
         var letters = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrs";
         var header = new StringBuilder("|");
         var rule = new StringBuilder("|");
-        for (int i = 0; i < letters.length(); i++) {
+        IntStream.range(0, letters.length()).forEach(i -> {
             header.append(' ').append(letters.charAt(i)).append(" |");
             rule.append("---|");
-        }
+        });
 
         var pdf = renderPdf(header + "\n" + rule + "\n");
 
@@ -1166,10 +1165,10 @@ class DocumentWriterTest extends UnitTest {
     void aDeeplyNestedQuoteOrListKeepsItsLinesWhole() throws IOException {
         var markdown = new StringBuilder("> ".repeat(40)).append("deep text\n\n");
         var expected = new StringBuilder("deep text\n");
-        for (int i = 0; i < 32; i++) {
+        IntStream.range(0, 32).forEach(i -> {
             markdown.repeat("  ", i).append("- level ").append(i).append('\n');
             expected.append("• level ").append(i).append('\n');
-        }
+        });
 
         var pdf = renderPdf(markdown.toString());
 
