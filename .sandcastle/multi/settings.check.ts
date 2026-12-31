@@ -182,6 +182,27 @@ test("the settings file is a sensitive path although it does not list itself", (
   assert.deepEqual(sensitiveFiles(repo, "agent/moves", settings), [FILE]);
 });
 
+test("the container's files are sensitive paths whatever the list says, and so is all of .devcontainer", () => {
+  const repo = newRepo("container-files");
+  let stories = 0;
+  const changed = (container: string, files: string[]) => {
+    const branch = `agent/container-files-T-${++stories}`;
+    commit(repo, branch, Object.fromEntries(files.map((f) => [f, "x"])));
+    const settings = { ...parseSettings(example), container, sensitivePaths: [] };
+    const found = sensitiveFiles(repo, branch, settings).sort();
+    gitIn(repo, "switch", "--quiet", "main");
+    return found;
+  };
+  assert.deepEqual(changed(".devcontainer/devcontainer.json", [".devcontainer/Dockerfile", ".devcontainer/devcontainer.json", ".devcontainer/hello/install.sh", "src/a.ts"]),
+    [".devcontainer/Dockerfile", ".devcontainer/devcontainer.json", ".devcontainer/hello/install.sh"]);
+  // A Feature installs from .devcontainer/ wherever the file is.
+  assert.deepEqual(changed("docker/dev/devcontainer.json", [".devcontainer/a.sh", "docker/base.sh", "docker/dev/Dockerfile", "docker/dev/devcontainer.json", "src/a.ts"]),
+    [".devcontainer/a.sh", "docker/dev/Dockerfile", "docker/dev/devcontainer.json"]);
+  // The folder of one in the root is the whole repository.
+  assert.deepEqual(changed(".devcontainer.json", [".devcontainer.json", "Dockerfile", "src/a.ts"]), [".devcontainer.json"]);
+  assert.deepEqual(changed("a?{b}/devcontainer.json", ["a?{b}/Dockerfile", "ab/Dockerfile"]), ["a?{b}/Dockerfile"]);
+});
+
 test("a sensitive path is found in folders, dot folders and names that are not plain ASCII, and nothing else is", () => {
   const repo = newRepo("patterns");
   const files = [

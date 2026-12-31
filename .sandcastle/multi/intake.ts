@@ -99,7 +99,7 @@ export const openTicketSource: OpenTicketSource = (repository, served) => {
 };
 
 // fetch rejects with a bare "fetch failed", and what failed is on its cause.
-const reason = (error: unknown): string => {
+export const reason = (error: unknown): string => {
   if (!(error instanceof Error)) return String(error);
   const said = error.message || (error as { code?: string }).code || error.name;
   return error.cause === undefined ? said : `${said}: ${reason(error.cause)}`;

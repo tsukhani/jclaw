@@ -89,7 +89,7 @@ export const ownerApplied = (issue: Issue, owner: string, label: string): boolea
     .at(-1)?.actor?.login === owner;
 
 // The repository the checkout's `github` remote names, unless github.env sets GITHUB_REPO.
-const repositoryOf = (configured: string | undefined): string | undefined => {
+export const repositoryOf = (configured: string | undefined): string | undefined => {
   if (configured) return configured;
   try {
     const url = execFileSync("/usr/bin/git", ["-C", REPO_ROOT, "remote", "get-url", "github"], {

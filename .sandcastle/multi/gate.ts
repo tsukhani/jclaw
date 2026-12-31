@@ -4,7 +4,7 @@ import type { Markup } from "../tracker.ts";
 import type { Exec, Failure, Gate, GateResult, Settings, TestCommand, TestId } from "./contract.ts";
 import { parseJUnit, type Case } from "./junit.ts";
 
-const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
+export const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 // Several tests can share a name, such as the cases of a parameterized one, so each name holds a list.
 type Tests = Map<string, Case[]>;

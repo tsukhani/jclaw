@@ -1,6 +1,7 @@
 // A repository's settings file: its schema, and the read from the base branch. README.md, "The settings file", is the
 // contract with the people who write one.
 import { execFileSync } from "node:child_process";
+import { posix } from "node:path";
 import { z } from "zod";
 import type { Settings } from "./contract.ts";
 
@@ -104,14 +105,17 @@ export const readSettings = (checkout: string, baseBranch: string): Settings => 
 // not count, since a Mac's disk ignores it. Not path.matchesGlob, whose `**/Dockerfile` misses .devcontainer/Dockerfile.
 const matching = (pattern: string) => {
   const wildcards: Record<string, string> = { "**/": "(.*/)?", "**": ".*", "*": "[^/]*" };
-  const source = pattern.replace(/\/$/, "").replace(/\*\*\/|\*\*|\*|[.+^$()|[\]]/g, (token) => wildcards[token] ?? `\\${token}`);
+  const source = pattern.replace(/\/$/, "").replace(/\*\*\/|\*\*|\*|[.+?^${}()|[\]\\]/g, (token) => wildcards[token] ?? `\\${token}`);
   return new RegExp(`^${source}(/.*)?$`, "is");
 };
 
 // The files `branch` changes in `clone` that a human must read before they are merged. By default git leaves out the old
-// name of a renamed file and puts a name that is not plain ASCII in quotes, and either would hide one.
+// name of a renamed file and puts a name that is not plain ASCII in quotes, and either would hide one. The container's
+// files always count: whoever changes them on the base branch chooses what the next image build runs on this machine.
 export const sensitiveFiles = (clone: string, branch: string, settings: Settings): string[] => {
-  const patterns = [SETTINGS_PATH, ...settings.sensitivePaths].map(matching);
+  const folder = posix.dirname(settings.container);
+  const always = [SETTINGS_PATH, settings.container, ...(folder === "." ? [] : [folder]), ".devcontainer"];
+  const patterns = [...always, ...settings.sensitivePaths].map(matching);
   return git(clone, "diff", "--name-only", "--no-renames", "-z", `refs/heads/${settings.baseBranch}...refs/heads/${branch}`)
     .split("\0")
     .filter((file) => file !== "" && patterns.some((p) => p.test(file)));

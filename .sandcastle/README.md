@@ -482,7 +482,10 @@ new one by itself. `multi/contract.ts` holds the types its parts meet at.
 
 `.software-factory.json`, in the root of the repository (`multi/settings.ts`). The factory reads the copy committed on the
 base branch of the operator's checkout, never a story's branch or an uncommitted edit, so a story cannot loosen the gate
-that judges it. The file is always a sensitive path. `multi/examples/leaveflow/` holds a whole one.
+that judges it. `multi/examples/leaveflow/` holds a whole one.
+
+The file is always a sensitive path, whatever `sensitivePaths` says. So are the file `container` names, its folder unless
+that is the repository's root, and all of `.devcontainer/`: the next stories' image is built from them on your machine.
 
 | Key | What it holds |
 |---|---|
@@ -603,7 +606,9 @@ default it names: neither a build nor a container gets a variable of your machin
 **What a build can reach.** It runs commands as root, in Docker, under none of a story container's limits. It has the
 whole internet, the other containers on Docker's default network, and your Mac's ports, those open only to the Mac itself
 included. It has no file of your machine but what the repository has committed, no Docker socket and no credential of the
-factory's. So read a change to these files like a script you are about to run, and name them in `sensitivePaths`.
+factory's. So read a change to these files like a script you are about to run. The factory never merges a story that
+changes the `devcontainer.json`, its folder or `.devcontainer/`. Name a Dockerfile or a script that is kept elsewhere in
+`sensitivePaths`.
 
 **`setup`** then runs in each new container, in the root of the worktree and as that user. A story whose setup fails, or
 runs past `commandMinutes`, does not start, and the error ends with the last 40 lines of its output.
@@ -696,8 +701,8 @@ what to fix. A rework answers for what its earlier submission left open, deferre
 list, so no point goes away unsettled. A story whose builder was cut off before it gave a list says so in its comment
 and waits for you too.
 
-BMAD still builds the stories that need it, with the same rules and the same list at the end. Its skill runs on `uv`, so
-the container has to have it.
+The templates for a story that BMAD builds are there, with the same rules and the same list at the end, but the factory
+does not use them yet (see [Running it](#running-it)).
 
 ### Tickets and story keys
 
@@ -732,7 +737,57 @@ own repository and is tried again at the next poll. The others carry on.
 
 ### Running it
 
-Not built yet (JF-1760).
+`multi/main.ts` runs the factory in a terminal; `multi/loop.ts` is the loop, and `multi/story.ts` one story's path. It
+needs today's [setup](#setup-on-a-mac) but not its LaunchAgent: `.env` and `jira.env` (or `github.env`) in
+`~/.jclaw-factory/`, and `pnpm install --frozen-lockfile` in `.sandcastle/`. Then add the repository to the
+[list](#the-repository-list), with its settings file and `devcontainer.json` committed on its base branch.
+
+**One named story.** From `.sandcastle/`:
+
+```bash
+FACTORY_TICKET=leaveflow-LF-26 pnpm exec tsx multi/main.ts
+```
+
+The name is the repository's `name` and the ticket's key; commas separate several. The ticket must be To Do, and needs no
+label or sprint. The factory opens only the repositories named, starts only those stories, merges none, and ends when they
+have.
+
+**Every story labelled `afk`:** the same command without `FACTORY_TICKET`. It looks at the tickets every
+`FACTORY_POLL_SECONDS` (120) and works `FACTORY_MAX_PARALLEL` stories at once (2), all repositories together. These and
+`FACTORY_MODEL` come from the shell alone: `settings.env` is not read.
+
+**Stop it** with Ctrl-C. Its stories' containers go with it, even when it is killed; the gateways stay up. When its
+repository is next opened, a story it was working on goes back to To Do with a comment. Then it goes on with what its
+branch has, and one whose build was done is not built again. To go on with a named story, name it again.
+
+**Beside today's factory.** The two share the credential files and nothing else: this one's folders are under
+`repositories/`, its lock is `repositories/factory.pid`, and its containers, networks and images have names of their own.
+It refuses a repository whose tickets are today's, the Jira project JF or the `GITHUB_REPO` of `github.env`, since both
+would claim its stories. Neither counts what the other's containers use, so leave Docker the memory for both.
+
+**Where to look.** The terminal shows each phase, and why a repository starts no story: a fault in one leaves the others
+going. `repositories/<name>/logs/` holds each story's logs and, once it is offered for review, `<story>-report.json`.
+`served.json` in the factory's folder lists the repositories it serves, each with its board, and those it refuses, each
+with the reason.
+
+A story takes [the path described above](#a-storys-path), with these differences:
+
+- **BMAD builds none yet.** A story labelled `bmad` is not started, and a comment says how to have it built plain. One the
+  planner would give to BMAD is built plain, and its review comment gives the planner's reason.
+- **What the agent changed and did not commit goes back to it.** The branch does not have it, and the gate would judge it.
+  A new file it never added to git is not noticed.
+- **A merge** goes to the base branch of your checkout, and pushes nothing. `afterMerge` runs after it, without holding up
+  the loop. An exit code of 0 or 1 settles it, and with any other it runs again at the next poll, so a command that can
+  never work must not end with another.
+- **Lessons** are kept for each repository, in `state/lessons.md`.
+- **On GitHub**, the review comment counts the defects the story found elsewhere and does not describe them, since an issue
+  can be public. The report has them.
+
+**Check it:** `pnpm exec tsx multi/loop-check.ts` starts and stops the real factory on two made-up repositories, one
+TypeScript with Vitest and one Python with pytest, with made-up tickets and a program in the agent's place. It takes about
+two minutes and no model call, after a first run that downloads 5 GB of images. It covers what `pnpm run check` cannot:
+stories of both at once in real containers, a planted fault caught in each, a broken settings file, a kill in the middle of
+a gate, and a merge.
 
 ## Checks
 

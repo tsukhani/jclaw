@@ -95,7 +95,8 @@ export class Board {
   blockers: BoardBlocker[] = [];
 
   constructor(
-    private readonly opts: { file: string; logs: string; pid: number; startedAt: Date; settings: Settings; enabled: boolean },
+    // `repository` is for a board of the several-repository factory (multi/contract.ts, RepositoryBoard).
+    private readonly opts: { file: string; logs: string; pid: number; startedAt: Date; settings: Settings; enabled: boolean; repository?: string },
   ) {}
 
   // The previous run's board, so merged and blocked stories keep their retention across restarts, and its blockers
@@ -152,7 +153,7 @@ export class Board {
     if (this.entries.delete(key)) this.write();
   }
 
-  document(now = new Date()): Document {
+  document(now = new Date()): Document & { repository?: string } {
     for (const entry of this.entries.values()) if (expired(entry, now)) this.entries.delete(entry.key);
     let files: string[] = [];
     try {
@@ -162,6 +163,7 @@ export class Board {
     }
     return {
       schema: BOARD_SCHEMA,
+      ...(this.opts.repository ? { repository: this.opts.repository } : {}),
       updatedAt: now.toISOString(),
       harness: { pid: this.opts.pid, startedAt: this.opts.startedAt.toISOString(), main: this.main ?? null },
       settings: this.opts.settings,

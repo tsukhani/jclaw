@@ -55,11 +55,11 @@ export const followMain = (clone: string) => {
   git(clone, "reset", "--keep", "--quiet", "origin/main");
 };
 
-// A story's branch with no commits of its own, left by a run that stopped early, restarts from main rather than from
-// the main it was cut from; one a worktree holds is left for Sandcastle to reuse. Returns the commits ahead of main.
-export const restartEmptyBranch = (clone: string, branch: string): number => {
-  const ahead = Number(git(clone, "rev-list", "--count", `main..${branch}`));
-  if (ahead === 0 && !worktreeHolding(clone, branch)) git(clone, "branch", "--force", branch, "main");
+// A story's branch with no commits of its own, left by a run that stopped early, restarts from `base` rather than from
+// the commit it was cut from; one a worktree holds is left for Sandcastle to reuse. Returns the commits ahead of `base`.
+export const restartEmptyBranch = (clone: string, branch: string, base = "main"): number => {
+  const ahead = Number(git(clone, "rev-list", "--count", `${base}..${branch}`));
+  if (ahead === 0 && !worktreeHolding(clone, branch)) git(clone, "branch", "--force", branch, base);
   return ahead;
 };
 
@@ -70,11 +70,33 @@ const worktreeHolding = (clone: string, branch: string): string | undefined =>
     ?.split("\n")[0]
     .replace(/^worktree /, "");
 
+// Runs git in a worktree of `clone` that a story's container has written to. The container can write the folder's .git
+// file and the folder's record in the clone, and those tell git where its data and settings are. So both have to lead to
+// the clone and to each other, and git takes the settings from the clone, whatever they say.
+const gitInStory = (clone: string, folder: string, branch: string, ...args: string[]): string => {
+  const common = path.join(fs.realpathSync(clone), ".git");
+  const pointer = path.join(folder, ".git");
+  // A relative path starts at the file that holds it.
+  const leadsTo = (file: string) => fs.realpathSync(path.resolve(path.dirname(file), fs.readFileSync(file, "utf8").trim().replace(/^gitdir: /, "")));
+  let record = "", own = false;
+  try {
+    record = leadsTo(pointer);
+    own = path.dirname(record) === path.join(common, "worktrees") && leadsTo(path.join(record, "gitdir")) === fs.realpathSync(pointer) &&
+      fs.readFileSync(path.join(record, "HEAD"), "utf8").trim() === `ref: refs/heads/${branch}`;
+  } catch {
+    // Something is not there.
+  }
+  if (!own) throw new Error(`${folder} is not the clone's own folder for ${branch}: its .git leads elsewhere`);
+  const env = { ...process.env, GIT_DIR: record, GIT_COMMON_DIR: common, GIT_WORK_TREE: folder };
+  return execFileSync("/usr/bin/git", ["-C", folder, ...args], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] }).trim();
+};
+
 // Uncommitted changes in a worktree an earlier run left holding the branch. Sandcastle would resume it as it is, but a
 // run cut off mid-edit can leave anything there, a fault injected to test a test included, so a human decides first.
 export const leftoverChanges = (clone: string, branch: string): { path: string; files: string[] } | undefined => {
   const holder = worktreeHolding(clone, branch);
-  const files = holder ? git(holder, "diff", "--name-only", "HEAD").split("\n").filter(Boolean) : [];
+  // To look for changes inside a submodule, git would run in it with the settings the container left there.
+  const files = holder ? gitInStory(clone, holder, branch, "diff", "--name-only", "--ignore-submodules=dirty", "HEAD").split("\n").filter(Boolean) : [];
   return holder && files.length > 0 ? { path: holder, files } : undefined;
 };
 
@@ -113,20 +135,22 @@ export const landedOn = (checkout: string, key: string, base = "main", names = [
   return subjects.split("\n").some((s) => naming.test(s));
 };
 
-// Rebases the story's branch onto the checkout's main with every commit re-signed, runs `regate` on the result when main
-// has moved since the branch was built, and merges it with a signed merge commit, all in a throwaway worktree of the
-// clone. The checkout only ever fast-forwards: its main moves to the merge commit, and git refuses rather than overwrite
-// a local change. Nothing is pushed.
+// Rebases the story's branch onto the checkout's base branch with every commit re-signed, runs `regate` on the result
+// when the base has moved since the branch was built, and merges it with a signed merge commit, all in a throwaway
+// worktree of the clone. The checkout only ever fast-forwards: its base branch moves to the merge commit, and git refuses
+// rather than overwrite a local change. Nothing is pushed.
 export const landBranch = async (opts: {
   checkout: string;
   clone: string;
   key: string;
+  // main when left out.
+  base?: string;
   head: string | undefined;
   messages: string[];
   // The gate on the named branch of the clone: undefined when green, else why it is red.
   regate: (branch: string) => Promise<string | undefined>;
 }): Promise<Landed> => {
-  const { checkout, clone, key, head } = opts;
+  const { checkout, clone, key, base: onto = "main", head } = opts;
   const branch = `agent/${key}`;
   const land = `factory/land-${key}`;
   const landed = `refs/factory/landed/${key}`;
@@ -137,8 +161,8 @@ export const landBranch = async (opts: {
   const offered = gitOrUndefined(checkout, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`);
   if (offered && offered !== built) throw new MergeRefused(`${branch} in your checkout differs from what the factory built; merge it by hand`, true);
 
-  git(clone, "fetch", "--quiet", "origin", "main");
-  const base = git(clone, "rev-parse", "origin/main");
+  git(clone, "fetch", "--quiet", "origin", onto);
+  const base = git(clone, "rev-parse", `origin/${onto}`);
   const regated = git(clone, "merge-base", base, built) !== base;
 
   // GitHub verifies a signature only when the committer is the key's own account, never the clone's factory identity.
@@ -152,7 +176,7 @@ export const landBranch = async (opts: {
       const conflicted = gitOrUndefined(worktree, "diff", "--name-only", "--diff-filter=U")?.split("\n").filter(Boolean) ?? [];
       gitOrUndefined(worktree, "rebase", "--abort");
       throw new MergeRefused(
-        conflicted.length > 0 ? `${branch} conflicts with main in ${conflicted.join(", ")}` : `rebasing ${branch} onto main failed: ${stderrOf(error)}`,
+        conflicted.length > 0 ? `${branch} conflicts with ${onto} in ${conflicted.join(", ")}` : `rebasing ${branch} onto ${onto} failed: ${stderrOf(error)}`,
         true,
       );
     }
@@ -160,7 +184,7 @@ export const landBranch = async (opts: {
       // The sandbox takes the branch into a worktree of its own, so this one lets go of it first.
       git(worktree, "checkout", "--quiet", "--detach");
       const red = await opts.regate(land);
-      if (red) throw new MergeRefused(`main had moved since the branch was built, and the suite is red on the rebased branch: ${red}`, true);
+      if (red) throw new MergeRefused(`${onto} had moved since the branch was built, and the suite is red on the rebased branch: ${red}`, true);
     }
     git(worktree, "checkout", "--quiet", "--detach", base);
     git(worktree, ...operator, "merge", "--quiet", "--no-ff", "--gpg-sign", "-m", `Merge branch '${branch}'`, ...opts.messages.flatMap((m) => ["-m", m]), land);
@@ -172,18 +196,18 @@ export const landBranch = async (opts: {
     git(checkout, "fetch", "--quiet", clone, landed);
     const holder = git(checkout, "worktree", "list", "--porcelain")
       .split("\n\n")
-      .find((block) => block.split("\n").includes("branch refs/heads/main"));
+      .find((block) => block.split("\n").includes(`branch refs/heads/${onto}`));
     const holderPath = holder?.split("\n")[0].replace(/^worktree /, "");
     if (holderPath && fs.realpathSync(holderPath) !== fs.realpathSync(checkout)) {
-      throw new MergeRefused(`main is checked out in another worktree (${holderPath})`, false);
+      throw new MergeRefused(`${onto} is checked out in another worktree (${holderPath})`, false);
     }
-    if (git(checkout, "rev-parse", "refs/heads/main") !== base) throw new MergeRefused("your checkout's main moved while the branch was landing", false);
+    if (git(checkout, "rev-parse", `refs/heads/${onto}`) !== base) throw new MergeRefused(`your checkout's ${onto} moved while the branch was landing`, false);
     try {
       if (holderPath) git(checkout, "merge", "--ff-only", "--quiet", merge);
-      else git(checkout, "update-ref", "refs/heads/main", merge, base);
+      else git(checkout, "update-ref", `refs/heads/${onto}`, merge, base);
     } catch (error) {
-      // main moved since the fetch, or a local change sits on a file the merge touches: try again next poll.
-      throw new MergeRefused(`your checkout's main could not fast-forward: ${stderrOf(error)}`, false);
+      // The base moved since the fetch, or a local change sits on a file the merge touches: try again next poll.
+      throw new MergeRefused(`your checkout's ${onto} could not fast-forward: ${stderrOf(error)}`, false);
     }
     for (const repo of [checkout, clone]) gitOrUndefined(repo, "branch", "-D", branch);
     return { merge, regated };
