@@ -1,6 +1,7 @@
 package agents;
 
 import channels.ChannelStreamingSink;
+import channels.TelegramModelKeyboard;
 import llm.FallbackTurn;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
@@ -93,6 +94,11 @@ public class AgentRunner {
         if (providerName == null) return NO_LLM_PROVIDER_ERROR;
         return ("No LLM provider configured: '%s' is not set up, and this agent has no configured fallback. "
                 + "Add it in Settings, or give the agent another provider or a fallback.").formatted(providerName);
+    }
+
+    /** {@link #missingProviderError(String)} as {@code conversation}'s channel shows it; the log keeps the other. */
+    static String missingProviderReply(@Nullable String providerName, Conversation conversation) {
+        return missingProviderError(TelegramModelKeyboard.providerNameShown(conversation.channelType, providerName));
     }
 
     /**
@@ -1138,7 +1144,8 @@ public class AgentRunner {
         broadcast.init(agent, conversation);
 
         if (preparedOpt.isEmpty()) {
-            return new RunResult(missingProviderError(ModelResolver.effectiveModelProvider(agent, conversation)),
+            return new RunResult(
+                    missingProviderReply(ModelResolver.effectiveModelProvider(agent, conversation), conversation),
                     Tx.run(() -> ConversationService.findById(conversationId)));
         }
         var prepared = preparedOpt.orElseThrow();

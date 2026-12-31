@@ -8,9 +8,12 @@ import models.TelegramBinding;
 import models.TelegramTopicBinding;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
+import services.ConversationService;
 import slash.Commands;
 
 import java.lang.reflect.Method;
@@ -111,6 +114,22 @@ class AgentRunnerWebhookDispatchTest extends TransactionalUnitTest {
             assertEquals(List.of("U-slash: " + Commands.helpTextFor("slack")), sent);
             assertEquals(0, model.calls.get(), "the model is never asked");
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"telegram,vLLM", "slack,vllm"})
+    void aTurnWithNoProviderNamesTheMissingOneAsTheChannelShowsIt(String channel, String shown) {
+        var agent = createAgent("inbound-no-provider", "vllm", "qwen3");
+        var sent = new ArrayList<String>();
+
+        AgentRunner.processInboundForAgent(agent, channel, "U-label", "what is the weather",
+                (_, text) -> sent.add(text));
+
+        var reply = "No LLM provider configured: '" + shown + "' is not set up, and this agent has no configured "
+                + "fallback. Add it in Settings, or give the agent another provider or a fallback.";
+        assertEquals(List.of(reply), sent);
+        var saved = ConversationService.loadRecentMessages(ConversationService.findOrCreate(agent, channel, "U-label"));
+        assertEquals(reply, saved.getLast().content);
     }
 
     @Test

@@ -1271,9 +1271,8 @@ final class StreamingAgentRunner {
         var providerName = ModelResolver.effectiveModelProvider(agent, conversation);
         var primary = providerName != null ? ProviderRegistry.get(providerName) : null;
         if (primary == null) {
-            var error = AgentRunner.missingProviderError(providerName);
-            EventLogger.error("llm", agent.name, channelType, error);
-            cb.onError().accept(new SavedReplyFailure(error));
+            EventLogger.error("llm", agent.name, channelType, AgentRunner.missingProviderError(providerName));
+            cb.onError().accept(new SavedReplyFailure(AgentRunner.missingProviderReply(providerName, conversation)));
             return null;
         }
         return primary;

@@ -862,6 +862,25 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
+    void anUnreadTelegramTurnWithNoProviderNamesItByItsLabelAndLogsItsOwnName() {
+        var missing = provider + "-missing";
+        var displayName = "provider." + missing + ConfigService.PROVIDER_DISPLAY_NAME_SUFFIX;
+        ConfigService.set(displayName, "Team GPU");
+        try {
+            var convo = seedConversation("telegram", missing);
+
+            var logged = EventLogger.captureMatchingForTest(
+                    e -> convo.agent.name.equals(e.agentId()) && "ERROR".equals(e.level()),
+                    _ -> runOnCallerThread(convo, "Hi", acquire(), new Tab(), false));
+
+            assertEquals(List.of("user: Hi", "assistant: " + missingProvider("Team GPU")), rows(convo.id));
+            assertTrue(logged.stream().anyMatch(e -> missingProvider(missing).equals(e.message())), logged.toString());
+        } finally {
+            ConfigService.delete(displayName);
+        }
+    }
+
+    @Test
     void aReadTurnWithNoProviderIsToldThroughItsErrorCallbackAndSavesNoReply() {
         var missing = provider + "-missing";
         var convo = seedConversation("web", missing);

@@ -2521,6 +2521,31 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertEquals(Commands.Command.THINK, result.command());
     }
 
+    @ParameterizedTest
+    @CsvSource({"telegram,llama.cpp", "web,llama-cpp"})
+    void thinkWithAProviderThatIsNotConfiguredNamesItAsTheChannelShowsIt(String channel, String shown) {
+        var unserved = AgentService.create("unserved-agent", "llama-cpp", "gemma");
+        var convo = ConversationService.findOrCreate(unserved, channel, "peer-label");
+
+        var result = Commands.execute(Commands.Command.THINK, unserved, channel, "peer-label", convo, "high", true);
+
+        assertEquals("Provider '" + shown + "' is not configured. Use `/think off`, `/think <level>` or "
+                + "`/think reset`; `/model` lists the levels.", result.responseText());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"telegram,vLLM", "web,vllm"})
+    void thinkWithAModelTheProviderLacksNamesTheProviderAsTheChannelShowsIt(String channel, String shown) {
+        seedProvider("vllm", "{\"id\":\"qwen3\",\"contextWindow\":32000}");
+        var convo = ConversationService.findOrCreate(agent, channel, "peer-label");
+        ConversationService.setModelOverride(convo, "vllm", "absent");
+
+        var result = Commands.execute(Commands.Command.THINK, agent, channel, "peer-label", convo, "high", true);
+
+        assertEquals("Provider '" + shown + "' has no model with id 'absent'. Use `/think off`, `/think <level>` or "
+                + "`/think reset`; `/model` lists the levels.", result.responseText());
+    }
+
     @Test
     void thinkRejectsALevelTheModelDoesNotAdvertise() {
         seedProvider("openrouter", THINKING_MODEL_JSON);

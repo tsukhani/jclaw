@@ -3,6 +3,7 @@ package channels;
 import llm.LlmTypes.ModelInfo;
 import llm.ProviderLabels;
 import llm.routing.ModelRouter;
+import models.ChannelType;
 import org.jspecify.annotations.Nullable;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
@@ -57,6 +58,11 @@ public final class TelegramModelKeyboard {
         if (displayName != null) return displayName;
         var builtIn = ProviderLabels.BUILT_IN.get(registryName);
         return builtIn != null ? builtIn : TELEGRAM_ONLY_LABELS.getOrDefault(registryName, registryName);
+    }
+
+    /** The name a reply on {@code channelType} shows for {@code provider}: its label on Telegram, else its own name. */
+    public static @Nullable String providerNameShown(@Nullable String channelType, @Nullable String provider) {
+        return provider != null && ChannelType.TELEGRAM.value.equals(channelType) ? providerLabel(provider) : provider;
     }
 
     /**

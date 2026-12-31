@@ -992,7 +992,8 @@ public final class Commands {
         if (summary.isEmpty()) {
             var providerName = configured.provider();
             var msg = "> Compaction failed\n\nNo LLM provider is configured for this agent"
-                    + (providerName != null ? " ('" + providerNameShown(channelType, providerName) + "' is not set up)" : "")
+                    + (providerName != null ? " ('" + TelegramModelKeyboard.providerNameShown(channelType, providerName)
+                            + "' is not set up)" : "")
                     + ", and it has no configured fallback. Add one in Settings.";
             boolean saved = persistCompactAckAndLog(agent, channelType, current, msg, "no-provider");
             return new Result(current, msg, Command.COMPACT, saved);
@@ -1297,8 +1298,10 @@ public final class Commands {
                             + describeAgentThinking(agent) + ") remains in effect.";
         }
         var mode = args.toLowerCase(Locale.ROOT);
-        var rejection = ConversationService.thinkingOverrideRejection(
-                ModelOverrideResolver.provider(current, agent), ModelOverrideResolver.modelId(current, agent), mode);
+        var provider = ModelOverrideResolver.provider(current, agent);
+        var rejection = ConversationService.thinkingOverrideRejection(provider,
+                TelegramModelKeyboard.providerNameShown(current.channelType, provider),
+                ModelOverrideResolver.modelId(current, agent), mode);
         if (rejection != null) {
             return rejection + " Use `/think off`, `/think <level>` or `/think reset`; `/model` lists the levels.";
         }
@@ -1409,11 +1412,6 @@ public final class Commands {
         return ModelOverrideResolver.modelId(current, agent);
     }
 
-    // JF-1291 covers Telegram only: every other channel shows the provider's own name.
-    private static @Nullable String providerNameShown(String channelType, @Nullable String provider) {
-        return ChannelType.TELEGRAM.value.equals(channelType) ? TelegramModelKeyboard.providerLabel(provider) : provider;
-    }
-
     public static String buildModelResponse(Agent agent, String channelType, @Nullable Conversation current) {
         return buildModelResponse(agent, channelType, current, CONVERSATION_OVERRIDE);
     }
@@ -1456,7 +1454,7 @@ public final class Commands {
         if (m.name() != null && !m.name().isBlank() && !m.name().equals(modelId)) {
             sb.append("Display name: ").append(m.name()).append('\n');
         }
-        sb.append("Provider: ").append(providerNameShown(channelType, providerName)).append('\n');
+        sb.append("Provider: ").append(TelegramModelKeyboard.providerNameShown(channelType, providerName)).append('\n');
         sb.append("Context window: ").append(formatTokenCapacity(m.contextWindow())).append('\n');
         sb.append("Max output: ").append(formatTokenCapacity(m.maxTokens())).append('\n');
         sb.append("Thinking: ").append(thinkingLine).append('\n');
@@ -1511,13 +1509,13 @@ public final class Commands {
         }
         if (!ModelRouter.PROVIDER.equals(provider) && ProviderRegistry.get(provider) == null) {
             return new RefusedModel("Provider `%s` is not configured. Available providers appear under Settings → Providers; "
-                    .formatted(providerNameShown(channelType, provider))
+                    .formatted(TelegramModelKeyboard.providerNameShown(channelType, provider))
                     + "add one there before switching to it.");
         }
         var resolved = ModelRouter.findModel(provider, modelId);
         if (resolved.isEmpty()) {
             return new RefusedModel("Provider `%s` has no model with id `%s`. Run `/model` to see the current model "
-                    .formatted(providerNameShown(channelType, provider), modelId)
+                    .formatted(TelegramModelKeyboard.providerNameShown(channelType, provider), modelId)
                     + "or check Settings → Providers for the available list.");
         }
         return new ChosenModel(provider, modelId, resolved.orElseThrow());

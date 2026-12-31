@@ -223,12 +223,18 @@ public final class ConversationService {
      */
     public static @Nullable String thinkingOverrideRejection(@Nullable String provider, @Nullable String modelId,
                                                              String mode) {
+        return thinkingOverrideRejection(provider, provider, modelId, mode);
+    }
+
+    /** {@link #thinkingOverrideRejection(String, String, String)}, naming the provider {@code providerShown}. */
+    public static @Nullable String thinkingOverrideRejection(@Nullable String provider, @Nullable String providerShown,
+                                                             @Nullable String modelId, String mode) {
         if (Conversation.THINKING_OFF.equals(mode)) return null;
         if (!ModelRouter.PROVIDER.equals(provider) && (provider == null || ProviderRegistry.get(provider) == null)) {
-            return "Provider '" + provider + "' is not configured.";
+            return "Provider '" + providerShown + "' is not configured.";
         }
         var model = ModelRouter.findModel(provider, modelId);
-        if (model.isEmpty()) return "Provider '" + provider + "' has no model with id '" + modelId + "'.";
+        if (model.isEmpty()) return "Provider '" + providerShown + "' has no model with id '" + modelId + "'.";
         if (!model.orElseThrow().supportsThinking()) return "Model '" + modelId + "' does not support thinking.";
         var levels = model.orElseThrow().effectiveThinkingLevels();
         if (!levels.contains(mode)) {

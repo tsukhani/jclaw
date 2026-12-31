@@ -126,9 +126,8 @@ final class AgentPromptPreparer {
             var providerName = ModelResolver.effectiveModelProvider(agent, conv);
             var primary = providerName != null ? ProviderRegistry.get(providerName) : null;
             if (primary == null) {
-                var error = AgentRunner.missingProviderError(providerName);
-                EventLogger.error("llm", agent.name, null, error);
-                sink.appendAssistantMessage(error, null);
+                EventLogger.error("llm", agent.name, null, AgentRunner.missingProviderError(providerName));
+                sink.appendAssistantMessage(AgentRunner.missingProviderReply(providerName, conv), null);
                 return Optional.empty();
             }
             var fallback = TurnModel.agentsFallback(agent, conv);
