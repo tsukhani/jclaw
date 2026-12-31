@@ -220,7 +220,8 @@ public record BoundedImage(BufferedImage image, int width, int height, int shown
      */
     private static boolean holdsALargerFrame(byte[] webp, long from, long to, Dimension size) {
         var file = ByteBuffer.wrap(webp).order(ByteOrder.LITTLE_ENDIAN);
-        for (var at = from; at < to; ) {
+        var at = from;
+        while (at < to) {
             // A chunk is its name, its length and its data. The reader takes one that starts in a frame, wherever it ends.
             if (at + 8 > to) return from != 12;
             var chunk = file.getInt((int) at);
@@ -307,7 +308,7 @@ public record BoundedImage(BufferedImage image, int width, int height, int shown
 
         @Override
         public byte readByte() throws IOException {
-            var read = read();
+            var read = super.read();
             if (read < 0) throw new EndOfFile();
             return (byte) read;
         }

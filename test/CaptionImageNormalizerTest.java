@@ -65,8 +65,10 @@ class CaptionImageNormalizerTest extends UnitTest {
             throws IOException {
         var over = dataUrl("gif", gifHeader(10_001, 10_000));
         assertEquals(35, gifHeader(10_001, 10_000).length, "test precondition: a tiny file");
-        // Not assertEquals: a failure would print the PNG it became.
-        assertTrue(over.equals(CaptionImageNormalizer.toModelSafeDataUrl(over)), "over the limit, sent as it came");
+        var result = CaptionImageNormalizer.toModelSafeDataUrl(over);
+        // The type first, so that a failure does not print the whole PNG it became.
+        assertEquals("data:image/gif", result.substring(0, 14), "over the limit, sent as it came");
+        assertEquals(over, result);
 
         assertSize(1568, 1568, sent(dataUrl("gif", gifHeader(10_000, 10_000))));
     }
