@@ -169,7 +169,33 @@ class ApiFactoryControllerTest extends FunctionalTest {
         assertTrue(getContent(pause).contains("stories already running will fail"), getContent(pause));
         assertIsOk(POST("/api/factory/gateway/resume", "application/json", "{}"));
         assertEquals(List.of(List.of("docker", "stop", "jclaw-factory-gateway"),
-                List.of("docker", "start", "jclaw-factory-gateway")), runner.calls);
+                List.of("docker", "start", "jclaw-factory-gateway")), stopsAndStarts());
+    }
+
+    @Test
+    void pauseAndResumeReachTheGatewayOfEveryRepository() {
+        login();
+        runner.replies.put("docker ps", new FactoryProcess.ExecResult(0, """
+                jclaw-factory-gateway
+                jclaw-factory-gateway-jclaw
+                sandcastle-0a1b2c3d-0000-0000-0000-000000000000
+                other-factory-gateway-jclaw
+                jclaw-factory-gateway-ontology
+                """, false));
+        assertIsOk(POST("/api/factory/gateway/pause", "application/json", "{}"));
+        assertIsOk(POST("/api/factory/gateway/resume", "application/json", "{}"));
+        var all = List.of("jclaw-factory-gateway", "jclaw-factory-gateway-jclaw", "jclaw-factory-gateway-ontology");
+        assertEquals(List.of(command("stop", all), command("start", all)), stopsAndStarts());
+    }
+
+    private static List<String> command(String action, List<String> containers) {
+        var out = new ArrayList<>(List.of("docker", action));
+        out.addAll(containers);
+        return out;
+    }
+
+    private List<List<String>> stopsAndStarts() {
+        return runner.calls.stream().filter(c -> List.of("stop", "start").contains(c.get(1))).toList();
     }
 
     @Test

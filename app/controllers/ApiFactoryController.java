@@ -36,7 +36,6 @@ import static utils.GsonHolder.GSON;
 public class ApiFactoryController extends Controller {
 
     private static final String CATEGORY = "factory";
-    private static final String GATEWAY = "jclaw-factory-gateway";
     private static final String DOCKER = "docker";
     private static final Pattern SANDBOX_NAME = Pattern.compile(
             "^sandcastle-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", Pattern.CASE_INSENSITIVE);
@@ -107,18 +106,22 @@ public class ApiFactoryController extends Controller {
                 exclusive("stop the harness", List.of(installer, "--remove"), REMOVE_TIMEOUT), "");
     }
 
-    /** POST /api/factory/gateway/pause — {@code docker stop jclaw-factory-gateway}. */
+    /** POST /api/factory/gateway/pause — {@code docker stop} on every gateway of the factory. */
     @AgentAccess(value = OPERATOR_ONLY, reason = "pauses the factory, failing stories already running")
     public static void gatewayPause() {
-        renderCommand("gateway pause",
-                FactoryProcess.run(List.of(DOCKER, "stop", GATEWAY), DOCKER_ACTION_TIMEOUT), PAUSE_MESSAGE);
+        renderCommand("gateway pause", onGateways("stop"), PAUSE_MESSAGE);
     }
 
-    /** POST /api/factory/gateway/resume — {@code docker start jclaw-factory-gateway}. */
+    /** POST /api/factory/gateway/resume — {@code docker start} on every gateway of the factory. */
     @AgentAccess(value = OPERATOR_ONLY, reason = "resumes the factory's model and egress gateway")
     public static void gatewayResume() {
-        renderCommand("gateway resume",
-                FactoryProcess.run(List.of(DOCKER, "start", GATEWAY), DOCKER_ACTION_TIMEOUT), "Gateway resumed.");
+        renderCommand("gateway resume", onGateways("start"), "Gateway resumed.");
+    }
+
+    private static FactoryProcess.ExecResult onGateways(String action) {
+        var command = new ArrayList<>(List.of(DOCKER, action));
+        command.addAll(FactoryStatus.gateways());
+        return FactoryProcess.run(command, DOCKER_ACTION_TIMEOUT);
     }
 
     /** POST /api/factory/sandboxes/{name}/stop — stop one running {@code sandcastle-<uuid>} container. */

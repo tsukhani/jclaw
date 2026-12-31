@@ -40,7 +40,7 @@ public final class FactoryStatus {
     public static final String UNKNOWN = "unknown";
     public static final String RUNNING = "running";
     public static final String STOPPED = "stopped";
-    /** The gateway container does not exist. */
+    /** No gateway container exists. */
     public static final String ABSENT = "absent";
 
     public static final int LOG_TAIL_BYTES = 256 * 1024;
@@ -240,13 +240,28 @@ public final class FactoryStatus {
         for (var line : ps.output().lines().toList()) {
             var cols = line.split("\t", -1);
             if (cols.length != 3) continue;
-            if (cols[0].equals(GATEWAY)) gateway = cols[1].isBlank() ? UNKNOWN : cols[1];
+            if (isGateway(cols[0]) && !gateway.equals(RUNNING)) gateway = cols[1].isBlank() ? UNKNOWN : cols[1];
             if (cols[0].startsWith(SANDBOX_PREFIX) && cols[1].equals(RUNNING)) running.add(cols);
         }
         var stories = storiesOf(running.stream().map(c -> c[0]).toList());
         var sandboxes = running.stream()
                 .map(cols -> new SandboxView(cols[0], stories.get(cols[0]), cols[2].replaceFirst("^Up ", ""))).toList();
         return new Probes(true, null, harness, new GatewayView(gateway), sandboxes);
+    }
+
+    // The factory that works several repositories gives each a gateway of its own, named after it.
+    private static boolean isGateway(String container) {
+        return container.equals(GATEWAY) || container.startsWith(GATEWAY + "-");
+    }
+
+    /**
+     * Every gateway container, running or not. When Docker names none, the one of the factory that works JClaw alone, so
+     * that a command on it fails with Docker's own reason.
+     */
+    public static List<String> gateways() {
+        var ps = FactoryProcess.run(List.of("docker", "ps", "-a", "--format", "{{.Names}}"), PROBE_TIMEOUT);
+        var found = ps.ok() ? ps.output().lines().filter(FactoryStatus::isGateway).toList() : List.<String>of();
+        return found.isEmpty() ? List.of(GATEWAY) : found;
     }
 
     private static String dockerUnavailable(FactoryProcess.ExecResult ps) {

@@ -127,6 +127,22 @@ class FactoryStatusTest extends UnitTest {
     }
 
     @Test
+    void theGatewaysOfSeveralRepositoriesReadAsPausedOnlyOnceNoneRuns() {
+        runner.replies.put("docker ps", ok("""
+                jclaw-factory-gateway-jclaw\texited\tExited (0) 1 minute ago
+                jclaw-factory-gateway-ontology\trunning\tUp 3 hours
+                """));
+        assertEquals("running", FactoryStatus.read(MAC).gateway().state());
+
+        FactoryStatus.clearCache();
+        runner.replies.put("docker ps", ok("""
+                jclaw-factory-gateway-jclaw\texited\tExited (0) 1 minute ago
+                jclaw-factory-gateway-ontology\texited\tExited (0) 1 minute ago
+                """));
+        assertEquals("exited", FactoryStatus.read(MAC).gateway().state());
+    }
+
+    @Test
     void theHarnessIsStoppedWhenLaunchdHasNoPidOrNoAgentAndUnknownWhenLaunchctlFails() {
         runner.replies.put("launchctl", ok(launchdList("")));
         assertEquals(new FactoryStatus.HarnessView("stopped", null), FactoryStatus.read(MAC).harness());
