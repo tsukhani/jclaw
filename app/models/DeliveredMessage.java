@@ -45,14 +45,13 @@ public class DeliveredMessage extends Model {
     public String platformMessageId;
 
     /**
-     * The most characters {@link #source} holds. Raising it would not reach an installed database, whose column
-     * {@code jpa.ddl=update} never widens.
+     * The most characters {@link #source}, a column of the default length, holds. A longer column would not reach an
+     * installed database, whose column {@code jpa.ddl=update} never widens.
      */
     public static final int SOURCE_LENGTH = 255;
 
     /** Completes "Replying to …", e.g. "the result of task 'payslip'". */
-    @SuppressWarnings("java:S3254") // SOURCE_LENGTH is what callers cut the text to, so the column names it too
-    @Column(nullable = false, length = SOURCE_LENGTH)
+    @Column(nullable = false)
     public String source;
 
     @Column(nullable = false, columnDefinition = "TEXT")

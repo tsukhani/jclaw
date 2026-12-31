@@ -298,7 +298,6 @@ app/memory/MemoryAutoCapture.java | java:S112 | MemoryAutoCapture.Consolidator.j
 app/memory/MemoryAutoCapture.java | java:S112 | MemoryAutoCapture.Extractor.extract | 1
 app/models/Agent.java | java:S1948 | Agent.bindings | 1
 app/models/Conversation.java | java:S1948 | Conversation.messages | 1
-app/models/DeliveredMessage.java | java:S3254 | DeliveredMessage.source | 1
 app/models/Memory.java | java:S2077 | Memory.searchFilter | 1
 app/models/Message.java | java:S1948 | Message.attachments | 1
 app/services/BackgroundWork.java | java:S107 | BackgroundWork.Item | 1
