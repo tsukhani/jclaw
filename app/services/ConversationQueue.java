@@ -467,6 +467,18 @@ public class ConversationQueue {
             return pending.stream().anyMatch(waiting -> !waiting.paused);
         }
 
+        /**
+         * Puts a message that interrupts its own sender's turn ahead of everyone else's, but behind theirs that already
+         * lead the line, as {@link #turnEnd} hands them over: a turn sending its saved reply is not stopped, so several
+         * can arrive on it.
+         */
+        void addAheadOfOthers(Waiting own) {
+            int at = 0;
+            while (at < pending.size() && !pending.get(at).paused
+                    && sameSendersRun(own.message, pending.get(at).message)) at++;
+            pending.add(at, own);
+        }
+
         int listedCount() {
             return (int) pending.stream().filter(Waiting::listed).count();
         }
@@ -633,9 +645,9 @@ public class ConversationQueue {
     /**
      * {@link #tryAcquireOwnership(Long, String, QueuedMessage, AtomicBoolean, Predicate, boolean)} that, given
      * {@code ownTurnInterrupts}, also lets a message stop a running turn that answers its own sender (JF-1399): it goes
-     * to the front of the line and stops that turn as its sender's {@code /stop} would, the reply left as it stood and
-     * the stop's notice sent, so it runs next. A message from anyone else, or one with no sender, waits as before, so
-     * in a group no member cuts off another's reply.
+     * to the front of the line, behind any of its sender's already there, and stops that turn as its sender's
+     * {@code /stop} would, the reply left as it stood and the stop's notice sent, so it runs next. A message from anyone
+     * else, or one with no sender, waits as before, so in a group no member cuts off another's reply.
      *
      * @param ownTurnInterrupts {@code ConversationService.newMessageInterrupts} for the conversation
      * @return as the overload returns, {@link #INTERRUPTING} for a message put at the front
@@ -676,7 +688,9 @@ public class ConversationQueue {
             if (interrupts || ownTurn) {
                 markQueued(message);
                 var storeFailure = addWaiting(state, conversationId, message);
-                state.pending.addFirst(state.pending.removeLast());
+                var joined = state.pending.removeLast();
+                if (ownTurn) state.addAheadOfOthers(joined);
+                else state.pending.addFirst(joined);
                 // A stop's notice or owed marker holds it with no turn behind it: the message runs next with nothing stopped.
                 @Nullable Long stopped = state.ownerCancel != null ? state.ownerTurn : null;
                 return new Acquisition(NOT_ACQUIRED, storeFailure, Handed.NONE,

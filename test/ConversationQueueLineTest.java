@@ -83,6 +83,11 @@ class ConversationQueueLineTest extends UnitTest {
         return new QueuedMessage(text, "telegram", "4242", requestAgent);
     }
 
+    /** A member's message in a Telegram chat; {@link #telegram} names no sender. */
+    private QueuedMessage telegramFrom(String text, String sender) {
+        return new QueuedMessage(text, "telegram", "4242", requestAgent, false, List.of(), null, false, sender);
+    }
+
     /** {@code first} takes the conversation on a flag the test holds; the rest queue behind it in order. */
     private AtomicBoolean busyWith(long convId, String first, String... queued) {
         var flag = new AtomicBoolean(false);
@@ -775,6 +780,30 @@ class ConversationQueueLineTest extends UnitTest {
         assertNotNull(started);
         assertEquals("D", started.message().text(), "Run now's front place outlived the restart");
         assertEquals(List.of("C"), line(convo.id));
+    }
+
+    @Test
+    void aRestartRestoresTheMessagesSentWhileTheirSendersReplyWentOutInTheOrderSent() {
+        var convo = seed("telegram");
+        used.add(convo.id);
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id, telegramFrom("asked", "u1"), null);
+        assertTrue(ConversationQueue.startRequestWrite(convo.id, generation));
+        ConversationQueue.endRequestWrite(convo.id, generation, true);
+        assertTrue(ConversationQueue.commitReplyIfOwner(convo.id, generation, null, () -> { }));
+        ConversationQueue.tryAcquire(convo.id, telegramFrom("X", "u2"));
+        for (var text : List.of("M1", "M2")) {
+            assertEquals(ConversationQueue.INTERRUPTING, ConversationQueue.tryAcquireOwnership(convo.id, "telegram",
+                    telegramFrom(text, "u1"), null, null, false, true));
+        }
+        assertEquals(List.of("X 2", "M1 0", "M2 1"), stored(convo.id));
+
+        ConversationQueue.forgetForTest(convo.id);
+        var restored = Tx.run(() -> ConversationQueue.restoreLine(rowsOf(convo.id)));
+        var started = ConversationQueue.tryAcquireRestoredLine(convo.id, "telegram", restored);
+
+        assertNotNull(started);
+        assertEquals("M1", started.message().text());
+        assertEquals(List.of("M2", "X"), line(convo.id));
     }
 
     @Test

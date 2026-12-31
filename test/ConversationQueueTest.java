@@ -394,6 +394,66 @@ class ConversationQueueTest extends TransactionalUnitTest {
         }
     }
 
+    /** {@code first}'s turn, its request and its reply saved: it keeps the conversation only to send that reply. */
+    private static void sendingItsSavedReply(long convId, QueuedMessage first) {
+        long generation = ConversationQueue.tryAcquireOwnership(convId, first, null);
+        assertTrue(ConversationQueue.startRequestWrite(convId, generation));
+        ConversationQueue.endRequestWrite(convId, generation, true);
+        assertTrue(ConversationQueue.commitReplyIfOwner(convId, generation, null, () -> { }));
+    }
+
+    /** {@code message} arrives where a new message stops the running reply to its own sender, whose turn runs. */
+    private static void arrivesOnItsSendersTurn(long convId, QueuedMessage message) {
+        assertEquals(ConversationQueue.INTERRUPTING,
+                ConversationQueue.tryAcquireOwnership(convId, "telegram", message, null, null, false, true));
+    }
+
+    @Test
+    void twoMessagesSentWhileTheirSendersSavedReplyIsStillGoingOutRunInTheOrderSent() {
+        long convId = committedConversation("telegram");
+        sendingItsSavedReply(convId, from("asked", "telegram", "u1", false));
+
+        arrivesOnItsSendersTurn(convId, from("M1", "telegram", "u1", false));
+        arrivesOnItsSendersTurn(convId, from("M2", "telegram", "u1", false));
+
+        assertEquals(List.of("M1", "M2"), texts(ConversationQueue.drain(convId)));
+        assertEquals(List.of(), ConversationQueue.drain(convId));
+    }
+
+    @Test
+    void theMessagesOfTheSenderBeingAnsweredGoAheadOfAnotherMembersInTheOrderSent() {
+        long convId = committedConversation("telegram");
+        sendingItsSavedReply(convId, from("asked", "telegram", "u1", false));
+        ConversationQueue.tryAcquire(convId, from("X", "telegram", "u2", false));
+
+        arrivesOnItsSendersTurn(convId, from("M1", "telegram", "u1", false));
+        arrivesOnItsSendersTurn(convId, from("M2", "telegram", "u1", false));
+
+        assertEquals(List.of("M1", "M2", "X"), texts(QueueSnapshots.waiting(convId)));
+        assertEquals(List.of("M1", "M2"), texts(ConversationQueue.drain(convId)));
+        assertEquals(List.of("X"), texts(ConversationQueue.drain(convId)));
+        assertEquals(List.of(), ConversationQueue.drain(convId));
+    }
+
+    @Test
+    void aPausedMessageAtTheFrontIsNoPartOfItsSendersRunSoTheirNewMessagesGoAheadOfIt() {
+        long convId = committedConversation("telegram");
+        try {
+            sendingItsSavedReply(convId, from("asked", "telegram", "u1", false));
+            ConversationQueue.tryAcquire(convId, from("held back", "telegram", "u1", false));
+            ConversationQueue.setAllPaused(convId, true);
+
+            arrivesOnItsSendersTurn(convId, from("M1", "telegram", "u1", false));
+            arrivesOnItsSendersTurn(convId, from("M2", "telegram", "u1", false));
+
+            assertEquals(List.of("M1", "M2", "held back"), texts(QueueSnapshots.waiting(convId)));
+            assertEquals(List.of("M1", "M2"), texts(ConversationQueue.drain(convId)));
+            assertEquals(List.of(), ConversationQueue.drain(convId), "the paused message stays held back");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
     @Test
     void aMessageArrivingWhileAReplyRunsNeverCancelsIt() {
         long convId = 5100L;
