@@ -11,7 +11,9 @@ import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.TaskExecutor;
 import services.TaskRunRegistry;
+import services.TaskSchedulingService;
 import services.Tx;
 
 import java.time.Instant;
@@ -95,6 +97,44 @@ class TaskRunCancelRaceTest extends FunctionalTest {
         assertStatus(400, canceling.get().get(10, TimeUnit.SECONDS));
         assertEquals("COMPLETED The report.", statusAndSummary());
         assertFalse(TaskRunRegistry.isCancelled(runId), "a refused cancel does not stop the fire");
+    }
+
+    /** JF-1805: closed before the task is brought back, the run would leave it RUNNING with nothing to close it. */
+    @Test
+    void aRunThatEndsWhileItsCanceledTaskIsBroughtBackWaitsAndThenClosesThatTask() throws Exception {
+        var closing = new AtomicReference<CompletableFuture<Task.Status>>();
+        Long taskId = Tx.run(() -> TaskRun.<TaskRun>findById(runId).task.id);
+        assertTrue(TaskRunRegistry.tryClaimTask(taskId), "as the fire holds it");
+        try {
+            Tx.run(() -> {
+                Task task = Task.findById(taskId);
+                task.status = Task.Status.CANCELLED;
+                task.save();
+            });
+            Tx.run(() -> {
+                Task task = Task.findById(taskId);
+                task.transitionTo(TaskSchedulingService.statusRevivedFromCancel(task));
+                assertEquals(Task.Status.RUNNING, task.status);
+                task.save();
+                closing.set(RaceFixture.fork(() -> {
+                    sink().onComplete("The report.");
+                    TaskExecutor.leaveRunning(taskId, Task.Status.ACTIVE);
+                    return Tx.run(() -> Task.<Task>findById(taskId).status);
+                }));
+                RaceFixture.awaitASessionWaitingOnThisTransaction();
+            });
+            assertEquals(Task.Status.ACTIVE, closing.get().get(10, TimeUnit.SECONDS));
+        } finally {
+            TaskRunRegistry.releaseTask(taskId);
+        }
+        assertEquals("COMPLETED The report.", statusAndSummary());
+    }
+
+    /** A stopped JVM leaves its run RUNNING until the boot sweep closes it, and nothing here would close the task. */
+    @Test
+    void aCanceledTaskWhoseRunNoFireHereHoldsGoesBackToWaiting() {
+        assertEquals(Task.Status.ACTIVE, Tx.run(() ->
+                TaskSchedulingService.statusRevivedFromCancel(TaskRun.<TaskRun>findById(runId).task)));
     }
 
     private Http.Response cancel() {

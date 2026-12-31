@@ -129,7 +129,7 @@ public class Task extends TimestampedModel {
             case LOST -> to == Status.RUNNING || to == Status.FAILED
                     || to == Status.ACTIVE || to == Status.PENDING;
             case FAILED -> to == Status.ACTIVE || to == Status.PENDING || to == Status.RUNNING;
-            case CANCELLED -> to == Status.ACTIVE || to == Status.PENDING;
+            case CANCELLED -> to == Status.ACTIVE || to == Status.PENDING || to == Status.RUNNING;
             case COMPLETED -> to == Status.ACTIVE || to == Status.PENDING || to == Status.RUNNING;
         };
     }

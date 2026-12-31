@@ -661,10 +661,7 @@ public class TaskTool implements ToolRegistry.Tool {
             }
             if (task.status == Task.Status.CANCELLED) {
                 // Revive — otherwise TaskExecutionHandler skips the fire body.
-                // Recurring tasks get ACTIVE; one-shot tasks get PENDING.
-                // JCLAW-733: genuine CANCELLED -> ACTIVE/PENDING transition, route
-                // through the guard (both edges are legal for an existing task).
-                task.transitionTo(Task.initialStatusFor(task.type));
+                task.transitionTo(TaskSchedulingService.statusRevivedFromCancel(task));
                 task.save();
                 revived++;
             } else if (task.status == Task.Status.LOST) {

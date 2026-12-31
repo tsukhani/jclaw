@@ -691,12 +691,13 @@ public class ApiTasksController extends Controller {
     /**
      * POST /api/tasks/{id}/reenable — re-arm a CANCELLED task's schedule
      * <em>without</em> an immediate fire. Revives status to the type's
-     * initial live state (recurring → ACTIVE, one-shot → PENDING), clears any
-     * stale paused flag, and registers a fresh scheduler row at the next
-     * natural fire ({@link services.TaskSchedulingService#register}): CRON
-     * resumes at its next cron occurrence, INTERVAL at the next interval
-     * boundary, a SCHEDULED one-shot at its original time (or immediately if
-     * that time has already passed).
+     * initial live state (recurring → ACTIVE, one-shot → PENDING), or to RUNNING
+     * while a run of it still works, clears any stale paused flag, and registers
+     * a fresh scheduler row at the next natural fire
+     * ({@link services.TaskSchedulingService#register}): CRON resumes at its next
+     * cron occurrence, INTERVAL at the next interval boundary, a SCHEDULED
+     * one-shot at its original time (or immediately if that time has already
+     * passed).
      *
      * <p>Distinct from {@link #run} (revives AND fires immediately) and
      * {@link #retry} (the FAILED/LOST "reset retryCount and rerun" path).
@@ -713,7 +714,7 @@ public class ApiTasksController extends Controller {
         if (task.status != Task.Status.CANCELLED) {
             badRequest();
         }
-        task.transitionTo(Task.initialStatusFor(task.type));
+        task.transitionTo(TaskSchedulingService.statusRevivedFromCancel(task));
         task.paused = false;
         task.save();
         TaskSchedulingService.register(task);
@@ -751,8 +752,8 @@ public class ApiTasksController extends Controller {
         boolean revivedFromCancel = task.status == Task.Status.CANCELLED;
         boolean wasLost = task.status == Task.Status.LOST;
         if (revivedFromCancel || wasLost) {
-            // Recurring tasks resume as ACTIVE, one-shot as PENDING.
-            task.transitionTo(wasLost ? TaskSchedulingService.statusRevivedFromLost(task) : Task.initialStatusFor(task.type));
+            task.transitionTo(wasLost ? TaskSchedulingService.statusRevivedFromLost(task)
+                    : TaskSchedulingService.statusRevivedFromCancel(task));
             task.save();
         }
 

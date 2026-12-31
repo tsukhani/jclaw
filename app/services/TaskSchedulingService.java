@@ -5,6 +5,7 @@ import com.github.kagkarlsson.scheduler.exceptions.TaskInstanceCurrentlyExecutin
 import com.github.kagkarlsson.scheduler.exceptions.TaskInstanceNotFoundException;
 import com.github.kagkarlsson.scheduler.task.TaskInstance;
 import com.github.kagkarlsson.scheduler.task.TaskInstanceId;
+import jakarta.persistence.LockModeType;
 import jobs.DbSchedulerBootstrapJob;
 import models.Task;
 import models.TaskRun;
@@ -16,6 +17,7 @@ import utils.AppClock;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -642,6 +644,26 @@ public final class TaskSchedulingService {
      */
     public static Task.Status statusRevivedFromLost(Task task) {
         return TaskRunRegistry.isTaskActive(task.id) ? Task.Status.RUNNING : Task.initialStatusFor(task.type);
+    }
+
+    /**
+     * The status a CANCELLED task returns to when it is run by hand or re-enabled: RUNNING while a run of it still works
+     * here, or that run would leave a one-shot PENDING as it ends, to be armed again as an orphan (JF-1805). A run that has
+     * ended closes nothing more, even while its fire delivers. The run is read under its row's lock, held until the caller
+     * commits, so one ending at this moment either has ended or waits, and then finds the task RUNNING.
+     */
+    public static Task.Status statusRevivedFromCancel(Task task) {
+        return TaskRunRegistry.isTaskActive(task.id) && aRunStillWorks(task.id)
+                ? Task.Status.RUNNING : Task.initialStatusFor(task.type);
+    }
+
+    private static boolean aRunStillWorks(Long taskId) {
+        List<TaskRun> running = TaskRun.find("task.id = ?1 AND status = ?2", taskId, TaskRun.Status.RUNNING).fetch();
+        for (var run : running) {
+            JPA.em().refresh(run, LockModeType.PESSIMISTIC_WRITE);
+            if (run.status == TaskRun.Status.RUNNING) return true;
+        }
+        return false;
     }
 
     /**

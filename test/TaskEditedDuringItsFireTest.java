@@ -38,6 +38,7 @@ import services.RestartCutOff;
 import services.TaskDeadExecutionHandler;
 import services.TaskExecutionHandler;
 import services.TaskExecutor;
+import services.TaskRunRegistry;
 import services.TaskSchedulingService;
 import services.TaskSchedulingServiceTestHooks;
 import services.TimezoneResolver;
@@ -72,6 +73,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>JF-1803: a one-shot whose run is canceled ends canceled, so that the orphan sweep does not arm it again, unless it
  * was given a new schedule or a run-now waits for that run to end.
  *
+ * <p>JF-1805: a task canceled and brought back while its run still works is closed by that run, not run again after it.
+ *
  * <p>{@link EventLogger#markShuttingDown} sets a process-global latch, which {@link EventLogger#clear} puts back.
  */
 class TaskEditedDuringItsFireTest extends FunctionalTest {
@@ -85,6 +88,9 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
 
     /** The two ways a task's schedule is edited. */
     private enum Door { API, TOOL }
+
+    /** The ways a canceled task is brought back. */
+    private enum Revival { RUN, REENABLE, RUN_BY_TOOL }
 
     /** How the model answers a fire: with text, with a 400, or with a 200 that holds no choices, which is retryable. */
     private enum Model { ANSWERS, REFUSES, SAYS_NOTHING }
@@ -346,6 +352,69 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
         assertEquals(0, BootConsistencyCheck.reArmOrphans(row.client()));
     }
 
+    @ParameterizedTest
+    @EnumSource(Revival.class)
+    void aOneShotCanceledAndBroughtBackDuringItsRunRunsOnlyThatOnce(Revival how) throws Exception {
+        var task = taskOn("now");
+
+        fireAndMeanwhile(task, () -> {
+            cancel();
+            bringBack(task, how);
+        });
+
+        assertEquals(List.of(TaskRun.Status.COMPLETED), runStatuses(task));
+        assertEquals(List.of(Task.Type.IMMEDIATE, Task.Status.COMPLETED), typeAndStatus(task));
+        assertEquals(0, BootConsistencyCheck.reArmOrphans(row.client()));
+        assertNull(row.fireAt);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Revival.class)
+    void aOneShotBroughtBackDuringItsRunEndsCanceledOnceThatRunIsCanceled(Revival how) throws Exception {
+        var task = taskOn("now");
+
+        fireAndMeanwhile(task, () -> {
+            cancel();
+            bringBack(task, how);
+            cancelRun(task);
+        });
+
+        assertEquals(List.of(TaskRun.Status.CANCELLED), runStatuses(task));
+        assertEquals(List.of(Task.Type.IMMEDIATE, Task.Status.CANCELLED), typeAndStatus(task));
+        assertEquals(0, BootConsistencyCheck.reArmOrphans(row.client()));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Revival.class)
+    void aRecurringTaskBroughtBackDuringItsRunWaitsForItsNextOccurrence(Revival how) throws Exception {
+        var task = taskOn(NINE_DAILY);
+
+        fireAndMeanwhile(task, () -> {
+            cancel();
+            bringBack(task, how);
+        });
+
+        assertEquals(List.of(TaskRun.Status.COMPLETED), runStatuses(task));
+        assertEquals(List.of(Task.Type.CRON, Task.Status.ACTIVE), typeAndStatus(task));
+        assertNextFire(TaskSchedulingService.nextOccurrence(stored(task)));
+    }
+
+    /** Nothing would close the task again: its run has ended, and only the delivery keeps the fire going. */
+    @Test
+    void aTaskBroughtBackWhileItsEndedRunIsStillDeliveringWaitsRatherThanStaysRunning() throws Exception {
+        var task = taskOn("now");
+        fireAndMeanwhile(task, this::cancel);
+        assertEquals(List.of(TaskRun.Status.COMPLETED), runStatuses(task));
+        assertTrue(TaskRunRegistry.tryClaimTask(task), "as a fire that is still delivering holds it");
+        try {
+            bringBack(task, Revival.REENABLE);
+        } finally {
+            TaskRunRegistry.releaseTask(task);
+        }
+
+        assertEquals(Task.Status.PENDING, stored(task).status);
+    }
+
     @Test
     void aTaskCanceledAfterTheEditStaysCanceledWhenItsFireEnds() throws Exception {
         var task = taskOn("now");
@@ -603,6 +672,16 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     private void cancel() {
         assertEquals("Task '" + NAME + "' canceled.", new TaskTool().execute("""
                 {"action":"cancelTask","name":"%s"}""".formatted(NAME), agent));
+    }
+
+    private void bringBack(Long taskId, Revival how) {
+        switch (how) {
+            case RUN -> assertIsOk(POST("/api/tasks/" + taskId + "/run", "application/json", ""));
+            case REENABLE -> assertIsOk(POST("/api/tasks/" + taskId + "/reenable", "application/json", ""));
+            case RUN_BY_TOOL -> assertEquals("Task '" + NAME + "' run-now triggered (revived 1 from CANCELLED).",
+                    new TaskTool().execute("""
+                            {"action":"runNow","name":"%s"}""".formatted(NAME), agent));
+        }
     }
 
     /** Cancels the task's run as the Stop button does. */
