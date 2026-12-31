@@ -8,14 +8,18 @@ import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.test.Fixtures;
 import services.AgentService;
 import services.AttachmentService;
 import services.ConfigService;
 import services.ConversationService;
+import services.EventLogger;
 import services.Tx;
 import utils.LlmErrorTemplates;
 
+import java.nio.file.Files;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -389,6 +393,102 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
                 "media-bearing seal must delete the live placeholder");
         assertTrue(server.countRequests("sendPhoto") >= 1,
                 "planner must dispatch a sendPhoto for the workspace image");
+    }
+
+    /** A turn whose text streamed into a placeholder before it ended as {@code finalResponse}. */
+    private void sealStreamed(String finalResponse) {
+        var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 9L, "private");
+        pokePending(sink, "preview text");
+        TelegramStreamingSinkTestHooks.flush(sink);
+        assertNotNull(TelegramStreamingSinkTestHooks.messageId(sink), "the reply streamed into a placeholder");
+        sink.seal(finalResponse);
+    }
+
+    private void assertUploadedOnce(String label) {
+        assertEquals(1, server.countRequests("deleteMessage"), "the placeholder goes: " + server.requests());
+        assertEquals(1, server.countRequests("sendDocument"), "the file is uploaded: " + server.requests());
+        var upload = server.requests().stream().filter(r -> r.method().equalsIgnoreCase("sendDocument")).findFirst().orElseThrow();
+        assertTrue(upload.body().contains("filename=\"" + label + "\""), upload.body());
+    }
+
+    private void assertEditedInPlace() {
+        assertEquals(1, server.countRequests("editMessageText"), "one edit in place: " + server.requests());
+        assertEquals(0, server.countRequests("deleteMessage"), "nothing deleted: " + server.requests());
+        assertEquals(0, server.countRequests("sendDocument"), "nothing uploaded: " + server.requests());
+    }
+
+    @Test
+    void aShortStreamedReplyUploadsAFileLinkedWithoutAngleBrackets() {
+        AgentService.writeWorkspaceFile(agent.name, "report-1809.csv", "a,b");
+
+        sealStreamed("Here it is: [report-1809.csv](report-1809.csv)");
+
+        assertUploadedOnce("report-1809.csv");
+    }
+
+    @Test
+    void aShortStreamedReplyUploadsAFileLinkedByItsServeUrl() {
+        AgentService.writeWorkspaceFile(agent.name, "report-1809.csv", "a,b");
+
+        sealStreamed("Here it is: [the report](/api/agents/" + agent.id + "/files/report-1809.csv)");
+
+        assertUploadedOnce("the report");
+    }
+
+    @Test
+    void aFileLinkedAfterAnOrdinaryLinkIsStillUploaded() {
+        AgentService.writeWorkspaceFile(agent.name, "report-1809.csv", "a,b");
+
+        sealStreamed("From [the site](https://example.com/a): [report-1809.csv](report-1809.csv)");
+
+        assertUploadedOnce("report-1809.csv");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "See [the site](https://example.com/report.csv).",
+            "Write to [them](mailto:someone@example.com).",
+            "Jump to [the top](#top).",
+            "It is in [the folder](.).",
+            "Here it is: [gone-1809.csv](gone-1809.csv)",
+            "Here it is: [outside](../../outside-1809.csv)"})
+    void aShortStreamedReplyWhosePlainLinksNameNoFileIsEditedInPlaceWithNoWarning(String finalResponse) {
+        var events = EventLogger.captureForTest(() -> sealStreamed(finalResponse));
+
+        assertEditedInPlace();
+        assertEquals(List.of(), events.stream().filter(e -> !"INFO".equals(e.level())).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "Write it as `[report-1809.csv](report-1809.csv)`.",
+            "Write it as:\n\n```\n[report-1809.csv](report-1809.csv)\n```"})
+    void aPlainLinkShownAsCodeUploadsNothing(String finalResponse) {
+        AgentService.writeWorkspaceFile(agent.name, "report-1809.csv", "a,b");
+
+        sealStreamed(finalResponse);
+
+        assertEditedInPlace();
+    }
+
+    @Test
+    void aFileLinkedUnderALabelInCodeIsStillUploaded() {
+        AgentService.writeWorkspaceFile(agent.name, "report-1809.csv", "a,b");
+
+        sealStreamed("Run `make` first, then open [`report-1809.csv`](report-1809.csv)");
+
+        assertEquals(1, server.countRequests("sendDocument"), "the file is uploaded: " + server.requests());
+    }
+
+    @Test
+    void aPlainLinkToASkillsCredentialsUploadsNothing() throws Exception {
+        var secret = AgentService.workspacePath(agent.name).resolve("skills/demo-1809/credentials/key.json");
+        Files.createDirectories(secret.getParent());
+        Files.writeString(secret, "{}");
+
+        sealStreamed("Here it is: [key](skills/demo-1809/credentials/key.json)");
+
+        assertEditedInPlace();
     }
 
     @Test

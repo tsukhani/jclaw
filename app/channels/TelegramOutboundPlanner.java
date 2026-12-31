@@ -13,6 +13,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Gatherers;
@@ -83,6 +84,9 @@ public final class TelegramOutboundPlanner {
     private static final Pattern LINK_PATTERN = Pattern.compile(
             "!?\\[([^\\]]+)\\]\\(<([^>]+)>\\)"
                     + "|!?\\[([^\\]]+)\\]\\(([^)\\s]+)\\)");
+
+    /** A code span, or a fenced block, which reads the same: text between two equal runs of backticks. */
+    private static final Pattern CODE = Pattern.compile("(?s)(`++)(.+?)\\1");
 
     /**
      * Matches JClaw's workspace-file serve URL as produced by the Playwright tool
@@ -324,9 +328,7 @@ public final class TelegramOutboundPlanner {
     private static @Nullable Integer processMatch(Matcher matcher, String markdown, String agentName,
                                          List<Segment> segments, int cursor,
                                          Set<String> seenFiles) {
-        // Either the angle-bracket branch or the plain-form branch fired;
-        // read from whichever captured.
-        String path = matcher.group(matcher.group(2) != null ? 2 : 4);
+        String path = linkTarget(matcher);
         String display = matcher.group(matcher.group(1) != null ? 1 : 3);
 
         String relative = extractWorkspaceRelative(path);
@@ -401,39 +403,62 @@ public final class TelegramOutboundPlanner {
     }
 
     /**
-     * Resolve {@code relativePath} against {@code agentName}'s workspace via
-     * {@link AgentService#acquireWorkspacePath} (which does lexical and canonical
-     * path-traversal validation). Returns {@code null} and logs at warn level on
-     * any reason the path can't be delivered — not found, rejected, or resolution
-     * threw. The caller falls back to emitting the original markdown text.
+     * Whether {@link #plan} would upload a file that {@code markdown} links outside code, where a link is only shown.
+     * Logs nothing, so a caller can ask about ordinary links too: a {@code mailto:} one reads as a workspace path here.
+     */
+    static boolean linksWorkspaceFile(String markdown, @Nullable String agentName) {
+        if (agentName == null) return false;
+        // A space, not nothing: a label that is all code must stay a label.
+        return LINK_PATTERN.matcher(CODE.matcher(markdown).replaceAll(" ")).results()
+                .map(link -> extractWorkspaceRelative(linkTarget(link)))
+                .anyMatch(relative -> relative != null && lookUp(agentName, relative).file() != null);
+    }
+
+    /** The path of a {@link #LINK_PATTERN} match, whichever of its two forms matched. */
+    private static String linkTarget(MatchResult link) {
+        return link.group(link.group(2) != null ? 2 : 4);
+    }
+
+    /**
+     * {@link #lookUp}'s file, or {@code null} with a warning that says why the path can't be delivered. The caller
+     * falls back to emitting the original markdown text.
      */
     private static @Nullable File resolveWorkspaceFile(String agentName, String relativePath) {
+        var found = lookUp(agentName, relativePath);
+        if (found.file() == null) EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE, found.refusal());
+        return found.file();
+    }
+
+    /** A linked path's file, or null and why it can't be delivered. */
+    private record Lookup(@Nullable File file, String refusal) {
+
+        static Lookup refused(String why) {
+            return new Lookup(null, why);
+        }
+    }
+
+    /**
+     * Resolve {@code relativePath} against {@code agentName}'s workspace via
+     * {@link AgentService#acquireWorkspacePath} (which does lexical and canonical path-traversal validation).
+     */
+    private static Lookup lookUp(String agentName, String relativePath) {
         try {
             var path = AgentService.acquireWorkspacePath(agentName, relativePath);
             if (WorkspacePathGuard.isInSkillCredentials(AgentService.workspacePath(agentName), path)) {
-                EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE,
+                return Lookup.refused(
                         "File delivery refused: %s holds a skill's credentials or saved state".formatted(relativePath));
-                return null;
             }
             var file = path.toFile();
             if (!file.exists() || !file.isFile()) {
-                EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE,
-                        "File delivery: workspace path does not exist: %s".formatted(relativePath));
-                return null;
+                return Lookup.refused("File delivery: workspace path does not exist: %s".formatted(relativePath));
             }
-            return file;
+            return new Lookup(file, "");
         } catch (WorkspaceFiles.WorkspaceRefusedException e) {
-            EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE,
-                    "File not delivered: %s: %s".formatted(relativePath, e.getMessage()));
-            return null;
+            return Lookup.refused("File not delivered: %s: %s".formatted(relativePath, e.getMessage()));
         } catch (SecurityException _) {
-            EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE,
-                    "File delivery rejected (path traversal): %s".formatted(relativePath));
-            return null;
+            return Lookup.refused("File delivery rejected (path traversal): %s".formatted(relativePath));
         } catch (Exception e) {
-            EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE,
-                    "File delivery resolution error for %s: %s".formatted(relativePath, e.getMessage()));
-            return null;
+            return Lookup.refused("File delivery resolution error for %s: %s".formatted(relativePath, e.getMessage()));
         }
     }
 

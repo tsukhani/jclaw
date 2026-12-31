@@ -531,7 +531,8 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
         boolean needsPlanner = messageId == null
                 || streamCapReached
                 || containsMediaOrFileRefs(finalResponse)
-                || finalResponse.length() > MAX_LIVE_STREAM_CHARS;
+                || finalResponse.length() > MAX_LIVE_STREAM_CHARS
+                || TelegramOutboundPlanner.linksWorkspaceFile(finalResponse, agentName());
 
         if (needsPlanner) {
             if (messageId != null) deletePlaceholderSafely();
