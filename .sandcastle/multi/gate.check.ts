@@ -203,6 +203,17 @@ test("a run that breaks off each time holds the story back too, since nothing sh
   assert.equal(await held(`${saves(xmlOf("ok failed", "mid skipped"))}; echo died again; exit 1`), `${may} ended with exit code 1\n${left}\ndied again`);
 });
 
+test("a test reported as skipped that its rerun does not name holds the story back", async () => {
+  const may = "tests may have broken off: it ended with exit code 1, and the rerun of the tests it left out does not name every one it reported as skipped";
+  // How Gradle reports a class whose process died before its first test.
+  const lost = xmlOf("old failed", "ok", "held skipped", "New skipped").replace('"Suite" name="New"', '"Gradle Test Run :test" name="New"');
+  const s = story({ run: reports("old failed", "ok", "gone", "held") }, { run: `${saves(lost)}; echo the process died; exit 1`, again: picks("old failed", "ok", "held skipped") });
+  assert.equal(await heldFor(s), `${may}\nLeft out: Gradle Test Run :test > New\nthe process died`);
+  assert.equal(s.ran().at(-1), "branch tests-again ok gone held New");
+  // The same for a test main runs.
+  assert.equal(await heldFor(story(ON_MAIN, { run: DIED("mid"), again: picks("old failed", "ok") })), `${may}\nLeft out: Suite > mid\nthe process died`);
+});
+
 test("tests the story removes or skips beside a failure main has too are only named", async () => {
   const s = story({ run: reports("old failed", "ok", "gone", "held") }, { run: reports("old failed", "ok", "held skipped", "new skipped"), again: picks("old failed", "ok", "held skipped", "new skipped") });
   assert.deepEqual(seen(await s.judge()), { ...nothing, onBaseToo: ["old"], deleted: ["gone"], skipped: ["held"] });

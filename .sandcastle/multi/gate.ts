@@ -94,13 +94,14 @@ const commandsOf = ({ limits: { commandMinutes } }: Settings, exec: Exec) => {
   };
 
   // What the branch's run of a test command shows beside its base's, or why it shows nothing. A run that names a failure
-  // ends with an error for that, which hides one that also broke off. So the tests it left out run again by name, and only
-  // a rerun that ends well without them shows that the story removed them.
+  // ends with an error for that, which hides one that also broke off. So the tests it left out run again by name, and
+  // only a rerun that ends well, runs none of them and names each one the run skipped shows that the story left them out.
   const judge = async (test: TestCommand, branch: Shown, base: Shown | undefined): Promise<Found | Broken> => {
     const found = compare(branch, base);
     const onBase = byName(base?.cases ?? []);
     // A test whose process died can be reported as skipped, and it can be one the story adds.
-    const leftOut = [...found.deleted, ...found.skipped, ...branch.cases.filter((c) => !ran(c) && !onBase.has(keyOf(c)))];
+    const skipped = [...found.skipped, ...branch.cases.filter((c) => !ran(c) && !onBase.has(keyOf(c)))];
+    const leftOut = [...found.deleted, ...skipped];
     if (!branch.error || found.fresh.length > 0 || leftOut.length === 0) return found;
 
     // Beside one that passed: a runner asked only for tests that are gone ends with an error for that.
@@ -110,17 +111,24 @@ const commandsOf = ({ limits: { commandMinutes } }: Settings, exec: Exec) => {
     const { cases, error } = typeof rerun === "string" ? { cases: [], error: rerun } : rerun;
     const [before, now] = [branch.cases, cases].map((list) => byName(list.filter(ran)));
     const times = (tests: Tests, c: Case) => tests.get(keyOf(c))?.length ?? 0;
-    const theyRun = leftOut.some((c) => times(now, c) > times(before, c));
-    if (!theyRun && !error) return found;
 
     const [ended, ...output] = branch.error.split("\n");
-    const [why, ...rest] = theyRun
-      ? [`broke off: it ${ended}, and tests it left out run when asked for by name`, ...output]
-      : `may have broken off: it ${ended}, and the rerun of the tests it left out ${error}`.split("\n");
-    // On a line of its own: the ticket comment quotes the first one, and a test's name can hold markup.
-    const names = [...new Set(leftOut.map(nameOf))];
-    const more = names.length > 20 ? ` and ${names.length - 20} more` : "";
-    return [why, `Left out: ${names.slice(0, 20).join(", ")}${more}`, ...rest].join("\n");
+    const broke = (why: string, tests: Case[], rest = output): Broken => {
+      const names = [...new Set(tests.map(nameOf))];
+      const more = names.length > 20 ? ` and ${names.length - 20} more` : "";
+      // On a line of its own: the ticket comment quotes the first one, and a test's name can hold markup.
+      return [why, `Left out: ${names.slice(0, 20).join(", ")}${more}`, ...rest].join("\n");
+    };
+    if (leftOut.some((c) => times(now, c) > times(before, c))) return broke(`broke off: it ${ended}, and tests it left out run when asked for by name`, leftOut);
+    const may = `may have broken off: it ${ended}, and the rerun of the tests it left out`;
+    if (error) {
+      const [why, ...rest] = error.split("\n");
+      return broke(`${may} ${why}`, leftOut, rest);
+    }
+    // Gradle reports a class whose process died before its first test under a name of its own, which no rerun can ask for.
+    const named = byName(cases);
+    const unnamed = skipped.filter((c) => !named.has(keyOf(c)));
+    return unnamed.length === 0 ? found : broke(`${may} does not name every one it reported as skipped`, unnamed);
   };
   return { run, show, judge };
 };
