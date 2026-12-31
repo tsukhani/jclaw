@@ -439,7 +439,7 @@ public final class ContextWindowManager {
         boolean pictures = picturesSent(modelInfo);
         int finalGroup = finalGroupStart(messages);
         for (int i = 1; i < finalGroup && (total + notice > trimTarget
-                || dropCount > 0 && MessageRole.TOOL.value.equals(messages.get(i).role())); i++) {
+                || MessageRole.TOOL.value.equals(messages.get(i).role())); i++) {
             total -= messageTokens(messages.get(i), pictures, providerName, modelId);
             dropCount++;
         }

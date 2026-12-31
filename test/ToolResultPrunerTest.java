@@ -13,6 +13,7 @@ import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
+import models.MessageRole;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ import services.ConversationService;
 import services.Tx;
 import services.compression.ContentHash;
 import tools.CcrRetrieveTool;
+import utils.GsonHolder;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -55,6 +57,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     void teardown() {
         ConfigService.delete(ToolResultPruner.EVERY_TURNS_KEY);
         ConfigService.delete(ToolResultPruner.USER_PREVIEW_PERCENT_KEY);
+        CompactionDefaults.reset();
         for (var key : List.of("baseUrl", "apiKey", "models")) ConfigService.delete("provider." + PREVIEW_PROVIDER + "." + key);
         ProviderRegistry.refresh();
     }
@@ -437,21 +440,27 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
 
     @Test
     void aHistoryCutAtItsCapStubsWhatAStepOfOneStubsInEveryRound() {
-        var conversation = historyOfTurns(9, 3);
-        conversation.add(ChatMessage.user("ask 10"));
-        // The newest 45 rows open on turn 4's second result, and the head slides on every later turn.
-        var window = new ArrayList<ChatMessage>(List.of(conversation.getFirst()));
-        window.addAll(conversation.subList(conversation.size() - 45, conversation.size()));
-        var expected = new ArrayList<>(List.of("t4c1", "t4c2"));
-        expected.addAll(resultsOf(5, 7, 3));
-        expected.addAll(List.of("t8c0", "t8c1"));
+        Agent agent = AgentService.create("prune-cut-agent", UNREGISTERED_PROVIDER, "any-model");
+        var conv = persistedTurnsThenAnAsk(agent, 9, 3);
+        var throughTurn8 = new ArrayList<>(resultsOf(5, 7, 3));
+        throughTurn8.addAll(List.of("t8c0", "t8c1"));
 
-        IntStream.rangeClosed(0, 3).forEach(round -> {
-            var perCall = ToolResultPruner.prune(window, 4_000, 12, 1, 45, null, null, true);
-            if (round == 0) assertEquals(expected, stubbedCallIds(perCall));
-            assertEquals(perCall, ToolResultPruner.prune(window, 4_000, 12, 5, 45, null, null, true), "round " + round);
-            addRounds(window, "r" + round, 1);
+        // The newest 45 of the 73 rows open on turn 4's second result, which goes with its cut-off call, and the newest
+        // 46 on that call; the head slides on every later turn.
+        IntStream.of(45, 46).forEach(cap -> {
+            var window = hydratedWithin(conv, cap);
+            var expected = new ArrayList<>(cap == 45 ? List.of("t4c2") : List.of("t4c1", "t4c2"));
+            expected.addAll(throughTurn8);
+
+            IntStream.rangeClosed(0, 3).forEach(round -> {
+                var perCall = prunedInStepsOf(1, window, agent, conv);
+                if (round == 0) assertEquals(expected, stubbedCallIds(perCall), "cap " + cap);
+                assertEquals(perCall, prunedInStepsOf(5, window, agent, conv), "cap " + cap + ", round " + round);
+                addRounds(window, "r" + round, 1);
+            });
         });
+        assertEquals(resultsOf(1, 5, 3), stubbedCallIds(prunedInStepsOf(5, hydratedWithin(conv, 74), agent, conv)),
+                "control: a cap one row over the 73 cuts nothing, so the step holds");
     }
 
     @Test
@@ -908,6 +917,32 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
 
     private static List<ChatMessage> hydrated(Conversation conv) {
         return Tx.run(() -> MessageHydrator.buildMessages("sys", conv).messages());
+    }
+
+    /** {@code conv} as a turn loads it when the row limit is {@code rows}. */
+    private static ArrayList<ChatMessage> hydratedWithin(Conversation conv, int rows) {
+        ConfigService.set(ConversationService.KEY_GLOBAL_MAX, String.valueOf(rows));
+        return new ArrayList<>(hydrated(conv));
+    }
+
+    private static List<ChatMessage> prunedInStepsOf(int everyTurns, List<ChatMessage> messages, Agent agent,
+                                                     Conversation conv) {
+        ConfigService.set(ToolResultPruner.EVERY_TURNS_KEY, String.valueOf(everyTurns));
+        return ToolResultPruner.prune(messages, agent, conv, true);
+    }
+
+    /** {@link #historyOfTurns} saved as a turn saves it, a row for each message, and the next turn's ask. */
+    private static Conversation persistedTurnsThenAnAsk(Agent agent, int turns, int rounds) {
+        var conv = ConversationService.create(agent, "web", "u-" + agent.name);
+        var history = historyOfTurns(turns, rounds);
+        history.add(ChatMessage.user("ask " + (turns + 1)));
+        for (var m : history.subList(1, history.size())) {
+            var calls = m.toolCalls() == null ? null : GsonHolder.GSON.toJson(m.toolCalls().getFirst());
+            ConversationService.appendMessage(conv, MessageRole.fromValue(m.role()), (String) m.content(), calls,
+                    m.toolCallId(), null);
+        }
+        JPA.em().flush();
+        return conv;
     }
 
     private static String retrieve(Conversation conv, Agent agent, String handle) {

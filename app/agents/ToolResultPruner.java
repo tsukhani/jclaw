@@ -93,9 +93,10 @@ public final class ToolResultPruner {
                                           int historyLimit, @Nullable Agent agent, @Nullable Conversation conversation,
                                           boolean retrievable) {
         int turn = turnUserIndex(messages);
-        // Position 0 is the system prompt, so the turn's ask at index n is the nth row loaded. A load that hit the
-        // cap slides its head every turn, so the cached history changes anyway and holding stubs back saves nothing.
-        int cutoff = everyTurns > 1 && turn < historyLimit
+        // Position 0 is the system prompt, so the turn's ask at index n is the nth row loaded, once the results left
+        // out because the cap cut their call off are counted too (JF-41). A load that hit the cap slides its head
+        // every turn, so the cached history changes anyway and holding stubs back saves nothing.
+        int cutoff = everyTurns > 1 && turn + MessageHydrator.cutOffResults(messages) < historyLimit
                 ? stepCutoff(messages, turn, protectRecent, everyTurns)
                 : Math.clamp((long) messages.size() - protectRecent, 0, lastUserIndex(messages));
         var skills = skillDecisions(messages, minChars);

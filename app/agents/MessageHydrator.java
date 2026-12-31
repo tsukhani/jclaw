@@ -1,5 +1,7 @@
 package agents;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.gson.Gson;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ToolCall;
@@ -51,7 +53,19 @@ public final class MessageHydrator {
 
     private static final Gson gson = GSON;
 
+    /** {@link #cutOffResults} of each list built without some, by the instance of its system prompt. */
+    private static final Cache<ChatMessage, Integer> CUT_OFF_RESULTS = Caffeine.newBuilder().weakKeys().build();
+
     private MessageHydrator() {}
+
+    /**
+     * How many rows the list {@code messages} began as left out for being results whose call the row limit cut off:
+     * {@link ToolResultPruner} counts messages to tell a load that reached the limit, and these count toward it.
+     */
+    static int cutOffResults(List<ChatMessage> messages) {
+        var leftOut = CUT_OFF_RESULTS.getIfPresent(messages.getFirst());
+        return leftOut == null ? 0 : leftOut;
+    }
 
     /**
      * Result of {@link #buildMessages}: the hydrated {@link ChatMessage} list
@@ -147,6 +161,7 @@ public final class MessageHydrator {
                 && !MessageRole.USER.value.equals(opening.orElseThrow().role)) {
             messages.add(ChatMessage.user(SessionCompactor.LEADING_USER_NOTE));
         }
+        int cutOffResults = 0;
         for (var msg : history) {
             if (untaken.contains(msg.id)) continue;
             var role = MessageRole.fromValue(msg.role);
@@ -164,7 +179,10 @@ public final class MessageHydrator {
             }
             // JF-41: the row limit can fall between a call and its result, and by their documented contracts providers
             // refuse a request holding a result whose call it does not.
-            if (role == MessageRole.TOOL && !toolNamesById.containsKey(sanitizeToolCallId(msg.toolResults))) continue;
+            if (role == MessageRole.TOOL && !toolNamesById.containsKey(sanitizeToolCallId(msg.toolResults))) {
+                cutOffResults++;
+                continue;
+            }
             if (role != MessageRole.TOOL) releaseHeld(messages, afterRound);
             messages.add(switch (role != null ? role : MessageRole.USER) {
                 case USER -> hydrateUserMessage(msg, messages.size(), audioBearers, imageBearers, videoBearers, access);
@@ -182,6 +200,7 @@ public final class MessageHydrator {
             });
         }
         releaseHeld(messages, afterRound);
+        if (cutOffResults > 0) CUT_OFF_RESULTS.put(messages.getFirst(), cutOffResults);
 
         return new Hydration(messages, audioBearers, imageBearers, videoBearers, CutOffSteps.note(history));
     }
