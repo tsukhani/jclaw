@@ -79,7 +79,7 @@ A **search index** line means that JClaw is rebuilding its search. Until it ends
 
 ## Repair the database {#repair}
 
-A repair saves everything that JClaw can still read. What it cannot read is lost. A restore loses everything after the backup.
+A repair saves what JClaw can still read. The rest is lost, with what belongs to it. A restore loses everything after the backup.
 
 1. Press **Back up now**, if the database still answers.
 2. Press **Repair**. JClaw stops, rebuilds the database and starts again.
@@ -87,7 +87,7 @@ A repair saves everything that JClaw can still read. What it cannot read is lost
 
 If the page does not open, run `jclaw repair` in a terminal.
 
-The damaged file stays in `data/` for another try. When you are sure that nothing is missing, press **Clean up repair files**. The button works only when the repair recovered everything and the database is healthy.
+The damaged file stays in `data/` for another try. When you are sure nothing is missing, press **Clean up repair files**. The button works only when the repair recovered everything and the database is healthy.
 
 ## Free disk space {#compaction}
 

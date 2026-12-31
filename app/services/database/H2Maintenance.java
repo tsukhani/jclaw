@@ -2,6 +2,7 @@ package services.database;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import org.h2.api.ErrorCode;
 import org.h2.mvstore.MVStore;
 import org.h2.tools.Backup;
 import org.h2.tools.Recover;
@@ -25,6 +26,7 @@ import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -44,6 +46,7 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -108,12 +111,18 @@ public final class H2Maintenance {
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
 
     // Recover writes the rows of "SCHEMA"."TABLE" into a positional staging table O_n(C0, C1, ...)
-    // and copies them across at the end.
+    // and copies them across at the end, naming the columns when the table has a generated one.
     private static final Pattern COPY_STATEMENT = Pattern.compile(
-            "(?is)^INSERT INTO (\"?)(\\w+)\\1\\.(\"?)(\\w+)\\3 SELECT \\* FROM (O_\\d+)$");
+            "(?is)^INSERT INTO (\"?)(\\w+)\\1\\.(\"?)(\\w+)\\3(?:\\([^)]*\\))? SELECT .+ FROM (O_\\d+)$");
     private static final Pattern CREATE_TABLE = Pattern.compile(
             "(?is)^CREATE (?:CACHED |MEMORY )?TABLE (?:IF NOT EXISTS )?(\"?)(\\w+)\\1\\.(\"?)(\\w+)\\3\\s*\\(");
     private static final Pattern STAGING_INSERT = Pattern.compile("(?is)^INSERT INTO (O_\\d+) VALUES");
+    // The keys come after the copies: the table, then the key's columns.
+    private static final Pattern UNIQUE_KEY = Pattern.compile(
+            "^(?:CREATE UNIQUE [\\w ]*+\"\\w+\"\\.\"\\w+\" ON|ALTER TABLE) (\"\\w+\"\\.\"\\w+\")[^(]*+\\(([^)]*+)\\)");
+    private static final Pattern FOREIGN_KEY = Pattern.compile("^ALTER TABLE (\"\\w+\"\\.\"\\w+\") ADD CONSTRAINT \"\\w+\"\\.\"\\w+\" "
+            + "FOREIGN KEY\\(([^)]*+)\\)(?: INDEX \"\\w+\"\\.\"\\w+\")? REFERENCES (\"\\w+\"\\.\"\\w+\")\\(([^)]*+)\\)");
+    private static final Pattern COLUMN_NAME = Pattern.compile("\"[^\"]+\"");
 
     private H2Maintenance() {}
 
@@ -143,10 +152,16 @@ public final class H2Maintenance {
     /**
      * @param expected the row count read from the damaged file before the repair, or null when
      *                 it would not open — then {@code staged} is the only yardstick there is
+     * @param staged   the rows Recover's script holds, those of NULLs it writes for rows it could not read included
      */
     public record TableResult(String name, @Nullable Long expected, long staged, long restored) {
         public boolean matches() {
             return expected != null ? restored == expected : staged == restored;
+        }
+
+        /** The script's rows the rebuilt table did not keep. */
+        public long refused() {
+            return Math.max(0, staged - restored);
         }
     }
 
@@ -163,7 +178,7 @@ public final class H2Maintenance {
      *                           empty in the script — Recover writes no marker for it — and this report
      *                           cannot see the loss
      * @param referenceError     why no reference was available, or null
-     * @param unrecoveredRows    staging rows that failed to insert — rows Recover surfaced but the rebuild refused
+     * @param unrecoveredRows    rows Recover surfaced but the rebuild refused, over all tables
      * @param scriptErrors       pages Recover marked unreadable; their rows never reached the script at all
      */
     public record Manifest(String stamp, boolean ok, String summary,
@@ -642,9 +657,9 @@ public final class H2Maintenance {
     /**
      * The 2026-09-09 recovery, made deterministic: Recover the damaged file to a script,
      * move the damaged file and its trace aside, rebuild a fresh file from the script in the
-     * app's mode, retry with an ordinal cast any ENUM table's copy that refuses Recover's ordinals, verify
-     * every table's count against what was staged, compact, and write the manifest. What it keeps carries {@code stamp},
-     * so no repair writes over an earlier one's files.
+     * app's mode, leave out the rows it refuses ({@link Rebuild}), verify every table's count against
+     * what was staged, compact, and write the manifest. What it keeps carries {@code stamp}, so no
+     * repair writes over an earlier one's files.
      *
      * <p>Nothing is moved until Recover has produced a script, so a file Recover cannot
      * read at all is left exactly where it was.
@@ -689,10 +704,10 @@ public final class H2Maintenance {
         }
         var scriptErrors = countMarkers(script);
         var tables = rebuild.tableResults();
-        var unrecovered = rebuild.unrecoveredRows();
+        var unrecovered = tables.stream().mapToLong(TableResult::refused).sum();
         var ok = !tables.isEmpty() && rebuild.failures.isEmpty() && scriptErrors == 0
                 && tables.stream().allMatch(TableResult::matches);
-        var manifest = new Manifest(stamp, ok, summarize(tables, unrecovered, scriptErrors, rebuild.failures, reference),
+        var manifest = new Manifest(stamp, ok, summarize(tables, unrecovered, scriptErrors, rebuild.failedStatements, reference),
                 damaged, damagedTrace, List.copyOf(files), tables,
                 reference.error() == null, reference.error(),
                 unrecovered, scriptErrors, List.copyOf(rebuild.failures), Files.size(dataFile));
@@ -726,7 +741,11 @@ public final class H2Maintenance {
         }
     }
 
-    /** The script-replay state: what was staged, what was copied, what the rebuild refused. */
+    /**
+     * The script-replay state: what was staged, what was copied, what the rebuild refused. A row the rebuilt database
+     * refuses costs that row, never its table or a key (JF-1814): a copy that fails runs again row by row, and a key the
+     * rows break is added once those rows are gone. Each refusal is a {@link Failure}, so the repair counts as incomplete.
+     */
     private static final class Rebuild {
         final Map<String, Long> reference;
         final Set<String> createdTables = new LinkedHashSet<>();
@@ -738,7 +757,8 @@ public final class H2Maintenance {
         final Map<String, String> tableByStaging = new HashMap<>();
         final Map<String, Long> restoredByTable = new LinkedHashMap<>();
         final List<Failure> failures = new ArrayList<>();
-        long failedStagingRows;
+        /** The failures that are a whole statement's, not rows'. */
+        int failedStatements;
 
         void execute(Connection connection, String statement) {
             if (statement.isEmpty()) {
@@ -749,21 +769,129 @@ public final class H2Maintenance {
                 createdTables.add(create.group(2) + "." + create.group(4));
             }
             var staging = STAGING_INSERT.matcher(statement);
-            var copy = COPY_STATEMENT.matcher(statement);
-            if (copy.matches()) {
-                tableByStaging.put(copy.group(5), copy.group(2) + "." + copy.group(4));
+            var stagesRow = staging.find();
+            if (stagesRow) {
+                stagedByStaging.merge(staging.group(1), 1L, Long::sum);
             }
+            // Recover adds foreign keys with NOCHECK, which lets a row stay that points to a lost one.
+            var checked = FOREIGN_KEY.matcher(statement).find() ? statement.replaceFirst(" NOCHECK$", "") : statement;
             try (var s = connection.createStatement()) {
-                s.execute(statement);
-                if (staging.find()) {
-                    stagedByStaging.merge(staging.group(1), 1L, Long::sum);
+                var copy = COPY_STATEMENT.matcher(statement);
+                if (copy.matches()) {
+                    tableByStaging.put(copy.group(5), copy.group(2) + "." + copy.group(4));
                 }
+                s.execute(checked);
             } catch (SQLException e) {
-                if (staging.find()) {
-                    failedStagingRows++;
+                if (stagesRow) {
+                    failures.add(new Failure(head(statement), firstLine(e.getMessage())));
+                } else if (!withoutRefusedRows(connection, checked, e)) {
+                    fail(statement, e);
                 }
-                failures.add(new Failure(head(statement), firstLine(e.getMessage())));
             }
+        }
+
+        private void fail(String statement, SQLException e) {
+            failedStatements++;
+            failures.add(new Failure(head(statement), firstLine(e.getMessage())));
+        }
+
+        /** Runs {@code statement} again without the rows it refused, and tells whether it then held. */
+        private boolean withoutRefusedRows(Connection connection, String statement, SQLException refusal) {
+            var copy = COPY_STATEMENT.matcher(statement);
+            var foreignKey = FOREIGN_KEY.matcher(statement);
+            var isForeignKey = foreignKey.find();
+            var uniqueKey = UNIQUE_KEY.matcher(statement);
+            try (var s = connection.createStatement()) {
+                if (copy.matches()) {
+                    var refused = copyRowByRow(connection, statement, copy.group(5));
+                    failures.add(new Failure(head(statement), rows(refused, copy.group(2) + "." + copy.group(4))
+                            + " refused: " + firstLine(refusal.getMessage())));
+                    return true;
+                }
+                if (isForeignKey && refusal.getErrorCode() == ErrorCode.REFERENTIAL_INTEGRITY_VIOLATED_PARENT_MISSING_1) {
+                    failures.add(new Failure(head(statement), settleOrphans(s, foreignKey, statement.contains(" ON DELETE SET NULL"))));
+                } else if (!isForeignKey && uniqueKey.find() && refusal.getErrorCode() == ErrorCode.DUPLICATE_KEY_1) {
+                    failures.add(new Failure(head(statement), deleteDuplicates(s, uniqueKey)));
+                } else {
+                    return false;
+                }
+                s.execute(statement);
+                return true;
+            } catch (SQLException _) {
+                return false;
+            }
+        }
+
+        /** Row by row took about 2 s for 500,000 rows; halving a refused range until it is one row took 3 s. */
+        private static long copyRowByRow(Connection connection, String copy, String staging) throws SQLException {
+            var refused = 0L;
+            try (var s = connection.createStatement();
+                 var rows = s.executeQuery("SELECT _ROWID_ FROM " + staging);
+                 var row = connection.prepareStatement(copy + " WHERE _ROWID_ = ?")) {
+                while (rows.next()) {
+                    row.setLong(1, rows.getLong(1));
+                    try {
+                        row.executeUpdate();
+                    } catch (SQLException _) {
+                        refused++;
+                    }
+                }
+            }
+            return refused;
+        }
+
+        /**
+         * Does to the rows whose parent is lost what deleting that parent would have done: SET NULL clears the link, and any
+         * other rule deletes the row. An orphan left in place can stop the app from loading the healthy rows listed with it.
+         */
+        private static String settleOrphans(Statement s, MatchResult foreignKey, boolean keepsRow) throws SQLException {
+            var table = foreignKey.group(1);
+            var columns = foreignKey.group(2);
+            var parent = foreignKey.group(3);
+            // Without the first condition a row that points to no parent counts as an orphan once the parent's table is empty.
+            var orphans = " WHERE " + areSet(columns) + " AND (" + columns + ") NOT IN (SELECT " + foreignKey.group(4)
+                    + " FROM " + parent + ")";
+            if (keepsRow) {
+                var kept = untilNoneMatch(s, "UPDATE " + table + " SET " + columns.replace(",", " = NULL,") + " = NULL" + orphans);
+                return rows(kept, table) + " kept without " + (kept == 1 ? "its" : "their") + " row of " + unquoted(parent) + ", which is lost";
+            }
+            var refused = untilNoneMatch(s, "DELETE FROM " + table + orphans);
+            return rows(refused, table) + (refused == 1 ? " and what belongs to it" : " and what belongs to them") + " refused: the row of "
+                    + unquoted(parent) + (refused == 1 ? " it belongs" : " they belong") + " to is lost";
+        }
+
+        /** Where a table refers to itself, as agents and conversations do, each row that goes can leave orphans of its own. */
+        private static long untilNoneMatch(Statement s, String change) throws SQLException {
+            var total = 0L;
+            int changed;
+            do {
+                changed = s.executeUpdate(change);
+                total += changed;
+            } while (changed > 0);
+            return total;
+        }
+
+        /** Keeps the first row of each key: Recover writes rows in key order, and a key cut short reads as a smaller one. */
+        private static String deleteDuplicates(Statement s, MatchResult uniqueKey) throws SQLException {
+            var table = uniqueKey.group(1);
+            // An index lists its columns with a sort order, which PARTITION BY refuses.
+            var key = COLUMN_NAME.matcher(uniqueKey.group(2)).results().map(MatchResult::group).collect(Collectors.joining(", "));
+            var refused = s.executeUpdate("DELETE FROM " + table + " WHERE _ROWID_ IN (SELECT R FROM (SELECT _ROWID_ R, "
+                    + "ROW_NUMBER() OVER (PARTITION BY " + key + " ORDER BY _ROWID_) N FROM " + table + " WHERE " + areSet(key)
+                    + ") WHERE N > 1)");
+            return rows(refused, table) + " refused: another row has the same " + unquoted(key);
+        }
+
+        private static String areSet(String columns) {
+            return COLUMN_NAME.matcher(columns).results().map(c -> c.group() + " IS NOT NULL").collect(Collectors.joining(" AND "));
+        }
+
+        private static String rows(long count, String table) {
+            return count + (count == 1 ? " row of " : " rows of ") + unquoted(table);
+        }
+
+        private static String unquoted(String name) {
+            return name.replace("\"", "");
         }
 
         void verifyCounts(Connection connection) {
@@ -777,7 +905,7 @@ public final class H2Maintenance {
                     restoredByTable.put(table, rs.next() ? rs.getLong(1) : 0L);
                 } catch (SQLException ex) {
                     restoredByTable.put(table, 0L);
-                    failures.add(new Failure(sql, firstLine(ex.getMessage())));
+                    fail(sql, ex);
                 }
             }
         }
@@ -798,10 +926,6 @@ public final class H2Maintenance {
             names.addAll(stagedByTable.keySet());
             return names.stream().map(name -> new TableResult(name, reference.get(name),
                     stagedByTable.getOrDefault(name, 0L), restoredByTable.getOrDefault(name, 0L))).toList();
-        }
-
-        long unrecoveredRows() {
-            return failedStagingRows;
         }
     }
 
@@ -974,7 +1098,7 @@ public final class H2Maintenance {
     }
 
     private static String summarize(List<TableResult> tables, long unrecovered, int scriptErrors,
-                                    List<Failure> failures, Reference reference) {
+                                    int failedStatements, Reference reference) {
         if (tables.isEmpty()) {
             return "nothing recovered — Recover found no readable tables"
                     + (scriptErrors > 0 ? " (" + scriptErrors + " unreadable page" + (scriptErrors == 1 ? "" : "s") + ")" : "");
@@ -992,14 +1116,13 @@ public final class H2Maintenance {
             sb.append("; no reference counts (").append(reference.error()).append(")");
         }
         if (unrecovered > 0) {
-            sb.append("; ").append(unrecovered).append(" row").append(unrecovered == 1 ? "" : "s").append(" could not be inserted");
+            sb.append("; ").append(unrecovered).append(" row").append(unrecovered == 1 ? "" : "s").append(" refused");
         }
         if (scriptErrors > 0) {
             sb.append("; ").append(scriptErrors).append(" unreadable page").append(scriptErrors == 1 ? "" : "s");
         }
-        var other = failures.size() - unrecovered;
-        if (other > 0) {
-            sb.append("; ").append(other).append(" statement").append(other == 1 ? "" : "s").append(" failed");
+        if (failedStatements > 0) {
+            sb.append("; ").append(failedStatements).append(" statement").append(failedStatements == 1 ? "" : "s").append(" failed");
         }
         return sb.toString();
     }
@@ -1287,7 +1410,7 @@ public final class H2Maintenance {
             Long expected = t.expected();
             long of = expected != null ? expected : t.staged();
             out.println("  " + (t.matches() ? "ok   " : "SHORT") + " " + t.name() + "  " + t.restored()
-                    + (t.matches() ? "" : " of " + of) + " rows");
+                    + (t.matches() ? "" : " of " + of) + " rows" + (t.refused() == 0 ? "" : ", " + t.refused() + " refused"));
         }
         if (!m.referenceAvailable()) {
             out.println("  no reference counts: " + m.referenceError()

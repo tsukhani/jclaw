@@ -419,6 +419,25 @@ describe('Settings → Database', () => {
     expect(c2.text()).toContain('Removed 2 files; 310.9 MB reclaimed')
   })
 
+  it('says how many rows of a short table the repair refused', async () => {
+    status = healthy({
+      repair: {
+        ...repairManifest,
+        ok: false,
+        tables: [
+          { name: 'PUBLIC.PROMPT', expected: 20, staged: 20, restored: 20 },
+          { name: 'PUBLIC.MESSAGE', expected: 2443, staged: 2441, restored: 2439 },
+        ],
+      },
+    })
+    const c = await mount()
+    const rows = c.findAll('[data-testid="db-repair-result"] tbody tr')
+    expect(rows.map(r => r.findAll('td').map(d => d.text()))).toEqual([
+      ['PUBLIC.PROMPT', '20', '20'],
+      ['PUBLIC.MESSAGE', '2439 (2 refused)', '2443'],
+    ])
+  })
+
   it('saves retention as an ordinary config write', async () => {
     const c = await mount()
     const keep = c.findAll('button').find(b => b.text() === 'keep 7')!

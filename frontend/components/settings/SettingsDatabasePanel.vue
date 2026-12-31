@@ -1073,7 +1073,7 @@ const lastOp = computed(() => {
                   {{ t.name }}
                 </td>
                 <td class="pr-4">
-                  {{ t.restored }}
+                  {{ t.restored }}{{ t.staged > t.restored ? ` (${t.staged - t.restored} refused)` : '' }}
                 </td>
                 <td class="pr-4">
                   {{ t.expected ?? t.staged }}

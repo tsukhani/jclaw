@@ -1000,7 +1000,8 @@ repair     The recovery procedure, run for you: H2's Recover tool reads the
            from the ordinals Recover writes), every table's count is checked
            against the damaged file and the script, the result is compacted,
            and data/repair-<stamp>.json records what was created. Rows on
-           pages that cannot be read are lost — back up first if you can.
+           pages that cannot be read are lost, and so are the rows that
+           belong to them — back up first if you can.
            Ends by offering to delete the intermediates; --clean accepts.
 compact    Rewrite data/jclaw.mv.db with its live data alone. Encrypting the
            stored credentials (JCLAW-1455) leaves their old plaintext in the
