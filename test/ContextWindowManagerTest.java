@@ -1,7 +1,9 @@
 import agents.CompactionGate;
 import agents.ContextWindowManager;
+import agents.MessageHydrator;
 import agents.PromptAnchor;
 import agents.UsageMetricsBuilder;
+import agents.VisionAudioAssembler;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
@@ -29,6 +31,7 @@ import utils.LlmErrorTemplates.Failure;
 import utils.LlmErrorTemplates.Remedy;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -517,6 +520,122 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
         assertEquals(messages.size(), out.size(), "truncation alone must fit the target");
         assertEquals("System prompt.", out.getFirst().content());
         assertEquals(List.of(), reported.frames());
+    }
+
+    // ─── the trim keeps a tool call and its results together (JF-41) ────────
+
+    @Test
+    void dropOldestNeverLeavesAToolResultAtTheHead() throws Exception {
+        // The heavy call puts the request over the 2,000-token target, so the token cut falls right after it.
+        var messages = List.of(ChatMessage.system("System prompt."), ChatMessage.user("Old question."),
+                heavyCalls("c1"), ChatMessage.toolResult("c1", "write", "ok"), ChatMessage.assistant("Old answer."),
+                ChatMessage.user("Current question?"));
+
+        var trimmed = trimmedOf(messages);
+
+        assertEquals(List.of("system", "assistant", "user"), rolesOf(trimmed.messages()));
+        assertEquals(3, trimmed.dropped());
+        assertEquals(List.of(ChatMessage.system("System prompt.\n\n" + trimNotice(3, false)), messages.get(4),
+                messages.get(5)), trimmed.messages());
+        assertEquals(List.of("{\"contextTrim\":{\"dropped\":3}}"), trimmed.frames());
+    }
+
+    @Test
+    void dropOldestTakesEveryResultOfADroppedCall() throws Exception {
+        var messages = List.of(ChatMessage.system("System prompt."), heavyCalls("c1", "c2"),
+                ChatMessage.toolResult("c1", "write", "ok"), ChatMessage.toolResult("c2", "write", "ok"),
+                ChatMessage.user("Current question?"));
+
+        var trimmed = trimmedOf(messages);
+
+        assertEquals(List.of("system", "user"), rolesOf(trimmed.messages()));
+        assertEquals(3, trimmed.dropped());
+    }
+
+    @Test
+    void dropOldestLeavesACompletePairAtTheHeadAsItIs() throws Exception {
+        var messages = List.of(ChatMessage.system("System prompt."), ChatMessage.user(HEAVY),
+                ChatMessage.assistant("", List.of(call("c1", "{}"))), ChatMessage.toolResult("c1", "write", "ok"),
+                ChatMessage.user("Current question?"));
+
+        var trimmed = trimmedOf(messages);
+
+        assertEquals(List.of("system", "assistant", "tool", "user"), rolesOf(trimmed.messages()));
+        assertEquals(1, trimmed.dropped());
+    }
+
+    @Test
+    void dropOldestKeepsALastToolResultWithItsCall() throws Exception {
+        var messages = List.of(ChatMessage.system("System prompt."), ChatMessage.user("Old question."),
+                heavyCalls("c1", "c2"), ChatMessage.toolResult("c1", "write", "ok"),
+                ChatMessage.toolResult("c2", "write", "ok"));
+
+        var trimmed = trimmedOf(messages);
+
+        assertEquals(List.of("system", "assistant", "tool", "tool"), rolesOf(trimmed.messages()));
+        assertEquals(1, trimmed.dropped());
+    }
+
+    @Test
+    void aMediaBearerBehindADroppedRoundAddressesItsOwnMessage() throws Exception {
+        var messages = List.of(ChatMessage.system("System prompt."), ChatMessage.user("Old picture."),
+                heavyCalls("c1"), ChatMessage.toolResult("c1", "write", "ok"), ChatMessage.user("New picture."),
+                ChatMessage.assistant("A cat."), ChatMessage.user("Current question?"));
+        var hydration = new MessageHydrator.Hydration(messages, List.of(),
+                List.of(new VisionAudioAssembler.ImageBearer(1, 11L, List.of(1L)),
+                        new VisionAudioAssembler.ImageBearer(4, 14L, List.of(4L))), List.of());
+
+        var trimmed = trim(hydration, agentUsing("model-1"), providerWith(4000, 8000));
+
+        assertEquals(List.of("system", "user", "assistant", "user"), rolesOf(trimmed.messages()));
+        assertEquals(List.of(new VisionAudioAssembler.ImageBearer(1, 14L, List.of(4L))), trimmed.imageBearers());
+        assertSame(messages.get(4), trimmed.messages().get(1));
+    }
+
+    /** More than the 2,000 tokens a 4,000-token window's trim aims at. */
+    private static final String HEAVY = "The quick brown fox jumps over the lazy dog. ".repeat(450);
+
+    /** One assistant message calling {@code write} once for each of {@code ids}, the first call's arguments heavy. */
+    private static ChatMessage heavyCalls(String... ids) {
+        return ChatMessage.assistant("", Arrays.stream(ids)
+                .map(id -> call(id, id.equals(ids[0]) ? "{\"text\":\"" + HEAVY + "\"}" : "{}")).toList());
+    }
+
+    private static ToolCall call(String id, String arguments) {
+        return new ToolCall(id, "function", new FunctionCall("write", arguments));
+    }
+
+    /** A trimmed list, how many oldest messages the trim says it dropped, and the frames it sent the chat. */
+    private record TrimmedList(List<ChatMessage> messages, int dropped, List<String> frames) {}
+
+    private static TrimmedList trimmedOf(List<ChatMessage> messages) throws Exception {
+        var m = ContextWindowManager.class.getDeclaredMethod("trim", List.class, Agent.class, Conversation.class,
+                LlmProvider.class, List.class, int.class);
+        m.setAccessible(true);
+        var trimmed = new ArrayList<Object>();
+        var reported = reported(() -> trimmed.add(m.invoke(null, messages, agentUsing("model-1"), null,
+                providerWith(4000, 8000), List.of(), 0)));
+        return new TrimmedList(component(trimmed.getFirst(), "messages"), component(trimmed.getFirst(), "droppedOldest"),
+                reported.frames());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T component(Object trimmed, String name) throws Exception {
+        var accessor = trimmed.getClass().getDeclaredMethod(name);
+        accessor.setAccessible(true);
+        return (T) accessor.invoke(trimmed);
+    }
+
+    private static MessageHydrator.Hydration trim(MessageHydrator.Hydration hydration, Agent agent,
+                                                  LlmProvider provider) throws Exception {
+        var m = ContextWindowManager.class.getDeclaredMethod("trimToContextWindow", MessageHydrator.Hydration.class,
+                Agent.class, Conversation.class, LlmProvider.class, List.class, int.class);
+        m.setAccessible(true);
+        return (MessageHydrator.Hydration) m.invoke(null, hydration, agent, null, provider, List.of(), 0);
+    }
+
+    private static List<String> rolesOf(List<ChatMessage> messages) {
+        return messages.stream().map(ChatMessage::role).toList();
     }
 
     @Test

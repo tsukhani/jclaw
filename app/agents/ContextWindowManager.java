@@ -324,8 +324,10 @@ public final class ContextWindowManager {
      * Drop the oldest non-system messages until the prompt's estimated
      * token count fits inside {@code contextWindow - RESERVED_OUTPUT_TOKENS}
      * (JCLAW-291). Always preserves the system message (index 0) and the
-     * latest message (last index) since those are required for any
-     * meaningful continuation; once any are dropped, the system message ends
+     * latest message (last index), with its call and the call's other results
+     * when it is a tool result, since those are required for any
+     * meaningful continuation; a dropped call takes its results with it, even
+     * past the target (JF-41). Once any are dropped, the system message ends
      * on {@link #trimNotice} and a bound {@link CompactionProgress#SINK} gets
      * the count. Returns the input list unchanged when the
      * model has no context window, neither listed nor reported
@@ -428,12 +430,16 @@ public final class ContextWindowManager {
         // forward from index 1 (first after system prompt) and accumulate
         // tokens to remove until we fit. Per-message tokens scaled by the
         // same safety multiplier so the running accumulator stays consistent
-        // with the budget check above.
+        // with the budget check above. Results left at the head go with the call
+        // dropped before them: by their documented contracts providers refuse a
+        // result whose call the request does not hold (JF-41).
         int total = estimatedTokens;
         int dropCount = 0;
         int notice = noticeTokens(messages, tools, providerName, modelId);
         boolean pictures = picturesSent(modelInfo);
-        for (int i = 1; i < messages.size() - 1 && total + notice > trimTarget; i++) {
+        int finalGroup = finalGroupStart(messages);
+        for (int i = 1; i < finalGroup && (total + notice > trimTarget
+                || dropCount > 0 && MessageRole.TOOL.value.equals(messages.get(i).role())); i++) {
             total -= messageTokens(messages.get(i), pictures, providerName, modelId);
             dropCount++;
         }

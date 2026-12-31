@@ -126,8 +126,8 @@ public final class MessageHydrator {
         // Recover it from the immediately-preceding ASSISTANT row's tool_calls
         // by registering id->name as we iterate; the loop is in chronological
         // order, so the assistant row containing the matching call is always
-        // visited before its TOOL row.
-        var toolNamesById = new HashMap<String, String>();
+        // visited before its TOOL row, unless the history window opens between the two.
+        var toolNamesById = new HashMap<@Nullable String, @Nullable String>();
 
         // JCLAW-1602: an announce reaches the model as its own reply, as the user saw it arrive. Saved from another
         // thread, it can sort inside a tool round, as can a background notice no turn took (JF-206), so each waits for
@@ -139,8 +139,10 @@ public final class MessageHydrator {
         var history = ConversationService.loadRecentMessages(conversation);
         var untaken = BackgroundCompletion.untaken(conversation.id);
         // A cut at a tool round leaves the floor's history opening on an assistant row (JF-236), behind any notice the
-        // compaction moved onto the floor and no turn has read yet (JF-732), which is left out below.
-        var opening = history.stream().filter(m -> !untaken.contains(m.id)).findFirst();
+        // compaction moved onto the floor and no turn has read yet (JF-732) and any result the window cut from its call,
+        // which are left out below.
+        var opening = history.stream()
+                .filter(m -> !untaken.contains(m.id) && !MessageRole.TOOL.value.equals(m.role)).findFirst();
         if (conversation.compactionSince != null && opening.isPresent()
                 && !MessageRole.USER.value.equals(opening.orElseThrow().role)) {
             messages.add(ChatMessage.user(SessionCompactor.LEADING_USER_NOTE));
@@ -160,6 +162,9 @@ public final class MessageHydrator {
                 afterRound.add(VisionAudioAssembler.userMessageFor(msg));
                 continue;
             }
+            // JF-41: the row limit can fall between a call and its result, and by their documented contracts providers
+            // refuse a request holding a result whose call it does not.
+            if (role == MessageRole.TOOL && !toolNamesById.containsKey(sanitizeToolCallId(msg.toolResults))) continue;
             if (role != MessageRole.TOOL) releaseHeld(messages, afterRound);
             messages.add(switch (role != null ? role : MessageRole.USER) {
                 case USER -> hydrateUserMessage(msg, messages.size(), audioBearers, imageBearers, videoBearers, access);
@@ -227,18 +232,18 @@ public final class MessageHydrator {
     /**
      * Build the ASSISTANT {@link ChatMessage}, registering each tool_call
      * id → function name pair into {@code toolNamesById} so the matching
-     * TOOL-row hydration can recover the function name (JCLAW-193).
+     * TOOL-row hydration can recover the function name (JCLAW-193). A call
+     * without an id or a name is registered too, since a TOOL row whose id
+     * is missing there is skipped.
      */
     private static ChatMessage hydrateAssistantMessage(Message msg,
-                                                       HashMap<String, String> toolNamesById) {
+                                                       HashMap<@Nullable String, @Nullable String> toolNamesById) {
         if (msg.toolCalls == null || msg.toolCalls.isBlank()) {
             return ChatMessage.assistant(msg.content != null ? msg.content : "");
         }
         var toolCalls = parseToolCalls(msg.toolCalls);
         for (var tc : toolCalls) {
-            if (tc.id() != null && tc.function() != null && tc.function().name() != null) {
-                toolNamesById.put(tc.id(), tc.function().name());
-            }
+            toolNamesById.put(tc.id(), tc.function() != null ? tc.function().name() : null);
         }
         return ChatMessage.assistant(msg.content, toolCalls);
     }

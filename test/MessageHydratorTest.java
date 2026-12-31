@@ -1,6 +1,7 @@
 import agents.MediaAccess;
 import agents.MessageHydrator;
 import agents.ToolRegistry;
+import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
 import models.Agent;
@@ -9,10 +10,12 @@ import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.ConfigService;
 import services.ConversationService;
 import services.SessionCompactor;
 import services.TaskRunReports;
@@ -31,9 +34,9 @@ import java.util.UUID;
  * <p>Pruning ACs from the JCLAW-309 ticket ("oldest non-pinned messages drop in order until the budget fits",
  * "Pinned system or first-user messages survive pruning") are deferred — those behaviors live in
  * {@link agents.ContextWindowManager#trimToContextWindow}, not in {@link MessageHydrator}.
- * {@code MessageHydrator} unconditionally hydrates every persisted row returned by
- * {@code ConversationService.loadRecentMessages} (which already caps at {@code chat.maxContextMessages}); the
- * window-aware drop-oldest pass runs in a separate component downstream.
+ * {@code MessageHydrator} hydrates the rows {@code ConversationService.loadRecentMessages} returns (which already
+ * caps at {@code chat.maxContextMessages}), less a tool result whose call that cap cut off; the window-aware
+ * drop-oldest pass runs in a separate component downstream.
  */
 class MessageHydratorTest extends TransactionalUnitTest {
 
@@ -47,6 +50,11 @@ class MessageHydratorTest extends TransactionalUnitTest {
         agent.modelProvider = "openrouter";
         agent.modelId = "test-model";
         agent.save();
+    }
+
+    @AfterEach
+    void restoreTheHistoryLimit() {
+        CompactionDefaults.reset();
     }
 
     // ─── Helpers ────────────────────────────────────────────────────────
@@ -462,6 +470,140 @@ class MessageHydratorTest extends TransactionalUnitTest {
         assertEquals(MessageRole.USER.value, messages.get(4).role());
         // Tool row's toolName must be the assistant row's function name.
         assertEquals("tool_a", messages.get(3).toolName());
+    }
+
+    // ─── buildMessages: a window that opens inside a tool round (JF-41) ──
+
+    @Test
+    void buildMessagesSkipsAToolResultWhoseCallFellOutsideTheWindow() {
+        var conv = twoRoundsThenAQuestion();
+
+        // The newest five rows open on call_1's result.
+        var messages = hydratedWithin(conv, 5).messages();
+
+        assertEquals(List.of("system", "assistant", "tool", "assistant", "user"), rolesOf(messages));
+        assertEquals("call_2", messages.get(1).toolCalls().getFirst().id());
+        assertEquals("call_2", messages.get(2).toolCallId());
+        assertEquals("tool_b", messages.get(2).toolName());
+        assertEquals("result_2", messages.get(2).content());
+    }
+
+    @Test
+    void buildMessagesKeepsEveryRowOfAWindowThatOpensOnACompletePairOrBetweenRounds() {
+        var conv = twoRoundsThenAQuestion();
+
+        var onAPair = hydratedWithin(conv, 6).messages();
+        assertEquals(List.of("system", "assistant", "tool", "assistant", "tool", "assistant", "user"), rolesOf(onAPair));
+        assertEquals("call_1", onAPair.get(2).toolCallId());
+        assertEquals("tool_a", onAPair.get(2).toolName());
+
+        assertEquals(List.of("system", "assistant", "tool", "assistant", "user"),
+                rolesOf(hydratedWithin(conv, 4).messages()), "the window opens on call_2's own row");
+    }
+
+    @Test
+    void buildMessagesSkipsACutOffResultBehindARowSavedInsideItsRound() {
+        var conv = ConversationService.create(agent, "telegram", "user1");
+        appendRound(conv, "call_1", "tool_a", () -> appendAnnounce(conv, "Subagent completed (subagent run): 42"));
+        ConversationService.appendMessage(conv, MessageRole.USER, "and now?", null, null, null);
+
+        var messages = hydratedWithin(conv, 3).messages();
+
+        assertEquals(List.of("system", "assistant", "user"), rolesOf(messages));
+        assertEquals("Subagent completed (subagent run): 42", messages.get(1).content());
+        assertNull(messages.get(1).toolCalls());
+    }
+
+    @Test
+    void buildMessagesPairsResultsOfRepeatedOrMissingCallIdsWithTheCallsInTheWindow() {
+        // Some engines number each reply's calls from the same id, and a native Ollama call can carry none.
+        for (var id : new String[]{"functions.web_search:0", "", null}) {
+            var conv = ConversationService.create(agent, "web", "user-" + id);
+            appendRound(conv, id, "tool_a", () -> { });
+            appendRound(conv, id, "tool_b", () -> { });
+
+            var messages = hydratedWithin(conv, 3).messages();
+
+            assertEquals(List.of("system", "assistant", "tool"), rolesOf(messages), "call id " + id);
+            assertEquals("tool_b", messages.get(2).toolName(), "call id " + id);
+        }
+    }
+
+    @Test
+    void aMediaBearerBehindASkippedResultAddressesItsOwnMessage() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        appendRound(conv, "call_1", "tool_a", () -> { });
+        var withImage = ConversationService.appendMessage(conv, MessageRole.USER, "look at this", null, null, null);
+        attachImage(withImage);
+        ConversationService.appendMessage(conv, MessageRole.ASSISTANT, "a cat", null, null, null);
+
+        var hydration = hydratedWithin(conv, 3);
+
+        assertEquals(List.of("system", "user", "assistant"), rolesOf(hydration.messages()));
+        assertEquals(1, hydration.imageBearers().size());
+        var bearer = hydration.imageBearers().getFirst();
+        assertEquals(withImage.id, bearer.msgId());
+        assertEquals(1, bearer.chatMessageIndex());
+        assertEquals("user", hydration.messages().get(bearer.chatMessageIndex()).role());
+    }
+
+    @Test
+    void theLeadingUserNoteFollowsTheRowTheRequestOpensOnOnceACutOffResultIsSkipped() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var first = ConversationService.appendMessage(conv, MessageRole.USER, "do the task", null, null, null);
+        appendRound(conv, "call_1", "tool_a", () -> { });
+        ConversationService.appendMessage(conv, MessageRole.USER, "go on", null, null, null);
+        appendRound(conv, "call_2", "tool_b", () -> { });
+        appendRound(conv, "call_3", "tool_c", () -> { });
+        conv.compactionSince = first.createdAt;
+        conv.save();
+
+        var beforeAUserRow = hydratedWithin(conv, 6).messages();
+        assertEquals(List.of("system", "user", "assistant", "tool", "assistant", "tool"), rolesOf(beforeAUserRow));
+        assertEquals("go on", beforeAUserRow.get(1).content());
+
+        var beforeAnAssistantRow = hydratedWithin(conv, 3).messages();
+        assertEquals(List.of("system", "user", "assistant", "tool"), rolesOf(beforeAnAssistantRow));
+        assertEquals(SessionCompactor.LEADING_USER_NOTE, beforeAnAssistantRow.get(1).content());
+        assertEquals("call_3", beforeAnAssistantRow.get(3).toolCallId());
+    }
+
+    /** Seven rows: a question, the rounds call_1 (tool_a) and call_2 (tool_b), the answer and the next question. */
+    private Conversation twoRoundsThenAQuestion() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        ConversationService.appendMessage(conv, MessageRole.USER, "do two things", null, null, null);
+        appendRound(conv, "call_1", "tool_a", () -> { });
+        ConversationService.appendMessage(conv, MessageRole.ASSISTANT, null, toolCallJson("call_2", "tool_b", "{}"), null,
+                null);
+        ConversationService.appendMessage(conv, MessageRole.TOOL, "result_2", null, "call_2", null);
+        ConversationService.appendMessage(conv, MessageRole.ASSISTANT, "all done", null, null, null);
+        ConversationService.appendMessage(conv, MessageRole.USER, "and now?", null, null, null);
+        return conv;
+    }
+
+    /** A call and its result, with what {@code between} saves from another thread sorted between the two. */
+    private static void appendRound(Conversation conv, String callId, String tool, Runnable between) {
+        ConversationService.appendMessage(conv, MessageRole.ASSISTANT, null, toolCallJson(callId, tool, "{}"), null, null);
+        between.run();
+        ConversationService.appendMessage(conv, MessageRole.TOOL, "ok", null, callId, null);
+    }
+
+    /** {@code conv} hydrated from its newest {@code rows} rows. */
+    private static MessageHydrator.Hydration hydratedWithin(Conversation conv, int rows) {
+        ConfigService.set(ConversationService.KEY_GLOBAL_MAX, String.valueOf(rows));
+        commitAndReopen();
+        return MessageHydrator.buildMessages("SP", Conversation.<Conversation>findById(conv.id));
+    }
+
+    private static List<String> rolesOf(List<ChatMessage> messages) {
+        return messages.stream().map(ChatMessage::role).toList();
+    }
+
+    private void attachImage(Message msg) {
+        var att = attachFile(msg, "cat.png");
+        att.mimeType = "image/png";
+        att.kind = MessageAttachment.KIND_IMAGE;
+        att.save();
     }
 
     @Test
