@@ -91,7 +91,9 @@ class PwgRasterEncoderTest extends UnitTest {
             }
 
             @Override
-            public void close() {}
+            public void close() {
+                // The pages are in memory, so nothing is open.
+            }
         };
     }
 
@@ -252,7 +254,9 @@ class PwgRasterEncoderTest extends UnitTest {
         }
 
         @Override
-        public void close() {}
+        public void close() {
+            // Each page is made when asked for, so nothing is open.
+        }
     }
 
     @Test

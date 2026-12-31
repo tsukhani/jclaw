@@ -172,7 +172,7 @@ public final class SecretsCa {
      */
     static SecretsCa ensureFiles() {
         synchronized (SecretsCa.class) {
-            return get().withFilesInPlace();
+            return withFilesInPlace(get());
         }
     }
 
@@ -180,31 +180,32 @@ public final class SecretsCa {
     public static void keepFilesFresh() {
         synchronized (SecretsCa.class) {
             var ca = instance;
-            if (ca != null) ca.withFilesInPlace();
+            if (ca != null) withFilesInPlace(ca);
         }
     }
 
     /**
-     * This authority, its files written again at the paths running commands hold, or, where its folder cannot be used any
-     * more, the one that takes its place with the same certificate and a new folder. Call it with the class's lock held.
+     * The authority {@code ca}, its files written again at the paths running commands hold, or, where its folder cannot be
+     * used any more, the one that takes its place with the same certificate and a new folder. Call it with the class's
+     * lock held.
      */
-    private SecretsCa withFilesInPlace() {
+    private static SecretsCa withFilesInPlace(SecretsCa ca) {
         String why;
         try {
-            if (folderIsOwn()) {
+            if (ca.folderIsOwn()) {
                 var now = FileTime.from(AppClock.now());
-                renew(caFile, caPem, now);
-                renew(bundleFile, bundlePem, now);
+                renew(ca.caFile, ca.caPem, now);
+                renew(ca.bundleFile, ca.bundlePem, now);
                 // Taken again: where the file system keeps no creation time, Java gives the folder's last change instead.
-                folderMark = Mark.of(folder);
-                return this;
+                ca.folderMark = Mark.of(ca.folder);
+                return ca;
             }
-            why = "something else now stands at " + folder;
+            why = "something else now stands at " + ca.folder;
         } catch (IOException e) {
-            why = folder + " can no longer be used (" + e + ")";
+            why = ca.folder + " can no longer be used (" + e + ")";
         }
         try {
-            var next = new SecretsCa(caKeys, caCert);
+            var next = new SecretsCa(ca.caKeys, ca.caCert);
             instance = next;
             EventLogger.warn(SkillSecrets.LOG_CATEGORY, "Secrets proxy: " + why
                     + ", so the certificate files of new commands are in " + next.folder);
