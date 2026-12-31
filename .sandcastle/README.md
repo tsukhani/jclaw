@@ -530,6 +530,7 @@ the message points to the repository list.
       "name": "tool",
       "checkout": "~/Programming/tool",
       "baseBranch": "develop",
+      "beforeMerge": "node bin/main-is-green.mjs",
       "afterMerge": "node bin/build.mjs",
       "landing": ["git switch develop", "bin/land {branch}"]
     }
@@ -540,7 +541,9 @@ the message points to the repository list.
 - `name` is what the repository's folders, network and story keys are called: lowercase letters, digits and dashes.
 - `checkout` is your clone of it. Its branches are read there, so what you have not committed is not seen.
 - `baseBranch` is `main` when left out.
-- `afterMerge`, optional, is a command that runs on your machine, in the checkout, after the factory merges a story.
+- `beforeMerge`, optional, is a command that runs on your machine, in the checkout, before the factory merges a story by
+  itself: only an exit code of 0 lets the merge go on.
+- `afterMerge`, optional, is a command that runs there after the factory merges a story.
 - `landing`, optional, holds the commands with which you merge a story yourself, for a repository that has its own way.
   The factory never runs them: each story's review comment gives them in place of a rebase and a merge, with the story's
   branch for `{branch}`. A command that holds `{message}` is given only for a GitHub issue, with the line that closes it.
@@ -554,6 +557,7 @@ JClaw's own entry, in the checkout the factory runs from:
 {
   "name": "jclaw",
   "checkout": "~/Programming/jclaw",
+  "beforeMerge": "node bin/main-build.mjs check",
   "afterMerge": "node bin/main-build.mjs landed",
   "landing": [
     "git worktree add .claude/worktrees/{branch} {branch}",
@@ -563,6 +567,9 @@ JClaw's own entry, in the checkout the factory runs from:
   ]
 }
 ```
+
+So the factory merges nothing into JClaw's `main` while Jenkins' last build of it is red. No gate of a story runs Sonar,
+and JF-1392 turned `main` red on one Sonar issue its gate could not see (2027-01-01).
 
 In JClaw's container about 60 of its 19,938 backend tests fail on `main` too (2027-01-01), so the gate does not judge a
 story by them. No sandbox starts there, which the tests of shell commands, coding runs and MCP servers need. And the
@@ -854,6 +861,9 @@ A story takes [the path described above](#a-storys-path), with these differences
   A new file it never added to git is not noticed, and what `setup` and the tests write in tracked files is dropped.
 - **A branch with a merge commit goes back to it, to be rebased**, and is never merged: the rebase before a merge leaves out
   such a commit, with every change made in it.
+- **A merge waits while `beforeMerge` says no**, or cannot be run. The factory asks it again at each poll, and once more
+  after a second gate, which can take longer than a build that turns red. The story's ticket says once what the command
+  printed; a GitHub issue, which can be public, only says that it waits. A story you land yourself is not held.
 - **A merge** goes to the base branch of your checkout, and pushes nothing. `afterMerge` runs after it, without holding up
   the loop. An exit code of 0 or 1 settles it, and with any other it runs again at the next poll, so a command that can
   never work must not end with another.

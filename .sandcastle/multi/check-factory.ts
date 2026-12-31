@@ -48,7 +48,7 @@ export const TESTS = `failure=
 echo "<testsuites><testsuite name='all'><testcase classname='all' name='works'>$failure</testcase></testsuite></testsuites>" > junit.xml
 [ -z "$failure" ]
 `;
-export type Listed = { name: string; checkout: string; baseBranch?: string; afterMerge?: string; landing?: string[] };
+export type Listed = { name: string; checkout: string; baseBranch?: string; beforeMerge?: string; afterMerge?: string; landing?: string[] };
 // Its stories are in the Jira project of its own name.
 export const repository = (name: string, over: Partial<Settings> = {}, listed: Partial<Listed> = {}): Listed => {
   const checkout = newRepo(name);

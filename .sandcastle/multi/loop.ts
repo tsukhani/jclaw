@@ -93,6 +93,8 @@ class Served {
   private readonly recovered = new Set<string>();
   // The merged stories whose ticket this process has told so.
   private readonly told = new Set<string>();
+  // The stories whose ticket it has told that the operator's check before a merge says no.
+  private readonly held = new Set<string>();
   // The operator's command for after a merge, as the list has it now, and what is still due to it.
   private command: string | undefined;
   private afterMerge: MainBuild | undefined;
@@ -416,6 +418,22 @@ class Served {
       return true;
     };
 
+    // The operator's check before a merge.
+    const mayMerge = async () => {
+      if (repository.beforeMerge === undefined) return;
+      const { code, said } = await askForBuild(checkout, repository.beforeMerge);
+      if (code === 0) return void this.held.delete(key);
+      const no = `The check that runs before a merge into ${baseBranch} does not pass`;
+      const why = said || `exit code ${code}`;
+      if (!this.held.has(key)) {
+        // The command can say anything, and others may read this ticket.
+        const comment = `${source.header}: waits to be merged\n${no}: ${source.others ? "what it said is in the factory's log" : why}\n\nThe factory asks it again at each poll, and merges the story once it passes.`;
+        // A ticket that cannot be told now is told at a later poll: its story waits, and is not handed back.
+        await source.comment(key, fitting(comment)).then(() => this.held.add(key), (error) => this.note(`held ${key}`, `could not tell ${key} that it waits: ${errorText(error)}`));
+      }
+      throw new MergeRefused(`${no}: ${why}`, false);
+    };
+
     // One that stopped between the merge and its bookkeeping.
     const earlier = landedAs(checkout, key, baseBranch);
     if (earlier && !gitIn(clone, "branch", "--list", branch)) {
@@ -434,6 +452,7 @@ class Served {
     try {
       const refusal = mergeRefusal(report, sensitiveFiles(clone, head, settings)) ?? mergesIn(repository, head);
       if (refusal) throw new MergeRefused(refusal, true);
+      await mayMerge();
       board.set(key, { state: "running", phase: "merge" }, { autoMerge: true });
       // It can hold a new file its tests left, and its branch goes with the merge.
       dropFolder(clone, branch);
@@ -448,7 +467,10 @@ class Served {
           await using box = await readyBox(this.factory.parts.openBox, repository, image, network, landing);
           const result = await gateOn(repository, box, landing);
           regate = result.summary;
-          return result.fresh.length === 0 ? undefined : failuresIn(result);
+          if (result.fresh.length > 0) return failuresIn(result);
+          // The gate can take longer than the check needs to turn.
+          await mayMerge();
+          return undefined;
         },
       });
     } catch (error) {

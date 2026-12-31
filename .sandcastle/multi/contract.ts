@@ -33,9 +33,9 @@ export type Settings = {
 };
 
 // repos.ts: an entry of the operator's repository list whose settings file passed. `checkout` is an absolute path,
-// `afterMerge` the one command that runs on the operator's machine, and `landing` the commands that they run there to
-// merge a story themselves.
-export type ListedRepository = { name: string; checkout: string; afterMerge?: string; landing?: string[]; settings: Settings };
+// `beforeMerge` and `afterMerge` the only commands that run on the operator's machine, and `landing` the commands that
+// they run there to merge a story themselves.
+export type ListedRepository = { name: string; checkout: string; beforeMerge?: string; afterMerge?: string; landing?: string[]; settings: Settings };
 export type RefusedRepository = { name: string; refused: string };
 
 // folders.ts: absolute paths of this repository's own. `board` is a file, `caches` the folder its containers share.

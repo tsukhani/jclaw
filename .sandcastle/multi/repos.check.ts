@@ -30,10 +30,10 @@ test("the list is in the factory's own folder", () => {
 });
 
 test("each repository is served with its settings, and a command for the operator's machine only where the list has one", () => {
-  assert.deepEqual(load({ name: "one", checkout: one }, { name: "two", checkout: two, baseBranch: "develop", afterMerge: "node bin/build.mjs" }), {
+  assert.deepEqual(load({ name: "one", checkout: one }, { name: "two", checkout: two, baseBranch: "develop", beforeMerge: "node bin/green.mjs", afterMerge: "node bin/build.mjs" }), {
     served: [
       { name: "one", checkout: one, settings: jira("ONE") },
-      { name: "two", checkout: two, afterMerge: "node bin/build.mjs", settings: { ...github("example/two"), baseBranch: "develop" } },
+      { name: "two", checkout: two, beforeMerge: "node bin/green.mjs", afterMerge: "node bin/build.mjs", settings: { ...github("example/two"), baseBranch: "develop" } },
     ],
     refused: [],
   });
@@ -51,13 +51,13 @@ test("a repository whose settings are refused is skipped, and those around it st
 });
 
 test("an entry that is wrong is refused by file, key and reason, and the others still run", () => {
-  const { served, refused } = load("one", { checkout: one }, { name: "one", checkout: one }, { name: "two", checkout: "two", branch: "develop" }, { name: "three", checkout: one, afterMerge: " " });
+  const { served, refused } = load("one", { checkout: one }, { name: "one", checkout: one }, { name: "two", checkout: "two", branch: "develop" }, { name: "three", checkout: one, beforeMerge: "", afterMerge: " " });
   assert.deepEqual(served.map((r) => r.name), ["one"]);
   assert.deepEqual(refused, [
     { name: "repositories[0]", refused: `${entry(0)} Invalid input: expected object, received string` },
     { name: "repositories[1]", refused: `${entry(1)} name is missing` },
     { name: "two", refused: `${entry(3)} checkout must be an absolute path, or one that starts with ~/; branch is not a key the list can hold` },
-    { name: "three", refused: `${entry(4)} afterMerge must be a command` },
+    { name: "three", refused: `${entry(4)} beforeMerge must be a command; afterMerge must be a command` },
   ]);
 });
 

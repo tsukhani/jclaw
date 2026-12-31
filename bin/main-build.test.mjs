@@ -275,6 +275,45 @@ test("credentialsIn leaves out a value the commit also removes from that file, a
   deepStrictEqual(credentialsIn(both), ["abc1234 a"], "the commit that brought it is still named");
 });
 
+test("check holds a merge while the last finished build is red, and has the commit past it built", async () => {
+  await inRepo(async ({ cwd, commit, held }) => {
+    const first = commit("feat: one");
+    const answers = async (builds, busy = false) => {
+      let got;
+      await withJenkins(jobs({ inQueue: busy, builds }), async ({ config, seen }) => {
+        const { code, lines } = await run(["check"], { configPath: config, cwd });
+        got = { code, lines, started: starts(seen).length, logs: seen.filter((url) => url.endsWith("/consoleText")).length };
+      });
+      return got;
+    };
+    const goes = { code: 0, lines: [], started: 0, logs: 0 };
+    deepStrictEqual(await answers([]), goes, "no build has a verdict");
+    deepStrictEqual(await answers([build(4, first, "SUCCESS"), build(3, first, "FAILURE")]), goes);
+    // The build under way may be the one that turns main green again, and its verdict is not there yet.
+    const red = (more = "") => `JClaw-main #4, Jenkins' build of main at ${short(first)}, is red${more}.`;
+    const builds = [build(5, first, null), build(4, first, "FAILURE", { actions: [{ failCount: 2 }] })];
+    deepStrictEqual(await answers(builds, true), { code: 1, lines: [red(": 2 failed tests")], started: 0, logs: 0 });
+    deepStrictEqual(await answers([build(4, first, "UNSTABLE")]), { code: 1, lines: [red()], started: 0, logs: 0 });
+    strictEqual(held(), "");
+
+    const fix = commit("fix: one");
+    deepStrictEqual(await answers([build(4, first, "FAILURE")], true), { code: 1, lines: [red()], started: 0, logs: 0 });
+    deepStrictEqual(await answers([build(4, first, "FAILURE")]), { code: 1, lines: [red()], started: 1, logs: 0 });
+    strictEqual(held(), `main-build/${fix}`);
+  });
+});
+
+test("check says a credential that keeps the next build from starting", async () => {
+  await inRepo(async ({ cwd, commit }) => {
+    const first = commit("feat: one");
+    const leaky = commit("feat: leaks", { "a.txt": `${GITHUB_TOKEN}\n` });
+    await withJenkins(jobs({ inQueue: false, builds: [build(4, first, "FAILURE")] }), async ({ config }) => {
+      const { code, lines } = await run(["check"], { configPath: config, cwd });
+      deepStrictEqual([code, lines.length, lines[1].split("\n")[1]], [1, 2, `  ${git(cwd, "rev-parse", "--short", leaky)} a.txt`]);
+    });
+  });
+});
+
 test("wait gives the verdict main's HEAD already has: 0 when green, 1 when red", async () => {
   await inRepo(async ({ cwd, commit }) => {
     const head = commit("feat: one");
@@ -335,9 +374,10 @@ test("without the job, a Jenkins or a known command, nothing is pushed and the e
     await withJenkins(without, async ({ config }) => {
       const missing = { code: 2, lines: ["Jenkins has no JClaw-main job: node bin/candidate-job.mjs --main --apply creates it"] };
       deepStrictEqual(await run(["landed"], { configPath: config, cwd }), missing);
+      deepStrictEqual(await run(["check"], { configPath: config, cwd }), missing);
       deepStrictEqual(await run(["wait"], { configPath: config, cwd, pollMs: 1 }), missing);
       for (const args of [[], ["start"], ["wait", "x"]]) {
-        deepStrictEqual(await run(args, { configPath: config, cwd }), { code: 2, lines: ["usage: main-build.mjs landed | wait"] });
+        deepStrictEqual(await run(args, { configPath: config, cwd }), { code: 2, lines: ["usage: main-build.mjs landed | check | wait"] });
       }
     });
     deepStrictEqual(await run(["landed"], { configPath: join(cwd, "none.json"), cwd }), { code: 2,

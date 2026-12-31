@@ -1,5 +1,5 @@
 // What becomes of a story labelled `afk-merge`: when it lands, what waits, and what is never merged.
-import "./check-home.ts";
+import { HOME } from "./check-home.ts";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -22,6 +22,8 @@ test("an afk-merge story lands on the checkout's base branch, is gated again whe
   const first = jira.add("QQ-1", { labels });
   await once(one);
   assert.equal(first.status, "Review");
+  // It has the label already.
+  assert.match(lastComment(first), /\nIt has \{\{afk-merge\}\}: the factory merges it, or says here why not\. Model: /);
   boxes.length = 0;
   await once(one);
   assert.equal(gitIn(qq.checkout, "log", "-1", "--format=%s by %cn %G?", "main").trim(), "Merge branch 'agent/qq-QQ-1' by Operator G");
@@ -39,6 +41,55 @@ test("an afk-merge story lands on the checkout's base branch, is gated again whe
   // The base branch has that failure too, so it is not the story's.
   assert.deepEqual([second.labels, boxes], [["afk", "afk-merge", "afk-merged"], ["factory/land-qq-QQ-2 opened", "factory/land-qq-QQ-2 closed"]]);
   assert.match(lastComment(second), /main had moved since the branch was built, so the gate ran again on the rebased branch: check passed; tests: 0 passed, no new failures, 1 that main has too\. Its branches/);
+});
+
+test("while the operator's check before a merge says no, nothing is merged and the ticket says why, once", async () => {
+  github.repositories.set("example/bg", []);
+  const bg = repository("bg", { tickets: [{ source: "jira", project: "BG" }, { source: "github", repository: "example/bg" }] }, { beforeMerge: "cat ../red && exit 1 || true" });
+  list(bg);
+  const red = path.join(bg.checkout, "../red");
+  const ticket = jira.add("BG-1", { labels });
+  const issue = github.add("example/bg", 2, { labels: labels.map((name) => ({ name, by: "operator" })) });
+  const one = factory(well, {}, { limit: 2 });
+  await once(one);
+  fs.writeFileSync(red, "build 4 is red\n");
+  const [before, said] = [mainOf(bg), [ticket, issue].map((t) => t.comments.length)];
+  boxes.length = 0;
+  // Jira does not take the word the first time, which holds the story all the same.
+  jira.refuses = (what) => what.startsWith("BG-1 comment: h3. AFK factory: waits");
+  await once(one);
+  jira.refuses = () => false;
+  assert.deepEqual([ticket.labels, stateOf("bg-BG-1"), ticket.comments.length], [WAITS, "review", said[0]]);
+  await once(one);
+  await once(one);
+  assert.deepEqual([mainOf(bg), boxes, ticket.labels, stateOf("bg-BG-1"), stateOf("bg-GH-2")], [before, [], WAITS, "review", "review"]);
+  assert.deepEqual([ticket, issue].map((t, i) => t.comments.length - said[i]), [1, 1]);
+  assert.equal(lastComment(ticket), "h3. AFK factory: waits to be merged\nThe check that runs before a merge into main does not pass: build 4 is red\n\nThe factory asks it again at each poll, and merges the story once it passes.");
+  // Anyone may read an issue, and the command can say anything.
+  assert.ok(issue.comments.at(-1)!.includes("does not pass: what it said is in the factory's log\n"), issue.comments.at(-1));
+
+  fs.rmSync(red);
+  await once(one);
+  await once(one);
+  assert.deepEqual([ticket.labels, stateOf("bg-BG-1"), stateOf("bg-GH-2")], [LANDED, "merged", "merged"]);
+});
+
+test("a merge whose second gate ends after the check has turned waits too, and leaves nothing behind", async () => {
+  const red = path.join(HOME, "bf-red");
+  const bf = repository("bf", { check: `[ ! -e moves.txt ] || touch ${red}` }, { beforeMerge: `[ ! -e ${red} ]` });
+  list(bf);
+  const ticket = jira.add("BF-1", { labels });
+  const one = factory();
+  await once(one);
+  commit(bf.checkout, "main", { "moves.txt": "1\n" });
+  const before = mainOf(bf);
+  boxes.length = 0;
+  await once(one);
+  assert.ok(fs.existsSync(red), "the gate ran");
+  assert.deepEqual([mainOf(bf), boxes.length, ticket.labels, stateOf("bf-BF-1")], [before, 2, WAITS, "review"]);
+  // It printed nothing.
+  assert.match(lastComment(ticket), /main does not pass: exit code 1\n/);
+  assert.equal(gitIn(fileOf("bf", "clone"), "branch", "--list", "factory/land-*"), "");
 });
 
 test("a story that changes what the next image is built from is never merged unread, though no sensitive path names it", async () => {

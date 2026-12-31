@@ -394,6 +394,7 @@ the server, a refusal, or a `JClaw` config of another shape.
 
 ```bash
 node bin/main-build.mjs landed   # ./jclaw.sh land runs it once main has moved, and the AFK factory after a merge of its own
+node bin/main-build.mjs check    # the AFK factory runs it before a merge of its own
 node bin/main-build.mjs wait     # /release-check runs it before it writes the notes
 ```
 
@@ -411,6 +412,10 @@ end, and exit as they would without it.
   verdict, while `JClaw`, `JClaw-candidate` or `JClaw-main` runs or is queued, since they share a lock and one Sonar
   project, or while a release is under way: `/release-check`'s worktree exists, or the newest `Release vX.Y.Z` commit
   on `main` has no tag yet. A build of `main` then could leave an issue open that closes the release's own gate.
+- `check` says whether the last finished build is red, by its number and its count of failed tests: the factory asks again
+  at every poll, so it does not read the build's log. While that build is red and HEAD has no verdict, it starts a build of
+  HEAD under `landed`'s conditions, since a fix that landed while Jenkins was busy would otherwise never turn `main` green
+  here. An issue only marked in Sonar leaves the last build red: rebuild it in Jenkins, or land something.
 - `wait` prints the verdict on HEAD, waiting up to an hour for its build and starting one when it has none. A build of
   an older commit is left to end first, at most about 7 minutes, rather than cancelled, since its verdict still counts.
 
@@ -430,8 +435,8 @@ by its commit, and is analysed as version `main`, so it never takes a release's 
 
 | Exit | Meaning |
 |---|---|
-| 0 | `landed` said what it did; for `wait`, HEAD's build is green |
-| 1 | For `wait`, HEAD's build is red; for either, a credential stopped the push |
+| 0 | `landed` said what it did; for `check`, the last finished build is green, or there is none; for `wait`, HEAD's build is green |
+| 1 | For `check`, the last finished build is red, and for `wait`, HEAD's; for `landed` and `wait`, a credential stopped the push |
 | 2 | Jenkins gave no verdict or could not be asked, git failed, or the argument is wrong; the reason goes to stderr |
 | 3 | `landed` started no build of HEAD, since Jenkins or a release is busy: the AFK factory asks again at its next poll |
 

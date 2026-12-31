@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as sandcastle from "@ai-hero/sandcastle";
-import { aboutOf, type Board } from "../board.ts";
+import { aboutOf, autoMerges, type Board } from "../board.ts";
 import { Brief, fileFindings, preExistingSection, type Filed } from "../brief.ts";
 import { leftoverChanges, restartEmptyBranch } from "../merge.ts";
 import { MAX_OVERLOADS, afterFailure, overloadReason, resetsOverloads, type Overloads } from "../overload.ts";
@@ -379,7 +379,9 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
       ]),
       `Local branch ${m.code(branch)} in the checkout of this comment's author, not pushed. It waits there until you land it. ${landing ? "In your checkout, run:" : "The rebase makes its commits yours:"}`,
       ...commands.map((command) => m.bullet(m.code(command))),
-      `${sensitive.length === 0 ? `Or label it ${picked.labels.includes("afk") || !pinned ? "" : `${m.code("afk")} and `}${m.code("afk-merge")}, and the factory merges it. ` : ""}Model: ${MODEL}.`,
+      `${sensitive.length > 0 ? "" : `${autoMerges(picked) && !pinned
+        ? `It has ${m.code("afk-merge")}: the factory merges it, or says here why not.`
+        : `Or label it ${picked.labels.includes("afk") || !pinned ? "" : `${m.code("afk")} and `}${m.code("afk-merge")}, and the factory merges it.`} `}Model: ${MODEL}.`,
       ...(mode.bmad && fs.existsSync(specFile(repository, key))
         ? [bmad ? `Built by BMAD ${bmad} because: ${mode.why}` : "Built by BMAD.", `Its spec, with what its own review found, is ${m.code(path.basename(specFile(repository, key)))} among the repository's logs.`]
         : [mode.bmad ? "Built plain." : `Built plain because: ${mode.why}`]),

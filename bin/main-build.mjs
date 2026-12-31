@@ -19,7 +19,7 @@ const POLL_MS = 20_000;
 const WAIT_MS = 60 * 60_000;
 const SHOWN = 10;
 const VERDICTS = new Set(["SUCCESS", "FAILURE", "UNSTABLE"]);
-const USAGE = "usage: main-build.mjs landed | wait";
+const USAGE = "usage: main-build.mjs landed | check | wait";
 
 /** Why no build was started or judged; `code` is the exit code `wait` gives it. */
 class Refusal extends Error {
@@ -244,6 +244,30 @@ async function landed(ctx) {
   return { code: 0, lines: [...lines, `Started Jenkins' build of main at ${head.slice(0, 12)}: the next landing prints its result.`] };
 }
 
+/**
+ * For the AFK factory before a merge of its own: whether main's last verdict is green. The factory asks again and again
+ * while it is red, so this leaves out what only the build's log, some 90,000 lines, would tell.
+ */
+async function check(ctx) {
+  const { builds, exists, busy } = await jenkinsState(ctx.jenkins);
+  if (!exists) throw new Refusal(missingJob);
+  const last = builds.find(finished);
+  if (!last || last.result === "SUCCESS") return { code: 0, lines: [] };
+  const failed = last.failedTests > 0 ? `: ${counted(last.failedTests, "failed test")}` : "";
+  const lines = [`${MAIN_JOB} #${last.number}, Jenkins' build of main at ${last.commit?.slice(0, 12)}, is red${failed}.`];
+  const head = git(ctx.cwd, "rev-parse", "refs/heads/main");
+  // A fix that landed while Jenkins was busy has no build, and without one main would stay red here.
+  if (last.commit !== head && !busy && !releaseUnderWay(ctx.cwd)) {
+    try {
+      await start(ctx, head);
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      lines.push(error.message);
+    }
+  }
+  return { code: 1, lines };
+}
+
 /** For /release-check: the verdict on main's HEAD, once its build, started here when it has none, has ended. */
 async function wait(ctx) {
   const head = git(ctx.cwd, "rev-parse", "refs/heads/main");
@@ -277,11 +301,11 @@ async function wait(ctx) {
 }
 
 /**
- * {@code landed} and {@code wait}: 0 with what they found, 1 when wait's build is red, 2 when Jenkins gave no verdict, 3
- * when landed left HEAD unbuilt, since Jenkins or a release is busy.
+ * {@code landed}, {@code check} and {@code wait}: 0 with what they found, 1 when the build check or wait judges is red, 2
+ * when Jenkins gave no verdict, 3 when landed left HEAD unbuilt, since Jenkins or a release is busy.
  */
 export async function run(args, { configPath, cwd, pollMs = POLL_MS }) {
-  const command = { landed, wait }[args[0]];
+  const command = { landed, check, wait }[args[0]];
   if (!command || args.length !== 1) return { code: 2, lines: [USAGE] };
   const jenkins = jenkinsAt(configPath);
   if (!jenkins) return { code: 2, lines: [`No build of main: no jenkins MCP server with an Authorization header in ${configPath}`] };

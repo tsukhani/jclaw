@@ -18,6 +18,7 @@ const Entry = z.strictObject({
   name: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, "must be up to 32 lowercase letters, digits and dashes, starting with a letter"),
   checkout: z.string().transform((p) => p.replace(/^~(?=\/)/, os.homedir())).refine(path.isAbsolute, "must be an absolute path, or one that starts with ~/"),
   baseBranch: z.string().min(1).default("main"),
+  beforeMerge: z.string().trim().min(1, "must be a command").optional(),
   afterMerge: z.string().trim().min(1, "must be a command").optional(),
   // The operator runs these: the factory only puts them in a story's comment.
   landing: z.array(z.string().trim().min(1, "must be a command")).refine((commands) => commands.some((c) => c.includes("{branch}")), { error: "must hold {branch}, where the story's branch goes", when: () => true }).optional(),
@@ -37,7 +38,7 @@ export const loadRepositories = (file = REPOSITORIES_FILE): { served: ListedRepo
       refused.push({ name: typeof name === "string" ? name : `repositories[${i}]`, refused: `${file}, repositories[${i}]: ${problems(entry.error, UNKNOWN_KEY)}` });
       return;
     }
-    const { name, checkout, baseBranch, afterMerge, landing } = entry.data;
+    const { name, checkout, baseBranch, beforeMerge, afterMerge, landing } = entry.data;
     try {
       if (served.some((r) => r.name === name)) throw new Error(`${file}, repositories[${i}]: name ${name} is already another repository's`);
       const settings = readSettings(checkout, baseBranch);
@@ -45,7 +46,7 @@ export const loadRepositories = (file = REPOSITORIES_FILE): { served: ListedRepo
       const named = ({ settings }: Pick<ListedRepository, "settings">) => sourcesOf(settings).map((t) => JSON.stringify(t).toLowerCase());
       const owner = served.find((r) => named(r).some((source) => named({ settings }).includes(source)));
       if (owner) throw new Error(`${SETTINGS_PATH} on ${baseBranch}: tickets names the ticket source of ${owner.name}`);
-      served.push({ name, checkout, ...(afterMerge ? { afterMerge } : {}), ...(landing ? { landing } : {}), settings });
+      served.push({ name, checkout, ...(beforeMerge ? { beforeMerge } : {}), ...(afterMerge ? { afterMerge } : {}), ...(landing ? { landing } : {}), settings });
     } catch (error) {
       refused.push({ name, refused: (error as Error).message });
     }
