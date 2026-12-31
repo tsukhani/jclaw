@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createBindMountSandboxProvider, type BindMountCreateOptions, type BindMountSandboxProvider, type BindMountSandboxProviderConfig } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
+import { filesOnly } from "./container-files.ts";
 import { CLONE, ENV_FILE, FACTORY_HOME, HERE, REPO_ROOT } from "./paths.ts";
 
 // Sandcastle and every docker call here inherit this: the local images are native, and a shell that exports another
@@ -274,7 +275,7 @@ export const factorySandbox = () => {
       // Docker names a container's host after its ID.
       const id = (await handle.exec("cat /etc/hostname")).stdout.trim();
       dockerCli("update", "--memory", SANDBOX_MEMORY, "--memory-swap", SANDBOX_MEMORY, "--pids-limit", SANDBOX_PIDS, id);
-      return handle;
+      return filesOnly(handle);
     },
   });
 };

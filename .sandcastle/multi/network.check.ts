@@ -6,11 +6,12 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, test } from "node:test";
-import type { BindMountSandboxProvider, BindMountSandboxProviderConfig } from "@ai-hero/sandcastle";
+import type { BindMountSandboxHandle, BindMountSandboxProvider, BindMountSandboxProviderConfig } from "@ai-hero/sandcastle";
 import type { Image, Network, Repository } from "./contract.ts";
 import { openRepository } from "./folders.ts";
 import { EGRESS_NETWORK, ensureNetwork, gatewayOf, networkOf, sandboxFor } from "./network.ts";
-import { ENV_FILE } from "../paths.ts";
+import { factorySandbox } from "../factory.ts";
+import { CLONE, ENV_FILE } from "../paths.ts";
 
 // It keeps each network and gateway as a file, whose text is what `docker inspect` prints of a gateway, and logs every
 // command but an inspect. A file `down` holds the error of a Docker that does not answer.
@@ -133,6 +134,17 @@ test("a Docker that does not answer is a reason, not an error", async () => {
 const image: Image = { name: "check:local", user: { uid: 1000, gid: 1000, home: "/home/node" }, env: { FROM_IMAGE: "yes", HTTPS_PROXY: "http://elsewhere:1" } };
 const network: Network = { name: networkOf("one"), env };
 type Creates = BindMountSandboxProvider & Pick<BindMountSandboxProviderConfig, "create">;
+// Sandcastle reads what comes out, and writes that back into the container.
+const copiesOnlyFiles = async (handle: BindMountSandboxHandle) => {
+  const out = path.join(HOME, "out");
+  await handle.copyFileOut("/file", out);
+  assert.equal(fs.readFileSync(out, "utf8"), "text\n");
+  fs.rmSync(out);
+  for (const other of ["/link", "/folder"]) {
+    await assert.rejects(handle.copyFileOut(other, out), { message: `${other} is not a file in the container` });
+    assert.deepEqual([fs.lstatSync(out, { throwIfNoEntry: false }), fs.existsSync("/etc/hosts")], [undefined, true]);
+  }
+};
 
 test("a container never runs as root", () => {
   assert.throws(() => sandboxFor(one, { ...image, user: { uid: 0, gid: 0, home: "/root" } }, network), { message: "check:local runs as root, which no container of one may" });
@@ -158,15 +170,16 @@ test("a container starts with the repository's limits, cache and network, and ma
   ].sort());
   assert.ok(run.endsWith(` --user 1000:1000 --network ${networkOf("one")} --cap-drop ALL --cpus 2 --memory 1536m --memory-swap 1536m --pids-limit 8192 --security-opt no-new-privileges check:local`), run);
 
-  // Sandcastle reads what comes out, and writes that back into the container.
-  const out = path.join(HOME, "out");
-  await handle.copyFileOut("/file", out);
-  assert.equal(fs.readFileSync(out, "utf8"), "text\n");
-  fs.rmSync(out);
-  for (const other of ["/link", "/folder"]) {
-    await assert.rejects(handle.copyFileOut(other, out), { message: `${other} is not a file in the container` });
-    assert.deepEqual([fs.lstatSync(out, { throwIfNoEntry: false }), fs.existsSync("/etc/hosts")], [undefined, true]);
-  }
+  await copiesOnlyFiles(handle);
+  await handle.close();
+});
+
+test("today's factory takes no link out of a container either", async () => {
+  const [git, worktreePath] = [path.join(CLONE, ".git"), path.join(CLONE, ".sandcastle/worktrees/agent-JF-1")];
+  for (const dir of [worktreePath, path.join(HOME, "gradle-seed")]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(worktreePath, ".git"), `gitdir: ${git}/worktrees/agent-JF-1\n`);
+  const handle = await (factorySandbox() as Creates).create({ worktreePath, hostRepoPath: CLONE, mounts: [{ hostPath: git, sandboxPath: git }], env: {} });
+  await copiesOnlyFiles(handle);
   await handle.close();
 });
 

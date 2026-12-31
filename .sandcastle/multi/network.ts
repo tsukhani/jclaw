@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { createBindMountSandboxProvider, type BindMountCreateOptions, type BindMountSandboxProvider, type BindMountSandboxProviderConfig } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
+import { filesOnly } from "../container-files.ts";
 import { ENV_FILE, FACTORY_HOME } from "../paths.ts";
 import type { EnsureNetwork, Repository, SandboxFor } from "./contract.ts";
 import { reasonOf } from "./folders.ts";
@@ -141,18 +142,10 @@ export const sandboxFor: SandboxFor = ({ name, folders, settings: { limits } }, 
       // Sandcastle adds what .sandcastle/.env on the base branch names, with this process's value where it has none.
       const handle = await inner.create({ ...options, env: inner.env, mounts: lockGit(folders.clone, options) });
       return {
-        ...handle,
+        ...filesOnly(handle),
         // docker() sets HOME to /home/agent, whoever the image's user is.
         sandboxHomedir: home,
         exec: (command, opts) => handle.exec(`export HOME='${home}'\n${command}`, opts),
-        // docker cp copies a link as one, and Sandcastle would read the file it names on this machine and write that into
-        // the container.
-        copyFileOut: async (from, to) => {
-          await handle.copyFileOut(from, to);
-          if (fs.lstatSync(to).isFile()) return;
-          fs.rmSync(to, { recursive: true });
-          throw new Error(`${from} is not a file in the container`);
-        },
       };
     },
   });
