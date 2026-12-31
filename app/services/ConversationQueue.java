@@ -646,8 +646,10 @@ public class ConversationQueue {
      * {@link #tryAcquireOwnership(Long, String, QueuedMessage, AtomicBoolean, Predicate, boolean)} that, given
      * {@code ownTurnInterrupts}, also lets a message stop a running turn that answers its own sender (JF-1399): it goes
      * to the front of the line, behind any of its sender's already there, and stops that turn as its sender's
-     * {@code /stop} would, the reply left as it stood and the stop's notice sent, so it runs next. A message from anyone
-     * else, or one with no sender, waits as before, so in a group no member cuts off another's reply.
+     * {@code /stop} would, but with the reply taken back and no notice sent, so it runs next. While that turn has yet to
+     * save its request, it stops nothing and runs once the turn ends: a stop would lose the sender's earlier message, as
+     * a person's {@code /stop} means to and a new message does not (JF-1791). A message from anyone else, or one with no
+     * sender, waits as before, so in a group no member cuts off another's reply.
      *
      * @param ownTurnInterrupts {@code ConversationService.newMessageInterrupts} for the conversation
      * @return as the overload returns, {@link #INTERRUPTING} for a message put at the front
@@ -692,7 +694,9 @@ public class ConversationQueue {
                 if (ownTurn) state.addAheadOfOthers(joined);
                 else state.pending.addFirst(joined);
                 // A stop's notice or owed marker holds it with no turn behind it: the message runs next with nothing stopped.
-                @Nullable Long stopped = state.ownerCancel != null ? state.ownerTurn : null;
+                // So does an own message on a turn yet to save its request, which a stop would drop with no row (JF-1791).
+                boolean stops = state.ownerCancel != null && !(ownTurn && state.ownerRequestPending);
+                @Nullable Long stopped = stops ? state.ownerTurn : null;
                 return new Acquisition(NOT_ACQUIRED, storeFailure, Handed.NONE,
                         new Interrupt(state, takeLine(state), stopped, ownTurn));
             }
@@ -785,7 +789,7 @@ public class ConversationQueue {
                                @Nullable Interrupt interrupt) {}
 
     /**
-     * A message put at the front: the line to store, the turn to stop, null when none runs, and whether it stops that
+     * A message put at the front: the line to store, the turn to stop, null when it stops none, and whether it stops that
      * turn as its own sender's ({@code ownTurnInterrupts}) rather than as Always interrupt.
      */
     private record Interrupt(QueueState state, @Nullable LineStore line, @Nullable Long stopped, boolean ownTurn) {}

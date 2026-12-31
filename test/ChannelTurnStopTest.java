@@ -2824,6 +2824,165 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("status is typing...", "start " + REPLY, "end stream", "status "), slack.of("answer"));
     }
 
+    // --- an interrupting message whose own request is not saved yet (JF-1791) ---
+
+    @Test
+    void aMessageSentBeforeItsSendersInterruptingOneIsSavedLeavesThatOneToBeAnsweredAndRunsNext() throws Exception {
+        var convo = seedConversation("telegram");
+        var release = new CountDownLatch(1);
+        var saving = new CountDownLatch(1);
+        var save = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        rest = numberedReplies();
+        var turn = new RecordingSink();
+        var next = new RecordingSink();
+        var nextAnswer = new RecordingSink();
+        var third = new RecordingSink();
+        var thirdAnswer = new RecordingSink();
+        Runnable unobserve = null;
+        try {
+            streamInGroup(convo, ASK, turn, "4242", true);
+            turn.awaitEvent("update Hel");
+            unobserve = holdRequestSaves(convo, saving, save);
+            streamInGroup(convo, NEXT, next, nextAnswer, "4242", true);
+            assertTrue(saving.await(30, TimeUnit.SECONDS), "test precondition: the first message's turn is about to save it");
+
+            streamInGroup(convo, THIRD, third, thirdAnswer, "4242", true);
+            third.awaitEnd();
+        } finally {
+            save.countDown();
+            release.countDown();
+            if (unobserve != null) unobserve.run();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
+                "assistant Reply 1", "user " + THIRD, "assistant Reply 2"), rows(convo.id));
+        assertEquals(List.of("seal "), third.events(), "it runs next, so it is never told it was queued");
+        nextAnswer.awaitEnd();
+        thirdAnswer.awaitEnd();
+        assertEquals(List.of("update Reply 1", "seal Reply 1"), nextAnswer.events());
+        assertEquals(List.of("update Reply 2", "seal Reply 2"), thirdAnswer.events());
+    }
+
+    @Test
+    void aMessageSentBeforeItsSendersWaitingOnesAreSavedTogetherLeavesBothToBeAnsweredAndRunsNext() throws Exception {
+        var convo = seedConversation("telegram", provider, GROUP);
+        var release = new CountDownLatch(1);
+        var saving = new CountDownLatch(1);
+        var save = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        rest = numberedReplies();
+        var later = "And the tides?";
+        var turn = new RecordingSink();
+        var batchAnswer = new RecordingSink();
+        var last = new RecordingSink();
+        var lastAnswer = new RecordingSink();
+        Runnable unobserve = null;
+        try {
+            streamInGroup(convo, ASK, turn, "7", false);
+            turn.awaitEvent("update Hel");
+            streamInGroup(convo, NEXT, new RecordingSink(), "42", false);
+            streamInGroup(convo, THIRD, new RecordingSink(), batchAnswer, "42", false);
+            unobserve = holdRequestSaves(convo, saving, save);
+            release.countDown();
+            assertTrue(saving.await(30, TimeUnit.SECONDS), "test precondition: the batch's turn is about to save it");
+
+            streamInGroup(convo, later, last, lastAnswer, "42", false);
+            last.awaitEnd();
+        } finally {
+            save.countDown();
+            release.countDown();
+            if (unobserve != null) unobserve.run();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("user " + ASK, "assistant Hello", "user " + batchOf(NEXT, THIRD), "assistant Reply 1",
+                "user " + later, "assistant Reply 2"), rows(convo.id));
+        batchAnswer.awaitEnd();
+        lastAnswer.awaitEnd();
+        assertEquals(List.of("update Reply 1", "seal Reply 1"), batchAnswer.events());
+        assertEquals(List.of("update Reply 2", "seal Reply 2"), lastAnswer.events());
+    }
+
+    @Test
+    void onceTheInterruptingMessageIsSavedAThirdOneStopsItsReplyAndRunsBehindTheSecond() throws Exception {
+        var convo = seedConversation("telegram");
+        var release = new CountDownLatch(1);
+        var saving = new CountDownLatch(1);
+        var save = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var laterCalls = new AtomicInteger();
+        rest = exchange -> {
+            if (laterCalls.getAndIncrement() == 0) heldAfterFirstToken(release).respond(exchange);
+            else LlmReplyFixture.send(exchange, FINAL_REPLY);
+        };
+        var last = "And the tides?";
+        var turn = new RecordingSink();
+        var next = new RecordingSink();
+        var nextAnswer = new RecordingSink();
+        var third = new RecordingSink();
+        var lastAnswer = new RecordingSink();
+        Runnable unobserve = null;
+        try {
+            streamInGroup(convo, ASK, turn, "4242", true);
+            turn.awaitEvent("update Hel");
+            unobserve = holdRequestSaves(convo, saving, save);
+            streamInGroup(convo, NEXT, next, nextAnswer, "4242", true);
+            assertTrue(saving.await(30, TimeUnit.SECONDS), "test precondition: the first message's turn is about to save it");
+            streamInGroup(convo, THIRD, third, "4242", true);
+            third.awaitEnd();
+            save.countDown();
+            nextAnswer.awaitEvent("update Hel");
+
+            streamInGroup(convo, last, new RecordingSink(), lastAnswer, "4242", true);
+            nextAnswer.awaitEnd();
+        } finally {
+            save.countDown();
+            release.countDown();
+            if (unobserve != null) unobserve.run();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("update Hel", "retract"), nextAnswer.events());
+        lastAnswer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), lastAnswer.events());
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT,
+                "user " + NEXT, "assistant " + ConversationService.STOP_MARKER_CONTENT,
+                "user " + batchOf(THIRD, last), "assistant " + REPLY), rows(convo.id));
+    }
+
+    @Test
+    void aStopSentBeforeTheInterruptingMessageIsSavedStillDropsIt() throws Exception {
+        var convo = seedConversation("telegram");
+        var release = new CountDownLatch(1);
+        var saving = new CountDownLatch(1);
+        var save = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var turn = new RecordingSink();
+        var next = new RecordingSink();
+        var stopReply = new RecordingSink();
+        Runnable unobserve = null;
+        try {
+            streamInGroup(convo, ASK, turn, "4242", true);
+            turn.awaitEvent("update Hel");
+            unobserve = holdRequestSaves(convo, saving, save);
+            streamInGroup(convo, NEXT, next, "4242", true);
+            assertTrue(saving.await(30, TimeUnit.SECONDS), "test precondition: the message's turn is about to save it");
+
+            streamInGroup(convo, "/stop", stopReply, "4242", true);
+        } finally {
+            save.countDown();
+            release.countDown();
+            if (unobserve != null) unobserve.run();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("seal Stopped."), stopReply.events());
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+        assertEquals(1, calls.get(), "the dropped message never reaches the model");
+    }
+
     // --- a waiting message's live reply (JF-1404) ---
 
     @Test
@@ -4428,6 +4587,30 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.await(30, TimeUnit.SECONDS);
             LlmReplyFixture.send(exchange, completion(content));
         };
+    }
+
+    /** Replies "Reply 1", then "Reply 2", and so on, so each answer names the call it came from. */
+    private static Responder numberedReplies() {
+        var sent = new AtomicInteger();
+        return exchange -> LlmReplyFixture.send(exchange, completion("Reply " + sent.incrementAndGet()));
+    }
+
+    /**
+     * From now on, holds each turn of {@code convo} about to save its request until {@code release} opens, opening
+     * {@code reached} at the first. Returns the handle that ends it.
+     */
+    private static Runnable holdRequestSaves(Conversation convo, CountDownLatch reached, CountDownLatch release) {
+        return AgentRunner.observeRequestSavesForTest(id -> {
+            if (!id.equals(convo.id)) return;
+            reached.countDown();
+            await(release);
+        });
+    }
+
+    /** The one request two messages that waited together become. */
+    private static String batchOf(String one, String two) {
+        return "[Queued messages while agent was busy]\n\n---\nMessage 1:\n" + one + "\n\n---\nMessage 2:\n" + two
+                + "\n";
     }
 
     /** The {@link #ANNOUNCE} row a subagent's end saves in its parent conversation before resuming it. */
