@@ -113,8 +113,10 @@ class TaskRunCancelRaceTest extends FunctionalTest {
     }
 
     private static long sessionsWaitingOnALock() {
-        return SeparateTx.run(() -> ((Number) JPA.em().createNativeQuery(
-                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID IS NOT NULL").getSingleResult())
-                .longValue());
+        return SeparateTx.run(() -> {
+            var waiting = (Number) JPA.em().createNativeQuery(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID IS NOT NULL").getSingleResult();
+            return waiting.longValue();
+        });
     }
 }
