@@ -157,6 +157,33 @@ describe('useEventBus', () => {
       }
     })
 
+    it('waits 5 s after every drop of a stream that had opened, with no message on it, and never stops', async () => {
+      try {
+        await freshBus()
+        const waits: Array<number | null> = []
+        for (let i = 0; i < 11; i++) {
+          BusSource.all.at(-1)!.onopen!()
+          waits.push(await failAndTimeRetry())
+        }
+        expect(waits).toEqual(Array(11).fill(5))
+      }
+      finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('starts the backoff over once a stream opens after failures to open', async () => {
+      try {
+        await freshBus()
+        expect([await failAndTimeRetry(), await failAndTimeRetry(), await failAndTimeRetry()]).toEqual([5, 10, 20])
+        BusSource.all.at(-1)!.onopen!()
+        expect([await failAndTimeRetry(), await failAndTimeRetry()]).toEqual([5, 10])
+      }
+      finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('retries every second through the gap between the narrator and the new JVM, so it is back within a second of JClaw', async () => {
       try {
         await freshBus()

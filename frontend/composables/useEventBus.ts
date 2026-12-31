@@ -33,6 +33,8 @@ function connect() {
   eventSource = new EventSource('/api/events')
 
   eventSource.onopen = () => {
+    // Not in onmessage: a quiet stream carries only heartbeat comments, which never fire it.
+    reconnectAttempts = 0
     for (const handler of openHandlers) {
       try {
         handler()
@@ -42,8 +44,6 @@ function connect() {
   }
 
   eventSource.onmessage = (e) => {
-    // Successful message — reset backoff counter
-    reconnectAttempts = 0
     try {
       const event = JSON.parse(e.data)
       dispatch(event.type, event.data)
@@ -68,7 +68,7 @@ async function scheduleReconnect() {
     return
   }
 
-  // Stop retrying after 10 consecutive failures
+  // Stop retrying after 10 consecutive failures to open
   if (reconnectAttempts >= 10) return
 
   // Exponential backoff: 5s, 10s, 20s, 40s, 60s (capped)
