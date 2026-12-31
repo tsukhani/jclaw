@@ -48,6 +48,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
@@ -245,6 +246,11 @@ class SecretProxyTest extends UnitTest {
         String statusLine() {
             return reply.lines().findFirst().orElse("");
         }
+
+        @Nullable String transferEncoding() {
+            return reply.lines().takeWhile(line -> !line.isEmpty()).filter(line -> line.startsWith("Transfer-Encoding: "))
+                    .map(line -> line.substring("Transfer-Encoding: ".length())).findFirst().orElse(null);
+        }
     }
 
     /**
@@ -336,7 +342,7 @@ class SecretProxyTest extends UnitTest {
         var end = tunnelEnd(stub.port(), "GET /echo HTTP/1.1\r\nHost: " + SecretProxyFixture.BOUND + ":" + stub.port()
                 + "\r\n\r\n", "TLSv1.3");
         assertEquals("HTTP/1.1 200 OK", end.statusLine());
-        assertEquals("method=GET\ntarget=/echo\nx-api-key=null\nauthorization=null\nbody=", end.body());
+        assertEquals("method=GET\ntarget=/echo\nx-api-key=null\nauthorization=null\nbody=", dechunked(end.body()));
         assertEquals(List.of("close_notify"), end.afterTheReply());
     }
 
@@ -346,7 +352,7 @@ class SecretProxyTest extends UnitTest {
         var end = tunnelEnd(stub.port(), "GET /echo HTTP/1.1\r\nHost: " + SecretProxyFixture.BOUND + ":" + stub.port()
                 + "\r\n\r\n", "TLSv1.2");
         assertEquals("HTTP/1.1 200 OK", end.statusLine());
-        assertEquals("method=GET\ntarget=/echo\nx-api-key=null\nauthorization=null\nbody=", end.body());
+        assertEquals("method=GET\ntarget=/echo\nx-api-key=null\nauthorization=null\nbody=", dechunked(end.body()));
         assertEquals(List.of("close_notify"), end.afterTheReply());
     }
 
@@ -372,6 +378,106 @@ class SecretProxyTest extends UnitTest {
         assertEquals("HTTP/1.1 502 Bad Gateway", end.statusLine());
         assertEquals("JClaw could not reach " + SecretProxyFixture.BOUND + ": ConnectException\n", end.body());
         assertEquals(List.of("close_notify"), end.afterTheReply());
+    }
+
+    /** What the tunnel carries back for {@code method path}, sent as a client of {@code version} would. */
+    private TunnelEnd get(String method, String path, String version) throws Exception {
+        return tunnelEnd(stub.port(), method + " " + path + " " + version + "\r\nHost: " + SecretProxyFixture.BOUND + ":"
+                + stub.port() + "\r\n\r\n", "TLSv1.3");
+    }
+
+    /** The body, all ASCII, that {@code framed} carries in chunks: the empty chunk must end it, with nothing after. */
+    private static String dechunked(String framed) {
+        var body = new StringBuilder();
+        int at = 0;
+        while (true) {
+            int data = framed.indexOf("\r\n", at) + 2;
+            int size = Integer.parseInt(framed.substring(at, data - 2), 16);
+            if (size == 0) {
+                assertEquals("0\r\n\r\n", framed.substring(at));
+                return body.toString();
+            }
+            body.append(framed, data, data + size);
+            at = data + size + 2;
+            assertEquals("\r\n", framed.substring(at - 2, at));
+        }
+    }
+
+    @Test
+    void aDownloadTheServiceCutsShortReachesTheCommandCutShortWithNothingAdded() throws Exception {
+        stub.cutShort("/cut", 100, "0123456789".getBytes(StandardCharsets.US_ASCII));
+        try (var response = client.newCall(new Request.Builder().url(url(SecretProxyFixture.BOUND, "/cut")).build())
+                .execute()) {
+            assertEquals(200, response.code());
+            assertThrows(EOFException.class, () -> text(response), "the command's client took a cut-off body as whole");
+        }
+        var end = get("GET", "/cut", "HTTP/1.1");
+        assertEquals("HTTP/1.1 200 OK", end.statusLine());
+        assertEquals("chunked", end.transferEncoding());
+        assertEquals("", end.body(), "the masking still held the ten bytes, which could start a longer secret");
+    }
+
+    @Test
+    void aLongDownloadCutInsideASecretsValueArrivesUpToTheValue() throws Exception {
+        var value = VALUE.getBytes(StandardCharsets.UTF_8);
+        var sent = Arrays.copyOf("x".repeat(40_000).getBytes(StandardCharsets.US_ASCII), 40_000 + value.length - 1);
+        System.arraycopy(value, 0, sent, 40_000, value.length - 1);
+        stub.cutShort("/cut", 100_000, sent);
+        var got = new ByteArrayOutputStream();
+        try (var response = client.newCall(new Request.Builder().url(url(SecretProxyFixture.BOUND, "/cut")).build())
+                .execute()) {
+            assertEquals(200, response.code());
+            var body = response.body().byteStream();
+            assertThrows(EOFException.class, () -> body.transferTo(got));
+        }
+        assertEquals("x".repeat(40_000), got.toString(StandardCharsets.UTF_8));
+
+        var old = get("GET", "/cut", "HTTP/1.0");
+        assertEquals("HTTP/1.1 200 OK", old.statusLine());
+        assertNull(old.transferEncoding());
+        assertEquals("x".repeat(40_000), old.body());
+        assertEquals(List.of("end of stream"), old.afterTheReply(),
+                "with no chunks, only a connection ended with no close_notify tells the client its body was cut short");
+    }
+
+    @Test
+    void aWholeDownloadEndsWithTheFinalChunkAndACloseNotifyAlone() throws Exception {
+        var download = ("x".repeat(16_379) + VALUE).repeat(4) + "end";
+        stub.route("/download", _ -> download.getBytes(StandardCharsets.UTF_8));
+        stub.route("/short", _ -> "0123456789".getBytes(StandardCharsets.US_ASCII));
+
+        var end = get("GET", "/download", "HTTP/1.1");
+        assertEquals("chunked", end.transferEncoding());
+        assertEquals(download.replace(VALUE, placeholder), dechunked(end.body()));
+        assertEquals(List.of("close_notify"), end.afterTheReply());
+
+        var small = get("GET", "/short", "HTTP/1.1");
+        assertEquals("a\r\n0123456789\r\n0\r\n\r\n", small.body());
+        assertEquals(List.of("close_notify"), small.afterTheReply());
+    }
+
+    @Test
+    void anHttp10ClientGetsTheBodyWithNoChunksEndedByACloseNotifyAlone() throws Exception {
+        var end = get("GET", "/echo", "HTTP/1.0");
+        assertEquals("HTTP/1.1 200 OK", end.statusLine());
+        assertNull(end.transferEncoding());
+        assertEquals("method=GET\ntarget=/echo\nx-api-key=null\nauthorization=null\nbody=", end.body());
+        assertEquals(List.of("close_notify"), end.afterTheReply());
+    }
+
+    @Test
+    void anAnswerWithNoBodyCarriesNoTransferEncodingAndAnEmptyOneOnlyTheFinalChunk() throws Exception {
+        stub.replyToEveryOtherPath(r -> new SecretProxyFixture.Reply(Integer.parseInt(r.target().substring(1)), Map.of(),
+                new byte[0]));
+        var seen = new ArrayList<String>();
+        for (var request : List.of("HEAD /200", "GET /204", "GET /304", "GET /200")) {
+            var parts = request.split(" ");
+            var end = get(parts[0], parts[1], "HTTP/1.1");
+            seen.add(request + " -> " + end.statusLine().split(" ")[1] + " " + end.transferEncoding() + " "
+                    + end.body().replace("\r\n", "|") + " " + end.afterTheReply());
+        }
+        assertEquals(List.of("HEAD /200 -> 200 null  [close_notify]", "GET /204 -> 204 null  [close_notify]",
+                "GET /304 -> 304 null  [close_notify]", "GET /200 -> 200 chunked 0|| [close_notify]"), seen);
     }
 
     @Test

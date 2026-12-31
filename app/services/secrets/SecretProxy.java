@@ -19,6 +19,7 @@ import javax.net.ssl.SSLSocket;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -177,13 +178,20 @@ public final class SecretProxy {
                 tls.setSSLParameters(params);
                 tls.startHandshake();
                 tls.setSoTimeout(IO_TIMEOUT_MS);
-                relay(grant, host, port, tls);
+                try {
+                    relay(grant, host, port, tls);
+                } catch (CutShort e) {
+                    // Before tls.close(), so no close_notify goes out: an HTTP/1.0 client has no other sign that its body
+                    // was cut short, and Node's fetch hung on the user_canceled that close() alone sends (JF-1780).
+                    raw.close();
+                    throw e;
+                }
                 // close() alone sends user_canceled before close_notify under TLS 1.3, and OpenSSL 3.5 then reads a reply
                 // ended by the close as cut short (curl exit 56, JF-725); a lone close_notify is RFC 8446 6.1's ending.
                 tls.shutdownOutput();
             }
         } catch (IOException | RuntimeException _) {
-            // The command went away or broke the protocol; its end of the tunnel already knows.
+            // The command went away or broke the protocol, or its answer was cut short: its end of the tunnel knows.
         }
     }
 
@@ -290,20 +298,32 @@ public final class SecretProxy {
         try (var response = client.newCall(request).execute()) {
             // Judged only now: a streamed body's stand-ins are replaced, and counted, as it is sent.
             var judged = capture != null && SecretCapture.answers(response) ? capture.judge(replaced) : null;
-            relayAnswer(grant, jar, held, request, response, judged, out);
+            relayAnswer(grant, jar, held, response, judged, !head.version().equals("HTTP/1.0"), out);
+        } catch (CutShort e) {
+            // What arrived still goes out, and nothing after it: an error reply would be read as more of the body.
+            out.flush();
+            throw e;
         } catch (IOException e) {
             if (e.getCause() instanceof PlaceholderRewriter.Refused refused) throw refused;
             reply(out, 502, "Bad Gateway", "JClaw could not reach %s: %s".formatted(host, e.getClass().getSimpleName()));
         }
     }
 
+    /** An answer that failed after its head went to the command, which then gets no other reply. */
+    private static final class CutShort extends IOException {
+        CutShort(IOException cause) {
+            super(cause);
+        }
+    }
+
     /**
-     * Send the command the {@code response} to {@code request}, less the key {@code judged} takes from it and the
-     * cookies {@code jar} keeps, {@code held} being those the request carried.
+     * Send the command the {@code response}, less the key {@code judged} takes from it and the cookies {@code jar}
+     * keeps, {@code held} being those the request carried. {@code readsChunks} is false for an HTTP/1.0 client.
      */
     private static void relayAnswer(SecretGrant grant, SkillSecrets.@Nullable Jar jar, @Nullable CookieJar held,
-                                    Request request, Response response, @Nullable SecretCapture judged,
+                                    Response response, @Nullable SecretCapture judged, boolean readsChunks,
                                     OutputStream out) throws IOException {
+        var request = response.request();
         boolean noBody = request.method().equals("HEAD") || response.code() == 204 || response.code() == 304
                 || response.code() < 200;
         byte[] read = null;
@@ -316,7 +336,10 @@ public final class SecretProxy {
             read = taken.body();
         }
         if (jar != null && held != null) keepCookies(grant, jar, held, request.url(), response);
-        respond(response, noBody, read, grant, jar != null, out);
+        InputStream body = null;
+        if (read != null) body = new ByteArrayInputStream(read);
+        else if (!noBody) body = response.body().byteStream();
+        respond(response, body, grant, jar != null, readsChunks, out);
     }
 
     /**
@@ -370,41 +393,62 @@ public final class SecretProxy {
     }
 
     /**
-     * Send {@code response} to the command with every value {@code grant} holds masked: its body, or {@code read} in
-     * its place when a capture read and rewrote it. Read after the capture, which gives the grant the value it stored.
-     * {@code withoutCookies} leaves out every {@code Set-Cookie}, which a cookie jar kept.
+     * Send {@code response} to the command with every value {@code grant} holds masked, and with {@code body}, which is
+     * null when it has none. Called after the capture, which gives the grant the value it stored.
+     * {@code withoutCookies} leaves out every {@code Set-Cookie}, which a cookie jar kept. Masking changes the body's
+     * length, so it goes in chunks, and a missing last chunk tells the client the body was cut short (JF-1780).
      */
-    private static void respond(Response response, boolean noBody, byte @Nullable [] read, SecretGrant grant,
-                                boolean withoutCookies, OutputStream out) throws IOException {
+    private static void respond(Response response, @Nullable InputStream body, SecretGrant grant,
+                                boolean withoutCookies, boolean readsChunks, OutputStream out) throws CutShort {
         var masker = new PlaceholderRewriter.Masker(grant.bindings());
         var status = new StringBuilder("HTTP/1.1 ").append(response.code()).append(' ')
                 .append(response.message().isBlank() ? "Response" : response.message()).append("\r\n");
         for (var i = 0; i < response.headers().size(); i++) {
             var name = response.headers().name(i);
             var lower = name.toLowerCase(Locale.ROOT);
-            if (NOT_RETURNED.contains(lower) && !(noBody && lower.equals("content-length"))) continue;
+            if (NOT_RETURNED.contains(lower) && !(body == null && lower.equals("content-length"))) continue;
             if (withoutCookies && SET_COOKIE.contains(lower)) continue;
             status.append(name).append(": ").append(masker.mask(response.headers().value(i))).append("\r\n");
         }
+        boolean chunked = body != null && readsChunks;
+        if (chunked) status.append("Transfer-Encoding: chunked\r\n");
         status.append("Connection: close\r\n\r\n");
-        out.write(status.toString().getBytes(StandardCharsets.UTF_8));
-        if (read != null) {
-            masker.feed(read, read.length, true, out);
-        } else if (!noBody) {
-            var source = response.body().byteStream();
-            var buf = new byte[COPY_BUFFER + 4096];
-            int carried = 0;
-            int n;
-            while ((n = source.read(buf, carried, buf.length - carried)) >= 0) {
-                int len = carried + n;
-                int used = masker.feed(buf, len, false, out);
-                carried = len - used;
-                System.arraycopy(buf, used, buf, 0, carried);
-                if (carried == buf.length) buf = Arrays.copyOf(buf, buf.length * 2);
-            }
-            masker.feed(buf, carried, true, out);
+        try {
+            out.write(status.toString().getBytes(StandardCharsets.UTF_8));
+            if (body != null) sendMasked(body, masker, chunked, out);
+            if (chunked) out.write("0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+        } catch (IOException e) {
+            throw new CutShort(e);
         }
-        out.flush();
+    }
+
+    /** Send {@code body} masked. When reading it fails, the bytes held back as a value's possible start stay unsent. */
+    private static void sendMasked(InputStream body, PlaceholderRewriter.Masker masker, boolean chunked,
+                                   OutputStream out) throws IOException {
+        var masked = new ByteArrayOutputStream(COPY_BUFFER + 4096);
+        var buf = new byte[COPY_BUFFER + 4096];
+        int carried = 0;
+        int n;
+        while ((n = body.read(buf, carried, buf.length - carried)) >= 0) {
+            int len = carried + n;
+            int used = masker.feed(buf, len, false, masked);
+            sendPart(masked, chunked, out);
+            carried = len - used;
+            System.arraycopy(buf, used, buf, 0, carried);
+            if (carried == buf.length) buf = Arrays.copyOf(buf, buf.length * 2);
+        }
+        masker.feed(buf, carried, true, masked);
+        sendPart(masked, chunked, out);
+    }
+
+    /** Send what {@code masked} holds and empty it. An empty chunk would end the body, so nothing is sent for none. */
+    private static void sendPart(ByteArrayOutputStream masked, boolean chunked, OutputStream out) throws IOException {
+        if (masked.size() == 0) return;
+        if (chunked) out.write((Integer.toHexString(masked.size()) + "\r\n").getBytes(StandardCharsets.US_ASCII));
+        masked.writeTo(out);
+        if (chunked) out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
+        masked.reset();
     }
 
     /**

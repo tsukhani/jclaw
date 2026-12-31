@@ -1,4 +1,5 @@
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 import okhttp3.Credentials;
@@ -86,6 +87,7 @@ public final class SecretProxyFixture implements AutoCloseable {
 
     public final List<Received> received = Collections.synchronizedList(new ArrayList<>());
     private final Map<String, Function<Received, byte[]>> routes = new ConcurrentHashMap<>();
+    private final Map<String, HttpHandler> cutShort = new ConcurrentHashMap<>();
     private volatile Function<Received, Reply> everyOtherPath;
     private final HttpsServer server;
     /** A thread per exchange, so two requests can be in flight at once, as two commands' sign-ins can. */
@@ -142,6 +144,16 @@ public final class SecretProxyFixture implements AutoCloseable {
         routes.put(path, respond);
     }
 
+    /** Answer {@code path} with a head promising {@code promised} bytes, only {@code sent}, and a closed connection. */
+    public void cutShort(String path, int promised, byte[] sent) {
+        cutShort.put(path, exchange -> {
+            exchange.sendResponseHeaders(200, promised);
+            exchange.getResponseBody().write(sent);
+            exchange.getResponseBody().flush();
+            exchange.close();
+        });
+    }
+
     /** Answer every path no route names, the path as the stub decodes it, with what {@code respond} returns. */
     public void replyToEveryOtherPath(Function<Received, Reply> respond) {
         everyOtherPath = respond;
@@ -160,6 +172,11 @@ public final class SecretProxyFixture implements AutoCloseable {
             exchange.getResponseHeaders().add("Location", "https://" + OTHER + ":" + port() + "/echo");
             exchange.sendResponseHeaders(302, -1);
             exchange.close();
+            return;
+        }
+        var cut = cutShort.get(path);
+        if (cut != null) {
+            cut.handle(exchange);
             return;
         }
         var respond = routes.get(path);

@@ -355,7 +355,8 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             var key = KEY + "-" + n++;
             signInAnswers(SecretProxyFixture.Reply.json(201, "{\"session\":\"" + key + "\"}"));
             try (var grant = running("bash skills/backoffice/run.sh")) {
-                var reply = stub.raw(grant, line + " HTTP/1.1\r\nHost: " + bound() + "\r\nX-Password: "
+                // As an HTTP/1.0 client, whose reply carries the body with no chunk framing around it.
+                var reply = stub.raw(grant, line + " HTTP/1.0\r\nHost: " + bound() + "\r\nX-Password: "
                         + passwordStandIn(grant) + "\r\nContent-Length: 0\r\n\r\n");
                 var expected = "{\"session\":\"" + grant.environment().get(NAME) + "\"}";
                 if (!reply.startsWith("HTTP/1.1 201 ") || !reply.endsWith("\r\n\r\n" + expected) || !key.equals(stored())) {
@@ -364,6 +365,16 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             }
         }
         assertEquals(List.of(), missed);
+    }
+
+    @Test
+    void anAnswerCutShortBeforeItsKeyIsReadGetsTheCommandAnErrorAndStoresNothing() throws Exception {
+        saveRule("json", "session");
+        stub.cutShort(SIGN_IN, 100, "{\"session\":".getBytes(StandardCharsets.UTF_8));
+        try (var grant = running("bash skills/backoffice/run.sh")) {
+            assertEquals("502 JClaw could not reach " + SecretProxyFixture.BOUND + ": ProtocolException\n", signIn(grant));
+        }
+        assertEquals("", stored());
     }
 
     @Test

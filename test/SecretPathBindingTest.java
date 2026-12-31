@@ -64,7 +64,8 @@ class SecretPathBindingTest extends UnitTest {
 
     /** A request sent as these bytes through a tunnel to the bound host, so no client tidies its target first. */
     private String send(String method, String target, String headers, String body) throws Exception {
-        var head = method + " " + target + " HTTP/1.1\r\nHost: " + bound + "\r\n" + headers
+        // HTTP/1.0, whose reply carries the body with no chunk framing around it.
+        var head = method + " " + target + " HTTP/1.0\r\nHost: " + bound + "\r\n" + headers
                 + "Content-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\nConnection: close\r\n\r\n" + body;
         var proxyUrl = URI.create(grant.environment().get("HTTPS_PROXY"));
         try (var socket = new Socket(InetAddress.getLoopbackAddress(), SecretProxy.portForTest())) {
