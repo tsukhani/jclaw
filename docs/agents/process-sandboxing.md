@@ -1825,7 +1825,13 @@ macOS sandbox may write the shared temp folders, where a command could remove or
 (`HarnessSandboxTest.aLinuxSandboxBindsAnAllowanceAfterItsOwnTempFolder`), `macTrustFolderReadOnly` ends a macOS
 profile with a write deny, and `MainFence.current` lists it with the program files. Measured in the dev image
 (bubblewrap 0.11.1): with the allowance the file reads and `rm` fails with "Read-only file system"; without it the
-file is absent.
+file is absent. The system's temp cleaner may remove the two files under a running JClaw (3 days on macOS, 10 with
+systemd-tmpfiles, from their settings; not seen happening), so `SecretsCa.ensureFiles` gives them new times whenever a
+command is given a secret, and `jobs.OwnAttachSocketFreshnessJob` every hour for a command still running (JF-1781). What
+is missing or changed is written again at the same path, which a running command holds; only one in a Linux sandbox with
+its own `/tmp` misses it once the folder itself was removed, since its bind keeps the old folder (measured with
+bubblewrap in the dev image). A folder or link JClaw did not make at that path, told by its inode and creation time, is
+left alone: the files go in a new folder, and a warning in the log names both.
 
 **A custom agent's shell cannot attach to a JVM outside it (JF-290).** An attached client can load
 code into a JVM or dump its heap, and JClaw's own holds the internal bearer token. HotSpot's attach

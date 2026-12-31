@@ -15,6 +15,8 @@ import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.jspecify.annotations.Nullable;
+import services.EventLogger;
+import services.SkillSecrets;
 import utils.AppClock;
 
 import javax.net.ssl.KeyManagerFactory;
@@ -25,8 +27,17 @@ import javax.net.ssl.X509TrustManager;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -49,7 +60,7 @@ import java.util.regex.Pattern;
  * files JClaw hands that command. The bundle also holds the JDK's own trust anchors, so a tool given it as its
  * whole trust store still verifies every other site.
  */
-final class SecretsCa {
+public final class SecretsCa {
 
     private static final Duration CA_LIFETIME = Duration.ofDays(400);
     private static final Duration LEAF_LIFETIME = Duration.ofDays(30);
@@ -59,14 +70,23 @@ final class SecretsCa {
     private static final Pattern IPV4 = Pattern.compile("\\d{1,3}(?:\\.\\d{1,3}){3}");
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final char[] NO_PASSWORD = new char[0];
+    private static final FileAttribute<?>[] OWNER_ONLY =
+            FileSystems.getDefault().supportedFileAttributeViews().contains("posix")
+                    ? new FileAttribute<?>[] {PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))}
+                    : new FileAttribute<?>[0];
 
-    @SuppressWarnings("java:S3077") // replaced whole, never changed in place
+    @SuppressWarnings("java:S3077") // replaced whole; what changes in place is thread-safe or under the class's lock
     private static volatile @Nullable SecretsCa instance;
 
     private final KeyPair caKeys;
     private final X509Certificate caCert;
+    private final String caPem;
+    private final String bundlePem;
+    private final Path folder;
     private final Path caFile;
     private final Path bundleFile;
+    /** Read and replaced under the class's lock. */
+    private Mark folderMark;
     private final ConcurrentHashMap<String, Issued> hostContexts = new ConcurrentHashMap<>();
 
     /** A host's TLS context and the end of the certificate it presents. */
@@ -76,30 +96,48 @@ final class SecretsCa {
         }
     }
 
+    /**
+     * What tells the folder JClaw made from one put at its path later. The inode number alone does not: Linux gave a removed
+     * folder's number to the next one made at once (seen in a container).
+     */
+    private record Mark(@Nullable Object fileKey, FileTime created) {
+        static Mark of(Path path) throws IOException {
+            var attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return new Mark(attributes.fileKey(), attributes.creationTime());
+        }
+    }
+
     // S5443: createTempDirectory makes the folder owner-only (rwx------) on POSIX. S2308: two files an authority.
     @SuppressWarnings({"java:S5443", "java:S2308"})
-    private SecretsCa(KeyPair keys) throws GeneralSecurityException, IOException {
+    private SecretsCa(KeyPair keys, X509Certificate cert) throws GeneralSecurityException, IOException {
         caKeys = keys;
+        caCert = cert;
+        caPem = pem(cert);
+        var bundle = new StringBuilder(caPem);
+        for (var anchor : jdkTrustAnchors()) bundle.append(pem(anchor));
+        bundlePem = bundle.toString();
+
+        folder = Files.createTempDirectory("jclaw-secrets-proxy-");
+        caFile = folder.resolve("ca.pem");
+        bundleFile = folder.resolve("bundle.pem");
+        Files.writeString(caFile, caPem);
+        Files.writeString(bundleFile, bundlePem);
+        folderMark = Mark.of(folder);
+        folder.toFile().deleteOnExit();
+        caFile.toFile().deleteOnExit();
+        bundleFile.toFile().deleteOnExit();
+    }
+
+    private static X509Certificate authorityCertificate(KeyPair keys) throws GeneralSecurityException, IOException {
         var name = new X500Name("CN=JClaw secrets proxy (this machine only)");
         var now = AppClock.now();
         var builder = new JcaX509v3CertificateBuilder(name, serial(), Date.from(now.minus(BACKDATE)),
-                Date.from(now.plus(CA_LIFETIME)), name, caKeys.getPublic());
+                Date.from(now.plus(CA_LIFETIME)), name, keys.getPublic());
         var ext = new JcaX509ExtensionUtils();
         builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(0));
         builder.addExtension(Extension.keyUsage, true, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
-        builder.addExtension(Extension.subjectKeyIdentifier, false, ext.createSubjectKeyIdentifier(caKeys.getPublic()));
-        caCert = sign(builder, caKeys);
-
-        var dir = Files.createTempDirectory("jclaw-secrets-proxy-");
-        caFile = dir.resolve("ca.pem");
-        bundleFile = dir.resolve("bundle.pem");
-        Files.writeString(caFile, pem(caCert));
-        var bundle = new StringBuilder(pem(caCert));
-        for (var anchor : jdkTrustAnchors()) bundle.append(pem(anchor));
-        Files.writeString(bundleFile, bundle);
-        dir.toFile().deleteOnExit();
-        caFile.toFile().deleteOnExit();
-        bundleFile.toFile().deleteOnExit();
+        builder.addExtension(Extension.subjectKeyIdentifier, false, ext.createSubjectKeyIdentifier(keys.getPublic()));
+        return sign(builder, keys);
     }
 
     /**
@@ -113,7 +151,8 @@ final class SecretsCa {
             ca = instance;
             if (ca == null || !ca.outlastsAHostCertificate()) {
                 try {
-                    ca = new SecretsCa(ca == null ? newKeys() : ca.caKeys);
+                    var keys = ca == null ? newKeys() : ca.caKeys;
+                    ca = new SecretsCa(keys, authorityCertificate(keys));
                 } catch (GeneralSecurityException | IOException e) {
                     throw new IllegalStateException("The secrets proxy's certificate authority could not be made", e);
                 }
@@ -127,10 +166,76 @@ final class SecretsCa {
         return !caCert.getNotAfter().toInstant().isBefore(AppClock.now().plus(LEAF_LIFETIME));
     }
 
+    /**
+     * {@link #get} with both trust files whole and newly dated, for a command about to be pointed at them: the system's
+     * temp cleaner is set to remove a file whose times are 3 days old on macOS, and 10 under systemd-tmpfiles (JF-1781).
+     */
+    static SecretsCa ensureFiles() {
+        synchronized (SecretsCa.class) {
+            return get().withFilesInPlace();
+        }
+    }
+
+    /** {@link #ensureFiles} for the commands still running; nothing while no command has needed the files yet. */
+    public static void keepFilesFresh() {
+        synchronized (SecretsCa.class) {
+            var ca = instance;
+            if (ca != null) ca.withFilesInPlace();
+        }
+    }
+
+    /**
+     * This authority, its files written again at the paths running commands hold, or, where its folder cannot be used any
+     * more, the one that takes its place with the same certificate and a new folder. Call it with the class's lock held.
+     */
+    private SecretsCa withFilesInPlace() {
+        String why;
+        try {
+            if (folderIsOwn()) {
+                var now = FileTime.from(AppClock.now());
+                renew(caFile, caPem, now);
+                renew(bundleFile, bundlePem, now);
+                // Taken again: where the file system keeps no creation time, Java gives the folder's last change instead.
+                folderMark = Mark.of(folder);
+                return this;
+            }
+            why = "something else now stands at " + folder;
+        } catch (IOException e) {
+            why = folder + " can no longer be used (" + e + ")";
+        }
+        try {
+            var next = new SecretsCa(caKeys, caCert);
+            instance = next;
+            EventLogger.warn(SkillSecrets.LOG_CATEGORY, "Secrets proxy: " + why
+                    + ", so the certificate files of new commands are in " + next.folder);
+            return next;
+        } catch (GeneralSecurityException | IOException e) {
+            throw new IllegalStateException("The secrets proxy's certificate files could not be written", e);
+        }
+    }
+
+    /** Whether the folder JClaw made is at its path, made again there when nothing is. */
+    private boolean folderIsOwn() throws IOException {
+        try {
+            return Mark.of(folder).equals(folderMark);
+        } catch (NoSuchFileException _) {
+            Files.createDirectory(folder, OWNER_ONLY);
+            return true;
+        }
+    }
+
+    private static void renew(Path file, String pem, FileTime now) throws IOException {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !Files.readString(file).equals(pem)) {
+            Files.deleteIfExists(file);
+            Files.writeString(file, pem, StandardOpenOption.CREATE_NEW);
+        }
+        Files.getFileAttributeView(file, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).setTimes(now, now, null);
+    }
+
     /** The folder holding both trust files, or null while no command has needed them yet. */
     static @Nullable Path folderIfCreated() {
         var ca = instance;
-        return ca == null ? null : ca.caFile.getParent();
+        return ca == null ? null : ca.folder;
     }
 
     /** The CA alone, for a tool that adds it to its own roots ({@code NODE_EXTRA_CA_CERTS}). */

@@ -374,7 +374,7 @@ public final class SecretGrant implements AutoCloseable {
         env.put("NO_PROXY", "localhost,127.0.0.1,::1");
         env.put("no_proxy", "localhost,127.0.0.1,::1");
         env.put("NODE_USE_ENV_PROXY", "1");
-        var ca = SecretsCa.get();
+        var ca = SecretsCa.ensureFiles();
         var bundle = ca.bundleFile().toString();
         env.put("SSL_CERT_FILE", bundle);
         env.put("CURL_CA_BUNDLE", bundle);

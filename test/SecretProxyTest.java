@@ -1,3 +1,4 @@
+import jobs.OwnAttachSocketFreshnessJob;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -7,7 +8,9 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import play.test.UnitTest;
+import services.EventLogger;
 import services.SkillSecrets;
 import services.secrets.SecretGrant;
 import services.secrets.SecretGrants;
@@ -21,6 +24,7 @@ import javax.net.ssl.SSLEngineResult.HandshakeStatus;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
@@ -35,7 +39,12 @@ import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyStore;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -49,7 +58,9 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
@@ -641,6 +652,255 @@ class SecretProxyTest extends UnitTest {
             }
             assertNotSame(first, authorityAt(Instant.now()), "the request was to be answered under a new authority");
         });
+    }
+
+    private static final List<String> TRUST_VARIABLES =
+            List.of("SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS");
+    private static final FileTime LONG_AGO = FileTime.from(Instant.parse("2026-01-01T00:00:00Z"));
+
+    /** The folder of the two trust files {@code env} points a command at. */
+    private static Path trustFolderOf(Map<String, String> env) {
+        return Path.of(env.get("SSL_CERT_FILE")).getParent();
+    }
+
+    private static Map<String, String> trustPaths(Map<String, String> env) {
+        return TRUST_VARIABLES.stream().collect(Collectors.toUnmodifiableMap(name -> name, env::get));
+    }
+
+    /** What each trust variable of {@code env} names, as a command reads it. */
+    private static Map<String, String> trusted(Map<String, String> env) throws IOException {
+        var texts = new TreeMap<String, String>();
+        for (var name : TRUST_VARIABLES) texts.put(name, Files.readString(Path.of(env.get(name))));
+        return texts;
+    }
+
+    /** What a temp cleaner leaves of the trust folder. */
+    private static void removeTrustFolder(Path folder) throws IOException {
+        Files.delete(folder.resolve("ca.pem"));
+        Files.delete(folder.resolve("bundle.pem"));
+        Files.delete(folder);
+    }
+
+    private static void age(Path file) throws IOException {
+        Files.getFileAttributeView(file, BasicFileAttributeView.class).setTimes(LONG_AGO, LONG_AGO, null);
+    }
+
+    private static List<FileTime> times(Path file) throws IOException {
+        var attributes = Files.readAttributes(file, BasicFileAttributes.class);
+        return List.of(attributes.lastModifiedTime(), attributes.lastAccessTime());
+    }
+
+    private static String mode(Path path) throws IOException {
+        return PosixFilePermissions.toString(Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS));
+    }
+
+    /** A client with {@code granted}'s login that trusts what its {@code SSL_CERT_FILE} holds and nothing else, as curl does. */
+    private static OkHttpClient trustingTheBundleOf(SecretGrant granted, Map<String, String> env) throws Exception {
+        var store = KeyStore.getInstance("PKCS12");
+        store.load(null, null);
+        try (var in = Files.newInputStream(Path.of(env.get("SSL_CERT_FILE")))) {
+            for (var certificate : CertificateFactory.getInstance("X.509").generateCertificates(in)) {
+                store.setCertificateEntry("anchor-" + store.size(), certificate);
+            }
+        }
+        var tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        tmf.init(store);
+        var context = SSLContext.getInstance("TLS");
+        context.init(null, tmf.getTrustManagers(), null);
+        return SecretProxyFixture.through(granted).newBuilder()
+                .sslSocketFactory(context.getSocketFactory(), (X509TrustManager) tmf.getTrustManagers()[0]).build();
+    }
+
+    /** The first command's paths are filled again too, so one still running reaches its hosts as well. */
+    @Test
+    void aCommandStartedAfterTheTrustFilesWereRemovedReachesItsHost() throws Exception {
+        withAnAuthorityOfItsOwn(() -> {
+            var first = grant.environment();
+            var written = trusted(first);
+            removeTrustFolder(trustFolderOf(first));
+
+            try (var later = SecretGrants.openForTest(List.of(new SkillSecrets.Usable("demo", "API_KEY", VALUE,
+                    List.of(SecretProxyFixture.BOUND + ":" + stub.port()))), stub.upstream())) {
+                var env = later.environment();
+                assertEquals(trustPaths(first), trustPaths(env));
+                assertEquals(written, trusted(env));
+                assertEquals("rwx------", mode(trustFolderOf(env)));
+                assertEquals(trustFolderOf(env), SecretProxy.trustFolder());
+                try (var response = trustingTheBundleOf(later, env).newCall(new Request.Builder()
+                        .url(url(SecretProxyFixture.BOUND, "/echo")).header("X-Api-Key", env.get("API_KEY")).build()).execute()) {
+                    assertEquals("method=GET\ntarget=/echo\nx-api-key=" + env.get("API_KEY") + "\nauthorization=null\nbody=",
+                            text(response));
+                    assertEquals(200, response.code());
+                }
+            }
+            assertEquals(VALUE, stub.received.getFirst().header("X-Api-Key"));
+        });
+    }
+
+    @Test
+    void aTrustFileThatIsGoneCutShortOrReplacedByALinkIsWrittenAgainInItsPlace(@TempDir Path elsewhere) throws Exception {
+        var other = Files.writeString(elsewhere.resolve("other.pem"), "another program's\n");
+        withAnAuthorityOfItsOwn(() -> {
+            var first = grant.environment();
+            var written = trusted(first);
+            for (var name : List.of("ca.pem", "bundle.pem")) {
+                var file = trustFolderOf(first).resolve(name);
+
+                Files.delete(file);
+                assertEquals(trustPaths(first), trustPaths(grant.environment()), name);
+                assertEquals(written, trusted(first), name + " gone");
+
+                Files.writeString(file, Files.readString(file).substring(0, 100));
+                assertEquals(trustPaths(first), trustPaths(grant.environment()), name);
+                assertEquals(written, trusted(first), name + " cut short");
+
+                Files.delete(file);
+                Files.createSymbolicLink(file, other);
+                assertEquals(trustPaths(first), trustPaths(grant.environment()), name);
+                assertEquals(written, trusted(first), name + " a link");
+                assertTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), name);
+            }
+            assertEquals("another program's\n", Files.readString(other));
+        });
+    }
+
+    /** As strict as JClaw's own, so only knowing the folder it made tells the two apart. */
+    @Test
+    void aFolderPutWhereTheTrustFilesWereIsLeftAloneAndNotUsed() throws Exception {
+        withAnAuthorityOfItsOwn(() -> {
+            var first = grant.environment();
+            var written = trusted(first);
+            var old = trustFolderOf(first);
+            removeTrustFolder(old);
+            Files.createDirectory(old, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            Files.writeString(old.resolve("bundle.pem"), "planted\n");
+
+            var events = EventLogger.captureForTest(() -> grant.environment());
+
+            var env = grant.environment();
+            var used = trustFolderOf(env);
+            assertNotEquals(old, used);
+            assertEquals(used, SecretProxy.trustFolder());
+            assertEquals("rwx------", mode(used));
+            assertEquals(written, trusted(env));
+            assertEquals("planted\n", Files.readString(old.resolve("bundle.pem")));
+            assertFalse(Files.exists(old.resolve("ca.pem")), "JClaw wrote into a folder it did not make");
+            assertEquals(List.of("Secrets proxy: something else now stands at " + old + ", so the certificate files of new"
+                    + " commands are in " + used), events.stream().map(EventLogger.Captured::message).toList());
+
+            Files.delete(old.resolve("bundle.pem"));
+            Files.delete(old);
+        });
+    }
+
+    /** The link leads to the very files JClaw wrote, whose folder someone else could then change. */
+    @Test
+    void aLinkPutWhereTheTrustFilesWereIsNotFollowed(@TempDir Path elsewhere) throws Exception {
+        withAnAuthorityOfItsOwn(() -> {
+            var first = grant.environment();
+            var written = trusted(first);
+            var old = trustFolderOf(first);
+            var moved = Files.move(old, elsewhere.resolve("moved"));
+            Files.createSymbolicLink(old, moved);
+            age(moved.resolve("ca.pem"));
+            age(moved.resolve("bundle.pem"));
+
+            var env = grant.environment();
+
+            var used = trustFolderOf(env);
+            assertNotEquals(old, used);
+            assertEquals("rwx------", mode(used));
+            assertEquals(written, trusted(env));
+            assertEquals(List.of(LONG_AGO, LONG_AGO), times(moved.resolve("ca.pem")));
+            assertEquals(List.of(LONG_AGO, LONG_AGO), times(moved.resolve("bundle.pem")));
+            assertEquals(moved, Files.readSymbolicLink(old));
+
+            Files.delete(old);
+        });
+    }
+
+    @Test
+    void trustFilesThatCannotBeWrittenAgainAreGivenInANewFolder() throws Exception {
+        withAnAuthorityOfItsOwn(() -> {
+            var first = grant.environment();
+            var written = trusted(first);
+            var old = trustFolderOf(first);
+            var blocked = old.resolve("bundle.pem");
+            Files.delete(blocked);
+            Files.writeString(Files.createDirectory(blocked).resolve("inside"), "");
+
+            var events = EventLogger.captureForTest(() -> grant.environment());
+
+            var env = grant.environment();
+            var used = trustFolderOf(env);
+            assertNotEquals(old, used);
+            assertEquals("rwx------", mode(used));
+            assertEquals(written, trusted(env));
+            assertEquals(List.of("Secrets proxy: " + old + " can no longer be used (java.nio.file.DirectoryNotEmptyException: "
+                    + blocked + "), so the certificate files of new commands are in " + used),
+                    events.stream().map(EventLogger.Captured::message).toList());
+
+            Files.delete(blocked.resolve("inside"));
+            removeTrustFolder(old);
+        });
+    }
+
+    @Test
+    void trustFilesInPlaceKeepTheirContentAndGetNewTimesForTheNextCommand() throws Exception {
+        withAnAuthorityOfItsOwn(() -> {
+            var first = grant.environment();
+            assertTrustFilesRenewedInPlace(first, now -> AppClock.callWith(at(now), grant::environment));
+        });
+    }
+
+    @Test
+    void theHourlyJobGivesTheTrustFilesOfARunningCommandNewTimesAndWritesThemAgainWhenTheyAreGone() throws Exception {
+        withAnAuthorityOfItsOwn(() -> {
+            var env = grant.environment();
+            var written = trusted(env);
+            assertTrustFilesRenewedInPlace(env,
+                    now -> AppClock.runWith(at(now), () -> new OwnAttachSocketFreshnessJob().doJob()));
+
+            removeTrustFolder(trustFolderOf(env));
+            new OwnAttachSocketFreshnessJob().doJob();
+
+            assertEquals(written, trusted(env));
+            assertEquals("rwx------", mode(trustFolderOf(env)));
+        });
+    }
+
+    @Test
+    void theHourlyJobMakesNoTrustFilesWhileNoCommandHasNeededThem() throws Exception {
+        withAnAuthorityOfItsOwn(() -> {
+            new OwnAttachSocketFreshnessJob().doJob();
+            assertNull(SecretProxy.trustFolder());
+        });
+    }
+
+    @FunctionalInterface
+    private interface Renewal {
+        void at(Instant now) throws Exception;
+    }
+
+    private static void assertTrustFilesRenewedInPlace(Map<String, String> env, Renewal renewal) throws Exception {
+        var written = trusted(env);
+        var files = List.of(Path.of(env.get("NODE_EXTRA_CA_CERTS")), Path.of(env.get("SSL_CERT_FILE")));
+        var keys = new ArrayList<Object>();
+        for (var file : files) {
+            age(file);
+            keys.add(Files.readAttributes(file, BasicFileAttributes.class).fileKey());
+        }
+        var now = daysAgo(0).plus(Duration.ofHours(1));
+
+        renewal.at(now);
+
+        for (int i = 0; i < files.size(); i++) {
+            assertEquals(List.of(FileTime.from(now), FileTime.from(now)), times(files.get(i)), files.get(i).toString());
+            assertEquals(keys.get(i), Files.readAttributes(files.get(i), BasicFileAttributes.class).fileKey(),
+                    files.get(i) + " was written again");
+        }
+        assertEquals(written, trusted(env));
+        assertEquals(trustFolderOf(env), SecretProxy.trustFolder());
     }
 
     private static String readLine(InputStream in) throws IOException {

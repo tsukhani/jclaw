@@ -8,6 +8,7 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.test.UnitTest;
+import services.EventLogger;
 import services.OwnAttachListener;
 import services.OwnAttachListener.Probe;
 import utils.AppClock;
@@ -221,6 +222,19 @@ class OwnAttachListenerTest extends UnitTest {
 
         assertEquals(List.of(FileTime.from(NOW), FileTime.from(NOW)), times(own));
         assertEquals(Probe.ANSWERS, OwnAttachListener.probe(own));
+    }
+
+    /** The JDK on macOS cannot set a socket's times, so a job that tried would warn every hour. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacTheHourlyJobLeavesASocketAtThatPathAlone() throws IOException {
+        var path = OwnAttachListener.socket(ProcessHandle.current().pid());
+        try (var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            server.bind(UnixDomainSocketAddress.of(path));
+            assertEquals(List.of(), EventLogger.captureForTest(() -> new OwnAttachSocketFreshnessJob().doJob()));
+        } finally {
+            Files.deleteIfExists(path);
+        }
     }
 
     @Test
