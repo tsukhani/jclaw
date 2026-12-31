@@ -59,6 +59,10 @@ export const problems = (error: z.ZodError, unknownKey: string): string => {
     .join("; ");
 };
 
+// A devcontainer.json may hold comments and trailing commas. Each pattern skips strings, so a URL keeps its slashes.
+export const plainJson = (text: string) =>
+  text.replace(/("(?:\\.|[^"\\])*")|\/\/.*|\/\*[^]*?\*\//g, "$1").replace(/("(?:\\.|[^"\\])*")|,(?=\s*[}\]])/g, "$1");
+
 // `schema`'s value from JSON text, or an Error naming `file`, each key at fault and why.
 export const parseJson = <T>(schema: z.ZodType<T>, text: string, file: string, unknownKey: string): T => {
   let json: unknown;
@@ -109,14 +113,28 @@ const matching = (pattern: string) => {
   return new RegExp(`^${source}(/.*)?$`, "is");
 };
 
-// The files `branch` changes in `clone` that a human must read before they are merged. By default git leaves out the old
+// The Dockerfile that `container` names at `commit`, as image.ts finds it. Throws when that cannot be told.
+const dockerfileOf = (clone: string, commit: string, container: string): string | undefined => {
+  const { dockerFile, build } = JSON.parse(plainJson(git(clone, "cat-file", "blob", `${commit}:${container}`)));
+  const named: string | undefined = dockerFile ?? build?.dockerfile;
+  if (named?.includes("${")) throw new Error(`${named} holds a variable`);
+  return named && posix.join(posix.dirname(container), named);
+};
+
+// The files `commit` changes in `clone` that a human must read before they are merged. By default git leaves out the old
 // name of a renamed file and puts a name that is not plain ASCII in quotes, and either would hide one. The container's
-// files always count: whoever changes them on the base branch chooses what the next image build runs on this machine.
-export const sensitiveFiles = (clone: string, branch: string, settings: Settings): string[] => {
+// files always count, since whoever changes them on the base branch chooses what the next image build runs on this
+// machine, and so does .sandcastle/, where Sandcastle looks for settings of its own.
+export const sensitiveFiles = (clone: string, commit: string, settings: Settings, base = `refs/heads/${settings.baseBranch}`): string[] => {
   const folder = posix.dirname(settings.container);
-  const always = [SETTINGS_PATH, settings.container, ...(folder === "." ? [] : [folder]), ".devcontainer"];
+  const always = [SETTINGS_PATH, settings.container, ...(folder === "." ? [] : [folder]), ".devcontainer", ".sandcastle"];
+  const unknown: string[] = [];
+  try {
+    always.push(dockerfileOf(clone, base, settings.container) ?? settings.container);
+  } catch {
+    unknown.push(`the Dockerfile of ${settings.container}, which cannot be read on ${settings.baseBranch}`);
+  }
   const patterns = [...always, ...settings.sensitivePaths].map(matching);
-  return git(clone, "diff", "--name-only", "--no-renames", "-z", `refs/heads/${settings.baseBranch}...refs/heads/${branch}`)
-    .split("\0")
-    .filter((file) => file !== "" && patterns.some((p) => p.test(file)));
+  const changed = git(clone, "diff", "--name-only", "--no-renames", "-z", `${base}...${commit}`).split("\0");
+  return [...unknown, ...changed.filter((file) => file !== "" && patterns.some((p) => p.test(file)))];
 };

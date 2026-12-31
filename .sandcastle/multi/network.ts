@@ -138,9 +138,22 @@ export const sandboxFor: SandboxFor = ({ name, folders, settings: { limits } }, 
     env: inner.env,
     sandboxHomedir: home,
     create: async (options) => {
-      const handle = await inner.create({ ...options, mounts: lockGit(folders.clone, options) });
-      // docker() sets HOME to /home/agent, whoever the image's user is.
-      return { ...handle, sandboxHomedir: home, exec: (command, opts) => handle.exec(`export HOME='${home}'\n${command}`, opts) };
+      // Sandcastle adds what .sandcastle/.env on the base branch names, with this process's value where it has none.
+      const handle = await inner.create({ ...options, env: inner.env, mounts: lockGit(folders.clone, options) });
+      return {
+        ...handle,
+        // docker() sets HOME to /home/agent, whoever the image's user is.
+        sandboxHomedir: home,
+        exec: (command, opts) => handle.exec(`export HOME='${home}'\n${command}`, opts),
+        // docker cp copies a link as one, and Sandcastle would read the file it names on this machine and write that into
+        // the container.
+        copyFileOut: async (from, to) => {
+          await handle.copyFileOut(from, to);
+          if (fs.lstatSync(to).isFile()) return;
+          fs.rmSync(to, { recursive: true });
+          throw new Error(`${from} is not a file in the container`);
+        },
+      };
     },
   });
 };

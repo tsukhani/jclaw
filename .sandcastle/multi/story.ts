@@ -40,16 +40,33 @@ const run = async (box: Box, command: string): Promise<string> => {
   return stdout.trim();
 };
 
+// Takes back every change to a tracked file. `git reset --hard` writes to the branch too, and the one of a landing is
+// read-only in its container.
+const DISCARD = "git checkout --quiet --force";
+
+// Runs commands of the repository's own in the folder of `branch`, where all the agent did is committed: what they change
+// in its files is not the agent's. A note of it stays when the factory stops halfway, for the next start.
+const noteOf = ({ folders }: Repository, branch: string) => path.join(folders.state, `${branch.replaceAll("/", "-")}-commands`);
+const ownCommands = async <T>(repository: Repository, box: Box, branch: string, body: () => Promise<T>): Promise<T> => {
+  const note = noteOf(repository, branch);
+  fs.writeFileSync(note, "");
+  try {
+    return await body();
+  } finally {
+    if (await run(box, DISCARD).then(() => true, () => false)) fs.rmSync(note);
+  }
+};
+
 // A box ready for work on `branch`.
 export const readyBox = async (open: OpenBox, repository: Repository, image: Image, network: Network, branch: string): Promise<Box> => {
   const box = await open(repository, image, network, branch);
   try {
     // A stop while the gate had the base branch's commit checked out leaves the folder there, and Sandcastle takes it up
-    // as it is: the gate would then judge that commit in place of the story. What it holds beside it is what the
-    // repository's own commands wrote.
+    // as it is: the gate would then judge that commit in place of the story. Any change is from the repository's own
+    // commands, since build() refuses one of the agent's.
     const base = quote(repository.settings.baseBranch);
-    await run(box, `test "$(git symbolic-ref --short HEAD)" = ${branch} || { git merge-base --is-ancestor HEAD ${base} && git switch --quiet --discard-changes ${branch}; }`);
-    await setUp(repository, (command) => box.exec(command));
+    await run(box, `test "$(git symbolic-ref --short HEAD)" = ${branch} || { git merge-base --is-ancestor HEAD ${base} && git switch --quiet --discard-changes ${branch}; } && ${DISCARD}`);
+    await ownCommands(repository, box, branch, () => setUp(repository, (command) => box.exec(command)));
     return box;
   } catch (error) {
     await box[Symbol.asyncDispose]();
@@ -57,27 +74,35 @@ export const readyBox = async (open: OpenBox, repository: Repository, image: Ima
   }
 };
 
+// What the agent left in no commit. The gate would judge it, and the branch does not have it.
+const uncommitted = async (box: Box): Promise<string | undefined> => {
+  const files = await run(box, "git diff --name-only HEAD");
+  return files ? `these tracked files have changes that are in no commit, so commit or discard them: ${files.replaceAll("\n", ", ")}` : undefined;
+};
+
+// Why the branch cannot be merged as it was judged.
+export const mergesIn = ({ folders: { clone }, settings: { baseBranch } }: Repository, commit: string): string | undefined => {
+  const merges = gitIn(clone, "log", "--merges", "--format=%h", `refs/heads/${baseBranch}..${commit}`).replaceAll("\n", ", ");
+  return merges ? `the branch holds merge commits (${merges}), and the rebase before a merge leaves those out with every change made in them: rebase it onto ${baseBranch}, so that each change is in an ordinary commit` : undefined;
+};
+
+// A gate that ran nothing, for the reason `message` gives.
+const held = (command: string, message: string): GateResult =>
+  ({ fresh: [{ command, message }], onBaseToo: [], flakes: [], deleted: [], skipped: [], summary: `nothing ran, since ${message}` });
+
 // gate.ts on the box's branch, which is checked out before and after.
 export const gateOn = async (repository: Repository, box: Box, branch: string): Promise<GateResult> => {
-  // The gate would judge them too, and the branch does not have them.
-  const uncommitted = await run(box, "git status --porcelain --untracked-files=no");
-  if (uncommitted) {
-    const message = `these tracked files have changes that are in no commit, so commit or discard them:\n${uncommitted}`;
-    return { fresh: [{ command: "git status", message }], onBaseToo: [], flakes: [], deleted: [], skipped: [], summary: "the branch has changes that are in no commit, so nothing ran" };
-  }
-  try {
-    return await gate(repository.settings, (command) => box.exec(command), async (body) => {
+  const left = await uncommitted(box);
+  if (left) return held("git diff", left);
+  return ownCommands(repository, box, branch, () =>
+    gate(repository.settings, (command) => box.exec(command), async (body) => {
       await run(box, `git switch --quiet --discard-changes --detach ${quote(repository.settings.baseBranch)}`);
       try {
         return await body();
       } finally {
         await run(box, `git switch --quiet --discard-changes ${branch}`);
       }
-    });
-  } finally {
-    // Everything was committed, so what changed since is what the repository's own commands wrote.
-    await box.exec("git reset --quiet --hard").catch(() => undefined);
-  }
+    }));
 };
 
 export const failuresIn = ({ fresh }: GateResult): string => {
@@ -87,8 +112,8 @@ export const failuresIn = ({ fresh }: GateResult): string => {
 
 // What is kept in state/ of a story whose build is done, so that a run cut off after it does not build it again. `points`
 // are the ones the build leaves, `since` the commit after which a fix of one counts, and `unlisted` says that the list is
-// not whole. It is of the submission that follows `offers` earlier ones, and of no other.
-type Built = { offers: number; since: string; points: ReviewPoint[]; unlisted: boolean };
+// not whole. It is of the submission that follows `offers` earlier ones and answers `feedback`, and of no other.
+type Built = { offers: number; feedback?: string; since: string; points: ReviewPoint[]; unlisted: boolean };
 
 export type Story = {
   repository: Repository;
@@ -116,7 +141,8 @@ export const fitting = (comment: string): string => {
   return text.length <= 32_000 ? text : `${text.slice(0, 32_000)}\n\nCut here, since a ticket takes no longer comment.`;
 };
 
-export const runStory = async ({ repository, source, board, overloads, picked, mode, pinned, open, built }: Story): Promise<void> => {
+// False when the story was not to be had.
+export const runStory = async ({ repository, source, board, overloads, picked, mode, pinned, open, built }: Story): Promise<boolean> => {
   const { checkout, folders, settings } = repository;
   const { clone, logs, state } = folders;
   const base = settings.baseBranch;
@@ -178,21 +204,23 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
       return (last = await last.resume(message, optionsOf(phase)));
     };
     const gated = async (label: string): Promise<GateResult> => {
-      const result = await timed(label, () => gateOn(repository, box, branch));
+      const merges = mergesIn(repository, `refs/heads/${branch}`);
+      const result = await timed(label, async () => (merges ? held("git log", merges) : gateOn(repository, box, branch)));
       gates.push({ label, result });
       return result;
     };
 
     const builtFile = path.join(state, `${key}-built.json`);
-    const save = (was: Built): Built => {
-      fs.writeFileSync(builtFile, JSON.stringify(was, null, 2));
-      return was;
+    const save = (was: Omit<Built, "offers" | "feedback">): Built => {
+      const whole = { offers, feedback, ...was };
+      fs.writeFileSync(builtFile, JSON.stringify(whole, null, 2));
+      return whole;
     };
     const implement = () => timed("implement", async (): Promise<Built> => {
       const { commits } = await start("implement", "implement", texts);
       if (commits.length === 0) throw new Error("the implementer made no commits");
       const points = await firstReview(last!, again("implement"));
-      return save({ offers, since: head(), points, unlisted: false });
+      return save({ since: head(), points, unlisted: false });
     });
     const rework = () => timed("rework", async (): Promise<Built> => {
       const before = readReport(repository, key);
@@ -208,19 +236,19 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
       }
       // The new submission answers for what the one before it left, too.
       const left = before?.review ? [...before.review.reopened, ...before.review.standing] : [];
-      return save({ offers, since, points: [...left, ...points], unlisted: before?.review === undefined });
+      return save({ since, points: [...left, ...points], unlisted: before?.review === undefined });
     });
     const earlier = (): Built | undefined => {
       if (ahead === 0) fs.rmSync(builtFile, { force: true });
       const was = fs.existsSync(builtFile) ? (JSON.parse(fs.readFileSync(builtFile, "utf8")) as Built) : undefined;
-      return was?.offers === offers ? was : undefined;
+      return was?.offers === offers && was.feedback === feedback ? was : undefined;
     };
     let submission = earlier();
     if (submission || (feedback === undefined && ahead > 0)) {
       console.log(`[${key}] goes on with its branch, which is ${ahead} commit(s) ahead of ${base}`);
       built();
       // Its builder was cut off, and only it could have said what it left.
-      submission ??= save({ offers, since: head(), points: [], unlisted: true });
+      submission ??= save({ since: head(), points: [], unlisted: true });
     } else {
       submission = feedback === undefined ? await implement() : await rework();
     }
@@ -239,7 +267,10 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
     const review = await timed("review", async () => {
       const { stdout } = await start("review", "review", { ...texts, POINTS: pointsToRule(points) });
       // The rework's commits too, and those of a review that was cut off: any can be what fixed a point.
-      return secondReview(points, { stdout, commits: madeSince(since).map((sha) => ({ sha })) }, again("review"));
+      const ruled = await secondReview(points, { stdout, commits: madeSince(since).map((sha) => ({ sha })) }, again("review"));
+      const left = await uncommitted(box);
+      if (left) await again("review")(`On your branch ${left}. Then output <promise>COMPLETE</promise>.`);
+      return ruled;
     });
     if (unlisted) review.reopened.push(UNLISTED);
     if (head() !== judged) {
@@ -267,6 +298,8 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
       }
     });
     if (head() !== judged) throw new Error("the agent committed to the branch while it wrote the brief, after the last gate");
+    // Sandcastle keeps a folder that has changes, and the story's next run would refuse it.
+    await run(box, DISCARD);
     return { brief, review, offered: judged };
   };
 
@@ -277,7 +310,7 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
     }
     const ahead = restartEmptyBranch(clone, branch, base);
     const leftover = leftoverChanges(clone, branch);
-    if (leftover) throw new Error(`an earlier run left uncommitted changes to ${leftover.files.join(", ")} in ${leftover.path}: commit or discard them, then try again`);
+    if (leftover && !fs.existsSync(noteOf(repository, branch))) throw new Error(`an earlier run left uncommitted changes to ${leftover.files.join(", ")} in ${leftover.path}: commit or discard them, then try again`);
     await using box = await open(branch);
     try {
       return await work(box, ahead);
@@ -323,18 +356,21 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
   if (!(await source.claim(key))) {
     console.log(`[${key}] not taken: it is not To Do, or someone else has it`);
     board.remove(key);
-    return;
+    return false;
   }
   board.set(key, { state: "running", phase: "picked-up" });
-  await source.started(key);
-  // A story taken through its epic's label gets its own, which the queries for stories in review read.
-  if (!pinned && !picked.labels.includes("afk")) await source.addLabel(key, "afk");
   try {
+    await source.started(key);
+    // A story taken through its epic's label gets its own, which the queries for stories in review read.
+    if (!pinned && !picked.labels.includes("afk")) await source.addLabel(key, "afk");
     if (feedback === "") throw new Error("it came back from review without a comment: say in a comment what to change, then send it back");
     const { brief, review, offered } = await build();
-    // A local branch in the operator's checkout, for them to review and merge.
-    gitIn(checkout, "fetch", "--quiet", clone, `${branch}:${branch}`);
-    const sensitive = sensitiveFiles(clone, branch, settings);
+    // A local branch in the operator's checkout, for them to review and merge. An agent that rebased has replaced its
+    // commits, and only those the factory put there last are the factory's to replace.
+    const there = gitIn(checkout, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`);
+    const replaces = there !== "" && there === readReport(repository, key)?.head;
+    gitIn(checkout, "fetch", "--quiet", ...(replaces ? ["--force"] : []), clone, `${offered}:refs/heads/${branch}`);
+    const sensitive = sensitiveFiles(clone, offered, settings);
     if (sensitive.length > 0) console.log(`[${key}] changes files a human must read: ${sensitive.join(", ")}`);
     const findings = brief && source.findings ? await fileFindings(source.findings, picked, brief.preExisting) : [];
     for (const f of findings) console.log(`[${key}] pre-existing ${f.location}: ${f.error ? `not filed: ${f.error}` : `${f.already ? "already filed as" : "filed as"} ${f.filed}`}`);
@@ -354,7 +390,7 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
         board.set(key, { state: "waiting", reason: overloadReason(verdict.until) });
         await source.requeued(key);
         await source.comment(key, `${source.header}: model API overloaded\nThe ${failedIn} phase ended on ${m.code(line)}, so the model API was overloaded rather than the story at fault. Branch ${m.code(branch)} (local) keeps every commit, and the factory will try again after ${verdict.until.toISOString().slice(0, 16).replace("T", " ")} UTC.`);
-        return;
+        return true;
       }
       reason = `the model API was overloaded on ${verdict.count} consecutive tries, the last in the ${failedIn} phase: ${line}`;
     }
@@ -365,4 +401,5 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
   } finally {
     fs.rmSync(sessions, { recursive: true, force: true });
   }
+  return true;
 };

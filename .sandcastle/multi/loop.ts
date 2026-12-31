@@ -8,7 +8,7 @@ import { Board, autoMerges, blockedReason, waitingOn, writeAtomically, type Abou
 import { repositoryOf } from "../github.ts";
 import { PROJECT } from "../jira-intake.ts";
 import { MainBuild, askForBuild } from "../main-build.ts";
-import { MergeRefused, landBranch, landedAs, landedOn } from "../merge.ts";
+import { MergeRefused, dropFolder, landBranch, landedAs, landedOn, type Landed } from "../merge.ts";
 import { Overloads, overloadReason } from "../overload.ts";
 import { ENV_FILE, FACTORY_HOME, GITHUB_ENV_FILE, readEnvFile } from "../paths.ts";
 import { buildMode, heldFiles, parsePlan, pickNonOverlapping, type RunningStory, type StoryPlan } from "../plan.ts";
@@ -24,7 +24,7 @@ import { ensureNetwork } from "./network.ts";
 import { REPOSITORIES_FILE, loadRepositories } from "./repos.ts";
 import { mergeRefusal } from "./review.ts";
 import { sensitiveFiles } from "./settings.ts";
-import { MODEL, failuresIn, fitting, gateOn, gitIn, openBox, readReport, readyBox, runStory, type OpenBox } from "./story.ts";
+import { MODEL, failuresIn, fitting, gateOn, gitIn, mergesIn, openBox, readReport, readyBox, runStory, type OpenBox } from "./story.ts";
 
 // What the loop does with Docker, which a check without it stands in for.
 export type Parts = { ensureNetwork: EnsureNetwork; ensureImage: EnsureImage; openBox: OpenBox };
@@ -34,7 +34,7 @@ export type Options = {
   // Stories at once, all repositories together.
   limit: number;
   pollSeconds: number;
-  // The keys of the only stories to run, once, and then end.
+  // The keys of the only stories to run, each once, and then end.
   pinned?: string[];
 };
 export const optionsFrom = (env: NodeJS.ProcessEnv): Options => {
@@ -49,6 +49,9 @@ export const optionsFrom = (env: NodeJS.ProcessEnv): Options => {
 // Two factories on one source would claim each other's stories.
 const workedByToday = (tickets: TicketSettings): boolean =>
   tickets.source === "jira" ? tickets.project === PROJECT : tickets.repository.toLowerCase() === repositoryOf(readEnvFile(GITHUB_ENV_FILE).GITHUB_REPO)?.toLowerCase();
+
+// What a story's container is started with.
+type Ready = { network: Network; image: Image };
 
 const PLAN_BRANCH = "factory/plan";
 const about = (s: Snapshot): About => ({ summary: s.summary, autoMerge: autoMerges(s) });
@@ -76,7 +79,6 @@ class Served {
   private readonly notes = notes();
   private readonly predicted = new Map<string, { updated: string; plan: StoryPlan }>();
   private opened: { from: string; source: TicketSource } | undefined;
-  private building: Promise<Image | NotReady> | undefined;
   private recovered = false;
   // The operator's command for after a merge, as the list has it now, and what is still due to it.
   private command: string | undefined;
@@ -108,13 +110,16 @@ class Served {
     return this.opened.source;
   }
 
-  // A landing and a pass can both need it, and two builds would write one image and one log.
-  private image(repository: Repository): Promise<Image | NotReady> {
-    this.building ??= this.factory.parts.ensureImage(repository).finally(() => (this.building = undefined));
-    return this.building;
+  private async ready(repository: Repository): Promise<Ready | NotReady> {
+    const { ensureNetwork, ensureImage } = this.factory.parts;
+    const network = await ensureNetwork(repository, this.running.size === 0);
+    if ("notReady" in network) return network;
+    const image = await ensureImage(repository);
+    return "notReady" in image ? image : { network, image };
   }
 
-  async look(listed: ListedRepository, served: Repository[]): Promise<void> {
+  // `mine` are the named stories of this repository, when the factory runs those alone.
+  async look(listed: ListedRepository, served: Repository[], mine: string[] | undefined): Promise<void> {
     const repository = openRepository(listed);
     if ("notReady" in repository) return this.note("ready", `starts no story: ${repository.notReady}`);
     const { folders, settings, checkout } = repository;
@@ -128,30 +133,30 @@ class Served {
     this.boardSettings.FACTORY_CPUS = settings.limits.cpus;
     board.main = gitIn(folders.clone, "rev-parse", settings.baseBranch);
     board.write();
-    const network = await this.factory.parts.ensureNetwork(repository, this.running.size === 0);
     const source = this.sourceOf(repository, served);
     if (!this.recovered && !(await this.recover(source, board))) return;
 
-    const { pinned } = this.options;
-    if (!pinned) {
-      if (!("notReady" in network)) await this.landAll(repository, source, board, network);
-      await this.requeueUnblocked(source, board);
-    }
-    const image = "notReady" in network ? network : await this.image(repository);
-    const mine = pinned?.filter((key) => splitKey(key)?.repository === this.name);
-    const candidates = await this.read(source, "its stories", (s) => (mine ? Promise.all(mine.map((key) => s.snapshotToState(key))) : s.intake()));
+    if (!mine) await this.requeueUnblocked(source, board);
+    // Before any landing, which may need it: a landing takes a slot that every repository waits for, and an image can take
+    // hours to build.
+    const ready = await this.ready(repository);
+    if (!mine && !("notReady" in ready)) await this.landAll(repository, source, board, ready);
+    // Each by itself, so that a key that is not there stops no other.
+    const candidates = mine
+      ? (await Promise.all(mine.map((key) => this.read(source, key, async (s) => [await s.snapshotToState(key)])))).flatMap((found) => found ?? [])
+      : await this.read(source, "its stories", (s) => s.intake());
     if (!candidates) return;
-    if (!pinned) await this.reconcile(repository, source, board, candidates);
-    if ("notReady" in image) this.note("ready", `starts no story: ${image.notReady}`);
+    if (!mine) await this.reconcile(repository, source, board, candidates);
+    if ("notReady" in ready) this.note("ready", `starts and merges no story: ${ready.notReady}`);
     else this.notes.forget("ready");
-    await this.round(repository, source, board, candidates, network, image);
+    await this.round(repository, source, board, candidates, ready);
 
     // The open stories the factory will not build that hold its candidates, for the board alone.
     const { blockers, failure } = await nextBlockers(board.blockers, false, () => outsideBlockers(candidates, (key) => board.has(key), async (key) => source.blocker?.(key)));
     board.blockers = blockers;
     if (failure === undefined) this.notes.forget("blockers");
     else this.note("blockers", `could not read the stories that block its candidates, so the board keeps the last list: ${errorText(failure)}`);
-    if (!pinned) {
+    if (!mine) {
       void this.afterMerge.poll()
         .then((said) => said && this.note("after merge", `afterMerge said: ${said}`))
         .catch((error) => this.note("after merge", `afterMerge did not run: ${errorText(error)}`));
@@ -202,7 +207,6 @@ class Served {
   // is done was merged by hand.
   private async reconcile({ checkout, settings: { baseBranch } }: Repository, source: TicketSource, board: Board, candidates: Snapshot[]) {
     for (const s of candidates) board.describe(s.key, about(s));
-    for (const key of board.keys("running")) if (!this.running.has(key)) board.abandoned(key, "its last run stopped before it finished");
     for (const key of board.keys("waiting")) if (!this.running.has(key) && !candidates.some((c) => c.key === key)) board.remove(key);
     for (const key of board.keys("review", "refused")) {
       if (this.running.has(key)) continue;
@@ -227,7 +231,7 @@ class Served {
   }
 
   // Starts as many of the candidates as there are free slots.
-  private async round(repository: Repository, source: TicketSource, board: Board, candidates: Snapshot[], network: Network | NotReady, image: Image | NotReady) {
+  private async round(repository: Repository, source: TicketSource, board: Board, candidates: Snapshot[], ready: Ready | NotReady) {
     const { folders: { clone, state }, settings: { baseBranch } } = repository;
     const overloads = new Overloads(path.join(state, "overloads.json"));
     const wait = (stories: Snapshot[], reason: string) => {
@@ -237,9 +241,9 @@ class Served {
       }
     };
     const unblocked: Snapshot[] = [];
-    const { ready, held } = overloads.split(candidates.filter((c) => !this.running.has(c.key)), new Date());
+    const { ready: due, held } = overloads.split(candidates.filter((c) => !this.running.has(c.key)), new Date());
     for (const { story, until } of held) wait([story], overloadReason(until));
-    for (const story of ready) {
+    for (const story of due) {
       const m = source.markup;
       const blocked = blockedReason(story.blockedBy);
       if (story.refused) {
@@ -250,8 +254,7 @@ class Served {
       else unblocked.push(story);
     }
     if (unblocked.length === 0) return;
-    if ("notReady" in network) return wait(unblocked, network.notReady);
-    if ("notReady" in image) return wait(unblocked, image.notReady);
+    if ("notReady" in ready) return wait(unblocked, ready.notReady);
     const busy = `all ${this.options.limit} slots are busy`;
     if (this.factory.free() <= 0) return wait(unblocked, busy);
 
@@ -267,7 +270,7 @@ class Served {
 
     const stale = unblocked.filter((s) => this.predicted.get(s.key)?.updated !== s.updated);
     if (stale.length > 0) {
-      const plans = await this.plan(repository, network, image, stale, changedOn);
+      const plans = await this.plan(repository, ready, stale, changedOn);
       for (const s of stale) {
         const plan = plans.get(s.key);
         if (plan) this.predicted.set(s.key, { updated: s.updated, plan });
@@ -289,24 +292,21 @@ class Served {
       this.notes.forget(story.key);
       board.describe(story.key, about(story));
       const own: RunningStory = { predicted: files.get(story.key), built: false };
+      this.factory.begun.set(story.key, false);
       this.track(story.key, own, runStory({
         repository, source, board, overloads, picked: story, mode, pinned: this.options.pinned !== undefined,
-        open: (branch) => readyBox(this.factory.parts.openBox, repository, image, network, branch),
+        open: (branch) => readyBox(this.factory.parts.openBox, repository, ready.image, ready.network, branch),
         built: () => (own.built = true),
-      }).then(() => true));
+      }).then((had) => (this.factory.begun.set(story.key, had), had)));
     }
     wait(picked.slice(free), busy);
   }
 
   // An agent reads each ticket and the code it points at, and predicts the files the story will change.
-  private async plan(repository: Repository, network: Network, image: Image, stories: Snapshot[], changedOn: (key: string) => string[]): Promise<Map<string, StoryPlan>> {
+  private async plan(repository: Repository, { network, image }: Ready, stories: Snapshot[], changedOn: (key: string) => string[]): Promise<Map<string, StoryPlan>> {
     const { clone, logs } = repository.folders;
     // One left by a cut-off run holds the branch, and nothing in it is worth keeping.
-    const clear = () => {
-      const folder = path.join(clone, ".sandcastle/worktrees", PLAN_BRANCH.replaceAll("/", "-"));
-      if (fs.existsSync(folder)) gitIn(clone, "worktree", "remove", "--force", folder);
-    };
-    clear();
+    dropFolder(clone, PLAN_BRANCH);
     gitIn(clone, "branch", "--force", "--no-track", PLAN_BRANCH, repository.settings.baseBranch);
     try {
       await using box = await this.factory.parts.openBox(repository, image, network, PLAN_BRANCH);
@@ -323,12 +323,13 @@ class Served {
       for (const [key, plan] of plans) for (const f of changedOn(key)) plan.files.add(f);
       return plans;
     } finally {
-      clear();
+      dropFolder(clone, PLAN_BRANCH);
     }
   }
 
   // Blocked, so that it leaves the next intake and the comment is posted once.
   private async refuse(source: TicketSource, board: Board, story: Snapshot, reason: string, explained: string) {
+    this.factory.begun.set(story.key, false);
     console.log(`[plan] ${story.key} refused: ${reason}`);
     board.set(story.key, { state: "blocked", reason }, about(story));
     await source.blocked(story.key);
@@ -344,15 +345,15 @@ class Served {
   }
 
   // Lands every `afk-merge` story in review that a free slot allows: one takes a slot, since it may run the gate again.
-  private async landAll(repository: Repository, source: TicketSource, board: Board, network: Network) {
+  private async landAll(repository: Repository, source: TicketSource, board: Board, ready: Ready) {
     for (const key of (await this.read(source, "its stories to merge", (s) => s.mergeQueue())) ?? []) {
       if (this.running.has(key) || this.factory.free() <= 0) continue;
-      this.track(key, { predicted: undefined, built: true }, this.land(repository, source, board, network, key));
+      this.track(key, { predicted: undefined, built: true }, this.land(repository, source, board, ready, key));
     }
   }
 
   // Merges a story's branch into the checkout's base branch, or says on the ticket why not and hands it back.
-  private async land(repository: Repository, source: TicketSource, board: Board, network: Network, key: string): Promise<boolean> {
+  private async land(repository: Repository, source: TicketSource, board: Board, { network, image }: Ready, key: string): Promise<boolean> {
     const { checkout, folders: { clone }, settings, settings: { baseBranch } } = repository;
     const m = source.markup;
     const branch = `agent/${key}`;
@@ -378,7 +379,7 @@ class Served {
     // One that stopped between the merge and its bookkeeping.
     const earlier = landedAs(checkout, key, baseBranch);
     if (earlier && !gitIn(clone, "branch", "--list", branch)) {
-      return merged(earlier, `Merged earlier as ${m.code(earlier.slice(0, 8))}, in your checkout, whose ${baseBranch} is not pushed; the factory stopped before it finished.`);
+      return merged(earlier, `Merged earlier as ${m.code(earlier.slice(0, 8))}, in your checkout, whose ${baseBranch} is not pushed; the factory could not say so then.`);
     }
     const report = readReport(repository, key);
     const wait = (why: string) => {
@@ -386,28 +387,30 @@ class Served {
       return false;
     };
     if (!report) return wait(`is not merged: ${mergeRefusal(report, [])}`);
-    if (!board.has(key)) board.set(key, { state: "review" }, about(await source.snapshotToState(key)));
+    // What was reviewed, and not what the branch's name says now, which the containers of other stories can move too.
+    const head = report.head!;
     let regate = "";
+    let landed: Landed;
     try {
-      const refusal = mergeRefusal(report, sensitiveFiles(clone, branch, settings));
-      if (refusal) return await refuse(refusal);
+      const refusal = mergeRefusal(report, sensitiveFiles(clone, head, settings)) ?? mergesIn(repository, head);
+      if (refusal) throw new MergeRefused(refusal, true);
       board.set(key, { state: "running", phase: "merge" }, { autoMerge: true });
-      const landed = await landBranch({
-        checkout, clone, key, base: baseBranch, head: report.head,
+      // It can hold a new file its tests left, and its branch goes with the merge.
+      dropFolder(clone, branch);
+      landed = await landBranch({
+        checkout, clone, key, base: baseBranch, head,
         messages: [source.mergeMessage(key)].filter((line) => line !== undefined),
         regate: async (landing) => {
+          // A commit the base branch has by now is left out, and what is left can change more than the whole did.
+          const unread = mergeRefusal(report, sensitiveFiles(clone, `refs/heads/${landing}`, settings, `refs/remotes/origin/${baseBranch}`));
+          if (unread) throw new MergeRefused(unread, true);
           board.set(key, { state: "running", phase: "gate-merge" });
-          const image = await this.image(repository);
-          if ("notReady" in image) throw new MergeRefused(image.notReady, false);
           await using box = await readyBox(this.factory.parts.openBox, repository, image, network, landing);
           const result = await gateOn(repository, box, landing);
           regate = result.summary;
           return result.fresh.length === 0 ? undefined : failuresIn(result);
         },
       });
-      return await merged(landed.merge, `Rebased onto ${baseBranch} with every commit signed again, then merged as ${m.code(landed.merge.slice(0, 8))}, in your checkout, whose ${baseBranch} is not pushed. ${landed.regated
-        ? `${baseBranch} had moved since the branch was built, so the gate ran again on the rebased branch: ${regate}.`
-        : `${baseBranch} had not moved since the branch was built, so the gate in the review comment covers this exact tree.`} Its branches are deleted.`);
     } catch (error) {
       if (error instanceof MergeRefused && !error.permanent) {
         board.set(key, { state: "review" });
@@ -415,6 +418,10 @@ class Served {
       }
       return refuse(error instanceof MergeRefused ? error.message : `landing failed: ${errorText(error)}`);
     }
+    // Not in the try: when the ticket cannot be written, the story is merged all the same, and the next poll says so.
+    return merged(landed.merge, `Rebased onto ${baseBranch} with every commit signed again, then merged as ${m.code(landed.merge.slice(0, 8))}, in your checkout, whose ${baseBranch} is not pushed. ${landed.regated
+      ? `${baseBranch} had moved since the branch was built, so the gate ran again on the rebased branch: ${regate}.`
+      : `${baseBranch} had not moved since the branch was built, so the gate in the review comment covers this exact tree.`} Its branches are deleted.`);
   }
 }
 
@@ -435,6 +442,8 @@ const otherFactory = (): number | undefined => {
 export class Factory {
   private readonly repositories = new Map<string, Served>();
   private readonly runs = new Set<Promise<boolean>>();
+  // Each story this process has set out to build or refused, and whether it was to be had.
+  readonly begun = new Map<string, boolean>();
   private readonly notes = notes();
   private list: { served: ListedRepository[]; refused: RefusedRepository[] } | undefined;
   private wake = () => {};
@@ -485,17 +494,23 @@ export class Factory {
     return this.list;
   }
 
+  // The named stories whose turn has not come, or undefined when the factory runs whatever its sources hold.
+  private get left(): string[] | undefined {
+    return this.options.pinned?.filter((key) => !this.begun.has(key));
+  }
+
   // A pass for every repository whose last one has ended.
   poll() {
     const { served } = this.readList();
     const all: Repository[] = served.map((listed) => ({ ...listed, folders: foldersOf(listed.name) }));
     for (const listed of served) {
       const { name } = listed;
-      if (this.options.pinned && !this.options.pinned.some((key) => splitKey(key)?.repository === name)) continue;
+      const mine = this.left?.filter((key) => splitKey(key)?.repository === name);
+      if (mine?.length === 0) continue;
       const one = this.repositories.get(name) ?? new Served(this, name, this.options);
       this.repositories.set(name, one);
       one.board?.write();
-      one.pass ??= one.look(listed, all)
+      one.pass ??= one.look(listed, all, mine)
         .then(() => this.notes.forget(`pass ${name}`), (error) => this.notes.note(`pass ${name}`, `[factory] ${name}: its round failed, and is tried again at the next poll: ${errorText(error)}`))
         .finally(() => (one.pass = undefined));
     }
@@ -537,8 +552,16 @@ export class Factory {
     }
     console.log(`[factory] ${pinned ? `only ${pinned.join(", ")}` : `watching ${list.served.map((r) => r.name).join(", ") || "no repository"} every ${pollSeconds}s`}; ${limit} at a time, ${MODEL}`);
     if (pinned) {
-      this.poll();
-      await this.settled();
+      // A story that ends can free the slot or the files that another one waits for, and a pass under way misses it.
+      this.wake = () => this.poll();
+      let begun: number;
+      do {
+        begun = this.begun.size;
+        this.poll();
+        await this.settled();
+      } while (this.left!.length > 0 && this.begun.size > begun);
+      const not = pinned.filter((key) => !this.begun.get(key));
+      if (not.length > 0) return stop(`did not build ${not.join(", ")}: the lines above say why`);
       console.log("[factory] done");
       return 0;
     }

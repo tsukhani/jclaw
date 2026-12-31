@@ -42,6 +42,8 @@ export class Jira {
   readonly writes: string[] = [];
   // How many more writes are taken: the ones after them are refused, as if the factory had stopped there.
   writesLeft = Infinity;
+  // Whether a write, in words, or a search, by its query, is refused.
+  refuses = (_said: string): boolean => false;
 
   // `review` names the issue types whose workflow has a Review status.
   constructor(private readonly projects: Record<string, { review: ("Story" | "Bug")[]; board: "scrum" | "kanban" }>) {}
@@ -107,7 +109,7 @@ export class Jira {
   }
 
   private write(said: string, change: () => void): Answer {
-    if (this.writesLeft <= 0) return { status: 503 };
+    if (this.writesLeft <= 0 || this.refuses(said)) return { status: 503 };
     this.writesLeft--;
     change();
     this.writes.push(said);
@@ -139,6 +141,7 @@ export class Jira {
     if (url.pathname === "/rest/api/2/myself") return { body: { name: ME } };
     if (url.pathname === "/rest/api/2/search") {
       const [jql] = url.searchParams.get("jql")!.split(" ORDER BY ");
+      if (this.refuses(jql)) return { status: 503 };
       try {
         const issues = [...this.tickets.values()].filter((t) => this.matches(jql, t)).map((t) => ({ key: t.key, fields: this.fields(t) }));
         return { body: { issues, total: issues.length } };
@@ -173,7 +176,7 @@ export class Jira {
   };
 }
 
-export type GithubIssue = { number: number; state: "open" | "closed"; labels: { name: string; by: string }[]; assignees: string[]; comments: string[] };
+export type GithubIssue = { number: number; state: "open" | "closed"; labels: { name: string; by: string }[]; assignees: string[]; comments: string[]; editedBy?: string };
 
 export class Github {
   readonly repositories = new Map<string, GithubIssue[]>();
@@ -195,7 +198,7 @@ export class Github {
       const i = this.repositories.get(`${owner}/${name}`)!.find((x) => x.number === number)!;
       const nodes = i.labels.map(({ name: label, by }) => ({ __typename: "LabeledEvent", createdAt: "2026-12-30T10:00:00Z", actor: { login: by }, label: { name: label } }));
       return { body: { data: { repository: { issue: {
-        number, title: `Issue ${number} of ${owner}/${name}`, body: "Do it.", updatedAt: "2026-12-31", author: { login: ME }, lastEditedAt: null, editor: null,
+        number, title: `Issue ${number} of ${owner}/${name}`, body: "Do it.", updatedAt: "2026-12-31", author: { login: ME }, lastEditedAt: i.editedBy ? "2026-12-31T10:00:00Z" : null, editor: i.editedBy ? { login: i.editedBy } : null,
         labels: { nodes: i.labels }, assignees: { nodes: i.assignees.map((login) => ({ login })) }, comments: { nodes: [] }, timelineItems: { nodes },
       } } } } };
     }

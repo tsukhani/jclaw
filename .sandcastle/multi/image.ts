@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { z } from "zod";
 import { FACTORY_HOME, HERE } from "../paths.ts";
 import type { EnsureImage, Image, Repository, SetUp } from "./contract.ts";
-import { parseJson } from "./settings.ts";
+import { parseJson, plainJson } from "./settings.ts";
 
 export const TOOL = path.join(HERE, "node_modules/.bin/devcontainer");
 const LAYER = path.join(import.meta.dirname, "layer.Dockerfile");
@@ -88,10 +88,6 @@ const DevContainer = z.object({
   containerEnv: z.record(z.string(), z.string()).optional(),
   remoteEnv: z.record(z.string(), z.string().nullable()).optional(),
 });
-
-// A devcontainer.json may hold comments and trailing commas. Each pattern skips strings, so a URL keeps its slashes.
-const plainJson = (text: string) =>
-  text.replace(/("(?:\\.|[^"\\])*")|\/\/.*|\/\*[^]*?\*\//g, "$1").replace(/("(?:\\.|[^"\\])*")|,(?=\s*[}\]])/g, "$1");
 
 // `${localEnv:NAME}` would be a variable of this machine, which neither a build nor a container is given: it is empty, or
 // the default it names, which can hold another.

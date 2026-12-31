@@ -228,6 +228,7 @@ step("the TypeScript story reaches a branch that waits for review, its tests com
 step("a factory killed while the gate had the base branch checked out leaves no container, and a broken settings file stops its repository alone", async () => {
   await until("py-PY-1 is held on master", 5, () => fs.existsSync(own("py", "caches/base.held")));
   assert.equal(boxesOf("py").length, 1);
+  assert.notDeepEqual(fs.readdirSync(own("py", "state/py-PY-1-sessions")), []);
   await stop("SIGKILL");
   // Sandcastle has a process beside the factory for this. The next one would share the story's folder with what is left.
   factory = undefined;
@@ -259,6 +260,7 @@ step("the Python story goes on where it was stopped, and is judged on its own br
   assert.deepEqual(gates.map((g: { result: { summary: string } }) => g.result.summary), ["check passed; pytest: 2 passed, no new failures, 1 that master has too"]);
   // What the builder left is of the run that was killed.
   assert.deepEqual([review.standing.map((p: { point: string }) => p.point), review.reopened], [["The name is short"], []]);
+  assert.equal(fs.existsSync(own("py", "state/py-PY-1-sessions")), false);
   assert.match(jira.ticket("PY-1").comments[0].body, /was interrupted/);
   const [branch, base] = [["tests", "tests/test_known.py"], ["tests", "tests/test_known.py"]];
   assert.deepEqual(runsOf("py"), [...branch, "tests", ...branch, ...base]);
@@ -270,13 +272,16 @@ step("the gate catches the fault planted in the Python story, and its ticket nam
   assert.match(jira.ticket("PY-2").comments.at(-1)!.body, /the gate is still red after 2 repair rounds: pytest: tests\.test_days > test_counts_both_ends: assert 2 == 3/);
 });
 
-step("a story labelled afk-merge lands signed on a base branch that moved, after its gate ran again in a container", async () => {
-  commit(web.checkout, "main", { "NOTES.md": "Since then.\n" });
-  jira.ticket("WEB-1").labels.push("afk-merge");
-  await until("web-WEB-1 is merged", 5, () => jira.ticket("WEB-1").labels.includes("afk-merged"));
-  assert.match(gitIn(web.checkout, "log", "-1", "--format=%s%n%(trailers)%h", "main"), /^Merge branch 'agent\/web-WEB-1'\n/);
-  assert.match(gitIn(web.checkout, "cat-file", "commit", "main"), /^gpgsig /m);
-  assert.match(jira.ticket("WEB-1").comments.at(-1)!.body, /the gate ran again on the rebased branch: check passed; vitest: 2 passed, no new failures, 1 that main has too\./);
+step("a story labelled afk-merge lands signed on a base branch that moved, main or not, after its gate ran again in a container", async () => {
+  for (const [{ name, checkout, baseBranch }, runner] of [[web, "vitest"], [py, "pytest"]] as const) {
+    const key = `${name.toUpperCase()}-1`;
+    commit(checkout, baseBranch, { "NOTES.md": "Since then.\n" });
+    jira.ticket(key).labels.push("afk-merge");
+    await until(`${name}-${key} is merged`, 5, () => jira.ticket(key).comments.at(-1)!.body.includes(": merged\n"));
+    assert.equal(gitIn(checkout, "log", "-1", "--format=%s", baseBranch), `Merge branch 'agent/${name}-${key}'\n`);
+    assert.match(gitIn(checkout, "cat-file", "commit", baseBranch), /^gpgsig /m);
+    assert.ok(jira.ticket(key).comments.at(-1)!.body.includes(`the gate ran again on the rebased branch: check passed; ${runner}: 2 passed, no new failures, 1 that ${baseBranch} has too.`), jira.ticket(key).comments.at(-1)!.body);
+  }
 });
 
 step("Ctrl-C stops the factory in the middle of a story, and leaves no story's container behind", async () => {

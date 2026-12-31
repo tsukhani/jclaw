@@ -484,8 +484,10 @@ new one by itself. `multi/contract.ts` holds the types its parts meet at.
 base branch of the operator's checkout, never a story's branch or an uncommitted edit, so a story cannot loosen the gate
 that judges it. `multi/examples/leaveflow/` holds a whole one.
 
-The file is always a sensitive path, whatever `sensitivePaths` says. So are the file `container` names, its folder unless
-that is the repository's root, and all of `.devcontainer/`: the next stories' image is built from them on your machine.
+Some paths are always sensitive, whatever `sensitivePaths` says: this file, the file `container` names, its folder unless
+that is the repository's root, the Dockerfile it names, and all of `.devcontainer/`, since the next stories' image is
+built from them on your machine. So is `.sandcastle/`, where Sandcastle looks for settings of its own. While the base
+branch's `devcontainer.json` cannot be read, the factory merges no story of that repository.
 
 | Key | What it holds |
 |---|---|
@@ -582,9 +584,9 @@ Code and, where the image has no user but root, one called `agent`. `multi/examp
 - **Built again** when something changes there in the `devcontainer.json`'s folder, its Dockerfile or its build context,
   anywhere in `.devcontainer/` if it uses a Feature kept in the repository, or when the factory's layer changes. A newer
   base image or Claude Code waits for that; to have it sooner, remove the image, such as `jclaw-factory-leaveflow-image`.
-- **While it does not build**, no story of that repository starts. The reason is on the board, and the build's output in
-  `image-build.log` in the repository's logs. The tool's build and the layer's are each stopped after 60 minutes, or when
-  the factory stops.
+- **While it does not build**, no story of that repository starts or is merged. The reason is on the board, and the
+  build's output in `image-build.log` in the repository's logs. The tool's build and the layer's are each stopped after
+  60 minutes, or when the factory stops.
 
 **What the factory takes from the file:** `image` or a Dockerfile (`build` with its `dockerfile`, `context`, `target` and
 `args`), `features`, `containerUser`, `remoteUser`, `containerEnv` and `remoteEnv`. It leaves everything else out before
@@ -607,8 +609,8 @@ default it names: neither a build nor a container gets a variable of your machin
 whole internet, the other containers on Docker's default network, and your Mac's ports, those open only to the Mac itself
 included. It has no file of your machine but what the repository has committed, no Docker socket and no credential of the
 factory's. So read a change to these files like a script you are about to run. The factory never merges a story that
-changes the `devcontainer.json`, its folder or `.devcontainer/`. Name a Dockerfile or a script that is kept elsewhere in
-`sensitivePaths`.
+changes the `devcontainer.json`, its folder, its Dockerfile or `.devcontainer/`. Name a script that is kept elsewhere, such
+as one the Dockerfile copies in, in `sensitivePaths`.
 
 **`setup`** then runs in each new container, in the root of the worktree and as that user. A story whose setup fails, or
 runs past `commandMinutes`, does not start, and the error ends with the last 40 lines of its output.
@@ -750,7 +752,9 @@ FACTORY_TICKET=leaveflow-LF-26 pnpm exec tsx multi/main.ts
 
 The name is the repository's `name` and the ticket's key; commas separate several. The ticket must be To Do, and needs no
 label or sprint. The factory opens only the repositories named, starts only those stories, merges none, and ends when they
-have.
+have. One that waits for a slot starts when one is free. When a story could not start at all, say because of an open
+blocker, or because another that changes the same file now waits for your review, the last line names it and the exit code
+is 1.
 
 **Every story labelled `afk`:** the same command without `FACTORY_TICKET`. It looks at the tickets every
 `FACTORY_POLL_SECONDS` (120) and works `FACTORY_MAX_PARALLEL` stories at once (2), all repositories together. These and
@@ -758,7 +762,9 @@ have.
 
 **Stop it** with Ctrl-C. Its stories' containers go with it, even when it is killed; the gateways stay up. When its
 repository is next opened, a story it was working on goes back to To Do with a comment. Then it goes on with what its
-branch has, and one whose build was done is not built again. To go on with a named story, name it again.
+branch has, and one whose build was done is not built again. To go on with a named story, name it again. What the
+repository's own commands were writing is dropped, but a tracked file the agent had not committed is yours to judge: the
+story stops, and its comment names the file and the folder.
 
 **Beside today's factory.** The two share the credential files and nothing else: this one's folders are under
 `repositories/`, its lock is `repositories/factory.pid`, and its containers, networks and images have names of their own.
@@ -775,7 +781,9 @@ A story takes [the path described above](#a-storys-path), with these differences
 - **BMAD builds none yet.** A story labelled `bmad` is not started, and a comment says how to have it built plain. One the
   planner would give to BMAD is built plain, and its review comment gives the planner's reason.
 - **What the agent changed and did not commit goes back to it.** The branch does not have it, and the gate would judge it.
-  A new file it never added to git is not noticed.
+  A new file it never added to git is not noticed, and what `setup` and the tests write in tracked files is dropped.
+- **A branch with a merge commit goes back to it, to be rebased**, and is never merged: the rebase before a merge leaves out
+  such a commit, with every change made in it.
 - **A merge** goes to the base branch of your checkout, and pushes nothing. `afterMerge` runs after it, without holding up
   the loop. An exit code of 0 or 1 settles it, and with any other it runs again at the next poll, so a command that can
   never work must not end with another.
@@ -787,7 +795,7 @@ A story takes [the path described above](#a-storys-path), with these differences
 TypeScript with Vitest and one Python with pytest, with made-up tickets and a program in the agent's place. It takes about
 two minutes and no model call, after a first run that downloads 5 GB of images. It covers what `pnpm run check` cannot:
 stories of both at once in real containers, a planted fault caught in each, a broken settings file, a kill in the middle of
-a gate, and a merge.
+a gate, and a merge in each. Run one at a time: its containers have the same names at every run.
 
 ## Checks
 

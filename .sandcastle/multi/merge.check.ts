@@ -121,3 +121,25 @@ test("a story lands on the base branch its repository names, and main is left al
   assert.equal(gitIn(repo, "rev-parse", "main"), main);
   assert.equal(fs.readFileSync(path.join(repo, "b.txt"), "utf8"), "1\n");
 });
+
+test("a landing lands though an earlier one was cut off in its rebase or its gate, or its gate left a file behind", async () => {
+  const repo = newRepo("again");
+  commit(repo, "main", { "a.txt": "1\n" });
+  const clone = cloneOf(repo);
+  for (const n of [1, 2, 3]) {
+    const name = `again-T-${n}`;
+    commit(clone, `agent/${name}`, { [`${n}.txt`]: "1\n" });
+    gitIn(clone, "switch", "--quiet", "main");
+    const own = path.join(HOME, `jclaw-land-${name}-cutoff`);
+    const gates = path.join(clone, `.sandcastle/worktrees/factory-land-${name}`);
+    gitIn(clone, "worktree", "add", "--quiet", "-b", `factory/land-${name}`, n === 1 ? own : gates, `agent/${name}`);
+    // The folder went with the machine's temporary files, or was never whole.
+    if (n === 1) fs.rmSync(own, { recursive: true });
+    if (n === 2) fs.rmSync(path.join(gates, ".git"));
+    if (n === 3) fs.writeFileSync(path.join(gates, "left-by-a-test.txt"), "1\n");
+    commit(repo, "main", { "moves.txt": `${n}\n` });
+    const { merge, regated } = await landBranch({ checkout: repo, clone, key: name, head: gitIn(clone, "rev-parse", `agent/${name}`).trim(), messages: [], regate: async () => undefined });
+    assert.deepEqual([regated, gitIn(repo, "rev-parse", "main").trim()], [true, merge]);
+    assert.deepEqual([fs.existsSync(gates), gitIn(clone, "branch", "--list", "factory/*"), fs.readdirSync(path.join(clone, ".git/worktrees"))], [false, "", []]);
+  }
+});

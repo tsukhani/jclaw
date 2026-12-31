@@ -100,6 +100,12 @@ export const leftoverChanges = (clone: string, branch: string): { path: string; 
   return holder && files.length > 0 ? { path: holder, files } : undefined;
 };
 
+// The folder Sandcastle keeps `branch` in, and git's record of it, both by the names those two give them. A container can
+// write to either, so neither is asked where the other is, and `git worktree remove` refuses one that is damaged.
+export const dropFolder = (clone: string, branch: string) => {
+  for (const parent of [".sandcastle/worktrees", ".git/worktrees"]) fs.rmSync(path.join(clone, parent, branch.replaceAll("/", "-")), { recursive: true, force: true });
+};
+
 export type Landed = { merge: string; regated: boolean };
 
 // What the operator runs, in the checkout, to land a story the factory does not merge. The sandbox holds no key, so its
@@ -167,7 +173,16 @@ export const landBranch = async (opts: {
 
   // GitHub verifies a signature only when the committer is the key's own account, never the clone's factory identity.
   const operator = ["user.name", "user.email"].flatMap((k) => ["-c", `${k}=${git(checkout, "config", k)}`]);
-  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), `jclaw-land-${key}-`));
+  // The folder the gate ran in stays when it holds a new file, and one that was cut off leaves both. Either holds `land`,
+  // and git moves no branch that a folder holds.
+  const own = `jclaw-land-${key}-`;
+  const clear = () => {
+    dropFolder(clone, land);
+    const records = path.join(clone, ".git/worktrees");
+    for (const name of fs.existsSync(records) ? fs.readdirSync(records) : []) if (name.startsWith(own)) fs.rmSync(path.join(records, name), { recursive: true, force: true });
+  };
+  clear();
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), own));
   try {
     git(clone, "worktree", "add", "--quiet", "-B", land, worktree, built);
     try {
@@ -212,9 +227,8 @@ export const landBranch = async (opts: {
     for (const repo of [checkout, clone]) gitOrUndefined(repo, "branch", "-D", branch);
     return { merge, regated };
   } finally {
-    gitOrUndefined(clone, "worktree", "remove", "--force", worktree);
     fs.rmSync(worktree, { recursive: true, force: true });
-    gitOrUndefined(clone, "worktree", "prune");
+    clear();
     gitOrUndefined(clone, "branch", "-D", land);
     gitOrUndefined(clone, "update-ref", "-d", landed);
   }

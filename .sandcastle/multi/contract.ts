@@ -21,7 +21,7 @@ export type Settings = {
   setup: string;
   check: string;
   tests: TestCommand[];
-  // The settings file is one too, though this list need not name it: ask sensitiveFiles, not this list.
+  // The settings file and the container's files are too, though this list need not name them: ask sensitiveFiles instead.
   sensitivePaths: string[];
   hosts: string[];
   limits: { memoryGb: number; cpus: number; commandMinutes: number };

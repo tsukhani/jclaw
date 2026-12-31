@@ -26,6 +26,7 @@ case "$1 $2" in
   "image inspect") echo 1000; exit ;;
   "network create") touch "net-$last" ;;
   "rm "*) rm -f "$last" ;;
+  "cp "*) case "$2" in *:/link) ln -s /etc/hosts "$3" ;; *:/folder) mkdir -p "$3/in" ;; *) echo text > "$3" ;; esac ;;
   "run "*) [ "$3" = --label ] && printf 'running %s\\n' "\${4#factory.config=}" > "$6" ;;
 esac
 printf '%s\\n' "$*" >> log
@@ -145,15 +146,27 @@ test("a container starts with the repository's limits, cache and network, and ma
   assert.deepEqual([provider.env.HTTPS_PROXY, provider.env.FROM_IMAGE, provider.env.FACTORY_CACHE], [env.HTTPS_PROXY, "yes", "/opt/factory-cache"]);
   // Sandcastle's own, one of them writable inside .git.
   const mounts = [{ hostPath: worktreePath, sandboxPath: "/home/agent/workspace" }, { hostPath: git, sandboxPath: git }, { hostPath: `${git}/worktrees`, sandboxPath: `${git}/worktrees`, readonly: false }];
-  const handle = await provider.create({ worktreePath, hostRepoPath: one.folders.clone, mounts, env: provider.env });
+  // As Sandcastle does with a .sandcastle/.env that the base branch holds.
+  const handle = await provider.create({ worktreePath, hostRepoPath: one.folders.clone, mounts, env: { FROM_THIS_MACHINE: "a", ...provider.env } });
   assert.equal(handle.sandboxHomedir, "/home/node");
   const run = asked().find((line) => line.startsWith("run ")) ?? "";
+  assert.deepEqual([...run.matchAll(/ -e (\w+)/g)].map((m) => m[1]).sort(), ["HOME", ...Object.keys(provider.env)].sort());
   assert.deepEqual([...run.matchAll(/ -v (\S+)/g)].map((m) => m[1]).sort(), [
     `${worktreePath}:/home/agent/workspace:z`, `${git}:${git}:ro,z`, `${git}/worktrees:${git}/worktrees:ro,z`,
     ...["objects", "refs/heads/agent", "logs/refs/heads/agent", "worktrees/agent-one-T-1"].map((dir) => `${git}/${dir}:${git}/${dir}:z`),
     `${one.folders.caches}:/opt/factory-cache:z`,
   ].sort());
   assert.ok(run.endsWith(` --user 1000:1000 --network ${networkOf("one")} --cap-drop ALL --cpus 2 --memory 1536m --memory-swap 1536m --pids-limit 8192 --security-opt no-new-privileges check:local`), run);
+
+  // Sandcastle reads what comes out, and writes that back into the container.
+  const out = path.join(HOME, "out");
+  await handle.copyFileOut("/file", out);
+  assert.equal(fs.readFileSync(out, "utf8"), "text\n");
+  fs.rmSync(out);
+  for (const other of ["/link", "/folder"]) {
+    await assert.rejects(handle.copyFileOut(other, out), { message: `${other} is not a file in the container` });
+    assert.deepEqual([fs.lstatSync(out, { throwIfNoEntry: false }), fs.existsSync("/etc/hosts")], [undefined, true]);
+  }
   await handle.close();
 });
 

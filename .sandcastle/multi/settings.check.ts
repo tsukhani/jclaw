@@ -170,10 +170,11 @@ test("what cannot be read from the base branch is refused with the reason", () =
   assert.equal(readRefusal(repo), `${FILE} on main: baseBranch is agent/unread-LF-5, and repositories.json says main`);
 });
 
+const CONTAINER = ".devcontainer/devcontainer.json";
 test("the settings file is a sensitive path although it does not list itself", () => {
   const repo = newRepo("own-file");
   const settings = { ...parseSettings(example), sensitivePaths: [] };
-  commit(repo, "main", { [FILE]: example, "src/a.ts": "1" });
+  commit(repo, "main", { [FILE]: example, [CONTAINER]: "{}", "src/a.ts": "1" });
   commit(repo, "agent/edits", { [FILE]: edited("check", "true"), "src/a.ts": "2" });
   assert.deepEqual(sensitiveFiles(repo, "agent/edits", settings), [FILE]);
   gitIn(repo, "switch", "--quiet", "-c", "agent/moves", "main");
@@ -182,8 +183,9 @@ test("the settings file is a sensitive path although it does not list itself", (
   assert.deepEqual(sensitiveFiles(repo, "agent/moves", settings), [FILE]);
 });
 
-test("the container's files are sensitive paths whatever the list says, and so is all of .devcontainer", () => {
+test("the container's files are sensitive paths whatever the list says, and so are .devcontainer and .sandcastle", () => {
   const repo = newRepo("container-files");
+  commit(repo, "main", Object.fromEntries([CONTAINER, "docker/dev/devcontainer.json", ".devcontainer.json", "a?{b}/devcontainer.json"].map((file) => [file, "{}"])));
   let stories = 0;
   const changed = (container: string, files: string[]) => {
     const branch = `agent/container-files-T-${++stories}`;
@@ -195,6 +197,7 @@ test("the container's files are sensitive paths whatever the list says, and so i
   };
   assert.deepEqual(changed(".devcontainer/devcontainer.json", [".devcontainer/Dockerfile", ".devcontainer/devcontainer.json", ".devcontainer/hello/install.sh", "src/a.ts"]),
     [".devcontainer/Dockerfile", ".devcontainer/devcontainer.json", ".devcontainer/hello/install.sh"]);
+  assert.deepEqual(changed(CONTAINER, [".sandcastle/.env", "sandcastle/a.ts"]), [".sandcastle/.env"]);
   // A Feature installs from .devcontainer/ wherever the file is.
   assert.deepEqual(changed("docker/dev/devcontainer.json", [".devcontainer/a.sh", "docker/base.sh", "docker/dev/Dockerfile", "docker/dev/devcontainer.json", "src/a.ts"]),
     [".devcontainer/a.sh", "docker/dev/Dockerfile", "docker/dev/devcontainer.json"]);
@@ -203,12 +206,36 @@ test("the container's files are sensitive paths whatever the list says, and so i
   assert.deepEqual(changed("a?{b}/devcontainer.json", ["a?{b}/Dockerfile", "ab/Dockerfile"]), ["a?{b}/Dockerfile"]);
 });
 
+test("the Dockerfile that the base branch's devcontainer.json names is a sensitive path wherever it is", () => {
+  const repo = newRepo("dockerfile");
+  const settings = { ...parseSettings(example), sensitivePaths: [] };
+  commit(repo, "main", { Dockerfile: "FROM a", "docker/Dockerfile": "FROM a", "src/a.ts": "1" });
+  commit(repo, "agent/dockerfile-T-1", { Dockerfile: "FROM b", "docker/Dockerfile": "FROM b", "src/a.ts": "2" });
+  const heldFor = (container: string) => {
+    commit(repo, "main", { [CONTAINER]: container });
+    return sensitiveFiles(repo, "agent/dockerfile-T-1", settings);
+  };
+  assert.deepEqual(heldFor('{ /* as the format lets it */ "build": { "dockerfile": "../Dockerfile", "context": ".." }, }'), ["Dockerfile"]);
+  assert.deepEqual(heldFor('{ "dockerFile": "../docker/Dockerfile", "context": ".." }'), ["docker/Dockerfile"]);
+  assert.deepEqual(heldFor('{ "image": "debian" }'), []);
+  // One that cannot be told holds every story.
+  const unknown = [`the Dockerfile of ${CONTAINER}, which cannot be read on main`];
+  for (const container of ['{ "build": { "dockerfile": "${localEnv:HOME}/Dockerfile" } }', '{ "build": { "dockerfile": 1 } }', "{"]) assert.deepEqual(heldFor(container), unknown, container);
+  gitIn(repo, "rm", "--quiet", CONTAINER);
+  gitIn(repo, "commit", "--quiet", "-m", "no container");
+  assert.deepEqual(sensitiveFiles(repo, "agent/dockerfile-T-1", settings), unknown);
+  // Judged against another base than the branch's own, that one's file counts.
+  commit(repo, "moved", { [CONTAINER]: '{ "build": { "dockerfile": "../Dockerfile" } }' });
+  assert.deepEqual(sensitiveFiles(repo, "agent/dockerfile-T-1", settings, "moved"), ["Dockerfile"]);
+});
+
 test("a sensitive path is found in folders, dot folders and names that are not plain ASCII, and nothing else is", () => {
   const repo = newRepo("patterns");
   const files = [
     ".devcontainer/Dockerfile", ".github/workflows/é.yml", "Scripts/deep/run.sh", "docker/base/Dockerfile", "package.json", "src/app/[id]/route.ts",
     "tools/gen.sh", "Dockerfile.md", "packages/a/package.json", "scripts-old/run.sh", "src/app/i/route.ts", "tools/lib/gen.sh",
   ];
+  commit(repo, "main", { [CONTAINER]: "{}" });
   commit(repo, "agent/many", Object.fromEntries(files.map((f) => [f, "x"])));
   const settings = { ...parseSettings(example), sensitivePaths: [".github/**", "**/Dockerfile", "scripts/", "package.json", "src/app/[id]/route.ts", "tools/*.sh"] };
   assert.deepEqual(sensitiveFiles(repo, "agent/many", settings).sort(), files.slice(0, 7).sort());
