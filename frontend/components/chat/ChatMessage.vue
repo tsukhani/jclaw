@@ -19,6 +19,7 @@ import {
 import { StopCircleIcon } from '@heroicons/vue/16/solid'
 import { averageSpeed, formatTokensPerSec, renderMarkdown, writingSpeed } from '~/utils/chat-markdown'
 import { vEquationRegions } from '~/utils/equation-regions'
+import { vImageSizes } from '~/utils/image-sizes'
 import { vStructureViewers } from '~/utils/structure/directive'
 import { vVisualFigures } from '~/utils/visual/directive'
 import { vYoutubeEmbeds } from '~/utils/youtube-embed'
@@ -702,6 +703,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
           ref="prose"
           v-structure-viewers="agentId"
           v-equation-regions
+          v-image-sizes
           v-visual-figures
           v-youtube-embeds="msg._key !== streamingMessageKey"
           class="prose-chat text-fg-primary text-base overflow-x-auto break-words"

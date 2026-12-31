@@ -34,6 +34,7 @@ import play.mvc.SseStream;
 import play.mvc.With;
 import services.AttachmentService;
 import services.BackgroundWork;
+import services.ChatImageSizes;
 import services.ConversationLinks;
 import services.ConversationOutline;
 import services.ConversationQueue;
@@ -173,6 +174,10 @@ public class ApiConversationsController extends Controller {
      * @param truncated            {@code true} when the model output was
      *                             truncated; emitted only when true (JCLAW-291)
      * @param attachments          file attachments on the row
+     * @param imageSizes           on the operator's page only, the size of each
+     *                             image the row shows that no earlier row of the
+     *                             page showed, by its address, percent-decoded;
+     *                             absent when there is none
      * @param cut                  on an agent's page only, the fields cut to
      *                             {@link #MESSAGE_EXCERPT_CHARS} or left out;
      *                             absent when none was
@@ -187,6 +192,7 @@ public class ApiConversationsController extends Controller {
                               JsonElement metadata,
                               Boolean truncated,
                               List<MessageAttachmentView> attachments,
+                              Map<String, ChatImageSizes.Size> imageSizes,
                               List<String> cut) {}
 
     /**
@@ -677,6 +683,11 @@ public class ApiConversationsController extends Controller {
                 .toList();
 
         if (!forAgent) {
+            var sizes = new ChatImageSizes(conversation.agent);
+            IntStream.range(0, rows.size()).forEach(i -> {
+                var shown = sizes.shownBy(messages.get(i), attachmentsByMessage.getOrDefault(messages.get(i).id, List.of()));
+                if (!shown.isEmpty()) rows.get(i).put("imageSizes", shown);
+            });
             renderJSON(gson.toJson(rows));
         }
         var page = agentPage(rows, newestPage);

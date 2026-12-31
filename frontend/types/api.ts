@@ -600,6 +600,12 @@ export interface MessageAttachment {
   deleted?: boolean
 }
 
+/** An image's size in pixels, as its file gives it. */
+export interface ImageSize {
+  width: number
+  height: number
+}
+
 /**
  * JCLAW-270: structured payload carried in {@link Message.metadata} when
  * {@code messageKind === 'subagent_announce'}. Surfaced by the backend
@@ -716,6 +722,8 @@ export interface Message {
   /** JCLAW-279: persisted attachments on a user turn. Absent for assistant
    *  and tool rows. */
   attachments?: MessageAttachment[]
+  /** The size of each image the row shows that no earlier row of its page showed, by its address, percent-decoded. */
+  imageSizes?: Record<string, ImageSize>
   /** JCLAW-267: inline-subagent-run marker. When set, the chat view folds
    *  consecutive messages sharing this id into a single collapsible
    *  nested-turn block. Null/absent for every non-inline-subagent message

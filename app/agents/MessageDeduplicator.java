@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Image / link deduplication helpers (JCLAW-284).
@@ -106,6 +107,12 @@ public final class MessageDeduplicator {
                 .filter(img -> !collectedImageMatches(img, embeddedFilenames))
                 .toList();
         return missing.isEmpty() ? "" : String.join("\n\n", missing) + "\n\n";
+    }
+
+    /** The address of each image {@code content} embeds, in Markdown and then in HTML, as written. */
+    public static List<String> embeddedImages(String content) {
+        return Stream.of(ANY_IMAGE_EMBED, HTML_IMG_EMBED)
+                .flatMap(embed -> embed.matcher(content).results().map(image -> image.group(1))).toList();
     }
 
     /**

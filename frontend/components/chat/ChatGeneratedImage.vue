@@ -3,6 +3,7 @@ import { ArrowDownTrayIcon, PhotoIcon, TrashIcon } from '@heroicons/vue/24/outli
 import type { MessageAttachment } from '~/types/api'
 import { formatSize } from '~/utils/format'
 import { generatedImageLabel } from '~/utils/generated-attachment'
+import { vImageSizes } from '~/utils/image-sizes'
 
 // JCLAW-227/228: a tool-generated image on the assistant turn — an inline preview
 // (while the workspace bytes still exist) plus an info/actions chip carrying the
@@ -31,6 +32,7 @@ function dimsLabel(): string {
     <!-- Inline preview — only while the bytes still exist in the workspace. -->
     <a
       v-if="!deleted"
+      v-image-sizes
       :href="`/api/attachments/${att.uuid}`"
       target="_blank"
       rel="noopener"

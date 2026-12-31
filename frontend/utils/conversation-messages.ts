@@ -1,4 +1,5 @@
 import type { Message } from '~/types/api'
+import { rememberImageSizes } from '~/utils/image-sizes'
 import { settledRowId } from '~/utils/tool-calls'
 import type { MessageUsage } from '~/utils/usage-cost'
 
@@ -7,6 +8,12 @@ export const MESSAGE_PAGE_SIZE = 500
 
 /** Rows the chat fetches per step back through a conversation's history. */
 export const HISTORY_PAGE_SIZE = 100
+
+async function fetchPage(conversationId: number | string, query: Record<string, number | boolean | undefined>): Promise<Message[]> {
+  const rows = await $fetch<Message[]>(`/api/conversations/${conversationId}/messages`, { query }) ?? []
+  rememberImageSizes(rows)
+  return rows
+}
 
 /**
  * Every message of a conversation from `offset` on, oldest first, fetched page by page until a short page: one unpaged
@@ -20,9 +27,7 @@ export async function fetchConversationMessages(
 ): Promise<Message[] | null> {
   const rows: Message[] = []
   for (;;) {
-    const page = await $fetch<Message[]>(`/api/conversations/${conversationId}/messages`, {
-      query: { limit: MESSAGE_PAGE_SIZE, offset: offset + rows.length },
-    }) ?? []
+    const page = await fetchPage(conversationId, { limit: MESSAGE_PAGE_SIZE, offset: offset + rows.length })
     rows.push(...page)
     if (page.length < MESSAGE_PAGE_SIZE) return rows
     if (!active()) return null
@@ -32,7 +37,7 @@ export async function fetchConversationMessages(
 /** The {@link HISTORY_PAGE_SIZE} rows just older than message `before`, or the newest ones when it is null; oldest first. */
 export async function fetchHistoryPage(conversationId: number, before: number | null): Promise<Message[]> {
   const query = before == null ? { latest: true, limit: HISTORY_PAGE_SIZE } : { before, limit: HISTORY_PAGE_SIZE }
-  return await $fetch<Message[]>(`/api/conversations/${conversationId}/messages`, { query }) ?? []
+  return fetchPage(conversationId, query)
 }
 
 /**
@@ -68,9 +73,7 @@ export async function fetchMessagesAfter(conversationId: number, after: number |
   const rows: Message[] = []
   for (;;) {
     const cursor = rows.at(-1)?.id ?? after ?? 0
-    const page = await $fetch<Message[]>(`/api/conversations/${conversationId}/messages`, {
-      query: { after: cursor, limit: MESSAGE_PAGE_SIZE },
-    }) ?? []
+    const page = await fetchPage(conversationId, { after: cursor, limit: MESSAGE_PAGE_SIZE })
     rows.push(...page)
     if (page.length < MESSAGE_PAGE_SIZE) return rows
   }

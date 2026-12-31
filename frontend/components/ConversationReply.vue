@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { useScrollRegion } from '~/composables/useScrollRegion'
 import { renderMarkdown } from '~/utils/chat-markdown'
 import { vEquationRegions } from '~/utils/equation-regions'
+import { vImageSizes } from '~/utils/image-sizes'
 import { vStructureViewers } from '~/utils/structure/directive'
 import { vVisualFigures } from '~/utils/visual/directive'
 import { vYoutubeEmbeds } from '~/utils/youtube-embed'
@@ -18,6 +19,7 @@ useScrollRegion(box, 'Reply content, scrolls sideways')
   <div
     ref="box"
     v-equation-regions
+    v-image-sizes
     v-structure-viewers="agentId"
     v-visual-figures
     v-youtube-embeds
