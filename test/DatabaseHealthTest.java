@@ -46,6 +46,52 @@ class DatabaseHealthTest extends UnitTest {
         assertEquals("has been closed", events.get(1).phrase());
     }
 
+    // H2 ends a stamp with Z, not +00:00, on a host at offset zero (JF-1779).
+    @Test
+    void aReadFailureOnAHostSetToUtcIsDatedAndRaisesAttention() throws Exception {
+        var trace = tmp.resolve("jclaw.trace.db");
+        Files.writeString(trace, """
+                2026-12-30 16:26:44.602277Z jdbc[3]: exception
+                org.h2.mvstore.MVStoreException: File corrupted in chunk 12 [2.6.260/6]
+                """);
+        var failedAt = Instant.parse("2026-12-30T16:26:44.602277Z");
+
+        var events = DatabaseHealth.corruptionEvents(trace);
+        assertEquals(List.of(new DatabaseHealth.CorruptionEvent(failedAt, "File corrupted")), events);
+
+        var a = DatabaseHealth.assess(DatabaseHealth.summarize(events, failedAt.plus(Duration.ofHours(23))), 1L, null);
+        assertEquals(DatabaseHealth.Verdict.ATTENTION, a.verdict());
+        assertEquals("1 read failure logged in the last 24 hours (1 in 7 days). Pages are going bad; "
+                + "back up now, then Repair before a read of a damaged page closes the database.", a.reason());
+    }
+
+    @Test
+    void aLineWithoutAValidStampKeepsTheDateOfTheStampBeforeIt() throws Exception {
+        var trace = tmp.resolve("jclaw.trace.db");
+        Files.writeString(trace, """
+                2026-12-30 16:26:44.602277Z jdbc[3]: exception
+                2026-13-45 99:99:99.000000Z jdbc[3]: File corrupted
+                2026-12-31 16:26:44Z jdbc[3]: Unable to read the page
+                12 pages of 40: File corrupted
+
+                7
+                9:File corrupted
+                2026-12-31 16:26:44.602277Z
+                the database has been closed
+                2026-12-31 16:26:44.602277Z database:
+                the database has been closed
+                """);
+        var stamped = Instant.parse("2026-12-30T16:26:44.602277Z");
+        assertEquals(List.of(
+                new DatabaseHealth.CorruptionEvent(stamped, "File corrupted"),
+                new DatabaseHealth.CorruptionEvent(stamped, "Unable to read the page"),
+                new DatabaseHealth.CorruptionEvent(stamped, "File corrupted"),
+                new DatabaseHealth.CorruptionEvent(stamped, "File corrupted"),
+                new DatabaseHealth.CorruptionEvent(stamped, "has been closed"),
+                new DatabaseHealth.CorruptionEvent(Instant.parse("2026-12-31T16:26:44.602277Z"), "has been closed")),
+                DatabaseHealth.corruptionEvents(trace));
+    }
+
     @Test
     void aMissingTraceFileMeansNoEvents() throws Exception {
         assertTrue(DatabaseHealth.corruptionEvents(tmp.resolve("absent")).isEmpty());

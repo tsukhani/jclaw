@@ -25,9 +25,9 @@ public final class DatabaseHealth {
             "File corrupted", "Unable to read the page", "has been closed");
 
     // The trace file stamps each entry "2026-09-09 10:30:49.557839+08:00 jdbc[3]: ..."; the
-    // exception text follows on later lines, so a phrase is dated by the last stamp seen.
-    private static final DateTimeFormatter TRACE_STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSSSSxxx");
-    private static final int STAMP_LENGTH = "2026-09-09 10:30:49.557839+08:00".length();
+    // exception text follows on later lines, so a phrase is dated by the last stamp seen. XXX, not
+    // xxx: at offset zero H2 ends the stamp with Z.
+    private static final DateTimeFormatter TRACE_STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSSSSXXX");
 
     public enum Verdict { HEALTHY, ATTENTION, CRITICAL }
 
@@ -74,11 +74,15 @@ public final class DatabaseHealth {
     }
 
     static @Nullable Instant stampOf(String line) {
-        if (line.length() < STAMP_LENGTH || !Character.isDigit(line.charAt(0))) {
+        if (line.isEmpty() || !Character.isDigit(line.charAt(0))) {
+            return null;
+        }
+        var end = line.indexOf(' ', line.indexOf(' ') + 1);
+        if (end < 0) {
             return null;
         }
         try {
-            return OffsetDateTime.parse(line.substring(0, STAMP_LENGTH), TRACE_STAMP).toInstant();
+            return OffsetDateTime.parse(line.substring(0, end), TRACE_STAMP).toInstant();
         } catch (DateTimeParseException _) {
             return null;
         }
