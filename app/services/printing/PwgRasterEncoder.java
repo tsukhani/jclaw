@@ -6,9 +6,9 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.ScopedValue.CallableOp;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.List;
 
 /**
  * Encodes page bitmaps as PWG Raster (PWG 5102.4) — JCLAW-911.
@@ -68,27 +68,57 @@ public final class PwgRasterEncoder {
 
     private static final int BITS_PER_COLOR = 8;
 
+    /**
+     * The most one job may take once encoded; all of it stays in the heap until the printer has read it.
+     *
+     * <p>RLE does not shrink a photo, and this fits three pages of one at 600 DPI in color, or nine in gray. More would
+     * not reach most printers in the 60 s an IPP call has, and copying the finished buffer out takes as much again: a
+     * quarter of the default 2 GB heap in all.
+     */
+    private static final int MAX_ENCODED_BYTES = 256 * 1024 * 1024;
+    private static final ScopedValue<Integer> MAX_ENCODED_BYTES_FOR_TEST = ScopedValue.newInstance();
+
+    /**
+     * Test seam: a job encoded inside {@code body} may take {@code maxBytes}, in place of {@link #MAX_ENCODED_BYTES}.
+     * {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     */
+    public static <T, X extends Throwable> T callWithLimitForTest(int maxBytes, CallableOp<T, X> body) throws X {
+        return ScopedValue.where(MAX_ENCODED_BYTES_FOR_TEST, maxBytes).call(body);
+    }
+
+    /** The job takes more than {@link #MAX_ENCODED_BYTES} once encoded, so no part of it may be sent. */
+    static final class JobTooLargeException extends IOException {
+        JobTooLargeException(int limit) {
+            super("The job passes the %d-byte limit once rendered for this printer, so nothing was sent. "
+                    .formatted(limit) + "Print fewer pages at a time.");
+        }
+    }
+
     private PwgRasterEncoder() {}
 
     /**
      * Encode pages into one PWG Raster stream.
      *
-     * @param pages      page bitmaps, all assumed the same size
+     * @param pages      pages to print, each let go of before the next is rendered
      * @param dpi        resolution to declare; must match how the pages were rendered
      * @param mediaName  PWG media name for the header (e.g. {@code iso_a4_210x297mm})
      * @param duplex     whether to request two-sided output
      * @param tumble     short-edge binding when {@code duplex}
+     * @throws IOException if a page cannot be rendered, or the stream would pass its size limit
      */
-    public static byte[] encode(List<BufferedImage> pages, int dpi, @Nullable String mediaName,
+    public static byte[] encode(PageSource pages, int dpi, @Nullable String mediaName,
                                 boolean duplex, boolean tumble, boolean grayscale)
             throws IOException {
         var colors = grayscale ? 1 : 3;
-        var out = new ByteArrayOutputStream();
+        var limit = MAX_ENCODED_BYTES_FOR_TEST.orElse(MAX_ENCODED_BYTES);
+        // Larger than any one line, so the buffer only ever doubles and ends at the limit, not up to twice past it.
+        var out = new ByteArrayOutputStream(64 * 1024);
         out.write(SYNC_WORD);
-        for (var page : pages) {
+        for (int i = 0; i < pages.count(); i++) {
+            var page = pages.page(i);
             writePageHeader(out, page.getWidth(), page.getHeight(), dpi, mediaName,
                     duplex, tumble, colors);
-            writePageData(out, page, colors);
+            writePageData(out, page, colors, limit);
         }
         return out.toByteArray();
     }
@@ -194,7 +224,7 @@ public final class PwgRasterEncoder {
      * count, which is why a mostly-white page costs almost nothing: a blank A4 at
      * 300 DPI is 26 MB raw and a few kilobytes encoded.
      */
-    private static void writePageData(OutputStream out, BufferedImage page, int colors)
+    private static void writePageData(ByteArrayOutputStream out, BufferedImage page, int colors, int limit)
             throws IOException {
         var width = page.getWidth();
         var height = page.getHeight();
@@ -213,8 +243,7 @@ public final class PwgRasterEncoder {
                 continue;
             }
             if (havePrevious) {
-                out.write(repeats);
-                encoded.writeTo(out);
+                writeLineGroup(out, repeats, encoded, limit);
             }
             encoded.reset();
             encodeLine(encoded, line, width, colors);
@@ -223,9 +252,18 @@ public final class PwgRasterEncoder {
             repeats = 0;
         }
         if (havePrevious) {
-            out.write(repeats);
-            encoded.writeTo(out);
+            writeLineGroup(out, repeats, encoded, limit);
         }
+    }
+
+    /** Write an encoded line and how often it repeats, unless that takes the job past {@code limit}. */
+    private static void writeLineGroup(ByteArrayOutputStream out, int repeats, ByteArrayOutputStream line, int limit)
+            throws IOException {
+        if (out.size() + 1 + line.size() > limit) {
+            throw new JobTooLargeException(limit);
+        }
+        out.write(repeats);
+        line.writeTo(out);
     }
 
     /** Extract one row as chunky RGB, without allocating per pixel. */

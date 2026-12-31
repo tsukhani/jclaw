@@ -1,5 +1,6 @@
 package services.printing;
 
+import com.google.errorprone.annotations.MustBeClosed;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.rendering.ImageType;
 import org.apache.pdfbox.rendering.PDFRenderer;
@@ -9,13 +10,16 @@ import javax.imageio.ImageIO;
 
 import java.awt.Color;
 import java.awt.Font;
+import java.awt.FontMetrics;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntSupplier;
 
 /**
  * Turns a document into page bitmaps (JCLAW-911).
@@ -104,53 +108,65 @@ public final class PrintRenderer {
     }
 
     /**
-     * Rasterize {@code document} into one bitmap per page.
+     * Open {@code document} as the pages to print, {@link #MAX_PAGES} at most, optionally in 8-bit grayscale.
+     *
+     * <p>The gray path is not just smaller on the wire — it is a quarter of the
+     * heap. An A4 page at 600 DPI is 4961x7016; as {@code TYPE_INT_RGB} that is
+     * 139 MB of {@code int[]} per page.
      *
      * @param document     the source bytes
      * @param sourceFormat MIME type of {@code document}
      * @param page         target page geometry
-     * @throws IOException if the document cannot be parsed as its declared type
+     * @throws IOException if a PDF cannot be parsed; an image that cannot be decoded throws when its page is rendered
      */
-    public static List<BufferedImage> render(byte[] document, String sourceFormat, PageSize page)
+    @MustBeClosed
+    public static PageSource open(byte[] document, String sourceFormat, PageSize page, boolean grayscale)
             throws IOException {
-        return render(document, sourceFormat, page, false);
-    }
-
-    /**
-     * Rasterize, optionally straight to 8-bit grayscale.
-     *
-     * <p>The gray path is not just smaller on the wire — it is a quarter of the
-     * heap. An A4 page at 600 DPI is 4961x7016; as {@code TYPE_INT_RGB} that is
-     * 139 MB of {@code int[]} per page, which a multi-page job turns into an OOM.
-     */
-    public static List<BufferedImage> render(byte[] document, String sourceFormat, PageSize page,
-                                             boolean grayscale) throws IOException {
-        RENDER_GRAY.set(grayscale);
-        try {
-            return renderInternal(document, sourceFormat, page);
-        } finally {
-            RENDER_GRAY.remove();
-        }
-    }
-
-    /** Per-call grayscale flag; avoids threading a parameter through every helper. */
-    private static final ThreadLocal<Boolean> RENDER_GRAY = ThreadLocal.withInitial(() -> false);
-
-    private static List<BufferedImage> renderInternal(byte[] document, String sourceFormat,
-                                                      PageSize page) throws IOException {
         var format = sourceFormat == null ? "" : sourceFormat.toLowerCase();
         if (format.startsWith("image/")) {
-            return List.of(fitToPage(readImage(document), page));
+            return new Pages(() -> 1, _ -> fitToPage(readImage(document), page), () -> {}, grayscale);
         }
         if (format.equals("application/pdf")) {
-            return renderPdf(document, page);
+            return pdfPages(document, page, grayscale);
         }
         // Everything else is treated as text. Reaching here with binary content
         // produces mojibake on paper rather than a crash — the same thing a
         // printer would do with it, and the caller already had a chance to
         // declare a real type.
-        return renderText(new String(document, StandardCharsets.UTF_8), page);
+        return textPages(new String(document, StandardCharsets.UTF_8), page, grayscale);
     }
+
+    @FunctionalInterface
+    private interface Painter {
+        BufferedImage paint(int index) throws IOException;
+    }
+
+    /** The pages of one document, which stays open behind them until they are closed. */
+    private record Pages(IntSupplier total, Painter painter, Closeable document, boolean gray) implements PageSource {
+
+        @Override
+        public int count() {
+            return Math.min(total.getAsInt(), MAX_PAGES);
+        }
+
+        @Override
+        public BufferedImage page(int index) throws IOException {
+            RENDER_GRAY.set(gray);
+            try {
+                return painter.paint(index);
+            } finally {
+                RENDER_GRAY.remove();
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            document.close();
+        }
+    }
+
+    /** Set while a page renders; avoids threading a parameter through every helper. */
+    private static final ThreadLocal<Boolean> RENDER_GRAY = ThreadLocal.withInitial(() -> false);
 
     /** Decode image bytes, failing with a useful message rather than a null. */
     static BufferedImage readImage(byte[] bytes) throws IOException {
@@ -188,19 +204,14 @@ public final class PrintRenderer {
     }
 
     /** Render each PDF page at the page's DPI, then fit it to the target page. */
-    static List<BufferedImage> renderPdf(byte[] pdf, PageSize page) throws IOException {
-        var pages = new ArrayList<BufferedImage>();
-        try (var document = Loader.loadPDF(pdf)) {
-            var renderer = new PDFRenderer(document);
-            var count = Math.min(document.getNumberOfPages(), MAX_PAGES);
-            for (int i = 0; i < count; i++) {
-                // Rendered at DPI then fitted, rather than rendered straight to the
-                // page box: PDF pages carry their own size, and scaling after the
-                // fact keeps a Letter-sized PDF from being stretched onto A4.
-                pages.add(fitToPage(renderer.renderImageWithDPI(i, (float) page.dpi(), ImageType.RGB), page));
-            }
-        }
-        return pages;
+    private static PageSource pdfPages(byte[] pdf, PageSize page, boolean gray) throws IOException {
+        var document = Loader.loadPDF(pdf);
+        // Rendered at DPI then fitted, rather than rendered straight to the
+        // page box: PDF pages carry their own size, and scaling after the
+        // fact keeps a Letter-sized PDF from being stretched onto A4.
+        // A renderer per page, because one keeps the last bitmap it made until it has made the next.
+        return new Pages(document::getNumberOfPages, index -> fitToPage(new PDFRenderer(document)
+                .renderImageWithDPI(index, (float) page.dpi(), ImageType.RGB), page), document, gray);
     }
 
     /**
@@ -211,7 +222,7 @@ public final class PrintRenderer {
      * and code, all of which depend on column alignment; a proportional font
      * silently destroys that.
      */
-    public static List<BufferedImage> renderText(String text, PageSize page) {
+    private static PageSource textPages(String text, PageSize page, boolean gray) {
         // Point size scaled to the render resolution: 11pt is 11/72 inch, so it
         // must grow with DPI or 600 DPI output comes out half-size.
         var font = new Font(Font.MONOSPACED, Font.PLAIN,
@@ -229,29 +240,31 @@ public final class PrintRenderer {
         var columns = Math.max(1, usableWidth / charWidth);
         var rows = Math.max(1, usableHeight / lineHeight);
 
+        // wrap() gives an empty text one empty line, so there is always a page to print.
         var lines = wrap(text, columns);
-        var pages = new ArrayList<BufferedImage>();
-        for (int start = 0; start < lines.size() && pages.size() < MAX_PAGES; start += rows) {
-            var canvas = blankPage(page);
-            var g = canvas.createGraphics();
-            try {
-                g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,
-                        RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-                g.setColor(Color.BLACK);
-                g.setFont(font);
-                var y = margin + metrics.getAscent();
-                for (int i = start; i < Math.min(start + rows, lines.size()); i++) {
-                    g.drawString(lines.get(i), margin, y);
-                    y += lineHeight;
-                }
-            } finally {
-                g.dispose();
+        return new Pages(() -> Math.ceilDiv(lines.size(), rows), index -> {
+            var start = index * rows;
+            return textPage(lines.subList(start, Math.min(start + rows, lines.size())), metrics, page);
+        }, () -> {}, gray);
+    }
+
+    private static BufferedImage textPage(List<String> lines, FontMetrics metrics, PageSize page) {
+        var canvas = blankPage(page);
+        var g = canvas.createGraphics();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,
+                    RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            g.setColor(Color.BLACK);
+            g.setFont(metrics.getFont());
+            var y = page.marginPx() + metrics.getAscent();
+            for (var line : lines) {
+                g.drawString(line, page.marginPx(), y);
+                y += metrics.getHeight();
             }
-            pages.add(canvas);
+        } finally {
+            g.dispose();
         }
-        // An empty document still yields one page; the caller has already refused
-        // genuinely empty input, so this only catches whitespace.
-        return pages.isEmpty() ? List.of(blankPage(page)) : pages;
+        return canvas;
     }
 
     /** Hard-wrap at {@code columns}, preserving explicit newlines. */

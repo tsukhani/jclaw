@@ -97,7 +97,8 @@ again, and `UvProbe.callWithStandInForTest` runs a stand-in for `uv`, so a test 
 work again under `DependencyHealth`'s checks (JF-1053).
 `SidecarCapabilityProbe.callWithCommandForTest` runs a stand-in for a sidecar's capability probe, whose own first run
 downloads its packages, and `PrinterDiscovery.setFoundForTest` sets what a printer browse finds, on any thread until it
-is set back to `null`, as a request's browse runs on another thread than its test.
+is set back to `null`, as a request's browse runs on another thread than its test, and
+`PwgRasterEncoder.callWithLimitForTest` how many bytes a rendered print job may take, in place of 256 MB (JF-1795).
 `MainFenceSignalFilter.callWithSourceForTest` builds the fence's signal
 filter for another architecture and writes it to another folder, so a test takes the fence's refusal where there is
 no program or no file (JF-686). `MainFenceLandlock.callWithHelperForTest` has the fence's Landlock step use the helper,

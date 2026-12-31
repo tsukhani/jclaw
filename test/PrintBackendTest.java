@@ -1,25 +1,43 @@
+import com.hp.jipp.encoding.AttributeGroup;
+import com.hp.jipp.encoding.IppInputStream;
+import com.hp.jipp.encoding.IppOutputStream;
+import com.hp.jipp.encoding.IppPacket;
+import com.hp.jipp.encoding.Resolution;
+import com.hp.jipp.encoding.ResolutionUnit;
+import com.hp.jipp.encoding.Tag;
+import com.hp.jipp.model.JobState;
+import com.hp.jipp.model.Operation;
+import com.hp.jipp.model.Status;
+import com.hp.jipp.model.Types;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.printing.DiscoveredPrinter;
+import services.printing.IppClient;
 import services.printing.JobAttributes;
 import services.printing.LpdClient;
 import services.printing.PrintDispatcher;
+import services.printing.PrintFormatNegotiator;
 import services.printing.PrintProtocol;
 import services.printing.PrinterDiscovery;
+import services.printing.PwgRasterEncoder;
 import services.printing.RawSocketClient;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -449,6 +467,76 @@ class PrintBackendTest extends UnitTest {
                 "the transport verdict must not reach the model: " + boom.getMessage());
         assertFalse(boom.getMessage().contains(String.valueOf(deadPort)),
                 "nor the port it was learned from: " + boom.getMessage());
+    }
+
+    /**
+     * A printer that takes PWG raster at 600 DPI in gray and nothing else, as an AirPrint-class one does. Each Print-Job
+     * it accepts adds its document to {@code printed}, and each request its operation to {@code asked}.
+     */
+    private static HttpServer rasterPrinter(List<String> asked, List<byte[]> printed) throws IOException {
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            byte[] document;
+            IppPacket request;
+            try (var in = new IppInputStream(exchange.getRequestBody())) {
+                request = in.readPacket();
+                document = in.readAllBytes();
+            }
+            asked.add(request.getOperation().getName());
+            AttributeGroup answer;
+            if (request.getOperation().equals(Operation.printJob)) {
+                printed.add(document);
+                answer = AttributeGroup.groupOf(Tag.jobAttributes, Types.jobId.of(7), Types.jobState.of(JobState.pending));
+            } else {
+                answer = AttributeGroup.groupOf(Tag.printerAttributes,
+                        Types.documentFormatSupported.of("image/pwg-raster"),
+                        Types.pwgRasterDocumentTypeSupported.of("sgray_8"),
+                        Types.pwgRasterDocumentResolutionSupported.of(new Resolution(600, 600, ResolutionUnit.dotsPerInch)));
+            }
+            exchange.getResponseHeaders().add("Content-Type", "application/ipp");
+            exchange.sendResponseHeaders(200, 0);
+            try (var out = new IppOutputStream(exchange.getResponseBody())) {
+                out.write(new IppPacket(Status.successfulOk, request.getRequestId(),
+                        AttributeGroup.groupOf(Tag.operationAttributes, Types.attributesCharset.of("utf-8"),
+                                Types.attributesNaturalLanguage.of("en")), answer));
+            }
+        });
+        server.start();
+        return server;
+    }
+
+    @Test
+    void aJobPastTheSizeLimitFailsNamingItAndReachesNoOtherBackend() throws Exception {
+        var asked = new CopyOnWriteArrayList<String>();
+        var printed = new CopyOnWriteArrayList<byte[]>();
+        var server = rasterPrinter(asked, printed);
+        try {
+            // Not pinned, so RAW and LPD are there to fall back to: this printer would take the source on 9100, print
+            // nothing and have the job reported as sent.
+            var target = PrinterDiscovery.direct("127.0.0.1", server.getAddress().getPort(), PrintProtocol.IPP);
+            var text = "hello printer".getBytes(StandardCharsets.UTF_8);
+
+            var refused = assertThrows(IOException.class, () -> PwgRasterEncoder.callWithLimitForTest(5000,
+                    () -> PrintDispatcher.print(target, "job", "user", "text/plain", text, JobAttributes.DEFAULTS)));
+
+            assertEquals("The job passes the 5000-byte limit once rendered for this printer, so nothing was sent. "
+                    + "Print fewer pages at a time.", refused.getMessage());
+            assertEquals(List.of("Get-Printer-Attributes", "Get-Printer-Attributes"), asked);
+            assertEquals(List.of(), printed);
+
+            // The same job under the limit is printed.
+            var outcome = PrintDispatcher.print(target, "job", "user", "text/plain", text, JobAttributes.DEFAULTS);
+
+            assertEquals(PrintProtocol.IPP, outcome.protocol());
+            assertEquals(7, outcome.jobId());
+            assertEquals(List.of(), outcome.skipped());
+            assertEquals(1, printed.size());
+            assertArrayEquals(PrintFormatNegotiator.prepare(text, "text/plain", Set.of("image/pwg-raster"),
+                    JobAttributes.DEFAULTS, new IppClient.RasterCapabilities(600, true, Set.of("sgray_8"), null))
+                    .document(), printed.getFirst());
+        } finally {
+            server.stop(0);
+        }
     }
 
     /**

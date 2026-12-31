@@ -1,3 +1,7 @@
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.printing.DiscoveredPrinter;
@@ -19,9 +23,13 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Rasterization and format negotiation (JCLAW-911).
@@ -46,15 +54,117 @@ class PrintRenderingTest extends UnitTest {
 
     // ─── Rendering ───
 
+    /** Two inches square at a resolution that keeps a page of pixels small. */
+    private static final PrintRenderer.PageSize SMALL = new PrintRenderer.PageSize(144, 144, 72);
+
+    private static List<BufferedImage> rendered(byte[] document, String format, PrintRenderer.PageSize size)
+            throws IOException {
+        try (var pages = PrintRenderer.open(document, format, size, false)) {
+            var all = new ArrayList<BufferedImage>();
+            for (int i = 0; i < pages.count(); i++) {
+                all.add(pages.page(i));
+            }
+            return all;
+        }
+    }
+
+    private static int[] pixels(BufferedImage page) {
+        return page.getRGB(0, 0, page.getWidth(), page.getHeight(), null, 0, page.getWidth());
+    }
+
+    /** A PDF with one page filled with each color. */
+    private static byte[] pdf(List<Color> colors) throws IOException {
+        try (var document = new PDDocument()) {
+            for (var color : colors) {
+                var page = new PDPage(new PDRectangle(100, 100));
+                document.addPage(page);
+                try (var content = new PDPageContentStream(document, page)) {
+                    content.setNonStrokingColor(color);
+                    content.addRect(0, 0, 100, 100);
+                    content.fill();
+                }
+            }
+            var out = new ByteArrayOutputStream();
+            document.save(out);
+            return out.toByteArray();
+        }
+    }
+
     @Test
-    void textPaginatesRatherThanTruncating() {
-        var many = "line\n".repeat(400);
-        var pages = PrintRenderer.renderText(many, PrintRenderer.PageSize.a4());
+    void textPaginatesRatherThanTruncating() throws Exception {
+        var many = "line\n".repeat(400).getBytes(StandardCharsets.UTF_8);
+        var pages = rendered(many, "text/plain", PrintRenderer.PageSize.a4());
         // 400 lines cannot fit one A4 page at 11pt. Silently dropping the
         // remainder would print a document that looks complete.
         assertTrue(pages.size() > 1, "expected pagination, got " + pages.size() + " page(s)");
         assertEquals(PrintRenderer.PageSize.a4().width(), pages.getFirst().getWidth());
         assertEquals(PrintRenderer.PageSize.a4().height(), pages.getFirst().getHeight());
+    }
+
+    @Test
+    void aLineMoreThanAPageHoldsStartsTheNextPage() throws Exception {
+        // How many lines fit depends on the machine's font, so find the last text that is one page.
+        var lines = 1;
+        while (rendered(text("a", lines + 1), "text/plain", SMALL).size() == 1) {
+            lines++;
+        }
+        var full = rendered(text("a", lines), "text/plain", SMALL);
+        var spilled = rendered(text("a", lines, "b"), "text/plain", SMALL);
+
+        assertEquals(1, full.size());
+        assertEquals(2, spilled.size());
+        assertArrayEquals(pixels(full.getFirst()), pixels(spilled.getFirst()), "the first page is still a full one");
+        assertArrayEquals(pixels(rendered(text("b", 1), "text/plain", SMALL).getFirst()), pixels(spilled.getLast()),
+                "the second page holds the one line left over");
+    }
+
+    private static byte[] text(String line, int times, String... after) {
+        return Stream.concat(Collections.nCopies(times, line).stream(), Stream.of(after))
+                .collect(Collectors.joining("\n")).getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void anEmptyTextIsOneBlankPage() throws Exception {
+        var pages = rendered(new byte[0], "text/plain", SMALL);
+
+        assertEquals(1, pages.size());
+        assertArrayEquals(pixels(PrintRenderer.blankPage(SMALL)), pixels(pages.getFirst()));
+    }
+
+    @Test
+    void aDocumentPrintsAHundredPagesAtMost() throws Exception {
+        for (var pages : List.of(1, 100, 101)) {
+            try (var source = PrintRenderer.open(pdf(Collections.nCopies(pages, Color.RED)), "application/pdf", SMALL, false)) {
+                assertEquals(Math.min(pages, 100), source.count(), pages + "-page PDF");
+            }
+        }
+        try (var source = PrintRenderer.open(text("a", 5000), "text/plain", SMALL, false)) {
+            assertEquals(100, source.count(), "a text far longer than 100 pages");
+        }
+    }
+
+    @Test
+    void eachPdfPageIsRenderedFromItsOwnPage() throws Exception {
+        var pages = rendered(pdf(List.of(Color.BLACK, Color.RED)), "application/pdf", SMALL);
+
+        assertEquals(List.of(Color.BLACK.getRGB(), Color.RED.getRGB()),
+                pages.stream().map(page -> page.getRGB(72, 72)).toList());
+    }
+
+    @Test
+    void everyKindOfDocumentRendersEachPageInTheColorsAskedFor() throws Exception {
+        var documents = Map.of("image/png", png(20, 10), "text/plain", text("a", 200),
+                "application/pdf", pdf(List.of(Color.RED, Color.RED)));
+        for (var document : documents.entrySet()) {
+            for (var grayscale : List.of(true, false)) {
+                try (var pages = PrintRenderer.open(document.getValue(), document.getKey(), SMALL, grayscale)) {
+                    assertEquals(grayscale ? BufferedImage.TYPE_BYTE_GRAY : BufferedImage.TYPE_INT_RGB,
+                            pages.page(pages.count() - 1).getType(), document.getKey() + ", grayscale " + grayscale);
+                }
+            }
+        }
+        assertEquals(BufferedImage.TYPE_INT_RGB, PrintRenderer.blankPage(SMALL).getType(),
+                "a gray job leaves nothing behind for the next page made on this thread");
     }
 
     @Test
@@ -208,7 +318,7 @@ class PrintRenderingTest extends UnitTest {
     @Test
     void aCorruptImageFailsWithSomethingActionable() {
         var boom = assertThrows(IOException.class,
-                () -> PrintRenderer.render("not an image".getBytes(StandardCharsets.UTF_8),
+                () -> rendered("not an image".getBytes(StandardCharsets.UTF_8),
                         "image/png", PrintRenderer.PageSize.a4()));
         assertTrue(boom.getMessage().contains("image"), boom.getMessage());
     }
@@ -392,6 +502,18 @@ class PrintRenderingTest extends UnitTest {
         // JPEG holds one page. Printing page 1 of 9 without saying so produces a
         // document that looks complete and is not.
         assertTrue(prepared.explanation().contains("ONLY PAGE 1"), prepared.explanation());
+    }
+
+    @Test
+    void aPrinterThatOnlySniffsGetsTheSourceWithNoPageRendered() throws Exception {
+        // Rendering these bytes as the image they claim to be fails, so a page rendered here would fail the job.
+        var source = "not an image".getBytes(StandardCharsets.UTF_8);
+        var prepared = PrintFormatNegotiator.prepare(source, "image/png",
+                Set.of("application/octet-stream"), JobAttributes.DEFAULTS);
+
+        assertEquals("application/octet-stream", prepared.format());
+        assertFalse(prepared.converted());
+        assertArrayEquals(source, prepared.document());
     }
 
     @Test

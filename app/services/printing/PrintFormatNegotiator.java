@@ -121,33 +121,34 @@ public final class PrintFormatNegotiator {
             var wantsColor = job != null && "color".equals(job.colorMode());
             var gray = raster.grayscale() && !wantsColor;
             var page = PrintRenderer.PageSize.fromMedia(media, raster.dpi());
-            var pages = PrintRenderer.render(document, sourceFormat, page, gray);
-
             var duplex = job != null && job.sides() != null && job.sides().startsWith("two-sided");
             var tumble = job != null && "two-sided-short-edge".equals(job.sides());
-            var encoded = PwgRasterEncoder.encode(pages, page.dpi(), media, duplex, tumble, gray);
-            return new Prepared(encoded, PWG_RASTER, true,
-                    "rendered %d page(s) to PWG raster at %d DPI %s on %s because the printer does not accept %s"
-                            .formatted(pages.size(), page.dpi(), gray ? "grayscale" : "color",
-                                    media == null ? "the default media" : media, describe(sourceFormat)),
-                    media);
+
+            try (var pages = PrintRenderer.open(document, sourceFormat, page, gray)) {
+                var encoded = PwgRasterEncoder.encode(pages, page.dpi(), media, duplex, tumble, gray);
+                return new Prepared(encoded, PWG_RASTER, true,
+                        "rendered %d page(s) to PWG raster at %d DPI %s on %s because the printer does not accept %s"
+                                .formatted(pages.count(), page.dpi(), gray ? "grayscale" : "color",
+                                        media == null ? "the default media" : media, describe(sourceFormat)),
+                        media);
+            }
         }
 
-        var page = PrintRenderer.PageSize.fromMedia(media, PrintRenderer.DEFAULT_DPI);
-        var pages = PrintRenderer.render(document, sourceFormat, page);
-
         if (supported.contains(JPEG)) {
-            // One page only: JPEG has no multi-page container, so a longer document
-            // would silently lose everything after page one. Saying so beats
-            // printing a truncated document that looks complete.
-            var jpeg = toJpeg(pages.getFirst());
-            var note = pages.size() > 1
-                    ? " — ONLY PAGE 1 OF %d was sent, as this printer's best supported format "
-                            .formatted(pages.size()) + "(JPEG) holds a single page"
-                    : "";
-            return new Prepared(jpeg, JPEG, true,
-                    "rendered to JPEG because the printer does not accept %s"
-                            .formatted(describe(sourceFormat)) + note, media);
+            var page = PrintRenderer.PageSize.fromMedia(media, PrintRenderer.DEFAULT_DPI);
+            try (var pages = PrintRenderer.open(document, sourceFormat, page, false)) {
+                // One page only: JPEG has no multi-page container, so a longer document
+                // would silently lose everything after page one. Saying so beats
+                // printing a truncated document that looks complete.
+                var jpeg = toJpeg(pages.page(0));
+                var note = pages.count() > 1
+                        ? " — ONLY PAGE 1 OF %d was sent, as this printer's best supported format "
+                                .formatted(pages.count()) + "(JPEG) holds a single page"
+                        : "";
+                return new Prepared(jpeg, JPEG, true,
+                        "rendered to JPEG because the printer does not accept %s"
+                                .formatted(describe(sourceFormat)) + note, media);
+            }
         }
 
         if (supported.contains(OCTET_STREAM)) {

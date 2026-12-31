@@ -138,6 +138,10 @@ public final class PrintDispatcher {
                 EventLogger.info(CATEGORY, "Printed to %s via %s: %s"
                         .formatted(printer.name(), protocol, outcome.detail()));
                 return outcome;
+            } catch (PwgRasterEncoder.JobTooLargeException e) {
+                // The other backends would send the source this printer does not accept, and a
+                // printer that swallows it on 9100 prints nothing while the job reads as sent.
+                throw e;
             } catch (PrinterRefusal e) {
                 // A printer answered and declined. That is the point of trying IPP
                 // first, and it is not a transport signal — reaching it takes a real
