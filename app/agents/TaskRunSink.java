@@ -1,10 +1,12 @@
 package agents;
 
+import jakarta.persistence.LockModeType;
 import models.MessageRole;
 import models.TaskRun;
 import models.TaskRunMessage;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
+import play.db.jpa.JPA;
 import services.AttachmentService;
 import services.BackgroundWork;
 import services.EventLogger;
@@ -17,6 +19,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * {@link AgentExecutionSink} backed by a {@link TaskRun}. Each
@@ -141,14 +144,12 @@ public final class TaskRunSink implements AgentExecutionSink {
      * write usually succeeds even mid-shutdown, and skipping it would discard a terminal
      * status that would have persisted fine.
      *
-     * <p>{@code write} answers whether it changed the row, and only a change is announced. A close that finds the run
-     * gone changes nothing; so does a cancellation that finds it already closed, since the writer that closed it
-     * announced it. A completion or failure overwrites even the operator's cancel and is announced again: the chat
-     * page re-reads, and says nothing of an item it already lists as ended.
+     * <p>{@code close} answers whether it closed the run, and only that is announced: a close that finds the run gone
+     * changes nothing, and one that finds it closed already leaves the announcement to the writer that closed it.
      */
-    private void persistTerminalStatus(String what, BooleanSupplier write) {
+    private void persistTerminalStatus(String what, BooleanSupplier close) {
         try {
-            if (write.getAsBoolean()) BackgroundWork.announceTaskRun(taskRunId);
+            if (close.getAsBoolean()) BackgroundWork.announceTaskRun(taskRunId);
         } catch (RuntimeException e) {
             if (!EventLogger.isShuttingDown()) throw e;
             // play.Logger, not EventLogger: this path exists because the DB is unreachable.
@@ -157,55 +158,48 @@ public final class TaskRunSink implements AgentExecutionSink {
         }
     }
 
-    @Override
-    public void onComplete(String outputSummary) {
-        persistTerminalStatus("completion", () -> Tx.run(() -> {
-            var fresh = (TaskRun) TaskRun.findById(taskRunId);
-            if (fresh == null) return false;
+    /**
+     * Close the run as {@code status}, with what {@code outcome} writes on it, and answer true; false, changing nothing,
+     * when the run is gone or closed already. The row is read under its write lock, held until the commit, so a cancel
+     * being saved at the same moment is waited for and then seen (JF-46).
+     */
+    private boolean close(TaskRun.Status status, Consumer<TaskRun> outcome) {
+        return Tx.run(() -> {
+            var fresh = JPA.em().find(TaskRun.class, taskRunId, LockModeType.PESSIMISTIC_WRITE);
+            if (fresh == null || fresh.status != TaskRun.Status.RUNNING) return false;
             fresh.completedAt = AppClock.now();
             fresh.durationMs = Duration.between(fresh.startedAt, fresh.completedAt).toMillis();
-            fresh.status = TaskRun.Status.COMPLETED;
-            fresh.outputSummary = outputSummary;
+            fresh.status = status;
+            outcome.accept(fresh);
             fresh.save();
             return true;
-        }));
+        });
     }
 
+    /** Close the run as COMPLETED, unless it was canceled first: the cancel stands. */
+    @Override
+    public void onComplete(String outputSummary) {
+        persistTerminalStatus("completion",
+                () -> close(TaskRun.Status.COMPLETED, run -> run.outputSummary = outputSummary));
+    }
+
+    /** Close the run as FAILED, unless it was canceled first: the cancel stands. */
     @Override
     public void onFailure(String error) {
-        persistTerminalStatus("failure", () -> Tx.run(() -> {
-            var fresh = (TaskRun) TaskRun.findById(taskRunId);
-            if (fresh == null) return false;
-            fresh.completedAt = AppClock.now();
-            fresh.durationMs = Duration.between(fresh.startedAt, fresh.completedAt).toMillis();
-            fresh.status = TaskRun.Status.FAILED;
-            fresh.error = error;
-            fresh.save();
-            return true;
-        }));
+        persistTerminalStatus("failure", () -> close(TaskRun.Status.FAILED, run -> run.error = error));
     }
 
     /**
-     * JCLAW-414: close the run as {@link TaskRun.Status#CANCELLED} when the tool
-     * loop bailed on an operator cancel ({@link agents.RunCancelledException}).
-     * Idempotent on the terminal status: only a still-RUNNING row is transitioned,
-     * so this never clobbers the CANCELLED stamp the cancel endpoint already wrote
-     * (it sets the row CANCELLED immediately for instant UI feedback). Whichever
-     * writer reaches a RUNNING row first sets the timing. {@code announce} publishes
+     * JCLAW-414: close the run as {@link TaskRun.Status#CANCELLED} when its fire bailed on a cancel
+     * ({@link agents.RunCancelledException}). The cancel endpoint stamps the row itself for instant UI feedback, so
+     * this usually finds the run closed and leaves the endpoint's stamp. {@code announce} publishes
      * {@link TaskLifecycleEvents#BUS_RUN_CANCELLED} when this call is the one that closes the run;
      * a shutdown's cancel passes false.
      */
     public void onCancelled(String note, boolean announce) {
-        persistTerminalStatus("cancellation", () -> Tx.run(() -> {
-            var fresh = (TaskRun) TaskRun.findById(taskRunId);
-            if (fresh == null || fresh.status != TaskRun.Status.RUNNING) return false;
-            fresh.completedAt = AppClock.now();
-            fresh.durationMs = Duration.between(fresh.startedAt, fresh.completedAt).toMillis();
-            fresh.status = TaskRun.Status.CANCELLED;
-            fresh.outputSummary = note;
-            fresh.save();
-            if (announce) TaskLifecycleEvents.publishRunCancelled(fresh.task.id, taskRunId);
-            return true;
+        persistTerminalStatus("cancellation", () -> close(TaskRun.Status.CANCELLED, run -> {
+            run.outputSummary = note;
+            if (announce) TaskLifecycleEvents.publishRunCancelled(run.task.id, taskRunId);
         }));
     }
 

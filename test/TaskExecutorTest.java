@@ -1,3 +1,4 @@
+import agents.ToolRegistry;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import llm.ProviderRegistry;
@@ -19,14 +20,20 @@ import services.ConfigService;
 import services.EventLogger;
 import services.EventLogger.Captured;
 import services.TaskExecutor;
+import services.TaskFireDeadline;
+import services.TaskRunRegistry;
 import services.Tx;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * End-to-end fire test for {@link TaskExecutor}: persist a {@link Task}, mock the LLM provider with an
@@ -484,6 +491,183 @@ class TaskExecutorTest extends TransactionalUnitTest {
                         + rows.get(1).content);
     }
 
+    // === JF-46: a cancel that lands as the fire ends ===
+
+    private static final String CANCEL_NOTE = "Canceled by operator";
+
+    @Test
+    void aCancelDuringTheLastModelCallKeepsTheRunCancelledAndDeliversNothing() throws Exception {
+        assertCanceledAsTheEndpointWroteIt(
+                fireAnswered(Task.Type.IMMEDIATE, TaskExecutorTest::cancelAsTheEndpointDoes), Task.Status.PENDING);
+    }
+
+    @Test
+    void aCancelDuringARecurringTasksLastModelCallKeepsTheRunCancelledAndTheTaskActive() throws Exception {
+        assertCanceledAsTheEndpointWroteIt(
+                fireAnswered(Task.Type.INTERVAL, TaskExecutorTest::cancelAsTheEndpointDoes), Task.Status.ACTIVE);
+    }
+
+    @Test
+    void aFireNobodyCanceledCompletesAndDelivers() throws Exception {
+        var ended = fireAnswered(Task.Type.INTERVAL, _ -> {});
+
+        assertEquals(TaskRun.Status.COMPLETED, ended.run().status);
+        assertEquals("The report.", ended.run().outputSummary);
+        assertEquals(TaskRun.DeliveryStatus.DELIVERED, ended.run().deliveryStatus);
+        assertEquals(List.of("TASK_STARTED", "TASK_COMPLETED", "TASK_DELIVERED"), ended.lifecycle());
+        assertEquals(List.of("The report."), ended.delivered());
+        assertEquals(Task.Status.ACTIVE, ended.task());
+    }
+
+    @Test
+    void aReplyInHandWhenTheFiresTimeLimitPassesIsKeptAndDelivered() throws Exception {
+        var ended = fireAnswered(Task.Type.IMMEDIATE, TaskExecutorTest::passTheTimeLimitOfTheRunningRun);
+
+        assertEquals(TaskRun.Status.COMPLETED, ended.run().status);
+        assertEquals("The report.", ended.run().outputSummary);
+        assertEquals(List.of("The report."), ended.delivered());
+        assertEquals(Task.Status.COMPLETED, ended.task());
+    }
+
+    @Test
+    void aFireThatBreaksOnceItsCancelIsRequestedEndsCanceledAndDoesNotThrow() throws Exception {
+        var ended = fireThatBreaks(Task.Type.IMMEDIATE, taskId -> SeparateTx.run(() -> requestCancel(runningRun(taskId))));
+
+        assertEquals(TaskRun.Status.CANCELLED, ended.run().status);
+        assertEquals(CANCEL_NOTE, ended.run().outputSummary);
+        assertNull(ended.run().error);
+        assertNull(ended.run().deliveryStatus);
+        assertEquals(List.of("TASK_STARTED"), ended.lifecycle());
+        assertEquals(List.of(), ended.delivered());
+        assertEquals(Task.Status.PENDING, ended.task());
+    }
+
+    @Test
+    void aFireThatBreaksAsItsCancelIsSavedEndsCanceledAndDoesNotThrow() throws Exception {
+        assertCanceledAsTheEndpointWroteIt(fireThatBreaks(Task.Type.INTERVAL,
+                taskId -> SeparateTx.run(() -> stampCanceled(runningRun(taskId)))), Task.Status.ACTIVE);
+    }
+
+    @Test
+    void aFireThatBreaksWithNoCancelFailsItsRunAndThrowsForTheRetryPolicy() {
+        var thrown = assertThrows(IllegalStateException.class, () -> fireThatBreaks(Task.Type.IMMEDIATE, _ -> {}));
+
+        assertEquals("The tool list is unreadable", thrown.getMessage());
+        JPA.em().clear();
+        TaskRun run = TaskRun.find("task.name = ?1", "jf46-task").first();
+        assertEquals(TaskRun.Status.FAILED, run.status);
+        assertEquals("The tool list is unreadable", run.error);
+        assertNull(run.outputSummary);
+        assertEquals(Task.Status.RUNNING, run.task.status, "the failure handler moves the task on");
+    }
+
+    /** What a fire of a task that delivers to a web chat left behind. */
+    private record Ended(TaskRun run, Task.Status task, List<String> lifecycle, List<String> delivered) {}
+
+    /** Fires a task whose model answers, {@code duringTheCall} run with the task's id before the answer goes out. */
+    private Ended fireAnswered(Task.Type type, Consumer<Long> duringTheCall) throws Exception {
+        startLlmServer(simpleResponse("The report."), () -> duringTheCall.accept(taskIdOf("jf46-task")));
+        configureProvider();
+        return fireDelivering(type);
+    }
+
+    /** Fires a task whose agent has a tool that cannot be described, {@code beforeItBreaks} run as it is asked to be. */
+    private Ended fireThatBreaks(Task.Type type, Consumer<Long> beforeItBreaks) throws Exception {
+        configureProvider();
+        var ended = new Ended[1];
+        ToolRegistryFixture.withTools(List.of(new ToolRegistry.Tool() {
+            @Override public String name() { return "jf46_broken"; }
+            @Override public String description() { return "Breaks."; }
+            @Override public Map<String, Object> parameters() {
+                beforeItBreaks.accept(taskIdOf("jf46-task"));
+                throw new IllegalStateException("The tool list is unreadable");
+            }
+            @Override public String execute(String argsJson, Agent caller) { return ""; }
+        }), () -> ended[0] = fireDelivering(type));
+        return ended[0];
+    }
+
+    private Ended fireDelivering(Task.Type type) throws Exception {
+        var agent = createAgent("jf46-agent", "test-provider", "test-model");
+        var chat = new Conversation();
+        chat.agent = agent;
+        chat.channelType = "web";
+        chat.save();
+        var task = persistTask(agent, "jf46-task", "Report.", type);
+        task.status = Task.initialStatusFor(type);
+        task.delivery = "web:" + chat.id;
+        task.save();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        var events = new ArrayList<Captured>();
+        var run = fireOnVirtualThread(task, agent.name, events);
+        JPA.em().clear();
+        List<Message> sent = Message.find("conversation.id = ?1 ORDER BY id", chat.id).fetch();
+        return new Ended(TaskRun.findById(run.id), taskStatus(task.id),
+                events.stream().map(Captured::category).filter(c -> c.startsWith("TASK_")).toList(),
+                sent.stream().map(m -> m.content).toList());
+    }
+
+    private static Long taskIdOf(String name) {
+        return SeparateTx.run(() -> ((Task) Task.find("name = ?1", name).first()).id);
+    }
+
+    private static TaskRun runningRun(Long taskId) {
+        return TaskRun.find("task.id = ?1 AND status = ?2", taskId, TaskRun.Status.RUNNING).first();
+    }
+
+    /** Cancels the task's running run as {@code ApiTaskRunsController.cancelRun} does. */
+    private static void cancelAsTheEndpointDoes(Long taskId) {
+        SeparateTx.run(() -> {
+            var run = runningRun(taskId);
+            requestCancel(run);
+            stampCanceled(run);
+        });
+    }
+
+    private static void requestCancel(TaskRun run) {
+        assertTrue(TaskRunRegistry.requestCancel(run.id), "the fire is in flight");
+    }
+
+    private static void stampCanceled(TaskRun run) {
+        run.completedAt = run.startedAt.plusMillis(7);
+        run.durationMs = 7L;
+        run.status = TaskRun.Status.CANCELLED;
+        run.outputSummary = CANCEL_NOTE;
+        run.save();
+    }
+
+    /** Has {@link TaskFireDeadline} cancel the task's running run for running past its limit. */
+    private static void passTheTimeLimitOfTheRunningRun(Long taskId) {
+        var runId = SeparateTx.run(() -> runningRun(taskId).id);
+        try {
+            var arm = TaskFireDeadline.class.getDeclaredMethod("arm", Long.class, Duration.class, Duration.class,
+                    Duration.class);
+            arm.setAccessible(true);
+            var watchdog = (ScheduledFuture<?>) arm.invoke(null, runId, Duration.ZERO, Duration.ofMillis(1),
+                    Duration.ofMillis(5));
+            AwaitFixture.await().untilAsserted(() -> assertTrue(TaskRunRegistry.isCancelled(runId)));
+            watchdog.cancel(false);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+        assertEquals("Canceled: exceeded max run duration of 0 seconds", TaskFireDeadline.timeoutNote(runId));
+    }
+
+    private static void assertCanceledAsTheEndpointWroteIt(Ended ended, Task.Status taskStatus) {
+        var run = ended.run();
+        assertEquals(TaskRun.Status.CANCELLED, run.status);
+        assertEquals(run.startedAt.plusMillis(7), run.completedAt);
+        assertEquals(7L, run.durationMs);
+        assertEquals(CANCEL_NOTE, run.outputSummary);
+        assertNull(run.error);
+        assertNull(run.deliveryStatus);
+        assertEquals(List.of("TASK_STARTED"), ended.lifecycle());
+        assertEquals(List.of(), ended.delivered());
+        assertEquals(taskStatus, ended.task());
+    }
+
     // === Helpers ===
 
     private Agent createAgent(String name, String provider, String model) {
@@ -621,11 +805,16 @@ class TaskExecutorTest extends TransactionalUnitTest {
     }
 
     private void startLlmServer(String staticResponse) throws Exception {
+        startLlmServer(staticResponse, () -> {});
+    }
+
+    private void startLlmServer(String staticResponse, Runnable beforeTheResponse) throws Exception {
         llmServer = HttpServer.create(
                 new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             lastLlmRequest.set(new String(exchange.getRequestBody().readAllBytes(),
                     StandardCharsets.UTF_8));
+            beforeTheResponse.run();
             LlmReplyFixture.send(exchange, staticResponse);
         });
         llmServer.start();

@@ -4,6 +4,7 @@ import com.github.kagkarlsson.scheduler.task.TaskInstance;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
+import jobs.DbSchedulerBootstrapJob;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import models.Message;
@@ -29,13 +30,15 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A task fire whose model call fails while JClaw stops (JF-355, JF-1374): the run and its task stay RUNNING and
  * unwritten, since H2's exit hook may already have closed the database, and the fire is not retried. The next start's
- * {@code BootConsistencyCheck} closes them, which {@code BootConsistencyCheckTest} covers.
+ * {@code BootConsistencyCheck} closes them, which {@code BootConsistencyCheckTest} covers. A reply already in hand is
+ * kept, though the stop has canceled the fire (JF-46).
  *
  * <p>The stop begins as the provider receives the call, through {@link EventLogger#markShuttingDown}, which
  * {@code ShutdownJob} calls first. That latch is process-global, so every test puts it back with
@@ -49,6 +52,10 @@ class TaskFireShutdownTest extends FunctionalTest {
 
     private HttpServer server;
     private String provider;
+    /** The provider's answer to the call; null to reject it. */
+    private volatile String answer;
+    /** The task whose fire the stop cancels, as {@code DbSchedulerBootstrapJob.shutdownGracefully} does; null for none. */
+    private volatile Long canceledTask;
 
     @BeforeEach
     void setUp() throws IOException {
@@ -59,6 +66,11 @@ class TaskFireShutdownTest extends FunctionalTest {
             try {
                 exchange.getRequestBody().readAllBytes();
                 EventLogger.markShuttingDown();
+                if (canceledTask != null) cancelFireAsAStopDoes(canceledTask);
+                if (answer != null) {
+                    LlmReplyFixture.send(exchange, answer);
+                    return;
+                }
                 var body = REJECTION.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.sendResponseHeaders(400, body.length);
@@ -142,6 +154,31 @@ class TaskFireShutdownTest extends FunctionalTest {
             TaskRun run = TaskRun.findById(runId);
             return List.of(run.status.name(), run.task.status.name());
         }));
+    }
+
+    @Test
+    void aReplyInHandWhenAStopCancelsTheFireIsKeptAndDelivered() {
+        var seeded = seed();
+        canceledTask = seeded.taskId();
+        answer = """
+                {"choices":[{"index":0,"message":{"role":"assistant","content":"The report."},"finish_reason":"stop"}],
+                 "usage":{"prompt_tokens":10,"completion_tokens":5}}""";
+
+        var fired = fire(seeded);
+
+        assertNull(fired.thrown(), () -> "the fire threw " + fired.thrown());
+        assertEquals(List.of("TASK_STARTED", "TASK_COMPLETED", "TASK_DELIVERED"),
+                fired.events().stream().map(EventLogger.Captured::category).filter(c -> c.startsWith("TASK_")).toList());
+        assertEquals(List.of("COMPLETED", "The report.", "COMPLETED"), Tx.run(() -> {
+            TaskRun run = TaskRun.find("task.id = ?1", seeded.taskId()).first();
+            return List.of(run.status.name(), run.outputSummary, run.task.status.name());
+        }));
+        assertEquals(List.of("subagent_send: The report."), delivered(seeded));
+    }
+
+    private static void cancelFireAsAStopDoes(Long taskId) {
+        var runId = Tx.run(() -> ((TaskRun) TaskRun.find("task.id = ?1", taskId).first()).id);
+        assertEquals(1, DbSchedulerBootstrapJob.cancelInFlightRuns(Set.of(runId)));
     }
 
     private record Seeded(String agentName, long conversationId, long taskId) {}

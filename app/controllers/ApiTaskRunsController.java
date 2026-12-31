@@ -6,10 +6,12 @@ import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import jakarta.persistence.LockModeType;
 import models.Task;
 import models.TaskRun;
 import models.TaskRunMessage;
 import org.jspecify.annotations.Nullable;
+import play.db.jpa.JPA;
 import play.mvc.Controller;
 import play.mvc.With;
 import services.BackgroundWork;
@@ -253,6 +255,9 @@ public class ApiTaskRunsController extends Controller {
     @AgentAccess(value = OWN_ONLY, reason = "cooperative cancel of a run of a task the caller owns (JF-284)")
     public static void cancelRun(Long runId) {
         TaskRun run = requireRun(runId);
+        // Read again under the row's write lock, held until this request commits: a fire ending at the same moment
+        // either closed the run first, which refuses the cancel below, or waits here and finds it canceled (JF-46).
+        JPA.em().refresh(run, LockModeType.PESSIMISTIC_WRITE);
         if (run.status != TaskRun.Status.RUNNING) {
             // Only an in-flight run can be canceled; a terminal run has nothing
             // to stop.
@@ -261,8 +266,8 @@ public class ApiTaskRunsController extends Controller {
 
         // Flip the cooperative flag first so the loop's next checkpoint observes
         // it (no-op if the run isn't in-flight on this JVM), then stamp the row
-        // CANCELLED so the UI reflects it at once. The tool loop's onCancelled is
-        // idempotent and won't double-write once this terminal status lands.
+        // CANCELLED so the UI reflects it at once. TaskRunSink writes nothing
+        // over this terminal status once it lands.
         TaskRunRegistry.requestCancel(runId);
         run.completedAt = AppClock.now();
         run.durationMs = run.startedAt != null

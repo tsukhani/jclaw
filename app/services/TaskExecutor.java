@@ -66,6 +66,8 @@ public final class TaskExecutor {
     /** What the log says canceled a fire whose run is gone. */
     private static final String TASK_DELETED = "canceled: its task was deleted";
 
+    private static final String CANCELED_BY_OPERATOR = "canceled by operator";
+
     /** What a test runs in a fire: before its run is registered, and ahead of the read that checks the run is there. */
     private record RunCheckHooks(Runnable beforeRegister, Runnable beforeRead) {}
 
@@ -398,8 +400,9 @@ public final class TaskExecutor {
 
     /**
      * Resolve the executing agent + user prompt, then drive the agent loop.
-     * Returns true on success/normal completion, false when the fire stopped
-     * short: canceled, its task deleted, or cut off by JClaw stopping.
+     * Returns true once the model has answered, for {@link #finalizeRun} to read
+     * how the run closed, false when the fire stopped short: canceled, its task
+     * deleted, or cut off by JClaw stopping.
      * Rethrows on RuntimeException so JClawFailureHandler can classify.
      */
     private static boolean driveAgentLoop(Task task, TaskRunSink sink) {
@@ -435,29 +438,25 @@ public final class TaskExecutor {
             // task_run_message row already (sink.appendAssistantMessage
             // inside runForTask stamped it); the summary is the surface
             // operators see at a glance.
+            // No check of the cancel flag first: JClaw stopping and a time limit raise it too, and neither discards a
+            // reply in hand. An operator's cancel is on the run's row, which this close then leaves canceled (JF-46).
             sink.onComplete(outcome.content());
             return true;
         } catch (RunCancelledException _) {
             // JCLAW-414: this fire's cooperative-cancel flag was flipped mid-run.
             // A shutdown, an operator (POST /task-runs/{id}/cancel), a delete of
             // its task and JCLAW-803's TaskFireDeadline watchdog (fire blew its max
-            // duration) flip it. An operator's or the watchdog's cancel stamps the
-            // run CANCELLED here (idempotent —
-            // onCancelled only acts on a still-RUNNING row) so the run is terminal
-            // even if the endpoint's write lagged. Do NOT rethrow — a clean
-            // cancellation, not a failure for JClawFailureHandler to classify.
-            var timeoutNote = TaskFireDeadline.timeoutNote(sink.taskRunId());
-            boolean timedOut = timeoutNote != null;
-            if (!timedOut && EventLogger.isShuttingDown()) return leaveForNextBoot(task, sink, "a shutdown's cancel");
-            // The operator's cancel endpoint announces its own cancel.
-            closeCancelled(task, sink, timeoutNote != null ? timeoutNote : "Canceled by operator", timedOut);
-            logCancel(sink.taskRunId(), cancelCause(timeoutNote, sink.taskRunId()));
-            return false;
+            // duration) flip it. Do NOT rethrow — a clean cancellation, not a
+            // failure for JClawFailureHandler to classify.
+            return endCancelled(task, sink, null);
         } catch (RuntimeException e) {
             // An interrupted model or tool call reads as transient, so rethrowing would retry the whole fire.
             if (EventLogger.isShuttingDown()) return leaveForNextBoot(task, sink, e.toString());
+            if (TaskRunRegistry.isCancelled(sink.taskRunId())) return endCancelled(task, sink, e);
             String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
             sink.onFailure(msg);
+            // A cancel saved since the flag was read kept its run from failing, so there is no failure to retry.
+            if (closedAsCancelled(sink.taskRunId())) return endCancelled(task, sink, e);
             // NB: we do NOT emit TASK_FAILED here. Whether this failure is
             // permanent or transient is decided by JClawFailureHandler
             // upstream — emitting at this point would fire a "permanent
@@ -465,6 +464,26 @@ public final class TaskExecutor {
             // handler emits TASK_FAILED only when its Decision is Fail.
             throw e;
         }
+    }
+
+    /**
+     * End a fire whose cancel flag is up, or whose run a cancel closed; {@code failure} is what it threw instead of
+     * stopping, if anything. It closes the run if the cancel endpoint has not, so the run is terminal even if the
+     * endpoint's write lagged. Always false, {@link #driveAgentLoop}'s answer for a fire that stopped short.
+     */
+    private static boolean endCancelled(Task task, TaskRunSink sink, @Nullable RuntimeException failure) {
+        var timeoutNote = TaskFireDeadline.timeoutNote(sink.taskRunId());
+        boolean timedOut = timeoutNote != null;
+        if (!timedOut && EventLogger.isShuttingDown()) return leaveForNextBoot(task, sink, "a shutdown's cancel");
+        // The operator's cancel endpoint announces its own cancel.
+        closeCancelled(task, sink, timeoutNote != null ? timeoutNote : "Canceled by operator", timedOut);
+        var cause = cancelCause(timeoutNote, sink.taskRunId());
+        logCancel(sink.taskRunId(), failure == null ? cause : cause + "; it also failed: " + failure);
+        return false;
+    }
+
+    private static boolean closedAsCancelled(Long taskRunId) {
+        return Tx.run(() -> TaskRun.count("id = ?1 AND status = ?2", taskRunId, TaskRun.Status.CANCELLED)) > 0;
     }
 
     /**
@@ -488,7 +507,7 @@ public final class TaskExecutor {
         if (timeoutNote != null) return "canceled by its deadline: " + timeoutNote;
         // A task's delete cancels its fires once it commits, so a run gone by now went with its task.
         if (Tx.run(() -> TaskRun.count("id = ?1", taskRunId)) == 0) return TASK_DELETED;
-        return "canceled by operator";
+        return CANCELED_BY_OPERATOR;
     }
 
     /**
@@ -507,7 +526,8 @@ public final class TaskExecutor {
      * Re-read the closed TaskRun, mark one-shot Tasks COMPLETED on success,
      * emit the TASK_COMPLETED lifecycle event, and route the assistant's
      * final reply through {@link DeliveryDispatcher#dispatchTaskDelivery} when
-     * {@link Task#delivery} is set.
+     * {@link Task#delivery} is set. A run a cancel closed first completes and
+     * delivers nothing: only its Task goes back to its alive state.
      */
     private static @Nullable TaskRun finalizeRun(Task task, TaskRun run) {
         // Re-read the closed TaskRun so durationMs reflects the
@@ -555,6 +575,10 @@ public final class TaskExecutor {
             // A delivered one-shot reminder that opted in has served its purpose; the Notification row survives
             // (not a FK). One that did not arrive stays, since nothing else on the Reminders page would say so (JF-1672).
             if (delivered) autoDeleteIfRequested(task);
+        } else if (closed != null && closed.status == TaskRun.Status.CANCELLED) {
+            // Canceled during the last model call or as the run ended. The cancel endpoint closes the run alone.
+            leaveRunning(task.id, Task.initialStatusFor(task.type));
+            logCancel(run.id, CANCELED_BY_OPERATOR);
         }
         return closed;
     }
