@@ -8,7 +8,7 @@ import SettingsSoftwareFactoryPanel from '~/components/settings/SettingsSoftware
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
 import {
   boardGroups, elapsed, groupStories, mergedLabel, outsideBadge, outsideDetail, outsideSpoken, storyDetail, treeGutter, treeStem,
-  waitingRows, type BoardBlocker, type BoardStory, type OutsideStoryRow, type StatusView, type StoryRow,
+  waitingRows, type Board, type BoardBlocker, type BoardStory, type OutsideStoryRow, type RepositoryView, type StatusView, type StoryRow,
 } from '~/components/settings/factory-board'
 import { until } from './until'
 
@@ -26,7 +26,7 @@ const Harness = defineComponent({
 
 function story(over: Partial<BoardStory> & { key: string, state: BoardStory['state'] }): BoardStory {
   return {
-    summary: `Summary of ${over.key}`, source: 'jira', autoMerge: false, since: new Date(Date.now() - 125_000).toISOString(),
+    ticket: over.key, repository: 'jclaw', url: null, summary: `Summary of ${over.key}`, source: 'jira', autoMerge: false, since: new Date(Date.now() - 125_000).toISOString(),
     reason: null, phase: null, phaseStartedAt: null, sha: null, by: null, logs: [], ...over,
   }
 }
@@ -45,7 +45,7 @@ function stories(): BoardStory[] {
 }
 
 function outside(key: string, over: Partial<BoardBlocker> = {}): BoardBlocker {
-  return { key, summary: `Summary of ${key}`, status: 'To Do', reason: 'labelled no-afk', blockedBy: [], ...over }
+  return { key, ticket: key, repository: null, summary: `Summary of ${key}`, status: 'To Do', reason: 'labelled no-afk', blockedBy: [], ...over }
 }
 
 function waitingOn(key: string, ...blockedBy: string[]): BoardStory {
@@ -79,13 +79,21 @@ let statusFails = false
 let statusGate: Promise<void> | null = null
 let refuseSettings = false
 
+function board(boardStories: BoardStory[], blockers?: BoardBlocker[]): Board {
+  return { schema: 1, updatedAt: '2026-10-05T10:00:00Z', harness: { pid: 42, startedAt: '2026-10-05T09:00:00Z', main: null }, settings: null, stories: boardStories, blockers }
+}
+
+function repository(name: string, over: Partial<RepositoryView> = {}): RepositoryView {
+  return { name, refused: null, board: null, boardReason: null, ...over }
+}
+
 function installed(over: Partial<StatusView> = {}): StatusView {
   return {
     installed: true, supported: true, reason: null,
     harness: { state: 'running', pid: 42 }, gateway: { state: 'running' },
     sandboxes: [{ name: 'sandcastle-0f8c2a8e-5b1d-4c3a-9e7f-2a6b8c4d1e90', story: 'JCLAW-2', upTime: '12 minutes' }],
-    board: { schema: 1, updatedAt: '2026-10-05T10:00:00Z', harness: { pid: 42, startedAt: '2026-10-05T09:00:00Z', main: null }, settings: null, stories: stories() },
-    boardReason: null,
+    repositories: [repository('jclaw', { board: board(stories()) })],
+    repositoriesReason: null,
     ...over,
   }
 }
@@ -396,7 +404,7 @@ describe('Settings — Software Factory panel', () => {
   })
 
   it('shows the board reason when there is no board, and Docker\'s silence for null sandboxes', async () => {
-    status = installed({ board: null, boardReason: 'board.json is absent.', sandboxes: null })
+    status = installed({ repositories: [repository('jclaw', { boardReason: 'board.json is absent.' })], sandboxes: null })
     const c = await mount()
     expect(c.find('[data-testid="factory-board-reason"]').text()).toBe('board.json is absent.')
     expect(c.find('[data-testid="factory-sandboxes"]').text()).toContain('Docker could not be asked')
@@ -421,7 +429,7 @@ describe('Settings — Software Factory panel', () => {
   })
 
   it('draws Waiting as a tree with the outside stories as their own rows, and counts them in the heading', async () => {
-    status = installed({ board: { ...installed().board!, stories: [...stories(), ...chainStories()], blockers: chainBlockers() } })
+    status = installed({ repositories: [repository('jclaw', { board: board([...stories(), ...chainStories()], chainBlockers()) })] })
     const c = await mount()
     const waiting = c.find('[data-testid="factory-group-waiting"]')
     expect(c.find('[data-testid="factory-toggle-waiting"]').text()).toBe('Waiting (6) · 3 outside the factory')
@@ -443,12 +451,12 @@ describe('Settings — Software Factory panel', () => {
     expect(waiting.findAll('[data-testid="factory-story-JCLAW-1351"] [data-testid="factory-tree-cell"]').map(cell => cell.attributes('data-cell')))
       .toEqual(['blank', 'blank', 'blank', 'pipe', 'end'])
     expect(waiting.find('ul').classes()).toEqual(['bg-surface-elevated', 'border', 'border-border'])
-    expect(waiting.findAll('li').map(li => li.classes())).toEqual([...Array(8).fill([]), ['border-t', 'border-border']])
+    expect(waiting.findAll('li').map(li => li.classes())).toEqual([...Array(8).fill(['flex']), ['flex', 'border-t', 'border-border']])
     expect(waiting.findAll('button').map(b => b.attributes('data-testid'))).not.toContain('factory-outside-JCLAW-1380')
   })
 
   it('opens nothing for an outside row, and still opens a factory story\'s logs', async () => {
-    status = installed({ board: { ...installed().board!, stories: [...stories(), ...chainStories()], blockers: chainBlockers() } })
+    status = installed({ repositories: [repository('jclaw', { board: board([...stories(), ...chainStories()], chainBlockers()) })] })
     const c = await mount()
     await c.find('[data-testid="factory-outside-JCLAW-1380"]').trigger('click')
     await settle()
@@ -469,7 +477,7 @@ describe('Settings — Software Factory panel', () => {
 
   it('draws a deep chain no more than six columns wide, so its rows wrap at phone width', async () => {
     const deep = Array.from({ length: 9 }, (_, i) => (i === 0 ? story({ key: 'D-0', state: 'waiting' }) : waitingOn(`D-${i}`, `D-${i - 1}`)))
-    status = installed({ board: { ...installed().board!, stories: deep } })
+    status = installed({ repositories: [repository('jclaw', { board: board(deep) })] })
     const c = await mount()
     const cells = (k: string) => c.findAll(`[data-testid="factory-story-${k}"] [data-testid="factory-tree-cell"]`).length
     expect(['D-0', 'D-3', 'D-6', 'D-8'].map(cells)).toEqual([0, 3, 6, 6])
@@ -477,7 +485,7 @@ describe('Settings — Software Factory panel', () => {
   })
 
   it('lets a deep row\'s summary shrink below 12rem rather than scroll sideways, on both kinds of row', async () => {
-    status = installed({ board: { ...installed().board!, stories: [...stories(), ...chainStories()], blockers: chainBlockers() } })
+    status = installed({ repositories: [repository('jclaw', { board: board([...stories(), ...chainStories()], chainBlockers()) })] })
     const c = await mount()
     for (const row of ['factory-story-JCLAW-1351', 'factory-outside-JCLAW-1380']) {
       const summary = c.find(`[data-testid="${row}"] > span:last-child > span:nth-child(2)`)
@@ -654,7 +662,7 @@ describe('Settings — Software Factory panel', () => {
     expect(logGets).toBe(2)
     expect(peek('factory-log-text')!.textContent).toBe('tail 2')
 
-    status = installed({ board: { ...installed().board!, stories: stories().map(s => s.key === 'JCLAW-2' ? { ...s, state: 'review' as const } : s) } })
+    status = installed({ repositories: [repository('jclaw', { board: board(stories().map(s => s.key === 'JCLAW-2' ? { ...s, state: 'review' as const } : s)) })] })
     await vi.advanceTimersByTimeAsync(2_000)
     await until(() => textOf(c, '[data-testid="factory-group-review"]').includes('JCLAW-2'))
     expect(c.find('[data-testid="factory-group-review"]').text()).toContain('JCLAW-2')
@@ -776,7 +784,7 @@ describe('Settings — Software Factory panel', () => {
     await settle()
     expect(logGets).toBe(1)
 
-    status = installed({ board: { ...installed().board!, stories: stories().map(s => s.key === 'JCLAW-4' ? { ...s, state: 'running' as const, phase: 'implement' } : s) } })
+    status = installed({ repositories: [repository('jclaw', { board: board(stories().map(s => s.key === 'JCLAW-4' ? { ...s, state: 'running' as const, phase: 'implement' } : s)) })] })
     await vi.advanceTimersByTimeAsync(2_000)
     await until(() => textOf(c, '[data-testid="factory-group-running"]').includes('JCLAW-4'))
     await vi.advanceTimersByTimeAsync(3_000)
@@ -830,7 +838,7 @@ describe('Settings — Software Factory panel', () => {
     await c.find('[data-testid="factory-story-JCLAW-3"]').trigger('click')
     await until(() => sheet() !== null)
     expect(sheet()).not.toBeNull()
-    status = installed({ board: { ...installed().board!, stories: stories().filter(s => s.key !== 'JCLAW-3') } })
+    status = installed({ repositories: [repository('jclaw', { board: board(stories().filter(s => s.key !== 'JCLAW-3')) })] })
     await vi.advanceTimersByTimeAsync(5_000)
     await until(() => sheet() === null)
     expect(sheet()).toBeNull()
@@ -892,5 +900,174 @@ describe('Settings — Software Factory panel', () => {
     await until(() => viewText().includes('log read failed'))
     expect(peek('factory-log-text')!.textContent).toBe('tail 1')
     expect(peek('factory-story-view')!.textContent).toContain('log read failed')
+  })
+})
+
+describe('several repositories (JF-1765)', () => {
+  function served(name: string, ticket: string, state: BoardStory['state'], over: Partial<BoardStory> = {}): BoardStory {
+    return story({ key: `${name}-${ticket}`, ticket, repository: name, state, ...over })
+  }
+
+  const link = (repo: string, n: number) => `https://github.com/acme/${repo}/issues/${n}`
+
+  function twoRepositories(): RepositoryView[] {
+    return [
+      repository('tool', { board: board([
+        served('tool', 'GH-15', 'review', { source: 'github', url: link('tool', 15) }),
+        served('tool', 'GH-16', 'waiting', { source: 'github', url: link('tool', 16) }),
+      ]) }),
+      repository('site', { board: board([served('site', 'GH-15', 'review', { source: 'github', url: link('site', 15) })]) }),
+    ]
+  }
+
+  // Each row as the page shows it: its key, the repository beside it, and where its link leads.
+  const rows = (c: Mounted) => c.findAll('[data-testid^="factory-story-"][aria-pressed]').map((row) => {
+    const named = row.find('[data-testid="factory-story-repository"]')
+    const anchor = row.element.closest('li')!.querySelector('a')
+    return [row.attributes('data-testid')!.replace('factory-story-', ''), named.exists() ? named.text() : null, anchor?.getAttribute('href') ?? null]
+  })
+
+  const filter = (c: Mounted) => c.find('[data-testid="factory-repository-filter"]')
+  const headings = (c: Mounted) => c.findAll('[data-testid^="factory-toggle-"]').map(t => t.text())
+
+  it('shows two stories with one issue number, each with its repository and its own link', async () => {
+    status = installed({ repositories: twoRepositories() })
+    const c = await mount()
+    expect(rows(c)).toEqual([
+      ['tool-GH-16', 'tool', link('tool', 16)],
+      ['tool-GH-15', 'tool', link('tool', 15)],
+      ['site-GH-15', 'site', link('site', 15)],
+    ])
+    expect(c.find('[data-testid="factory-story-site-GH-15"]').text()).toBe('GH-15siteSummary of site-GH-15')
+    const anchor = c.find('[data-testid="factory-ticket-site-GH-15"]')
+    expect([anchor.attributes('aria-label'), anchor.attributes('target'), anchor.attributes('rel')])
+      .toEqual(['Open site-GH-15 in GitHub', '_blank', 'noopener noreferrer'])
+  })
+
+  it('shows only the stories of the repository picked, and all of them again', async () => {
+    status = installed({ repositories: twoRepositories() })
+    const c = await mount()
+    expect(c.find(`label[for="${filter(c).attributes('id')}"] > span`).text()).toBe('Repository')
+    expect(filter(c).findAll('option').map(o => o.text())).toEqual(['All repositories', 'tool', 'site'])
+    expect(headings(c)).toEqual(['Waiting (1)', 'In review (2)'])
+
+    await filter(c).setValue('site')
+    expect(rows(c).map(r => r[0])).toEqual(['site-GH-15'])
+    expect(headings(c)).toEqual(['In review (1)'])
+
+    await filter(c).setValue('tool')
+    expect(rows(c).map(r => r[0])).toEqual(['tool-GH-16', 'tool-GH-15'])
+
+    await filter(c).setValue('')
+    expect(rows(c)).toHaveLength(3)
+  })
+
+  it('keeps the pick across a refresh, and shows every story once that repository leaves the list', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const three = [...twoRepositories(), repository('shop', { board: board([served('shop', 'LF-5', 'review')]) })]
+    status = installed({ repositories: three })
+    const c = await mount()
+    await filter(c).setValue('shop')
+    const refreshed = async () => {
+      const before = statusGets
+      await vi.advanceTimersByTimeAsync(5_000)
+      await until(() => statusGets > before)
+      await settle()
+    }
+
+    await refreshed()
+    expect(rows(c).map(r => r[0])).toEqual(['shop-LF-5'])
+    status = installed({ repositories: twoRepositories() })
+    await refreshed()
+    expect(rows(c)).toHaveLength(3)
+    expect((filter(c).element as HTMLSelectElement).value).toBe('')
+  })
+
+  it('offers no filter and names no repository when only JClaw has a board', async () => {
+    const jclaw = repository('jclaw', { board: board([story({ key: 'JF-7', state: 'review', url: 'https://jira.example.com/browse/JF-7' })]) })
+    for (const others of [[], [repository('tool', { refused: 'check is missing' })], [repository('tool', { boardReason: 'The factory has written no board.json yet.' })]]) {
+      clearNuxtData()
+      status = installed({ repositories: [jclaw, ...others] })
+      const c = await mount()
+      expect(filter(c).exists()).toBe(false)
+      expect(rows(c)).toEqual([['JF-7', null, 'https://jira.example.com/browse/JF-7']])
+      expect(c.find('[data-testid="factory-ticket-JF-7"]').attributes('aria-label')).toBe('Open JF-7 in Jira')
+    }
+  })
+
+  it('shows no link for a story whose ticket\'s address is not known', async () => {
+    const c = await mount()
+    expect(rows(c)).toHaveLength(8)
+    expect(c.findAll('[data-testid^="factory-ticket-"]')).toHaveLength(0)
+  })
+
+  it('names the repository of an outside story when its key does', async () => {
+    const blockers = [outside('site-LF-3', { ticket: 'LF-3', repository: 'site' }), outside('OPS-9')]
+    status = installed({ repositories: [
+      repository('tool', { board: board([served('tool', 'LF-5', 'waiting', { blockedBy: ['site-LF-3'] })], blockers) }),
+      repository('site', { board: board([]) }),
+    ] })
+    const c = await mount()
+    const named = (key: string) => c.find(`[data-testid="factory-outside-${key}"]`).findAll('[data-testid="factory-story-repository"]').map(r => r.text())
+    expect(named('site-LF-3')).toEqual(['site'])
+    expect(named('OPS-9')).toEqual([])
+  })
+
+  it('says why a repository has no board, naming it, beside the boards that can be read', async () => {
+    status = installed({ repositories: [...twoRepositories(), repository('shop', { boardReason: 'board.json is not valid JSON.' })] })
+    const c = await mount()
+    expect(c.findAll('[data-testid="factory-board-reason"]').map(r => r.text())).toEqual(['shop: board.json is not valid JSON.'])
+    expect(rows(c)).toHaveLength(3)
+  })
+
+  it('opens the log of the story clicked, by the key that names its repository', async () => {
+    const file = 'site-GH-15-implement.log'
+    registerEndpoint(`/api/factory/stories/site-GH-15/logs/${file}`, { method: 'GET', handler: () =>
+      ({ key: 'site-GH-15', file, size: 4, modifiedAt: '2026-10-05T10:00:00Z', truncated: false, text: 'site tail' }) })
+    const repositories = twoRepositories()
+    repositories[1]!.board!.stories[0]!.logs = [file]
+    status = installed({ repositories })
+    const c = await mount()
+    await c.find('[data-testid="factory-story-site-GH-15"]').trigger('click')
+    await until(() => logText() === 'site tail')
+    expect(logText()).toBe('site tail')
+    expect(sheet()!.textContent).toContain('site-GH-15')
+  })
+
+  // The setup endpoint above answers that nothing is missing, so only a refusal opens the section by itself.
+  const setupRows = (c: Mounted) => c.findAll('[data-testid="factory-repositories"] li').map(li => li.findAll('span').map(x => x.text()))
+
+  it('lists the repositories served in Setup, behind its button', async () => {
+    status = installed({ repositories: twoRepositories() })
+    const c = await mount()
+    await until(() => c.find('[data-testid="factory-setup-toggle"]').exists())
+    expect(c.find('[data-testid="factory-repositories"]').exists()).toBe(false)
+    await c.find('[data-testid="factory-setup-toggle"]').trigger('click')
+    expect(setupRows(c)).toEqual([['tool', 'served'], ['site', 'served']])
+  })
+
+  it('opens Setup on a refused repository and shows the reason', async () => {
+    const refused = '.software-factory.json on main: check is missing'
+    status = installed({ repositories: [...twoRepositories(), repository('shop', { refused })] })
+    const c = await mount()
+    await until(() => c.find('[data-testid="factory-repositories"]').exists())
+    expect(setupRows(c)).toEqual([['tool', 'served'], ['site', 'served'], ['shop', 'refused', refused]])
+    expect(c.find('[data-testid="factory-setup-toggle"]').exists()).toBe(false)
+  })
+
+  it('opens Setup and says why when the list of repositories cannot be read', async () => {
+    status = installed({ repositoriesReason: 'served.json is not valid JSON.' })
+    const c = await mount()
+    await until(() => c.find('[data-testid="factory-repositories"]').exists())
+    expect(c.find('[data-testid="factory-repositories-reason"]').text()).toBe('served.json is not valid JSON.')
+  })
+
+  it('lists no repository before the factory is installed', async () => {
+    status = installed({ installed: false, repositories: [repository('jclaw', { boardReason: 'The factory has written no board.json yet.' })] })
+    const c = await mount()
+    await until(() => c.find('[data-testid="factory-setup-toggle"]').exists())
+    await c.find('[data-testid="factory-setup-toggle"]').trigger('click')
+    expect(c.find('[data-testid="factory-setup-body"]').exists()).toBe(true)
+    expect(c.find('[data-testid="factory-repositories"]').exists()).toBe(false)
   })
 })

@@ -427,9 +427,13 @@ class ApiFactoryControllerTest extends FunctionalTest {
         assertTrue(body.contains("\"installed\":true"), body);
         assertTrue(body.contains("\"key\":\"JCLAW-7\""), body);
         assertTrue(body.contains("\"state\":\"review\""), body);
-        var board = JsonParser.parseString(body).getAsJsonObject().getAsJsonObject("board");
-        assertEquals("[]", board.getAsJsonArray("stories").get(0).getAsJsonObject().get("blockedBy").toString());
-        assertEquals("[{\"key\":\"JCLAW-6\",\"summary\":\"u\",\"status\":\"In Progress\","
+        var repositories = JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("repositories");
+        assertEquals(1, repositories.size());
+        var board = repositories.get(0).getAsJsonObject().getAsJsonObject("board");
+        var story = board.getAsJsonArray("stories").get(0).getAsJsonObject();
+        assertEquals("[]", story.get("blockedBy").toString());
+        assertEquals("jclaw", story.get("repository").getAsString());
+        assertEquals("[{\"key\":\"JCLAW-6\",\"ticket\":\"JCLAW-6\",\"repository\":null,\"summary\":\"u\",\"status\":\"In Progress\","
                 + "\"reason\":\"labelled no-afk\",\"blockedBy\":[\"JCLAW-5\"]}]", board.get("blockers").toString());
         assertFalse(body.contains("sk-test"), body);
     }

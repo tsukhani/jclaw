@@ -1,9 +1,11 @@
 package services.factory;
 
-import com.google.gson.JsonParseException;
 import com.google.gson.annotations.SerializedName;
 import org.jspecify.annotations.Nullable;
 import play.Play;
+import services.factory.FactoryRepositories.Read;
+import services.factory.FactoryRepositories.Repository;
+import services.factory.FactoryRepositories.StoryKey;
 import utils.AppClock;
 
 import java.io.IOException;
@@ -21,15 +23,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
-
-import static utils.GsonHolder.GSON;
+import java.util.stream.Collectors;
 
 /**
  * Read-only view of the AFK factory on this machine (JCLAW-1391): whether it is installed and can
- * run here, the harness, gateway and sandboxes as launchd and Docker report them, the harness's
- * {@code board.json}, and the tail of one story log. Every probe goes through
+ * run here, the harness, gateway and sandboxes as launchd and Docker report them, the
+ * {@code board.json} of each repository served, and the tail of one story log. Every probe goes through
  * {@link FactoryProcess#run} under {@link #PROBE_TIMEOUT}; a probe that fails or times out reports
  * {@link #UNKNOWN} rather than throwing.
  */
@@ -41,9 +43,7 @@ public final class FactoryStatus {
     /** The gateway container does not exist. */
     public static final String ABSENT = "absent";
 
-    public static final int BOARD_SCHEMA = 1;
     public static final int LOG_TAIL_BYTES = 256 * 1024;
-    static final long BOARD_MAX_BYTES = 4L * 1024 * 1024;
     static final Duration PROBE_TIMEOUT = Duration.ofSeconds(3);
     static final Duration CACHE_TTL = Duration.ofSeconds(5);
 
@@ -72,42 +72,75 @@ public final class FactoryStatus {
 
     /**
      * One story as {@code .sandcastle/README.md}'s Board section defines it; state-specific fields are null otherwise.
+     * {@code ticket}, {@code repository} and {@code url} are not in the file.
      *
+     * @param key       unique across repositories; its branch and logs carry it
+     * @param ticket    the key without the repository's name, as Jira has it, or {@code GH-15} for a GitHub issue
+     * @param url       null when the ticket's address is not known
      * @param blockedBy the open blockers' keys of a waiting story; empty otherwise, and from a factory that predates it
      */
-    public record BoardStory(String key, String summary, String source, boolean autoMerge, String state,
-                             String since, @Nullable String reason, @Nullable String phase,
-                             @Nullable String phaseStartedAt, @Nullable String sha, @Nullable String by,
-                             List<String> logs, List<String> blockedBy) {
+    public record BoardStory(String key, String ticket, String repository, @Nullable String url, String summary,
+                             String source, boolean autoMerge, String state, String since, @Nullable String reason,
+                             @Nullable String phase, @Nullable String phaseStartedAt, @Nullable String sha,
+                             @Nullable String by, List<String> logs, List<String> blockedBy) {
         public BoardStory {
             // Gson builds records through this constructor and passes null for a missing member.
             blockedBy = blockedBy == null ? List.of() : blockedBy;
         }
+
+        private BoardStory of(String repository, @Nullable String jira, @Nullable String github) {
+            var ticket = StoryKey.of(key).ticket();
+            return new BoardStory(key, ticket, repository, FactoryRepositories.url(ticket, jira, github), summary, source,
+                    autoMerge, state, since, reason, phase, phaseStartedAt, sha, by, logs, blockedBy);
+        }
     }
 
-    /** An open story the factory will not build that keeps a waiting story from starting; {@code reason} says why. */
-    public record BoardBlocker(String key, @Nullable String summary, @Nullable String status, @Nullable String reason,
-                               List<String> blockedBy) {
+    /**
+     * An open story the factory will not build that keeps a waiting story from starting; {@code reason} says why.
+     *
+     * @param repository the one its key names, which can be another than the board's; null when it names none
+     */
+    public record BoardBlocker(String key, String ticket, @Nullable String repository, @Nullable String summary,
+                               @Nullable String status, @Nullable String reason, List<String> blockedBy) {
         public BoardBlocker {
             blockedBy = blockedBy == null ? List.of() : blockedBy;
+        }
+
+        private BoardBlocker named() {
+            var split = StoryKey.of(key);
+            return new BoardBlocker(key, split.ticket(), split.repository(), summary, status, reason, blockedBy);
         }
     }
 
     /** @param blockers empty from a factory that predates them */
     public record Board(int schema, String updatedAt, BoardHarness harness, @Nullable BoardSettings settings,
-                        List<BoardStory> stories, List<BoardBlocker> blockers) {
+                        List<BoardStory> stories, List<BoardBlocker> blockers) implements FactoryRepositories.Versioned {
         public Board {
             blockers = blockers == null ? List.of() : blockers;
+        }
+
+        private Board with(List<BoardStory> stories, List<BoardBlocker> blockers) {
+            return new Board(schema, updatedAt, harness, settings, stories, blockers);
         }
     }
 
     /**
-     * @param sandboxes   null when Docker could not be asked
-     * @param board       null when {@code board.json} is absent or unreadable; {@code boardReason} says which
+     * A repository the factory serves, or one it refused.
+     *
+     * @param refused     why its entry or settings file was refused; null for one served
+     * @param board       null when refused, or when its {@code board.json} is absent or unreadable
+     * @param boardReason why one served has no board
+     */
+    public record RepositoryView(String name, @Nullable String refused, @Nullable Board board,
+                                 @Nullable String boardReason) {}
+
+    /**
+     * @param sandboxes          null when Docker could not be asked
+     * @param repositoriesReason why {@code served.json}, the list of repositories, could not be read
      */
     public record StatusView(boolean installed, boolean supported, @Nullable String reason, HarnessView harness,
-                             GatewayView gateway, @Nullable List<SandboxView> sandboxes, @Nullable Board board,
-                             @Nullable String boardReason) {}
+                             GatewayView gateway, @Nullable List<SandboxView> sandboxes,
+                             List<RepositoryView> repositories, @Nullable String repositoriesReason) {}
 
     /** @param modifiedAt the file's modification time; {@code truncated} when {@code text} is only its tail */
     public record LogView(String key, String file, long size, Instant modifiedAt, boolean truncated, String text) {}
@@ -115,15 +148,13 @@ public final class FactoryStatus {
     private record Probes(boolean supported, @Nullable String reason, HarnessView harness, GatewayView gateway,
                           @Nullable List<SandboxView> sandboxes) {}
 
-    private record BoardRead(@Nullable Board board, @Nullable String reason) {}
-
     private record Cached(Probes probes, Instant at) {}
 
     private static @Nullable Cached cached;
 
     private FactoryStatus() {}
 
-    /** The status with probes no older than {@link #CACHE_TTL}; the board is read fresh. */
+    /** The status with probes no older than {@link #CACHE_TTL}; the boards are read fresh. */
     public static StatusView current() {
         return current(System.getProperty("os.name", ""));
     }
@@ -154,9 +185,37 @@ public final class FactoryStatus {
     }
 
     private static StatusView assemble(Probes p) {
-        var board = readBoard(FactoryHome.boardFile());
+        var listing = FactoryRepositories.list();
         return new StatusView(installed(), p.supported(), p.reason(), p.harness(), p.gateway(), p.sandboxes(),
-                board.board(), board.reason());
+                repositories(listing.repositories()), listing.reason());
+    }
+
+    private static List<RepositoryView> repositories(List<Repository> listed) {
+        var jira = FactoryRepositories.jira();
+        var views = listed.stream().map(r -> view(r, jira)).toList();
+        var stories = views.stream().map(RepositoryView::board).filter(Objects::nonNull)
+                .flatMap(b -> b.stories().stream()).map(BoardStory::key).collect(Collectors.toUnmodifiableSet());
+        return views.stream().map(v -> withoutBlockersAmong(stories, v)).toList();
+    }
+
+    private static RepositoryView view(Repository r, @Nullable String jira) {
+        var file = r.board();
+        if (file == null) return new RepositoryView(r.name(), r.refused(), null, null);
+        var read = readBoard(file);
+        var board = read.value();
+        if (board == null) return new RepositoryView(r.name(), null, null, read.reason());
+        var github = FactoryRepositories.github(r, board.stories().stream().map(BoardStory::key).toList());
+        return new RepositoryView(r.name(), null, board.with(
+                board.stories().stream().map(s -> s.of(r.name(), jira, github)).toList(),
+                board.blockers().stream().map(BoardBlocker::named).toList()), null);
+    }
+
+    // A factory leaves out of `blockers` the stories of that board only, and another repository's is not outside either.
+    private static RepositoryView withoutBlockersAmong(Set<String> stories, RepositoryView v) {
+        var board = v.board();
+        if (board == null) return v;
+        var outside = board.blockers().stream().filter(b -> !stories.contains(b.key())).toList();
+        return new RepositoryView(v.name(), null, board.with(board.stories(), outside), null);
     }
 
     /** The factory home exists and the checkout carries {@code .sandcastle/run.sh}. */
@@ -230,53 +289,30 @@ public final class FactoryStatus {
         return out;
     }
 
-    private static BoardRead readBoard(Path file) {
-        if (!Files.isRegularFile(file)) return new BoardRead(null, "The factory has written no board.json yet.");
-        String text;
-        try {
-            if (Files.size(file) > BOARD_MAX_BYTES) {
-                return new BoardRead(null, "board.json is larger than " + BOARD_MAX_BYTES / (1024 * 1024) + " MB.");
-            }
-            text = Files.readString(file);
-        } catch (IOException e) {
-            return new BoardRead(null, "board.json could not be read: " + e.getMessage());
-        }
-        Board board;
-        try {
-            board = GSON.fromJson(text, Board.class);
-        } catch (JsonParseException | IllegalStateException _) {
-            return new BoardRead(null, "board.json is not valid JSON.");
-        }
-        if (board == null) return new BoardRead(null, "board.json is empty.");
-        if (board.schema() != BOARD_SCHEMA) {
-            return new BoardRead(null, "board.json has schema " + board.schema() + "; JClaw reads schema "
-                    + BOARD_SCHEMA + ".");
-        }
+    private static Read<Board> readBoard(Path file) {
+        var read = FactoryRepositories.read(file, Board.class);
+        var board = read.value();
+        if (board == null) return read;
         // Gson leaves a missing array null whatever the record declares.
         var stories = board.stories();
         if (stories == null || stories.stream().anyMatch(s -> s == null || s.key() == null || s.logs() == null)) {
-            return new BoardRead(null, "board.json has a story without a key or logs.");
+            return new Read<>(null, "board.json has a story without a key or logs.");
         }
         if (board.blockers().stream().anyMatch(b -> b == null || b.key() == null)) {
-            return new BoardRead(null, "board.json has a blocker without a key.");
+            return new Read<>(null, "board.json has a blocker without a key.");
         }
-        return new BoardRead(board, null);
+        return read;
     }
 
     /**
-     * The last {@link #LOG_TAIL_BYTES} of story {@code key}'s log {@code file}, or null when the
-     * board lists no such story, does not list {@code file} for it, or the name would leave the
-     * logs directory or name a credential file.
+     * The last {@link #LOG_TAIL_BYTES} of story {@code key}'s log {@code file}, or null when no
+     * board lists such a story, or its board does not list {@code file} for it, or the name would
+     * leave the logs directory or name a credential file.
      */
     public static @Nullable LogView log(String key, String file) throws IOException {
         if (!safeName(file)) return null;
-        var board = readBoard(FactoryHome.boardFile()).board();
-        if (board == null) return null;
-        var listed = board.stories().stream()
-                .anyMatch(s -> s.key().equals(key) && s.logs().contains(file));
-        if (!listed) return null;
-
-        var logs = FactoryHome.logsDir();
+        var logs = logsListing(key, file);
+        if (logs == null) return null;
         var path = logs.resolve(file).normalize();
         if (!logs.normalize().equals(path.getParent())) return null;
         if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null;
@@ -299,6 +335,19 @@ public final class FactoryStatus {
             var modified = Files.getLastModifiedTime(path).toInstant();
             return new LogView(key, file, size, modified, from > 0, text);
         }
+    }
+
+    /** The logs directory of the repository whose board lists {@code file} for story {@code key}. */
+    private static @Nullable Path logsListing(String key, String file) {
+        for (var r : FactoryRepositories.list().repositories()) {
+            var boardFile = r.board();
+            if (boardFile == null) continue;
+            var board = readBoard(boardFile).value();
+            if (board != null && board.stories().stream().anyMatch(s -> s.key().equals(key) && s.logs().contains(file))) {
+                return boardFile.resolveSibling("logs");
+            }
+        }
+        return null;
     }
 
     /** A plain file name: no separator, no dot-segment or dotfile, not a credential file. */

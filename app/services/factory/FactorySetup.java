@@ -209,7 +209,7 @@ public final class FactorySetup {
         return null;
     }
 
-    private static boolean httpUrl(String value) {
+    static boolean httpUrl(String value) {
         try {
             var uri = new URI(value);
             var scheme = uri.getScheme();

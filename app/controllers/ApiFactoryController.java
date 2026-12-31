@@ -65,14 +65,14 @@ public class ApiFactoryController extends Controller {
     /** @param message null on a read; what happens next on a write */
     public record SettingsView(List<SettingEntry> settings, @Nullable String message) {}
 
-    /** GET /api/factory — installed, supported, harness, gateway, sandboxes and the parsed board. */
+    /** GET /api/factory — installed, supported, harness, gateway, sandboxes and each repository's board. */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = FactoryStatus.StatusView.class)))
     @AgentAccess(OPERATOR_ONLY)
     public static void status() {
         renderJSON(GSON.toJson(FactoryStatus.current()));
     }
 
-    /** GET /api/factory/stories/{key}/logs/{file} — the last 256 KB of a log board.json lists for the story. */
+    /** GET /api/factory/stories/{key}/logs/{file} — the last 256 KB of a log its repository's board lists for the story. */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = FactoryStatus.LogView.class)))
     @AgentAccess(OPERATOR_ONLY)
     public static void storyLog(String key, String file) {

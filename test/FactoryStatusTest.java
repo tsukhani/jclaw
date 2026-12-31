@@ -57,6 +57,10 @@ class FactoryStatusTest extends UnitTest {
         return "{\n\t\"Label\" = \"com.jclaw.factory\";\n\t\"LastExitStatus\" = 0;\n" + pidLine + "};\n";
     }
 
+    private static FactoryStatus.RepositoryView jclaw(FactoryStatus.StatusView s) {
+        return s.repositories().getFirst();
+    }
+
     private void board(String stories) throws Exception {
         board(stories, null);
     }
@@ -199,8 +203,8 @@ class FactoryStatusTest extends UnitTest {
     void theBoardIsParsedWithItsStoriesAndSettings() throws Exception {
         boardListing("JCLAW-7-implement.log");
         var s = FactoryStatus.read("Linux");
-        assertNull(s.boardReason());
-        var board = s.board();
+        assertNull(jclaw(s).boardReason());
+        var board = jclaw(s).board();
         assertEquals(1, board.schema());
         assertEquals(4242L, board.harness().pid());
         assertEquals(new FactoryStatus.BoardSettings(2, 6, 120, "claude-opus-5-5"), board.settings());
@@ -225,25 +229,25 @@ class FactoryStatusTest extends UnitTest {
                  "reason": "labelled no-afk", "blockedBy": []}
                 """);
         var s = FactoryStatus.read("Linux");
-        assertNull(s.boardReason());
-        assertEquals(List.of("JCLAW-1380"), s.board().stories().getFirst().blockedBy());
+        assertNull(jclaw(s).boardReason());
+        assertEquals(List.of("JCLAW-1380"), jclaw(s).board().stories().getFirst().blockedBy());
         assertEquals(List.of(
-                new FactoryStatus.BoardBlocker("JCLAW-1380", "Certify under schema v3", "To Do", "labelled no-afk",
+                new FactoryStatus.BoardBlocker("JCLAW-1380", "JCLAW-1380", null, "Certify under schema v3", "To Do", "labelled no-afk",
                         List.of("JCLAW-1377", "JCLAW-1378")),
-                new FactoryStatus.BoardBlocker("JCLAW-1377", "Must-not-write strata", "In Progress",
-                        "labelled no-afk", List.of())), s.board().blockers());
+                new FactoryStatus.BoardBlocker("JCLAW-1377", "JCLAW-1377", null, "Must-not-write strata", "In Progress",
+                        "labelled no-afk", List.of())), jclaw(s).board().blockers());
     }
 
     @Test
     void aBoardFromAFactoryWithoutBlockersReadsThemAsEmpty() throws Exception {
         boardListing("JCLAW-7-implement.log");
-        var board = FactoryStatus.read("Linux").board();
+        var board = jclaw(FactoryStatus.read("Linux")).board();
         assertEquals(List.of(), board.blockers());
         assertEquals(List.of(List.of(), List.of()), board.stories().stream().map(FactoryStatus.BoardStory::blockedBy).toList());
 
         board("", "{\"key\": \"JCLAW-1380\"}");
-        assertEquals(List.of(new FactoryStatus.BoardBlocker("JCLAW-1380", null, null, null, List.of())),
-                FactoryStatus.read("Linux").board().blockers());
+        assertEquals(List.of(new FactoryStatus.BoardBlocker("JCLAW-1380", "JCLAW-1380", null, null, null, null, List.of())),
+                jclaw(FactoryStatus.read("Linux")).board().blockers());
     }
 
     @Test
@@ -251,28 +255,28 @@ class FactoryStatusTest extends UnitTest {
         for (var blockers : List.of("{\"summary\": \"x\", \"reason\": \"labelled no-afk\", \"blockedBy\": []}", "null")) {
             board("", blockers);
             var s = FactoryStatus.read("Linux");
-            assertNull(s.board(), blockers);
-            assertEquals("board.json has a blocker without a key.", s.boardReason(), blockers);
+            assertNull(jclaw(s).board(), blockers);
+            assertEquals("board.json has a blocker without a key.", jclaw(s).boardReason(), blockers);
         }
     }
 
     @Test
     void anAbsentUnreadableOrForeignBoardIsNullWithAReason() throws Exception {
-        assertNull(FactoryStatus.read("Linux").board());
-        assertTrue(FactoryStatus.read("Linux").boardReason().contains("no board.json"));
+        assertNull(jclaw(FactoryStatus.read("Linux")).board());
+        assertTrue(jclaw(FactoryStatus.read("Linux")).boardReason().contains("no board.json"));
 
         Files.writeString(home.resolve("board.json"), "{not json");
-        assertNull(FactoryStatus.read("Linux").board());
-        assertTrue(FactoryStatus.read("Linux").boardReason().contains("not valid JSON"));
+        assertNull(jclaw(FactoryStatus.read("Linux")).board());
+        assertTrue(jclaw(FactoryStatus.read("Linux")).boardReason().contains("not valid JSON"));
 
         Files.writeString(home.resolve("board.json"), "{\"schema\": 2, \"stories\": []}");
-        assertTrue(FactoryStatus.read("Linux").boardReason().contains("schema 2"));
+        assertTrue(jclaw(FactoryStatus.read("Linux")).boardReason().contains("schema 2"));
 
         Files.writeString(home.resolve("board.json"), "{\"schema\": 1}");
-        assertTrue(FactoryStatus.read("Linux").boardReason().contains("without a key or logs"));
+        assertTrue(jclaw(FactoryStatus.read("Linux")).boardReason().contains("without a key or logs"));
 
         Files.writeString(home.resolve("board.json"), "{\"schema\": 1, \"stories\": [{\"key\": \"JCLAW-1\"}]}");
-        assertTrue(FactoryStatus.read("Linux").boardReason().contains("without a key or logs"));
+        assertTrue(jclaw(FactoryStatus.read("Linux")).boardReason().contains("without a key or logs"));
     }
 
     // --- logs ---

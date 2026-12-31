@@ -127,6 +127,9 @@ class FactorySettingsTest extends UnitTest {
         var wt = "/Users/op/.jclaw-factory/jclaw/.sandcastle/worktrees/";
         assertEquals("JCLAW-1392", FactoryHome.storyFromMounts(wt + "agent-JCLAW-1392\n/Users/op/.jclaw-factory/jclaw/.git\n"));
         assertEquals("GH-12", FactoryHome.storyFromMounts("/host_mnt" + wt + "factory-land-GH-12\n"));
+        var served = "/Users/op/.jclaw-factory/repositories/my-shop/clone/.sandcastle/worktrees/";
+        assertEquals("my-shop-LF_2-5", FactoryHome.storyFromMounts(served + "agent-my-shop-LF_2-5\n"));
+        assertEquals("my-shop-GH-15", FactoryHome.storyFromMounts(served + "factory-land-my-shop-GH-15\n"));
         assertNull(FactoryHome.storyFromMounts(wt + "factory-plan\n"), "the planning sandbox holds no story");
         assertNull(FactoryHome.storyFromMounts(wt + "agent-JCLAW-1392/sub\n"), "only the worktree root counts");
         assertNull(FactoryHome.storyFromMounts("/elsewhere/agent-JCLAW-1392\n"));

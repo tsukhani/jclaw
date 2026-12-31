@@ -47,9 +47,10 @@ public final class FactoryHome {
     private static final Pattern DIGITS = Pattern.compile("\\d+");
     // A newline would smuggle a second line into settings.env.
     private static final Pattern WHITESPACE = Pattern.compile("\\s");
-    // Sandcastle names a worktree after its branch, "/" as "-": agent/<KEY> builds, factory/land-<KEY> re-gates.
-    private static final Pattern STORY_WORKTREE =
-            Pattern.compile("/\\.sandcastle/worktrees/(?:agent|factory-land)-([A-Z][A-Z0-9]*-\\d+)$");
+    // Sandcastle names a worktree after its branch, "/" as "-": agent/<KEY> builds, factory/land-<KEY> re-gates. A key
+    // starts with its repository's name, except this checkout's (FactoryRepositories).
+    private static final Pattern STORY_WORKTREE = Pattern.compile(
+            "/\\.sandcastle/worktrees/(?:agent|factory-land)-((?:[a-z][a-z0-9-]*-)?[A-Z][A-Z0-9_]*-\\d+)$");
 
     private static volatile @Nullable Path homeOverride;
 
@@ -81,12 +82,13 @@ public final class FactoryHome {
         return Path.of(path);
     }
 
-    public static Path logsDir() {
-        return home().resolve("logs");
-    }
-
     public static Path boardFile() {
         return home().resolve("board.json");
+    }
+
+    /** The repositories the factory in {@code .sandcastle/multi} serves. */
+    public static Path servedFile() {
+        return home().resolve("served.json");
     }
 
     public static Path installer() {

@@ -20,9 +20,15 @@ watch(status, () => {
 
 const installed = computed(() => status.value?.installed === true)
 
+const repositories = computed(() => status.value?.repositories ?? [])
+const hasBoard = computed(() => repositories.value.some(r => r.board))
+// A lone repository goes unnamed, as its stories do on the board.
+const boardReasons = computed(() => repositories.value.flatMap(r =>
+  r.boardReason ? [repositories.value.length > 1 ? `${r.name}: ${r.boardReason}` : r.boardReason] : []))
+
 const selectedKey = ref<string | null>(null)
 const selectedStory = computed(() =>
-  status.value?.board?.stories.find(s => s.key === selectedKey.value) ?? null)
+  repositories.value.flatMap(r => r.board?.stories ?? []).find(s => s.key === selectedKey.value) ?? null)
 watch(selectedStory, (story) => {
   if (!story) selectedKey.value = null
 })
@@ -107,7 +113,10 @@ onBeforeUnmount(() => {
       The optional AFK factory builds Jira stories labelled <span class="font-mono">afk</span> unattended in
       sandboxes on this Mac and hands each back as a local <span class="font-mono">agent/&lt;KEY&gt;</span> branch.
     </p>
-    <FactorySetupSection />
+    <FactorySetupSection
+      :repositories="installed ? repositories : []"
+      :repositories-reason="installed ? status?.repositoriesReason ?? null : null"
+    />
 
     <p
       v-if="!status"
@@ -246,19 +255,19 @@ onBeforeUnmount(() => {
       <FactorySettingsForm />
 
       <FactoryStoryBoard
-        v-if="status.board"
-        :stories="status.board.stories"
-        :blockers="status.board.blockers ?? []"
+        v-if="hasBoard"
+        :repositories="repositories"
         :selected="selectedKey"
         :now="now"
         @select="selectedKey = $event"
       />
       <p
-        v-else
+        v-for="reason in boardReasons"
+        :key="reason"
         class="text-xs text-fg-muted"
         data-testid="factory-board-reason"
       >
-        {{ status.boardReason ?? 'No board yet.' }}
+        {{ reason }}
       </p>
 
       <PeekPanel

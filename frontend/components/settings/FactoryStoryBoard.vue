@@ -1,14 +1,12 @@
 <script setup lang="ts">
-import { ChevronRightIcon } from '@heroicons/vue/24/outline'
+import { ArrowTopRightOnSquareIcon, ChevronRightIcon } from '@heroicons/vue/24/outline'
 import FactoryTreeGutter from './FactoryTreeGutter.vue'
 import {
-  boardGroups, elapsed, mergedLabel, outsideBadge, outsideDetail, outsideSpoken, storyDetail, type BoardBlocker, type BoardStory,
+  boardGroups, elapsed, mergedLabel, outsideBadge, outsideDetail, outsideSpoken, storyDetail, type RepositoryView,
 } from './factory-board'
 
 const props = defineProps<{
-  stories: BoardStory[]
-  /** Open stories outside the factory that keep waiting ones from starting; drawn in Waiting's tree. */
-  blockers: BoardBlocker[]
+  repositories: RepositoryView[]
   selected: string | null
   /** When the status was read; elapsed times are recomputed per refresh, not per second. */
   now: number
@@ -16,7 +14,20 @@ const props = defineProps<{
 
 const emit = defineEmits<{ select: [key: string] }>()
 
-const groups = computed(() => boardGroups(props.stories, props.blockers).filter(g => g.stories.length > 0))
+const boards = computed(() => props.repositories.flatMap(r => r.board ? [{ name: r.name, board: r.board }] : []))
+const several = computed(() => boards.value.length > 1)
+
+const picked = ref('')
+// A repository can leave the list while it is picked.
+const repository = computed({
+  get: () => several.value && boards.value.some(b => b.name === picked.value) ? picked.value : '',
+  set: (name) => { picked.value = name },
+})
+const groups = computed(() => {
+  const shown = boards.value.filter(b => !repository.value || b.name === repository.value)
+  return boardGroups(shown.flatMap(b => b.board.stories), shown.flatMap(b => b.board.blockers ?? []))
+    .filter(g => g.stories.length > 0)
+})
 
 const collapsed = ref<Record<string, boolean>>({})
 </script>
@@ -26,9 +37,35 @@ const collapsed = ref<Record<string, boolean>>({})
     class="space-y-3"
     data-testid="factory-board"
   >
-    <h3 class="text-sm font-medium text-fg-strong">
-      Stories
-    </h3>
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <h3 class="text-sm font-medium text-fg-strong">
+        Stories
+      </h3>
+      <label
+        v-if="several"
+        for="factory-repository"
+        class="flex items-center gap-2"
+      >
+        <span class="text-xs text-fg-muted">Repository</span>
+        <select
+          id="factory-repository"
+          v-model="repository"
+          class="px-2 py-1 text-xs bg-surface border border-input text-fg-strong focus:outline-hidden"
+          data-testid="factory-repository-filter"
+        >
+          <option value="">
+            All repositories
+          </option>
+          <option
+            v-for="b in boards"
+            :key="b.name"
+            :value="b.name"
+          >
+            {{ b.name }}
+          </option>
+        </select>
+      </label>
+    </div>
     <p
       v-if="groups.length === 0"
       class="text-xs text-fg-muted"
@@ -67,20 +104,28 @@ const collapsed = ref<Record<string, boolean>>({})
         <li
           v-for="(r, i) in g.rows"
           :key="r.key"
+          class="flex"
           :class="g.id === 'waiting' && i > 0 && r.depth === 0 ? 'border-t border-border' : ''"
           :data-depth="r.depth"
         >
           <button
             v-if="r.kind === 'story'"
             type="button"
-            class="relative w-full text-left pl-1 pr-4 flex items-stretch hover:bg-muted/40"
+            class="relative flex-1 min-w-0 text-left pl-1 pr-4 flex items-stretch hover:bg-muted/40"
             :aria-pressed="selected === r.key"
             :data-testid="`factory-story-${r.key}`"
             @click="emit('select', r.key)"
           >
             <FactoryTreeGutter :row="r" />
             <span class="flex-1 min-w-0 pl-3 py-2.5 flex flex-wrap items-start gap-3">
-              <span class="text-sm font-mono text-fg-strong w-28 shrink-0">{{ r.key }}</span>
+              <span class="w-28 shrink-0 break-words">
+                <span class="block text-sm font-mono text-fg-strong">{{ r.story.ticket }}</span>
+                <span
+                  v-if="several"
+                  class="block text-xs text-fg-muted"
+                  data-testid="factory-story-repository"
+                >{{ r.story.repository }}</span>
+              </span>
               <span class="text-sm text-fg-strong flex-1 min-w-[min(12rem,100%)]">{{ r.story.summary }}</span>
               <span
                 v-if="r.story.autoMerge"
@@ -113,12 +158,19 @@ const collapsed = ref<Record<string, boolean>>({})
           </button>
           <div
             v-else
-            class="relative pl-1 pr-4 flex items-stretch"
+            class="relative flex-1 min-w-0 pl-1 pr-4 flex items-stretch"
             :data-testid="`factory-outside-${r.key}`"
           >
             <FactoryTreeGutter :row="r" />
             <span class="flex-1 min-w-0 pl-3 py-2.5 flex flex-wrap items-start gap-3">
-              <span class="text-sm font-mono text-fg-muted w-28 shrink-0">{{ r.key }}</span>
+              <span class="w-28 shrink-0 break-words">
+                <span class="block text-sm font-mono text-fg-muted">{{ r.blocker.ticket }}</span>
+                <span
+                  v-if="several && r.blocker.repository"
+                  class="block text-xs text-fg-muted"
+                  data-testid="factory-story-repository"
+                >{{ r.blocker.repository }}</span>
+              </span>
               <span class="text-sm text-fg-muted flex-1 min-w-[min(12rem,100%)]">{{ r.blocker.summary }}</span>
               <span
                 class="text-xs border px-1 text-fg-muted border-border"
@@ -135,6 +187,19 @@ const collapsed = ref<Record<string, boolean>>({})
               <span class="sr-only">{{ outsideSpoken(r.blocker) }}</span>
             </span>
           </div>
+          <a
+            v-if="r.kind === 'story' && r.story.url"
+            :href="r.story.url"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="px-3 flex items-center text-fg-muted hover:text-fg-strong"
+            :title="`Open ${r.key} in ${r.story.source === 'github' ? 'GitHub' : 'Jira'}`"
+            :aria-label="`Open ${r.key} in ${r.story.source === 'github' ? 'GitHub' : 'Jira'}`"
+            :data-testid="`factory-ticket-${r.key}`"
+          ><ArrowTopRightOnSquareIcon
+            class="w-4 h-4"
+            aria-hidden="true"
+          /></a>
         </li>
       </ul>
     </div>

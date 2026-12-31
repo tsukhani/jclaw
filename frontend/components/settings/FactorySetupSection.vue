@@ -1,6 +1,8 @@
 <script setup lang="ts">
-// Software Factory setup (JCLAW-1393): prerequisites, write-only credentials and the installer job.
-// The API answers only whether each credential is set, so no field here can show a stored value.
+// Software Factory setup (JCLAW-1393): prerequisites, the repositories served, write-only credentials and the installer
+// job. The API answers only whether each credential is set, so no field here can show a stored value.
+import type { RepositoryView } from './factory-board'
+
 interface Prerequisite {
   id: string
   label: string
@@ -38,12 +40,19 @@ const STATE_BADGE: Record<Prerequisite['state'], string> = {
   unknown: 'text-amber-800 dark:text-amber-400 border-amber-400/30',
 }
 
+const props = defineProps<{
+  /** From the status, which is read again every few seconds; empty until the factory is installed. */
+  repositories: RepositoryView[]
+  repositoriesReason: string | null
+}>()
+
 const { data: setup, refresh } = useLazyFetch<FactorySetupView>('/api/factory/setup')
 
 const needsSetup = computed(() => {
   const s = setup.value
   if (!s) return false
   return !s.installed || s.prerequisites.some(p => p.state !== 'ok') || !s.hasModelCredential || !s.hasJira
+    || props.repositoriesReason !== null || props.repositories.some(r => r.refused !== null)
 })
 const opened = ref(false)
 const expanded = computed(() => needsSetup.value || opened.value)
@@ -167,6 +176,41 @@ onBeforeUnmount(() => {
               v-if="p.fix"
               class="text-xs text-fg-muted"
             >{{ p.fix }}</span>
+          </li>
+        </ul>
+      </div>
+
+      <div
+        v-if="repositories.length > 0"
+        class="space-y-1"
+        data-testid="factory-repositories"
+      >
+        <h4 class="text-xs font-medium text-fg-muted">
+          Repositories
+        </h4>
+        <ul class="bg-surface-elevated border border-border divide-y divide-border">
+          <!-- Two entries of the list can give one name, and the second is refused for it. -->
+          <li
+            v-for="(r, i) in repositories"
+            :key="i"
+            class="px-4 py-2.5 flex max-sm:flex-wrap items-start gap-3"
+          >
+            <span class="text-sm text-fg-strong w-56 max-sm:w-full shrink-0 break-words">{{ r.name }}</span>
+            <span
+              class="text-xs border px-1"
+              :class="STATE_BADGE[r.refused === null ? 'ok' : 'missing']"
+            >{{ r.refused === null ? 'served' : 'refused' }}</span>
+            <span
+              v-if="r.refused !== null"
+              class="flex-1 min-w-0 text-xs text-fg-muted break-words"
+            >{{ r.refused }}</span>
+          </li>
+          <li
+            v-if="repositoriesReason"
+            class="px-4 py-2.5 text-xs text-fg-muted"
+            data-testid="factory-repositories-reason"
+          >
+            {{ repositoriesReason }}
           </li>
         </ul>
       </div>

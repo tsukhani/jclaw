@@ -3,7 +3,12 @@
 export type StoryState = 'waiting' | 'running' | 'review' | 'blocked' | 'refused' | 'merged'
 
 export interface BoardStory {
+  /** Unique across repositories, and what its branch and logs are named after. */
   key: string
+  /** The key without its repository's name. */
+  ticket: string
+  repository: string
+  url: string | null
   summary: string
   source: string
   autoMerge: boolean
@@ -22,6 +27,9 @@ export interface BoardStory {
 /** An open story the factory will not build that keeps a waiting story from starting. */
 export interface BoardBlocker {
   key: string
+  ticket: string
+  /** Null when its key names none. */
+  repository: string | null
   summary: string | null
   status: string | null
   /** Why the factory will not build it, e.g. "labelled no-afk". */
@@ -38,6 +46,14 @@ export interface Board {
   blockers?: BoardBlocker[] | null
 }
 
+/** One repository served, or refused with a reason. `boardReason` says why one served has no board. */
+export interface RepositoryView {
+  name: string
+  refused: string | null
+  board: Board | null
+  boardReason: string | null
+}
+
 export interface SandboxView {
   name: string
   story: string | null
@@ -51,8 +67,9 @@ export interface StatusView {
   harness: { state: string, pid: number | null }
   gateway: { state: string }
   sandboxes: SandboxView[] | null
-  board: Board | null
-  boardReason: string | null
+  repositories: RepositoryView[]
+  /** Why the list of repositories could not be read. */
+  repositoriesReason: string | null
 }
 
 export interface LogView {

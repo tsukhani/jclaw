@@ -100,7 +100,9 @@ The factory builds Jira stories and GitHub issues labelled `afk`, with nobody wa
 | **Gateway**: **Pause** | Starts no new story. Running stories fail. |
 | **Run installer** | Restarts the factory. A running story keeps its branch and resumes later. |
 
-Select a story to read its logs.
+Select a story to read its logs. The arrow at the end of its row opens the ticket in Jira or GitHub.
+
+When the factory serves several repositories, each story shows the one it belongs to, and **Repository**, above the list, shows only the stories of the one you pick. **Setup** lists the repositories. One marked **refused** builds nothing until you fix the reason shown beside it.
 
 A story labelled `afk-merge` goes into your local `main` without your review. The factory never pushes.
 
