@@ -687,19 +687,7 @@ public class ConversationQueue {
             boolean ownTurn = !interrupts && ownTurnInterrupts && message.senderId() != null
                     && message.senderId().equals(state.ownerSender)
                     && Objects.equals(message.senderThread(), state.ownerThread);
-            if (interrupts || ownTurn) {
-                markQueued(message);
-                var storeFailure = addWaiting(state, conversationId, message);
-                var joined = state.pending.removeLast();
-                if (ownTurn) state.addAheadOfOthers(joined);
-                else state.pending.addFirst(joined);
-                // A stop's notice or owed marker holds it with no turn behind it: the message runs next with nothing stopped.
-                // So does an own message on a turn yet to save its request, which a stop would drop with no row (JF-1791).
-                boolean stops = state.ownerCancel != null && !(ownTurn && state.ownerRequestPending);
-                @Nullable Long stopped = stops ? state.ownerTurn : null;
-                return new Acquisition(NOT_ACQUIRED, storeFailure, Handed.NONE,
-                        new Interrupt(state, takeLine(state), stopped, ownTurn));
-            }
+            if (interrupts || ownTurn) return joinAtTheFront(state, conversationId, message, ownTurn);
             if (refusedWhenFull && state.listedCount() >= MAX_QUEUE_SIZE) {
                 return new Acquisition(QUEUE_FULL, null, Handed.NONE, null);
             }
@@ -760,6 +748,22 @@ public class ConversationQueue {
             stopWhen(conversationId, ChannelType.WEB.value, s -> operatorStoppable(s, ChannelType.WEB.value),
                     StopWords.owing(null), stopped, null, message);
         }
+    }
+
+    /** {@link #tryAcquireOwnership}'s message goes to the front of the line; called under the state's lock. */
+    private static Acquisition joinAtTheFront(QueueState state, Long conversationId, QueuedMessage message,
+                                              boolean ownTurn) {
+        markQueued(message);
+        var storeFailure = addWaiting(state, conversationId, message);
+        var joined = state.pending.removeLast();
+        if (ownTurn) state.addAheadOfOthers(joined);
+        else state.pending.addFirst(joined);
+        // A stop's notice or owed marker holds it with no turn behind it: the message runs next with nothing stopped.
+        // So does an own message on a turn yet to save its request, which a stop would drop with no row (JF-1791).
+        boolean stops = state.ownerCancel != null && !(ownTurn && state.ownerRequestPending);
+        @Nullable Long stopped = stops ? state.ownerTurn : null;
+        return new Acquisition(NOT_ACQUIRED, storeFailure, Handed.NONE,
+                new Interrupt(state, takeLine(state), stopped, ownTurn));
     }
 
     /** {@link #tryAcquireOwnership}'s send takes the idle conversation; called under the state's lock. */
