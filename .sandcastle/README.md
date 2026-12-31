@@ -586,19 +586,26 @@ A story is reviewed twice (`multi/review.ts`):
 
 1. **By the agent that built it.** It lists each point it leaves unfixed as `dismissed` or `deferred`, with a rating
    (`none`, `low`, `medium` or `high` harm), a reason, and where the reason comes from: the ticket, the repository's
-   rules, the code, or something it wrote itself, such as its spec. An agent that gives no list is asked once more, and
-   then the story fails: no answer never counts as no points.
+   rules, the code, or something it wrote itself, such as its spec. A point of medium or high harm counts as deferred
+   even when the agent calls it dismissed. An agent that gives no list, or one that cannot be read, is asked once more,
+   and the story fails when that answer is no better, drops a point or rates one lower: no answer never counts as no
+   points.
 2. **By a second agent**, which gets every one of those points and rules on it. It fixes the ones whose reason does not
    hold, and can rate a point higher than the builder did, never lower. A point the builder excused with its own spec
-   reaches it open, without the excuse.
+   reaches it open, without the excuse. A point it calls fixed names the commit that fixes it.
 
 The code reopens a point, whatever the second reviewer says, when its only reason is the builder's own words, when it
-has no ruling, or when it is called fixed and the reviewer committed nothing. Open points go back to the second reviewer
-once. The ticket comment then lists every point that is still open, deferred or dismissed, each on one line with its
-reason, or says there is none.
+has no ruling, or when it is called fixed by a commit that was not made since the point was listed. Open points go back
+to the second reviewer once. The ticket comment then lists every point that is still open, deferred or dismissed, each
+on one line with its reason, or says there is none. The code cannot tell whether a commit fixes what it is said to fix,
+so the comment also names the commit of each point of medium or high harm that the second reviewer calls fixed. Those do
+not hold a merge.
 
-The factory does not merge a story that has a point still open, or a deferred one of medium or high harm, even when it is
-labelled `afk-merge`. Settle the point and merge the branch yourself, or send the story back with a comment.
+The factory does not merge a story that has a point still open, or a deferred one of medium or high harm, even when it
+is labelled `afk-merge`. Settle the point and merge the branch yourself, or send the story back with a comment that says
+what to fix. A rework answers for what its earlier submission left open, deferred or dismissed as well as for its own
+list, so no point goes away unsettled. A story whose builder was cut off before it gave a list says so in its comment
+and waits for you too.
 
 BMAD still builds the stories that need it, with the same rules and the same list at the end. Its skill runs on `uv`, so
 the container has to have it.

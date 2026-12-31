@@ -43,7 +43,7 @@ The branch's builder reviewed its own work, and left these points unfixed. Each 
    - A defect the branch introduced, or one on `{{BASE_BRANCH}}` the branch now relies on (a new caller of a broken helper), is the branch's to fix. Search the branch's changes for every other instance of the same mistake and fix them together, not only the one you saw first.
 4. For each acceptance criterion, find the test that proves it: it asserts the outcome exactly, covers the failure paths and both sides of any limit involved, and would fail without the change. Where a criterion has no such test, write it, and run it before you commit: if it fails because the code falls short of the criterion, fix the code in the same commit.
 5. Check that every point of the human reviewer's feedback, if any, is addressed, and that the lessons are followed.
-6. Rule on every point the builder left. Its reason must stand in the ticket, in the repository's rules or in the code: look there, and do not take the builder's word. What the builder wrote settles nothing: its spec or plan, its commit messages, its comments. When the reason does not hold, the point is reopened, and it is yours to fix like any defect the branch introduced. A line with `open` in place of a reason is reopened already.
+6. Rule on every point the builder left. Its reason must stand in the ticket, in the repository's rules or in the code: look there, and do not take the builder's word. What the builder wrote settles nothing: its spec or plan, its commit messages, the comments it put in the code. Nor does a ticket comment headed `AFK factory`: the factory posted it, in the builder's words, and only the description and people's own comments speak for the ticket. When the reason does not hold, the point is reopened, and it is yours to fix like any defect the branch introduced. A line with `open` in place of a reason is reopened already.
 
 If you change code, run the check and the tests that cover it, then commit on this branch. The factory runs its gate once after your review, with no repair rounds, and a red result blocks the story.
 
@@ -54,7 +54,7 @@ Output exactly one block. `points` has one entry for every id above. `own` has e
 <review>
 {
   "points": [
-    { "id": "P1", "ruling": "fixed" },
+    { "id": "P1", "ruling": "fixed", "commit": "the id of the commit that fixes it" },
     { "id": "P2", "ruling": "stands", "outcome": "dismissed", "rating": "none", "reason": "why it may stay, from what you read yourself, in one sentence", "from": "code" },
     { "id": "P3", "ruling": "reopened", "reason": "what has to change, and why you could not change it" }
   ],
@@ -62,8 +62,8 @@ Output exactly one block. `points` has one entry for every id above. `own` has e
 }
 </review>
 
-- `fixed`: you fixed it in a commit on this branch.
-- `stands`: it stays as it is. `outcome` is `dismissed` when the branch should not change for it, and `deferred` when it is real and left for someone to settle later. `rating` is the harm of leaving it: `none` when the point is wrong or the ticket asks for what it faults, else `low`, `medium` or `high`; one of `medium` or `high` harm is never dismissed. `from` is `ticket`, `rules` (name the file in the reason) or `code`, or `spec` when nothing but the builder's own words supports it, which reopens the point.
+- `fixed`: a commit on this branch fixes it. `commit` is the id of that very commit, as `git log --format=%h` prints it. One made before the builder listed the point does not count, and the point is open again.
+- `stands`: it stays as it is. `outcome` is `dismissed` when the branch should not change for it, and `deferred` when it is real and left for someone to settle later. `rating` is the harm of leaving it: `none` when the point is wrong or the ticket asks for what it faults, else `low`, `medium` or `high`; one of `medium` or `high` harm counts as deferred, whatever you call it. `from` is `ticket`, `rules` (name the file in the reason) or `code`, or `spec` when nothing but the builder's own words supports it, which reopens the point.
 - `reopened`: it has to be fixed, and you could not.
 
 Then output <promise>COMPLETE</promise>.

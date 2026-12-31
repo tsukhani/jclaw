@@ -32,7 +32,7 @@ State the general rule that would have prevented this rejection on any story, no
 
 # REVIEW YOUR OWN WORK
 
-When the work is committed, read the branch's whole diff against the ticket and the feedback as a reviewer who did not write it would. Fix what you find and commit that too.
+When the work is committed, read the branch's whole diff against the ticket and the feedback as a reviewer who did not write it would. Fix what you find and commit that too. The points the rejected submission left are in the factory's comment on the ticket, and the second reviewer rules on them again: fix those the feedback asks for, and below list only points that are not there yet.
 
 {{POINTS_LEFT}}
 

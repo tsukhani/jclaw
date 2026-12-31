@@ -96,8 +96,9 @@ export type ReviewPoint = {
   from: "ticket" | "rules" | "code" | "spec";
 };
 // After the second reviewer has ruled on every such point. The ticket comment lists `standing`, or says there is none; a
-// deferred one rated medium or higher keeps the story from an automatic merge. A `reopened` one is still to be fixed.
-export type ReviewResult = { standing: ReviewPoint[]; reopened: ReviewPoint[] };
+// deferred one rated medium or higher keeps the story from an automatic merge. A `reopened` one is still to be fixed, and
+// a `fixed` one is so by the second reviewer's word, in the commit it names.
+export type ReviewResult = { standing: ReviewPoint[]; reopened: ReviewPoint[]; fixed: (ReviewPoint & { commit: string })[] };
 
 // intake.ts: today's Tracker for one repository's ticket source. Every key it takes or gives is a StoryKey, a blocker's
 // included when a served repository's source owns it. An epic, and a story `findings` filed, keep the ticket's own key.

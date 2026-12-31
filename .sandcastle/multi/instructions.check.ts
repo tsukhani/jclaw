@@ -21,6 +21,16 @@ const crate = repository("crate", {
 }, { "AGENTS.md": "x", "CLAUDE.md": "x" });
 
 const PROMPTS = path.join(import.meta.dirname, "prompts");
+const REVIEWED = ["DESCRIPTION", "KEY", "LESSONS", "RULES", "SOURCE_BRANCH", "SUMMARY"];
+// Each template's placeholders. One that a template lost would leave its agent without that value, and nothing else says so.
+const USES: Record<PromptName, string[]> = {
+  plan: ["STORIES"],
+  "bmad-spec": ["DESCRIPTION", "KEY", "LESSONS", "SUMMARY"],
+  "bmad-build": ["KEY", "SPEC"],
+  implement: [...REVIEWED, "POINTS_LEFT"],
+  rework: [...REVIEWED, "BASE_BRANCH", "FEEDBACK", "POINTS_LEFT"],
+  review: [...REVIEWED, "BASE_BRANCH", "FEEDBACK", "POINTS"],
+};
 const source = (file: string) => fs.readFileSync(path.join(PROMPTS, file), "utf8");
 const story = { KEY: "LF-26", SUMMARY: "Reject {{RULES}} and !`true`", DESCRIPTION: "text", LESSONS: "None yet." };
 const all = (r: Repository): Record<PromptName, { promptFile: string; promptArgs: Record<string, string> }> => ({
@@ -88,6 +98,8 @@ test("every prompt gets a value for each of its placeholders, and no other", () 
     for (const [name, { promptFile, promptArgs }] of Object.entries(all(r))) {
       assert.equal(promptFile, path.join(PROMPTS, `${name}.md`));
       const holders = new Set([...source(`${name}.md`).matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]));
+      assert.deepEqual([...holders].sort(), USES[name as PromptName].toSorted(), name);
+      // Sandcastle fills this one in itself.
       holders.delete("SOURCE_BRANCH");
       assert.deepEqual(Object.keys(promptArgs).sort(), [...holders].sort(), name);
       for (const [key, value] of Object.entries(promptArgs)) assert.equal(typeof value, "string", `${name} ${key}`);
@@ -95,6 +107,19 @@ test("every prompt gets a value for each of its placeholders, and no other", () 
     }
   }
   assert.doesNotMatch(briefPrompt() + repairPrompt([]) + source("points.md") + source("bmad-review.md"), /\{\{/);
+});
+
+test("a prompt names the base branch of its own repository, and none names another", () => {
+  assert.equal(all(crate).review.promptArgs.BASE_BRANCH, "develop");
+  assert.equal(all(leaveflow).rework.promptArgs.BASE_BRANCH, "main");
+  for (const file of fs.readdirSync(PROMPTS)) assert.doesNotMatch(source(file), /\bmain\b/, file);
+});
+
+test("both reviews are told that the factory's own comments on a ticket are no reason", () => {
+  // Read as text: jira.ts loads only where its credentials are.
+  const headings = ["jira.ts", "github.ts"].map((f) => fs.readFileSync(path.join(import.meta.dirname, "..", f), "utf8").match(/HEADER = "(?:h3\.|###) (.+)"/)?.[1]);
+  assert.deepEqual(headings, ["AFK factory", "AFK factory"]);
+  for (const file of ["points.md", "review.md"]) assert.equal(source(file).includes("a ticket comment headed `AFK factory`"), true, file);
 });
 
 test("a ticket's text is handed over as it is", () => {
@@ -125,6 +150,8 @@ test("a story BMAD builds gets the same rules, in the file its skill reads", () 
   assert.deepEqual(values.persistent_facts, [`This run is one phase of a software factory.\n\n${RULES}`, source("bmad-review.md").trim()]);
   assert.equal(values.on_complete, `If this run reviewed a diff: ${source("points.md").trim()}\n\nIn every case, end with <promise>COMPLETE</promise>.`);
   assert.equal(values.implementation_handoff.includes(`\n\n${RULES}\n\n`), true);
+  // The skill fills this in, so that its subagent finds the spec.
+  assert.equal(values.implementation_handoff.includes("Read {spec_file} fully and implement it"), true);
 });
 
 test("failures the gate finds go back to the builder as the gate gave them", () => {
