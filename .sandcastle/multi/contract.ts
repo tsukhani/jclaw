@@ -63,7 +63,7 @@ export type SandboxFor = (repository: Repository, image: Image, network: Network
 
 // gate.ts: a test as JUnit XML names it. `suite` is the name of its TestCommand; not every runner writes `file`.
 export type TestId = { suite: string; classname: string; name: string; file?: string };
-// `command` is "check" or a TestCommand's name. A run with no report, an empty one or a cut-off one names no test.
+// `command` is "setup", "check" or a TestCommand's name. A run with no report, an empty one or a cut-off one names no test.
 export type Failure = { command: string; test?: TestId; message: string };
 export type GateResult = {
   // The branch's own: any holds the story back.
@@ -78,7 +78,8 @@ export type GateResult = {
   // One line for the ticket comment.
   summary: string;
 };
-// Runs `body` with the base branch checked out in the same worktree, and the story's branch back afterwards.
+// Runs `body` with the base branch checked out in the same worktree, and the story's branch back afterwards. The gate
+// itself runs `setup` on each side.
 export type OnBase = <T>(body: () => Promise<T>) => Promise<T>;
 // Throws when the gate could judge nothing, such as a run that breaks off on the base branch too.
 export type Gate = (settings: Settings, exec: Exec, onBase: OnBase) => Promise<GateResult>;

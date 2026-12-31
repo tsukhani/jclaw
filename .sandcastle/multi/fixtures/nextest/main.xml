@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="7" skipped="0" failures="1" errors="0" uuid="fece4360-0373-4be4-80b4-540036c61391" timestamp="2026-12-31T03:50:48.532+00:00" time="0.049">
+    <testsuite name="booking" tests="6" skipped="0" errors="0" failures="1">
+        <testcase name="tests::counts_the_nights" classname="booking" timestamp="2026-12-31T03:50:48.533+00:00" time="0.016"/>
+        <testcase name="tests::answers_in_time" classname="booking" timestamp="2026-12-31T03:50:48.533+00:00" time="0.016"/>
+        <testcase name="tests::prints_on_the_shops_printer" classname="booking" timestamp="2026-12-31T03:50:48.549+00:00" time="0.011">
+            <failure message="thread &apos;tests::prints_on_the_shops_printer&apos; (756) panicked at src/lib.rs:18:9" type="test failure with exit code 101">thread &apos;tests::prints_on_the_shops_printer&apos; (756) panicked at src/lib.rs:18:9:
+no printer &lt;lp0&gt; &amp; no &quot;queue&quot;
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::prints_on_the_shops_printer ... FAILED
+
+failures:
+
+failures:
+    tests::prints_on_the_shops_printer
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::prints_on_the_shops_printer&apos; (756) panicked at src/lib.rs:18:9:
+no printer &lt;lp0&gt; &amp; no &quot;queue&quot;
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::holds_a_room_for_an_hour" classname="booking" timestamp="2026-12-31T03:50:48.549+00:00" time="0.012"/>
+        <testcase name="tests::quotes_two_nights" classname="booking" timestamp="2026-12-31T03:50:48.560+00:00" time="0.013"/>
+        <testcase name="tests::refuses_a_stay_of_no_nights" classname="booking" timestamp="2026-12-31T03:50:48.560+00:00" time="0.014"/>
+    </testsuite>
+    <testsuite name="booking::rooms" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="has_three_rooms" classname="booking::rooms" timestamp="2026-12-31T03:50:48.573+00:00" time="0.008"/>
+    </testsuite>
+</testsuites>

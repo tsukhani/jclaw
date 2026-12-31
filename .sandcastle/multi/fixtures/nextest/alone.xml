@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="4" skipped="0" failures="3" errors="0" uuid="d4c64a2d-e271-46d3-9923-91d6f63afa1c" timestamp="2026-12-31T03:50:54.430+00:00" time="0.067">
+    <testsuite name="booking" tests="3" skipped="0" errors="0" failures="2">
+        <testcase name="tests::prints_on_the_shops_printer" classname="booking" timestamp="2026-12-31T03:50:54.430+00:00" time="0.032">
+            <failure message="thread &apos;tests::prints_on_the_shops_printer&apos; (1086) panicked at src/lib.rs:18:9" type="test failure with exit code 101">thread &apos;tests::prints_on_the_shops_printer&apos; (1086) panicked at src/lib.rs:18:9:
+no printer &lt;lp0&gt; &amp; no &quot;queue&quot;
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::prints_on_the_shops_printer ... FAILED
+
+failures:
+
+failures:
+    tests::prints_on_the_shops_printer
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::prints_on_the_shops_printer&apos; (1086) panicked at src/lib.rs:18:9:
+no printer &lt;lp0&gt; &amp; no &quot;queue&quot;
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::answers_in_time" classname="booking" timestamp="2026-12-31T03:50:54.430+00:00" time="0.033"/>
+        <testcase name="tests::quotes_two_nights" classname="booking" timestamp="2026-12-31T03:50:54.463+00:00" time="0.033">
+            <failure message="thread &apos;tests::quotes_two_nights&apos; (1090) panicked at src/lib.rs:22:9" type="test failure with exit code 101">thread &apos;tests::quotes_two_nights&apos; (1090) panicked at src/lib.rs:22:9:
+assertion `left == right` failed
+  left: 220
+ right: 200
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::quotes_two_nights ... FAILED
+
+failures:
+
+failures:
+    tests::quotes_two_nights
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::quotes_two_nights&apos; (1090) panicked at src/lib.rs:22:9:
+assertion `left == right` failed
+  left: 220
+ right: 200
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+    </testsuite>
+    <testsuite name="booking::guests" tests="1" skipped="0" errors="0" failures="1">
+        <testcase name="counts_the_guests" classname="booking::guests" timestamp="2026-12-31T03:50:54.463+00:00" time="0.033">
+            <failure message="thread &apos;counts_the_guests&apos; (1091) panicked at tests/guests.rs:3:5" type="test failure with exit code 101">thread &apos;counts_the_guests&apos; (1091) panicked at tests/guests.rs:3:5:
+assertion `left == right` failed
+  left: 220
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test counts_the_guests ... FAILED
+
+failures:
+
+failures:
+    counts_the_guests
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;counts_the_guests&apos; (1091) panicked at tests/guests.rs:3:5:
+assertion `left == right` failed
+  left: 220
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+    </testsuite>
+</testsuites>

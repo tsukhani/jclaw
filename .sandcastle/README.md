@@ -573,7 +573,33 @@ Not built yet (JF-1756).
 
 ### The gate
 
-Not built yet (JF-1757).
+`multi/gate.ts` judges a story's branch with the commands of the settings file, run by `sh` in the story's container.
+`multi/junit.ts` reads the JUnit XML the test commands write. Neither knows a language.
+
+1. `setup` and `check` run first. When the branch breaks one, it goes back for repair and no test runs.
+2. Every test command runs, and then the tests that failed, again. One that passes the second time does not count.
+3. The commit the branch was cut from gets the same: its own `setup`, every test command, and its failures again. A
+   failure counts unless the same test, by class, name and file, fails there too. The result is kept, so the story's next
+   gate does not run them there again.
+
+A run that writes no report, an empty one or a cut-off one holds the story back. So does one in which no test ran, one
+stopped at `commandMinutes`, and one that ends with an error though its report names no failing test. When `setup` or a
+run breaks off on the base branch too, nothing can be judged, and the story stops with that reason.
+
+The ticket comment names the failures that did not count, and every test the base branch runs that the branch no longer
+runs or skips. A test the story renames or moves is among them.
+
+What the gate needs of a repository's commands:
+
+- **`run` goes on after a failure.** Tests after it are otherwise not judged, only named as no longer run. For
+  cargo-nextest that is `--no-fail-fast`.
+- **`run` runs the same tests on both sides, and at least one.** One that picks its tests by what the branch changes
+  must pick the same ones on the base branch.
+- **`setup` can run again** in a worktree that has had it. It runs at the start of each gate, so a lock file the story
+  forgot shows, and again each time the gate changes sides, since each side has its own dependencies.
+- **No quotes around a placeholder.** Each value arrives quoted for the shell. For cargo-nextest, `rerun` is
+  `{ "run": "cargo nextest run --no-fail-fast -- --exact {tests}", "each": "{name}" }`, with `reports` the file its
+  `.config/nextest.toml` names under `junit`, in `target/nextest/<profile>/`.
 
 ### Instructions and review
 

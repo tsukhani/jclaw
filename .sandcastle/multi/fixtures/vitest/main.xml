@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="9" failures="1" errors="0" time="0.026359792">
+    <testsuite name="tests/booking.test.ts" timestamp="2026-12-31T03:49:57.957Z" hostname="fixture" tests="8" failures="1" errors="0" skipped="0" time="0.0213305">
+        <testcase classname="tests/booking.test.ts" name="booking &gt; counts the nights" time="0.003232542">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="booking &gt; prints on the shop&apos;s printer" time="0.012530791">
+            <failure message="expected false to be true // Object.is equality" type="AssertionError">
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ tests/booking.test.ts:7:79
+            </failure>
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="booking &gt; quotes &lt;b&gt;&quot;two&quot; &amp; more&lt;/b&gt; für 2 Gäste" time="0.000329083">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="booking &gt; refuses a stay of no nights" time="0.001083875">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="booking &gt; holds a room for an hour" time="0.000145042">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="booking &gt; answers in time" time="0.000146208">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="booking &gt; rounds up" time="0.000124083">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="booking &gt; rounds up" time="0.000111667">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/rooms.test.ts" timestamp="2026-12-31T03:49:57.978Z" hostname="fixture" tests="1" failures="0" errors="0" skipped="0" time="0.005029292">
+        <testcase classname="tests/rooms.test.ts" name="has three rooms" time="0.00343375">
+        </testcase>
+    </testsuite>
+</testsuites>
