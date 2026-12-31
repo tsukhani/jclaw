@@ -2,6 +2,7 @@ package services.factory;
 
 import com.google.gson.JsonParseException;
 import org.jspecify.annotations.Nullable;
+import utils.Strings;
 
 import java.io.IOException;
 import java.net.URI;
@@ -133,7 +134,7 @@ final class FactoryRepositories {
         try {
             var uri = new URI(configured);
             // Without the user name and password an address can carry.
-            return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), uri.getPath().replaceFirst("/+$", ""),
+            return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), Strings.trimTrailing(uri.getPath(), "/"),
                     null, null).toString();
         } catch (URISyntaxException _) {
             return null;
