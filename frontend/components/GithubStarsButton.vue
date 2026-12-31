@@ -112,9 +112,10 @@ const ariaLabel = computed(() =>
       class="w-4 h-4"
       aria-hidden="true"
     />
+    <!-- Below 360 px the count would leave the header's search box no room. -->
     <span
       v-if="label"
-      class="tabular-nums"
+      class="max-[22.5rem]:hidden tabular-nums"
     >{{ label }}</span>
   </a>
 </template>

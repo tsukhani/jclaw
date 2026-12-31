@@ -63,6 +63,7 @@ const isMac = ref(true)
 const paletteOpen = ref(false)
 
 const productName = ref('')
+const build = ref('')
 const apiVersion = ref('')
 const frameworkVersion = ref('')
 const expectedFrameworkVersion = ref('')
@@ -141,6 +142,7 @@ async function checkStatus() {
     const data = await $fetch<{
       status: string
       productName: string
+      build?: string
       applicationVersion: string
       frameworkVersion?: string
       expectedFrameworkVersion?: string | null
@@ -154,6 +156,7 @@ async function checkStatus() {
     clearTimeout(timeout)
     if (!probes.isCurrent(request)) return
     productName.value = data.productName
+    build.value = data.build ?? ''
     apiVersion.value = data.applicationVersion
     // frameworkVersion landed in the StatusResponse alongside the app
     // version so the sidebar can render Play's own version under the
@@ -741,10 +744,10 @@ const navGroups: NavGroup[] = [
           </nav>
         </div>
 
-        <!-- Right: search + theme toggle + GitHub stars -->
-        <div class="flex items-center gap-3 min-w-0 sm:shrink-0 max-sm:w-full">
+        <!-- Right: search + theme toggle + GitHub stars + About -->
+        <div class="flex items-center gap-3 max-sm:gap-2 min-w-0 sm:shrink-0 max-sm:w-full">
           <button
-            class="w-64 max-sm:w-auto max-sm:flex-1 min-w-0 flex items-center justify-between pl-3 pr-2.5 py-1.5
+            class="w-64 sm:max-md:w-36 max-sm:w-auto max-sm:flex-1 min-w-0 flex items-center justify-between pl-3 pr-2.5 py-1.5
                    bg-transparent border border-fg-muted/40 rounded-lg text-sm
                    text-neutral-600 dark:text-neutral-400
                    hover:border-ring transition-colors cursor-pointer"
@@ -792,6 +795,11 @@ const navGroups: NavGroup[] = [
             </button>
           </div>
           <GithubStarsButton />
+          <AboutDialog
+            :product-name="productName"
+            :version="apiVersion"
+            :build="build"
+          />
         </div>
       </header>
 

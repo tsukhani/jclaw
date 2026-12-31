@@ -24,7 +24,7 @@ The sidebar on the left has these groups:
 | **Admin** | [Settings](/settings), [Memories](/memories) and [Logs](/logs). |
 | **Help** | Feedback, the Guided Tour, and this guide. |
 
-To jump to any page, press <kbd>⌘</kbd>+<kbd>K</kbd>, or <kbd>Ctrl</kbd>+<kbd>K</kbd> on Windows and Linux. The switch for light and dark colors is at the top right.
+To jump to any page, press <kbd>⌘</kbd>+<kbd>K</kbd>, or <kbd>Ctrl</kbd>+<kbd>K</kbd> on Windows and Linux. The switch for light and dark colors is at the top right. The circled **i** in the same corner opens **About JClaw**: your edition and version, the copyright and trademarks, and links to the license and the third-party notices.
 
 The **Guided Tour** shows you the main pages in a few minutes. JClaw offers it when you first sign in. You can start it again under **Help**.
 

@@ -54,9 +54,10 @@ public class ApiController extends Controller {
      *                                 that gate every restart minted a new id
      *                                 and the field would have reported churn
      *                                 rather than change.
-     * @param build                    which build is running
-     * @param productName              the name the sidebar brand and the Upgrade
-     *                                 panel render
+     * @param build                    which build is running; the About dialog maps it to
+     *                                 an edition and shows none for a value it does not know
+     * @param productName              the name the sidebar brand, the About dialog and
+     *                                 the Upgrade panel render
      */
     public record StatusResponse(String status, String application, String mode,
                                   String applicationVersion, String frameworkVersion,
