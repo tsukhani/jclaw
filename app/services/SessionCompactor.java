@@ -171,6 +171,9 @@ public final class SessionCompactor {
     public static final String NO_CUT_REASON = "There are not enough earlier messages to summarize yet.";
     /** How every reason a summary that failed gives starts, so {@code /compact} can say it failed. */
     public static final String FAILED_REASON_PREFIX = "The summary failed";
+    /** The skip reason when a {@code /reset} cleared the rows while their summary was being written (JF-1788). */
+    public static final String RESET_REASON =
+            "The conversation was reset while it was being summarized, so nothing was stored.";
 
     /** JF-154: the token trigger's cap; 0 or less turns this half off. */
     public static final String TRIGGER_TOKENS_KEY = "chat.compaction.triggerTokens";
@@ -414,7 +417,8 @@ public final class SessionCompactor {
      *   <li>No Tx: call {@code summarizer} — this is the slow LLM-bound
      *       step and must not hold a DB connection.</li>
      *   <li>Tx: insert {@link SessionCompaction} row and bump
-     *       {@link Conversation#compactionSince}.</li>
+     *       {@link Conversation#compactionSince}; neither when a
+     *       {@code /reset} cleared the rows meanwhile (JF-1788).</li>
      * </ol>
      * Then the oldest segments are merged while the live ones pass the budget.
      *
@@ -652,7 +656,7 @@ public final class SessionCompactor {
     /**
      * The first of {@link #summaryTries} that returns a summary, stored and checked by {@code checker} when one is
      * given and a call is left for it, within {@code callsLeft} calls, at least 1. Giving up stores nothing and logs
-     * each try's failure in one warning.
+     * each try's failure in one warning; a {@code /reset} meanwhile stores nothing and ends the tries.
      */
     private static Outcome summarizeAndStore(Long conversationId, Supplier<String> modelLabel, CompactionPlan plan,
                                              SummaryStep step, @Nullable Summarizer checker, int callsLeft) {
@@ -683,6 +687,7 @@ public final class SessionCompactor {
                 }
                 return store(conversationId, modelLabel, attempt.plan(), summary.strip(), checker, calls, callsLeft);
             }
+            if (resetSince(conversationId, plan)) return resetMeanwhile(conversationId, calls);
             failed.add(attempt.label() + " (" + failure.detail() + ")");
             last = failure;
             if (!failure.retryable()) break;
@@ -699,7 +704,7 @@ public final class SessionCompactor {
                                  @Nullable Summarizer checker, int calls, int callsLeft) {
         var text = summary;
         int made = calls;
-        if (checker != null && calls < callsLeft && !plan.userRows().isEmpty()) {
+        if (checker != null && calls < callsLeft && !plan.userRows().isEmpty() && !resetSince(conversationId, plan)) {
             text = checked(conversationId, summary, plan, checker);
             made++;
         }
@@ -707,16 +712,39 @@ public final class SessionCompactor {
         final var turnsCompacted = plan.toSummarize().size();
         final var label = modelLabel.get();
 
-        Tx.run(() -> {
-            var conv = Conversation.<Conversation>findById(conversationId);
-            if (conv == null) return; // conversation deleted between phases
+        boolean reset = Tx.run(() -> {
+            var conv = ConversationService.findByIdForUpdate(conversationId);
+            if (conv == null) return false; // conversation deleted between phases
+            if (floorMoved(conv, plan)) return true;
             segment(conv, finalSummary, label, turnsCompacted, plan.toSummarize().getFirst().createdAt(),
                     plan.toSummarize().getLast().createdAt()).save();
             conv.compactionSince = plan.firstKept().createdAt();
             conv.save();
             BackgroundCompletion.keepAboveFloor(plan.held(), plan.firstKept().createdAt());
+            return false;
         });
-        return new Outcome(plan, made, "");
+        return reset ? resetMeanwhile(conversationId, made) : new Outcome(plan, made, "");
+    }
+
+    /**
+     * Whether the floor {@code plan} was read above has moved, as a {@code /reset} moves it: a summary stored now would
+     * be dated after the reset, so every later prompt would carry the turns it cleared.
+     */
+    private static boolean floorMoved(Conversation conv, CompactionPlan plan) {
+        return !Objects.equals(ConversationService.historyFloor(conv), plan.floor());
+    }
+
+    private static boolean resetSince(Long conversationId, CompactionPlan plan) {
+        return Tx.run(() -> {
+            var conv = ConversationService.findById(conversationId);
+            return conv != null && floorMoved(conv, plan);
+        });
+    }
+
+    private static Outcome resetMeanwhile(Long conversationId, int calls) {
+        EventLogger.info("compaction", null, null, "Compaction for conversation %d stopped: it was reset meanwhile"
+                .formatted(conversationId));
+        return new Outcome(null, calls, RESET_REASON);
     }
 
     /**
@@ -780,10 +808,10 @@ public final class SessionCompactor {
 
     /**
      * The oldest live segments one merge call takes: their ids, their text as the call reads it, each one's summary,
-     * and what they cover.
+     * what they cover, and the conversation's last {@code /reset} when they were read.
      */
     private record MergePlan(List<Long> ids, String segments, List<String> summaries, @Nullable Instant coversFrom,
-                             @Nullable Instant coversTo, int turnCount) {}
+                             @Nullable Instant coversTo, int turnCount, @Nullable Instant contextSince) {}
 
     /** Whether a merge was stored, and the calls it made, its check's included. */
     private record Merge(boolean stored, int calls) {}
@@ -842,7 +870,7 @@ public final class SessionCompactor {
             turnCount += s.turnCount;
         }
         return Optional.of(new MergePlan(ids, renderSegments(oldest), summaries, oldest.getFirst().coversFrom,
-                coversTo, turnCount));
+                coversTo, turnCount, conv.contextSince));
     }
 
     /**
@@ -1014,11 +1042,15 @@ public final class SessionCompactor {
         return assembled(without(carriedItems, dropped), sections);
     }
 
-    /** Stores {@code merged} over {@code plan}'s segments; false when the conversation or one of them is gone. */
+    /**
+     * Stores {@code merged} over {@code plan}'s segments; false when the conversation or one of them is gone, or a
+     * {@code /reset} cleared them meanwhile.
+     */
     private static boolean storeMerge(Long conversationId, MergePlan plan, String merged, String label) {
         return Tx.run(() -> {
-            var conv = Conversation.<Conversation>findById(conversationId);
-            if (conv == null) return false;
+            var conv = ConversationService.findByIdForUpdate(conversationId);
+            // Dated after the reset, the merge would be live again where its segments are not.
+            if (conv == null || !Objects.equals(conv.contextSince, plan.contextSince())) return false;
             var sources = new ArrayList<SessionCompaction>(plan.ids().size());
             for (var id : plan.ids()) {
                 SessionCompaction source = SessionCompaction.findById(id);
@@ -1929,7 +1961,7 @@ public final class SessionCompactor {
         } catch (Exception e) {
             var transcript = transcriptRequest(plan, additionalInstructions, false);
             // The try fails on the call it made, not on the retry it holds back.
-            if (call.refuses(transcript, List.of())) throw e;
+            if (call.refuses(transcript, List.of()) || resetSince(conversationId, plan)) throw e;
             EventLogger.warn("compaction", null, null, ("Compaction on the turn's request failed for conversation %d "
                     + "(%s); retrying on the transcript").formatted(conversationId, e.getMessage()));
             return firstChoiceText(call.call(transcript, List.of()));
@@ -1937,7 +1969,7 @@ public final class SessionCompactor {
         if (!callsATool(reply)) return firstChoiceText(reply);
         // The transcript, not this history minus tools: tool-call blocks sent with no tool definitions risk a refusal.
         var transcript = transcriptRequest(plan, additionalInstructions, false);
-        if (call.refuses(transcript, List.of())) throw new NotSent(1, CALLED_A_TOOL);
+        if (call.refuses(transcript, List.of()) || resetSince(conversationId, plan)) throw new NotSent(1, CALLED_A_TOOL);
         EventLogger.info("compaction", null, null,
                 "Compaction reply for conversation %d called a tool; retrying without tools".formatted(conversationId));
         return firstChoiceText(call.call(transcript, List.of()));

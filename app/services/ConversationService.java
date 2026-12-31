@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+import jakarta.persistence.LockModeType;
 import jakarta.persistence.Query;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
@@ -1347,6 +1348,15 @@ public final class ConversationService {
      *  (JCLAW-1160). */
     public static @Nullable Conversation findById(Long id) {
         return Conversation.findById(id);
+    }
+
+    /**
+     * {@link #findById} under a write lock held until the transaction ends, so that a {@code /reset} and a summary being
+     * stored each see what the other committed, and are dated in the order they commit (JF-1788). With the row already
+     * loaded in this transaction, it takes the lock and keeps the in-memory copy.
+     */
+    public static @Nullable Conversation findByIdForUpdate(Long id) {
+        return JPA.em().find(Conversation.class, id, LockModeType.PESSIMISTIC_WRITE);
     }
 
     /**

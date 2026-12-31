@@ -29,6 +29,7 @@ import services.SessionCompactor;
 import services.SessionCompactor.CompactionResult;
 import services.Tx;
 import slash.Commands;
+import utils.AppClock;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -372,6 +373,25 @@ class SlashCommandsTest extends TransactionalUnitTest {
                 "/reset must stamp a contextSince watermark");
         assertFalse(result.conversation().contextSince.isBefore(before),
                 "contextSince must be set after the /reset call started");
+    }
+
+    // Stamped before it holds the row, a reset would be older than a summary stored while it waited, and that summary
+    // of the turns it cleared would count as written since (JF-1788).
+    @Test
+    void aResetThatWaitsForTheConversationsRowIsStampedOnceItHasIt() {
+        var convo = ConversationService.findOrCreate(agent, "web", "admin");
+        commitAndReopen();
+        var held = Conversation.<Conversation>findById(convo.id);
+        held.preview = "a write in flight";
+        held.save();
+
+        var reset = RaceFixture.fork(() -> Commands.execute(Commands.Command.RESET, agent, "web", "admin", convo));
+        RaceFixture.awaitASessionWaitingOnThisTransaction();
+        var beforeTheCommit = AppClock.now();
+        commitAndReopen();
+
+        var stamped = reset.join().conversation().contextSince;
+        assertFalse(stamped.isBefore(beforeTheCommit), stamped + " is before the row was free at " + beforeTheCommit);
     }
 
     @Test
@@ -2505,5 +2525,11 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertTrue(result.responseText().contains("Only the operator"), result.responseText());
         assertFalse(result.responseText().contains("The operator's private prompt body."),
                 result.responseText());
+    }
+
+    private static void commitAndReopen() {
+        JPA.em().getTransaction().commit();
+        JPA.em().clear();
+        JPA.em().getTransaction().begin();
     }
 }

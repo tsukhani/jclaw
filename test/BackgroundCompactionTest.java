@@ -532,6 +532,51 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aResetWhileTheBackgroundSummaryIsWrittenLeavesTheNextTurnWithNothingOfTheClearedOnes() throws Exception {
+        var agent = createAgent();
+        var convo = conversation(agent);
+        seed(convo, 26, 1200);
+        commit();
+        ConfigService.set(SessionCompactor.TRIGGER_TOKENS_KEY, String.valueOf(nextTurnTokens(agent, convo.id) / 2));
+        summaryGate = new CountDownLatch(1);
+        run(agent, convo, "Next?");
+        awaitSummaries(1);
+
+        Commands.execute(Commands.Command.RESET, agent, channel, convo.peerId, convo);
+        commit();
+        var overtaken = openGateAndAwait(convo.id);
+
+        assertEquals(SessionCompactor.CompactionResult.skipped(RESET_REASON), overtaken);
+        assertEquals(0L, compactionCount(convo.id));
+        run(agent, convo, "A fresh start.");
+        assertEquals(1, summaries.size());
+        assertFalse(systemPrompt(turns.getLast()).contains(SessionCompactor.PRIOR_SUMMARY_HEADER));
+        assertFalse(turns.getLast().toString().contains("the ledger for account"), "no cleared row is sent either");
+    }
+
+    @Test
+    void slashCompactOvertakenByAResetSaysTheConversationWasReset() throws Exception {
+        var agent = createAgent();
+        var convo = conversation(agent);
+        seed(convo, 26, 1200);
+        commit();
+        summaryGate = new CountDownLatch(1);
+        var compact = RaceFixture.fork(() -> Commands.execute(Commands.Command.COMPACT, agent, channel, convo.peerId,
+                convo, null, true));
+        awaitSummaries(1);
+
+        Commands.execute(Commands.Command.RESET, agent, channel, convo.peerId, convo);
+        commit();
+        summaryGate.countDown();
+
+        assertEquals("> Compaction skipped\n\n" + RESET_REASON, compact.get(30, TimeUnit.SECONDS).responseText());
+        assertEquals(0L, compactionCount(convo.id));
+    }
+
+    private static final String RESET_REASON =
+            "The conversation was reset while it was being summarized, so nothing was stored.";
+
+    @Test
     void slashCompactWaitsForTheRunningSummaryRatherThanRunningBesideIt() throws Exception {
         var agent = createAgent();
         var convo = conversation(agent);

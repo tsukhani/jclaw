@@ -43,6 +43,7 @@ import services.TaskRunReports;
 import services.TimezoneResolver;
 import services.Tx;
 import services.compression.ContentHash;
+import slash.Commands;
 import tools.ConversationSearchTool;
 import tools.SubagentSpawnTool;
 import utils.AppClock;
@@ -64,6 +65,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -3198,6 +3200,216 @@ class SessionCompactorTest extends TransactionalUnitTest {
                         + label(covered.getFirst().createdAt(), covered.getLast().createdAt()) + "\n\n"
                         + asSummary("POST-RESET SEGMENT"),
                 SessionCompactor.appendSummaryToPrompt("SYS", Conversation.findById(conv.id)));
+    }
+
+    // ─── A /reset while a summary is being written (JF-1788) ────────────
+
+    private static final SessionCompactor.CompactionResult RESET_MEANWHILE = SessionCompactor.CompactionResult.skipped(
+            "The conversation was reset while it was being summarized, so nothing was stored.");
+
+    @Test
+    void aResetWhileTheSummaryIsWrittenStoresNothingAndTheClearedTurnsStayOutOfThePrompt() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        seedMessages(conv, 25);
+        commitAndReopen();
+        var calls = new AtomicInteger();
+
+        var events = new ArrayList<EventLogger.Captured>();
+        var result = onAThreadOfItsOwn(() -> {
+            var outcome = new AtomicReference<SessionCompactor.CompactionResult>();
+            events.addAll(EventLogger.captureForTest(() -> outcome.set(
+                    SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> {
+                        calls.incrementAndGet();
+                        reset(conv);
+                        return asSummary("CLEARED TURNS");
+                    }))));
+            return outcome.get();
+        });
+
+        assertEquals(RESET_MEANWHILE, result);
+        assertEquals(1, calls.get());
+        assertEquals(List.of("Compaction for conversation %d stopped: it was reset meanwhile"
+                .formatted(conv.id)), compactionLines(events));
+        assertClearedAndUnsummarized(conv.id);
+    }
+
+    @Test
+    void aResetDuringALaterChunkStoresNoMoreSegmentsAndMakesNoFurtherCall() {
+        ConfigService.set("chat.maxContextMessages", "40");
+        ConfigService.set(SessionCompactor.SUMMARY_BUDGET_KEY, "1000");
+        var conv = ConversationService.create(agent, "web", "user1");
+        seedRows(conv, 100, i -> i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, ROW_CHARS);
+        commitAndReopen();
+        var rows = allRows(conv.id);
+        var calls = new AtomicInteger();
+
+        var result = onAThreadOfItsOwn(() -> SessionCompactor.compact(conv.id, "openrouter/test-model",
+                new TurnRequest(turnMessages(conv.id), TOOLS), (_, _) -> {
+                    if (calls.incrementAndGet() == 2) reset(conv);
+                    return reply(sectioned(calls.get()));
+                }));
+
+        assertEquals(SessionCompactor.CompactionResult.success(40, 0, 2, 0, 0), result,
+                "the first chunk was summarized before the reset, and its summary is in no prompt");
+        assertEquals(2, calls.get());
+        commitAndReopen();
+        var cleared = Conversation.<Conversation>findById(conv.id);
+        assertEquals(List.of(sectioned(1)), storedSummaries(conv.id));
+        assertEquals(rows.get(40).createdAt(), cleared.compactionSince, "the floor the first chunk set");
+        assertEquals("SYS", SessionCompactor.appendSummaryToPrompt("SYS", cleared));
+    }
+
+    @Test
+    void aResetDuringASummaryCallThatFailsIsTheReasonGivenAndNoOtherTryIsMade() {
+        var answers = new LinkedHashMap<String, SessionCompactor.ModelCall>();
+        answers.put("an empty reply", (_, _) -> reply(""));
+        answers.put("a reply that calls a tool", (_, _) -> toolCallReply());
+        answers.put("a refused call", (_, _) -> {
+            throw new IllegalStateException("prompt plus max_tokens exceeds the window");
+        });
+        answers.put("a call no smaller request fixes", (_, _) -> {
+            throw new LlmProvider.LlmException.BreakerOpen("p is paused");
+        });
+        answers.forEach((name, answer) -> {
+            var conv = ConversationService.create(agent, "web", name);
+            seedMessages(conv, 25);
+            commitAndReopen();
+            var calls = new AtomicInteger();
+
+            var result = onAThreadOfItsOwn(() -> SessionCompactor.compact(conv.id, "openrouter/test-model",
+                    new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
+                        calls.incrementAndGet();
+                        reset(conv);
+                        return answer.call(msgs, defs);
+                    }));
+
+            assertEquals(RESET_MEANWHILE, result, name);
+            assertEquals(1, calls.get(), name);
+            assertClearedAndUnsummarized(conv.id);
+        });
+    }
+
+    @Test
+    void aResetDuringTheSummaryOrItsCheckStoresNothingAndTheCheckIsMadeOnlyBeforeIt() {
+        ConfigService.set(SessionCompactor.CHECK_SUMMARY_KEY, "true");
+        for (int resetOn : List.of(1, 2)) {
+            var conv = ConversationService.create(agent, "web", "reset-on-call-" + resetOn);
+            seedMessages(conv, 25);
+            commitAndReopen();
+            var calls = new AtomicInteger();
+
+            var result = onAThreadOfItsOwn(() -> SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> {
+                if (calls.incrementAndGet() == resetOn) reset(conv);
+                return asSummary("CLEARED TURNS");
+            }));
+
+            assertEquals(RESET_MEANWHILE, result);
+            assertEquals(resetOn, calls.get());
+            assertClearedAndUnsummarized(conv.id);
+        }
+    }
+
+    @Test
+    void aResetWhileTheOldestSegmentsMergeStoresNoMergeAndLeavesThemUnmerged() {
+        ConfigService.set(SessionCompactor.SUMMARY_BUDGET_KEY, "1000");
+        var conv = ConversationService.create(agent, "web", "user1");
+        var written = new AtomicInteger();
+        var merges = new AtomicInteger();
+        SessionCompactor.Summarizer summarizer = msgs -> {
+            if (!((String) msgs.get(1).content()).startsWith("[Turns ")) return sectioned(written.getAndIncrement());
+            merges.incrementAndGet();
+            reset(conv);
+            return CONDENSED;
+        };
+        compactBatch(conv, 0, summarizer);
+        compactBatch(conv, 1, summarizer);
+        seedMinutes(Conversation.findById(conv.id), BASE.plusSeconds(2 * 3_600L), 25, "Batch 2");
+        commitAndReopen();
+
+        var result = onAThreadOfItsOwn(() -> SessionCompactor.compact(conv.id, "openrouter/test-model", summarizer));
+
+        assertTrue(result.compacted(), "the third segment was stored before the reset: " + result.skipReason());
+        assertEquals(1, merges.get());
+        assertThreeUnmergedSegmentsOutOfThePrompt(conv.id);
+    }
+
+    // The reset is stamped, its row written, before the store reads the conversation, and commits after: a store that
+    // read without the row's lock would find the old floor and date its segment after the reset.
+    @Test
+    void aResetStillCommittingWhenTheSummaryIsStoredKeepsItOut() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        seedMessages(conv, 25);
+        commitAndReopen();
+        var written = new CountDownLatch(1);
+        var stamped = new CountDownLatch(1);
+
+        var compaction = RaceFixture.fork(() -> SessionCompactor.compact(conv.id, "openrouter/test-model", _ -> {
+            written.countDown();
+            RaceFixture.awaitLatch(stamped);
+            return asSummary("CLEARED TURNS");
+        }));
+        RaceFixture.awaitLatch(written);
+        resetCommittingOnceWaitedOn(conv.id, stamped);
+
+        assertEquals(RESET_MEANWHILE, compaction.join());
+        assertClearedAndUnsummarized(conv.id);
+    }
+
+    @Test
+    void aResetStillCommittingWhenAMergeIsStoredKeepsItOut() {
+        ConfigService.set(SessionCompactor.SUMMARY_BUDGET_KEY, "1000");
+        var conv = ConversationService.create(agent, "web", "user1");
+        var segments = new AtomicInteger();
+        var written = new CountDownLatch(1);
+        var stamped = new CountDownLatch(1);
+        SessionCompactor.Summarizer summarizer = msgs -> {
+            if (!((String) msgs.get(1).content()).startsWith("[Turns ")) return sectioned(segments.getAndIncrement());
+            written.countDown();
+            RaceFixture.awaitLatch(stamped);
+            return CONDENSED;
+        };
+        compactBatch(conv, 0, summarizer);
+        compactBatch(conv, 1, summarizer);
+        seedMinutes(Conversation.findById(conv.id), BASE.plusSeconds(2 * 3_600L), 25, "Batch 2");
+        commitAndReopen();
+
+        var compaction = RaceFixture.fork(() -> SessionCompactor.compact(conv.id, "openrouter/test-model", summarizer));
+        RaceFixture.awaitLatch(written);
+        resetCommittingOnceWaitedOn(conv.id, stamped);
+
+        assertTrue(compaction.join().compacted(), "the third segment was stored before the reset");
+        assertThreeUnmergedSegmentsOutOfThePrompt(conv.id);
+    }
+
+    private void reset(Conversation conv) {
+        Commands.execute(Commands.Command.RESET, agent, "web", conv.peerId, conv);
+    }
+
+    /** A reset in this class's transaction, committed once another session waits on the conversation's row. */
+    private static void resetCommittingOnceWaitedOn(Long conversationId, CountDownLatch stamped) {
+        var conv = Conversation.<Conversation>findById(conversationId);
+        conv.contextSince = AppClock.now();
+        conv.save();
+        stamped.countDown();
+        RaceFixture.awaitASessionWaitingOnThisTransaction();
+        commitAndReopen();
+    }
+
+    private static void assertClearedAndUnsummarized(Long conversationId) {
+        commitAndReopen();
+        var conv = Conversation.<Conversation>findById(conversationId);
+        assertNotNull(conv.contextSince);
+        assertNull(conv.compactionSince, "the floor a summary sets did not move");
+        assertEquals(List.of(), storedSummaries(conversationId));
+        assertEquals("SYS", SessionCompactor.appendSummaryToPrompt("SYS", conv));
+    }
+
+    private static void assertThreeUnmergedSegmentsOutOfThePrompt(Long conversationId) {
+        commitAndReopen();
+        var segments = storedSegments(conversationId);
+        assertEquals(List.of(sectioned(0), sectioned(1), sectioned(2)), segments.stream().map(sc -> sc.summary).toList());
+        assertEquals(Arrays.asList(null, null, null), segments.stream().map(sc -> sc.mergedIntoId).toList());
+        assertEquals("SYS", SessionCompactor.appendSummaryToPrompt("SYS", Conversation.findById(conversationId)));
     }
 
     // ─── appendSummaryToPrompt ───────────────────────────────────────────

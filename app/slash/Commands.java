@@ -695,7 +695,8 @@ public final class Commands {
         }
         final Long convId = current.id;
         var updated = Tx.run(() -> {
-            var conv = (Conversation) Conversation.findById(convId);
+            // Locked before it is stamped, so no summary stored while this waits for the row is dated after the reset.
+            var conv = ConversationService.findByIdForUpdate(convId);
             if (conv == null) return null;
             // The ack text is delivered to the user by the caller (via SSE
             // complete frame on web, sink.seal on Telegram) but NOT persisted
