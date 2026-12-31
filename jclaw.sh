@@ -259,9 +259,9 @@ Commands:
   backup    Back up the database (online through the running instance, or from
             the closed file), into data/backups/. --list shows what is there.
   restore   Replace the database with a backup zip or a listed backup id. Stops
-            and restarts a running instance; keeps the current file and graph
-            as data/jclaw.mv.db.pre-restore and data/memory-graph.pre-restore
-            until the next backup.
+            and restarts a running instance; keeps the current file, its trace
+            and the graph in data/ as <name>.pre-restore-<time> until the next
+            backup.
   repair    Rebuild a damaged database from what H2's recovery tool can still
             read, verify it, and keep the damaged file aside. Stops and
             restarts a running instance.
@@ -418,9 +418,9 @@ Commands:
   backup    Back up the database (online through the running instance, or from
             the closed file), into data/backups/. --list shows what is there.
   restore   Replace the database with a backup zip or a listed backup id. Stops
-            and restarts a running instance; keeps the current file and graph
-            as data/jclaw.mv.db.pre-restore and data/memory-graph.pre-restore
-            until the next backup.
+            and restarts a running instance; keeps the current file, its trace
+            and the graph in data/ as <name>.pre-restore-<time> until the next
+            backup.
   repair    Rebuild a damaged database from what H2's recovery tool can still
             read, verify it, and keep the damaged file aside. Stops and
             restarts a running instance.
@@ -989,9 +989,10 @@ restore    Replace the database with a backup. The file is validated first —
            row count is checked, and a copy must keep a test write across a
            reopen, before it replaces data/jclaw.mv.db; so a backup that
            failed its check restores whole too. A running instance is stopped
-           and started again; the current file and graph are kept as
-           data/jclaw.mv.db.pre-restore and data/memory-graph.pre-restore
-           until the next backup.
+           and started again. The current file, its trace and the graph are
+           kept in data/ as jclaw.mv.db.pre-restore-<time>,
+           jclaw.trace.db.pre-restore-<time> and memory-graph.pre-restore-<time>
+           until the next backup. Each restore keeps copies of its own.
 repair     The recovery procedure, run for you: H2's Recover tool reads the
            damaged file into a script, the file and its trace are moved aside,
            a fresh database is rebuilt from the script (ENUM columns cast back
@@ -7924,9 +7925,9 @@ do_db_restore() {
     local note=""
     [[ -n "$was_running" ]] && note=" JClaw will be stopped and started again."
     db_confirm "This replaces the database with the backup from $(db_mtime "$zip").
-Everything written since then is lost. The current file and graph are kept as
-data/jclaw.mv.db.pre-restore and data/memory-graph.pre-restore until the next
-successful backup.${note}" || exit 0
+Everything written since then is lost. The current file and graph are kept in
+data/ as jclaw.mv.db.pre-restore-<time> and memory-graph.pre-restore-<time>
+until the next successful backup.${note}" || exit 0
 
     local backup_name
     backup_name=$(basename "$zip")
@@ -7998,8 +7999,10 @@ repair creates are kept in data/ until you clean them up.${note}" || exit 0
     DB_OP_DONE=1
     echo ""
     if [[ $rc -ne 0 ]]; then
-        echo "The repair did not recover everything. The damaged file is kept aside for"
-        echo "another attempt, and 'db-clean' stays refused until a repair succeeds."
+        echo "The repair did not recover everything. The files listed above are kept in data/"
+        echo "for another attempt. 'db-clean' never deletes them, even after a later repair"
+        echo "succeeds, because they can hold the only copy of the missing rows: delete them"
+        echo "by hand once you no longer need them."
         return
     fi
     if [[ -n "$DB_CLEAN_AFTER" ]]; then

@@ -71,12 +71,14 @@ public final class H2Maintenance {
     public static final String DATA_FILE = DB_NAME + ".mv.db";
     public static final String TRACE_FILE = DB_NAME + ".trace.db";
     public static final String LOCK_FILE = DB_NAME + ".lock.db";
-    /** The file a restore displaces, kept until the next successful backup. */
-    public static final String PRE_RESTORE_FILE = DATA_FILE + ".pre-restore";
     /** The memory graph's directory under {@code data/}, and its prefix inside a backup zip. */
     public static final String GRAPH_DIR = "memory-graph";
-    /** The graph a restore displaces, kept until the next successful backup. */
-    public static final String GRAPH_PRE_RESTORE_DIR = GRAPH_DIR + ".pre-restore";
+    /** What a restore displaces is kept as {@code <name>.pre-restore-<stamp>} until the next successful backup. */
+    static final String PRE_RESTORE = ".pre-restore";
+    // The stamp is optional: up to 1.2.5 a restore gave its two names none.
+    private static final Pattern PRE_RESTORE_COPY = Pattern.compile(
+            Stream.of(DATA_FILE, TRACE_FILE, GRAPH_DIR).map(Pattern::quote).collect(Collectors.joining("|", "(?:", ")"))
+                    + Pattern.quote(PRE_RESTORE) + "(?:-\\d{8}T\\d{6}Z)?");
     static final String GRAPH_RESTORING_DIR = GRAPH_DIR + ".restoring";
     private static final Pattern AGENT_DIR = Pattern.compile("\\d+");
     static final String MANIFEST_PREFIX = "repair-";
@@ -85,6 +87,11 @@ public final class H2Maintenance {
     static final String MVSTORE_MAGIC = "H:2,";
     /** The app's connection mode; a rebuild in another mode would store the same DDL differently. */
     static final String MODE = "MODE=MYSQL";
+    /** The two files Recover writes, under names it does not let a caller choose. */
+    static final String RECOVER_SCRIPT = DB_NAME + ".h2.sql";
+    static final List<String> RECOVER_OUTPUTS = List.of(RECOVER_SCRIPT, DB_NAME + ".mv.txt");
+    /** Added to an earlier repair's files under those names while Recover runs. */
+    static final String HELD = ".held";
     /** Recover's marker for a page it could not read; counted, never parsed further. */
     static final String RECOVER_ERROR_MARKER = "// error:";
     /** The directory under {@code data/} a write check unpacks its throwaway copy into. */
@@ -147,7 +154,7 @@ public final class H2Maintenance {
 
     /**
      * What a repair created and what it found. Written as {@code data/repair-<stamp>.json};
-     * the cleanup deletes exactly {@link #files()} and then the manifest itself.
+     * the cleanup deletes {@link #files()} and then the manifest itself.
      *
      * @param ok                 every table copied, every count matched, no page Recover could not read
      * @param referenceAvailable the damaged file opened read-only before the repair, so each table's
@@ -438,42 +445,96 @@ public final class H2Maintenance {
         return backupName.endsWith(CHECK_FAILED_SUFFIX);
     }
 
+    // ---- setting files aside ----
+
+    /**
+     * Rename those of {@code names} that exist to {@code <name><suffix>}, in order, and return the new names. A file already
+     * kept under one of them can be the only copy of what it holds, so it refuses the whole call before anything moves.
+     */
+    private static List<String> setAside(Path dataDir, String suffix, List<String> names) throws IOException {
+        var present = names.stream().filter(name -> Files.exists(dataDir.resolve(name))).toList();
+        for (var name : present) {
+            if (Files.exists(dataDir.resolve(name + suffix))) {
+                throw new IOException(name + suffix + " is already there; nothing was moved");
+            }
+        }
+        for (var name : present) {
+            Files.move(dataDir.resolve(name), dataDir.resolve(name + suffix));
+        }
+        return present.stream().map(name -> name + suffix).toList();
+    }
+
+    /**
+     * {@link #setAside} for the closed database a restore or a repair replaces, with its trace, which would otherwise go on
+     * reporting the old file's damage against the new one. Callers name {@value #DATA_FILE} last, so a move that fails
+     * leaves the database in place.
+     */
+    private static List<String> setDatabaseAside(Path dataDir, String suffix, List<String> names) throws IOException {
+        // Now, because every later masking reaches the live names alone.
+        H2TraceMask.maskTraces(dataDir);
+        var kept = setAside(dataDir, suffix, names);
+        Files.deleteIfExists(dataDir.resolve(LOCK_FILE));
+        return kept;
+    }
+
+    /** Everything restores have set aside in {@code dataDir}: data files, traces and graph directories. */
+    public static List<Path> preRestoreCopies(Path dataDir) throws IOException {
+        if (!Files.isDirectory(dataDir)) {
+            return List.of();
+        }
+        try (var files = Files.list(dataDir)) {
+            return files.filter(p -> PRE_RESTORE_COPY.matcher(p.getFileName().toString()).matches()).sorted().toList();
+        }
+    }
+
+    /** What {@link #preRestoreCopies} take up together. */
+    public static long preRestoreBytes(Path dataDir) throws IOException {
+        var total = 0L;
+        for (var copy : preRestoreCopies(dataDir)) {
+            try (var walk = Files.walk(copy)) {
+                for (var file : walk.filter(Files::isRegularFile).toList()) {
+                    total += Files.size(file);
+                }
+            }
+        }
+        return total;
+    }
+
     // ---- restore ----
 
     /**
      * Replace the database with the one inside {@code zip}. The archive's file is extracted beside the data file and
      * rewritten into a fresh one ({@link #rewriteMatching}), which must hold every table's rows and keep a test write
-     * across a reopen before it moves into place; the current file becomes {@value #PRE_RESTORE_FILE}. Anything that
-     * fails before the move leaves the old file where it was.
+     * across a reopen before it moves into place; the current file, its trace and the graph are kept as
+     * {@code <name>.pre-restore-<stamp>}. Anything that fails before the move leaves the old file where it was.
      *
      * <p>The rewrite is what keeps later writes (JF-311): an extract opened as it is can take a session's writes and drop
      * them at the next open. The extract is read through read-only opens alone. On such a file a read-write session,
      * even one that ends in {@code SHUTDOWN COMPACT}, leaves the older version behind and loses rows the first open
      * showed (a spliced copy went from 1,900 rows to 1,000).
      *
-     * @throws IllegalArgumentException when {@code zip} fails {@link #validateBackup}
+     * <p>{@link CredentialCopies} then records that the data file is a fresh rewrite: whatever old copies the backup's free
+     * pages held did not come with it.
+     *
+     * @param stamp the time of the restore
+     * @throws IllegalArgumentException when {@code zip} fails {@link #validateBackup}, or {@code stamp} is not one
      */
-    public static RestoreResult restore(Path zip, Path dataDir) throws IOException, SQLException {
-        return restore(zip, dataDir, null);
-    }
-
-    /**
-     * {@link #restore(Path, Path)}, and with {@code stamp}, the time of the restore, record in {@link CredentialCopies}
-     * that the data file is a fresh rewrite: whatever old copies the backup's free pages held did not come with it.
-     */
-    public static RestoreResult restore(Path zip, Path dataDir, @Nullable String stamp) throws IOException, SQLException {
+    public static RestoreResult restore(Path zip, Path dataDir, String stamp) throws IOException, SQLException {
         var check = validateBackup(zip);
         if (!check.ok()) {
             throw new IllegalArgumentException(check.reason());
         }
-        var restoredAt = stamp == null ? null : stampInstant(stamp);
+        var restoredAt = stampInstant(stamp);
         var target = dataDir.resolve(DATA_FILE);
         var staging = dataDir.resolve(RESTORING_DB + ".mv.db");
         var rewritten = dataDir.resolve(RESTORED_DB + ".mv.db");
         deleteDatabaseFiles(dataDir, RESTORING_DB);
         deleteDatabaseFiles(dataDir, RESTORED_DB);
         var graphStaging = extractGraph(zip, dataDir);
+        var suffix = PRE_RESTORE + "-" + stamp;
         int tables;
+        long backupBytes;
+        List<String> kept;
         try {
             try (var archive = new ZipFile(zip.toFile())) {
                 var entry = databaseEntry(archive);
@@ -492,35 +553,23 @@ public final class H2Maintenance {
                 throw new IOException("the rewritten database did not pass the write check (" + writes.detail()
                         + "); " + DATA_FILE + " is unchanged");
             }
+            backupBytes = Files.size(staging);
+            kept = setDatabaseAside(dataDir, suffix, List.of(GRAPH_DIR, TRACE_FILE, DATA_FILE));
         } catch (IOException | SQLException | RuntimeException e) {
             deleteTree(graphStaging);
             deleteDatabaseFiles(dataDir, RESTORING_DB);
             deleteDatabaseFiles(dataDir, RESTORED_DB);
             throw e;
         }
-        var backupBytes = Files.size(staging);
-        String displaced = null;
-        if (Files.exists(target)) {
-            Files.move(target, dataDir.resolve(PRE_RESTORE_FILE), StandardCopyOption.REPLACE_EXISTING);
-            displaced = PRE_RESTORE_FILE;
-        }
         Files.move(rewritten, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         deleteDatabaseFiles(dataDir, RESTORING_DB);
         deleteDatabaseFiles(dataDir, RESTORED_DB);
-        Files.deleteIfExists(dataDir.resolve(LOCK_FILE));
-        var graph = dataDir.resolve(GRAPH_DIR);
-        if (Files.exists(graph)) {
-            var displacedGraph = dataDir.resolve(GRAPH_PRE_RESTORE_DIR);
-            deleteTree(displacedGraph);
-            Files.move(graph, displacedGraph);
-        }
-        Files.move(graphStaging, graph, StandardCopyOption.ATOMIC_MOVE);
-        if (restoredAt != null) {
-            var copies = CredentialCopies.read(dataDir);
-            var next = copies.afterCompaction(restoredAt);
-            if (!next.equals(copies)) next.write(dataDir);
-        }
-        return new RestoreResult(Files.size(target), backupBytes, tables, displaced);
+        Files.move(graphStaging, dataDir.resolve(GRAPH_DIR), StandardCopyOption.ATOMIC_MOVE);
+        var copies = CredentialCopies.read(dataDir);
+        var next = copies.afterCompaction(restoredAt);
+        if (!next.equals(copies)) next.write(dataDir);
+        var displaced = DATA_FILE + suffix;
+        return new RestoreResult(Files.size(target), backupBytes, tables, kept.contains(displaced) ? displaced : null);
     }
 
     /**
@@ -594,7 +643,8 @@ public final class H2Maintenance {
      * The 2026-09-09 recovery, made deterministic: Recover the damaged file to a script,
      * move the damaged file and its trace aside, rebuild a fresh file from the script in the
      * app's mode, retry with an ordinal cast any ENUM table's copy that refuses Recover's ordinals, verify
-     * every table's count against what was staged, compact, and write the manifest.
+     * every table's count against what was staged, compact, and write the manifest. What it keeps carries {@code stamp},
+     * so no repair writes over an earlier one's files.
      *
      * <p>Nothing is moved until Recover has produced a script, so a file Recover cannot
      * read at all is left exactly where it was.
@@ -609,22 +659,12 @@ public final class H2Maintenance {
         if (!Files.isRegularFile(dataFile)) {
             throw new IOException("no " + DATA_FILE + " in " + dataDir);
         }
-        var before = listNames(dataDir);
-        Recover.execute(dataDir.toAbsolutePath().toString(), DB_NAME);
-        var script = dataDir.resolve(DB_NAME + ".h2.sql");
-        if (!Files.isRegularFile(script)) {
-            throw new IOException("Recover produced no " + script.getFileName());
-        }
-        var produced = listNames(dataDir).stream().filter(name -> !before.contains(name)).toList();
-
-        var damaged = DATA_FILE + ".damaged-" + stamp;
-        Files.move(dataFile, dataDir.resolve(damaged));
-        String damagedTrace = null;
-        if (Files.exists(dataDir.resolve(TRACE_FILE))) {
-            damagedTrace = TRACE_FILE + ".damaged-" + stamp;
-            Files.move(dataDir.resolve(TRACE_FILE), dataDir.resolve(damagedTrace));
-        }
-        Files.deleteIfExists(dataDir.resolve(LOCK_FILE));
+        var recovered = recover(dataDir, stamp);
+        var script = dataDir.resolve(RECOVER_SCRIPT + "." + stamp);
+        var aside = ".damaged-" + stamp;
+        var damaged = DATA_FILE + aside;
+        var damagedTrace = setDatabaseAside(dataDir, aside, List.of(TRACE_FILE, DATA_FILE)).contains(TRACE_FILE + aside)
+                ? TRACE_FILE + aside : null;
 
         var rebuild = new Rebuild(reference.counts());
         try (var connection = DriverManager.getConnection(url(dataDir), "", "")) {
@@ -644,7 +684,7 @@ public final class H2Maintenance {
         if (damagedTrace != null) {
             files.add(entry(dataDir, damagedTrace));
         }
-        for (var name : produced) {
+        for (var name : recovered) {
             files.add(entry(dataDir, name));
         }
         var scriptErrors = countMarkers(script);
@@ -658,6 +698,32 @@ public final class H2Maintenance {
                 unrecovered, scriptErrors, List.copyOf(rebuild.failures), Files.size(dataFile));
         Files.writeString(dataDir.resolve(MANIFEST_PREFIX + stamp + MANIFEST_SUFFIX), GSON.toJson(manifest));
         return manifest;
+    }
+
+    /** Run Recover on {@code dataDir}'s database and return its files' names, which end in {@code stamp}. */
+    private static List<String> recover(Path dataDir, String stamp) throws IOException, SQLException {
+        // A repair up to 1.2.5 kept its files under Recover's own names, and its manifest lists them there.
+        var held = new ArrayList<String>();
+        for (var name : RECOVER_OUTPUTS) {
+            // One still held was left by a repair cut short: what has its name now is that run's half-written file.
+            if (!Files.exists(dataDir.resolve(name + HELD))) {
+                setAside(dataDir, HELD, List.of(name));
+            }
+            if (Files.exists(dataDir.resolve(name + HELD))) {
+                held.add(name);
+            }
+        }
+        try {
+            Recover.execute(dataDir.toAbsolutePath().toString(), DB_NAME);
+            if (!Files.isRegularFile(dataDir.resolve(RECOVER_SCRIPT))) {
+                throw new IOException("Recover produced no " + RECOVER_SCRIPT);
+            }
+            return setAside(dataDir, "." + stamp, RECOVER_OUTPUTS);
+        } finally {
+            for (var name : held) {
+                Files.move(dataDir.resolve(name + HELD), dataDir.resolve(name), StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
     }
 
     /** The script-replay state: what was staged, what was copied, what the rebuild refused. */
@@ -969,20 +1035,21 @@ public final class H2Maintenance {
     }
 
     /**
-     * Delete what {@code manifest} lists and then the manifest itself, after every listed file
+     * Delete what {@code manifest} lists, with {@link #unlistedOutputs}, and then the manifest itself, after every listed file
      * still matches its recorded checksum. A mismatch — or a name that is the live database,
-     * its lock or its trace — refuses the whole cleanup and deletes nothing: the damaged file is
-     * the only route to a second attempt, and a file the operator has touched since is not ours.
+     * its lock, its trace or a copy a restore kept — refuses the whole cleanup and deletes nothing: the
+     * damaged file is the only route to a second attempt, and a file the operator has touched since is not ours.
      */
     public static CleanResult clean(Path dataDir, Manifest manifest, boolean dryRun) throws IOException {
         if (!manifest.ok()) {
             return new CleanResult(false, "the repair on " + manifest.stamp() + " did not recover everything ("
                     + manifest.summary() + "); the damaged file is kept for another attempt", List.of(), 0);
         }
-        var live = List.of(DATA_FILE, LOCK_FILE, TRACE_FILE, PRE_RESTORE_FILE);
+        var live = List.of(DATA_FILE, LOCK_FILE, TRACE_FILE);
         var present = new ArrayList<FileEntry>();
         for (var f : manifest.files()) {
-            if (f.name().contains("/") || f.name().contains("\\") || live.contains(f.name())) {
+            if (f.name().contains("/") || f.name().contains("\\") || live.contains(f.name())
+                    || PRE_RESTORE_COPY.matcher(f.name()).matches()) {
                 return new CleanResult(false, "refusing to delete " + f.name(), List.of(), 0);
             }
             var path = dataDir.resolve(f.name());
@@ -996,6 +1063,7 @@ public final class H2Maintenance {
             }
             present.add(f);
         }
+        present.addAll(unlistedOutputs(dataDir, manifest));
         var reclaimed = present.stream().mapToLong(FileEntry::bytes).sum();
         if (dryRun) {
             return new CleanResult(true, "", List.copyOf(present), reclaimed);
@@ -1007,18 +1075,32 @@ public final class H2Maintenance {
         return new CleanResult(true, "", List.copyOf(present), reclaimed);
     }
 
+    /**
+     * Recover's files that belong to {@code manifest}'s repair though it does not list them. Up to 1.2.5 a second repair wrote
+     * over the first one's and listed neither, which left the first refused for good; the first one's checksum, no longer
+     * matching, is what tells them apart. An incomplete first repair keeps everything under its names.
+     */
+    private static List<FileEntry> unlistedOutputs(Path dataDir, Manifest manifest) throws IOException {
+        if (manifest.files().stream().anyMatch(f -> f.name().startsWith(RECOVER_SCRIPT))) {
+            return List.of();
+        }
+        var found = new LinkedHashSet<FileEntry>();
+        for (var path : manifests(dataDir)) {
+            var earlier = readManifest(path);
+            if (!earlier.ok() || earlier.stamp().compareTo(manifest.stamp()) >= 0) continue;
+            for (var f : earlier.files()) {
+                if (!RECOVER_OUTPUTS.contains(f.name()) || !Files.exists(dataDir.resolve(f.name()))) continue;
+                var now = entry(dataDir, f.name());
+                if (!now.sha256().equals(f.sha256())) found.add(now);
+            }
+        }
+        return List.copyOf(found);
+    }
+
     // ---- helpers ----
 
     public static String url(Path dataDir) {
         return "jdbc:h2:file:" + dataDir.toAbsolutePath().resolve(DB_NAME) + ";" + MODE;
-    }
-
-    private static TreeSet<String> listNames(Path dir) throws IOException {
-        try (Stream<Path> files = Files.list(dir)) {
-            var names = new TreeSet<String>();
-            files.forEach(p -> names.add(p.getFileName().toString()));
-            return names;
-        }
     }
 
     private static FileEntry entry(Path dir, String name) throws IOException {
@@ -1069,7 +1151,7 @@ public final class H2Maintenance {
             usage: H2Maintenance <command> ...
               backup   <dataDir> <zip>            zip a closed database, then check that a copy keeps a write
               validate <zip>                      check a zip is an H2 backup
-              restore  <dataDir> <zip> [stamp]    replace the database with a checked rewrite of the zip's
+              restore  <dataDir> <zip> <stamp>    replace the database with a checked rewrite of the zip's
               repair   <dataDir> <stamp>          recover, rebuild, verify, compact; write repair-<stamp>.json
               compact  <dataDir> <stamp>          rewrite the file with its live data alone, removing old credential copies
               clean    <dataDir> [--dry-run]      delete what the latest repair manifest lists
@@ -1125,8 +1207,8 @@ public final class H2Maintenance {
                 yield check.ok() ? 0 : 1;
             }
             case "restore" -> {
-                require(args, 3);
-                var result = restore(Path.of(args[2]), Path.of(args[1]), args.length > 3 ? args[3] : null);
+                require(args, 4);
+                var result = restore(Path.of(args[2]), Path.of(args[1]), args[3]);
                 out.println("restored " + DATA_FILE + " (" + human(result.restoredBytes()) + ", rewritten from the backup's "
                         + human(result.backupBytes()) + "; " + result.tables() + (result.tables() == 1 ? " table" : " tables")
                         + " checked row for row, and a test write kept across a reopen)"
@@ -1228,8 +1310,8 @@ public final class H2Maintenance {
         if (Files.exists(trace)) {
             out.println(TRACE_FILE + ": " + human(Files.size(trace)));
         }
-        if (Files.exists(dataDir.resolve(PRE_RESTORE_FILE))) {
-            out.println(PRE_RESTORE_FILE + ": " + human(Files.size(dataDir.resolve(PRE_RESTORE_FILE))) + " (kept until the next backup)");
+        if (!preRestoreCopies(dataDir).isEmpty()) {
+            out.println("pre-restore copies: " + human(preRestoreBytes(dataDir)) + " (kept until the next backup)");
         }
         var copies = CredentialCopies.read(dataDir);
         if (copies.due() != null) {

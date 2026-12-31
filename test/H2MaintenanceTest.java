@@ -1,27 +1,35 @@
+import com.google.gson.Gson;
 import com.tngtech.archunit.lang.ArchRule;
 import memory.graph.RunLedger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import play.test.UnitTest;
 import services.database.CredentialCopies;
+import services.database.DatabaseHealth;
 import services.database.H2Maintenance;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -39,6 +47,9 @@ class H2MaintenanceTest extends UnitTest {
 
     private static final int BLOCK = 4096;
     private static final int NOTES = 3000;
+    private static final String RESTORED_AT = "20260909T100000Z";
+    private static final String PRE_RESTORE_DB = "jclaw.mv.db.pre-restore-" + RESTORED_AT;
+    private static final String PRE_RESTORE_GRAPH = "memory-graph.pre-restore-" + RESTORED_AT;
 
     @TempDir
     Path tmp;
@@ -125,7 +136,7 @@ class H2MaintenanceTest extends UnitTest {
         assertTrue(check.dbBytes() > 0);
 
         var dst = Files.createDirectories(tmp.resolve("dst"));
-        var result = H2Maintenance.restore(zip, dst);
+        var result = H2Maintenance.restore(zip, dst, RESTORED_AT);
         assertNull(result.preRestoreCopy(), "nothing to displace in an empty directory");
         assertEquals(50, count(dst, "note"));
         assertEquals(List.of("WRITING", "OTHER", "CODING"), categories(dst));
@@ -140,7 +151,7 @@ class H2MaintenanceTest extends UnitTest {
         assertTrue(H2Maintenance.validateBackup(zip).ok());
 
         var dst = Files.createDirectories(tmp.resolve("dst"));
-        H2Maintenance.restore(zip, dst);
+        H2Maintenance.restore(zip, dst, RESTORED_AT);
         assertEquals(20, count(dst, "note"));
     }
 
@@ -156,9 +167,9 @@ class H2MaintenanceTest extends UnitTest {
         }
         assertEquals(11, count(dir, "note"));
 
-        var result = H2Maintenance.restore(zip, dir);
-        assertEquals(H2Maintenance.PRE_RESTORE_FILE, result.preRestoreCopy());
-        assertTrue(Files.exists(dir.resolve(H2Maintenance.PRE_RESTORE_FILE)));
+        var result = H2Maintenance.restore(zip, dir, RESTORED_AT);
+        assertEquals(PRE_RESTORE_DB, result.preRestoreCopy());
+        assertTrue(Files.exists(dir.resolve(PRE_RESTORE_DB)));
         assertEquals(10, count(dir, "note"), "the restored file is the backup's, not the displaced one");
         assertFalse(Files.exists(dir.resolve(H2Maintenance.LOCK_FILE)), "a stale lock would block the next boot");
     }
@@ -191,7 +202,7 @@ class H2MaintenanceTest extends UnitTest {
         assertTrue(H2Maintenance.validateBackup(fakeDb).reason().contains("not an H2 database"));
 
         for (var bad : List.of(text, wrongEntry, fakeDb)) {
-            assertThrows(IllegalArgumentException.class, () -> H2Maintenance.restore(bad, dir));
+            assertThrows(IllegalArgumentException.class, () -> H2Maintenance.restore(bad, dir, RESTORED_AT));
         }
         assertEquals(beforeNames, names(dir), "a refused restore leaves no staging file behind");
         assertEquals(beforeSha, H2Maintenance.sha256(dataFile(dir)));
@@ -226,7 +237,7 @@ class H2MaintenanceTest extends UnitTest {
         var shown = H2Maintenance.referenceCounts(BackupFixtures.extractDatabase(zip, tmp.resolve("read-only"))).counts().get("PUBLIC.T");
 
         var dir = Files.createDirectories(tmp.resolve("restored"));
-        H2Maintenance.restore(zip, dir);
+        H2Maintenance.restore(zip, dir, RESTORED_AT);
         assertEquals(shown, count(dir, "t"), "the restore holds every row the backup showed");
         try (var c = open(dir); var s = c.createStatement()) {
             s.execute("INSERT INTO t VALUES(-1, 'a write after the restore')");
@@ -242,13 +253,12 @@ class H2MaintenanceTest extends UnitTest {
         var zip = tmp.resolve("b.zip");
         H2Maintenance.backupOffline(dir, zip);
 
-        var result = H2Maintenance.restore(zip, dir);
+        var result = H2Maintenance.restore(zip, dir, RESTORED_AT);
 
-        assertEquals(List.of(H2Maintenance.DATA_FILE, H2Maintenance.PRE_RESTORE_FILE, H2Maintenance.GRAPH_DIR).stream()
-                .sorted().toList(), names(dir), "no extract, rewrite or check copy is left beside the data file");
+        assertEquals(List.of("credential-encryption.json", H2Maintenance.DATA_FILE, PRE_RESTORE_DB, H2Maintenance.GRAPH_DIR), names(dir), "no extract, rewrite or check copy is left beside the data file");
         assertEquals(2, result.tables());
         assertEquals(Files.size(dataFile(dir)), result.restoredBytes());
-        assertEquals(Files.size(dir.resolve(H2Maintenance.PRE_RESTORE_FILE)), result.backupBytes(),
+        assertEquals(Files.size(dir.resolve(PRE_RESTORE_DB)), result.backupBytes(),
                 "the backup's file is the one it was taken from, byte for byte in size");
         assertEquals(10, count(dir, "note"));
         assertEquals(List.of("WRITING", "OTHER", "CODING"), categories(dir));
@@ -352,7 +362,7 @@ class H2MaintenanceTest extends UnitTest {
         var restored = Files.createDirectories(tmp.resolve("restored"));
         out.reset();
         assertEquals(0, H2Maintenance.run(new String[]{"restore", restored.toString(),
-                tmp.resolve("torn-backup" + H2Maintenance.CHECK_FAILED_SUFFIX).toString()}, print));
+                tmp.resolve("torn-backup" + H2Maintenance.CHECK_FAILED_SUFFIX).toString(), RESTORED_AT}, print));
         assertTrue(lastLine(out).matches("restored jclaw\\.mv\\.db \\([0-9.]+ [KM]?B, rewritten from the backup's [0-9.]+ [KM]?B;"
                 + " 1 table checked row for row, and a test write kept across a reopen\\)"), lastLine(out));
     }
@@ -410,7 +420,7 @@ class H2MaintenanceTest extends UnitTest {
 
         var file = dir.resolve(H2Maintenance.GRAPH_DIR).resolve("12/ledger.jsonl");
         Files.writeString(file, "after the backup\n");
-        H2Maintenance.restore(zip, dir);
+        H2Maintenance.restore(zip, dir, RESTORED_AT);
 
         assertArrayEquals(ledger.getBytes(StandardCharsets.UTF_8), Files.readAllBytes(file));
     }
@@ -435,12 +445,12 @@ class H2MaintenanceTest extends UnitTest {
         Files.writeString(dir.resolve("memory-graph/4/term.jsonl"), "after the backup\n");
         graphFile(dir, "9/term.jsonl", "only live\n");
 
-        H2Maintenance.restore(zip, dir);
+        H2Maintenance.restore(zip, dir, RESTORED_AT);
 
         var graph = dir.resolve(H2Maintenance.GRAPH_DIR);
         assertEquals("backed up\n", Files.readString(graph.resolve("4/term.jsonl")));
         assertFalse(Files.exists(graph.resolve("9")), "the restored graph is the backup's alone");
-        var displaced = dir.resolve(H2Maintenance.GRAPH_PRE_RESTORE_DIR);
+        var displaced = dir.resolve(PRE_RESTORE_GRAPH);
         assertEquals("after the backup\n", Files.readString(displaced.resolve("4/term.jsonl")));
         assertEquals("only live\n", Files.readString(displaced.resolve("9/term.jsonl")));
         assertEquals(5, count(dir, "note"));
@@ -454,10 +464,10 @@ class H2MaintenanceTest extends UnitTest {
         H2Maintenance.backupOffline(dir, zip);
         graphFile(dir, "4/term.jsonl", "after the backup\n");
 
-        H2Maintenance.restore(zip, dir);
+        H2Maintenance.restore(zip, dir, RESTORED_AT);
 
         assertEquals(List.of(), names(dir.resolve(H2Maintenance.GRAPH_DIR)));
-        assertTrue(Files.exists(dir.resolve(H2Maintenance.GRAPH_PRE_RESTORE_DIR).resolve("4/term.jsonl")));
+        assertTrue(Files.exists(dir.resolve(PRE_RESTORE_GRAPH).resolve("4/term.jsonl")));
     }
 
     @Test
@@ -483,7 +493,7 @@ class H2MaintenanceTest extends UnitTest {
         var beforeNames = names(dir);
 
         assertFalse(H2Maintenance.validateBackup(evil).ok(), "refused before the instance would stop");
-        assertThrows(IllegalArgumentException.class, () -> H2Maintenance.restore(evil, dir));
+        assertThrows(IllegalArgumentException.class, () -> H2Maintenance.restore(evil, dir, RESTORED_AT));
 
         assertEquals(beforeNames, names(dir));
         assertEquals(beforeSha, H2Maintenance.sha256(dataFile(dir)));
@@ -529,9 +539,122 @@ class H2MaintenanceTest extends UnitTest {
         var zip = withGraphEntry(good, "memory-graph/4/notes..jsonl");
 
         assertTrue(H2Maintenance.validateBackup(zip).ok());
-        H2Maintenance.restore(zip, dir);
+        H2Maintenance.restore(zip, dir, RESTORED_AT);
 
         assertEquals("x\n", Files.readString(dir.resolve(H2Maintenance.GRAPH_DIR).resolve("4/notes..jsonl")));
+    }
+
+    private static final DateTimeFormatter TRACE_STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSSSSXXX");
+
+    /** The note ids in the live data file and in each one kept beside it, read from copies. */
+    private Map<String, List<Long>> noteIdsByDataFile(Path dir) throws Exception {
+        var found = new HashMap<String, List<Long>>();
+        for (var name : names(dir)) {
+            if (!name.startsWith(H2Maintenance.DATA_FILE)) continue;
+            var look = Files.createDirectories(tmp.resolve("look-" + name));
+            Files.copy(dir.resolve(name), look.resolve(H2Maintenance.DATA_FILE));
+            var ids = new ArrayList<Long>();
+            try (var c = open(look); var s = c.createStatement(); var rs = s.executeQuery("SELECT id FROM note ORDER BY id")) {
+                while (rs.next()) ids.add(rs.getLong(1));
+            }
+            found.put(name, ids);
+        }
+        return found;
+    }
+
+    private static void addNote(Path dir, long id) throws SQLException {
+        try (var c = open(dir); var s = c.createStatement()) {
+            s.execute("INSERT INTO note VALUES(" + id + ", 'added')");
+        }
+    }
+
+    @Test
+    void aSecondRestoreKeepsWhatTheFirstOneSetAside() throws Exception {
+        var dir = Files.createDirectories(tmp.resolve("d"));
+        buildDatabase(dir, 2);
+        graphFile(dir, "4/term.jsonl", "backup A\n");
+        var a = tmp.resolve("a.zip");
+        H2Maintenance.backupOffline(dir, a);
+        addNote(dir, 901);
+        graphFile(dir, "4/term.jsonl", "backup B\n");
+        var b = tmp.resolve("b.zip");
+        H2Maintenance.backupOffline(dir, b);
+        addNote(dir, 902);
+        graphFile(dir, "4/term.jsonl", "in neither backup\n");
+
+        H2Maintenance.restore(a, dir, "20260909T100000Z");
+        H2Maintenance.restore(b, dir, "20260909T100500Z");
+
+        assertEquals(Map.of("jclaw.mv.db", List.of(0L, 1L, 901L),
+                        "jclaw.mv.db.pre-restore-20260909T100000Z", List.of(0L, 1L, 901L, 902L),
+                        "jclaw.mv.db.pre-restore-20260909T100500Z", List.of(0L, 1L)), noteIdsByDataFile(dir),
+                "backup B is live, the first copy still holds the row in neither backup, and the second is backup A");
+        assertEquals("in neither backup\n", Files.readString(dir.resolve("memory-graph.pre-restore-20260909T100000Z/4/term.jsonl")));
+        assertEquals("backup A\n", Files.readString(dir.resolve("memory-graph.pre-restore-20260909T100500Z/4/term.jsonl")));
+        assertEquals("backup B\n", Files.readString(dir.resolve("memory-graph/4/term.jsonl")));
+    }
+
+    @Test
+    void aRestoreRefusesToReplaceACopyAlreadySetAsideAndChangesNothing() throws Exception {
+        var dir = Files.createDirectories(tmp.resolve("d"));
+        buildDatabase(dir, 2);
+        graphFile(dir, "4/term.jsonl", "live\n");
+        var zip = tmp.resolve("b.zip");
+        H2Maintenance.backupOffline(dir, zip);
+        H2Maintenance.restore(zip, dir, RESTORED_AT);
+        addNote(dir, 901);
+        Files.writeString(dir.resolve(H2Maintenance.TRACE_FILE), "a trace\n");
+        var beforeNames = names(dir);
+        var live = H2Maintenance.sha256(dataFile(dir));
+        var kept = H2Maintenance.sha256(dir.resolve(PRE_RESTORE_DB));
+
+        var refused = assertThrows(IOException.class, () -> H2Maintenance.restore(zip, dir, RESTORED_AT));
+
+        assertEquals(PRE_RESTORE_GRAPH + " is already there; nothing was moved", refused.getMessage());
+        assertEquals(beforeNames, names(dir), "nothing moved, and no scratch file left");
+        assertEquals(live, H2Maintenance.sha256(dataFile(dir)));
+        assertEquals(kept, H2Maintenance.sha256(dir.resolve(PRE_RESTORE_DB)));
+    }
+
+    /** What the panel says from {@code dir}'s trace, with a database that answers. */
+    private static DatabaseHealth.Assessment healthOf(Path dir, Instant now) throws Exception {
+        var events = DatabaseHealth.corruptionEvents(dir.resolve(H2Maintenance.TRACE_FILE));
+        return DatabaseHealth.assess(DatabaseHealth.summarize(events, now), 1L, null);
+    }
+
+    private void aRestoreOverADamagedDatabaseReadsHealthy(ZoneOffset hostZone, String stampedWith) throws Exception {
+        var dir = Files.createDirectories(tmp.resolve("d"));
+        buildDatabase(dir, 2);
+        var zip = tmp.resolve("b.zip");
+        H2Maintenance.backupOffline(dir, zip);
+        var now = Instant.parse("2026-09-09T10:00:00Z");
+        var stamp = TRACE_STAMP.format(now.minus(1, ChronoUnit.HOURS).atOffset(hostZone));
+        assertTrue(stamp.endsWith(stampedWith), stamp);
+        var trace = stamp + " jdbc[3]: exception\n"
+                + "org.h2.jdbc.JdbcSQLNonTransientException: File corrupted while reading record: \"null\" [90030-260]\n"
+                + stamp + " jdbc[4]: exception\n"
+                + "org.h2.jdbc.JdbcSQLDataException: Value too long for column \"TOKEN\": %s [22001-260]\n";
+        Files.writeString(dir.resolve(H2Maintenance.TRACE_FILE), trace.formatted("'a rejected token'"));
+        assertEquals(DatabaseHealth.Verdict.ATTENTION, healthOf(dir, now).verdict(), "the replaced database was going bad");
+
+        H2Maintenance.restore(zip, dir, RESTORED_AT);
+
+        var health = healthOf(dir, now);
+        assertEquals(DatabaseHealth.Verdict.HEALTHY, health.verdict(), health.reason());
+        assertEquals(List.of("credential-encryption.json", "jclaw.mv.db", PRE_RESTORE_DB, "jclaw.trace.db.pre-restore-" + RESTORED_AT,
+                "memory-graph"), names(dir));
+        assertEquals(trace.formatted("'" + "*".repeat("a rejected token".length()) + "'"),
+                Files.readString(dir.resolve("jclaw.trace.db.pre-restore-" + RESTORED_AT)));
+    }
+
+    @Test
+    void aRestoreSetsTheOldTraceAsideMaskedOnAHostWithAnOffset() throws Exception {
+        aRestoreOverADamagedDatabaseReadsHealthy(ZoneOffset.ofHours(8), "+08:00");
+    }
+
+    @Test
+    void aRestoreSetsTheOldTraceAsideMaskedOnAHostSetToUtc() throws Exception {
+        aRestoreOverADamagedDatabaseReadsHealthy(ZoneOffset.UTC, "Z");
     }
 
     // ---- repair ----
@@ -560,14 +683,12 @@ class H2MaintenanceTest extends UnitTest {
 
         // What the repair created is listed with a checksum that matches the file on disk.
         var listed = m.files().stream().map(H2Maintenance.FileEntry::name).toList();
-        assertTrue(listed.contains(H2Maintenance.DATA_FILE + ".damaged-20260909T120000Z"), () -> "listed: " + listed);
-        assertTrue(listed.contains("jclaw.h2.sql"), () -> "listed: " + listed);
-        assertTrue(listed.contains("jclaw.mv.txt"), () -> "listed: " + listed);
+        assertEquals(List.of("jclaw.mv.db.damaged-20260909T120000Z", "jclaw.h2.sql.20260909T120000Z",
+                "jclaw.mv.txt.20260909T120000Z"), listed);
         for (var f : m.files()) {
             assertEquals(f.sha256(), H2Maintenance.sha256(dir.resolve(f.name())), f.name());
             assertEquals(f.bytes(), Files.size(dir.resolve(f.name())), f.name());
         }
-        assertFalse(listed.contains(H2Maintenance.DATA_FILE), "the rebuilt file is not an intermediate");
         assertTrue(m.intermediateBytes() > 0);
 
         var manifest = H2Maintenance.latestManifest(dir);
@@ -679,12 +800,12 @@ class H2MaintenanceTest extends UnitTest {
         var liveSha = H2Maintenance.sha256(dataFile(dir));
 
         // Tamper with one intermediate: the cleanup refuses outright and deletes nothing.
-        var dump = dir.resolve("jclaw.mv.txt");
+        var dump = dir.resolve("jclaw.mv.txt.20260909T140000Z");
         var original = Files.readAllBytes(dump);
         Files.write(dump, "x".getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
         var refused = H2Maintenance.clean(dir, m, false);
         assertFalse(refused.ok());
-        assertTrue(refused.reason().contains("jclaw.mv.txt"), refused.reason());
+        assertEquals("jclaw.mv.txt.20260909T140000Z has changed since the repair wrote it (checksum differs)", refused.reason());
         for (var f : m.files()) {
             assertTrue(Files.exists(dir.resolve(f.name())), f.name() + " must survive a refused cleanup");
         }
@@ -707,6 +828,151 @@ class H2MaintenanceTest extends UnitTest {
         assertEquals(liveSha, H2Maintenance.sha256(dataFile(dir)), "the live file is untouched");
         assertTrue(Files.exists(dir.resolve("backups").resolve("jclaw-20260901T000000Z.zip")));
         assertTrue(Files.exists(dir.resolve("unrelated.txt")));
+    }
+
+    /** Each of {@code m}'s files as it is on disk now, or null where one is gone. */
+    private static Map<String, String> onDisk(Path dir, H2Maintenance.Manifest m) throws Exception {
+        var found = new HashMap<String, String>();
+        for (var f : m.files()) {
+            var path = dir.resolve(f.name());
+            found.put(f.name(), Files.exists(path) ? H2Maintenance.sha256(path) : null);
+        }
+        return found;
+    }
+
+    private static Map<String, String> recorded(H2Maintenance.Manifest m) {
+        return m.files().stream().collect(Collectors.toUnmodifiableMap(H2Maintenance.FileEntry::name, H2Maintenance.FileEntry::sha256));
+    }
+
+    @Test
+    void twoSuccessfulRepairsAreEachCleanedUpNewestFirst() throws Exception {
+        var dir = Files.createDirectories(tmp.resolve("d"));
+        buildDatabase(dir, 20);
+        Files.writeString(dir.resolve(H2Maintenance.TRACE_FILE), "the first damage\n");
+        var first = H2Maintenance.repair(dir, "20260909T140000Z");
+        assertTrue(first.ok(), first.summary());
+        addNote(dir, 901);
+        var second = H2Maintenance.repair(dir, "20260909T150000Z");
+        assertTrue(second.ok(), second.summary());
+
+        for (var expected : List.of(second, first)) {
+            var latest = H2Maintenance.latestManifest(dir);
+            assertEquals(expected.stamp(), latest.stamp());
+            var done = H2Maintenance.clean(dir, latest, false);
+            assertEquals("", done.reason());
+            assertTrue(done.ok());
+            assertEquals(expected.files(), done.deleted());
+        }
+        assertEquals(List.of(H2Maintenance.DATA_FILE), names(dir), "no file of either repair is left");
+        assertEquals(21, count(dir, "note"));
+    }
+
+    @Test
+    void cleaningASuccessfulRepairLeavesAnEarlierIncompleteOneWhole() throws Exception {
+        var dir = Files.createDirectories(tmp.resolve("d"));
+        buildDatabase(dir, 20);
+        var incomplete = H2Maintenance.repair(dir, "20260909T140000Z",
+                new H2Maintenance.Reference(Map.of("PUBLIC.NOTE", 21L, "PUBLIC.PROMPT", 3L), null));
+        assertFalse(incomplete.ok(), "one row short");
+        var successful = H2Maintenance.repair(dir, "20260909T150000Z");
+        assertTrue(successful.ok(), successful.summary());
+
+        assertTrue(H2Maintenance.clean(dir, successful, false).ok());
+
+        assertEquals(recorded(incomplete), onDisk(dir, incomplete), "they can hold the only copy of the missing row");
+        assertEquals(List.of("jclaw.h2.sql.20260909T140000Z", "jclaw.mv.db", "jclaw.mv.db.damaged-20260909T140000Z",
+                "jclaw.mv.txt.20260909T140000Z", "repair-20260909T140000Z.json"), names(dir));
+        var refused = H2Maintenance.clean(dir, H2Maintenance.latestManifest(dir), false);
+        assertEquals("the repair on 20260909T140000Z did not recover everything (" + incomplete.summary()
+                + "); the damaged file is kept for another attempt", refused.reason());
+    }
+
+    @Test
+    void aRepairRefusesToReplaceFilesAlreadyKeptUnderItsStamp() throws Exception {
+        var dir = Files.createDirectories(tmp.resolve("d"));
+        buildDatabase(dir, 5);
+        var first = H2Maintenance.repair(dir, "20260909T140000Z");
+        var live = H2Maintenance.sha256(dataFile(dir));
+
+        var refused = assertThrows(IOException.class, () -> H2Maintenance.repair(dir, "20260909T140000Z"));
+
+        assertEquals("jclaw.h2.sql.20260909T140000Z is already there; nothing was moved", refused.getMessage());
+        assertEquals(recorded(first), onDisk(dir, first));
+        assertEquals(live, H2Maintenance.sha256(dataFile(dir)));
+    }
+
+    /** Rewrite {@code m} as a repair up to 1.2.5 left it: Recover's files under their own names, listed when {@code listed}. */
+    private static H2Maintenance.Manifest asAnEarlierReleaseLeftIt(Path dir, H2Maintenance.Manifest m, boolean listed) throws Exception {
+        var files = new ArrayList<H2Maintenance.FileEntry>();
+        for (var f : m.files()) {
+            var fixed = f.name().replace("." + m.stamp(), "");
+            if (!fixed.equals(f.name())) {
+                Files.move(dir.resolve(f.name()), dir.resolve(fixed), StandardCopyOption.REPLACE_EXISTING);
+                if (listed) files.add(new H2Maintenance.FileEntry(fixed, f.bytes(), f.sha256()));
+            } else {
+                files.add(f);
+            }
+        }
+        var earlier = new H2Maintenance.Manifest(m.stamp(), m.ok(), m.summary(), m.damagedFile(), m.damagedTrace(), files, m.tables(),
+                m.referenceAvailable(), m.referenceError(), m.unrecoveredRows(), m.scriptErrors(), m.failures(), m.restoredBytes());
+        Files.writeString(dir.resolve("repair-" + m.stamp() + ".json"), new Gson().toJson(earlier));
+        return earlier;
+    }
+
+    @Test
+    void aRepairKeepsTheFilesAnEarlierReleasesRepairLeftUnderRecoversOwnNames() throws Exception {
+        var dir = Files.createDirectories(tmp.resolve("d"));
+        buildDatabase(dir, 5);
+        var earlier = asAnEarlierReleaseLeftIt(dir, H2Maintenance.repair(dir, "20260909T140000Z"), true);
+        assertEquals(List.of("jclaw.mv.db.damaged-20260909T140000Z", "jclaw.h2.sql", "jclaw.mv.txt"),
+                earlier.files().stream().map(H2Maintenance.FileEntry::name).toList());
+        addNote(dir, 901);
+
+        var now = H2Maintenance.repair(dir, "20260909T150000Z");
+
+        assertEquals(recorded(earlier), onDisk(dir, earlier));
+        assertEquals(recorded(now), onDisk(dir, now));
+        assertTrue(H2Maintenance.clean(dir, H2Maintenance.latestManifest(dir), false).ok());
+        assertTrue(H2Maintenance.clean(dir, H2Maintenance.latestManifest(dir), false).ok());
+        assertEquals(List.of(H2Maintenance.DATA_FILE), names(dir));
+    }
+
+    @Test
+    void aRepairAfterOneCutShortPutsTheEarlierFilesBack() throws Exception {
+        var dir = Files.createDirectories(tmp.resolve("d"));
+        buildDatabase(dir, 5);
+        var earlier = asAnEarlierReleaseLeftIt(dir, H2Maintenance.repair(dir, "20260909T140000Z"), true);
+        // Killed while Recover ran: the earlier files are still out of its way, and its own are half written.
+        for (var name : List.of("jclaw.h2.sql", "jclaw.mv.txt")) {
+            Files.move(dir.resolve(name), dir.resolve(name + ".held"));
+            Files.writeString(dir.resolve(name), "half a dump");
+        }
+
+        H2Maintenance.repair(dir, "20260909T150000Z");
+
+        assertEquals(recorded(earlier), onDisk(dir, earlier));
+        assertFalse(names(dir).stream().anyMatch(n -> n.endsWith(".held")), names(dir).toString());
+    }
+
+    @Test
+    void twoRepairsOfAnEarlierReleaseAreBothCleanedUpThoughTheSecondWroteOverTheFirst() throws Exception {
+        var dir = Files.createDirectories(tmp.resolve("d"));
+        buildDatabase(dir, 5);
+        var first = asAnEarlierReleaseLeftIt(dir, H2Maintenance.repair(dir, "20260909T140000Z"), true);
+        addNote(dir, 901);
+        Files.move(dir.resolve("jclaw.h2.sql"), tmp.resolve("first.sql"));
+        Files.move(dir.resolve("jclaw.mv.txt"), tmp.resolve("first.txt"));
+        var second = asAnEarlierReleaseLeftIt(dir, H2Maintenance.repair(dir, "20260909T150000Z"), false);
+        assertEquals(List.of("jclaw.mv.db.damaged-20260909T150000Z"), second.files().stream().map(H2Maintenance.FileEntry::name).toList());
+        assertNotEquals(recorded(first), onDisk(dir, first), "the first manifest's checksums no longer match");
+
+        var newest = H2Maintenance.clean(dir, H2Maintenance.latestManifest(dir), false);
+        assertEquals(List.of("jclaw.mv.db.damaged-20260909T150000Z", "jclaw.h2.sql", "jclaw.mv.txt"),
+                newest.deleted().stream().map(H2Maintenance.FileEntry::name).toList());
+        var oldest = H2Maintenance.clean(dir, H2Maintenance.latestManifest(dir), false);
+
+        assertEquals("", oldest.reason());
+        assertEquals(List.of(H2Maintenance.DATA_FILE), names(dir));
     }
 
     @Test
@@ -737,6 +1003,15 @@ class H2MaintenanceTest extends UnitTest {
                 List.of(new H2Maintenance.FileEntry("../escape", 1, "00")),
                 List.of(), true, null, 0, 0, List.of(), 0);
         assertFalse(H2Maintenance.clean(dir, traversal, false).ok());
+        for (var name : List.of("jclaw.mv.db.pre-restore", "memory-graph.pre-restore", PRE_RESTORE_DB, PRE_RESTORE_GRAPH,
+                "jclaw.trace.db.pre-restore-" + RESTORED_AT)) {
+            var kept = Files.writeString(dir.resolve(name), "kept by a restore");
+            var naming = new H2Maintenance.Manifest("s", true, "", "x", null,
+                    List.of(new H2Maintenance.FileEntry(name, Files.size(kept), H2Maintenance.sha256(kept))),
+                    List.of(), true, null, 0, 0, List.of(), 0);
+            assertEquals("refusing to delete " + name, H2Maintenance.clean(dir, naming, false).reason());
+            assertTrue(Files.exists(kept), name);
+        }
     }
 
     // ---- the command line jclaw.sh drives ----
@@ -771,6 +1046,17 @@ class H2MaintenanceTest extends UnitTest {
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("repair remnants: none"));
 
         assertEquals(1, H2Maintenance.run(new String[]{"restore"}, print), "a missing argument is a usage error");
+        var before = names(dir);
+        assertEquals(1, H2Maintenance.run(new String[]{"restore", dir.toString(), zip.toString()}, print), "so is a missing stamp");
+        assertEquals(before, names(dir));
+
+        Files.writeString(dir.resolve("jclaw.mv.db.pre-restore"), "x".repeat(1000));
+        Files.writeString(Files.createDirectories(dir.resolve("memory-graph.pre-restore/4")).resolve("term.jsonl"), "x".repeat(24));
+        Files.writeString(dir.resolve("jclaw.trace.db.pre-restore-" + RESTORED_AT), "x".repeat(1024));
+        out.reset();
+        assertEquals(0, H2Maintenance.run(new String[]{"status", dir.toString()}, print));
+        assertEquals("pre-restore copies: 2.0 KB (kept until the next backup)",
+                out.toString(StandardCharsets.UTF_8).lines().filter(l -> l.contains("pre-restore")).collect(Collectors.joining("\n")));
     }
 
     // ---- compaction of the old credential copies (JCLAW-1455) ----

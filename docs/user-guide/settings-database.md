@@ -1,6 +1,6 @@
 # Settings: Database & Maintenance
 
-Your conversations, agents, tasks, memories and settings are in one database file, `data/jclaw.mv.db` in the JClaw folder. Use this page to protect that file, to get your data back, and to keep JClaw up to date.
+Your conversations, agents, tasks, memories and settings are in one database file, `data/jclaw.mv.db` in the JClaw folder.
 
 | What happened | Go to |
 |---|---|
@@ -12,7 +12,7 @@ Your conversations, agents, tasks, memories and settings are in one database fil
 
 ## Backups
 
-JClaw makes no automatic backups until you choose a time. To set a daily backup, open **Database**, choose a time under **Schedule**, and press **Save**.
+JClaw makes no automatic backups until you set a daily time: open **Database**, choose it under **Schedule**, and press **Save**.
 
 - **Back up now** makes one at once. JClaw keeps running.
 - **keep 7** is how many of its own backups JClaw keeps. After each new one it deletes the oldest. Click it to change the number.
@@ -54,11 +54,13 @@ JClaw checks the backup first. If the check or the restore fails, your current d
 
 ### Undo a restore {#undo-restore}
 
-Restore the backup from step 2. If you did not make one, the old database is still in `data/`. JClaw deletes it at the next successful backup, and a scheduled one counts.
+Restore the backup from step 2. If you did not make one, the old database stays in `data/` until the next successful backup. A scheduled one counts.
+
+Each restore keeps its own copy, named with its time in UTC. The newest undoes your last restore. The oldest is from before the first one. A copy without a time is older still.
 
 1. Run `jclaw stop` in a terminal.
 2. In `data/`, move `jclaw.mv.db` and the folder `memory-graph` somewhere else.
-3. Rename `jclaw.mv.db.pre-restore` to `jclaw.mv.db`, and `memory-graph.pre-restore`, if it is there, to `memory-graph`.
+3. Rename `jclaw.mv.db.pre-restore-<time>` to `jclaw.mv.db`, and `memory-graph.pre-restore-<time>`, if it is there, to `memory-graph`. Use the same time for both.
 4. Run `jclaw start`.
 
 ## Check the database's health {#health}
@@ -77,7 +79,7 @@ A **search index** line means that JClaw is rebuilding its search. Until it ends
 
 ## Repair the database {#repair}
 
-A repair saves everything that JClaw can still read. What it cannot read is lost. A restore, in contrast, loses everything after the backup.
+A repair saves everything that JClaw can still read. What it cannot read is lost. A restore loses everything after the backup.
 
 1. Press **Back up now**, if the database still answers.
 2. Press **Repair**. JClaw stops, rebuilds the database and starts again.
@@ -135,7 +137,7 @@ Press **Restart** under **Maintenance**. The confirmation names each chat that i
 
 When JClaw is back, it also tells you in a direct message. It does so on each Telegram, Slack or WhatsApp Web connection that has your account saved.
 
-You can also ask the Main Agent to restart JClaw. [Tool Approvals](/guide#settings-security-tool-approvals) decides whether it may. It tells you which chats are still writing a reply, and then restarts JClaw. Other agents and scheduled tasks cannot.
+You can also ask the Main Agent to restart JClaw. [Tool Approvals](/guide#settings-security-tool-approvals) decides whether it may. It tells you which chats are still writing a reply, then restarts JClaw. Other agents and scheduled tasks cannot.
 
 In a container, JClaw starts again only if the container has a restart policy. JClaw's Docker Compose file sets one.
 
@@ -168,7 +170,7 @@ JClaw runs on Java. What you must do depends on who installed it:
 | **Installed by you** | JClaw tells you about a new patch, and you install it. Or press **Switch to Zulu** or **Switch to Temurin**, and JClaw keeps a Java of its own up to date. |
 | **In a container** | It comes with a newer JClaw image. |
 
-JClaw never restarts on its own for this. Press **Restart now** when it suits you, or **Cancel** to drop the download. Zulu and Temurin are builds of the same Java, and JClaw runs the same on both.
+JClaw never restarts on its own for this. Press **Restart now** when it suits you, or **Cancel** to drop the download. JClaw runs the same on Zulu and Temurin.
 
 If a new Java fails its checks, JClaw keeps the one it has. **Last start:** says why.
 

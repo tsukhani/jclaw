@@ -150,7 +150,7 @@ const sizeLine = computed(() => {
   if (!s) return ''
   const parts: string[] = []
   if (s.traceFileBytes > 0) parts.push(`trace ${formatSize(s.traceFileBytes)}`)
-  if (s.preRestoreBytes > 0) parts.push(`pre-restore copy ${formatSize(s.preRestoreBytes)}`)
+  if (s.preRestoreBytes > 0) parts.push(`pre-restore copies ${formatSize(s.preRestoreBytes)}`)
   if (s.intermediateBytes > 0) parts.push(`repair remnants ${formatSize(s.intermediateBytes)}`)
   return parts.length ? `${formatSize(s.dataFileBytes)} + ${parts.join(', ')}` : formatSize(s.dataFileBytes)
 })
@@ -201,7 +201,7 @@ async function restoreBackup(b: BackupInfo) {
   const ok = await confirm({
     title: 'Restore this backup',
     message: `Replace the database with the backup from ${when(b.createdAt)} (${b.id}). Everything written since then is lost. `
-      + 'The current file and graph are kept as jclaw.mv.db.pre-restore and memory-graph.pre-restore until the next backup. '
+      + 'The current file and graph are kept as jclaw.mv.db.pre-restore-<time> and memory-graph.pre-restore-<time> until the next successful backup. '
       + `JClaw restarts; this page reconnects on its own.${await currentInterruptions()}`,
     confirmText: 'Restore',
     variant: 'danger',

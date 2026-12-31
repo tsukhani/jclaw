@@ -20,6 +20,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.zip.ZipEntry;
@@ -45,10 +46,22 @@ class DatabaseServiceTest extends UnitTest {
 
     // ---- the write check after each online backup (JF-311) ----
 
-    /** Point the service at temp directories, with a displaced file a restore would have left, and the copies in order. */
+    /** What two restores set aside, the first by a release up to 1.2.5, which gave its names no stamp: 100 bytes in all. */
+    private static final Map<String, Integer> PRE_RESTORE_COPIES = Map.of(
+            "jclaw.mv.db.pre-restore", 40, "memory-graph.pre-restore/4/term.jsonl", 5,
+            "jclaw.mv.db.pre-restore-20260909T100000Z", 30, "memory-graph.pre-restore-20260909T100000Z/4/term.jsonl", 7,
+            "memory-graph.pre-restore-20260909T100000Z/9/term.jsonl", 8, "jclaw.trace.db.pre-restore-20260909T100000Z", 10);
+
+    /** Point the service at temp directories, with what two restores would have left, and the copies in order. */
     private Path backupsWith(Path... copies) throws Exception {
         var data = Files.createDirectories(tmp.resolve("data"));
-        Files.writeString(data.resolve(H2Maintenance.PRE_RESTORE_FILE), "the file a restore displaced");
+        for (var copy : PRE_RESTORE_COPIES.entrySet()) {
+            var file = data.resolve(copy.getKey());
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, "x".repeat(copy.getValue()));
+        }
+        // An operator who keeps a copy by renaming it keeps it for good.
+        Files.writeString(data.resolve("jclaw.mv.db.pre-restore-mine"), "renamed by hand");
         DatabaseService.dataDirForTest = data;
         DatabaseService.backupsDirForTest = Files.createDirectories(tmp.resolve("backups"));
         var queue = new ArrayDeque<>(List.of(copies));
@@ -63,7 +76,7 @@ class DatabaseServiceTest extends UnitTest {
     }
 
     @Test
-    void aBackupThatPassesItsCheckIsKeptAsItIsAndThePreRestoreCopyGoes() throws Exception {
+    void aBackupThatPassesItsCheckIsKeptAsItIsAndEveryPreRestoreCopyGoes() throws Exception {
         var backups = backupsWith(BackupFixtures.aGoodBackup(Files.createDirectories(tmp.resolve("fx"))));
 
         var info = DatabaseService.backupNow();
@@ -72,7 +85,9 @@ class DatabaseServiceTest extends UnitTest {
         assertEquals("a copy of it kept a test write across a reopen", info.checkDetail());
         assertTrue(info.id().matches("jclaw-\\d{8}T\\d{6}Z\\.zip"), info.id());
         assertEquals(List.of(info.id()), names(backups));
-        assertEquals(List.of(), names(DatabaseService.dataDir()), "the pre-restore copy has served its purpose");
+        assertEquals(List.of("jclaw.mv.db.pre-restore-mine"), names(DatabaseService.dataDir()),
+                "every pre-restore copy has served its purpose");
+        assertEquals(0, DatabaseService.status().preRestoreBytes());
         assertNull(DatabaseService.scheduledCheckProblem(info));
     }
 
@@ -94,7 +109,7 @@ class DatabaseServiceTest extends UnitTest {
     }
 
     @Test
-    void aBackupThatFailsTwiceIsKeptMarkedAndThePreRestoreCopyStays() throws Exception {
+    void aBackupThatFailsTwiceIsKeptMarkedAndEveryPreRestoreCopyStays() throws Exception {
         var torn = BackupFixtures.aCopyTakenWhileWritesLanded(Files.createDirectories(tmp.resolve("fx")));
         var backups = backupsWith(torn, torn);
         H2Maintenance.setWriteCheckForTest(_ -> H2Maintenance.REOPENED_WITHOUT_THE_WRITE);
@@ -107,8 +122,11 @@ class DatabaseServiceTest extends UnitTest {
         var listed = DatabaseService.listBackups().getFirst();
         assertEquals(info.id(), listed.id());
         assertEquals(H2Maintenance.Outcome.FAILED, listed.check(), "the name carries the mark to every later listing");
-        assertEquals(List.of(H2Maintenance.PRE_RESTORE_FILE), names(DatabaseService.dataDir()),
-                "a backup that failed its check does not retire the way back from the last restore");
+        assertEquals(List.of("jclaw.mv.db.pre-restore", "jclaw.mv.db.pre-restore-20260909T100000Z", "jclaw.mv.db.pre-restore-mine",
+                        "jclaw.trace.db.pre-restore-20260909T100000Z", "memory-graph.pre-restore",
+                        "memory-graph.pre-restore-20260909T100000Z"), names(DatabaseService.dataDir()),
+                "a backup that failed its check does not retire the way back from a restore");
+        assertEquals(100, DatabaseService.status().preRestoreBytes());
         assertEquals("the write check, so " + info.id() + " is kept marked: a copy of it reopened at an older version,"
                 + " without the write made to it, on the first copy and again on a second",
                 DatabaseService.scheduledCheckProblem(info));

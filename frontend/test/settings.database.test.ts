@@ -280,7 +280,8 @@ describe('Settings → Database', () => {
     await until(() => dialogText().includes('jclaw-20260908T120000Z.zip'))
     const dialog = document.querySelector('[role="dialog"]')
     expect(dialog?.textContent).toContain('jclaw-20260908T120000Z.zip')
-    expect(dialog?.textContent).toContain('Everything written since then is lost')
+    expect(dialog?.textContent).toContain('Everything written since then is lost. The current file and graph are kept as '
+      + 'jclaw.mv.db.pre-restore-<time> and memory-graph.pre-restore-<time> until the next successful backup.')
     dialogButton('Cancel')!.click()
     await settle()
     expect(posts).toEqual([])
@@ -316,6 +317,14 @@ describe('Settings → Database', () => {
 
     expect(dialogText()).toContain('then shows the per-table result.')
     expect(dialogText()).not.toContain('still writing a reply')
+  })
+
+  it('adds up what restores set aside beside the size of the data file, and says nothing when there is none', async () => {
+    status = healthy({ traceFileBytes: 0, preRestoreBytes: 300 * 1024 * 1024 })
+    expect((await mount()).text()).toContain('183.7 MB + pre-restore copies 300.0 MB')
+    clearNuxtData()
+    status = healthy()
+    expect((await mount()).text()).not.toContain('pre-restore')
   })
 
   it('disables restore and repair with the reason when the install is not managed by jclaw.sh', async () => {

@@ -19,6 +19,7 @@ import utils.DbPoolStats;
 import utils.OwnFolders;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -262,7 +263,7 @@ public final class DatabaseService {
      * Online backup through the request's own connection: H2's {@code BACKUP TO} needs no downtime. Each copy then
      * takes the write check ({@link H2Maintenance#checkKeepsWrites}, JF-311); one that fails is taken again once, and
      * a second failure is kept, renamed to say so, because a restore through JClaw rewrites it whole. Unless the check
-     * failed, the pre-restore copy has served its purpose and goes; the oldest backups beyond the retention count go
+     * failed, every pre-restore copy has served its purpose and goes; the oldest backups beyond the retention count go
      * either way.
      *
      * @throws SQLException when H2 refuses — an in-memory database is not persistent, for one
@@ -286,8 +287,9 @@ public final class DatabaseService {
             }
         }
         if (check.outcome() != H2Maintenance.Outcome.FAILED) {
-            Files.deleteIfExists(dataDir().resolve(H2Maintenance.PRE_RESTORE_FILE));
-            H2Maintenance.deleteTree(dataDir().resolve(H2Maintenance.GRAPH_PRE_RESTORE_DIR));
+            for (var copy : H2Maintenance.preRestoreCopies(dataDir())) {
+                H2Maintenance.deleteTree(copy);
+            }
         }
         prune(dir, retention());
         var line = "Database backed up to " + zip.getFileName() + " (" + H2Maintenance.human(Files.size(zip)) + "); " + detail;
@@ -609,7 +611,7 @@ public final class DatabaseService {
         var flagAtMb = DatabaseSize.flagAtMb();
         return new Status(health.verdict().name(), health.reason(),
                 sizeOf(data.resolve(H2Maintenance.DATA_FILE)), sizeOf(data.resolve(H2Maintenance.TRACE_FILE)),
-                sizeOf(data.resolve(H2Maintenance.PRE_RESTORE_FILE)),
+                preRestoreBytes(data),
                 manifest == null ? 0 : manifest.intermediateBytes(),
                 freeBytes(data), Constants.FULL_VERSION,
                 health.probeMs(), DbPoolStats.snapshot().orElse(null),
@@ -630,6 +632,15 @@ public final class DatabaseService {
         try {
             return Files.isRegularFile(path) ? Files.size(path) : 0;
         } catch (IOException _) {
+            return 0;
+        }
+    }
+
+    private static long preRestoreBytes(Path data) {
+        try {
+            return H2Maintenance.preRestoreBytes(data);
+        } catch (IOException | UncheckedIOException _) {
+            // A backup finishing on another request deletes the copies while they are being added up.
             return 0;
         }
     }
