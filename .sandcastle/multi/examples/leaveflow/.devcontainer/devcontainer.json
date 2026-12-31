@@ -1,0 +1,5 @@
+{
+  "name": "LeaveFlow",
+  // Node and npm, with the Python and compiler that installing better-sqlite3 runs.
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:24-trixie"
+}

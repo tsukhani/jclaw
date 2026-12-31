@@ -169,6 +169,9 @@ importers:
       '@ai-hero/sandcastle':
         specifier: 0.20.0
         version: 0.20.0
+      '@devcontainers/cli':
+        specifier: 0.93.0
+        version: 0.93.0
       tsx:
         specifier: 4.23.16
         version: 4.23.16
@@ -213,6 +216,11 @@ packages:
   '@clack/prompts@1.9.0':
     resolution: {integrity: sha512-tEj8X2No2A1c9NDnZECxiiJ8TP3vmFlN9tLlLeSaMqVW4tUmVG2R4qpv/eP4zymWxnymYLkLcIYVV0VcWj3RCQ==}
     engines: {node: '>= 20.12.0'}
+
+  '@devcontainers/cli@0.93.0':
+    resolution: {integrity: sha512-6oaKr3HakQSU33REqORLQukMPS80HHIYiVnBmrSPZbeUlWQgQkF0vOehL1txiB3I84gv7asJ0Vt3jb8rmmmhsA==}
+    engines: {node: '>=22.12.0'}
+    hasBin: true
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -560,6 +568,8 @@ snapshots:
       fast-string-width: 3.0.2
       fast-wrap-ansi: 0.2.4
       sisteransi: 2.0.1
+
+  '@devcontainers/cli@0.93.0': {}
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true

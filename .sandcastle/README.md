@@ -569,7 +569,45 @@ images made for development often have one that asks for no password.
 
 ### The container
 
-Not built yet (JF-1756).
+A repository's stories run in its own dev container (`multi/image.ts`). The factory builds the `devcontainer.json` its
+settings file names with the format's reference tool (`devcontainer build` from `@devcontainers/cli`, pinned in
+`package.json`), language Features included. On top it puts a layer of its own (`multi/layer.Dockerfile`): git, Claude
+Code and, where the image has no user but root, one called `agent`. `multi/examples/leaveflow/` holds an example.
+
+- **Built from the base branch**, as committed in your checkout. A story that edits these files changes nothing in the
+  container it runs in.
+- **Built again** when something changes there in the `devcontainer.json`'s folder, its Dockerfile or its build context,
+  or when the factory's layer changes. A newer base image or Claude Code waits for that; to have it sooner, remove the
+  image, such as `jclaw-factory-leaveflow-image`.
+- **While it does not build**, no story of that repository starts. The reason is on the board, and the build's output in
+  `image-build.log` in the repository's logs.
+
+**What the factory takes from the file:** `image` or a Dockerfile (`build` with its `dockerfile`, `context`, `target` and
+`args`), `features`, `containerUser`, `remoteUser`, `containerEnv` and `remoteEnv`. It leaves everything else out before
+the tool sees it, and ignores what a Feature asks for beyond its installation:
+- Rights: `privileged`, `mounts`, `runArgs`, `capAdd` and `securityOpt` give a container nothing.
+- Commands: `initializeCommand` would run on your machine. `setup` in the settings file takes the place of
+  `postCreateCommand` and the others.
+- It refuses `dockerComposeFile`, since a story has one container, `build.options`, which could hand your machine's files
+  to the build, and a Dockerfile or context outside the repository or behind a symbolic link.
+
+**The user** is `remoteUser`, or else `containerUser` or the image's own, and never root: in place of root it is the
+image's user with id 1000. An image without `apt-get` must bring git, curl and bash itself.
+
+**A variable** can hold `${containerEnv:NAME}` and `${containerWorkspaceFolder}`. `${localEnv:NAME}` is empty, or the
+default it names: neither a build nor a container gets a variable of your machine's.
+
+**What a build can reach.** It runs commands as root, in Docker, under none of a story container's limits. It has the
+whole internet, the other containers on Docker's default network, and your Mac's ports, those open only to the Mac itself
+included. It has no file of your machine but what the repository has committed, no Docker socket and no credential of the
+factory's. So read a change to these files like a script you are about to run, and name them in `sensitivePaths`.
+
+**`setup`** then runs in each new container, in the root of the worktree and as that user. A story whose setup fails, or
+runs past `commandMinutes`, does not start, and the error ends with the last 40 lines of its output.
+
+`pnpm exec tsx multi/image-check.ts` builds an image with Docker from a file that asks for rights, and checks that
+`initializeCommand` does not run, what the container gets, and `setup`. It takes about two minutes and no model call. Run
+it before merging a new version of `@devcontainers/cli`.
 
 ### The gate
 

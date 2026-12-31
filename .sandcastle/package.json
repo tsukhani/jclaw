@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@ai-hero/sandcastle": "0.20.0",
+    "@devcontainers/cli": "0.93.0",
     "tsx": "4.23.16",
     "zod": "4.6.7"
   },
