@@ -24,6 +24,7 @@ import services.CredentialMask;
 import services.EventLogger;
 import services.Tx;
 import utils.AppClock;
+import utils.BoundedImage;
 
 import javax.imageio.ImageIO;
 
@@ -176,8 +177,8 @@ class ToolImagesTest extends UnitTest {
 
     @Test
     void anImageIsReadEveryOtherPixelOnlyFromFourTimesTheEdgeSoTwiceTheEdgeIsLeft() throws IOException {
-        assertEquals(List.of(2, 1, 1), List.of(ToolImages.subsampling(6272), ToolImages.subsampling(6271),
-                ToolImages.subsampling(1568)));
+        assertEquals(List.of(2, 1, 1), List.of(BoundedImage.subsampling(6272, ToolImages.MAX_EDGE),
+                BoundedImage.subsampling(6271, ToolImages.MAX_EDGE), BoundedImage.subsampling(1568, ToolImages.MAX_EDGE)));
 
         var subsampled = ToolImages.encode(png(6272, 100), "wide.png");
         var whole = ToolImages.encode(png(6271, 100), "wider.png");

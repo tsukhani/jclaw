@@ -17,15 +17,12 @@ import services.Tx;
 import services.caption.CaptionRouter;
 import services.printing.PrintFormatNegotiator;
 import utils.AppClock;
+import utils.BoundedImage;
 import utils.WorkspacePathGuard;
 
 import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 
-import java.awt.Color;
-import java.awt.Rectangle;
-import java.awt.RenderingHints;
-import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -102,8 +99,6 @@ public final class ToolImages {
      * whichever is deleted first. One saved in a turn with neither, as an eval capture's, is kept.
      */
     public static final String FOLDER = "tool-images";
-    /** An image whose part to be shown is larger is refused unread: decoding one takes seconds even subsampled. */
-    private static final long MAX_SOURCE_PIXELS = 100_000_000L;
     /** The longest start of a saved image's name, the MCP server's and tool's names made safe. */
     public static final int MAX_STEM_CHARS = 80;
     private static final Pattern UNSAFE_NAME = Pattern.compile("[^A-Za-z0-9._-]+");
@@ -266,7 +261,7 @@ public final class ToolImages {
      */
     public static Received saved(String file, byte[] bytes) {
         try {
-            return new Received(List.of(fileLine(file)), List.of(read(bytes).toImage(file)));
+            return new Received(List.of(fileLine(file)), List.of(encode(bytes, file)));
         } catch (IOException | RuntimeException e) {
             // A runtime failure past the decoder would otherwise escape a tool that catches only its own exceptions.
             var reason = e instanceof IOException ? e.getMessage() : "its data is not a readable image";
@@ -649,7 +644,10 @@ public final class ToolImages {
      * brought to at most {@link #MAX_EDGE}, as a JPEG.
      */
     public static ToolImage encode(byte[] bytes, String file) throws IOException {
-        return read(bytes).toImage(file);
+        var read = BoundedImage.topOnWhite(bytes, MAX_EDGE);
+        var image = read.image();
+        return new ToolImage(file, PrintFormatNegotiator.toJpeg(image), image.getWidth(), image.getHeight(),
+                read.width(), read.height(), read.shownHeight());
     }
 
     private static Received unreadable(@Nullable String reason) {
@@ -684,115 +682,6 @@ public final class ToolImages {
         } catch (IOException | RuntimeException _) {
             return null;
         }
-    }
-
-    /**
-     * How many source pixels a read keeps one of, each way, for an image whose long edge is {@code longEdge}. Never so
-     * many that less than twice {@link #MAX_EDGE} is left: keeping every Nth pixel drops whole strokes of small text,
-     * while the scale that follows averages every pixel when it halves, leaving only its last step, of at most 2x, to
-     * read each output pixel's nearest four.
-     */
-    public static int subsampling(int longEdge) {
-        return Math.max(1, longEdge / (2 * MAX_EDGE));
-    }
-
-    /**
-     * A decoded image, of the tool's whole image or of its top {@code shownHeight} rows, subsampled on read when it is
-     * far larger than {@link #MAX_EDGE}, and its size as the tool sent it.
-     */
-    private record Decoded(BufferedImage image, int width, int height, int shownHeight) {
-
-        ToolImage toImage(String file) throws IOException {
-            var longEdge = Math.max(width, shownHeight);
-            var scale = longEdge > MAX_EDGE ? MAX_EDGE / (double) longEdge : 1;
-            var w = Math.max(1, (int) Math.round(width * scale));
-            var h = Math.max(1, (int) Math.round(shownHeight * scale));
-            return new ToolImage(file, PrintFormatNegotiator.toJpeg(scaledOnWhite(image, w, h)), w, h, width, height,
-                    shownHeight);
-        }
-
-        /**
-         * {@code source} stretched to exactly {@code width} x {@code height} on white, which also flattens a
-         * transparent PNG for the JPEG. One bilinear draw reads only the four source pixels nearest each output pixel,
-         * so a step of more than 2x skips thin strokes: the image is halved first, each halving from an even span so it
-         * averages every 2x2 block, until at most twice the target is left.
-         */
-        private static BufferedImage scaledOnWhite(BufferedImage source, int width, int height) {
-            var image = source;
-            while (image.getWidth() > 2 * width || image.getHeight() > 2 * height) {
-                var halfWidth = Math.max(width, image.getWidth() / 2);
-                var halfHeight = Math.max(height, image.getHeight() / 2);
-                var even = image.getSubimage(0, 0, Math.min(image.getWidth(), 2 * halfWidth),
-                        Math.min(image.getHeight(), 2 * halfHeight));
-                image = drawnOnWhite(even, halfWidth, halfHeight);
-            }
-            return drawnOnWhite(image, width, height);
-        }
-
-        private static BufferedImage drawnOnWhite(BufferedImage source, int width, int height) {
-            var canvas = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-            var g = canvas.createGraphics();
-            try {
-                g.setColor(Color.WHITE);
-                g.fillRect(0, 0, width, height);
-                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                g.drawImage(source, 0, 0, width, height, null);
-            } finally {
-                g.dispose();
-            }
-            return canvas;
-        }
-    }
-
-    /**
-     * {@code bytes} decoded, an image more than twice as tall as wide cut to its top, twice as tall as wide: a full-page
-     * screenshot scaled whole by its long edge reaches the model as a strip too narrow to read (JF-828, operator's
-     * decision of 2026-12-08). Wide images are never cut, as computer use acts on the whole screen.
-     */
-    private static Decoded read(byte[] bytes) throws IOException {
-        try (var in = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
-            var readers = ImageIO.getImageReaders(in);
-            if (!readers.hasNext()) {
-                throw new IOException("it is not in a format JClaw reads (JPEG, PNG, GIF, BMP, TIFF or WebP)");
-            }
-            var reader = readers.next();
-            try {
-                reader.setInput(in, true, true);
-                int width;
-                int height;
-                try {
-                    width = reader.getWidth(0);
-                    height = reader.getHeight(0);
-                } catch (IOException | RuntimeException e) {
-                    throw notReadable(e);
-                }
-                var shownHeight = (int) Math.min(height, 2L * width);
-                // The whole image counts, even when only its top is shown: an interlaced PNG's passes and a
-                // progressive JPEG's scans span every row, so a crop bounds no decode of a small file claiming a
-                // huge size.
-                if (width <= 0 || height <= 0 || (long) width * height > MAX_SOURCE_PIXELS) {
-                    throw new IOException("its size, %dx%d pixels, is out of range".formatted(width, height));
-                }
-                var param = reader.getDefaultReadParam();
-                if (shownHeight < height) param.setSourceRegion(new Rectangle(0, 0, width, shownHeight));
-                var step = subsampling(Math.max(width, shownHeight));
-                if (step > 1) param.setSourceSubsampling(step, step, 0, 0);
-                BufferedImage image;
-                try {
-                    image = reader.read(0, param);
-                } catch (IOException | RuntimeException e) {
-                    throw notReadable(e);
-                }
-                return new Decoded(image, width, height, shownHeight);
-            } finally {
-                reader.dispose();
-            }
-        }
-    }
-
-    /** A corrupt stream fails inside a decoder with its own wording, checked or not; the model gets one reason. */
-    private static IOException notReadable(Exception cause) {
-        return new IOException("its data is not a readable image", cause);
     }
 
     // --- the turn's store ---
