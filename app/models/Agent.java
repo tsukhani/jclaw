@@ -12,6 +12,7 @@ import org.hibernate.annotations.CacheConcurrencyStrategy;
 import org.hibernate.annotations.ColumnDefault;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
+import play.db.jpa.JPA;
 
 import java.util.List;
 
@@ -260,6 +261,12 @@ public class Agent extends TimestampedModel {
         return Agent.find("name", name).first();
     }
 
+    /** The names, in letter case as stored, that are {@code name} in any letter case: more than one on an older install. */
+    public static List<String> namesInAnyCase(String name) {
+        return JPA.em().createQuery("select a.name from Agent a where lower(a.name) = lower(:name) order by a.id", String.class)
+                .setParameter("name", name).getResultList();
+    }
+
     public boolean isMain() {
         return MAIN_AGENT_NAME.equalsIgnoreCase(name);
     }
@@ -273,7 +280,7 @@ public class Agent extends TimestampedModel {
      * model that guesses a real tool name would otherwise run it.
      *
      * <p>Unlike the loadtest agents this is deliberately NOT in
-     * {@code ApiAgentsController.isReservedName}: reserved rows are hidden from
+     * {@code AgentNames.isReserved}: reserved rows are hidden from
      * every user-facing API, and calibrating this one in the agent editor is the
      * entire point. It is a conventional name with a safe default, not a hidden
      * internal row.

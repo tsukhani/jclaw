@@ -21,7 +21,6 @@ import play.mvc.Http;
 import play.mvc.With;
 import services.AgentService;
 import services.ConfigService;
-import services.LoadTestRunner;
 import services.PersonaFileApprovals;
 import services.WorkspaceFiles;
 import services.compression.TextCompressor;
@@ -47,7 +46,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static controllers.AgentAccess.Level.OPEN;
@@ -94,46 +92,8 @@ public class ApiAgentsController extends Controller {
             KEY_TRANSCRIPTION_ENABLED, KEY_VIDEO_ENABLED, KEY_VIDEO_INTERPRETATION_ENABLED);
 
     /**
-     * Slug regex enforced on every {@code name} received from the public
-     * API (JCLAW-115). Must begin with an alphanumeric character or
-     * underscore (existing reserved-pattern rows like {@code __loadtest__}
-     * qualify) and use only alphanumerics, hyphens, or underscores
-     * thereafter. Max length 64 chars. Deliberately excludes path
-     * separators, dot segments, whitespace, and absolute-path leading
-     * slashes — names flow through {@code AgentService.workspacePath}
-     * which does a {@code Path.resolve} that would otherwise happily
-     * escape the workspace root.
-     */
-    private static final Pattern AGENT_NAME_RE =
-            Pattern.compile("^\\w[\\w-]{0,63}$");
-
-    /**
-     * Reject any name that fails the slug regex with 400. Called from
-     * {@code create} and {@code update} before we touch the service layer.
-     * Returning {@code badRequest()} halts the controller action — the
-     * {@code notFound}-style flow Play uses.
-     */
-    private static void validateAgentName(String name) {
-        if (name == null || !AGENT_NAME_RE.matcher(name).matches()) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Agent name must match " + AGENT_NAME_RE.pattern()
-                    + " (letters, digits, hyphen, underscore; 1-64 chars; starts with alphanumeric)");
-        }
-    }
-
-    /**
-     * Reserved agent names that no user-facing API surface can create, read,
-     * update, or delete. Internal harnesses write these rows via JPA directly
-     * and are unaffected. Case-insensitive match — spelling variations like
-     * {@code __LoadTest__} are also rejected.
-     */
-    private static boolean isReservedName(String name) {
-        return (LoadTestRunner.LOADTEST_AGENT_NAME.equalsIgnoreCase(name)
-                || LoadTestRunner.LOADTEST_TOOLS_AGENT_NAME.equalsIgnoreCase(name));
-    }
-
-    /**
      * Names hidden from the user-facing agent list. A superset of
-     * {@link #isReservedName}: the eval agent is harness infrastructure and has no
+     * {@link AgentNames#isReserved}: the eval agent is harness infrastructure and has no
      * business in the chat page's Agent selector, but it is deliberately NOT
      * reserved.
      *
@@ -145,14 +105,14 @@ public class ApiAgentsController extends Controller {
      * from a dropdown must not take that away.
      */
     private static boolean isHiddenFromList(String name) {
-        return isReservedName(name)
+        return AgentNames.isReserved(name)
                 || Agent.EVALTEST_AGENT_NAME.equalsIgnoreCase(name);
     }
 
     @SuppressWarnings("java:S2259")
     private static Agent requireAgent(Long id) {
         var agent = AgentService.findById(id);
-        if (agent == null || isReservedName(agent.name)) {
+        if (agent == null || AgentNames.isReserved(agent.name)) {
             notFound();
             throw ApiResponses.unreachable();
         }
@@ -401,22 +361,7 @@ public class ApiAgentsController extends Controller {
         }
 
         var name = requireString(body, "name");
-        validateAgentName(name);
-        if (Agent.MAIN_AGENT_NAME.equalsIgnoreCase(name)) {
-            ApiResponses.error(409, ApiResponses.CONFLICT, "The agent name 'main' is reserved for the built-in agent");
-        }
-        if (isReservedName(name)) {
-            ApiResponses.error(409, ApiResponses.CONFLICT, "The agent name '%s' is reserved for internal use"
-                    .formatted(name));
-        }
-        // Agent.name carries a unique constraint at the DB level. Without this
-        // pre-check the duplicate surfaces only at JPA flush time as an
-        // unhandled JdbcSQLIntegrityConstraintViolationException → HTTP 500,
-        // which the operator sees as an opaque error toast. 409 with the
-        // taken name makes the conflict actionable.
-        if (Agent.findByName(name) != null) {
-            ApiResponses.error(409, ApiResponses.CONFLICT, "An agent named '" + name + "' already exists");
-        }
+        AgentNames.validate(name, null);
         var modelProvider = requireString(body, KEY_MODEL_PROVIDER);
         var modelId = requireString(body, KEY_MODEL_ID);
         var thinkingMode = readOptionalString(body, KEY_THINKING_MODE);
@@ -495,24 +440,36 @@ public class ApiAgentsController extends Controller {
      * other is a 400, and a concrete pair must be a model registered on that provider.
      */
     private static ModelPair compactionModelAfter(Agent agent, JsonObject body) {
-        if (!body.has(KEY_COMPACTION_PROVIDER) && !body.has(KEY_COMPACTION_MODEL)) {
-            return new ModelPair(agent.compactionProvider, agent.compactionModel);
-        }
-        var provider = body.has(KEY_COMPACTION_PROVIDER)
-                ? readOptionalString(body, KEY_COMPACTION_PROVIDER) : agent.compactionProvider;
-        var modelId = body.has(KEY_COMPACTION_MODEL)
-                ? readOptionalString(body, KEY_COMPACTION_MODEL) : agent.compactionModel;
-        if (provider == null && modelId == null) {
-            return new ModelPair(null, null);
-        }
-        if (provider == null || modelId == null) {
+        var stored = new ModelPair(agent.compactionProvider, agent.compactionModel);
+        if (!body.has(KEY_COMPACTION_PROVIDER) && !body.has(KEY_COMPACTION_MODEL)) return stored;
+        var pair = pairIn(body, KEY_COMPACTION_PROVIDER, KEY_COMPACTION_MODEL, stored);
+        if (pair.provider() == null || pair.modelId() == null) return pair;
+        if (!AgentService.isProviderConfigured(pair.provider(), pair.modelId())) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
-                    "'compactionProvider' and 'compactionModel' go together: set both or neither");
+                    "Model '%s' is not registered on provider '%s'".formatted(pair.modelId(), pair.provider()));
             throw ApiResponses.unreachable();
         }
-        if (!AgentService.isProviderConfigured(provider, modelId)) {
+        return pair;
+    }
+
+    /**
+     * The auto-capture pair {@code body} leaves the agent with, under the partial-PUT convention, checked and not yet
+     * applied. Both null or blank means the agent's own model again; one without the other is a 400, since memory would be
+     * extracted with the agent's model on another provider, and without the agent's fallback.
+     */
+    private static ModelPair autocaptureModelAfter(Agent agent, JsonObject body) {
+        var stored = new ModelPair(agent.memoryAutocaptureProvider, agent.memoryAutocaptureModel);
+        if (!body.has(KEY_MEMORY_AUTOCAPTURE_PROVIDER) && !body.has(KEY_MEMORY_AUTOCAPTURE_MODEL)) return stored;
+        return pairIn(body, KEY_MEMORY_AUTOCAPTURE_PROVIDER, KEY_MEMORY_AUTOCAPTURE_MODEL, stored);
+    }
+
+    /** {@code stored} with the halves {@code body} names put in, refused with a 400 where that leaves one half set. */
+    private static ModelPair pairIn(JsonObject body, String providerKey, String modelKey, ModelPair stored) {
+        var provider = body.has(providerKey) ? readOptionalString(body, providerKey) : stored.provider();
+        var modelId = body.has(modelKey) ? readOptionalString(body, modelKey) : stored.modelId();
+        if ((provider == null) != (modelId == null)) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
-                    "Model '%s' is not registered on provider '%s'".formatted(modelId, provider));
+                    "'%s' and '%s' go together: set both or neither".formatted(providerKey, modelKey));
             throw ApiResponses.unreachable();
         }
         return new ModelPair(provider, modelId);
@@ -578,7 +535,7 @@ public class ApiAgentsController extends Controller {
         requireOperatorForTypeChange(agent, serviceAgent);
 
         var name = optStringOr(body, "name", agent.name);
-        validateRenameRules(agent, name);
+        AgentNames.validate(name, agent);
 
         var modelProvider = optStringOr(body, KEY_MODEL_PROVIDER, agent.modelProvider);
         var modelId = optStringOr(body, KEY_MODEL_ID, agent.modelId);
@@ -606,6 +563,7 @@ public class ApiAgentsController extends Controller {
                 : agent.description;
 
         var compaction = compactionModelAfter(agent, body);
+        var autocapture = autocaptureModelAfter(agent, body);
         var fallback = fallbackAfter(agent, body, modelProvider);
 
         var choicesBefore = ModelChoiceLog.of(agent);
@@ -615,7 +573,10 @@ public class ApiAgentsController extends Controller {
         // unchanged (partial-PUT convention, same as the compression fields).
         if (acpAllowed != null) agent.acpAllowed = acpAllowed;
 
-        applyMemorySettings(agent, body, switches);
+        var autocaptureEnabled = switches.get(KEY_MEMORY_AUTOCAPTURE_ENABLED);
+        if (autocaptureEnabled != null) agent.memoryAutocaptureEnabled = autocaptureEnabled;
+        agent.memoryAutocaptureProvider = autocapture.provider();
+        agent.memoryAutocaptureModel = autocapture.modelId();
         applyMediaSwitches(agent, switches);
         agent.compactionProvider = compaction.provider();
         agent.compactionModel = compaction.modelId();
@@ -711,60 +672,6 @@ public class ApiAgentsController extends Controller {
         if (video != null) agent.videoEnabled = video;
         var interpretation = switches.get(KEY_VIDEO_INTERPRETATION_ENABLED);
         if (interpretation != null) agent.videoInterpretationEnabled = interpretation;
-    }
-
-    /**
-     * JCLAW-534: apply the per-agent memory auto-capture settings present in
-     * {@code body}. Absent keys leave the stored value untouched (partial-PUT).
-     * For the model override an explicit null/blank means "inherit the agent's
-     * default model"; a concrete value is an explicit override. Set directly on
-     * the entity so {@link AgentService#update}'s save() persists them.
-     */
-    private static void applyMemorySettings(Agent agent, JsonObject body, Map<String, Boolean> switches) {
-        var autocapture = switches.get(KEY_MEMORY_AUTOCAPTURE_ENABLED);
-        if (autocapture != null) agent.memoryAutocaptureEnabled = autocapture;
-        if (body.has(KEY_MEMORY_AUTOCAPTURE_PROVIDER)) {
-            agent.memoryAutocaptureProvider = readOptionalString(body, KEY_MEMORY_AUTOCAPTURE_PROVIDER);
-        }
-        if (body.has(KEY_MEMORY_AUTOCAPTURE_MODEL)) {
-            agent.memoryAutocaptureModel = readOptionalString(body, KEY_MEMORY_AUTOCAPTURE_MODEL);
-        }
-    }
-
-    /**
-     * Enforce the full rename ruleset on a proposed {@code name} against the
-     * current {@code agent}: slug format, "main" singleton rules, reserved-name
-     * gate, and unique-name collision. Each rule short-circuits via
-     * {@code error(...)} which throws a Result.
-     */
-    @SuppressWarnings("java:S2259")
-    private static void validateRenameRules(Agent agent, String name) {
-        // JCLAW-115: only validate when the name actually changes. Existing
-        // agents grandfathered in — rejecting their current name on an
-        // unrelated PUT (thinking-mode toggle, etc.) would break workflows.
-        if (!name.equals(agent.name)) validateAgentName(name);
-        // The reserved name "main" is a singleton: no other agent may take the name,
-        // and the main agent may not be renamed away from it.
-        if (!agent.isMain() && Agent.MAIN_AGENT_NAME.equalsIgnoreCase(name)) {
-            ApiResponses.error(409, ApiResponses.CONFLICT, "The agent name 'main' is reserved for the built-in agent");
-        }
-        if (agent.isMain() && !Agent.MAIN_AGENT_NAME.equalsIgnoreCase(name)) {
-            ApiResponses.error(409, ApiResponses.CONFLICT, "The main agent cannot be renamed");
-        }
-        if (isReservedName(name)) {
-            ApiResponses.error(409, ApiResponses.CONFLICT, "The agent name '%s' is reserved for internal use"
-                    .formatted(name));
-        }
-        // Rename collision: another agent already owns this name. Skip the
-        // check when the name is unchanged so a PUT that only updates
-        // unrelated fields (thinking-mode, enabled, ...) doesn't false-
-        // positive on its own row.
-        if (!name.equals(agent.name)) {
-            var conflicting = Agent.findByName(name);
-            if (conflicting != null && !conflicting.id.equals(agent.id)) {
-                ApiResponses.error(409, ApiResponses.CONFLICT, "An agent named '" + name + "' already exists");
-            }
-        }
     }
 
     @SuppressWarnings("java:S2259")

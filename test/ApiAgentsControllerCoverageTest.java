@@ -43,8 +43,7 @@ class ApiAgentsControllerCoverageTest extends FunctionalTest {
 
     @Test
     void createRejectsDuplicateNameWith409() {
-        // First create succeeds; the second collides on the unique name and the
-        // controller pre-checks Agent.findByName to return an actionable 409
+        // The controller checks the name first and returns an actionable 409
         // rather than letting the DB unique-constraint surface as a 500.
         createAgent("dup-name-707");
         var resp = POST("/api/agents", "application/json", """

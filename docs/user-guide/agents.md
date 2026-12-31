@@ -17,7 +17,7 @@ Chat opens on the Main Agent. For most work, one agent is enough. Add a custom a
 
 1. Set up a provider in [LLM Providers](/guide#settings-providers-llm-providers).
 2. Press **New Agent**.
-3. Enter a **Name**. It can hold letters, digits, hyphens and underscores.
+3. Enter a **Name**. It can hold letters, digits, hyphens and underscores. Names that differ only in capital letters count as the same name.
 4. Pick an **Agent type**, a **Default Provider** and a **Default Model**.
 5. Save. Then open the agent from the list to set its tools, skills and files.
 

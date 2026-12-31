@@ -255,7 +255,7 @@ public final class AgentService {
             // Moved last: a failure throws, rolling back the rename + config re-key
             // (same request transaction) rather than leaving a stranded directory.
             if (rootAgent) {
-                WorkspaceFiles.moveWorkspaceDirectory(workspaceSrc, WorkspaceFiles.workspaceEntry(name));
+                WorkspaceFiles.moveWorkspaceDirectory(workspaceSrc, oldName, name);
             }
         }
         return agent;

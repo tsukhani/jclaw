@@ -75,7 +75,8 @@ public final class AgentDeletionCascade {
      * <p>What lives outside the FK graph is cleaned up by an explicit walk over the
      * subtree, since {@code ON DELETE CASCADE} governs only rows in FK-linked tables:
      * <ul>
-     *   <li>the on-disk workspace directory of each agent, once the delete commits; where it is a link, the link alone;</li>
+     *   <li>the on-disk workspace directory of each agent, once the delete commits; where it is a link, the link alone,
+     *       and where another agent works in it too ({@link WorkspaceFiles#letterCaseTwin}), nothing;</li>
      *   <li>{@code agent.{name}.*} config rows (keyed by a string LIKE, not an FK);</li>
      *   <li>Lucene index docs for each agent's memories — an external store the DB
      *       cascade of the memory rows themselves cannot reach, so deletion is
@@ -119,11 +120,13 @@ public final class AgentDeletionCascade {
         // A subagent has no workspace of its own: its root's stays, and so does a link there.
         var ownEntry = agent.parentAgent == null ? WorkspaceFiles.workspaceEntry(agent.name) : null;
         var linked = ownEntry != null && Files.isSymbolicLink(ownEntry);
+        // Another agent works in the same folder, where the disk ignores the letter case their names differ in.
+        var shared = ownEntry != null && !linked && WorkspaceFiles.letterCaseTwin(agent.name, ownEntry) != null;
         // Resolved now, while the rows still lead to each workspace and conversation (JCLAW-1574).
         var workspaces = commandFolders(names);
         // What a link leads to may be where another agent's commands run too. Judged by the folders resolved above and not
         // by linked, which was read before them: the entry may have become a link in between.
-        var ownsWorkspace = ownEntry != null
+        var ownsWorkspace = ownEntry != null && !shared
                 && (workspaces.equals(List.of(ownEntry)) || !anotherWorksIn(workspaces, agent));
         var subtreeIds = subtree.stream().map(a -> a.id).toList();
         var conversationIds = em.createQuery("SELECT c.id FROM Conversation c WHERE c.agent.id IN :ids", Long.class)
@@ -136,8 +139,9 @@ public final class AgentDeletionCascade {
         // Every conversation the delete takes, not only those whose workspace goes below: a hand-off child's images
         // are in its own agent's workspace, which stays. What this agent's own left behind a link stays too.
         ToolImageDeletion.deleteAfterCommit(linked ? handOffIds : deletedConversationIds);
-        // A subagent's attachments are in its root's workspace, a hand-off's in its own agent's: neither goes below.
-        deleteAttachmentsAfterCommit(em, agent.parentAgent == null ? handOffIds : deletedConversationIds);
+        // A subagent's attachments are in its root's workspace, a hand-off's in its own agent's: neither goes below, and
+        // nor does a shared one.
+        deleteAttachmentsAfterCommit(em, agent.parentAgent == null && !shared ? handOffIds : deletedConversationIds);
         // Only a root's workspace is removed below: a subagent's task runs saved theirs in its root's, which stays.
         if (!linked) {
             ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.agent.id IN :ids", q -> q.setParameter("ids", subtreeIds));

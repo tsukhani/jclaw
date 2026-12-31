@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import play.Play;
 import play.db.jpa.JPA;
@@ -35,6 +36,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -281,6 +283,89 @@ class ApiAgentsControllerTest extends FunctionalTest {
         var after2 = getContent(GET("/api/agents/" + id));
         assertTrue(after2.contains("\"memoryAutocaptureModelInherited\":true"), after2);
         assertTrue(after2.contains("\"memoryAutocaptureModel\":\"gpt-4.1\""), after2);
+    }
+
+    @Test
+    void autocaptureProviderWithoutAModelIsRefused() {
+        login();
+        var id = createAgent("jf44-half-provider");
+
+        var refused = PUT("/api/agents/" + id, "application/json",
+                "{\"memoryAutocaptureProvider\": \"x\", \"description\": \"changed\"}");
+
+        assertEquals(HALF_SET_AUTOCAPTURE, refusal(refused));
+        assertEquals(Arrays.asList(null, null, null), storedAutocapture(id));
+    }
+
+    @Test
+    void autocaptureModelWithoutAProviderIsRefused() {
+        login();
+        var id = createAgent("jf44-half-model");
+
+        var refused = PUT("/api/agents/" + id, "application/json",
+                "{\"memoryAutocaptureModel\": \"m\", \"description\": \"changed\"}");
+
+        assertEquals(HALF_SET_AUTOCAPTURE, refusal(refused));
+        assertEquals(Arrays.asList(null, null, null), storedAutocapture(id));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"memoryAutocaptureProvider\": null}", "{\"memoryAutocaptureModel\": \" \"}",
+            "{\"memoryAutocaptureProvider\": \"other\", \"memoryAutocaptureModel\": null}"})
+    void clearingOneHalfOfAStoredAutocapturePairIsRefused(String body) {
+        login();
+        var id = createAgent("jf44-clear-half");
+        assertIsOk(PUT("/api/agents/" + id, "application/json",
+                "{\"memoryAutocaptureProvider\": \"openrouter\", \"memoryAutocaptureModel\": \"cheap-model\"}"));
+
+        assertEquals(HALF_SET_AUTOCAPTURE, refusal(PUT("/api/agents/" + id, "application/json", body)));
+
+        assertEquals(Arrays.asList("openrouter", "cheap-model", null), storedAutocapture(id));
+    }
+
+    /** The other half is stored already, so the agent is left with a pair. */
+    @Test
+    void oneHalfOfAnAutocapturePairIsSavedBesideTheStoredOther() {
+        login();
+        var id = createAgent("jf44-swap-model");
+        assertIsOk(PUT("/api/agents/" + id, "application/json",
+                "{\"memoryAutocaptureProvider\": \"openrouter\", \"memoryAutocaptureModel\": \"cheap-model\"}"));
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"memoryAutocaptureModel\": \"cheaper-model\"}"));
+        assertEquals(Arrays.asList("openrouter", "cheaper-model", null), storedAutocapture(id));
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"description\": \"unrelated\"}"));
+        assertEquals(Arrays.asList("openrouter", "cheaper-model", "unrelated"), storedAutocapture(id));
+    }
+
+    /** A row from before the pair was checked still takes every save that leaves the pair alone, and one that mends it. */
+    @Test
+    void anAgentStoredWithHalfAnAutocapturePairStillSavesItsOtherFields() {
+        login();
+        var id = createAgent("jf44-stored-half");
+        Tx.run(() -> {
+            var agent = Agent.<Agent>findById(Long.valueOf(id));
+            agent.memoryAutocaptureProvider = "openrouter";
+            agent.save();
+        });
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"description\": \"changed\"}"));
+        assertEquals(Arrays.asList("openrouter", null, "changed"), storedAutocapture(id));
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json",
+                "{\"memoryAutocaptureProvider\": null, \"memoryAutocaptureModel\": null}"));
+        assertEquals(Arrays.asList(null, null, "changed"), storedAutocapture(id));
+    }
+
+    private static final String HALF_SET_AUTOCAPTURE = "400 invalid_request 'memoryAutocaptureProvider' and "
+            + "'memoryAutocaptureModel' go together: set both or neither";
+
+    /** The stored provider and model, and the description, which a refused save must leave as well. */
+    private static List<@Nullable String> storedAutocapture(String id) {
+        return Tx.run(() -> {
+            var agent = Agent.<Agent>findById(Long.valueOf(id));
+            return Arrays.asList(agent.memoryAutocaptureProvider, agent.memoryAutocaptureModel, agent.description);
+        });
     }
 
     // =====================
@@ -1239,17 +1324,6 @@ class ApiAgentsControllerTest extends FunctionalTest {
     }
 
     @Test
-    void updateRejectsRenamingMainAgentAway() {
-        login();
-        var mainId = createMainAgent();
-        var body = """
-                {"name": "not-main-anymore"}
-                """;
-        var response = PUT("/api/agents/" + mainId, "application/json", body);
-        assertEquals(409, response.status.intValue());
-    }
-
-    @Test
     void updateRejectsRenamingNonMainAgentToMain() {
         login();
         var id = createAgent("non-main-rename-target");
@@ -1271,6 +1345,81 @@ class ApiAgentsControllerTest extends FunctionalTest {
                 """;
         var response = PUT("/api/agents/" + renamerId, "application/json", body);
         assertEquals(409, response.status.intValue());
+    }
+
+    @Test
+    void creatingAnAgentWhoseNameDiffersOnlyInCaseIsAConflict() throws IOException {
+        login();
+        createAgent("Jf44-Research");
+        var agents = agentNames();
+        var workspaces = workspaceNames();
+
+        var refused = POST("/api/agents", "application/json", """
+                {"name": "jf44-research", "modelProvider": "openrouter", "modelId": "gpt-4.1"}
+                """);
+
+        assertEquals("409 conflict An agent named 'Jf44-Research' already exists", refusal(refused));
+        assertEquals(agents, agentNames());
+        assertEquals(workspaces, workspaceNames());
+    }
+
+    @Test
+    void renamingToAnotherAgentsNameInAnotherCaseIsAConflict() throws IOException {
+        login();
+        createAgent("Jf44-Research");
+        var id = createAgent("jf44-renamer");
+        var agents = agentNames();
+        var workspaces = workspaceNames();
+
+        var refused = PUT("/api/agents/" + id, "application/json", "{\"name\": \"JF44-research\"}");
+
+        assertEquals("409 conflict An agent named 'Jf44-Research' already exists", refusal(refused));
+        assertEquals(agents, agentNames());
+        assertEquals(workspaces, workspaceNames());
+    }
+
+    /** JClaw finds the Main Agent by its exact name, and the next start would make a second one beside it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Main", "MAIN", "not-main-anymore"})
+    void theMainAgentKeepsItsNameInItsLetterCaseToo(String name) {
+        login();
+        var id = createMainAgent();
+
+        var refused = PUT("/api/agents/" + id, "application/json", "{\"name\": \"" + name + "\"}");
+
+        assertEquals("409 conflict The main agent cannot be renamed", refusal(refused));
+        assertEquals(List.of("main"), agentNames());
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"name\": \"main\", \"description\": \"saved\"}"));
+    }
+
+    /** What {@code name} is refused with, whichever of the two routes takes it. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "MAIN | 409 conflict The agent name 'main' is reserved for the built-in agent",
+            "__LoadTest__ | 409 conflict The agent name '__LoadTest__' is reserved for internal use",
+            "__loadtest_TOOLS__ | 409 conflict The agent name '__loadtest_TOOLS__' is reserved for internal use",
+            "a/b | 400 invalid_request Agent name must match ^\\w[\\w-]{0,63}$ (letters, digits, hyphen, underscore; "
+                    + "1-64 chars; starts with alphanumeric)"})
+    void aNameNoAgentMayTakeIsRefusedAlikeOnCreateAndRename(String name, String reason) {
+        login();
+        var id = createAgent("jf44-plain");
+
+        assertEquals(reason, refusal(POST("/api/agents", "application/json", """
+                {"name": "%s", "modelProvider": "openrouter", "modelId": "gpt-4.1"}
+                """.formatted(name))));
+        assertEquals(reason, refusal(PUT("/api/agents/" + id, "application/json", "{\"name\": \"" + name + "\"}")));
+        assertEquals(List.of("jf44-plain"), agentNames());
+    }
+
+    private static List<String> agentNames() {
+        return Tx.run(() -> AgentService.listAll().stream().map(agent -> agent.name).sorted().toList());
+    }
+
+    /** The names on the disk, which a file system that ignores letter case still tells apart in a listing. */
+    private static List<String> workspaceNames() throws IOException {
+        try (var folders = Files.list(AgentService.workspaceRoot())) {
+            return folders.map(folder -> folder.getFileName().toString()).sorted().toList();
+        }
     }
 
     @Test
@@ -1361,7 +1510,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
         // docs/agents/evals.md and './jclaw.sh evals --help' both tell the operator to DELETE
         // __evaltest__ to clear what a sweep created — that is the supported way to
         // remove the scheduled tasks a suite's cases leave behind. Folding this name
-        // into isReservedName would 404 the delete through requireAgent and silently
+        // into AgentNames.isReserved would 404 the delete through requireAgent and silently
         // break that documented cleanup, so this test exists to stop the two
         // predicates being "simplified" back into one.
         login();

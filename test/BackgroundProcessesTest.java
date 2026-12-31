@@ -42,6 +42,8 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
 
     private static final String AGENT = "bg-process-agent";
     private static final String CALLEE = "bg-process-callee";
+    /** {@link #AGENT} in another letter case: the same folder where the disk ignores that. */
+    private static final String TWIN = "BG-process-agent";
 
     /** Every command here ends in a background process that holds fd 3 until it is stopped, so any grace finds it. */
     private static final Duration LEFT_RUNNING_GRACE = Duration.ofMillis(50);
@@ -65,7 +67,8 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         sleepers("sleep 4751", "sleep 4752", "sleep 4753", "sleep 4754", "sleep 4755", "sleep 4756", "sleep 4757",
                 "sleep 4758", "sleep 4759", "sleep 4760", "sleep 4761", "sleep 4762", "sleep 4763", "sleep 4764",
                 "sleep 4765", "sleep 4766", "sleep 4767", "sleep 4768", "sleep 4769", "sleep 4770", "sleep 4775",
-                "sleep 4776", "sleep 4777", "sleep 4778", "sleep 4779", "sleep 4780", "sleep 4781")
+                "sleep 4776", "sleep 4777", "sleep 4778", "sleep 4779", "sleep 4780", "sleep 4781",
+                "sleep 4782", "sleep 4783", "sleep 4784")
                 .forEach(ProcessHandle::destroyForcibly);
         ConfigService.delete(BackgroundProcesses.LIFETIME_KEY);
         ShellSandboxDefaults.reset();
@@ -73,7 +76,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
 
     @AfterAll
     static void cleanup() {
-        for (var name : List.of(AGENT, CALLEE)) {
+        for (var name : List.of(AGENT, CALLEE, TWIN)) {
             var workspace = AgentService.workspaceRoot().resolve(name);
             // A link a test put there goes alone: what it leads to is another folder's to delete.
             if (Files.isSymbolicLink(workspace)) assertDoesNotThrow(() -> Files.delete(workspace));
@@ -386,6 +389,22 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         } finally {
             deleteDir(folder);
         }
+    }
+
+    @Test
+    void deletingAnAgentStopsNothingOfOneWhoseNameDiffersInLetterCaseAlone() {
+        var twin = AgentService.create(TWIN, "openrouter", "gpt-4.1");
+        execIn(conversation(agent, null).id, "sleep 4782 & echo started");
+        execIn(twin, conversation(twin, null).id, "sleep 4783 & echo started");
+        execIn(twin, null, "sleep 4784 & echo started");
+        awaitListed("sleep 4782");
+        for (var command : List.of("sleep 4783", "sleep 4784")) awaitListed(twin, command);
+
+        AgentService.delete(agent);
+
+        awaitGone("sleep 4782");
+        assertEquals(1, sleepers("sleep 4783").size(), "the other agent's conversation's process keeps running");
+        assertEquals(1, sleepers("sleep 4784").size(), "so does its process outside a conversation");
     }
 
     /** The other agent is the one that works behind a link, so this one's folder goes with every command in it. */

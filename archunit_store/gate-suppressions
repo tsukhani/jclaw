@@ -82,7 +82,6 @@ app/controllers/ApiAgentsController.java | java:S2259 | ApiAgentsController.save
 app/controllers/ApiAgentsController.java | java:S2259 | ApiAgentsController.serveWorkspaceFile | 1
 app/controllers/ApiAgentsController.java | java:S2259 | ApiAgentsController.undoPersonaFile | 1
 app/controllers/ApiAgentsController.java | java:S2259 | ApiAgentsController.update | 1
-app/controllers/ApiAgentsController.java | java:S2259 | ApiAgentsController.validateRenameRules | 1
 app/controllers/ApiAttachmentsController.java | java:S2259 | ApiAttachmentsController.deleteAttachment | 1
 app/controllers/ApiAttachmentsController.java | java:S2259 | ApiAttachmentsController.download | 1
 app/controllers/ApiAuthController.java | java:S2259 | ApiAuthController.login | 1

@@ -29,6 +29,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -1429,31 +1430,119 @@ public final class WorkspaceFiles {
      * rather than leaving the entity renamed with a stranded directory, and moves it
      * back when that transaction rolls back later. Freeing
      * the old name also closes the reuse-leak: a new agent taking it later
-     * materializes a fresh, empty workspace via {@link #createWorkspace}.
+     * materializes a fresh, empty workspace via {@link #createWorkspace}. Where a {@link #letterCaseTwin} works in it
+     * too, that agent keeps it, and the renamed one gets a copy. Called once the new name is saved.
      */
-    static void moveWorkspaceDirectory(@Nullable Path src, Path dest) {
+    static void moveWorkspaceDirectory(@Nullable Path src, String oldName, String newName) {
         // No link followed: one that leads nowhere is still the agent's to move, or still in the way.
         if (src == null || !Files.exists(src, LinkOption.NOFOLLOW_LINKS)) return;   // workspace never materialized
-        if (Files.exists(dest, LinkOption.NOFOLLOW_LINKS)) {
+        var dest = workspaceEntry(newName);
+        var respelled = isSameEntry(src, dest);
+        if (!respelled && Files.exists(dest, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalStateException("workspace target already exists: " + dest);
         }
+        var twin = respelled ? null : letterCaseTwin(oldName, src);
         try {
-            moveEntry(src, dest);
+            if (twin != null) {
+                copyForRename(src, dest, twin);
+                return;
+            }
+            // By its name on the disk, dest is still the old one.
+            moveForRename(src, respelled ? src.resolveSibling(newName) : dest);
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to move agent workspace on rename: " + e.getMessage(), e);
         }
+    }
+
+    private static void moveForRename(Path src, Path dest) throws IOException {
+        moveEntry(src, dest);
         Tx.afterCompletion(committed -> {
             if (!Boolean.TRUE.equals(committed)) moveBack(dest, src);
         });
         EventLogger.info(LOG_CATEGORY, "Moved agent workspace %s -> %s".formatted(src.getFileName(), dest.getFileName()));
     }
 
+    private static void copyForRename(Path src, Path dest, String twin) throws IOException {
+        // Registered before the copy, so one that fails partway is still removed.
+        Tx.afterCompletion(committed -> {
+            if (!Boolean.TRUE.equals(committed)) removeCopy(dest);
+        });
+        copyEntry(src, dest);
+        EventLogger.info(LOG_CATEGORY, "Copied agent workspace %s -> %s: the first stays for the agent %s"
+                .formatted(src.getFileName(), dest.getFileName(), twin));
+    }
+
+    /**
+     * Another agent whose workspace is {@code entry} too, the {@link #workspaceEntry} of {@code agentName}, or null. A disk
+     * that ignores letter case, as macOS's does, opens one folder for two names that differ in it alone, and an older
+     * install can hold two such agents. Elsewhere each has a folder of its own.
+     */
+    static @Nullable String letterCaseTwin(String agentName, Path entry) {
+        return Tx.run(() -> Agent.namesInAnyCase(agentName)).stream()
+                .filter(name -> !name.equals(agentName) && isSameEntry(entry, workspaceEntry(name)))
+                .findFirst().orElse(null);
+    }
+
+    /** Whether two paths are one entry of a folder, however each spells its name; a link is not followed. */
+    private static boolean isSameEntry(Path a, Path b) {
+        if (a.equals(b)) return true;
+        try {
+            var key = Files.readAttributes(a, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey();
+            return key != null
+                    && key.equals(Files.readAttributes(b, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey());
+        } catch (NoSuchFileException _) {
+            return false;
+        } catch (IOException e) {
+            // Taken for two, an entry another agent works in would be moved or deleted.
+            throw new UncheckedIOException(e);
+        }
+    }
+
     /** Moves a link itself, not what it leads to; a relative one leads where it did, since both names are in one folder. */
     private static void moveEntry(Path from, Path to) throws IOException {
         Files.createDirectories(to.getParent());
-        Files.move(from, to);
+        if (!isSameEntry(from, to)) {
+            Files.move(from, to);
+        } else if (!from.toFile().renameTo(to.toFile())) {
+            // Files.move does nothing between two spellings of one name, so the system's own rename gives the new one.
+            throw new IOException("%s could not be renamed to %s".formatted(from, to.getFileName()));
+        }
         folderCounts.forget(from);
         folderCounts.forget(to);
+    }
+
+    /** Copies a link as a link. A socket or a FIFO is left out: it serves only the process that made it. */
+    private static void copyEntry(Path from, Path to) throws IOException {
+        Files.walkFileTree(from, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) throws IOException {
+                Files.copy(dir, copyOf(dir));
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                if (!attributes.isOther()) {
+                    Files.copy(file, copyOf(file), StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            private Path copyOf(Path path) {
+                return to.resolve(from.relativize(path));
+            }
+        });
+    }
+
+    private static void removeCopy(Path copy) {
+        try {
+            if (Files.exists(copy, LinkOption.NOFOLLOW_LINKS)) deleteRecursively(copy);
+        } catch (IOException | RuntimeException e) {
+            EventLogger.warn(LOG_CATEGORY, "A rename was rolled back, and the copy it made of the agent's workspace could not be removed from %s: %s"
+                    .formatted(copy, e.getMessage()));
+        } finally {
+            folderCounts.forget(copy);
+        }
     }
 
     // Runs inside the rollback's completion, where a throw would replace the caller's error with its own.
@@ -1469,8 +1558,8 @@ public final class WorkspaceFiles {
     /**
      * Remove {@code entry}, the {@link #workspaceEntry} of deleted agent {@code agentName}, best-effort: a failure is
      * logged, not thrown. A folder goes with its files, and a link alone. Called once the delete has committed, which
-     * frees the name: an agent that has it again by now keeps the folder, whose files it already uses. One whose create
-     * commits only after that check can lose files it wrote.
+     * frees the name: an agent that has it again by now keeps the folder, whose files it already uses, and so does a
+     * {@link #letterCaseTwin}. One whose create commits only after that check can lose files it wrote.
      */
     static void deleteWorkspaceDirectory(String agentName, Path entry) {
         if (!Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) return;
@@ -1486,15 +1575,21 @@ public final class WorkspaceFiles {
         nameChecksFailForTest = fail;
     }
 
+    /** Why {@code entry}, the workspace of deleted agent {@code agentName}, is another agent's now, or null. */
+    private static @Nullable String whyKept(String agentName, Path entry) {
+        if (Agent.count("name = ?1", agentName) > 0) return "a new agent has its name";
+        var twin = letterCaseTwin(agentName, entry);
+        return twin == null ? null : "the agent " + twin + " works in it too";
+    }
+
     private static void deleteUnlessTakenAgain(String agentName, Path entry) {
         try {
-            var namesakes = Tx.inOwnTransaction(() -> {
+            var why = Tx.inOwnTransaction(() -> {
                 if (nameChecksFailForTest) throw new IllegalStateException("the name was not looked up (test)");
-                return Agent.count("name = ?1", agentName);
+                return whyKept(agentName, entry);
             });
-            if (namesakes > 0) {
-                EventLogger.info(LOG_CATEGORY, "Kept the workspace of deleted agent %s: a new agent has its name"
-                        .formatted(agentName));
+            if (why != null) {
+                EventLogger.info(LOG_CATEGORY, "Kept the workspace of deleted agent %s: %s".formatted(agentName, why));
                 return;
             }
             var link = Files.isSymbolicLink(entry);
