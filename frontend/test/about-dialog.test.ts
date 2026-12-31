@@ -203,7 +203,7 @@ describe('AboutDialog', () => {
   })
 
   it('picks the picture at each opening, so a tab left open past the last day changes back', async () => {
-    CLAWDIA_OCCASIONS.splice(0, Infinity, { from: '2030-02-01', until: '2030-02-28', src: '/party.webp', alt: 'party', width: 1, height: 1 })
+    CLAWDIA_OCCASIONS.splice(0, Infinity, { days: [['2030-02-01', '2030-02-28']], src: '/party.webp', alt: 'party', width: 1, height: 1 })
     vi.useFakeTimers({ toFake: ['Date'], now: new Date(2030, 1, 28, 12) })
     await openWith(FREE)
     expect(dialog()!.querySelector('img')!.getAttribute('src')).toBe('/party.webp')
