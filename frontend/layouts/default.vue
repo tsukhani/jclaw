@@ -66,6 +66,7 @@ const aboutOpen = ref(false)
 
 const productName = ref('')
 const build = ref('')
+const spaBuildId = ref('')
 const apiVersion = ref('')
 const frameworkVersion = ref('')
 const expectedFrameworkVersion = ref('')
@@ -145,6 +146,7 @@ async function checkStatus() {
       status: string
       productName: string
       build?: string
+      spaBuildId?: string | null
       applicationVersion: string
       frameworkVersion?: string
       expectedFrameworkVersion?: string | null
@@ -159,6 +161,7 @@ async function checkStatus() {
     if (!probes.isCurrent(request)) return
     productName.value = data.productName
     build.value = data.build ?? ''
+    spaBuildId.value = data.spaBuildId ?? ''
     apiVersion.value = data.applicationVersion
     // frameworkVersion landed in the StatusResponse alongside the app
     // version so the sidebar can render Play's own version under the
@@ -803,6 +806,9 @@ const navGroups: NavGroup[] = [
             :product-name="productName"
             :version="apiVersion"
             :build="build"
+            :framework-version="frameworkVersion"
+            :web-build="spaBuildId"
+            :new-version="updateAvailable ? latestVersion : ''"
           />
         </div>
       </header>
