@@ -1,0 +1,1 @@
+Your review step rejects or defers a finding only for a reason in the ticket, in the repository's rules or in the code. The spec is your own work, its intent contract included, so it settles nothing by itself: where the spec quotes the ticket, the reason is the ticket's; where it states your own choice, treat a finding against that choice as this story's problem and fix it.

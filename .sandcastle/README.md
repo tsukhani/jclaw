@@ -577,7 +577,31 @@ Not built yet (JF-1757).
 
 ### Instructions and review
 
-Not built yet (JF-1758).
+The templates in `multi/prompts/` name no command or rule of any repository. `multi/instructions.ts` fills in each
+repository's own: its commands, hosts and base branch from the settings file, and which of `AGENTS.md`, `CLAUDE.md` and
+`CONTRIBUTING.md` stand in the root of the base branch, for the agent to read as its rules. A guide that a story's branch
+adds or edits is no rule yet. A repository with none of the three is held to the conventions of its code.
+
+A story is reviewed twice (`multi/review.ts`):
+
+1. **By the agent that built it.** It lists each point it leaves unfixed as `dismissed` or `deferred`, with a rating
+   (`none`, `low`, `medium` or `high` harm), a reason, and where the reason comes from: the ticket, the repository's
+   rules, the code, or something it wrote itself, such as its spec. An agent that gives no list is asked once more, and
+   then the story fails: no answer never counts as no points.
+2. **By a second agent**, which gets every one of those points and rules on it. It fixes the ones whose reason does not
+   hold, and can rate a point higher than the builder did, never lower. A point the builder excused with its own spec
+   reaches it open, without the excuse.
+
+The code reopens a point, whatever the second reviewer says, when its only reason is the builder's own words, when it
+has no ruling, or when it is called fixed and the reviewer committed nothing. Open points go back to the second reviewer
+once. The ticket comment then lists every point that is still open, deferred or dismissed, each on one line with its
+reason, or says there is none.
+
+The factory does not merge a story that has a point still open, or a deferred one of medium or high harm, even when it is
+labelled `afk-merge`. Settle the point and merge the branch yourself, or send the story back with a comment.
+
+BMAD still builds the stories that need it, with the same rules and the same list at the end. Its skill runs on `uv`, so
+the container has to have it.
 
 ### Tickets and story keys
 
