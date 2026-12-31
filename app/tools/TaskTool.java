@@ -324,6 +324,8 @@ public class TaskTool implements ToolRegistry.Tool {
             return ERR_NAME_REQUIRED;
         }
         var name = args.get(KEY_NAME).getAsString();
+        var nameErr = TaskWriteService.nameTooLongError(name);
+        if (nameErr != null) return ERR_PREFIX + nameErr;
         if (!hasValue(args, KEY_SCHEDULE)) {
             return "Error: 'schedule' is required (use 'now', a duration like '30m', an absolute date-time like '2026-06-13T15:00', 'every 30m', or a Spring 6-field cron / @daily etc.)";
         }

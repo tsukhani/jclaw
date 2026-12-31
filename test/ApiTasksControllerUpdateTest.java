@@ -665,6 +665,33 @@ class ApiTasksControllerUpdateTest extends FunctionalTest {
     }
 
     @Test
+    void aPatchRefusedOnANameOverTheLimitSavesNoneOfItsOtherFields() {
+        var agent = seedAgent();
+        var taskId = seedTask(agent, "keep", "every 1h");
+        var before = storedRow(taskId);
+
+        var refused = PATCH("/api/tasks/" + taskId, "application/json", """
+                {"schedule": "every 2h", "description": "changed", "paused": true, "name": "%s"}
+                """.formatted("n".repeat(256)));
+
+        assertEquals("400 invalid_request name must be at most 255 characters", refusal(refused));
+        assertEquals(before, storedRow(taskId));
+    }
+
+    @Test
+    void aRenameToANameOfExactlyTheLimitIsStored() {
+        var agent = seedAgent();
+        var taskId = seedTask(agent, "short", "every 1h");
+        var name = "n".repeat(255);
+
+        assertIsOk(PATCH("/api/tasks/" + taskId, "application/json", """
+                {"name": "%s"}
+                """.formatted(name)));
+
+        assertEquals(name, stored(taskId).name);
+    }
+
+    @Test
     void aPatchRefusedAsADuplicateNameSavesNoneOfItsOtherFields() {
         var agent = seedAgent();
         var alpha = seedTask(agent, "alpha", "every 1h");

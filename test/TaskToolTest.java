@@ -552,6 +552,31 @@ class TaskToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void createTaskRefusesANameOverTheLimitAndStoresNothing() {
+        var name = "n".repeat(256);
+
+        var result = execute("""
+                {"action":"createTask","name":"%s","schedule":"30m"}""".formatted(name));
+        commitAndReopen();
+
+        assertEquals("Error: name must be at most 255 characters", result);
+        assertEquals(0L, countTasksWithName(name));
+        assertEquals(0, stub.schedules.size());
+    }
+
+    @Test
+    void createTaskStoresANameOfExactlyTheLimit() {
+        var name = "n".repeat(255);
+
+        execute("""
+                {"action":"createTask","name":"%s","schedule":"30m"}""".formatted(name));
+        commitAndReopen();
+
+        assertEquals(1L, countTasksWithName(name));
+        assertEquals(1, stub.schedules.size());
+    }
+
+    @Test
     void createTaskRejectsMissingSchedule() {
         var result = tool.execute("""
                 {"action":"createTask","name":"x"}""", agent);

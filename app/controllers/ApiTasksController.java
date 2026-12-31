@@ -387,7 +387,13 @@ public class ApiTasksController extends Controller {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "name must be non-blank");
             throw ApiResponses.unreachable();
         }
+        rejectTooLongName(name);
         return name;
+    }
+
+    private static void rejectTooLongName(String name) {
+        var err = TaskWriteService.nameTooLongError(name);
+        if (err != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, err);
     }
 
     private static void rejectUnbuiltFields(JsonObject body) {
@@ -561,7 +567,7 @@ public class ApiTasksController extends Controller {
     /**
      * The name {@code body} renames the task to, checked and not yet applied, or null when it
      * carries none. Unlike description, name cannot be cleared — present-and-null or
-     * present-and-blank is a 400 (mirrors create's {@link #requireTaskName}). A rename of a
+     * present-and-blank is a 400, as is one too long (mirrors create's {@link #requireTaskName}). A rename of a
      * recurring task re-checks the duplicate-name rule via {@link #rejectDuplicateRecurringRename}.
      *
      * @param type the type the patch leaves the task with, so a rename sent with a schedule
@@ -575,6 +581,7 @@ public class ApiTasksController extends Controller {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "name must be non-blank");
             throw ApiResponses.unreachable();
         }
+        rejectTooLongName(name);
         rejectDuplicateRecurringRename(name, task, type);
         return name;
     }

@@ -139,7 +139,10 @@ public class Task extends TimestampedModel {
     @OnDelete(action = OnDeleteAction.CASCADE)
     public Agent agent;
 
-    @Column(nullable = false)
+    /** Longest {@link #name} its column holds, in the UTF-16 units {@code String.length()} and H2 both count. */
+    public static final int NAME_MAX_CHARS = 255;
+
+    @Column(nullable = false, length = NAME_MAX_CHARS)
     public String name;
 
     @Column(columnDefinition = "TEXT")

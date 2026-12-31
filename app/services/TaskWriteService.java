@@ -80,6 +80,12 @@ public final class TaskWriteService {
                         + "so it would be stored and ignored. Omit it.")::formatted).orElse(null);
     }
 
+    /** The refusal for a task name its column cannot hold, or null when it fits. */
+    public static @Nullable String nameTooLongError(String name) {
+        return name.length() <= Task.NAME_MAX_CHARS ? null
+                : "name must be at most %d characters".formatted(Task.NAME_MAX_CHARS);
+    }
+
     /**
      * Who asked for a new task, decided by the caller: the only layer that can tell an operator's request from an
      * agent's {@code jclaw_api} call.

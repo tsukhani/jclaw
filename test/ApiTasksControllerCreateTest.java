@@ -222,6 +222,36 @@ class ApiTasksControllerCreateTest extends FunctionalTest {
     }
 
     @Test
+    void rejectsANameOverTheLimitAndStoresNothing() {
+        var agentId = seedAgent();
+        var name = "n".repeat(256);
+
+        var resp = POST("/api/tasks", "application/json", """
+                {"agentId": %d, "name": "%s", "schedule": "2h"}
+                """.formatted(agentId, name));
+
+        assertStatus(400, resp);
+        var error = JsonParser.parseString(getContent(resp)).getAsJsonObject();
+        assertEquals("invalid_request", error.get("code").getAsString());
+        assertEquals("name must be at most 255 characters", error.get("message").getAsString());
+        assertEquals(0L, (long) Tx.run(() -> Task.count("name = ?1", name)));
+    }
+
+    @Test
+    void acceptsANameOfExactlyTheLimit() {
+        var agentId = seedAgent();
+        var name = "n".repeat(255);
+
+        var resp = POST("/api/tasks", "application/json", """
+                {"agentId": %d, "name": "%s", "schedule": "2h"}
+                """.formatted(agentId, name));
+
+        assertIsOk(resp);
+        assertEquals(name, JsonParser.parseString(getContent(resp)).getAsJsonObject().get("name").getAsString());
+        assertEquals(1L, (long) Tx.run(() -> Task.count("name = ?1", name)));
+    }
+
+    @Test
     void rejectsUnknownDeliveryChannel() {
         // JCLAW-417: email is not a dispatcher channel — the write boundary
         // rejects it and points at tool: (e.g. tool:send_gmail_message).
