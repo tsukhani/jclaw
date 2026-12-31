@@ -39,6 +39,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -829,7 +830,9 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         t.name = name;
         t.description = description;
         t.type = type;
-        t.scheduledAt = scheduledAt;
+        // Linux's clock has nanoseconds and the database keeps microseconds: the copy this test's own transaction holds
+        // would differ from the one a fire loads, and read as an edit of the schedule.
+        t.scheduledAt = scheduledAt != null ? scheduledAt.truncatedTo(ChronoUnit.MICROS) : null;
         t.cronExpression = cronExpression;
         t.intervalSeconds = intervalSeconds;
         t.status = Task.Status.PENDING;
