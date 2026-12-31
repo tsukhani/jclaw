@@ -52,6 +52,13 @@ curl -s -H "X-API-Key: $WEATHER_API_KEY" "https://api.example-weather.com/v1/tod
 
 A skill that uses a secret runs its commands with the `exec` tool, so its `jclaw-tools` lists `exec`.
 
+A Python script that calls the service with `urllib` names the certificate file JClaw gives the command. The Python that comes with macOS, `/usr/bin/python3`, does not look for that file by itself and stops with `CERTIFICATE_VERIFY_FAILED`. These lines work with every Python, with a secret or without:
+
+```python
+context = ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE"))
+with urllib.request.urlopen(request, context=context) as response:
+```
+
 ## 3. Settings: values that are not secret
 
 **Secret or setting?** Ask what someone could do with the value if they saw it. If they could sign in, call the service, or act as the operator, it is a secret; otherwise it is a setting. When in doubt, declare a secret: a secret can hold any value, while a setting is shown to anyone who opens the panel and reaches every command as it is.
@@ -151,7 +158,7 @@ Run these over the whole draft, SKILL.md and every file under `tools/`, before y
 - in a shell command or script: `$NAME`, `${NAME}`, `${NAME:-x}`, and `printenv NAME`;
 - in Python: `os.environ["NAME"]`, `os.environ.get("NAME")`, `os.getenv("NAME")`;
 - in Node: `process.env.NAME` and `process.env["NAME"]`; in Ruby: `ENV["NAME"]` and `ENV.fetch("NAME")`; in Go: `os.Getenv("NAME")`.
-Each one must be on a line of the `secrets` block. A name with a part such as `KEY`, `PASS`, `TOKEN`, `SECRET`, `PWD`, `COOKIE`, `AUTH` or `SESSION` is a secret (section 3), whatever the line says. `HOME`, `PATH`, `TMPDIR` and the like, which every command has, need no line.
+Each one must be on a line of the `secrets` block. A name with a part such as `KEY`, `PASS`, `TOKEN`, `SECRET`, `PWD`, `COOKIE`, `AUTH` or `SESSION` is a secret (section 3), whatever the line says. `HOME`, `PATH`, `TMPDIR`, `SSL_CERT_FILE` and the like, which JClaw or the system sets, need no line.
 
 **Where a value comes from.** Nothing may read a key, token, password or cookie from a file: no `cat`, `jq`, `source`, `open(...)`, `readFileSync`, dotenv loader, cookie jar or config parser aimed at a credentials file, a `credentials/` folder, a `.env`, `.netrc` or cookie file, or `skill-state/`. No file of the skill holds a value either: an example in SKILL.md is a placeholder such as `api.example.com`, never a real key.
 
