@@ -758,6 +758,14 @@ what to fix. A rework answers for what its earlier submission left open, deferre
 list, so no point goes away unsettled. A story whose builder was cut off before it gave a list says so in its comment
 and waits for you too.
 
+Nor does it merge a story when a repair round changed or deleted a test the base branch already had. Such a round answers
+a failed check, so the agent may have made the test easier to pass. JF-1291's took six time limits out of a test it had
+nothing to do with. The ticket comment names each of these tests, whatever the story's label. Look at whether each still
+fails when it should, then merge the branch yourself. A rework does not clear this: only a test that is back as the base
+branch has it comes off the list. Tests are told by the names test runners look for and the folders they are kept in
+(`multi/changed-tests.ts`), so tests written inside the file they test, as in Rust, are missed. In every story the second
+agent also compares each changed test with the base branch's.
+
 A story that BMAD builds has templates of its own, with the same rules and the same list at the end.
 
 ### Stories that BMAD builds

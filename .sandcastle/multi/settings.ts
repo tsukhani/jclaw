@@ -93,7 +93,7 @@ export const parseSettings = (text: string, file = SETTINGS_PATH): Settings =>
   parseJson(Schema, text, file,
     "is not a key it can hold: every command in it runs in the story's container, and one for the operator's machine goes in the factory's repository list, repositories.json");
 
-const git = (repo: string, ...args: string[]) => execFileSync("/usr/bin/git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+export const git = (repo: string, ...args: string[]) => execFileSync("/usr/bin/git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 export const reads = (repo: string, ...args: string[]): boolean => {
   try {
     git(repo, ...args);

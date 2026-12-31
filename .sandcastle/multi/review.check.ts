@@ -132,7 +132,7 @@ test("a commit for one point does not settle another that is called fixed", asyn
   const said = review([fixed("P1"), fixed("P2", C2)], [C1]);
   const result = await secondReview(points, said, agent(said).again);
   assert.deepEqual(result, { standing: [], reopened: [points[1]], fixed: [{ ...points[0], commit: C1 }] });
-  assert.equal(mergeRefusal({ brief, review: result }, []), "review points are still open: harmful");
+  assert.equal(mergeRefusal({ brief, review: result, repairedTests: [] }, []), "review points are still open: harmful");
 });
 
 test("a point the reviewer reopened is not fixed by its word alone in the second round", async () => {
@@ -140,7 +140,7 @@ test("a point the reviewer reopened is not fixed by its word alone in the second
   const first = review([fixed("P1"), { id: "P2", ruling: "reopened", reason: "needs a decision" }], [C1]);
   const result = await secondReview(points, first, agent(review([fixed("P2", C2)])).again);
   assert.deepEqual(result.reopened, [{ ...points[1], reason: "needs a decision", from: "code" }]);
-  assert.equal(mergeRefusal({ brief, review: result }, []), "review points are still open: harmful");
+  assert.equal(mergeRefusal({ brief, review: result, repairedTests: [] }, []), "review points are still open: harmful");
 });
 
 test("an open point keeps its id in the second round, and one the reviewer raised gets the next free one", async () => {
@@ -224,7 +224,7 @@ test("a point dismissed at medium or high harm is read as deferred, by either re
     assert.deepEqual(await firstReview(run("points", [one({ rating })]), never), [deferred]);
     const own = await secondReview([], review([], [], [one({ rating })]), never);
     assert.deepEqual(own.standing, [deferred]);
-    assert.equal(mergeRefusal({ brief, review: own }, []), "it defers review points of medium or high harm, which you must settle first: A");
+    assert.equal(mergeRefusal({ brief, review: own, repairedTests: [] }, []), "it defers review points of medium or high harm, which you must settle first: A");
     assert.deepEqual((await secondReview([one()], review([stands({ rating })]), never)).standing, [{ ...deferred, reason: "I read it" }]);
   }
 });
@@ -299,17 +299,24 @@ test("the ticket comment names the commit of each harmful point the second revie
     "* B (b.ts:2), by {{c1f0a96b1d}}",
     "* C, by {{c2f0a96b1d}}",
   ]);
-  assert.equal(mergeRefusal({ brief, review: result }, []), undefined);
+  assert.equal(mergeRefusal({ brief, review: result, repairedTests: [] }, []), undefined);
 });
 
 test("a story whose builder never gave a list says so, and waits for the operator", () => {
   const result: ReviewResult = { standing: [], reopened: [UNLISTED], fixed: [] };
   assert.equal(reviewSection(result, markup)[2], "* Still open: The builder was cut off before it listed the points it leaves. The code: only the diff can show what they are");
-  assert.equal(mergeRefusal({ brief, review: result }, []), "review points are still open: The builder was cut off before it listed the points it leaves");
+  assert.equal(mergeRefusal({ brief, review: result, repairedTests: [] }, []), "review points are still open: The builder was cut off before it listed the points it leaves");
+});
+
+test("a story whose repair rounds changed existing tests is not merged by the factory, nor one whose report does not say", () => {
+  const review: ReviewResult = { standing: [], reopened: [], fixed: [] };
+  assert.equal(mergeRefusal({ brief, review, repairedTests: [] }, []), undefined);
+  assert.equal(mergeRefusal({ brief, review, repairedTests: ["test/a.ts", "test/b.ts"] }, []), "the agent changed existing tests after the factory's checks failed, which a human must read first: test/a.ts, test/b.ts");
+  assert.equal(mergeRefusal({ brief, review }, []), "its report does not say whether a repair round changed a test");
 });
 
 test("a story with a deferred point of medium harm is not merged by the factory, whatever its label", () => {
-  const refusal = (standing: ReviewPoint[], reopened: ReviewPoint[] = []) => mergeRefusal({ brief, review: { standing, reopened, fixed: [] } }, []);
+  const refusal = (standing: ReviewPoint[], reopened: ReviewPoint[] = []) => mergeRefusal({ brief, review: { standing, reopened, fixed: [] }, repairedTests: [] }, []);
   const held = (names: string) => `it defers review points of medium or high harm, which you must settle first: ${names}`;
   assert.equal(refusal([]), undefined);
   assert.equal(refusal([one({ outcome: "deferred", rating: "none" }), one({ outcome: "deferred", rating: "low" }), one({ rating: "low" })]), undefined);

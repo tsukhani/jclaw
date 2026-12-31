@@ -170,6 +170,61 @@ test("what the gate finds goes back to the builder twice, and then the story sto
   assert.match(lastComment(given), /^h3\. AFK factory gave up\nBranch \{\{agent\/bb-BB-2\}\}, in the factory's clone\. the gate is still red after 2 repair rounds: tests: all > works: broken is there\n\nTimings: implement \d+s, gate-1 \d+s, repair-1 /);
 });
 
+test("a repair round that changes an existing test is named on the ticket, and the factory does not merge the story", async () => {
+  const rt = repository("rt");
+  list(rt);
+  commit(rt.checkout, "main", { "test/limits.txt": "under 900 ms\n", "test/names.txt": "one\n" });
+  const labels = ["afk", "afk-merge"];
+  const [loosened, added] = [jira.add("RT-1", { labels }), jira.add("RT-2", { labels })];
+  const agent = but({
+    implement: ({ story, commit: make }) => (make({ [`${story}.txt`]: "done\n", "test/names.txt": `${story}\n`, broken: "" }), points()),
+    "repair-1": ({ story, commit: make }) => (make({ broken: null, [story === "rt-RT-1" ? "test/limits.txt" : "test/new.txt"]: "any time\n" }), ""),
+  });
+  await once(factory(agent));
+  assert.deepEqual([report("rt-RT-1").repairedTests, report("rt-RT-2").repairedTests], [["test/limits.txt"], []]);
+  assert.ok(lastComment(loosened).includes(`
+Model: claude-opus-5-5.
+Built plain because: The ticket says it all.
+
+h4. (!) Tests changed after the factory's checks failed
+* {{test/limits.txt}}
+{{main}} already had these tests, and the agent changed them to fix a failed check. Look at whether each still fails when it should. The factory does not merge this branch.
+
+It does it.
+`), lastComment(loosened));
+  assert.doesNotMatch(lastComment(added), /Tests changed after/);
+
+  await once(factory(agent));
+  assert.deepEqual([loosened.labels, stateOf("rt-RT-1"), stateOf("rt-RT-2")], [["afk", "afk-review"], "refused", "merged"]);
+  assert.match(lastComment(loosened), /^h3\. AFK factory: not merged\nthe agent changed existing tests after the factory's checks failed, which a human must read first: test\/limits\.txt\.\n/);
+});
+
+test("a repair round's change to a test still counts when the round was cut off, and after a rework", async () => {
+  const ru = repository("ru");
+  list(ru);
+  commit(ru.checkout, "main", { "test/limits.txt": "under 900 ms\n", "test/names.txt": "one\n" });
+  const ticket = jira.add("RU-1");
+  const implement: Agent = ({ commit: make }) => (make({ "ru.txt": "done\n", broken: "" }), points());
+  let cut = false;
+  factory(but({
+    implement,
+    "repair-1": ({ commit: make }) => {
+      make({ broken: null, "test/limits.txt": "any time\n" });
+      cut = true;
+      return killed();
+    },
+  })).poll();
+  await until(() => cut);
+  // The second reviewer's own change to a test is no repair round's.
+  await once(factory(but({ review: ({ commit: make }) => (make({ "test/names.txt": "two\n" }), ruling()) })));
+  assert.deepEqual([phases("ru-RU-1"), report("ru-RU-1").repairedTests], [["implement", "repair-1", "review", "brief"], ["test/limits.txt"]]);
+
+  ticket.status = "To Do";
+  ticket.comments.push(operator("Say when it is done."));
+  await once(factory(but({ rework: ({ commit: make }) => (make({ "ru.txt": "done at noon\n" }), points()) })));
+  assert.deepEqual([phases("ru-RU-1").slice(4), report("ru-RU-1").repairedTests], [["rework", "review", "brief"], ["test/limits.txt"]]);
+});
+
 test("a story stopped after its build goes on with it: the builder's list is kept, and a cut-off review's commit can be a fix", async () => {
   list(repository("kk"));
   const ticket = jira.add("KK-1");

@@ -13,6 +13,7 @@ import { MAX_OVERLOADS, afterFailure, overloadReason, resetsOverloads, type Over
 import { bmadOutcome, buildHaltReason, buildsTheDiff, type BuildMode } from "../plan.ts";
 import { promptContext, rejectionFeedback, type Snapshot } from "../tracker.ts";
 import { installBmad } from "./bmad.ts";
+import { repairedTests, type Repair } from "./changed-tests.ts";
 import type { GateResult, Image, Network, Repository, ReviewPoint, ReviewResult, TicketSource } from "./contract.ts";
 import { gate, gateLines, quote } from "./gate.ts";
 import { setUp } from "./image.ts";
@@ -20,7 +21,7 @@ import { reason as errorText } from "./intake.ts";
 import { briefPrompt, prompt, repairPrompt, type PromptName } from "./instructions.ts";
 import { splitKey } from "./keys.ts";
 import { END_LEFTOVERS, sandboxFor } from "./network.ts";
-import { UNLISTED, firstReview, pointsToRule, reviewSection, secondReview, type Again, type StoryReport } from "./review.ts";
+import { UNLISTED, firstReview, pointsToRule, repairedSection, reviewSection, secondReview, type Again, type StoryReport } from "./review.ts";
 import { parseJson, reads, sensitiveFiles } from "./settings.ts";
 
 export const MODEL = process.env.FACTORY_MODEL ?? "claude-opus-5-5";
@@ -127,8 +128,9 @@ export const failuresIn = ({ fresh }: GateResult): string => {
 
 // What is kept in state/ of a story whose build is done, so that a run cut off after it does not build it again. `points`
 // are the ones the build leaves, `since` the commit after which a fix of one counts, and `unlisted` says that the list is
-// not whole. It is of the submission that follows `offers` earlier ones and answers `feedback`, and of no other.
-type Built = { offers: number; feedback?: string; since: string; points: ReviewPoint[]; unlisted: boolean };
+// not whole. All that is of the submission that follows `offers` earlier ones and answers `feedback`, and of no other;
+// `repairs` are the branch's, whichever submission each round was of.
+type Built = { offers: number; feedback?: string; since: string; points: ReviewPoint[]; unlisted: boolean; repairs: Repair[] };
 
 export type Story = {
   repository: Repository;
@@ -213,7 +215,7 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
   const idleTimeoutSeconds = Math.max(20, settings.limits.commandMinutes + 5) * 60;
   const optionsOf = (phase: string) => ({ idleTimeoutSeconds, logging: { type: "file" as const, path: logOf(phase) } });
 
-  const work = async (box: Box, ahead: number): Promise<{ brief: Brief | undefined; review: ReviewResult; offered: string }> => {
+  const work = async (box: Box, ahead: number): Promise<{ brief: Brief | undefined; review: ReviewResult; offered: string; repairs: Repair[] }> => {
     let last: sandcastle.SandboxRunResult | undefined;
     const start = async <N extends PromptName>(phase: string, name: N, values: Parameters<typeof prompt<N>>[2]) =>
       (last = await box.run({ name: `${phase} ${key}`, agent, ...prompt(name, repository, values), ...optionsOf(phase) }));
@@ -229,8 +231,10 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
     };
 
     const builtFile = path.join(state, `${key}-built.json`);
-    const save = (was: Omit<Built, "offers" | "feedback">): Built => {
-      const whole = { offers, feedback, ...was };
+    // A file an earlier version of the factory wrote has no `repairs`.
+    const kept = (): Built | undefined => (fs.existsSync(builtFile) ? { repairs: [], ...JSON.parse(fs.readFileSync(builtFile, "utf8")) } : undefined);
+    const save = (was: Omit<Built, "offers" | "feedback" | "repairs">): Built => {
+      const whole = { offers, feedback, repairs: kept()?.repairs ?? [], ...was };
       fs.writeFileSync(builtFile, JSON.stringify(whole, null, 2));
       return whole;
     };
@@ -286,7 +290,7 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
     });
     const earlier = (): Built | undefined => {
       if (ahead === 0) fs.rmSync(builtFile, { force: true });
-      const was = fs.existsSync(builtFile) ? (JSON.parse(fs.readFileSync(builtFile, "utf8")) as Built) : undefined;
+      const was = kept();
       return was?.offers === offers && was.feedback === feedback ? was : undefined;
     };
     let submission = earlier();
@@ -298,13 +302,24 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
     } else {
       submission = feedback !== undefined ? await rework() : mode.bmad ? await buildWithBmad() : await implement();
     }
-    const { since, points, unlisted } = submission;
+    const { since, points, unlisted, repairs } = submission;
+    // A round cut off before its end was noted, after which nothing else has run.
+    const cutOff = repairs.find((r) => r.to === undefined);
+    if (cutOff) {
+      cutOff.to = head();
+      save(submission);
+    }
 
     let result = await gated("gate-1");
     for (let round = 1; result.fresh.length > 0 && round <= MAX_REPAIRS; round++) {
       const message = repairPrompt(result.fresh);
       const phase = `repair-${round}`;
+      const repair: Repair = { from: head() };
+      repairs.push(repair);
+      save(submission);
       await timed(phase, () => (last?.resume ? again(phase)(message) : box.run({ name: `${phase} ${key}`, agent, prompt: message, ...optionsOf(phase) }).then((went) => (last = went))));
+      repair.to = head();
+      save(submission);
       result = await gated(`gate-${round + 1}`);
     }
     if (result.fresh.length > 0) throw new Error(`the gate is still red after ${MAX_REPAIRS} repair rounds: ${failuresIn(result)}`);
@@ -346,7 +361,7 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
     if (head() !== judged) throw new Error("the agent committed to the branch while it wrote the brief, after the last gate");
     // Sandcastle keeps a folder that has changes, and the story's next run would refuse it.
     await run(box, DISCARD);
-    return { brief, review, offered: judged };
+    return { brief, review, offered: judged, repairs };
   };
 
   const build = async () => {
@@ -367,7 +382,7 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
   };
 
   // The comment carries the factory's own facts beside the agent's brief: the agent cannot see the gate.
-  const reviewComment = (brief: Brief | undefined, review: ReviewResult, sensitive: string[], findings: Filed[]): string => {
+  const reviewComment = (brief: Brief | undefined, review: ReviewResult, sensitive: string[], repaired: string[], findings: Filed[]): string => {
     const message = source.mergeMessage(key);
     const merge = [`Merge branch '${branch}'`, message].filter(Boolean).map((line) => `-m "${line}"`).join(" ");
     const commands = landing
@@ -382,7 +397,7 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
       ]),
       `Local branch ${m.code(branch)} in the checkout of this comment's author, not pushed. It waits there until you land it. ${landing ? "In your checkout, run:" : "The rebase makes its commits yours:"}`,
       ...commands.map((command) => m.bullet(m.code(command))),
-      `${sensitive.length > 0 ? "" : `${autoMerges(picked) && !pinned
+      `${sensitive.length > 0 || repaired.length > 0 ? "" : `${autoMerges(picked) && !pinned
         ? `It has ${m.code("afk-merge")}: the factory merges it, or says here why not.`
         : `Or label it ${picked.labels.includes("afk") || !pinned ? "" : `${m.code("afk")} and `}${m.code("afk-merge")}, and the factory merges it.`} `}Model: ${MODEL}.`,
       ...(mode.bmad && fs.existsSync(specFile(repository, key))
@@ -390,6 +405,7 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
         : [mode.bmad ? "Built plain." : `Built plain because: ${mode.why}`]),
     ];
     if (feedback !== undefined) lines.push("Reworked after your review.");
+    lines.push(...repairedSection(repaired, base, m));
     lines.push("");
     if (brief) {
       lines.push(brief.summary, "", m.heading("Acceptance criteria"), ...brief.acceptanceCriteria.map((c) => m.bullet(`${c.met ? m.met : m.unmet} ${c.criterion}: ${c.evidence}`)));
@@ -433,17 +449,19 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
     if (feedback === "") throw new Error("it came back from review without a comment: say in a comment what to change, then send it back");
     // Asked before anything is built too, since a build that has nowhere to go is lost.
     replaces(branch);
-    const { brief, review, offered } = await build();
+    const { brief, review, offered, repairs } = await build();
     // A local branch in the operator's checkout, for them to review and merge.
     gitIn(checkout, "fetch", "--quiet", ...(replaces(offered) ? ["--force"] : []), clone, `${offered}:refs/heads/${branch}`);
     const sensitive = sensitiveFiles(clone, offered, settings);
     if (sensitive.length > 0) console.log(`[${key}] changes files a human must read: ${sensitive.join(", ")}`);
+    const repaired = repairedTests(clone, base, offered, repairs);
+    if (repaired.length > 0) console.log(`[${key}] changed tests of ${base} in a repair round: ${repaired.join(", ")}`);
     const findings = brief && source.findings ? await fileFindings(source.findings, picked, brief.preExisting) : [];
     for (const f of findings) console.log(`[${key}] pre-existing ${f.location}: ${f.error ? `not filed: ${f.error}` : `${f.already ? "already filed as" : "filed as"} ${f.filed}`}`);
     // Before the ticket says so: a merge reads it, and the next rework.
-    fs.writeFileSync(reportFile(repository, key), JSON.stringify({ key, branch, head: offered, model: MODEL, mode, timings, peakMemoryGb, gates, brief, review, findings }, null, 2));
+    fs.writeFileSync(reportFile(repository, key), JSON.stringify({ key, branch, head: offered, model: MODEL, mode, timings, peakMemoryGb, gates, brief, review, repairedTests: repaired, findings }, null, 2));
     await source.reviewing(key);
-    await source.comment(key, fitting(reviewComment(brief, review, sensitive, findings)));
+    await source.comment(key, fitting(reviewComment(brief, review, sensitive, repaired, findings)));
     board.set(key, { state: "review" });
     console.log(`[${key} done] waits for review\n${gitIn(clone, "log", "--shortstat", "--format=%h %an %s", `${base}..${branch}`)}`);
   } catch (error) {

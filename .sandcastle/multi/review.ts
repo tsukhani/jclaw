@@ -177,12 +177,22 @@ export const reviewSection = ({ standing, reopened, fixed }: ReviewResult, m: Ma
   ];
 };
 
-// Why a story labelled `afk-merge` is not merged by the factory: mergeVerdict's reasons, and what its reviews left.
-export type StoryReport = Report & { review?: ReviewResult };
+// The ticket comment's section on the tests of `base` that a repair round changed.
+export const repairedSection = (tests: string[], base: string, m: Markup): string[] =>
+  tests.length === 0 ? [] : [
+    "", m.heading("(!) Tests changed after the factory's checks failed"), ...tests.map((test) => m.bullet(m.code(test))),
+    `${m.code(base)} already had these tests, and the agent changed them to fix a failed check. Look at whether each still fails when it should. The factory does not merge this branch.`,
+  ];
+
+// Why a story labelled `afk-merge` is not merged by the factory: mergeVerdict's reasons, the tests its repair rounds
+// changed, and what its reviews left.
+export type StoryReport = Report & { review?: ReviewResult; repairedTests?: string[] };
 export const mergeRefusal = (report: StoryReport | undefined, sensitive: string[]): string | undefined => {
   const other = mergeVerdict(report, sensitive, []);
   if (other) return other;
   if (!report?.review) return "its report does not say which review points were left unfixed";
+  if (!report.repairedTests) return "its report does not say whether a repair round changed a test";
+  if (report.repairedTests.length > 0) return `the agent changed existing tests after the factory's checks failed, which a human must read first: ${report.repairedTests.join(", ")}`;
   const { standing, reopened } = report.review;
   if (reopened.length > 0) return `review points are still open: ${reopened.map(name).join("; ")}`;
   const held = standing.filter((p) => p.outcome === "deferred" && harmful(p));
