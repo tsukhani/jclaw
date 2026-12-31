@@ -95,7 +95,7 @@ public final class TelegramFileDownloader {
                                   PendingAttachment pending,
                                   String agentName) {
         return download(botToken, pending, agentName,
-                "https://api.telegram.org/bot" + botToken,
+                TelegramChannel.forToken(botToken).methodsUrl(),
                 "https://api.telegram.org/file/bot" + botToken);
     }
 

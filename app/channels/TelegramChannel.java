@@ -41,6 +41,7 @@ import java.util.function.Supplier;
 public class TelegramChannel implements Channel {
 
     private final TelegramSender sender;
+    private final String methodsUrl;
 
     TelegramChannel(String botToken) {
         this(botToken, null);
@@ -57,6 +58,8 @@ public class TelegramChannel implements Channel {
      */
     TelegramChannel(String botToken, @Nullable TelegramUrl urlOverride) {
         this.sender = new TelegramSender(botToken, urlOverride);
+        var url = urlOverride != null ? urlOverride : TelegramUrl.DEFAULT_URL;
+        this.methodsUrl = "%s://%s:%d/bot%s".formatted(url.getSchema(), url.getHost(), url.getPort(), botToken);
     }
 
     /** Resolve (or lazily create) the singleton for {@code botToken}.
@@ -96,6 +99,8 @@ public class TelegramChannel implements Channel {
 
     public String botToken() { return sender.botToken(); }
     TelegramClient client() { return sender.client(); }
+    /** What a Bot API method's name follows in a call made outside the SDK. It holds the bot token: never log it. */
+    String methodsUrl() { return methodsUrl; }
 
     // ── JCLAW-383: bot-sent-message-id cache record + query ──────────────
     // Eviction bounds + the notify=own rationale live on TelegramSentMessageCache.
@@ -388,7 +393,7 @@ public class TelegramChannel implements Channel {
      * the per-chunk boolean the streaming-sink / planner callers expect. Returns
      * true when the whole turn landed.
      */
-    public boolean sendTurn(String chatId, String text, Agent agent,
+    public boolean sendTurn(String chatId, String text, @Nullable Agent agent,
                             @Nullable Integer replyToMessageId, @Nullable Integer messageThreadId) {
         return sender.sendTurn(chatId, text, agent, replyToMessageId, messageThreadId);
     }
@@ -454,8 +459,8 @@ public class TelegramChannel implements Channel {
 
     /** @see TelegramInboundParser#prepareInboundAttachments */
     public static @Nullable List<AttachmentService.Input> prepareInboundAttachments(
-            String sendToken, String sendChatId, Agent sendAgent, InboundMessage message) {
-        return TelegramInboundParser.prepareInboundAttachments(sendToken, sendChatId, sendAgent, message);
+            String sendToken, Agent runAgent, InboundMessage message) {
+        return TelegramInboundParser.prepareInboundAttachments(sendToken, runAgent, message);
     }
 
     /** @see TelegramInboundParser#parseUpdate(JsonObject) */

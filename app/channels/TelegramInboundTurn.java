@@ -41,10 +41,14 @@ public final class TelegramInboundTurn {
                                          Agent bindingAgent, InboundMessage message) {
         final String chatId = message.chatId();
         try {
+            // JCLAW-377: a forum-topic message runs on its per-topic override agent when one is mapped. Resolved
+            // before anything is staged: the turn takes its attachments, and the files its reply links, from the
+            // workspace of the agent that runs it (JF-43).
+            final Agent runAgent = resolveTopicAgent(
+                    botToken, chatId, message.messageThreadId(), bindingAgent);
             // JCLAW-136: download each attachment into workspace staging. Rejections (size
             // exceeded, network failures) reply to the user rather than dropping silently.
-            var inputs = TelegramChannel.prepareInboundAttachments(
-                    botToken, chatId, bindingAgent, message);
+            var inputs = TelegramChannel.prepareInboundAttachments(botToken, runAgent, message);
             if (inputs == null) return CompletableFuture.completedFuture(null); // already replied + logged
 
             final String chatType = message.chatType();
@@ -55,10 +59,6 @@ public final class TelegramInboundTurn {
             // sink still routes to the chat id.
             final String peerId = AgentRunner.telegramConversationPeerId(
                     ownerTelegramUserId, chatType, chatId, message.messageThreadId());
-            // JCLAW-377: a forum-topic message runs on its per-topic override agent when one
-            // is mapped; peerId and sink are unchanged — only which agent runs the turn.
-            final Agent runAgent = resolveTopicAgent(
-                    botToken, chatId, message.messageThreadId(), bindingAgent);
             final QuotedReply.Turn turn = turnText(message,
                     repliesToAnswerHere(bindingId, botToken, runAgent, peerId, message));
             // JCLAW-1061: bound HERE, not at the access check — the turn runs on this thread,
@@ -75,7 +75,7 @@ public final class TelegramInboundTurn {
                             () -> AgentRunner.processInboundForAgentStreaming(
                                     runAgent, CHANNEL_NAME, peerId, turn.text(),
                                     convId -> new TelegramStreamingSink(
-                                            botToken, chatId, bindingAgent, convId, chatType,
+                                            botToken, chatId, runAgent, convId, chatType,
                                             message.messageId(), message.messageThreadId(), bindingId),
                                     inputs, chatType, turn.carriesOutsideText())));
         } catch (Exception e) {
@@ -83,10 +83,19 @@ public final class TelegramInboundTurn {
                     "Error processing message for binding %d: %s".formatted(bindingId, e.getMessage()));
             // The sender is owed an answer on every transport: the polling path used to log
             // only, leaving them waiting on a turn that had already died (JCLAW-1231).
-            TelegramChannel.forToken(botToken).sendText(chatId,
-                    "Sorry, an error occurred processing your message.");
+            sendNotice(botToken, message, "Sorry, an error occurred processing your message.");
             return CompletableFuture.completedFuture(null);
         }
+    }
+
+    /**
+     * Tell {@code message}'s sender why it gets no reply: in its forum topic as a reply to it, and in any other chat
+     * as a plain message. No agent goes with it, so no workspace file can.
+     */
+    static void sendNotice(String botToken, InboundMessage message, String text) {
+        var topic = message.messageThreadId();
+        TelegramChannel.forToken(botToken).sendTurn(message.chatId(), text, null,
+                topic == null ? null : message.messageId(), topic);
     }
 
     /** The chat {@code message} came from, as {@link InboundOrder} keeps it: one conversation, as a forum topic is. */

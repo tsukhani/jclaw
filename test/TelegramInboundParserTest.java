@@ -877,14 +877,14 @@ class TelegramInboundParserTest extends UnitTest {
     @Test
     void prepareInboundAttachmentsWithNoAttachmentsReturnsEmptyListWithoutDownloading() {
         // Empty attachments must short-circuit to an empty list BEFORE any
-        // network/agent access — the token, chat id, and agent are never
+        // network/agent access — the token and the agent are never
         // dereferenced on this path (a bogus token proves no download fires).
         var agent = new Agent();
         agent.name = "parser-test-agent";
         var textOnly = new InboundMessage("123", "private", "just text", "42", "ada");
 
         var inputs = TelegramInboundParser.prepareInboundAttachments(
-                "0:bogus-token-never-used", "123", agent, textOnly);
+                "0:bogus-token-never-used", agent, textOnly);
 
         assertNotNull(inputs, "no attachments is NOT a rejection — must not return null");
         assertTrue(inputs.isEmpty(),

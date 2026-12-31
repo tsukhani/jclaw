@@ -123,7 +123,7 @@ class TelegramSender {
     }
 
     /** JCLAW-369: reply-targeting + topic-aware outbound dispatch. */
-    public boolean sendTurn(String chatId, String text, Agent agent,
+    public boolean sendTurn(String chatId, String text, @Nullable Agent agent,
                             @Nullable Integer replyToMessageId, @Nullable Integer messageThreadId) {
         return messageSender.sendTurn(chatId, text, agent, replyToMessageId, messageThreadId);
     }

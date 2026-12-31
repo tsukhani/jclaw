@@ -51,10 +51,11 @@ public final class TelegramInboundParser {
 
     /**
      * JCLAW-136: apply the size gate to {@code message.attachments()},
-     * then download each pending attachment into the agent's workspace
-     * staging directory. Shared by the webhook controller and polling
-     * runner — both route user uploads through the same rejection + stage
-     * pipeline so behavior stays identical regardless of delivery mode.
+     * then download each pending attachment into the workspace staging
+     * directory of {@code runAgent}, the agent the turn runs on. Shared by
+     * the webhook controller and polling runner — both route user uploads
+     * through the same rejection + stage pipeline so behavior stays
+     * identical regardless of delivery mode.
      *
      * <p>On any rejection (size exceeded, network/API
      * failure) sends a user-visible reply, logs at warn, and returns
@@ -69,7 +70,7 @@ public final class TelegramInboundParser {
     // continue with text only" — they are semantically distinct outcomes.
     @SuppressWarnings("java:S1168")
     public static @Nullable List<AttachmentService.Input> prepareInboundAttachments(
-            String sendToken, String sendChatId, Agent sendAgent, InboundMessage message) {
+            String sendToken, Agent runAgent, InboundMessage message) {
         if (message.attachments().isEmpty()) return List.of();
 
         // JCLAW-165 / JCLAW-215: audio and images are universally accepted —
@@ -81,23 +82,23 @@ public final class TelegramInboundParser {
         var inputs = new ArrayList<AttachmentService.Input>(
                 message.attachments().size());
         for (var pending : message.attachments()) {
-            switch (TelegramFileDownloader.download(sendToken, pending, sendAgent.name)) {
+            switch (TelegramFileDownloader.download(sendToken, pending, runAgent.name)) {
                 case TelegramFileDownloader.Ok(var input) -> inputs.add(input);
                 case TelegramFileDownloader.SizeExceeded(var actualBytes, var limit) -> {
-                    TelegramChannel.forToken(sendToken).sendText(sendChatId,
+                    TelegramInboundTurn.sendNotice(sendToken, message,
                             "That file is too large — Telegram bots can only accept up to %d MB.".formatted(
                                     TelegramFileDownloader.MAX_FILE_BYTES / (1024 * 1024)));
-                    EventLogger.warn(LOG_CATEGORY, sendAgent.name, CHANNEL_NAME,
+                    EventLogger.warn(LOG_CATEGORY, runAgent.name, CHANNEL_NAME,
                             "Rejected upload: %d bytes exceeds %d limit".formatted(actualBytes, limit));
                     return null;
                 }
                 case TelegramFileDownloader.DownloadFailed(var reason) -> {
-                    TelegramChannel.forToken(sendToken).sendText(sendChatId,
+                    TelegramInboundTurn.sendNotice(sendToken, message,
                             "Sorry, I couldn't download your file from Telegram.");
                     // JCLAW-730: a download reason is built from raw IO exception
                     // messages that often embed the request URL, and Telegram URLs
                     // carry the bot token — strip it before it reaches the warn log.
-                    EventLogger.warn(LOG_CATEGORY, sendAgent.name, CHANNEL_NAME,
+                    EventLogger.warn(LOG_CATEGORY, runAgent.name, CHANNEL_NAME,
                             "Download failed: %s".formatted(redact(reason, sendToken)));
                     return null;
                 }
