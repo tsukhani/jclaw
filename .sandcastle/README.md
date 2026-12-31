@@ -566,8 +566,9 @@ JClaw's own entry, in the checkout the factory runs from:
 
 In JClaw's container about 60 of its 19,938 backend tests fail on `main` too (2027-01-01), so the gate does not judge a
 story by them. No sandbox starts there, which the tests of shell commands, coding runs and MCP servers need. And the
-folder comes from your Mac, whose files stay readable whatever their mode, under a name in any letter case. Run these
-tests outside the container for a story that changes such code: `./gradlew test --rerun --tests 'HarnessStreamingRunTest'`.
+folder comes from your Mac, whose files stay readable whatever their mode, under a name in any letter case. So JClaw's
+`sensitivePaths` name the code that builds a sandbox or decides what a confined program reaches, with its tests, and the
+factory merges no change to it. Before you land one, run its tests on your machine.
 
 ### Folders and network
 
