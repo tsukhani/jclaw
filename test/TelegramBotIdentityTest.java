@@ -8,6 +8,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.Tx;
 
@@ -42,6 +43,8 @@ class TelegramBotIdentityTest extends FunctionalTest {
 
     @BeforeEach
     void setup() throws Exception {
+        // A bot an earlier class left enabled would be registered with the real Telegram by each test's API call.
+        Fixtures.deleteDatabase();
         server = new MockTelegramServer();
         server.start();
         TelegramChannel.installForTest(OK_TOKEN, server.telegramUrl());
