@@ -10,6 +10,7 @@ import models.Task;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
@@ -156,15 +157,42 @@ public final class TaskExecutionHandler {
                 return scheduleNextIfRecurring(jclawTask);
             }
             try {
-                // Any RuntimeException propagates to JClawFailureHandler (.onFailure above),
-                // which picks retry-with-backoff vs permanent fail via TransientErrorClassifier.
-                TaskExecutor.runTask(jclawTask);
-
-                return scheduleNextIfRecurring(jclawTask);
+                return runThenComplete(jclawTask);
             } finally {
                 TaskRunRegistry.releaseTask(jclawTaskId);
             }
         });
+    }
+
+    /**
+     * Run the fire and choose what completes it. A RuntimeException it throws goes to {@link JClawFailureHandler}
+     * ({@code .onFailure} above), which picks retry-with-backoff vs permanent fail via TransientErrorClassifier.
+     *
+     * <p>JF-50: an edit of the schedule made while the fire ran could change neither the task's status, which was RUNNING,
+     * nor its row, which this fire holds, so the task takes up its new schedule here. Left to the schedule the fire was
+     * loaded with, a one-shot made recurring would end COMPLETED with no row, never to fire.
+     */
+    private static CompletionHandler<Void> runThenComplete(Task fired) {
+        try {
+            TaskExecutor.runTask(fired);
+        } catch (RuntimeException e) {
+            // Only a one-shot given a new time needs help: a retry would run it sooner and end it there. For a recurring
+            // one the failure handler reads the new schedule itself, and keeps its retries.
+            var edited = EventLogger.isShuttingDown() ? null : TaskSchedulingService.editedSince(fired);
+            if (edited == null || edited.type.recurring()) throw e;
+            JClawFailureHandler.decide(fired.id,
+                    new JClawFailureHandler.NotRetried(Objects.toString(e.getMessage(), e.toString()), e), null);
+            return takeUpEditedSchedule(edited);
+        }
+        var edited = TaskSchedulingService.editedSince(fired);
+        return edited != null ? takeUpEditedSchedule(edited) : scheduleNextIfRecurring(fired);
+    }
+
+    private static CompletionHandler<Void> takeUpEditedSchedule(Task edited) {
+        return (_, executionOperations) -> {
+            stopCurrentRow(edited, executionOperations);
+            TaskSchedulingService.armAfterMidFireEdit(edited.id);
+        };
     }
 
     /**

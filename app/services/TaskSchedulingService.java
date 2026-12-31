@@ -187,6 +187,51 @@ public final class TaskSchedulingService {
     }
 
     /**
+     * {@code fired}'s task as it stands now, when an edit moved its fires since {@code fired} was loaded for the fire that
+     * just ran; null when none did, or the task is gone. A read that fails is logged and answers null: thrown, it would
+     * make a run that completed look failed, and the retry would repeat it.
+     */
+    static @Nullable Task editedSince(Task fired) {
+        try {
+            var now = Tx.run(() -> (Task) Task.findById(fired.id));
+            return now != null && firesDiffer(fired, now) ? now : null;
+        } catch (RuntimeException e) {
+            EventLogger.warn("task", null, null,
+                    "Task id %d: could not check for a schedule edit made while it ran: %s"
+                            .formatted(fired.id, e.getMessage()));
+            return null;
+        }
+    }
+
+    private static boolean firesDiffer(Task before, Task after) {
+        return before.type != after.type
+                || !Objects.equals(before.scheduledAt, after.scheduledAt)
+                || !Objects.equals(before.cronExpression, after.cronExpression)
+                || !Objects.equals(before.intervalSeconds, after.intervalSeconds)
+                || zoneChangeMovesTheFire(after, before.timezone);
+    }
+
+    /**
+     * Put a task whose schedule was edited while its fire ran on that schedule, once the fire has ended and its row is
+     * gone: back to waiting, whatever status the fire closed it with, and armed for its next fire. A task canceled
+     * meanwhile stays canceled.
+     */
+    static void armAfterMidFireEdit(Long taskId) {
+        var task = Tx.run(() -> {
+            var fresh = (Task) Task.findById(taskId);
+            if (fresh == null || fresh.status == Task.Status.CANCELLED) return null;
+            fresh.status = Task.initialStatusFor(fresh.type);
+            fresh.retryCount = 0;
+            fresh.save();
+            return fresh;
+        });
+        if (task == null) return;
+        // Not a recurring task's first fire, which for INTERVAL is at once: it has just run.
+        var next = task.type.recurring() ? nextOccurrence(task) : computeFirstFire(task);
+        if (next != null) scheduleFire(task, next);
+    }
+
+    /**
      * Trigger the Task's next fire immediately. Three live cases the
      * implementation handles defensively:
      *
