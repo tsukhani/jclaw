@@ -51,7 +51,7 @@ public final class SlackInbound {
     public static void dispatchEvent(SlackBinding binding, JsonObject eventCallbackPayload) {
         // JCLAW-357: drop redelivered events (Slack retries when it doesn't get a fast
         // ack) so the agent processes each message exactly once — across either transport.
-        var dedupKey = dedupKey(eventCallbackPayload);
+        var dedupKey = dedupKey(binding.id, eventCallbackPayload);
         if (!InboundEventDedup.firstSeen(dedupKey)) {
             EventLogger.info(CATEGORY_CHANNEL, null, CHANNEL_SLACK,
                     "Duplicate Slack event %s dropped".formatted(dedupKey));
@@ -133,12 +133,21 @@ public final class SlackInbound {
     }
 
     /**
-     * Dedup key for an {@code event_callback}: the message's identity {@code channel:ts}
-     * (its own ts, stable across redeliveries), falling back to the envelope's
-     * {@code event_id} (carried verbatim on Events API retries) when the inner event has no
-     * channel/ts. Null when neither is present — {@link InboundEventDedup#firstSeen} then processes.
+     * Dedup key for an {@code event_callback}, scoped to {@code bindingId}: every bot in a channel is sent
+     * its own copy of a message, under the same channel and ts. Null when {@link #eventIdentity} is —
+     * {@link InboundEventDedup#firstSeen} then processes.
      */
-    private static @Nullable String dedupKey(JsonObject eventCallbackPayload) {
+    private static @Nullable String dedupKey(Long bindingId, JsonObject eventCallbackPayload) {
+        var identity = eventIdentity(eventCallbackPayload);
+        return identity == null ? null : CHANNEL_SLACK + ":" + bindingId + ":" + identity;
+    }
+
+    /**
+     * The message's identity {@code channel:ts} (its own ts, stable across redeliveries), falling back to
+     * the envelope's {@code event_id} (carried verbatim on Events API retries) when the inner event has no
+     * channel/ts. Null when neither is present.
+     */
+    private static @Nullable String eventIdentity(JsonObject eventCallbackPayload) {
         if (eventCallbackPayload.has(KEY_EVENT) && eventCallbackPayload.get(KEY_EVENT).isJsonObject()) {
             var event = eventCallbackPayload.getAsJsonObject(KEY_EVENT);
             if (event.has(CATEGORY_CHANNEL) && event.has("ts")) {

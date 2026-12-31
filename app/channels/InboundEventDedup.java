@@ -12,10 +12,10 @@ import java.time.Duration;
  * Slack retries when it doesn't see a 200 within ~3 s, Meta's WhatsApp Cloud API
  * retries its webhook, and a reconnecting socket can replay recent messages — so
  * the same message can arrive several times. Keyed by a caller-supplied identity
- * (Slack: {@code channel:ts} / {@code event_id}; WhatsApp: a failed delivery status — its
- * messages dedup in {@link models.WhatsAppAcceptedMessage}, which outlives a restart), this
- * records the first sighting and reports later ones as duplicates, so the agent
- * processes each message exactly once.
+ * (Slack: the receiving binding with {@code channel:ts} or {@code event_id}; WhatsApp: a
+ * failed delivery status — its messages dedup in {@link models.WhatsAppAcceptedMessage},
+ * which outlives a restart), this records the first sighting and reports later ones as
+ * duplicates, so the agent processes each message exactly once.
  *
  * <p>The cache is bounded (size + a 5-minute TTL that comfortably covers the
  * platforms' retry windows). Distinct messages get distinct keys, so a legitimate
