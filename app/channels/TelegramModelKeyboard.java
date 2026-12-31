@@ -2,6 +2,7 @@ package channels;
 
 import llm.LlmTypes.ModelInfo;
 import llm.ProviderLabels;
+import llm.routing.ModelRouter;
 import org.jspecify.annotations.Nullable;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
@@ -43,7 +44,7 @@ public final class TelegramModelKeyboard {
     private static final Map<String, String> TELEGRAM_ONLY_LABELS = Map.of(
             "groq", "Groq",
             "anthropic", "Anthropic",
-            "router", "Model Router"
+            ModelRouter.PROVIDER, "Model Router"
     );
 
     /**

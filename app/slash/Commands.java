@@ -552,7 +552,7 @@ public final class Commands {
     }
 
     private static Result pickModel(Agent agent, String args) {
-        var result = switch (Tx.run(() -> chooseModel(args))) {
+        var result = switch (Tx.run(() -> chooseModel(ChannelType.WEB.value, args))) {
             case RefusedModel(var why) -> new Result(null, why, Command.MODEL);
             case ChosenModel(var provider, var modelId, _) -> new Result(null,
                     "This New conversation will use `" + provider + "/" + modelId + "`.\nAgent default ("
@@ -992,7 +992,7 @@ public final class Commands {
         if (summary.isEmpty()) {
             var providerName = configured.provider();
             var msg = "> Compaction failed\n\nNo LLM provider is configured for this agent"
-                    + (providerName != null ? " ('" + providerName + "' is not set up)" : "")
+                    + (providerName != null ? " ('" + providerNameShown(channelType, providerName) + "' is not set up)" : "")
                     + ", and it has no configured fallback. Add one in Settings.";
             boolean saved = persistCompactAckAndLog(agent, channelType, current, msg, "no-provider");
             return new Result(current, msg, Command.COMPACT, saved);
@@ -1409,6 +1409,11 @@ public final class Commands {
         return ModelOverrideResolver.modelId(current, agent);
     }
 
+    // JF-1291 covers Telegram only: every other channel shows the provider's own name.
+    private static @Nullable String providerNameShown(String channelType, @Nullable String provider) {
+        return ChannelType.TELEGRAM.value.equals(channelType) ? TelegramModelKeyboard.providerLabel(provider) : provider;
+    }
+
     public static String buildModelResponse(Agent agent, String channelType, @Nullable Conversation current) {
         return buildModelResponse(agent, channelType, current, CONVERSATION_OVERRIDE);
     }
@@ -1451,9 +1456,7 @@ public final class Commands {
         if (m.name() != null && !m.name().isBlank() && !m.name().equals(modelId)) {
             sb.append("Display name: ").append(m.name()).append('\n');
         }
-        sb.append("Provider: ")
-                .append("telegram".equals(channelType) ? TelegramModelKeyboard.providerLabel(providerName) : providerName)
-                .append('\n');
+        sb.append("Provider: ").append(providerNameShown(channelType, providerName)).append('\n');
         sb.append("Context window: ").append(formatTokenCapacity(m.contextWindow())).append('\n');
         sb.append("Max output: ").append(formatTokenCapacity(m.maxTokens())).append('\n');
         sb.append("Thinking: ").append(thinkingLine).append('\n');
@@ -1478,7 +1481,7 @@ public final class Commands {
         if (agent == null) {
             return "No agent bound to this conversation — cannot switch models.";
         }
-        return switch (chooseModel(args)) {
+        return switch (chooseModel(current.channelType, args)) {
             case RefusedModel(var why) -> why;
             case ChosenModel(var newProvider, var newModelId, var model) ->
                     switchModel(agent, current, newProvider, newModelId, model);
@@ -1493,7 +1496,7 @@ public final class Commands {
     private record RefusedModel(String why) implements ModelChoice {}
 
     /** Read {@code args} as {@code provider/model-id} and check it names a configured model. Caller owns the tx. */
-    private static ModelChoice chooseModel(String args) {
+    private static ModelChoice chooseModel(String channelType, String args) {
         int slash = args.indexOf('/');
         if (slash <= 0 || slash == args.length() - 1) {
             return new RefusedModel("Unrecognized model format. Use `/model provider/model-id` "
@@ -1508,13 +1511,13 @@ public final class Commands {
         }
         if (!ModelRouter.PROVIDER.equals(provider) && ProviderRegistry.get(provider) == null) {
             return new RefusedModel("Provider `%s` is not configured. Available providers appear under Settings → Providers; "
-                    .formatted(provider)
+                    .formatted(providerNameShown(channelType, provider))
                     + "add one there before switching to it.");
         }
         var resolved = ModelRouter.findModel(provider, modelId);
         if (resolved.isEmpty()) {
             return new RefusedModel("Provider `%s` has no model with id `%s`. Run `/model` to see the current model "
-                    .formatted(provider, modelId)
+                    .formatted(providerNameShown(channelType, provider), modelId)
                     + "or check Settings → Providers for the available list.");
         }
         return new ChosenModel(provider, modelId, resolved.orElseThrow());

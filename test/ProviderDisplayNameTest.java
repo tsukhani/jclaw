@@ -15,8 +15,8 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * {@code PUT /api/providers/{name}/display-name} (JF-1471): the name the web UI shows a provider by, set and cleared
- * while the provider's own name, and every row under it, stays as it was.
+ * {@code PUT /api/providers/{name}/display-name} (JF-1471): the name the web UI and Telegram show a provider by, set
+ * and cleared while the provider's own name, and every row under it, stays as it was.
  */
 class ProviderDisplayNameTest extends FunctionalTest {
 

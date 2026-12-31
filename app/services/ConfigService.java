@@ -647,8 +647,8 @@ public final class ConfigService {
     /** The longest display name a provider may carry (JF-1471): it titles a card and labels every picker row. */
     public static final int MAX_PROVIDER_DISPLAY_NAME = 64;
 
-    // JF-1471: a display name labels the provider wherever the web UI names it, so a line break or another control
-    // character would break a picker row, and an unbounded one would push the card's controls out of view.
+    // JF-1471: a display name labels the provider wherever the web UI or Telegram shows it, so a line break or another
+    // control character would break a picker row, and an unbounded one would push the card's controls out of view.
     private static @Nullable String displayNameRejection(String key, @Nullable String value) {
         if (!key.endsWith(PROVIDER_DISPLAY_NAME_SUFFIX) || value == null || value.isBlank()) return null;
         var name = value.trim();

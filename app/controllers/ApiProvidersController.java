@@ -85,8 +85,8 @@ public class ApiProvidersController extends Controller {
      * @param local effective locality — the operator's Remote/Local flag, {@code provider.<name>.local}
      *              (JCLAW-1102); the base URL is not consulted. Gates the memory embedding and
      *              reranker pickers.
-     * @param displayName the name the web UI shows the provider by, {@code provider.<name>.displayName}, or null when
-     *                    none is set (JF-1471)
+     * @param displayName the name the web UI and Telegram show the provider by, {@code provider.<name>.displayName}, or
+     *                    null when none is set (JF-1471)
      */
     public record ProviderInfo(String name,
                                String paymentModality,
@@ -267,14 +267,14 @@ public class ApiProvidersController extends Controller {
     public record DisplayNameRequest(@Nullable String displayName) {}
 
     /**
-     * PUT /api/providers/{name}/display-name — the name the web UI shows a provider by (JF-1471). The provider's own
-     * name, which routes, config keys and agent settings use, never changes; a null or blank display name clears the
-     * one set, and the web UI names the provider as it did before.
+     * PUT /api/providers/{name}/display-name — the name the web UI and Telegram show a provider by (JF-1471). The
+     * provider's own name, which routes, config keys and agent settings use, never changes; a null or blank display
+     * name clears the one set, and both name the provider as they did before.
      */
     @SuppressWarnings("java:S2259")
     @RequestBody(required = true, content = @Content(schema = @Schema(implementation = DisplayNameRequest.class)))
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = DisplayNameResponse.class)))
-    @Operation(summary = "Set or clear the name the web UI shows a provider by; the provider's own name stays as it is")
+    @Operation(summary = "Set or clear the name the web UI and Telegram show a provider by; the provider's own name stays as it is")
     @AgentAccess(value = OPEN,
             reason = "renames a provider in every model picker: the operator and main only "
                     + "(RequestPrincipal.requireOperatorOrMain); the provider's own name and settings stay as they are")

@@ -284,7 +284,7 @@ interface ProviderInfo {
   paymentModality: 'PER_TOKEN' | 'SUBSCRIPTION'
   subscriptionMonthlyUsd: number
   supportedModalities: ('PER_TOKEN' | 'SUBSCRIPTION')[]
-  /** The name the web UI shows the provider by; null when none is set (JF-1471). */
+  /** The name the web UI and Telegram show the provider by; null when none is set (JF-1471). */
   displayName?: string | null
 }
 const { data: providersInfo, status: providersStatus } = useFetch<ProviderInfo[]>('/api/providers', {

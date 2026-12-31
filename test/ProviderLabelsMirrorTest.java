@@ -8,8 +8,8 @@ import java.util.HashMap;
 import java.util.regex.Pattern;
 
 /**
- * The built-in provider labels exist twice (JF-1471): the web UI shows its copy, and the server reads its own so that
- * no display name can take one. They must stay the same, or a label the UI shows could be taken by another provider.
+ * The built-in provider labels exist twice (JF-1471): the web UI shows its copy, and the server reads its own for
+ * Telegram and so that no display name can take one. They must stay the same, or a label the UI shows could be taken by another provider.
  */
 class ProviderLabelsMirrorTest extends UnitTest {
 

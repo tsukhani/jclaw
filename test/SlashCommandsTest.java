@@ -10,6 +10,7 @@ import models.SessionCompaction;
 import models.SubagentRun;
 import models.Task;
 import models.TaskRun;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -54,6 +55,8 @@ import java.util.stream.Collectors;
  */
 class SlashCommandsTest extends TransactionalUnitTest {
 
+    private static final String VLLM_DISPLAY_NAME = "provider.vllm.displayName";
+
     private Agent agent;
 
     @BeforeEach
@@ -64,6 +67,12 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // suite. The /model and /usage handlers read ProviderRegistry, and
         // a stale cache would leak provider metadata between tests.
         ProviderRegistry.refresh();
+    }
+
+    @AfterEach
+    void forgetTheDisplayName() {
+        ConfigService.delete(VLLM_DISPLAY_NAME);
+        ConfigService.clearCache();
     }
 
     /**
@@ -786,6 +795,54 @@ class SlashCommandsTest extends TransactionalUnitTest {
         var result = Commands.execute(Commands.Command.MODEL, agent, channel, "peer-label", convo, "status", true);
 
         assertEquals(List.of("Model: vllm/qwen3", "Provider: vllm"), modelAndProviderLines(result));
+    }
+
+    @Test
+    void modelStatusOnTelegramNamesTheProviderByTheOperatorsDisplayName() {
+        seedProvider("vllm", "{\"id\":\"qwen3\",\"contextWindow\":32000}");
+        ConfigService.set(VLLM_DISPLAY_NAME, "Team GPU");
+        var convo = ConversationService.findOrCreate(agent, "telegram", "peer-label");
+        ConversationService.setModelOverride(convo, "vllm", "qwen3");
+
+        var result = Commands.execute(Commands.Command.MODEL, agent, "telegram", "peer-label", convo, "status", true);
+
+        assertEquals(List.of("Model: vllm/qwen3", "Provider: Team GPU"), modelAndProviderLines(result));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"telegram,llama.cpp", "web,llama-cpp"})
+    void aSwitchToAProviderThatIsNotConfiguredNamesItAsTheChannelShowsIt(String channel, String shown) {
+        var convo = ConversationService.findOrCreate(agent, channel, "peer-label");
+
+        var result = Commands.execute(Commands.Command.MODEL, agent, channel, "peer-label", convo, "llama-cpp/gemma",
+                true);
+
+        assertEquals("Provider `" + shown + "` is not configured. Available providers appear under Settings → "
+                + "Providers; add one there before switching to it.", result.responseText());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"telegram,vLLM", "web,vllm"})
+    void aSwitchToAModelTheProviderLacksNamesTheProviderAsTheChannelShowsIt(String channel, String shown) {
+        seedProvider("vllm", "{\"id\":\"qwen3\",\"contextWindow\":32000}");
+        var convo = ConversationService.findOrCreate(agent, channel, "peer-label");
+
+        var result = Commands.execute(Commands.Command.MODEL, agent, channel, "peer-label", convo, "vllm/absent", true);
+
+        assertEquals("Provider `" + shown + "` has no model with id `absent`. Run `/model` to see the current model "
+                + "or check Settings → Providers for the available list.", result.responseText());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"telegram,vLLM", "web,vllm"})
+    void aCompactWithNoProviderNamesTheMissingOneAsTheChannelShowsIt(String channel, String shown) {
+        var unserved = AgentService.create("unserved-agent", "vllm", "qwen3");
+        var convo = ConversationService.findOrCreate(unserved, channel, "peer-label");
+
+        var result = Commands.execute(Commands.Command.COMPACT, unserved, channel, "peer-label", convo, null, true);
+
+        assertEquals("> Compaction failed\n\nNo LLM provider is configured for this agent ('" + shown
+                + "' is not set up), and it has no configured fallback. Add one in Settings.", result.responseText());
     }
 
     // ── /model NAME (write path) ───────────────────────────────────────
