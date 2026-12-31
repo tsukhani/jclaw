@@ -747,6 +747,47 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertEquals("assistant", msgs.getLast().role);
     }
 
+    /** The {@code Model:} and {@code Provider:} lines of a {@code /model} detail reply. */
+    private static List<String> modelAndProviderLines(Commands.Result result) {
+        return result.responseText().lines()
+                .filter(line -> line.startsWith("Model: ") || line.startsWith("Provider: ")).toList();
+    }
+
+    @Test
+    void modelStatusOnTelegramNamesTheProviderByItsLabelAndTheModelByItsReference() {
+        seedProvider("vllm", "{\"id\":\"qwen3\",\"contextWindow\":32000}");
+        var convo = ConversationService.findOrCreate(agent, "telegram", "peer-label");
+        ConversationService.setModelOverride(convo, "vllm", "qwen3");
+
+        var result = Commands.execute(Commands.Command.MODEL, agent, "telegram", "peer-label", convo, "status", true);
+
+        assertEquals(List.of("Model: vllm/qwen3", "Provider: vLLM"), modelAndProviderLines(result));
+    }
+
+    @Test
+    void aTelegramModelSummaryThatCannotBeSentFallsBackToDetailsNamingTheProviderByItsLabel() {
+        seedProvider("vllm", "{\"id\":\"qwen3\",\"contextWindow\":32000}");
+        // The agent has no Telegram binding, so the keyboard message has no bot to go out through.
+        var convo = ConversationService.findOrCreate(agent, "telegram", "peer-label");
+        ConversationService.setModelOverride(convo, "vllm", "qwen3");
+
+        var result = Commands.execute(Commands.Command.MODEL, agent, "telegram", "peer-label", convo);
+
+        assertEquals(List.of("Model: vllm/qwen3", "Provider: vLLM"), modelAndProviderLines(result));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"web", "slack", "whatsapp"})
+    void modelStatusOnAnyOtherChannelKeepsTheProvidersOwnName(String channel) {
+        seedProvider("vllm", "{\"id\":\"qwen3\",\"contextWindow\":32000}");
+        var convo = ConversationService.findOrCreate(agent, channel, "peer-label");
+        ConversationService.setModelOverride(convo, "vllm", "qwen3");
+
+        var result = Commands.execute(Commands.Command.MODEL, agent, channel, "peer-label", convo, "status", true);
+
+        assertEquals(List.of("Model: vllm/qwen3", "Provider: vllm"), modelAndProviderLines(result));
+    }
+
     // ── /model NAME (write path) ───────────────────────────────────────
 
     @Test

@@ -1,10 +1,12 @@
 package channels;
 
 import llm.LlmTypes.ModelInfo;
+import llm.ProviderLabels;
 import org.jspecify.annotations.Nullable;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardRow;
+import services.ConfigService;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -37,27 +39,23 @@ public final class TelegramModelKeyboard {
      *  mobile bubble without forcing the user to scroll past the pagination row. */
     public static final int MODELS_PER_PAGE = 8;
 
-    /** Display labels for the canonical provider IDs jclaw ships with. Mirrors
-     *  PROVIDER_LABELS in {@code SettingsProvidersPanel.vue}. Any
-     *  provider not in this map falls back to its raw registry name — operators
-     *  who add a custom provider see exactly the name they configured. */
-    private static final Map<String, String> PROVIDER_LABELS = Map.of(
-            "ollama-cloud", "Ollama Cloud",
-            "ollama-local", "Ollama Local",
-            "openrouter", "OpenRouter",
-            "together", "TogetherAI",
-            "lm-studio", "LM Studio",
+    // Not in ProviderLabels.BUILT_IN: a provider listed there cannot be deleted, and its label is reserved.
+    private static final Map<String, String> TELEGRAM_ONLY_LABELS = Map.of(
             "groq", "Groq",
             "anthropic", "Anthropic",
             "router", "Model Router"
     );
 
-    /** Public so {@link TelegramModelSelector} can reuse the same labeling
-     *  in body text (Provider line, switch confirmations, etc.). */
+    /**
+     * The name Telegram shows for {@code registryName}: the display name the operator set, else the label JClaw ships
+     * for it, else {@code registryName} itself. Not HTML-escaped; empty for null.
+     */
     public static String providerLabel(@Nullable String registryName) {
         if (registryName == null) return "";
-        var label = PROVIDER_LABELS.get(registryName);
-        return label != null ? label : registryName;
+        var displayName = ConfigService.providerDisplayName(registryName);
+        if (displayName != null) return displayName;
+        var builtIn = ProviderLabels.BUILT_IN.get(registryName);
+        return builtIn != null ? builtIn : TELEGRAM_ONLY_LABELS.getOrDefault(registryName, registryName);
     }
 
     /**

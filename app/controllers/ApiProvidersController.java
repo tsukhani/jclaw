@@ -142,7 +142,7 @@ public class ApiProvidersController extends Controller {
                             started != null ? started.toString() : null,
                             supported,
                             ProviderLocality.isLocal(cfg.name()),
-                            displayNameOf(cfg.name()));
+                            ConfigService.providerDisplayName(cfg.name()));
                 })
                 .toList();
         renderJSON(gson.toJson(infos));
@@ -257,12 +257,6 @@ public class ApiProvidersController extends Controller {
             ApiResponses.error(403, ApiResponses.FORBIDDEN,
                     "'%s' is reserved for a provider JClaw runs itself".formatted(name));
         }
-    }
-
-    /** {@code name}'s display name, or null when it has none and the web UI names it by its name. */
-    private static @Nullable String displayNameOf(String name) {
-        var stored = ConfigService.get(PROVIDER_CONFIG_PREFIX + name + ConfigService.PROVIDER_DISPLAY_NAME_SUFFIX);
-        return stored == null || stored.isBlank() ? null : stored.trim();
     }
 
     /** The display name in force once a rename is done, or null when it was cleared. */

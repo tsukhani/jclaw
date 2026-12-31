@@ -118,6 +118,12 @@ public final class ConfigService {
         return read(key).value();
     }
 
+    /** The display name the operator set for {@code provider}, trimmed, or null when it is unset or blank (JF-1471). */
+    public static @Nullable String providerDisplayName(String provider) {
+        var stored = get(PROVIDER_KEY_PREFIX + provider + PROVIDER_DISPLAY_NAME_SUFFIX);
+        return stored == null || stored.isBlank() ? null : stored.trim();
+    }
+
     /**
      * Whether {@code key} holds a credential that will not decrypt under this installation's secret. It reads as unset,
      * and only an operator's re-entry may replace it: restoring the right secret recovers the stored value.

@@ -6,6 +6,7 @@ import channels.TelegramModelKeyboard;
 import channels.TelegramModelSelector;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import llm.ProviderLabels;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
@@ -14,14 +15,22 @@ import models.TelegramTopicBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
+import slash.Commands;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -44,6 +53,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
     private MockTelegramServer server;
     private Agent agent;
     private Conversation conversation;
+    private final Set<String> displayNameKeys = new HashSet<>();
 
     @BeforeEach
     void setup() throws Exception {
@@ -78,6 +88,9 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
     void teardown() {
         if (server != null) server.close();
         TelegramChannel.clearForTest(BOT_TOKEN);
+        // The rows outlive the class as the cache does, and a later class may read either.
+        displayNameKeys.forEach(ConfigService::delete);
+        ConfigService.clearCache();
     }
 
     // ── /model summary send path ──────────────────────────────────────
@@ -521,13 +534,92 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         boolean loadtestSeen = false;
         for (var row : keyboard.getKeyboard()) {
             for (var btn : row) {
-                // Custom provider IDs not in the canonical PROVIDER_LABELS map
-                // fall back to the raw registry name. The button text now
+                // A provider with no display name and no label JClaw ships
+                // shows its own name. The button text now
                 // includes a "(N)" model-count suffix, so check for substring.
                 if (btn.getText().contains("loadtest-mock")) loadtestSeen = true;
             }
         }
         assertTrue(loadtestSeen, "explicitly-enabled loadtest-mock must appear");
+    }
+
+    // ── Provider labels (JF-1291) ─────────────────────────────────────
+
+    @Test
+    void theProviderKeyboardNamesVllmAndLlamaCppByTheirLabels() {
+        seedProvider("vllm", "{\"id\":\"qwen3\",\"contextWindow\":32000}");
+        seedProvider("llama-cpp", "{\"id\":\"gemma\",\"contextWindow\":32000}");
+
+        assertEquals(List.of("Ollama Cloud (1)", "OpenRouter (1)", "llama.cpp (1)", "vLLM (1)", "× Cancel"),
+                providerButtons(null));
+    }
+
+    @Test
+    void theModelSummaryNamesVllmByItsLabel() {
+        pointConversationAt("vllm");
+
+        Commands.execute(Commands.Command.MODEL, agent, "telegram", CHAT_ID, conversation);
+
+        assertEquals("Provider: vLLM  <i>(conversation override)</i>", providerLine(sentText("sendMessage")));
+    }
+
+    @Test
+    void theModelsPageHeaderNamesVllmByItsLabel() {
+        pointConversationAt("vllm");
+
+        openProviderPage("vllm");
+
+        assertEquals("⚙️ <b>Model Configuration</b>\n\nProvider: <b>vLLM</b> (1–1 of 1)\nSelect a model:",
+                sentText("editMessageText"));
+    }
+
+    @Test
+    void everyBuiltInLabelIsShownAndNoneIsWrittenAgainInTheKeyboard() throws Exception {
+        var source = Files.readString(Path.of("app/channels/TelegramModelKeyboard.java"));
+        ProviderLabels.BUILT_IN.forEach((name, label) -> {
+            assertEquals(label, TelegramModelKeyboard.providerLabel(name));
+            assertFalse(source.contains('"' + name + '"'), "TelegramModelKeyboard repeats the name " + name);
+            assertFalse(source.contains('"' + label + '"'), "TelegramModelKeyboard repeats the label " + label);
+        });
+    }
+
+    @ParameterizedTest
+    @CsvSource({"groq,Groq", "anthropic,Anthropic", "router,Model Router"})
+    void theTelegramOnlyLabelsStayAsTheyAre(String name, String label) {
+        assertEquals(label, TelegramModelKeyboard.providerLabel(name));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "vllm,       'Team GPU',   'Team GPU'",
+            "groq,       'Fast Lane',  'Fast Lane'",
+            "bigco,      'Big Co',     'Big Co'",
+            "bigco,      '  Big Co  ', 'Big Co'",
+            "vllm,       '  ',         'vLLM'"
+    })
+    void aDisplayNameComesFirstTrimmedAndABlankOneCountsAsUnset(String name, String displayName, String label) {
+        setDisplayName(name, displayName);
+
+        assertEquals(label, TelegramModelKeyboard.providerLabel(name));
+    }
+
+    @Test
+    void aProviderWithNoLabelShowsItsOwnNameAndNoProviderShowsNothing() {
+        assertEquals("bigco", TelegramModelKeyboard.providerLabel("bigco"));
+        assertEquals("", TelegramModelKeyboard.providerLabel(null));
+    }
+
+    @Test
+    void aDisplayNameLabelsThePickerButtonAsWrittenAndIsEscapedInTheMessages() {
+        pointConversationAt("vllm");
+        setDisplayName("vllm", "A <b> & C");
+
+        assertEquals(List.of("Ollama Cloud (1)", "OpenRouter (1)", "× Cancel", "✓ A <b> & C (1)"),
+                providerButtons("vllm"));
+        assertEquals("Provider: A &lt;b&gt; &amp; C  <i>(conversation override)</i>",
+                providerLine(TelegramModelSelector.summaryText(agent, conversation)));
+        openProviderPage("vllm");
+        assertEquals("Provider: <b>A &lt;b&gt; &amp; C</b> (1–1 of 1)", providerLine(sentText("editMessageText")));
     }
 
     @Test
@@ -637,6 +729,38 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
     }
 
     // ── Helpers ───────────────────────────────────────────────────────
+
+    private void setDisplayName(String provider, String displayName) {
+        var key = "provider." + provider + ConfigService.PROVIDER_DISPLAY_NAME_SUFFIX;
+        displayNameKeys.add(key);
+        ConfigService.set(key, displayName);
+    }
+
+    /** Seed {@code provider} with one model and switch the test's conversation to it. */
+    private void pointConversationAt(String provider) {
+        seedProvider(provider, "{\"id\":\"qwen3\",\"contextWindow\":32000}");
+        ConversationService.setModelOverride(conversation, provider, "qwen3");
+    }
+
+    private void openProviderPage(String provider) {
+        var payload = TelegramModelCallback.encodeProviderPage(conversation.id, providerIndex(provider), 0);
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN,
+                new InboundCallback("cbid-label", CHAT_ID, "private", "tg-user-1", 109, payload));
+    }
+
+    /** The provider keyboard's button texts, sorted: the registry's order is not the seeding order. */
+    private List<String> providerButtons(String currentProvider) {
+        return TelegramModelKeyboard.providersKeyboard(conversation.id, currentProvider).getKeyboard().stream()
+                .flatMap(List::stream).map(InlineKeyboardButton::getText).sorted().toList();
+    }
+
+    private String sentText(String methodName) {
+        return JsonParser.parseString(firstRequestBody(methodName)).getAsJsonObject().get("text").getAsString();
+    }
+
+    private static String providerLine(String text) {
+        return text.lines().filter(line -> line.startsWith("Provider: ")).collect(Collectors.joining("\n"));
+    }
 
     private String firstRequestBody(String methodName) {
         return server.requests().stream()

@@ -9,6 +9,7 @@ import agents.SideQuestion;
 import agents.SummaryModels;
 import agents.SystemPromptAssembler;
 import channels.QuotedReply;
+import channels.TelegramModelKeyboard;
 import channels.TelegramModelSelector;
 import com.google.gson.JsonParser;
 import com.google.gson.annotations.SerializedName;
@@ -530,7 +531,7 @@ public final class Commands {
         boolean describes = form.isEmpty() || cmd == Command.MODEL && form.equalsIgnoreCase("status");
         if (describes) {
             var text = Tx.run(() -> cmd == Command.MODEL
-                    ? buildModelResponse(agent, held.asConversation(), PICKED_FOR_NEW_CONVERSATION)
+                    ? buildModelResponse(agent, ChannelType.WEB.value, held.asConversation(), PICKED_FOR_NEW_CONVERSATION)
                     : buildThinkResponse(agent, held.asConversation(), PICKED_FOR_NEW_CONVERSATION));
             logInNewConversation(agent, cmd, form);
             return new Result(null, text, cmd);
@@ -1231,15 +1232,15 @@ public final class Commands {
             EventLogger.info(EVENT_CATEGORY_SLASH, agent.name, channelType,
                     "/model (summary+keyboard) for conversation " + current.id
                             + (delivered ? "" : " — delivery failed"));
-            return new Result(current, delivered ? "" : buildModelResponse(agent, current), Command.MODEL);
+            return new Result(current, delivered ? "" : buildModelResponse(agent, channelType, current), Command.MODEL);
         }
         return persistAndLogModel(agent, channelType, current, "/model",
-                () -> buildModelResponse(agent, current));
+                () -> buildModelResponse(agent, channelType, current));
     }
 
     private static Result executeModelStatus(Agent agent, String channelType, @Nullable Conversation current) {
         return persistAndLogModel(agent, channelType, current, "/model status",
-                () -> buildModelResponse(agent, current));
+                () -> buildModelResponse(agent, channelType, current));
     }
 
     private static Result executeModelReset(Agent agent, String channelType, @Nullable Conversation current) {
@@ -1408,12 +1409,13 @@ public final class Commands {
         return ModelOverrideResolver.modelId(current, agent);
     }
 
-    public static String buildModelResponse(Agent agent, @Nullable Conversation current) {
-        return buildModelResponse(agent, current, CONVERSATION_OVERRIDE);
+    public static String buildModelResponse(Agent agent, String channelType, @Nullable Conversation current) {
+        return buildModelResponse(agent, channelType, current, CONVERSATION_OVERRIDE);
     }
 
     /** {@code overridden} heads the line that says {@code current} overrides the agent's model. */
-    private static String buildModelResponse(Agent agent, @Nullable Conversation current, String overridden) {
+    private static String buildModelResponse(Agent agent, String channelType, @Nullable Conversation current,
+                                             String overridden) {
         if (agent == null) return "No agent bound to this conversation.";
         var providerName = effectiveProviderName(agent, current);
         var modelId = effectiveModelIdFor(agent, current);
@@ -1449,7 +1451,9 @@ public final class Commands {
         if (m.name() != null && !m.name().isBlank() && !m.name().equals(modelId)) {
             sb.append("Display name: ").append(m.name()).append('\n');
         }
-        sb.append("Provider: ").append(providerName).append('\n');
+        sb.append("Provider: ")
+                .append("telegram".equals(channelType) ? TelegramModelKeyboard.providerLabel(providerName) : providerName)
+                .append('\n');
         sb.append("Context window: ").append(formatTokenCapacity(m.contextWindow())).append('\n');
         sb.append("Max output: ").append(formatTokenCapacity(m.maxTokens())).append('\n');
         sb.append("Thinking: ").append(thinkingLine).append('\n');

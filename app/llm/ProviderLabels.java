@@ -3,9 +3,10 @@ package llm;
 import java.util.Map;
 
 /**
- * The labels the providers a new install starts with ship with (JF-1471). The web UI shows them, from its own copy in
- * {@code frontend/composables/useProviders.ts}, for a provider with no display name; the server reads them so that no
- * display name can take one: {@code ProviderLabelsMirrorTest} fails when the two copies differ.
+ * The labels the providers a new install starts with ship with (JF-1471). The web UI, from its own copy in
+ * {@code frontend/composables/useProviders.ts}, and Telegram, from this one, show them for a provider with no display
+ * name; the server also reads them so that no display name can take one: {@code ProviderLabelsMirrorTest} fails when
+ * the two copies differ.
  */
 public final class ProviderLabels {
 
