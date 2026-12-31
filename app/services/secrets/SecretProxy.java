@@ -178,20 +178,28 @@ public final class SecretProxy {
                 tls.setSSLParameters(params);
                 tls.startHandshake();
                 tls.setSoTimeout(IO_TIMEOUT_MS);
-                try {
-                    relay(grant, host, port, tls);
-                } catch (CutShort e) {
-                    // Before tls.close(), so no close_notify goes out: an HTTP/1.0 client has no other sign that its body
-                    // was cut short, and Node's fetch hung on the user_canceled that close() alone sends (JF-1780).
-                    raw.close();
-                    throw e;
-                }
+                relayOrDrop(grant, host, port, tls, raw);
                 // close() alone sends user_canceled before close_notify under TLS 1.3, and OpenSSL 3.5 then reads a reply
                 // ended by the close as cut short (curl exit 56, JF-725); a lone close_notify is RFC 8446 6.1's ending.
                 tls.shutdownOutput();
             }
         } catch (IOException | RuntimeException _) {
             // The command went away or broke the protocol, or its answer was cut short: its end of the tunnel knows.
+        }
+    }
+
+    /**
+     * Relays the tunnel's request, and drops the connection under {@code tls} when the answer is cut short. That comes
+     * before the caller's {@code tls.close()}, so no close_notify goes out: an HTTP/1.0 client has no other sign that
+     * its body was cut short, and Node's fetch hung on the user_canceled that close() alone sends (JF-1780).
+     */
+    private static void relayOrDrop(SecretGrant grant, String host, int port, SSLSocket tls, Socket raw)
+            throws IOException {
+        try {
+            relay(grant, host, port, tls);
+        } catch (CutShort e) {
+            raw.close();
+            throw e;
         }
     }
 
