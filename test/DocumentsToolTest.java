@@ -161,8 +161,10 @@ class DocumentsToolTest extends TransactionalUnitTest {
     void ocrRunsTheTesseractInTheConfiguredFolderAndNoOther() throws Exception {
         var folder = Files.createDirectory(tmp.resolve("tesseract-folder"));
         var program = folder.resolve("tesseract");
-        // Tesseract writes what it read to its second argument plus .txt.
-        Files.writeString(program, "#!/bin/sh\n[ \"$#\" -gt 1 ] && printf 'read by the configured one' > \"$2.txt\"\nexit 0\n");
+        // Tesseract writes what it read to its second argument plus .txt. Tika sends it the picture's name on its input, and
+        // fails with "Illegal IOException" when the program has ended before the name is written.
+        Files.writeString(program,
+                "#!/bin/sh\n[ \"$#\" -gt 1 ] && cat > /dev/null && printf 'read by the configured one' > \"$2.txt\"\nexit 0\n");
         Files.setPosixFilePermissions(program, PosixFilePermissions.fromString("rwx------"));
         var picture = tmp.resolve("sign.png");
         ImageIO.write(renderTextPng("STOP", 400, 200), "png", picture.toFile());
