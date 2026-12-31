@@ -12,6 +12,7 @@ import jakarta.persistence.PostRemove;
 import jakarta.persistence.PostUpdate;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.ColumnDefault;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
 import org.hibernate.query.NativeQuery;
@@ -23,7 +24,12 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 
+/**
+ * {@code @DynamicUpdate}: a run's end and an edit, an unpause or a cancel each save a row they read a moment before, and an
+ * update of every column would undo the other's (JF-1813).
+ */
 @Entity
+@DynamicUpdate
 @Table(name = "task", indexes = {
         @Index(name = "idx_task_status_next_run", columnList = "status,next_run_at")
 })

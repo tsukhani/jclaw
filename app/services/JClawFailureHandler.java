@@ -13,6 +13,8 @@ import utils.TransientErrorClassifier;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * db-scheduler {@link FailureHandler} for JClaw task fires.
@@ -70,6 +72,9 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
     /** Settings &gt; Tasks: failed scheduled runs in a row that pause a recurring task. Unset or 0 turns it off. */
     public static final String PAUSE_AFTER_KEY = "tasks.pauseAfterFailedOccurrences";
 
+    /** Failed fires' tasks as each fire loaded them, for {@link #onFailure}: db-scheduler hands it only the error. */
+    private static final Map<Long, Task> FAILED_FIRES = new ConcurrentHashMap<>();
+
     /**
      * A fire's failure that is permanent whatever its cause says: the fire already ran a tool, which a retry would
      * run again. Its cause is the failure itself.
@@ -116,6 +121,11 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
         record Fail(String reason) implements Decision {}
     }
 
+    /** Called by the fire of {@code fired} just before it throws, so that {@link #onFailure} can tell an edit made since. */
+    static void noteFailed(Task fired) {
+        FAILED_FIRES.put(fired.id, fired);
+    }
+
     @Override
     public void onFailure(ExecutionComplete executionComplete,
                           ExecutionOperations<Void> executionOps) {
@@ -130,6 +140,7 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
             return;
         }
 
+        var fired = FAILED_FIRES.remove(jclawTaskId);
         // JF-355: a fire that fails while JClaw stops was cut off, and an interrupted call reads as
         // transient, so deciding here would retry it from the start after boot. Leave the row as it is:
         // TaskDeadExecutionHandler and the boot sweep end it as RestartCutOff says.
@@ -154,12 +165,25 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
                         executionOps.reschedule(executionComplete, n.nextRunAt());
                 case Decision.Fail _ -> executionOps.stop();
             }
+            if (fired != null) followEditSince(fired, decision);
         } catch (RuntimeException e) {
             if (!EventLogger.isShuttingDown()) throw e;
             // play.Logger, not EventLogger: this path exists because the DB is unreachable.
             Logger.warn("JClawFailureHandler: task %d outcome not recorded during shutdown (%s); "
                     + "the next start closes it as cut off", jclawTaskId, e.toString());
         }
+    }
+
+    /**
+     * Take up an edit or a cancel that came too late for the failing fire to see, once the row is written: until then an
+     * edit cannot arm the task itself. A recurring task keeps its retry, as when the fire does see the edit.
+     */
+    private static void followEditSince(Task fired, Decision decision) {
+        var edited = TaskSchedulingService.editedSince(fired);
+        if (edited == null) return;
+        boolean keepsItsRetry = decision instanceof Decision.Reschedule && edited.type.recurring()
+                && edited.status != Task.Status.CANCELLED;
+        if (!keepsItsRetry) TaskSchedulingService.armAfterMidFireEdit(fired.id);
     }
 
     /**

@@ -274,8 +274,8 @@ public final class TaskExecutor {
             // only alive/lost states; a task canceled in the race window between
             // the handler's CANCELLED check and here stays CANCELLED (the run we
             // open is reconciled by the normal completion path).
-            // A bulk UPDATE of the status alone: a full-row save would write this
-            // entity's older copy of an edit committed since it was loaded.
+            // A bulk UPDATE, so the condition is on the stored status: a save would
+            // write RUNNING over a cancel committed since this entity was loaded.
             JPA.em().createQuery("UPDATE Task t SET t.status = :running, t.updatedAt = :now "
                             + "WHERE t.id = :id AND t.status IN :alive")
                     .setParameter("running", Task.Status.RUNNING)

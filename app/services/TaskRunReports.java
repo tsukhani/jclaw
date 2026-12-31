@@ -75,7 +75,7 @@ public final class TaskRunReports {
                     .setParameter("running", TaskRun.Status.RUNNING)
                     .setMaxResults(1)
                     .getResultList();
-            // Bulk updates, as the executor writes the task: a full-row save could write back an older copy.
+            // Bulk updates: a save of the run writes every column, so it could put back an older copy.
             // The first chat to ask keeps the report: taking it would leave that chat waiting for nothing.
             var update = running.isEmpty()
                     ? em.createQuery("UPDATE Task t SET t.reportConversationId = :conversation, t.reportOwnerInitiated = :owner "

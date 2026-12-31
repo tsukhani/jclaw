@@ -597,7 +597,8 @@ public class ApiTasksController extends Controller {
         }
         task.transitionTo(Task.Status.CANCELLED);
         task.save();
-        TaskSchedulingService.cancel(task.id);
+        // Once the cancel is committed: a fire ending before that still finds the task live, and arms it again.
+        Tx.afterCommit(() -> TaskSchedulingService.cancel(task.id));
         EventLogger.info("TASK_MGMT_DELETE",
                 task.agent != null ? task.agent.name : null, null,
                 "Task '%s' (id=%d) canceled via API".formatted(task.name, task.id));

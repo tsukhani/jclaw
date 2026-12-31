@@ -1,3 +1,4 @@
+import com.github.kagkarlsson.scheduler.ScheduledExecution;
 import com.github.kagkarlsson.scheduler.SchedulerClient;
 import com.github.kagkarlsson.scheduler.exceptions.TaskInstanceCurrentlyExecutingException;
 import com.github.kagkarlsson.scheduler.exceptions.TaskInstanceNotFoundException;
@@ -9,6 +10,7 @@ import com.github.kagkarlsson.scheduler.task.ExecutionOperations;
 import com.github.kagkarlsson.scheduler.task.SchedulableInstance;
 import com.github.kagkarlsson.scheduler.task.TaskInstance;
 import com.github.kagkarlsson.scheduler.task.TaskInstanceId;
+import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import jobs.BootConsistencyCheck;
@@ -41,6 +43,7 @@ import services.TaskExecutor;
 import services.TaskRunRegistry;
 import services.TaskSchedulingService;
 import services.TaskSchedulingServiceTestHooks;
+import services.TaskWriteService;
 import services.TimezoneResolver;
 import services.Tx;
 import tools.TaskTool;
@@ -58,6 +61,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -75,6 +79,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>JF-1805: a task canceled and brought back while its run still works is closed by that run, not run again after it.
  *
+ * <p>JF-1813: the same holds for an edit, an unpause or a cancel that lands in the moments in which the fire ends.
+ *
  * <p>{@link EventLogger#markShuttingDown} sets a process-global latch, which {@link EventLogger#clear} puts back.
  */
 class TaskEditedDuringItsFireTest extends FunctionalTest {
@@ -82,6 +88,7 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     private static final String MODEL = "jf50-model";
     private static final String NAME = "jf50-task";
     private static final String NINE_DAILY = "0 0 9 * * *";
+    private static final String THREE_DAILY = "0 0 15 * * *";
     private static final String LATER = "2099-06-01T09:00";
     private static final String NO_CHOICES = "The AI provider answered with no choices";
     private static final long WAIT_SECONDS = 30;
@@ -533,6 +540,238 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
         assertEquals(List.of("Task '" + NAME + "' transient failure 1/3, retry in 30s: " + NO_CHOICES), logged);
     }
 
+    // === A change that lands in the moments in which the fire ends (JF-1813) ===
+
+    @ParameterizedTest
+    @CsvSource({"now, " + NINE_DAILY + ", ACTIVE", "now, " + LATER + ", PENDING", NINE_DAILY + ", " + LATER + ", PENDING"})
+    void aPausedTaskEditedAsItsSkippedRunEndsIsArmedOnItsNewScheduleAndStaysPaused(String from, String to,
+                                                                                  Task.Status waiting) throws Exception {
+        var task = taskOn(from);
+        pause();
+        row.asItGoes = () -> edit(task, Door.API, to);
+
+        skip(task);
+
+        assertEquals(waiting, stored(task).status);
+        assertTrue(stored(task).paused);
+        assertArmedByItsSchedule(task);
+    }
+
+    @Test
+    void aPausedTaskCanceledAfterAnEditAsItsSkippedRunEndsStaysCanceledWithNoRow() throws Exception {
+        var task = taskOn("now");
+        pause();
+        row.asItGoes = () -> {
+            edit(task, Door.API, NINE_DAILY);
+            cancel();
+        };
+
+        skip(task);
+
+        assertCanceledWithNoRow(task);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Door.class)
+    void aOneShotPausedDuringItsRunAndUnpausedAsThatRunEndsDoesNotRunAgain(Door door) throws Exception {
+        var task = taskOn("now");
+        var execution = picked(task);
+        var body = startAndAwaitTheModelCall(execution);
+        pause();
+        row.beforeTheNextCall = () -> endApart(execution, body);
+
+        unpause(task, door);
+
+        assertEquals(List.of(TaskRun.Status.COMPLETED), runStatuses(task));
+        assertEquals(List.of(Task.Type.IMMEDIATE, Task.Status.COMPLETED), typeAndStatus(task));
+        assertNull(row.fireAt);
+    }
+
+    @Test
+    void anUnpauseReadDuringTheRunAndSavedOnceItEndedLeavesTheOneShotCompleted() throws Exception {
+        var task = taskOn("now");
+        var execution = picked(task);
+        var body = startAndAwaitTheModelCall(execution);
+        pause();
+
+        patchReadBefore(task, "{\"paused\": false}", () -> endApart(execution, body));
+
+        assertEquals(List.of(Task.Type.IMMEDIATE, Task.Status.COMPLETED), typeAndStatus(task));
+        assertFalse(stored(task).paused);
+        assertNull(row.fireAt);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Door.class)
+    void aOneShotWhoseRunWasSkippedWhilePausedIsArmedAgainByAnUnpause(Door door) throws Exception {
+        var task = taskOn(LATER);
+        pause();
+        skip(task);
+        assertNull(row.fireAt);
+
+        unpause(task, door);
+
+        assertEquals(List.of(Task.Type.SCHEDULED, Task.Status.PENDING), typeAndStatus(task));
+        assertArmedByItsSchedule(task);
+    }
+
+    @Test
+    void aOneShotCanceledJustAfterItsUnpauseStaysCanceledWithNoRow() throws Exception {
+        var task = taskOn(LATER);
+        pause();
+        skip(task);
+        row.beforeTheNextCall = this::cancel;
+
+        unpause(task, Door.TOOL);
+
+        assertCanceledWithNoRow(task);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"now, " + LATER + ", PENDING", "now, " + NINE_DAILY + ", ACTIVE", NINE_DAILY + ", " + LATER + ", PENDING"})
+    void anEditReadDuringTheRunAndSavedOnceItEndedPutsTheTaskOnItsNewSchedule(String from, String to,
+                                                                             Task.Status waiting) throws Exception {
+        var task = taskOn(from);
+        var execution = picked(task);
+        var body = startAndAwaitTheModelCall(execution);
+
+        patchReadBefore(task, "{\"schedule\": \"" + to + "\"}", () -> endApart(execution, body));
+
+        assertEquals(waiting, stored(task).status);
+        assertArmedByItsSchedule(task);
+    }
+
+    @Test
+    void anEditReadBeforeACancelAndSavedAfterItLeavesTheTaskCanceledWithNoRow() throws Exception {
+        var task = taskOn("now");
+        var execution = picked(task);
+        var body = startAndAwaitTheModelCall(execution);
+
+        patchReadBefore(task, "{\"schedule\": \"" + LATER + "\"}", () -> {
+            apart(this::cancel);
+            endApart(execution, body);
+        });
+
+        assertCanceledWithNoRow(task);
+    }
+
+    /** {@code decided}: the edit lands once the failure is decided, before the row is written. */
+    @ParameterizedTest
+    @CsvSource({"SAYS_NOTHING, false", "SAYS_NOTHING, true", "REFUSES, false", "REFUSES, true"})
+    void aOneShotMovedToALaterTimeAsItsFailureIsHandledRunsThenWithAFullRetryBudget(Model answer, boolean decided)
+            throws Exception {
+        model = answer;
+        var task = taskOn("now");
+
+        failAndMeanwhile(task, decided, () -> edit(task, Door.API, LATER));
+
+        assertEquals(List.of(TaskRun.Status.FAILED), runStatuses(task));
+        assertEquals(List.of(Task.Type.SCHEDULED, Task.Status.PENDING), typeAndStatus(task));
+        assertArmedByItsSchedule(task);
+        assertEquals(0, stored(task).retryCount);
+        assertEquals(stored(task).scheduledAt, stored(task).nextRunAt);
+    }
+
+    @Test
+    void aRecurringTaskGivenANewScheduleOnceItsFailureIsDecidedFiresNextByIt() throws Exception {
+        model = Model.REFUSES;
+        var task = taskOn(NINE_DAILY);
+
+        failAndMeanwhile(task, true, () -> edit(task, Door.API, THREE_DAILY));
+
+        assertEquals(List.of(Task.Type.CRON, Task.Status.ACTIVE), typeAndStatus(task));
+        assertArmedByItsSchedule(task);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"now, false", "now, true", NINE_DAILY + ", false", NINE_DAILY + ", true"})
+    void aTaskCanceledAsARetryableFailureIsHandledStaysCanceledWithNoRow(String schedule, boolean decided) throws Exception {
+        model = Model.SAYS_NOTHING;
+        var task = taskOn(schedule);
+
+        failAndMeanwhile(task, decided, this::cancel);
+
+        assertCanceledWithNoRow(task);
+    }
+
+    @ParameterizedTest
+    @CsvSource({THREE_DAILY + ", ACTIVE", LATER + ", PENDING"})
+    void anEditThatLandsJustBeforeTheNextRunIsSetMovesThatRunToTheNewSchedule(String to, Task.Status waiting)
+            throws Exception {
+        var task = taskOn(NINE_DAILY);
+
+        fire(task, () -> {}, () -> row.beforeTheNextCall = () -> edit(task, Door.API, to));
+
+        assertEquals(waiting, stored(task).status);
+        assertArmedByItsSchedule(task);
+    }
+
+    @Test
+    void aNewIntervalThatLandsJustBeforeTheNextRunIsSetIsWaitedInFull() throws Exception {
+        var task = taskOn("every 1h");
+        var before = AppClock.now();
+
+        fire(task, () -> {}, () -> row.beforeTheNextCall = () -> edit(task, Door.API, "every 2h"));
+
+        assertEquals(List.of(Task.Type.INTERVAL, Task.Status.ACTIVE), typeAndStatus(task));
+        var twoHours = Duration.ofHours(2);
+        assertFalse(row.fireAt.isBefore(before.plus(twoHours)), "fires at " + row.fireAt);
+        assertFalse(row.fireAt.isAfter(AppClock.now().plus(twoHours)), "fires at " + row.fireAt);
+    }
+
+    @Test
+    void aRecurringTaskCanceledJustBeforeItsNextRunIsSetStaysCanceledWithNoRow() throws Exception {
+        var task = taskOn(NINE_DAILY);
+
+        fire(task, () -> {}, () -> row.beforeTheNextCall = this::cancel);
+
+        assertCanceledWithNoRow(task);
+    }
+
+    @Test
+    void aRecurringTaskCanceledDuringItsRunHasNoRowOnceThatRunEnds() throws Exception {
+        var task = taskOn(NINE_DAILY);
+
+        fireAndMeanwhile(task, this::cancel);
+
+        assertEquals(List.of(TaskRun.Status.COMPLETED), runStatuses(task));
+        assertCanceledWithNoRow(task);
+    }
+
+    /** Removed sooner, it would leave the row that a fire ending before the commit then sets. */
+    @Test
+    void theApiRemovesACanceledTasksRowOnlyOnceTheCancelIsCommitted() {
+        var task = taskOn(NINE_DAILY);
+        var found = new AtomicReference<Task.@Nullable Status>();
+        row.beforeTheNextCall = () -> found.set(Tx.inOwnTransaction(() -> Task.<Task>findById(task).status));
+
+        assertIsOk(POST("/api/tasks/" + task + "/cancel", "application/json", ""));
+
+        assertEquals(Task.Status.CANCELLED, found.get());
+        assertCanceledWithNoRow(task);
+    }
+
+    /** The edit's own arm ran first: an INTERVAL task fires at once on it, and that fire holds the row. */
+    @Test
+    void aFireTheEditStartedItselfIsNeitherMovedNorTakenOutOfRunning() throws Exception {
+        var task = taskOn(NINE_DAILY);
+        var firedAt = AppClock.now();
+
+        fire(task, () -> {}, () -> row.beforeTheNextCall = () -> {
+            edit(task, Door.API, "every 2h");
+            Tx.run(() -> {
+                Task stored = Task.findById(task);
+                stored.status = Task.Status.RUNNING;
+                stored.save();
+            });
+            row.fireAt = firedAt;
+            row.picked = true;
+        });
+
+        assertEquals(List.of(Task.Type.INTERVAL, Task.Status.RUNNING), typeAndStatus(task));
+        assertEquals(firedAt, row.fireAt);
+    }
+
     // === JClaw stops while the task runs (JF-355) ===
 
     @ParameterizedTest
@@ -674,6 +913,32 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
                 {"action":"cancelTask","name":"%s"}""".formatted(NAME), agent));
     }
 
+    private void pause() {
+        assertEquals("Task '" + NAME + "' paused.", new TaskTool().execute("""
+                {"action":"pause","name":"%s"}""".formatted(NAME), agent));
+    }
+
+    private void unpause(Long taskId, Door door) {
+        switch (door) {
+            case API -> assertIsOk(PatchFixture.patch(newRequest(), "/api/tasks/" + taskId, "{\"paused\": false}"));
+            case TOOL -> assertEquals("Task '" + NAME + "' resumed.", new TaskTool().execute("""
+                    {"action":"resume","name":"%s"}""".formatted(NAME), agent));
+        }
+    }
+
+    /** Patches the task as the API does, {@code meanwhile} landing between the request's read of it and its save. */
+    private static void patchReadBefore(Long taskId, String patch, Runnable meanwhile) {
+        var body = JsonParser.parseString(patch).getAsJsonObject();
+        Tx.run(() -> {
+            Task read = Task.findById(taskId);
+            var schedule = TaskWriteService.patchedSchedule(read, body);
+            meanwhile.run();
+            var outcome = TaskWriteService.applyPatch(read, body, schedule, true);
+            read.save();
+            if (outcome.rearm()) TaskSchedulingService.update(read);
+        });
+    }
+
     private void bringBack(Long taskId, Revival how) {
         switch (how) {
             case RUN -> assertIsOk(POST("/api/tasks/" + taskId + "/run", "application/json", ""));
@@ -736,6 +1001,35 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
         var ending = body.get(WAIT_SECONDS, TimeUnit.SECONDS);
         afterTheRun.run();
         end(execution, ending);
+    }
+
+    /** Fires the task while it is paused, so that its run is skipped. */
+    private void skip(Long taskId) throws Exception {
+        var execution = picked(taskId);
+        end(execution, start(execution, () -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS));
+        assertEquals(List.of(), runStatuses(taskId));
+    }
+
+    /** Fires the task, whose run fails, {@code meanwhile} landing before the failure is decided or just after. */
+    private void failAndMeanwhile(Long taskId, boolean decided, Runnable meanwhile) throws Exception {
+        if (decided) row.asItGoes = meanwhile;
+        fire(taskId, () -> {}, decided ? () -> {} : meanwhile);
+    }
+
+    private CompletableFuture<Ending> startAndAwaitTheModelCall(Execution execution) throws InterruptedException {
+        var body = start(execution, () -> {});
+        assertTrue(asked.await(WAIT_SECONDS, TimeUnit.SECONDS), "the fire never called the model");
+        return body;
+    }
+
+    /** Lets the model answer and the fire end, its scheduler row included, clear of the caller's transaction. */
+    private void endApart(Execution execution, CompletableFuture<Ending> body) {
+        released.countDown();
+        apart(() -> end(execution, body.join()));
+    }
+
+    private static void apart(Runnable step) {
+        CompletableFuture.runAsync(step, Thread::startVirtualThread).orTimeout(WAIT_SECONDS, TimeUnit.SECONDS).join();
     }
 
     private Execution picked(Long taskId) {
@@ -837,12 +1131,26 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
                 "fires at " + row.fireAt + ", expected " + expected);
     }
 
+    private void assertArmedByItsSchedule(Long taskId) {
+        var task = stored(taskId);
+        if (task.type.recurring()) assertNextFire(TaskSchedulingService.nextOccurrence(task));
+        else assertEquals(task.scheduledAt, row.fireAt);
+    }
+
+    private void assertCanceledWithNoRow(Long taskId) {
+        assertEquals(Task.Status.CANCELLED, stored(taskId).status);
+        assertNull(row.fireAt);
+    }
+
     /** The one scheduler row a task has, answering as db-scheduler does while a fire holds it. */
     private static final class SchedulerRow {
         private volatile @Nullable Instant fireAt;
         private volatile boolean picked;
-        /** Runs while the fire still holds the row it is about to remove. */
+        /** Runs while the fire still holds the row it is about to remove or move. */
         private Runnable asItGoes = () -> {};
+        /** Runs once, ahead of the next call; an insert it makes comes after that call's own, whose row is in its way. */
+        private volatile @Nullable Runnable beforeTheNextCall;
+        private volatile boolean anInsertIsUnderWay;
 
         SchedulerClient client() {
             return (SchedulerClient) Proxy.newProxyInstance(SchedulerClient.class.getClassLoader(),
@@ -850,15 +1158,32 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
         }
 
         private @Nullable Object dispatch(Object proxy, Method method, Object @Nullable [] args) {
+            var first = beforeTheNextCall;
+            if (first != null) {
+                beforeTheNextCall = null;
+                anInsertIsUnderWay = "scheduleIfNotExists".equals(method.getName());
+                first.run();
+                anInsertIsUnderWay = false;
+            }
             return switch (method.getName()) {
                 case "scheduleIfNotExists" -> {
-                    if (fireAt != null) yield false;
+                    if (fireAt != null || anInsertIsUnderWay) yield false;
                     fireAt = (Instant) args[1];
                     yield true;
                 }
                 case "getScheduledExecutionsForTask" -> {
                     if (fireAt != null) throw new UnsupportedOperationException("a listing of an armed row");
                     yield List.of();
+                }
+                case "getScheduledExecution" -> {
+                    var id = (TaskInstanceId) args[0];
+                    yield Optional.ofNullable(fireAt).map(at -> new ScheduledExecution<>(Object.class,
+                            new Execution(at, new TaskInstance<>(id.getTaskName(), id.getId()))));
+                }
+                case "tryReschedule" -> {
+                    if (picked || fireAt == null) yield false;
+                    fireAt = (Instant) args[1];
+                    yield true;
                 }
                 case "reschedule" -> {
                     var id = (TaskInstanceId) args[0];
@@ -891,6 +1216,7 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
                 }
 
                 @Override public void reschedule(ExecutionComplete completed, Instant next) {
+                    asItGoes.run();
                     fireAt = next;
                     picked = false;
                 }

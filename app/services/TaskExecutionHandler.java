@@ -137,8 +137,7 @@ public final class TaskExecutionHandler {
                 // Recurring Tasks still self-reschedule so the cadence
                 // resumes when {@link Task#paused} clears, without
                 // operator intervention.
-                return jclawTask.type.recurring()
-                        ? scheduleNextIfRecurring(jclawTask) : dropThenReArmIfResumed(jclawTask);
+                return jclawTask.type.recurring() ? endFire(jclawTask) : dropThenReArmIfResumed(jclawTask);
             }
 
             // JCLAW-803: dedup guard. TaskDeadExecutionHandler revives a fire whose
@@ -173,10 +172,13 @@ public final class TaskExecutionHandler {
         try {
             TaskExecutor.runTask(fired);
         } catch (RuntimeException e) {
-            // Only a one-shot given a new time needs help: a retry would run it sooner and end it there. For a recurring
-            // one the failure handler reads the new schedule itself, and keeps its retries.
+            // Only a one-shot given a new time, or canceled, needs help: a retry would run it sooner and end it there. For
+            // a recurring one the failure handler reads the new schedule itself, and keeps its retries.
             var edited = EventLogger.isShuttingDown() ? null : TaskSchedulingService.editedSince(fired);
-            if (edited == null || edited.type.recurring()) throw e;
+            if (edited == null || edited.type.recurring()) {
+                JClawFailureHandler.noteFailed(fired);
+                throw e;
+            }
             JClawFailureHandler.decide(fired.id,
                     new JClawFailureHandler.NotRetried(Objects.toString(e.getMessage(), e.toString()), e), null);
         }
@@ -184,19 +186,22 @@ public final class TaskExecutionHandler {
     }
 
     /**
-     * Complete a fire that ran: drop its row, then arm the next fire by the schedule the task has now.
+     * Complete a fire that ran, or a recurring task's that a pause skipped: drop its row, then arm the next fire by the
+     * schedule the task has now.
      *
      * <p>JF-50: an edit of the schedule made while the fire ran could change neither the task's status, which was RUNNING,
      * nor its row, which this fire held. Left to the schedule the fire was loaded with, a one-shot made recurring would
      * end COMPLETED with no row, never to fire. The task is read only once the row is gone: until then an edit cannot
-     * arm the task itself, so one saved after an earlier read would be lost.
+     * arm the task itself, so one saved after an earlier read would be lost. It is read again once the next row is in:
+     * an edit saved between that read and the insert found no row to replace, and then one in its way.
      */
     private static CompletionHandler<Void> endFire(Task fired) {
         return (complete, executionOperations) -> {
             if (cutOffAfterAnEdit(fired)) return;
             stopCurrentRow(fired, executionOperations);
-            if (TaskSchedulingService.editedSince(fired) != null) TaskSchedulingService.armAfterMidFireEdit(fired.id);
-            else armNextIfRecurring(fired, complete);
+            if (TaskSchedulingService.followEditSince(fired) || !fired.type.recurring()) return;
+            armNextIfRecurring(fired, complete);
+            TaskSchedulingService.followEditSince(fired);
         };
     }
 
@@ -347,11 +352,13 @@ public final class TaskExecutionHandler {
      * A paused one-shot's completion: drop the row, then re-read the flag. A resume that committed
      * mid-skip found this row still present and did not re-arm. Dropping before reading, with resume
      * re-arming after its commit, leaves one of the two re-arming after both; scheduleIfNotExists
-     * admits only one insert.
+     * admits only one insert. An edit of the schedule that committed mid-skip was refused a row in the
+     * same way, and is armed whether or not the task is still paused, as any edit of a paused task is.
      */
     private static CompletionHandler<Void> dropThenReArmIfResumed(Task task) {
         return (_, executionOperations) -> {
             stopCurrentRow(task, executionOperations);
+            if (TaskSchedulingService.followEditSince(task)) return;
             var fresh = Tx.run(() -> (Task) Task.findById(task.id));
             if (fresh != null && !fresh.paused) TaskSchedulingService.reArmOneShotIfDropped(fresh);
         };

@@ -171,6 +171,9 @@ public final class TaskSchedulingService {
      * keeps the code path identical to first-time registration —
      * cheaper to maintain than a partial-update path that has to
      * detect whether the schedule changed. Deferred like {@link #register}.
+     *
+     * <p>A task whose status has moved since {@code task} was read, because its run ended or it was canceled, is
+     * settled as at the end of a fire ({@link #armAfterMidFireEdit}).
      */
     public static void update(Task task) {
         Objects.requireNonNull(task, "task");
@@ -179,7 +182,10 @@ public final class TaskSchedulingService {
         }
         afterCommit(task.id, () -> {
             cancelSchedulerRow(task.id);
-            arm(task);
+            var stored = Tx.inOwnTransaction(() -> Task.<Task>findById(task.id));
+            // While RUNNING its fire holds the row, so arm changes nothing and that fire's end takes the edit up.
+            if (stored == null || stored.status == task.status || stored.status == Task.Status.RUNNING) arm(task);
+            else armAfterMidFireEdit(task.id);
         });
     }
 
@@ -193,14 +199,25 @@ public final class TaskSchedulingService {
     }
 
     /**
-     * {@code fired}'s task as it stands now, when an edit moved its fires since {@code fired} was loaded for the fire that
-     * just ran; null when none did, or the task is gone. A read that fails is logged and answers null: thrown, it would
-     * leave a recurring task whose row is already gone with no next fire.
+     * Put {@code fired}'s task on the schedule it has now, when an edit moved its fires or a cancel ended them since
+     * {@code fired} was loaded; false when neither did. The end of a fire calls this after it has removed or written the
+     * scheduler row: a change saved later finds that done, and arms or removes the row itself (JF-1813).
+     */
+    static boolean followEditSince(Task fired) {
+        if (editedSince(fired) == null) return false;
+        armAfterMidFireEdit(fired.id);
+        return true;
+    }
+
+    /**
+     * {@code fired}'s task as it stands now, when an edit moved its fires or a cancel ended them since {@code fired} was
+     * loaded for the fire that just ran; null when neither did, or the task is gone. A read that fails is logged and
+     * answers null: thrown, it would leave a recurring task whose row is already gone with no next fire.
      */
     static @Nullable Task editedSince(Task fired) {
         try {
             var now = Tx.run(() -> (Task) Task.findById(fired.id));
-            return now != null && firesDiffer(fired, now) ? now : null;
+            return now != null && (now.status == Task.Status.CANCELLED || firesDiffer(fired, now)) ? now : null;
         } catch (RuntimeException e) {
             EventLogger.warn("task", null, null,
                     "Task id %d: could not check for a schedule edit made while it ran: %s"
@@ -218,23 +235,42 @@ public final class TaskSchedulingService {
     }
 
     /**
-     * Put a task whose schedule was edited while its fire ran on that schedule, once the fire has ended and its row is
-     * gone: back to waiting, whatever status the fire closed it with, and armed for its next fire. A task canceled
-     * meanwhile stays canceled.
+     * Put a task whose schedule was edited while its fire ran on that schedule, once the fire has ended: back to waiting,
+     * whatever status the fire closed it with, and its one row at its next fire. A task canceled meanwhile stays canceled
+     * and has no row.
      */
     static void armAfterMidFireEdit(Long taskId) {
-        var task = Tx.run(() -> {
-            var fresh = (Task) Task.findById(taskId);
-            if (fresh == null || fresh.status == Task.Status.CANCELLED) return null;
+        var task = Tx.inOwnTransaction(() -> {
+            var fresh = Task.<Task>findById(taskId);
+            // RUNNING is a new fire, started by the row the edit armed itself.
+            if (fresh == null || fresh.status == Task.Status.RUNNING) return null;
+            if (fresh.status == Task.Status.CANCELLED) return fresh;
             fresh.status = Task.initialStatusFor(fresh.type);
             fresh.retryCount = 0;
+            // Not a recurring task's first fire, which for INTERVAL is at once: it has just run.
+            fresh.nextRunAt = fresh.type.recurring() ? nextOccurrence(fresh) : computeFirstFire(fresh);
             fresh.save();
             return fresh;
         });
         if (task == null) return;
-        // Not a recurring task's first fire, which for INTERVAL is at once: it has just run.
-        var next = task.type.recurring() ? nextOccurrence(task) : computeFirstFire(task);
-        if (next != null) scheduleFire(task, next);
+        if (task.status == Task.Status.CANCELLED) cancelSchedulerRow(taskId);
+        else if (task.nextRunAt != null) moveOrScheduleFire(task, task.nextRunAt);
+    }
+
+    /** Moves the row the old schedule armed. Canceling it would let the edit's own arm in, which fires INTERVAL at once. */
+    private static void moveOrScheduleFire(Task task, Instant when) {
+        var client = client();
+        if (client == null) return;
+        if (!client.tryReschedule(rowOf(task.id), when)) {
+            scheduleFire(task, when);
+            return;
+        }
+        EventLogger.info("task", task.agent != null ? task.agent.name : null, null,
+                "Task '%s' was edited as its run ended: moved its next fire to %s".formatted(task.name, when));
+    }
+
+    private static TaskInstanceId rowOf(Long taskId) {
+        return TaskInstanceId.of(TaskExecutionHandler.TASK_NAME, taskId.toString());
     }
 
     /**
@@ -296,10 +332,9 @@ public final class TaskSchedulingService {
                                         int attempt) {
         // Checked first: a run the finishing execution opened answers the request, and firing again would double it.
         if (attempt > 0 && aRunAnswers(taskId, requestedAt)) return false;
-        var instanceId = TaskInstanceId.of(TaskExecutionHandler.TASK_NAME, taskId.toString());
         boolean rescheduled = false;
         try {
-            rescheduled = client.reschedule(instanceId, AppClock.now());
+            rescheduled = client.reschedule(rowOf(taskId), AppClock.now());
         } catch (TaskInstanceCurrentlyExecutingException _) {
             if (aRunAnswers(taskId, requestedAt)) {
                 // A run in flight, or one that started since, is the fire the operator wanted.
@@ -548,7 +583,13 @@ public final class TaskSchedulingService {
     static void reArmAfterUnpause(Task task) {
         // After commit: through the API this joins the request's transaction, and a past-due re-arm
         // fires at once, so armed earlier the handler reads the old paused=true and drops the row.
-        afterCommit(task.id, () -> reArmOneShotIfDropped(task));
+        afterCommit(task.id, () -> {
+            var client = client();
+            // The row first: a run closes its task before its row goes, so a status read with no row left is final.
+            if (client == null || client.getScheduledExecution(rowOf(task.id)).isPresent()) return;
+            var stored = Tx.inOwnTransaction(() -> Task.<Task>findById(task.id));
+            if (stored != null && !stored.paused) reArmOneShotIfDropped(stored);
+        });
     }
 
     /**
@@ -709,7 +750,7 @@ public final class TaskSchedulingService {
         SchedulerClient client = client();
         if (client == null) return;
         try {
-            client.cancel(TaskInstanceId.of(TaskExecutionHandler.TASK_NAME, taskId.toString()));
+            client.cancel(rowOf(taskId));
         } catch (TaskInstanceNotFoundException _) {
             // No row exists — a no-op outcome for us, not an error. Log at
             // debug-level via info-with-quiet-text so operators don't see noise.
