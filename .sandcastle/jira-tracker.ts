@@ -36,7 +36,9 @@ export const jiraTracker = ({ project, connect, landed, save, afterMerge, workfl
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
     });
     if (!res.ok) throw new Error(`Jira ${init.method ?? "GET"} ${path}: ${res.status} ${(await res.text()).slice(0, 300)}`);
-    return res.status === 204 ? undefined : res.json();
+    // A link is answered 201 with no body, and most other writes 204.
+    const text = await res.text();
+    return text ? JSON.parse(text) : undefined;
   };
 
   const search = async (jql: string, maxResults = 100): Promise<string[]> => {

@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as sandcastle from "@ai-hero/sandcastle";
-import type { Board } from "../board.ts";
+import { aboutOf, type Board } from "../board.ts";
 import { Brief, fileFindings, preExistingSection, type Filed } from "../brief.ts";
 import { leftoverChanges, restartEmptyBranch } from "../merge.ts";
 import { MAX_OVERLOADS, afterFailure, overloadReason, resetsOverloads, type Overloads } from "../overload.ts";
@@ -375,7 +375,7 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
       // Above the commands, since one of the operator's own can run the branch's code before it merges it.
       ...(sensitive.length === 0 ? [] : [
         "", m.heading("(!) Read these first"), ...sensitive.map((f) => m.bullet(m.code(f))),
-        "They run on your machine, some as you merge, or instruct later agents: read them line by line before you run the commands below. The factory does not merge this branch.", "",
+        "A file listed here can run on your machine, instruct later agents or decide what an agent may do. Read each one line by line before you run the commands below. The factory does not merge this branch.", "",
       ]),
       `Local branch ${m.code(branch)} in the checkout of this comment's author, not pushed. It waits there until you land it. ${landing ? "In your checkout, run:" : "The rebase makes its commits yours:"}`,
       ...commands.map((command) => m.bullet(m.code(command))),
@@ -420,7 +420,7 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
     board.remove(key);
     return false;
   }
-  board.set(key, { state: "running", phase: "picked-up" });
+  board.set(key, { state: "running", phase: "picked-up" }, aboutOf(picked));
   try {
     await source.started(key);
     // A story taken through its epic's label gets its own, which the queries for stories in review read.

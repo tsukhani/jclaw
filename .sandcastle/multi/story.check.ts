@@ -35,7 +35,7 @@ test("a story goes from To Do to a branch that waits for review, and its ticket,
 
 h4. (!) Read these first
 * {{.devcontainer/setup.sh}}
-They run on your machine, some as you merge, or instruct later agents: read them line by line before you run the commands below. The factory does not merge this branch.
+A file listed here can run on your machine, instruct later agents or decide what an agent may do. Read each one line by line before you run the commands below. The factory does not merge this branch.
 
 Local branch {{agent/aa-AA-1}} in the checkout of this comment's author, not pushed. It waits there until you land it. The rebase makes its commits yours:
 * {{git rebase --force-rebase main agent/aa-AA-1}}
@@ -62,7 +62,7 @@ h4. Factory gates
   const { head: offered, review } = report("aa-AA-1");
   assert.deepEqual([offered, review], [head, { standing: [POINT], reopened: [], fixed: [] }]);
   const { repository: name, harness, stories } = boardOf("aa");
-  assert.deepEqual([name, harness.pid, harness.main, stories[0].logs], ["aa", process.pid, gitIn(aa.checkout, "rev-parse", "main").trim(), ["aa-AA-1-report.json"]]);
+  assert.deepEqual([name, harness.pid, harness.main, stories[0].summary, stories[0].logs], ["aa", process.pid, gitIn(aa.checkout, "rev-parse", "main").trim(), ticket.summary, ["aa-AA-1-report.json"]]);
   const { updatedAt: _, ...served } = JSON.parse(fs.readFileSync(path.join(HOME, "served.json"), "utf8"));
   assert.deepEqual(served, { schema: 1, repositories: [{ name: "aa", board: "repositories/aa/board.json", tickets: { project: "AA" } }] });
 });

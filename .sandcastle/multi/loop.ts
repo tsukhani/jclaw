@@ -4,7 +4,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { nextBlockers, outsideBlockers } from "../blockers.ts";
-import { Board, autoMerges, blockedReason, waitingOn, writeAtomically, type About, type Settings as BoardSettings } from "../board.ts";
+import { Board, aboutOf, blockedReason, waitingOn, writeAtomically, type Settings as BoardSettings } from "../board.ts";
 import { repositoryOf } from "../github.ts";
 import { PROJECT } from "../jira-intake.ts";
 import { MainBuild, askForBuild } from "../main-build.ts";
@@ -65,7 +65,6 @@ const workedByToday = (settings: Settings): boolean =>
 type Ready = { network: Network; image: Image };
 
 const PLAN_BRANCH = "factory/plan";
-const about = (s: Snapshot): About => ({ summary: s.summary, autoMerge: autoMerges(s) });
 
 // Says a repeated state once, not at every poll.
 const notes = () => {
@@ -233,7 +232,7 @@ class Served {
   // is done was merged by hand.
   private async reconcile({ checkout, settings: { baseBranch } }: Repository, board: Board, candidates: Snapshot[], read: TicketSource[]) {
     const unread = (key: string) => !read.some((source) => source.owns(key));
-    for (const s of candidates) board.describe(s.key, about(s));
+    for (const s of candidates) board.describe(s.key, aboutOf(s));
     for (const key of board.keys("waiting")) if (!this.running.has(key) && !unread(key) && !candidates.some((c) => c.key === key)) board.remove(key);
     for (const key of board.keys("review", "refused")) {
       if (this.running.has(key) || unread(key)) continue;
@@ -264,7 +263,7 @@ class Served {
     const overloads = new Overloads(path.join(state, "overloads.json"));
     const wait = (stories: Snapshot[], reason: string) => {
       for (const s of stories) {
-        board.set(s.key, waitingOn(reason, s.blockedBy), about(s));
+        board.set(s.key, waitingOn(reason, s.blockedBy), aboutOf(s));
         this.notes.note(s.key, `[plan] ${s.key} waits: ${reason}`);
       }
     };
@@ -324,7 +323,7 @@ class Served {
       const mode = wanted.bmad && !bmad ? { bmad: false, why: `the planner would have used BMAD, which this repository does not have. ${wanted.why}` } : wanted;
       console.log(`[plan] starting ${story.key}; ${baseBranch} is at ${gitIn(clone, "rev-parse", "--short", baseBranch)}`);
       this.notes.forget(story.key);
-      board.describe(story.key, about(story));
+      board.describe(story.key, aboutOf(story));
       const own: RunningStory = { predicted: files.get(story.key), built: false };
       this.factory.begun.set(story.key, false);
       this.track(story.key, own, runStory({
@@ -366,7 +365,7 @@ class Served {
     const source = this.sourceOf(story.key);
     this.factory.begun.set(story.key, false);
     console.log(`[plan] ${story.key} refused: ${reason}`);
-    board.set(story.key, { state: "blocked", reason }, about(story));
+    board.set(story.key, { state: "blocked", reason }, aboutOf(story));
     await source.blocked(story.key);
     await source.comment(story.key, `${source.header} will not start this\n${explained}`);
   }
@@ -375,7 +374,7 @@ class Served {
   private async decline(board: Board, story: Snapshot, reason: string) {
     const source = this.sourceOf(story.key);
     console.log(`[plan] ${story.key} declined: ${reason}`);
-    board.set(story.key, { state: "blocked", reason: `won't do: ${reason}` }, about(story));
+    board.set(story.key, { state: "blocked", reason: `won't do: ${reason}` }, aboutOf(story));
     await source.addLabel(story.key, "wont-do");
     await source.comment(story.key, fitting(`${source.header}: won't do\n${reason}\n\nNothing was built. Close it if you agree. If not, remove the ${source.markup.code("wont-do")} label, and the factory will build it as written without judging it again.`));
   }

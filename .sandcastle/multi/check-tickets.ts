@@ -154,7 +154,11 @@ export class Jira {
       this.write(`${key} filed: ${body.fields.summary}`, () => this.add(key, { summary: body.fields.summary, labels: body.fields.labels, sprint: undefined, epic: body.fields.customfield_10002 }));
       return { status: 201, body: { key } };
     }
-    if (url.pathname === "/rest/api/2/issueLink") return this.write(`${body.inwardIssue.key} linked to ${body.outwardIssue.key}`, () => {});
+    if (url.pathname === "/rest/api/2/issueLink") {
+      const answer = this.write(`${body.inwardIssue.key} linked to ${body.outwardIssue.key}`, () => {});
+      // Jira answers a link with a 201 that has no body.
+      return answer.status === 204 ? { status: 201 } : answer;
+    }
     const [, key, part] = url.pathname.match(/^\/rest\/api\/2\/issue\/([A-Z]+-\d+)(?:\/(\w+))?$/) ?? [];
     const ticket = this.tickets.get(key);
     if (!ticket) return { status: 404 };

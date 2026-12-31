@@ -16,7 +16,7 @@ import { MainBuild, askForBuild } from "./main-build.ts";
 import { MergeRefused, followMain, landBranch, landedAs, landedOn, landingCommands, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
 import { bmadOutcome, buildHaltReason, buildMode, buildsTheDiff, heldFiles, parsePlan, pickNonOverlapping, sensitivePaths, trustBoundaryPaths, type BuildMode, type RunningStory, type StoryPlan } from "./plan.ts";
 import { BOARD_FILE, CLONE, ENV_FILE, FACTORY_HOME, HERE, LOGS, REPO_ROOT, SETTINGS_FILE, STATE } from "./paths.ts";
-import { Board, autoMerges, blockedReason, waitingOn, type About } from "./board.ts";
+import { Board, aboutOf, blockedReason, waitingOn } from "./board.ts";
 import { Brief, fileFindings, preExistingSection, type Filed } from "./brief.ts";
 import { nextBlockers, outsideBlockers } from "./blockers.ts";
 import { runningOf } from "./running.ts";
@@ -327,7 +327,7 @@ const processStory = async (picked: Snapshot, mode: BuildMode): Promise<void> =>
     board.remove(key);
     return;
   }
-  board.set(key, { state: "running", phase: "picked-up" }, about(picked));
+  board.set(key, { state: "running", phase: "picked-up" }, aboutOf(picked));
   await tracker.started(key);
   // A story taken through its epic's label gets its own, which the queries for stories in review read.
   if (!PINNED && !picked.labels.includes("afk")) await tracker.addLabel(key, "afk");
@@ -404,7 +404,6 @@ const board = new Board({
   settings: { FACTORY_MAX_PARALLEL: LIMIT, FACTORY_CPUS: CPUS, FACTORY_POLL_SECONDS: POLL_SECONDS, FACTORY_MODEL: MODEL },
   enabled: !process.env.FACTORY_PLAN_ONLY,
 });
-const about = (s: Snapshot): About => ({ summary: s.summary, autoMerge: autoMerges(s) });
 // Consecutive model-API overloads per story, beside the pid file so a restart keeps them.
 const overloads = new Overloads(`${STATE}/overloads.json`);
 
@@ -477,7 +476,7 @@ const builtDiff = (key: string) => {
 const refuse = async (story: Snapshot) => {
   note(story.key, `[plan] ${story.key} refused: ${story.refused}`);
   if (process.env.FACTORY_PLAN_ONLY) return;
-  board.set(story.key, { state: "blocked", reason: story.refused! }, about(story));
+  board.set(story.key, { state: "blocked", reason: story.refused! }, aboutOf(story));
   const tracker = trackerFor(story.key);
   const m = tracker.markup;
   await tracker.blocked(story.key);
@@ -489,7 +488,7 @@ const refuse = async (story: Snapshot) => {
 const decline = async (story: Snapshot, reason: string) => {
   console.log(`[plan] ${story.key} declined: ${reason}`);
   if (process.env.FACTORY_PLAN_ONLY) return;
-  board.set(story.key, { state: "blocked", reason: `won't do: ${reason}` }, about(story));
+  board.set(story.key, { state: "blocked", reason: `won't do: ${reason}` }, aboutOf(story));
   const tracker = trackerFor(story.key);
   const m = tracker.markup;
   await tracker.addLabel(story.key, "wont-do");
@@ -525,7 +524,7 @@ const land = async (key: string): Promise<void> => {
   const verdict = mergeVerdict(report, sensitivePaths(changed), trustBoundaryPaths(changed));
   if (!report) return note(`merge ${key}`, `[${key} merge] skipped: ${verdict}`);
   // A story offered before the board existed is described once, from its ticket.
-  if (!board.has(key)) board.set(key, { state: "review" }, about(await tracker.snapshotToState(key)));
+  if (!board.has(key)) board.set(key, { state: "review" }, aboutOf(await tracker.snapshotToState(key)));
   if (verdict) return refuse(verdict);
 
   // The rebase targets the checkout's main, and a re-gate needs the image built from it.
@@ -583,7 +582,7 @@ const landAll = async (): Promise<Promise<void>[]> => {
 };
 
 const wait = (stories: Snapshot[], reason: string) => {
-  for (const s of stories) board.set(s.key, waitingOn(reason, s.blockedBy), about(s));
+  for (const s of stories) board.set(s.key, waitingOn(reason, s.blockedBy), aboutOf(s));
 };
 
 // Starts as many stories as there are free slots, returning their runs.
@@ -675,7 +674,7 @@ const round = async (candidates: Snapshot[]): Promise<Promise<void>[]> => {
 // What the board holds that no transition here reports: a waiting story that left intake is no longer the factory's,
 // and a story in review that is done was merged by hand.
 const reconcile = async (candidates: Snapshot[], unread: Set<Tracker>) => {
-  for (const s of candidates) board.describe(s.key, about(s));
+  for (const s of candidates) board.describe(s.key, aboutOf(s));
   // A run that threw before it reported (a failed claim write-back, say) leaves its story shown running.
   for (const key of board.keys("running")) if (!running.has(key)) board.abandoned(key, "its last run stopped before it finished");
   const source = (key: string) => TRACKERS.find((t) => t.owns(key));

@@ -50,6 +50,8 @@ export const waitingOn = (reason: string, blockedBy: { key: string; done: boolea
 export const autoMerges = (s: { labels: string[]; parent?: { labels: string[] } }): boolean =>
   !s.labels.includes("no-afk-merge") && (s.labels.includes("afk-merge") || Boolean(s.parent?.labels.includes("afk-merge")));
 
+export const aboutOf = (s: { summary: string; labels: string[]; parent?: { labels: string[] } }): About => ({ summary: s.summary, autoMerge: autoMerges(s) });
+
 // A key may start with its repository's name (multi/keys.ts).
 const sourceOf = (key: string): Entry["source"] => (/(^|-)GH-\d+$/.test(key) ? "github" : "jira");
 
