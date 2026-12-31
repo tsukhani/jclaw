@@ -116,8 +116,8 @@ test("a prompt names the base branch of its own repository, and none names anoth
 });
 
 test("both reviews are told that the factory's own comments on a ticket are no reason", () => {
-  // Read as text: jira.ts loads only where its credentials are.
-  const headings = ["jira.ts", "github.ts"].map((f) => fs.readFileSync(path.join(import.meta.dirname, "..", f), "utf8").match(/HEADER = "(?:h3\.|###) (.+)"/)?.[1]);
+  // Read as text: neither file exports its heading.
+  const headings = ["jira-tracker.ts", "github.ts"].map((f) => fs.readFileSync(path.join(import.meta.dirname, "..", f), "utf8").match(/HEADER = "(?:h3\.|###) (.+)"/)?.[1]);
   assert.deepEqual(headings, ["AFK factory", "AFK factory"]);
   for (const file of ["points.md", "review.md"]) assert.equal(source(file).includes("a ticket comment headed `AFK factory`"), true, file);
 });
