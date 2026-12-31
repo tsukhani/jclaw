@@ -304,7 +304,8 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
                     task.name, agentName, budget, 0L, currentRetry + 1, task.failedOccurrences, pause);
         }
 
-        task.status = Task.Status.FAILED;
+        // A cancel that raced this run stands: read as FAILED, an edit made in the run would arm the task again (JF-50).
+        if (task.status != Task.Status.CANCELLED) task.status = Task.Status.FAILED;
         task.lastError = errorMessage;
         task.save();
         return new DecideOutcome(new Decision.Fail(reason), task, runForLifecycle,

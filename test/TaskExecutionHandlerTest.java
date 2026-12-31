@@ -96,7 +96,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         TaskExecutionHandler.setSchedulerClient(null);
     }
 
-    // === IMMEDIATE fire produces one TaskRun, OnCompleteRemove ===
+    // === IMMEDIATE fire produces one TaskRun, and its row goes ===
 
     @Test
     void immediateFireProducesOneRunAndRemovesScheduledRow() throws Exception {
@@ -116,8 +116,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         assertEquals(1, runs.size(), "IMMEDIATE fire produces exactly one TaskRun");
         assertEquals(TaskRun.Status.COMPLETED, runs.getFirst().status);
 
-        assertTrue(handler instanceof CompletionHandler.OnCompleteRemove,
-                "IMMEDIATE fire returns OnCompleteRemove; got: " + handler);
+        assertEndsWithoutAnotherFire(task.id, handler);
     }
 
     // === SCHEDULED fire at fixed future timestamp ===
@@ -140,8 +139,15 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         var runs = listRunsForTask(task.id);
         assertEquals(1, runs.size(), "SCHEDULED fire produces exactly one TaskRun");
         assertEquals(TaskRun.Status.COMPLETED, runs.getFirst().status);
-        assertTrue(handler instanceof CompletionHandler.OnCompleteRemove,
-                "SCHEDULED fire returns OnCompleteRemove");
+        assertEndsWithoutAnotherFire(task.id, handler);
+    }
+
+    private void assertEndsWithoutAnotherFire(Long taskId, CompletionHandler<Void> handler) {
+        stub.schedules.clear();
+        var ops = new RecordingExecutionOperations(new Execution(Instant.now(), instance(taskId)));
+        handler.complete(ExecutionComplete.success(ops.execution(), Instant.now(), Instant.now()), ops);
+        assertTrue(ops.stopped, "a one-shot's fire drops its row");
+        assertEquals(List.of(), stub.schedules);
     }
 
     // === CRON self-rescheduling ===

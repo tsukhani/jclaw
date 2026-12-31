@@ -11,6 +11,7 @@ import com.github.kagkarlsson.scheduler.task.TaskInstance;
 import com.github.kagkarlsson.scheduler.task.TaskInstanceId;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import jobs.BootConsistencyCheck;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import models.Agent;
@@ -22,7 +23,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
@@ -31,9 +34,13 @@ import services.ConfigService;
 import services.EventLogger;
 import services.JClawFailureHandler;
 import services.LostTaskDetector;
+import services.RestartCutOff;
+import services.TaskDeadExecutionHandler;
 import services.TaskExecutionHandler;
+import services.TaskExecutor;
 import services.TaskSchedulingService;
 import services.TaskSchedulingServiceTestHooks;
+import services.TimezoneResolver;
 import services.Tx;
 import tools.TaskTool;
 import utils.AppClock;
@@ -47,6 +54,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
@@ -58,7 +66,10 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * JF-50: an edit of a task's schedule that lands while a fire of it runs is what the task follows once that fire ends,
  * whichever door the edit came through and however the fire ends. The edit itself can change neither the status, which
- * is RUNNING, nor the scheduler row, which the fire holds.
+ * is RUNNING, nor the scheduler row, which the fire holds. A task canceled meanwhile stays canceled, and a fire that a
+ * stop of JClaw cut off is left for the next start to close.
+ *
+ * <p>{@link EventLogger#markShuttingDown} sets a process-global latch, which {@link EventLogger#clear} puts back.
  */
 class TaskEditedDuringItsFireTest extends FunctionalTest {
 
@@ -66,15 +77,19 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     private static final String NAME = "jf50-task";
     private static final String NINE_DAILY = "0 0 9 * * *";
     private static final String LATER = "2099-06-01T09:00";
+    private static final String NO_CHOICES = "The AI provider answered with no choices";
     private static final long WAIT_SECONDS = 30;
 
     /** The two ways a task's schedule is edited. */
     private enum Door { API, TOOL }
 
+    /** How the model answers a fire: with text, with a 400, or with a 200 that holds no choices, which is retryable. */
+    private enum Model { ANSWERS, REFUSES, SAYS_NOTHING }
+
     private final CountDownLatch asked = new CountDownLatch(1);
     private final CountDownLatch released = new CountDownLatch(1);
     private final SchedulerRow row = new SchedulerRow();
-    private volatile boolean modelRefuses;
+    private volatile Model model = Model.ANSWERS;
     private HttpServer llmServer;
     private String provider;
     private Agent agent;
@@ -105,6 +120,7 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     @AfterEach
     void tearDown() {
         released.countDown();
+        EventLogger.clear();
         TaskSchedulingServiceTestHooks.reset();
         TaskExecutionHandler.setSchedulerClient(null);
         llmServer.stop(0);
@@ -160,6 +176,58 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     }
 
     @Test
+    void aRunningCronTaskMovedToAnotherHourFiresNextAtThatHour() throws Exception {
+        var task = taskOn(NINE_DAILY);
+
+        editDuringItsFire(task, Door.TOOL, "0 0 15 * * *");
+
+        assertEquals(List.of(Task.Type.CRON, Task.Status.ACTIVE), typeAndStatus(task));
+        assertEquals("0 0 15 * * *", stored(task).cronExpression);
+        assertNextFire(TaskSchedulingService.nextOccurrence(stored(task)));
+    }
+
+    @Test
+    void aRunningCronTaskGivenOnlyANewTimeZoneFiresNextAtItsHourInThatZone() throws Exception {
+        var task = taskOn(NINE_DAILY, "Asia/Tokyo");
+
+        fireAndMeanwhile(task, () -> assertIsOk(PatchFixture.patch(newRequest(), "/api/tasks/" + task, """
+                {"timezone": "America/New_York"}""")));
+
+        assertEquals(List.of(Task.Type.CRON, Task.Status.ACTIVE), typeAndStatus(task));
+        assertEquals("America/New_York", stored(task).timezone);
+        assertNextFire(TaskSchedulingService.nextOccurrence(stored(task)));
+    }
+
+    @Test
+    void aRunningDatedTaskMovedToAnotherDateRunsAgainThen() throws Exception {
+        var task = taskOn(LATER);
+
+        editDuringItsFire(task, Door.TOOL, "2099-07-01T09:00");
+
+        assertEquals(List.of(Task.Type.SCHEDULED, Task.Status.PENDING), typeAndStatus(task));
+        assertEquals(LocalDateTime.parse("2099-07-01T09:00").atZone(TimezoneResolver.resolve(stored(task))).toInstant(),
+                row.fireAt);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"now, " + NINE_DAILY + ", COMPLETED, ACTIVE", "now, " + LATER + ", COMPLETED, PENDING",
+            NINE_DAILY + ", " + LATER + ", PENDING, PENDING"})
+    void anEditThatLandsAfterTheRunEndedButBeforeItsRowIsGoneIsTakenUp(String from, String to, Task.Status atTheEdit,
+                                                                      Task.Status atTheEnd) throws Exception {
+        var task = taskOn(from);
+
+        fire(task, () -> {}, () -> {
+            edit(task, Door.API, to);
+            assertEquals(atTheEdit, stored(task).status);
+        });
+
+        var edited = stored(task);
+        assertEquals(atTheEnd, edited.status);
+        if (edited.type.recurring()) assertNextFire(TaskSchedulingService.nextOccurrence(edited));
+        else assertEquals(edited.scheduledAt, row.fireAt);
+    }
+
+    @Test
     void anEditThatLeavesTheScheduleAloneLeavesARunningOneShotToEnd() throws Exception {
         var task = taskOn("now");
 
@@ -176,11 +244,39 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
 
         fireAndMeanwhile(task, () -> {
             edit(task, Door.TOOL, NINE_DAILY);
-            assertEquals("Task '" + NAME + "' canceled.", new TaskTool().execute("""
-                    {"action":"cancelTask","name":"%s"}""".formatted(NAME), agent));
+            cancel();
         });
 
         assertEquals(List.of(Task.Type.CRON, Task.Status.CANCELLED), typeAndStatus(task));
+        assertNull(row.fireAt);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"now, " + LATER, NINE_DAILY + ", " + LATER, "now, " + NINE_DAILY})
+    void aTaskCanceledAfterTheEditStaysCanceledWhenItsRunFails(String from, String to) throws Exception {
+        model = Model.REFUSES;
+        var task = taskOn(from);
+
+        fireAndMeanwhile(task, () -> {
+            edit(task, Door.TOOL, to);
+            cancel();
+        });
+
+        assertEquals(List.of(TaskRun.Status.FAILED), runStatuses(task));
+        assertEquals(Task.Status.CANCELLED, stored(task).status);
+        assertNull(row.fireAt);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"now", NINE_DAILY})
+    void aCanceledTaskWhoseScheduleWasNotEditedStaysCanceledWhenItsRunFails(String schedule) throws Exception {
+        model = Model.REFUSES;
+        var task = taskOn(schedule);
+
+        fireAndMeanwhile(task, this::cancel);
+
+        assertEquals(List.of(TaskRun.Status.FAILED), runStatuses(task));
+        assertEquals(Task.Status.CANCELLED, stored(task).status);
         assertNull(row.fireAt);
     }
 
@@ -200,7 +296,7 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
 
     @Test
     void aFireThatFailsAfterItsTaskWasMovedToALaterTimeIsRecordedAndTheTaskRunsThen() throws Exception {
-        modelRefuses = true;
+        model = Model.REFUSES;
         var task = taskOn("now");
 
         editDuringItsFire(task, Door.API, LATER);
@@ -213,7 +309,7 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
 
     @Test
     void aFireThatFailsAfterItsTaskWasMadeRecurringMovesOnToTheNewSchedule() throws Exception {
-        modelRefuses = true;
+        model = Model.REFUSES;
         var task = taskOn("now");
 
         editDuringItsFire(task, Door.API, NINE_DAILY);
@@ -223,8 +319,119 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
         assertNextFire(TaskSchedulingService.nextOccurrence(stored(task)));
     }
 
+    /** A retry would come sooner than the new time and end the task there; the count of retries is the old fire's. */
     @Test
-    void aCheckForAnEditThatCannotReadTheTaskAnswersNoneRatherThanFailTheRun() throws Exception {
+    void aRetryableFailureAfterItsTaskWasMovedToALaterTimeIsNotRetriedBeforeThen() throws Exception {
+        model = Model.SAYS_NOTHING;
+        var task = taskOn("now");
+        Tx.run(() -> {
+            Task stored = Task.findById(task);
+            stored.retryCount = 2;
+            stored.save();
+        });
+
+        var logged = loggedForTheAgent(() -> editDuringItsFire(task, Door.TOOL, LATER));
+
+        assertEquals(List.of(TaskRun.Status.FAILED), runStatuses(task));
+        assertEquals(List.of(Task.Type.SCHEDULED, Task.Status.PENDING), typeAndStatus(task));
+        assertEquals(stored(task).scheduledAt, row.fireAt);
+        assertEquals(0, stored(task).retryCount);
+        assertEquals(List.of("Task '" + NAME + "' failed (permanent error) after 3 attempt(s): " + NO_CHOICES,
+                "Task '" + NAME + "' failed (permanent error): " + NO_CHOICES), logged);
+    }
+
+    @Test
+    void aRetryableFailureAfterItsTaskWasMadeRecurringKeepsItsRetry() throws Exception {
+        model = Model.SAYS_NOTHING;
+        var task = taskOn("now");
+        var before = AppClock.now();
+
+        var logged = loggedForTheAgent(() -> editDuringItsFire(task, Door.TOOL, NINE_DAILY));
+
+        assertEquals(List.of(TaskRun.Status.FAILED), runStatuses(task));
+        assertEquals(List.of(Task.Type.CRON, Task.Status.ACTIVE), typeAndStatus(task));
+        assertEquals(1, stored(task).retryCount);
+        assertFalse(row.fireAt.isBefore(before.plusSeconds(30)), "fires at " + row.fireAt);
+        assertFalse(row.fireAt.isAfter(AppClock.now().plusSeconds(30)), "fires at " + row.fireAt);
+        assertEquals(List.of("Task '" + NAME + "' transient failure 1/3, retry in 30s: " + NO_CHOICES), logged);
+    }
+
+    // === JClaw stops while the task runs (JF-355) ===
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRecurringTaskCutOffAfterTheEditIsClosedByTheNextStartAndFollowsItsNewSchedule(boolean looksLost)
+            throws Exception {
+        var task = taskOn("now");
+
+        var told = cutOffByAStopThenStartAgain(task, () -> {
+            if (looksLost) LostTaskDetector.markLost(List.of(new LostTaskDetector.StaleRow(task, null)));
+            edit(task, Door.TOOL, NINE_DAILY);
+        });
+
+        assertEquals(List.of("Task '" + NAME + "' failed (cut off by a restart): " + RestartCutOff.RECURRING_ERROR), told);
+        assertEquals(List.of(Task.Type.CRON, Task.Status.ACTIVE), typeAndStatus(task));
+        assertNextFire(TaskSchedulingService.nextOccurrence(stored(task)));
+    }
+
+    @Test
+    void aOneShotTaskCutOffAfterTheEditIsClosedByTheNextStartAndDoesNotRunAtItsOldCronTime() throws Exception {
+        var task = taskOn(NINE_DAILY);
+
+        var told = cutOffByAStopThenStartAgain(task, () -> edit(task, Door.TOOL, LATER));
+
+        assertEquals(List.of("Task '" + NAME + "' failed (cut off by a restart): " + RestartCutOff.ONE_SHOT_ERROR), told);
+        assertEquals(List.of(Task.Type.SCHEDULED, Task.Status.FAILED), typeAndStatus(task));
+        assertNull(row.fireAt);
+    }
+
+    @Test
+    void aRunThatEndedBeforeJClawStoppedStillPutsItsTaskOnTheNewSchedule() throws Exception {
+        var task = taskOn("now");
+
+        fire(task, () -> edit(task, Door.TOOL, NINE_DAILY), EventLogger::markShuttingDown);
+        EventLogger.clear();
+
+        assertEquals(List.of(TaskRun.Status.COMPLETED), runStatuses(task));
+        assertEquals(List.of(Task.Type.CRON, Task.Status.ACTIVE), typeAndStatus(task));
+        assertNextFire(TaskSchedulingService.nextOccurrence(stored(task)));
+    }
+
+    @Test
+    void aCutOffTaskWhoseScheduleWasNotEditedKeepsItsNextOccurrence() throws Exception {
+        model = Model.REFUSES;
+        var task = taskOn(NINE_DAILY);
+
+        fireAndMeanwhile(task, EventLogger::markShuttingDown);
+        EventLogger.clear();
+
+        assertEquals(List.of(Task.Type.CRON, Task.Status.RUNNING), typeAndStatus(task));
+        assertNextFire(TaskSchedulingService.nextOccurrence(stored(task)));
+    }
+
+    /** What fails here is the fire's own bookkeeping: a failed model call no longer throws once JClaw stops. */
+    @Test
+    void aFireThatThrowsWhileJClawStopsIsLeftForTheNextStartThoughItsTaskWasMovedToALaterTime() throws Exception {
+        var task = taskOn("now");
+        var execution = picked(task);
+        var failure = new IllegalStateException("the database is closed");
+
+        var ending = start(execution, () -> {
+            edit(task, Door.TOOL, LATER);
+            EventLogger.markShuttingDown();
+            throw failure;
+        }).get(WAIT_SECONDS, TimeUnit.SECONDS);
+        end(execution, ending);
+        EventLogger.clear();
+
+        assertSame(failure, ending.failure());
+        assertTrue(row.picked, "the next start ends the row");
+        assertEquals(List.of(Task.Type.SCHEDULED, Task.Status.RUNNING), typeAndStatus(task));
+        assertEquals(List.of(TaskRun.Status.RUNNING), runStatuses(task));
+    }
+
+    @Test
+    void aCheckForAnEditThatCannotReadTheTaskIsLoggedAndAnswersNone() throws Exception {
         var check = TaskSchedulingService.class.getDeclaredMethod("editedSince", Task.class);
         check.setAccessible(true);
         var task = taskOn("now");
@@ -255,12 +462,17 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
-        if (!modelRefuses) {
-            LlmReplyFixture.send(exchange, """
+        switch (model) {
+            case ANSWERS -> LlmReplyFixture.send(exchange, """
                     {"choices":[{"index":0,"message":{"role":"assistant","content":"Done."},"finish_reason":"stop"}],
                      "usage":{"prompt_tokens":10,"completion_tokens":5}}""");
-            return;
+            case SAYS_NOTHING -> LlmReplyFixture.send(exchange, """
+                    {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":0}}""");
+            case REFUSES -> refuse(exchange);
         }
+    }
+
+    private static void refuse(HttpExchange exchange) throws IOException {
         var refusal = "{\"error\":{\"message\":\"bad request\"}}".getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json");
         exchange.sendResponseHeaders(400, refusal.length);
@@ -270,10 +482,19 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     }
 
     private Long taskOn(String schedule) {
+        return taskOn(schedule, null);
+    }
+
+    private Long taskOn(String schedule, @Nullable String zone) {
         new TaskTool().execute("""
-                {"action":"createTask","name":"%s","description":"Say hello.","schedule":"%s","delivery":"none"}"""
-                .formatted(NAME, schedule), agent);
+                {"action":"createTask","name":"%s","description":"Say hello.","schedule":"%s","delivery":"none"%s}"""
+                .formatted(NAME, schedule, zone == null ? "" : ",\"timezone\":\"" + zone + "\""), agent);
         return Tx.run(() -> Task.find("name = ?1", NAME).<Task>first().id);
+    }
+
+    private void cancel() {
+        assertEquals("Task '" + NAME + "' canceled.", new TaskTool().execute("""
+                {"action":"cancelTask","name":"%s"}""".formatted(NAME), agent));
     }
 
     private void edit(Long taskId, Door door, String schedule) {
@@ -292,24 +513,48 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
         });
     }
 
-    /** Fires the task as db-scheduler does, runs {@code meanwhile} while its model call waits, and ends the fire. */
     private void fireAndMeanwhile(Long taskId, Runnable meanwhile) throws Exception {
-        var instance = new TaskInstance<Void>(TaskExecutionHandler.TASK_NAME, taskId.toString());
-        var execution = new Execution(AppClock.now(), instance);
-        var ended = new CompletableFuture<Ending>();
+        fire(taskId, meanwhile, () -> {});
+        assertFalse(row.picked, "the fire kept its scheduler row");
+    }
+
+    /**
+     * Fires the task as db-scheduler does: runs {@code meanwhile} while its model call waits and {@code afterTheRun}
+     * once the run has ended, then has the fire's completion or the failure handler end its row.
+     */
+    private void fire(Long taskId, Runnable meanwhile, Runnable afterTheRun) throws Exception {
+        var execution = picked(taskId);
+        var body = start(execution, () -> {});
+        assertTrue(asked.await(WAIT_SECONDS, TimeUnit.SECONDS), "the fire never called the model");
+        meanwhile.run();
+        released.countDown();
+        var ending = body.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        afterTheRun.run();
+        end(execution, ending);
+    }
+
+    private Execution picked(Long taskId) {
         row.picked = true;
+        return new Execution(AppClock.now(), new TaskInstance<Void>(TaskExecutionHandler.TASK_NAME, taskId.toString()));
+    }
+
+    /** Runs the fire's body on a thread of its own, {@code onceItsRunIsOpen} on that thread before the model is asked. */
+    private static CompletableFuture<Ending> start(Execution execution, Runnable onceItsRunIsOpen) {
+        var ended = new CompletableFuture<Ending>();
+        var instance = new TaskInstance<Void>(TaskExecutionHandler.TASK_NAME, execution.taskInstance.getId());
+        var context = new ExecutionContext(null, execution, null, null);
         Thread.ofVirtual().start(() -> {
             try {
-                ended.complete(new Ending(TaskExecutionHandler.buildTask()
-                        .execute(instance, new ExecutionContext(null, execution, null, null)), null));
+                ended.complete(new Ending(TaskExecutor.callWithRunCheckHooksForTest(onceItsRunIsOpen, () -> {},
+                        () -> TaskExecutionHandler.buildTask().execute(instance, context)), null));
             } catch (RuntimeException e) {
                 ended.complete(new Ending(null, e));
             }
         });
-        assertTrue(asked.await(WAIT_SECONDS, TimeUnit.SECONDS), "the fire never called the model");
-        meanwhile.run();
-        released.countDown();
-        var ending = ended.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        return ended;
+    }
+
+    private void end(Execution execution, Ending ending) {
         var now = AppClock.now();
         var operations = row.operations(execution);
         if (ending.completion() != null) {
@@ -317,7 +562,51 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
         } else {
             new JClawFailureHandler().onFailure(ExecutionComplete.failure(execution, now, now, ending.failure()), operations);
         }
-        assertFalse(row.picked, "the fire kept its scheduler row");
+    }
+
+    /**
+     * A stop of JClaw cuts the task's fire off after {@code edit}, and the next start closes it: what that start says of
+     * the task. The fire leaves its run and its row as they are, and db-scheduler gives the row up some two minutes on.
+     */
+    private List<String> cutOffByAStopThenStartAgain(Long taskId, Runnable edit) throws Exception {
+        model = Model.REFUSES;
+        fire(taskId, () -> {
+            edit.run();
+            EventLogger.markShuttingDown();
+        }, () -> {});
+        EventLogger.clear();
+        assertEquals(List.of(TaskRun.Status.RUNNING), runStatuses(taskId));
+        assertTrue(row.picked, "the next start ends the row");
+
+        var told = loggedForTheAgent(() -> BootConsistencyCheck.reconcileOrphanedRuns(AppClock.now()));
+
+        assertEquals(List.of(TaskRun.Status.FAILED), runStatuses(taskId));
+        var execution = picked(taskId);
+        var now = AppClock.now();
+        new TaskDeadExecutionHandler().deadExecution(ExecutionComplete.failure(execution, now, now, null),
+                row.operations(execution));
+        assertFalse(row.picked, "the next start kept the scheduler row");
+        return told;
+    }
+
+    private interface Step {
+        void run() throws Exception;
+    }
+
+    /** What {@code body} logged of the task's failures, on any thread. */
+    private List<String> loggedForTheAgent(Step body) throws Exception {
+        var failed = new AtomicReference<@Nullable Exception>();
+        var logged = EventLogger.captureMatchingForTest(e -> agent.name.equals(e.agentId()), _ -> {
+            try {
+                body.run();
+            } catch (Exception e) {
+                failed.set(e);
+            }
+        });
+        if (failed.get() != null) throw failed.get();
+        return logged.stream().map(EventLogger.Captured::message)
+                .filter(m -> m.startsWith("Task '" + NAME + "' failed (") || m.startsWith("Task '" + NAME + "' transient"))
+                .toList();
     }
 
     private record Ending(@Nullable CompletionHandler<Void> completion, @Nullable RuntimeException failure) {}

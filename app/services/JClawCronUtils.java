@@ -44,7 +44,7 @@ public final class JClawCronUtils {
      * Compute the next fire instant after now for the given cron
      * expression in the JVM-default zone. Returns null on blank input
      * or any parse failure — callers (TaskSchedulingService.computeCronFirstFire,
-     * TaskExecutionHandler.scheduleCronNextCompletion) treat null as
+     * TaskExecutionHandler.armNextIfRecurring) treat null as
      * "skip and log".
      *
      * <p>Prefer {@link #nextExecution(String, ZoneId)} for per-task

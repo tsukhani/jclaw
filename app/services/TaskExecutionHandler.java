@@ -2,6 +2,7 @@ package services;
 
 import com.github.kagkarlsson.scheduler.SchedulerClient;
 import com.github.kagkarlsson.scheduler.task.CompletionHandler;
+import com.github.kagkarlsson.scheduler.task.ExecutionComplete;
 import com.github.kagkarlsson.scheduler.task.ExecutionOperations;
 import com.github.kagkarlsson.scheduler.task.TaskInstance;
 import com.github.kagkarlsson.scheduler.task.helper.CustomTask;
@@ -24,9 +25,9 @@ import java.util.function.Supplier;
  * {@link TaskExecutor#runTask}.
  *
  * <h2>Self-rescheduling for CRON and INTERVAL</h2>
- * IMMEDIATE / SCHEDULED Tasks fire exactly once: db-scheduler's default
- * {@code OnCompleteRemove} handler drops the {@code scheduled_tasks}
- * row after the fire returns.
+ * IMMEDIATE / SCHEDULED Tasks fire exactly once: the {@code scheduled_tasks}
+ * row goes once the fire returns, unless an edit made during the fire gave the
+ * Task another schedule ({@link #endFire}).
  *
  * <p>CRON and INTERVAL Tasks use a custom {@link CompletionHandler} that runs
  * <em>after</em> {@code executeOnce} completes: first
@@ -167,10 +168,6 @@ public final class TaskExecutionHandler {
     /**
      * Run the fire and choose what completes it. A RuntimeException it throws goes to {@link JClawFailureHandler}
      * ({@code .onFailure} above), which picks retry-with-backoff vs permanent fail via TransientErrorClassifier.
-     *
-     * <p>JF-50: an edit of the schedule made while the fire ran could change neither the task's status, which was RUNNING,
-     * nor its row, which this fire holds, so the task takes up its new schedule here. Left to the schedule the fire was
-     * loaded with, a one-shot made recurring would end COMPLETED with no row, never to fire.
      */
     private static CompletionHandler<Void> runThenComplete(Task fired) {
         try {
@@ -182,17 +179,36 @@ public final class TaskExecutionHandler {
             if (edited == null || edited.type.recurring()) throw e;
             JClawFailureHandler.decide(fired.id,
                     new JClawFailureHandler.NotRetried(Objects.toString(e.getMessage(), e.toString()), e), null);
-            return takeUpEditedSchedule(edited);
         }
-        var edited = TaskSchedulingService.editedSince(fired);
-        return edited != null ? takeUpEditedSchedule(edited) : scheduleNextIfRecurring(fired);
+        return endFire(fired);
     }
 
-    private static CompletionHandler<Void> takeUpEditedSchedule(Task edited) {
-        return (_, executionOperations) -> {
-            stopCurrentRow(edited, executionOperations);
-            TaskSchedulingService.armAfterMidFireEdit(edited.id);
+    /**
+     * Complete a fire that ran: drop its row, then arm the next fire by the schedule the task has now.
+     *
+     * <p>JF-50: an edit of the schedule made while the fire ran could change neither the task's status, which was RUNNING,
+     * nor its row, which this fire held. Left to the schedule the fire was loaded with, a one-shot made recurring would
+     * end COMPLETED with no row, never to fire. The task is read only once the row is gone: until then an edit cannot
+     * arm the task itself, so one saved after an earlier read would be lost.
+     */
+    private static CompletionHandler<Void> endFire(Task fired) {
+        return (complete, executionOperations) -> {
+            if (cutOffAfterAnEdit(fired)) return;
+            stopCurrentRow(fired, executionOperations);
+            if (TaskSchedulingService.editedSince(fired) != null) TaskSchedulingService.armAfterMidFireEdit(fired.id);
+            else armNextIfRecurring(fired, complete);
         };
+    }
+
+    /**
+     * Whether a stop of JClaw cut the fire off after an edit of its task's schedule. Its run and task are still RUNNING,
+     * and armed here they would never be reported as cut off. The next start closes them, and
+     * {@link TaskDeadExecutionHandler} then moves or removes the row, left as it is, by the edited schedule.
+     */
+    private static boolean cutOffAfterAnEdit(Task fired) {
+        if (!EventLogger.isShuttingDown()) return false;
+        var edited = TaskSchedulingService.editedSince(fired);
+        return edited != null && (edited.status == Task.Status.RUNNING || edited.status == Task.Status.LOST);
     }
 
     /**
@@ -202,13 +218,33 @@ public final class TaskExecutionHandler {
      * SCHEDULED), return the default {@code OnCompleteRemove}.
      */
     private static CompletionHandler<Void> scheduleNextIfRecurring(Task task) {
+        if (!task.type.recurring()) return defaultCompletion();
+        return (complete, executionOperations) -> {
+            stopCurrentRow(task, executionOperations);
+            armNextIfRecurring(task, complete);
+        };
+    }
+
+    /**
+     * Insert a recurring Task's next-fire row, its current one already gone
+     * ({@link #stopCurrentRow}). A one-shot gets none, nor does a recurring Task
+     * with no usable schedule.
+     *
+     * <p>An INTERVAL Task's next fire is {@code now + task.intervalSeconds}.
+     * "Next fire is from-now, not from-completion"
+     * is the conventional INTERVAL semantic (matches Hermes,
+     * matches systemd timers) — if the body took 90 seconds to
+     * complete on a 60-second interval, the next fire is still
+     * 60 seconds out, not "30 seconds ago".
+     */
+    private static void armNextIfRecurring(Task task, ExecutionComplete complete) {
         if (task.type == Task.Type.CRON && task.cronExpression != null) {
-            return scheduleCronNextCompletion(task);
+            Instant due = complete.getExecution().executionTime;
+            rescheduleNext(task, () -> TaskSchedulingService.nextOccurrenceAfterFire(task, due), "CRON", "");
+        } else if (task.type == Task.Type.INTERVAL && task.intervalSeconds != null && task.intervalSeconds > 0) {
+            rescheduleNext(task, () -> TaskSchedulingService.nextOccurrence(task),
+                    "INTERVAL", " (every %ds)".formatted(task.intervalSeconds));
         }
-        if (task.type == Task.Type.INTERVAL && task.intervalSeconds != null && task.intervalSeconds > 0) {
-            return scheduleIntervalNextCompletion(task);
-        }
-        return defaultCompletion();
     }
 
     /**
@@ -322,24 +358,6 @@ public final class TaskExecutionHandler {
     }
 
     /**
-     * INTERVAL counterpart to {@link #scheduleCronNextCompletion} —
-     * same stop-then-schedule shape, but next fire is
-     * {@code now + task.intervalSeconds} rather than parsed from a
-     * cron expression. "Next fire is from-now, not from-completion"
-     * is the conventional INTERVAL semantic (matches Hermes,
-     * matches systemd timers) — if the body took 90 seconds to
-     * complete on a 60-second interval, the next fire is still
-     * 60 seconds out, not "30 seconds ago".
-     */
-    private static CompletionHandler<Void> scheduleIntervalNextCompletion(Task task) {
-        return (_, executionOperations) -> {
-            stopCurrentRow(task, executionOperations);
-            rescheduleNext(task, () -> TaskSchedulingService.nextOccurrence(task),
-                    "INTERVAL", " (every %ds)".formatted(task.intervalSeconds));
-        };
-    }
-
-    /**
      * Drop the {@code scheduled_tasks} row this fire was picked from, so
      * {@link #rescheduleNext} can insert the next one under the same
      * {@code task_instance} without tripping the unique constraint.
@@ -362,9 +380,8 @@ public final class TaskExecutionHandler {
     }
 
     /**
-     * Shared stop-already-done body for the recurring completion handlers.
-     * Both INTERVAL and CRON callers have already invoked
-     * {@link #stopCurrentRow} on the current row; this computes
+     * What {@link #armNextIfRecurring} does for INTERVAL and CRON alike, once
+     * {@link #stopCurrentRow} has dropped the current row: computes
      * the next-fire instant via {@code nextFire}, null-checks the wired
      * {@link #schedulerClient}, schedules the next row under the same
      * {@code task_instance}, and emits the symmetric INFO/ERROR logging.
@@ -414,27 +431,5 @@ public final class TaskExecutionHandler {
                     "Failed to reschedule next %s fire for Task '%s': %s"
                             .formatted(kind, task.name, e.getMessage()));
         }
-    }
-
-    /**
-     * Two-step CRON re-schedule: drop the current row via
-     * {@link #stopCurrentRow}, then insert the next-fire
-     * row with the same task_instance id via
-     * {@code scheduleIfNotExists}. The stop-then-schedule order
-     * is load-bearing for the reasons documented at
-     * the class level.
-     *
-     * <p>If next-fire computation fails (malformed cron) or
-     * {@link #schedulerClient} hasn't been wired (test path, race at
-     * shutdown), the current row is still removed cleanly and the
-     * CRON Task effectively pauses until the next BootConsistencyCheck
-     * sweep reschedules it.
-     */
-    private static CompletionHandler<Void> scheduleCronNextCompletion(Task task) {
-        return (complete, executionOperations) -> {
-            stopCurrentRow(task, executionOperations);
-            Instant due = complete.getExecution().executionTime;
-            rescheduleNext(task, () -> TaskSchedulingService.nextOccurrenceAfterFire(task, due), "CRON", "");
-        };
     }
 }

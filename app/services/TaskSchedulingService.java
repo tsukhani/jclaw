@@ -35,8 +35,7 @@ import java.util.function.Supplier;
  * decodes it back to a primary key at fire time. One JClaw Task
  * therefore occupies <em>at most one</em> row in
  * {@code scheduled_tasks} at any moment — IMMEDIATE/SCHEDULED fires
- * remove the row on completion via the default
- * {@code OnCompleteRemove} handler; CRON and INTERVAL fires
+ * remove the row on completion; CRON and INTERVAL fires
  * {@code stop()}-then-{@code schedule()} inside their
  * CompletionHandler to keep the slot occupied for the next fire.
  *
@@ -189,7 +188,7 @@ public final class TaskSchedulingService {
     /**
      * {@code fired}'s task as it stands now, when an edit moved its fires since {@code fired} was loaded for the fire that
      * just ran; null when none did, or the task is gone. A read that fails is logged and answers null: thrown, it would
-     * make a run that completed look failed, and the retry would repeat it.
+     * leave a recurring task whose row is already gone with no next fire.
      */
     static @Nullable Task editedSince(Task fired) {
         try {
@@ -248,7 +247,7 @@ public final class TaskSchedulingService {
      *       crash left the execution, we retry each second, for up to four
      *       minutes, until it ends or the scheduler gives it up.</li>
      *   <li>The row is gone — common after a one-shot Task COMPLETED
-     *       (OnCompleteRemove dropped it), a Task was CANCELLED, or a LOST
+     *       (its fire's end dropped it), a Task was CANCELLED, or a LOST
      *       Task's row went through {@link #forceRemoveStaleRow}.
      *       Reschedule throws {@code TaskInstanceNotFoundException};
      *       we fall through to {@link #scheduleFire} which registers

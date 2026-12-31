@@ -3,6 +3,8 @@ import models.Agent;
 import models.Task;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import play.test.Fixtures;
 import services.EventLogger;
 import services.JClawFailureHandler;
@@ -86,6 +88,23 @@ class JClawFailureHandlerTest extends TransactionalUnitTest {
         assertInstanceOf(Decision.Fail.class, decision);
         var fresh = (Task) Tx.run(() -> Task.findById(task.id));
         assertEquals(Task.Status.FAILED, fresh.status);
+        assertEquals("HTTP 401 Unauthorized", fresh.lastError);
+    }
+
+    /** Marked FAILED, a task canceled during its run would be armed again by an edit made in that run (JF-50). */
+    @ParameterizedTest
+    @EnumSource(value = Task.Type.class, names = {"SCHEDULED", "CRON"})
+    void aTaskCanceledDuringTheRunThatFailedStaysCanceledAndKeepsTheError(Task.Type type) {
+        var task = persistCronTask(agent, "0 0 9 * * *", "UTC");
+        task.type = type;
+        task.status = Task.Status.CANCELLED;
+        task.save();
+
+        var decision = JClawFailureHandler.decide(task.id, new RuntimeException("HTTP 401 Unauthorized"), null);
+
+        assertEquals(new Decision.Fail("permanent error"), decision);
+        var fresh = (Task) Tx.run(() -> Task.findById(task.id));
+        assertEquals(Task.Status.CANCELLED, fresh.status);
         assertEquals("HTTP 401 Unauthorized", fresh.lastError);
     }
 

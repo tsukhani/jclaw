@@ -1,6 +1,8 @@
 import com.github.kagkarlsson.scheduler.task.CompletionHandler;
 import com.github.kagkarlsson.scheduler.task.Execution;
+import com.github.kagkarlsson.scheduler.task.ExecutionComplete;
 import com.github.kagkarlsson.scheduler.task.ExecutionContext;
+import com.github.kagkarlsson.scheduler.task.ExecutionOperations;
 import com.github.kagkarlsson.scheduler.task.TaskInstance;
 import com.github.kagkarlsson.scheduler.task.helper.CustomTask;
 import com.sun.net.httpserver.HttpServer;
@@ -26,6 +28,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -368,8 +371,15 @@ class TaskFireFunctionalTest extends TransactionalUnitTest {
         assertEquals(0L, (long) Tx.run(() -> Task.count("id = ?1", task.id)),
                 "a one-off reminder that opted in is auto-deleted once it was delivered");
         assertTrue(listRunsForTask(task.id).isEmpty(), "its run history is removed too");
-        assertTrue(completion instanceof CompletionHandler.OnCompleteRemove,
-                "the fire's own completion reaps the scheduled_tasks row the auto-delete leaves; got: " + completion);
+        var execution = new Execution(Instant.now(), new TaskInstance<Void>(TaskExecutionHandler.TASK_NAME, task.id.toString()));
+        var rowRemovals = new AtomicInteger();
+        completion.complete(ExecutionComplete.success(execution, Instant.now(), Instant.now()),
+                new ExecutionOperations<>(null, null, execution, null) {
+                    @Override public void stop() {
+                        rowRemovals.incrementAndGet();
+                    }
+                });
+        assertEquals(1, rowRemovals.get(), "the fire's own completion reaps the scheduled_tasks row the auto-delete leaves");
     }
 
     /** Deleting it would leave nothing on the Reminders page to say that it never arrived (JF-1672). */
