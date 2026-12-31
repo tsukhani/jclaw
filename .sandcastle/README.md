@@ -577,14 +577,20 @@ Not built yet (JF-1756).
 `multi/junit.ts` reads the JUnit XML the test commands write. Neither knows a language.
 
 1. `setup` and `check` run first. When the branch breaks one, it goes back for repair and no test runs.
-2. Every test command runs, and then the tests that failed, again. One that passes the second time does not count.
+2. Every test command runs, and then the tests that failed, again. One that passes the second time does not count. When
+   the rerun ends with an error and names no failure, or leaves a test out, every test runs once more to settle it.
 3. The commit the branch was cut from gets the same: its own `setup`, every test command, and its failures again. A
-   failure counts unless the same test, by class, name and file, fails there too. The result is kept, so the story's next
-   gate does not run them there again.
+   failure counts unless the same test, by class, name and file, fails there both times. The result is kept, so the
+   story's next gate does not run them there again.
 
 A run that writes no report, an empty one or a cut-off one holds the story back. So does one in which no test ran, one
 stopped at `commandMinutes`, and one that ends with an error though its report names no failing test. When `setup` or a
 run breaks off on the base branch too, nothing can be judged, and the story stops with that reason.
+
+A failure the base branch has too makes a run end with an error, and that can hide a run that also broke off before its
+last test. So when such a run leaves out tests that the base branch runs, or skips a new one, they run again by name,
+beside one that passed. If any of them runs, or if that rerun ends with an error, the story is held back and the reason
+lists them. Otherwise the story removed or skips them.
 
 The ticket comment names the failures that did not count, and every test the base branch runs that the branch no longer
 runs or skips. A test the story renames or moves is among them.
@@ -593,10 +599,17 @@ What the gate needs of a repository's commands:
 
 - **`run` goes on after a failure.** Tests after it are otherwise not judged, only named as no longer run. For
   cargo-nextest that is `--no-fail-fast`.
+- **`run` reaches its last test on the base branch.** Where it names a failure there and then dies at the same test on
+  both sides, the gate does not know of the tests after it.
 - **`run` runs the same tests on both sides, and at least one.** One that picks its tests by what the branch changes
   must pick the same ones on the base branch.
 - **`setup` can run again** in a worktree that has had it. It runs at the start of each gate, so a lock file the story
   forgot shows, and again each time the gate changes sides, since each side has its own dependencies.
+- **A rerun of tests that pass ends without an error**, and so does one that is also asked for a test that no longer
+  exists. Vitest, Gradle and cargo-nextest do both. A coverage limit that some of the tests cannot reach breaks the first:
+  leave it out of `rerun`.
+- **`each` names as few tests as the runner allows.** When it names a whole class, or without a `rerun`, a story that
+  removes or skips a test beside one the base branch fails is held back, since every rerun ends with an error.
 - **No quotes around a placeholder.** Each value arrives quoted for the shell. For cargo-nextest, `rerun` is
   `{ "run": "cargo nextest run --no-fail-fast -- --exact {tests}", "each": "{name}" }`, with `reports` the file its
   `.config/nextest.toml` names under `junit`, in `target/nextest/<profile>/`.

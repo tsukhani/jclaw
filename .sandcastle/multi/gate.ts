@@ -8,21 +8,29 @@ const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 // Several tests can share a name, such as the cases of a parameterized one, so each name holds a list.
 type Tests = Map<string, Case[]>;
-const byName = (cases: Case[]): Tests => Map.groupBy(cases, (c) => JSON.stringify([c.classname, c.name, c.file]));
+const keyOf = (c: Case) => JSON.stringify([c.classname, c.name, c.file]);
+const byName = (cases: Case[]): Tests => Map.groupBy(cases, keyOf);
 const ran = (c: Case) => c.outcome !== "skipped";
 const failed = (c: Case) => c.outcome === "failed";
+const nameOf = ({ file, classname, name }: Omit<TestId, "suite">) => [file, classname, name].filter(Boolean).join(" > ").replace(/\s+/g, " ");
 
-// What a test command showed on one side, the branch or its base. A test in `failing` failed in the run and in the rerun.
-type Shown = { cases: Case[]; failing: Tests; flakes: Case[] };
 // Why a run showed nothing, worded to follow the command's name, with the end of its output.
 type Broken = string;
+// `error` is how a run that ended with one ended, with the end of its output.
+type Run = { cases: Case[]; error?: string };
+// What a test command showed on one side, the branch or its base. A test in `failing` failed and has not passed since. One
+// in `unsure` has not failed again either: no later run named it.
+type Shown = Run & { failing: Tests; unsure: Set<string>; flakes: Case[] };
+
+// How a test command's rerun names a test. Several tests can go by one, such as all of a class.
+const pick = ({ rerun }: TestCommand, c: Case): string =>
+  rerun?.each.replace(/\{(classname|name|file)\}/g, (_, key: "classname" | "name" | "file") => quote(c[key] ?? "")) ?? "";
 
 // The command that runs `cases` again: the test command's own, or its whole suite when it has none.
 const again = (test: TestCommand, cases: Case[]): string => {
   if (!test.rerun) return test.run;
-  const { run, each } = test.rerun;
-  const named = [...new Set(cases.map((c) => each.replace(/\{(classname|name|file)\}/g, (_, key: "classname" | "name" | "file") => quote(c[key] ?? ""))))];
-  const command = run.replaceAll("{tests}", () => named.join(" "));
+  const named = [...new Set(cases.map((c) => pick(test, c)))];
+  const command = test.rerun.run.replaceAll("{tests}", () => named.join(" "));
   // Linux takes 128 KB in one argument, and exec passes the whole command as one.
   return Buffer.byteLength(quote(command)) > 100_000 ? test.run : command;
 };
@@ -37,7 +45,7 @@ const commandsOf = ({ limits: { commandMinutes } }: Settings, exec: Exec) => {
     return { exitCode, ended: `${ended}\n${stdout.replace(/\x1b\[[0-9;]*m/g, "")}`.trim() };
   };
 
-  const report = async (command: string, reports: string): Promise<Case[] | Broken> => {
+  const report = async (command: string, reports: string): Promise<Run | Broken> => {
     // One left by an earlier run would stand in for the one this run did not write.
     await exec(`rm -f ./${reports}`);
     const { exitCode, ended } = await run(command);
@@ -57,38 +65,74 @@ const commandsOf = ({ limits: { commandMinutes } }: Settings, exec: Exec) => {
       }
     }
     if (!cases.some(ran)) return `wrote a report in which no test ran and ${ended}`;
-    if (exitCode !== 0 && !cases.some(failed)) return `named no failing test in its report but ${ended}`;
-    return cases;
+    if (exitCode === 0) return { cases };
+    return cases.some(failed) ? { cases, error: ended } : `named no failing test in its report but ${ended}`;
   };
 
   const show = async (test: TestCommand): Promise<Shown | Broken> => {
-    const cases = await report(test.run, test.reports);
-    if (typeof cases === "string") return cases;
-    const shown: Shown = { cases, failing: byName(cases.filter(failed)), flakes: [] };
-    if (shown.failing.size === 0) return shown;
-    const rerun = await report(again(test, cases.filter(failed)), test.reports);
-    // A test the rerun skipped or did not name has not passed, and a broken rerun names none.
-    for (const [name, tries] of byName(typeof rerun === "string" ? [] : rerun.filter(ran))) {
-      const first = shown.failing.get(name);
-      if (!first) continue;
-      const still = tries.filter(failed);
-      if (still.length > 0) shown.failing.set(name, still);
-      else {
-        shown.failing.delete(name);
-        shown.flakes.push(...first);
+    const first = await report(test.run, test.reports);
+    if (typeof first === "string") return first;
+    const failures = first.cases.filter(failed);
+    const failing = byName(failures);
+    const shown: Shown = { ...first, failing, unsure: new Set(failing.keys()), flakes: [] };
+    // The whole suite settles what the rerun did not: one that broke, or that cannot name such a failure.
+    for (const command of new Set([again(test, failures), test.run])) {
+      if (shown.unsure.size === 0) break;
+      const rerun = await report(command, test.reports);
+      // A test the rerun skipped or did not name has not passed, and a broken rerun names none.
+      for (const [name, tries] of byName(typeof rerun === "string" ? [] : rerun.cases.filter(ran))) {
+        if (!shown.unsure.delete(name)) continue;
+        const still = tries.filter(failed);
+        if (still.length > 0) failing.set(name, still);
+        else {
+          shown.flakes.push(...failing.get(name)!);
+          failing.delete(name);
+        }
       }
     }
     return shown;
   };
-  return { run, show };
+
+  // What the branch's run of a test command shows beside its base's, or why it shows nothing. A run that names a failure
+  // ends with an error for that, which hides one that also broke off. So the tests it left out run again by name, and only
+  // a rerun that ends well without them shows that the story removed them.
+  const judge = async (test: TestCommand, branch: Shown, base: Shown | undefined): Promise<Found | Broken> => {
+    const found = compare(branch, base);
+    const onBase = byName(base?.cases ?? []);
+    // A test whose process died can be reported as skipped, and it can be one the story adds.
+    const leftOut = [...found.deleted, ...found.skipped, ...branch.cases.filter((c) => !ran(c) && !onBase.has(keyOf(c)))];
+    if (!branch.error || found.fresh.length > 0 || leftOut.length === 0) return found;
+
+    // Beside one that passed: a runner asked only for tests that are gone ends with an error for that.
+    const red = new Set(branch.cases.filter(failed).map((c) => pick(test, c)));
+    const passed = branch.cases.filter((c) => c.outcome === "passed" && !red.has(pick(test, c))).slice(0, 1);
+    const rerun = await report(again(test, [...passed, ...leftOut]), test.reports);
+    const { cases, error } = typeof rerun === "string" ? { cases: [], error: rerun } : rerun;
+    const [before, now] = [branch.cases, cases].map((list) => byName(list.filter(ran)));
+    const times = (tests: Tests, c: Case) => tests.get(keyOf(c))?.length ?? 0;
+    const theyRun = leftOut.some((c) => times(now, c) > times(before, c));
+    if (!theyRun && !error) return found;
+
+    const [ended, ...output] = branch.error.split("\n");
+    const [why, ...rest] = theyRun
+      ? [`broke off: it ${ended}, and tests it left out run when asked for by name`, ...output]
+      : `may have broken off: it ${ended}, and the rerun of the tests it left out ${error}`.split("\n");
+    // On a line of its own: the ticket comment quotes the first one, and a test's name can hold markup.
+    const names = [...new Set(leftOut.map(nameOf))];
+    const more = names.length > 20 ? ` and ${names.length - 20} more` : "";
+    return [why, `Left out: ${names.slice(0, 20).join(", ")}${more}`, ...rest].join("\n");
+  };
+  return { run, show, judge };
 };
 
-// What the branch's run of a test command shows beside its base's. `base` is undefined when it showed nothing there: then
-// nothing excuses a failure, and what the branch no longer runs is not known.
-const compare = (branch: Shown, base: Shown | undefined) => {
-  const found = { fresh: [] as Case[], onBaseToo: [] as Case[], deleted: [] as Case[], skipped: [] as Case[] };
+type Found = { fresh: Case[]; onBaseToo: Case[]; flakes: Case[]; deleted: Case[]; skipped: Case[]; passed: number };
+
+// `base` is undefined when the run showed nothing there: then nothing excuses a failure, and what the branch no longer
+// runs is not known.
+const compare = (branch: Shown, base: Shown | undefined): Found => {
+  const found: Found = { fresh: [], onBaseToo: [], flakes: branch.flakes, deleted: [], skipped: [], passed: branch.cases.filter((c) => c.outcome === "passed").length };
   for (const [name, cases] of branch.failing) {
-    const known = base?.failing.get(name)?.length ?? 0;
+    const known = base?.unsure.has(name) ? 0 : (base?.failing.get(name)?.length ?? 0);
     (cases.length > known ? found.fresh : found.onBaseToo).push(...cases);
   }
   const named = byName(branch.cases);
@@ -105,7 +149,7 @@ const shownOnBase = new WeakMap<Settings, { commit: string; tests: (Shown | Brok
 
 export const gate: Gate = async (settings, exec, onBase) => {
   const { baseBranch, tests } = settings;
-  const { run, show } = commandsOf(settings, exec);
+  const { run, show, judge } = commandsOf(settings, exec);
   const result: GateResult = { fresh: [], onBaseToo: [], flakes: [], deleted: [], skipped: [], summary: "" };
 
   // Not the base branch's newest commit: a test it has gained since the branch was cut is not one the story deletes.
@@ -158,29 +202,30 @@ export const gate: Gate = async (settings, exec, onBase) => {
     if (known.tests.every((shown) => typeof shown !== "string")) shownOnBase.set(settings, known);
   }
 
-  for (const [i, { name }] of tests.entries()) {
+  for (const [i, test] of tests.entries()) {
+    const { name } = test;
     const [branch, base] = [here[i], known.tests[i]];
-    if (typeof branch === "string") {
-      if (typeof base === "string") throw new Error(`${name} ${branch}\nOn ${baseBranch} it ${base}`);
-      result.fresh.push({ command: name, message: `${name} ${branch}` });
-      lines.push(`${name} ${branch.split("\n")[0]}`);
+    const found = typeof branch === "string" ? branch : await judge(test, branch, typeof base === "string" ? undefined : base);
+    if (typeof found === "string") {
+      if (typeof base === "string") throw new Error(`${name} ${found}\nOn ${baseBranch} it ${base}`);
+      result.fresh.push({ command: name, message: `${name} ${found}` });
+      lines.push(`${name} ${found.split("\n")[0]}`);
       continue;
     }
     const idOf = (c: Case): TestId => ({ suite: name, classname: c.classname, name: c.name, ...(c.file ? { file: c.file } : {}) });
     const failureOf = (c: Case): Failure => ({ command: name, test: idOf(c), message: c.message });
-    const found = compare(branch, typeof base === "string" ? undefined : base);
     result.fresh.push(...found.fresh.map(failureOf));
     result.onBaseToo.push(...found.onBaseToo.map(failureOf));
-    result.flakes.push(...branch.flakes.map(failureOf));
+    result.flakes.push(...found.flakes.map(failureOf));
     result.deleted.push(...found.deleted.map(idOf));
     result.skipped.push(...found.skipped.map(idOf));
     const count = (n: number, what: string) => (n === 0 ? [] : [`${n} ${what}`]);
     lines.push(
       [
-        `${name}: ${branch.cases.filter((c) => c.outcome === "passed").length} passed`,
+        `${name}: ${found.passed} passed`,
         found.fresh.length === 0 ? "no new failures" : `${found.fresh.length} new failure${found.fresh.length === 1 ? "" : "s"}`,
         ...count(found.onBaseToo.length, `that ${baseBranch} has too`),
-        ...count(branch.flakes.length, "that passed when run again"),
+        ...count(found.flakes.length, "that passed when run again"),
         ...count(found.deleted.length, "no longer run"),
         ...count(found.skipped.length, "now skipped"),
       ].join(", "),
@@ -195,7 +240,8 @@ const LIST_LIMIT = 5000;
 
 // A gate's lines for the ticket comment: its summary, and by name what it did not count and what the story no longer tests.
 export const gateLines = (result: GateResult, m: Markup): string[] => {
-  const label = ({ suite, file, classname, name }: TestId) => `${suite}: ${[file, classname, name].filter(Boolean).join(" > ")}`.replace(/\s+/g, " ");
+  // A backtick would end GitHub's code early, and an @name after it notifies whoever owns the name.
+  const label = (id: TestId) => `${id.suite}: ${nameOf(id)}`.replaceAll("`", "'");
   const listed = (what: string, names: string[]): string[] => {
     let size = 0;
     const shown = names.filter((name) => (size += name.length) <= LIST_LIMIT);

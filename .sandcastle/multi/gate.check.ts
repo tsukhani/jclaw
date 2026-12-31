@@ -40,12 +40,13 @@ const story = (main: Scripts, branch: Scripts, name = "tests") => {
     root,
     add,
     cutFrom: "c0",
+    switches: true,
     judge: (settings = settingsOf()) =>
       gate(
         settings,
         async (text) => {
           if (text === "git merge-base HEAD 'main'") return { stdout: `${s.cutFrom}\n`, exitCode: 0 };
-          if (text === `git switch --quiet --detach ${s.cutFrom}`) return { stdout: "", exitCode: side === "main" ? 0 : 1 };
+          if (text === `git switch --quiet --detach ${s.cutFrom}`) return { stdout: "", exitCode: s.switches && side === "main" ? 0 : 1 };
           return shellIn(path.join(root, side), text);
         },
         async (body) => {
@@ -67,19 +68,27 @@ const story = (main: Scripts, branch: Scripts, name = "tests") => {
   return s;
 };
 
-const writes = (xml: string, exitCode = 0, dir = "tests") => {
+const saves = (xml: string, to = "tests/junit.xml") => {
   const file = path.join(HOME, `report-${++made}.xml`);
   fs.writeFileSync(file, xml);
-  return `mkdir -p ${dir} && cp '${file}' ${dir}/junit.xml; exit ${exitCode}`;
+  return `mkdir -p ${path.dirname(to)} && cp '${file}' ${to}`;
 };
+const writes = (xml: string, exitCode = 0, dir = "tests") => `${saves(xml, `${dir}/junit.xml`)}; exit ${exitCode}`;
 const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
 // A report of tests given as "name", "name failed" or "name skipped".
-const xmlOf = (...tests: string[]) =>
-  `<testsuites><testsuite name="Suite">${tests.map((t) => {
-    const [, name, outcome] = /^(.*?)(?: (failed|skipped))?$/s.exec(t)!;
-    return `<testcase classname="Suite" name="${escape(name)}">${outcome === "failed" ? '<failure message="wrong"/>' : outcome ? "<skipped/>" : ""}</testcase>`;
-  }).join("")}</testsuite></testsuites>`;
+const parsed = (test: string) => /^(.*?)(?: (failed|skipped))?$/s.exec(test)!.slice(1);
+const caseOf = (test: string) => {
+  const [name, outcome] = parsed(test);
+  return `<testcase classname="Suite" name="${escape(name)}">${outcome === "failed" ? '<failure message="wrong"/>' : outcome ? "<skipped/>" : ""}</testcase>`;
+};
+const xmlOf = (...tests: string[]) => `<testsuites><testsuite name="Suite">${tests.map(caseOf).join("")}</testsuite></testsuites>`;
 const reports = (...tests: string[]) => writes(xmlOf(...tests), tests.some((t) => t.endsWith(" failed")) ? 1 : 0);
+// A rerun as a real runner does it: of `tests`, the ones it is asked for, and an error when it is asked for none of them.
+const picks = (...tests: string[]) =>
+  `code=0; found=; for t; do case "$t" in ${tests.map((t) => `${parsed(t)[0]}) found="$found"'${caseOf(t)}'; ${t.endsWith(" failed") ? "code=1" : ""} ;;`).join(" ")} esac; done
+  [ -n "$found" ] || { echo no such test; exit 4; }
+  mkdir -p tests; echo "<testsuite>$found</testsuite>" > tests/junit.xml; exit $code`;
+const once = (first: string, then: string) => `if [ ! -e once ]; then touch once; ${first}; else ${then}; fi`;
 
 const names = (list: (Failure | TestId)[]) => list.map((f) => ("command" in f ? (f.test?.name ?? f.command) : f.name));
 const seen = (r: GateResult) => ({ fresh: names(r.fresh), onBaseToo: names(r.onBaseToo), flakes: names(r.flakes), deleted: names(r.deleted), skipped: names(r.skipped) });
@@ -149,7 +158,7 @@ const BROKEN: [what: string, run: string, says: string][] = [
   ["no report, though it says it went well", "true", "wrote no report at tests/*.xml and ended with exit code 0"],
   ["an empty file", writes("", 1), "wrote a report the gate cannot read, tests/junit.xml: it is empty, cut off or not XML. It ended with exit code 1"],
   ["a report cut off after a test that passed", writes(whole.slice(0, whole.indexOf('<testcase classname="Suite" name="b"'))), "wrote a report the gate cannot read, tests/junit.xml: it is empty, cut off or not XML. It ended with exit code 0"],
-  ["a cut-off report beside a whole one", `${writes(whole).replace("; exit 0", "")}; echo '<testsuite>' > tests/other.xml`, "wrote a report the gate cannot read, tests/other.xml: it is empty, cut off or not XML. It ended with exit code 0"],
+  ["a cut-off report beside a whole one", `${saves(whole)}; echo '<testsuite>' > tests/other.xml`, "wrote a report the gate cannot read, tests/other.xml: it is empty, cut off or not XML. It ended with exit code 0"],
   ["a report with no test in it", writes("<testsuites/>"), "wrote a report in which no test ran and ended with exit code 0"],
   ["a report of skipped tests alone", reports("a skipped"), "wrote a report in which no test ran and ended with exit code 0"],
   ["a report with no failure from a run that failed", writes(whole, 1), "named no failing test in its report but ended with exit code 1"],
@@ -162,6 +171,73 @@ for (const [what, run, says] of BROKEN) {
   });
 }
 
+// A run that writes a file for each class, as Gradle's does: one failure main has too, then a class whose process died in
+// `inIt`, and none for the class after it.
+const DIED = (inIt: string) => `${saves(xmlOf("old failed", "ok"), "tests/Old.xml")}; ${saves(xmlOf(`${inIt} skipped`), "tests/New.xml")}; echo the process died; exit 1`;
+const ON_MAIN = { run: reports("old failed", "ok", "mid", "last") };
+const heldFor = async (story: { judge: () => Promise<GateResult> }) => {
+  const { fresh, summary, ...rest } = await story.judge();
+  assert.deepEqual(rest, { onBaseToo: [], flakes: [], deleted: [], skipped: [] });
+  assert.deepEqual([fresh.length, summary], [1, `check passed; ${fresh[0].message.split("\n")[0]}`]);
+  return fresh[0].message;
+};
+
+test("a run that broke off after a failure main has too holds the story back", async () => {
+  const broke = "tests broke off: it ended with exit code 1, and tests it left out run when asked for by name";
+  const s = story(ON_MAIN, { run: DIED("mid"), again: picks("old failed", "ok", "mid", "last") });
+  assert.equal(await heldFor(s), `${broke}\nLeft out: Suite > last, Suite > mid\nthe process died`);
+  assert.deepEqual(s.ran().slice(-2), ["branch setup", "branch tests-again ok last mid"]);
+  // One of them is enough: the story may have removed the other.
+  assert.equal(await heldFor(story(ON_MAIN, { run: DIED("mid"), again: picks("old failed", "ok", "last") })), `${broke}\nLeft out: Suite > last, Suite > mid\nthe process died`);
+  // Main does not know the test it died in, which the story adds.
+  assert.equal(await heldFor(story({ run: reports("old failed", "ok") }, { run: DIED("new"), again: picks("old failed", "ok", "new failed") })), `${broke}\nLeft out: Suite > new\nthe process died`);
+});
+
+test("a run that breaks off each time holds the story back too, since nothing shows the story removed what it left out", async () => {
+  const may = "tests may have broken off: it ended with exit code 1, and the rerun of the tests it left out";
+  const left = "Left out: Suite > last, Suite > mid";
+  const held = (again: string) => heldFor(story(ON_MAIN, { run: DIED("mid"), again: `[ "$*" = old ] && { ${reports("old failed")}; }; ${again}` }));
+  assert.equal(await held(`${saves(xmlOf("ok", "mid skipped"))}; echo died again; exit 1`), `${may} named no failing test in its report but ended with exit code 1\n${left}\ndied again`);
+  assert.equal(await held("echo died again; exit 1"), `${may} wrote no report at tests/*.xml and ended with exit code 1\n${left}\ndied again`);
+  // The rerun's own failure could hide it the same way.
+  assert.equal(await held(`${saves(xmlOf("ok failed", "mid skipped"))}; echo died again; exit 1`), `${may} ended with exit code 1\n${left}\ndied again`);
+});
+
+test("tests the story removes or skips beside a failure main has too are only named", async () => {
+  const s = story({ run: reports("old failed", "ok", "gone", "held") }, { run: reports("old failed", "ok", "held skipped", "new skipped"), again: picks("old failed", "ok", "held skipped", "new skipped") });
+  assert.deepEqual(seen(await s.judge()), { ...nothing, onBaseToo: ["old"], deleted: ["gone"], skipped: ["held"] });
+  // The runner ends with an error when it finds none of the tests it is asked for, hence `ok`.
+  assert.equal(s.ran().at(-1), "branch tests-again ok gone held new");
+  const oneOfTwo = story({ run: reports("old failed", "twice", "twice") }, { run: reports("old failed", "twice"), again: picks("old failed", "twice") });
+  assert.deepEqual(seen(await oneOfTwo.judge()), { ...nothing, onBaseToo: ["old"], deleted: ["twice"] });
+});
+
+test("the passed test in that rerun shares no name there with one that failed", async () => {
+  const [old, ok, gone] = [`${caseOf("old failed")}${caseOf("fine")}`, caseOf("ok").replace("Suite", "Ok"), caseOf("gone").replace("Suite", "Gone")];
+  const run = (...cases: string[]) => writes(`<testsuite>${cases.join("")}</testsuite>`, 1);
+  const s = story({ run: run(old, ok, gone) }, { run: run(old, ok), again: `case "$*" in *Suite*) ${run(old)};; *) ${writes(`<testsuite>${ok}</testsuite>`)};; esac` });
+  assert.deepEqual(seen(await s.judge(settingsOf([command("tests", "{classname}")]))), { ...nothing, onBaseToo: ["old"], deleted: ["gone"] });
+  assert.equal(s.ran().at(-1), "branch tests-again Ok Gone");
+});
+
+test("without a rerun of its own, a repository's whole suite must end well to show that the story removed a test", async () => {
+  const { rerun: _, ...whole } = command("tests");
+  const main = { run: reports("old failed", "ok", "gone") };
+  const red = await story(main, { run: reports("old failed", "ok") }).judge(settingsOf([whole]));
+  assert.deepEqual(red.fresh, [{ command: "tests", message: "tests may have broken off: it ended with exit code 1, and the rerun of the tests it left out ended with exit code 1\nLeft out: Suite > gone" }]);
+  const flaky = await story({ run: reports("a", "gone") }, { run: once(reports("a failed"), reports("a")) }).judge(settingsOf([whole]));
+  assert.deepEqual(seen(flaky), { ...nothing, flakes: ["a"], deleted: ["gone"] });
+});
+
+test("of the tests a run left out, 20 are named and the rest are counted", async () => {
+  const left = async (count: number) => {
+    const many = Array.from({ length: count }, (_, i) => `t${i}`);
+    return (await heldFor(story({ run: reports("old failed", ...many) }, { run: reports("old failed", "ok") }))).split("\n")[1];
+  };
+  const twenty = `Left out: ${Array.from({ length: 20 }, (_, i) => `Suite > t${i}`).join(", ")}`;
+  assert.deepEqual([await left(20), await left(21)], [twenty, `${twenty} and 1 more`]);
+});
+
 test("a run that breaks off on main too has judged nothing, and is an error", async () => {
   const run = "echo out of memory; exit 137";
   assert.equal(await thrown(story({ run }, { run }).judge()), "tests ended with exit code 137\nout of memory\nOn main it ended with exit code 137\nout of memory");
@@ -169,7 +245,7 @@ test("a run that breaks off on main too has judged nothing, and is an error", as
 
 test("a run past its time limit is stopped, and the whole report it had written does not count", async () => {
   const settings = { ...settingsOf(), limits: { ...example.limits, commandMinutes: 0.03 } };
-  const result = await story({ run: reports("a") }, { run: `${writes(whole).replace("; exit 0", "")}; sleep 20` }).judge(settings);
+  const result = await story({ run: reports("a") }, { run: `${saves(whole)}; sleep 20` }).judge(settings);
   assert.deepEqual(result.fresh, [{ command: "tests", message: "tests did not finish within 0.03 minutes" }]);
 });
 
@@ -190,7 +266,7 @@ test("of tests that share a name, as many may fail as fail on main", async () =>
   const main = { run: reports("[1] x failed", "[1] x failed", "[1] x") };
   assert.deepEqual(seen(await story(main, { run: reports("[1] x failed", "[1] x failed", "[1] x") }).judge()), { ...nothing, onBaseToo: ["[1] x", "[1] x"] });
   assert.deepEqual(seen(await story(main, { run: reports("[1] x failed", "[1] x failed", "[1] x failed") }).judge()), { ...nothing, fresh: ["[1] x", "[1] x", "[1] x"] });
-  assert.deepEqual(seen(await story(main, { run: reports("[1] x failed", "[1] x failed") }).judge()), { ...nothing, onBaseToo: ["[1] x", "[1] x"], deleted: ["[1] x"] });
+  assert.deepEqual(seen(await story({ run: reports("[1] x", "[1] x") }, { run: reports("[1] x") }).judge()), { ...nothing, deleted: ["[1] x"] });
 });
 
 test("tests of one name in two classes, or in two files, are told apart", async () => {
@@ -219,6 +295,27 @@ test("a test that fails on main only now and then excuses nothing", async () => 
   assert.deepEqual(seen(await s.judge()), { ...nothing, fresh: ["a"] });
 });
 
+test("a failure on main that nothing confirms excuses nothing, however its rerun ends", async () => {
+  const branch = { run: reports("a failed", "b") };
+  const judged = async (main: Scripts) => seen(await story(main, branch).judge());
+  const passes = once(reports("a failed", "b"), reports("a", "b"));
+  assert.deepEqual(await judged({ run: passes, again: writes(xmlOf("a"), 1) }), { ...nothing, fresh: ["a"] });
+  assert.deepEqual(await judged({ run: passes, again: "exit 1" }), { ...nothing, fresh: ["a"] });
+  // Vitest names a worker that died as a test, which neither a rerun nor a whole run without it names again.
+  assert.deepEqual(await judged({ run: once(reports("a failed", "b"), reports("b")), again: "exit 1" }), { ...nothing, fresh: ["a"] });
+  assert.deepEqual(await judged({ run: once(reports("a failed", "b"), "exit 1"), again: "exit 1" }), { ...nothing, fresh: ["a"] });
+});
+
+test("the whole suite settles a failure that its rerun could not", async () => {
+  const broken = writes(xmlOf("a"), 1);
+  const old = { run: reports("a failed", "b"), again: broken };
+  const s = story(old, old);
+  assert.deepEqual(seen(await s.judge()), { ...nothing, onBaseToo: ["a"] });
+  assert.deepEqual(s.ran().slice(2), ["branch tests", "branch tests-again a", "branch tests", "main setup", "main tests", "main tests-again a", "main tests", "branch setup"]);
+  const flake = story({ run: reports("a", "b") }, { run: once(reports("a failed", "b"), reports("a", "b")), again: broken });
+  assert.deepEqual(seen(await flake.judge()), { ...nothing, flakes: ["a"] });
+});
+
 test("a repository that cannot choose its tests runs its whole suite again", async () => {
   const { rerun: _, ...whole } = command("tests");
   const s = story({ run: reports("a", "old failed") }, { run: reports("a failed", "old failed") });
@@ -228,7 +325,7 @@ test("a repository that cannot choose its tests runs its whole suite again", asy
 
 test("a test's name reaches the rerun as it is written, whatever the shell makes of its characters", async () => {
   const name = `it's "$(touch hacked)" & \`x\` $& für * \\n`;
-  const s = story({ run: reports("a") }, { run: reports(`${name} failed`), again: `[ "$#" = 1 ] && [ "$1" = "$(cat name)" ] && ${reports(name)}` });
+  const s = story({ run: reports(name) }, { run: reports(`${name} failed`), again: `[ "$#" = 1 ] && [ "$1" = "$(cat name)" ] && ${reports(name)}` });
   fs.writeFileSync(path.join(s.root, "branch/name"), name);
   assert.deepEqual(seen(await s.judge()).flakes, [name]);
   assert.equal(fs.existsSync(path.join(s.root, "branch/hacked")), false);
@@ -298,6 +395,27 @@ test("the branch is compared with the commit it was cut from, so a test main has
   assert.deepEqual(seen(result), { ...nothing, deleted: ["gone"] });
 });
 
+test("a story whose base commit is not known or cannot be checked out is an error, before main's tests run", async () => {
+  const run = reports("a");
+  const unrelated = story({ run }, { run });
+  unrelated.cutFrom = "";
+  assert.equal(await thrown(unrelated.judge()), "the branch shares no commit with main");
+  const stuck = story({ run }, { run });
+  stuck.switches = false;
+  assert.equal(await thrown(stuck.judge()), "git switch to c0 failed");
+  assert.deepEqual(stuck.ran(), ["branch setup", "branch check", "branch tests"]);
+});
+
+test("of a long output its last 40 lines are kept, and of those the last 4,000 characters", async () => {
+  const run = reports("a");
+  const said = async (check: string) => (await story({ run }, { run, check: `${check}; exit 1` }).judge()).fresh[0].message.split("\n").slice(1);
+  const numbered = (count: number) => Array.from({ length: count }, (_, i) => `${i + 1}`);
+  const counts = (count: number) => `i=0; while [ $i -lt ${count} ]; do i=$((i + 1)); echo $i; done`;
+  assert.deepEqual(await said(counts(40)), numbered(40));
+  assert.deepEqual(await said(counts(41)), numbered(41).slice(1));
+  assert.deepEqual(await said("printf '%05000d the error' 0"), [`${"0".repeat(4000 - " the error".length)} the error`]);
+});
+
 test("main's tests run once for a story until its branch is rebased, and a run there that showed nothing is not kept", async () => {
   const mainRuns = async (s: ReturnType<typeof story>, settings: Settings) => {
     await s.judge(settings);
@@ -315,7 +433,7 @@ test("main's tests run once for a story until its branch is rebased, and a run t
 const wiki = { code: (t: string) => `{{${t}}}`, heading: (t: string) => t, bullet: (t: string) => `* ${t}`, met: "", unmet: "" };
 test("the ticket comment names what did not count and every test the story deletes or skips", async () => {
   const main = { check: "exit 1", run: reports("a", "old failed", "gone", "held", "slow") };
-  const result = await story(main, { check: "exit 1", run: reports("a", "old failed", "held skipped", "slow failed"), again: reports("old failed", "slow") }).judge();
+  const result = await story(main, { check: "exit 1", run: reports("a", "old failed", "held skipped", "slow failed"), again: picks("a", "old failed", "held skipped", "slow") }).judge();
   assert.deepEqual(gateLines(result, wiki), [
     "* check fails on main too; tests: 1 passed, no new failures, 1 that main has too, 1 that passed when run again, 1 no longer run, 1 now skipped",
     "* Fails on the base branch too, so not counted: {{check}}, {{tests: Suite > old}}",
@@ -325,6 +443,12 @@ test("the ticket comment names what did not count and every test the story delet
   ]);
   assert.deepEqual(gateLines({ ...nothing, summary: "check passed" }, wiki), ["* check passed"]);
   assert.equal(gateLines({ ...nothing, summary: "", deleted: [{ suite: "s", classname: "C", name: "two\n  lines" }] }, wiki)[1], "* (!) Runs on the base branch and no longer on this one: {{s: C > two lines}}");
+});
+
+test("a test's name cannot end GitHub's code early, which would notify the owner of an @name in it", () => {
+  const github = { ...wiki, code: (t: string) => `\`${t}\`` };
+  const id = { suite: "s", classname: "a.test.ts", name: "treats `@media` as a rule" };
+  assert.equal(gateLines({ ...nothing, summary: "", deleted: [id] }, github)[1], "* (!) Runs on the base branch and no longer on this one: `s: a.test.ts > treats '@media' as a rule`");
 });
 
 test("a list in the ticket comment stops at 5,000 characters and counts the rest", () => {
