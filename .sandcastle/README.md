@@ -533,7 +533,39 @@ second of two repositories that name the same ticket source, since each would bu
 
 ### Folders and network
 
-Not built yet (JF-1755).
+Each repository has folders of its own in the factory's home, under `repositories/<name>/` (`multi/folders.ts`):
+
+| Path | What |
+|---|---|
+| `clone/` | The clone its stories are built in. It is made from the `checkout` in the list, and its base branch follows the checkout's at each poll. |
+| `logs/` | Its stories' logs |
+| `state/` | What the factory remembers about its stories |
+| `caches/` | The folder its containers share, `$FACTORY_CACHE` in them |
+| `board.json` | Its [board](#board) |
+
+A missing folder or clone is made again at the next poll. A repository that cannot be made ready, because its log folder
+is full or its clone is of another checkout, starts no story and says why, and the others' stories go on.
+
+Each also has a Docker network and a gateway (`multi/network.ts`), named after the factory's home folder: for
+`leaveflow` in `~/.jclaw-factory`, the network `jclaw-factory-net-leaveflow` and the container
+`jclaw-factory-gateway-leaveflow`. The network has no way out but that gateway, which is locked down as
+[today's](#gateway) is, reads the same `~/.jclaw-factory/.env`, and lets through the `hosts` of that repository's
+settings file and no others. A change to `hosts` on the base branch replaces the gateway once none of the repository's
+stories run. Only the gateways join the network they reach the internet through, `jclaw-factory-gateways`.
+
+A story's container mounts its own worktree, its clone's `.git` and its repository's caches, so it holds nothing of
+another repository. Its limits are those of [today's sandboxes](#sandboxes-the-devcontainer-image), with the memory and
+processors its settings file names. Docker also takes every capability from it and keeps `sudo` from working, since
+images made for development often have one that asks for no password.
+
+- **Pause one repository:** `docker stop jclaw-factory-gateway-<name>`. It starts no more stories, those running fail,
+  and the other repositories go on. `docker start` resumes it.
+- **After you take a repository off the list,** its gateway stays up until you remove it:
+  `docker rm -f jclaw-factory-gateway-<name>`, `docker network rm jclaw-factory-net-<name>`, and the folder
+  `repositories/<name>`.
+- **Check that two repositories stay apart:** `pnpm exec tsx multi/isolation-check.ts`. It runs containers of two made-up
+  repositories at once, in a little over a minute and with no model call. Each must reach its own hosts, code and
+  caches and none of the other's, and one that breaks must leave the other running.
 
 ### The container
 
