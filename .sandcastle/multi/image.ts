@@ -16,19 +16,30 @@ const LAYER = path.join(import.meta.dirname, "layer.Dockerfile");
 const PREFIX = path.basename(FACTORY_HOME).replace(/^\W+/, "").toLowerCase();
 const nameOf = (repository: string) => `${PREFIX}-${repository}-image`;
 
-// Standard output, or with `log` nothing: both outputs go to that file instead.
-export type Run = (file: string, args: string[], options?: { env?: NodeJS.ProcessEnv; log?: string }) => Promise<string>;
-export const run: Run = (file, args, { env, log } = {}) =>
+// Far more than a build takes, and there to end one whose download hangs.
+const BUILD_MINUTES = 60;
+// Standard output, or with `log` nothing: both outputs go to that file instead, and the command has a time limit.
+export type Run = (file: string, args: string[], options?: { env?: NodeJS.ProcessEnv; log?: string; minutes?: number }) => Promise<string>;
+export const run: Run = (file, args, { env, log, minutes = BUILD_MINUTES } = {}) =>
   new Promise((resolve, reject) => {
     if (log === undefined) {
       execFile(file, args, { env, maxBuffer: Infinity }, (error, stdout, stderr) => (error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout)));
       return;
     }
     const out = fs.openSync(log, "a");
-    spawn(file, args, { env, stdio: ["ignore", out, out] })
-      .on("error", reject)
-      .on("close", (code) => (code === 0 ? resolve("") : reject(new Error(`its image did not build, and ${log} says why`))));
+    // In a process group of its own, since the tool, when stopped, leaves the docker it started running.
+    const command = spawn(file, args, { env, stdio: ["ignore", out, out], detached: true });
     fs.closeSync(out);
+    let late = false;
+    const limit = setTimeout(() => {
+      late = true;
+      process.kill(-command.pid!, "SIGKILL");
+    }, minutes * 60_000);
+    command.on("error", reject).on("close", (code) => {
+      clearTimeout(limit);
+      if (code === 0) resolve("");
+      else reject(new Error(late ? `its image did not build in ${minutes} minutes, and ${log} says how far it got` : `its image did not build, and ${log} says why`));
+    });
   });
 
 const refused = (why: string) => z.undefined(why).optional();
@@ -61,15 +72,18 @@ const plainJson = (text: string) =>
   text.replace(/("(?:\\.|[^"\\])*")|\/\/.*|\/\*[^]*?\*\//g, "$1").replace(/("(?:\\.|[^"\\])*")|,(?=\s*[}\]])/g, "$1");
 
 // `${localEnv:NAME}` would be a variable of this machine, which neither a build nor a container is given: it is empty, or
-// the default it names.
-const withoutLocal = (text: string) => text.replace(/\$\{(?:localEnv|env):[^:}]*(?::([^}]*))?\}/g, (_, other = "") => other);
+// the default it names, which can hold another.
+const withoutLocal = (text: string): string => {
+  const filled = text.replace(/\$\{(?:localEnv|env):[^:}]*(?::([^}]*))?\}/g, (_, other = "") => other);
+  return filled === text ? text : withoutLocal(filled);
+};
 
 const git = (run: Run, repo: string, ...args: string[]) => run("/usr/bin/git", ["-C", repo, ...args]);
 
 type Plan = { commit: string; config: z.infer<typeof DevContainer>; paths: string[]; key: string };
 // What the image is built from on the base branch of the operator's checkout, as settings.ts reads the settings file. A
 // story's branch is never read, so a story cannot change the container it runs in.
-const planOf = async (run: Run, { checkout, settings: { baseBranch, container } }: Repository): Promise<Plan> => {
+const planOf = async (run: Run, layer: string, { checkout, settings: { baseBranch, container } }: Repository): Promise<Plan> => {
   const commit = (await git(run, checkout, "rev-parse", "--verify", `refs/heads/${baseBranch}^{commit}`)).trim();
   const objectAt = async (file: string): Promise<string> => {
     try {
@@ -79,7 +93,7 @@ const planOf = async (run: Run, { checkout, settings: { baseBranch, container } 
     }
   };
   const file = `${container} on ${baseBranch}`;
-  const config = parseJson(DevContainer, plainJson(await git(run, checkout, "cat-file", "blob", await objectAt(container))), file, "");
+  const config = parseJson(DevContainer, withoutLocal(plainJson(await git(run, checkout, "cat-file", "blob", await objectAt(container)))), file, "");
   // From the repository's root, which is "".
   const fromRoot = (relative: string) => {
     const found = path.posix.relative("/repository", path.posix.resolve("/repository", path.posix.dirname(container), relative));
@@ -88,10 +102,13 @@ const planOf = async (run: Run, { checkout, settings: { baseBranch, container } 
   };
   const dockerfile = config.dockerFile ?? config.build?.dockerfile;
   const context = config.dockerFile === undefined ? config.build?.context : config.context;
-  // The folder holds the lock file and the repository's own Features.
-  const paths = [".", ...(dockerfile === undefined ? [] : [dockerfile, context ?? path.posix.dirname(dockerfile)])].map(fromRoot);
+  const ownFeatures = Object.keys(config.features ?? {}).filter((feature) => /^\.\.?\//.test(feature));
+  // The file's own folder holds the lock file.
+  const paths = [".", ...(dockerfile === undefined ? [] : [dockerfile, context ?? path.posix.dirname(dockerfile)]), ...ownFeatures].map(fromRoot);
+  // A Feature can install others by itself, and the tool takes a repository's own from this folder alone.
+  if (ownFeatures.length > 0) paths.push(".devcontainer");
   const objects = await Promise.all(paths.map(objectAt));
-  const key = createHash("sha256").update(JSON.stringify([fs.readFileSync(LAYER, "utf8"), container, objects])).digest("hex").slice(0, 12);
+  const key = createHash("sha256").update(JSON.stringify([fs.readFileSync(layer, "utf8"), container, objects])).digest("hex").slice(0, 12);
   return { commit, config, paths, key };
 };
 
@@ -104,7 +121,8 @@ export const accountOf = (passwd: string, wanted: string): Account => {
   const known = (id: string) => rows.find((row) => row[0] === id || row[2] === id);
   const asked = known(user);
   if (user !== "" && !asked && !/^\d+$/.test(user)) throw new Error(`its dev container has no user ${user}`);
-  const id = user === "" || (asked?.[2] ?? user) === "0" ? "1000" : user;
+  // As a number, since 00 is root too.
+  const id = Number(asked?.[2] ?? user) === 0 ? "1000" : user;
   const found = known(id);
   if (!found) return { name: "agent", uid: Number(id), gid: Number(/^[1-9]\d*$/.test(group ?? "") ? group : id), home: "/home/agent" };
   return { name: found[0], uid: Number(found[2]), gid: Number(found[3]), home: found[5] };
@@ -138,7 +156,7 @@ const envOf = (image: Inspected): Record<string, string> => {
   return Object.fromEntries(Object.entries(merged).flatMap(([name, value]) => (value === null ? [] : [[name, filled(value)]])));
 };
 
-const build = async (run: Run, repository: Repository, { commit, config, paths, key }: Plan): Promise<void> => {
+const build = async (run: Run, layer: string, repository: Repository, { commit, config, paths, key }: Plan): Promise<void> => {
   const name = nameOf(repository.name);
   const own = `${name}:devcontainer`;
   const log = path.join(repository.folders.logs, "image-build.log");
@@ -151,11 +169,12 @@ const build = async (run: Run, repository: Repository, { commit, config, paths, 
     await git(run, repository.checkout, "clone", "--quiet", "--shared", "--no-checkout", ".", files);
     await git(run, files, "checkout", "--quiet", "--detach", commit);
     const file = path.join(files, repository.settings.container);
-    // One could make any folder of this machine what the build copies from.
-    for (const used of [file, ...paths.map((p) => path.join(files, p))]) {
-      if (fs.realpathSync(used) !== used) throw new Error(`${path.relative(files, used)} on ${repository.settings.baseBranch} goes through a symbolic link`);
+    const lock = path.join(path.dirname(file), `${path.basename(file).startsWith(".") ? "." : ""}devcontainer-lock.json`);
+    // One could make any folder of this machine what the build copies from, or any file what the tool writes as its lock.
+    for (const used of [file, ...paths.map((p) => path.join(files, p)), ...(fs.lstatSync(lock, { throwIfNoEntry: false }) ? [lock] : [])]) {
+      if (!fs.existsSync(used) || fs.realpathSync(used) !== used) throw new Error(`${path.relative(files, used)} on ${repository.settings.baseBranch} goes through a symbolic link`);
     }
-    fs.writeFileSync(file, withoutLocal(JSON.stringify(config)));
+    fs.writeFileSync(file, JSON.stringify(config));
     await run(TOOL, ["build", "--workspace-folder", files, "--config", file, "--image-name", own], { env, log });
     const made = (await inspect(run, own))!;
     const asked = askedOf(made).reverse();
@@ -166,7 +185,7 @@ const build = async (run: Run, repository: Repository, { commit, config, paths, 
     const nothing = path.join(work, "empty");
     fs.mkdirSync(nothing);
     await run("docker", [
-      "build", "--file", LAYER, "--tag", name, "--label", `factory.key=${key}`, "--label", `factory.user=${JSON.stringify(user)}`,
+      "build", "--file", layer, "--tag", name, "--label", `factory.key=${key}`, "--label", `factory.user=${JSON.stringify(user)}`,
       ...Object.entries(args).flatMap(([arg, value]) => ["--build-arg", `${arg}=${value}`]), nothing,
     ], { env, log });
   } finally {
@@ -176,15 +195,15 @@ const build = async (run: Run, repository: Repository, { commit, config, paths, 
   }
 };
 
-// Exported for its check, which stands in for Docker and the tool.
-export const ensureImageWith = (run: Run): EnsureImage => async (repository) => {
+// Exported for its check, which stands in for Docker, the tool and the factory's layer.
+export const ensureImageWith = (run: Run, layer = LAYER): EnsureImage => async (repository) => {
   const name = nameOf(repository.name);
   try {
-    const plan = await planOf(run, repository);
+    const plan = await planOf(run, layer, repository);
     let image = await inspect(run, name);
     if (image?.Config.Labels?.["factory.key"] !== plan.key) {
       console.log(`[factory] ${repository.name}: building its image from ${repository.settings.baseBranch} at ${plan.commit.slice(0, 8)}`);
-      await build(run, repository, plan);
+      await build(run, layer, repository, plan);
       image = (await inspect(run, name))!;
     }
     const { uid, gid, home } = JSON.parse(image.Config.Labels!["factory.user"]) as Account;
@@ -199,6 +218,9 @@ const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 export const setUp: SetUp = async ({ settings: { setup, limits } }, exec) => {
   const seconds = Math.ceil(limits.commandMinutes * 60);
+  const started = Date.now();
   const { stdout, exitCode } = await exec(`timeout -k 10 ${seconds} sh -c ${quoted(setup)} > /tmp/setup.log 2>&1; code=$?; tail -n 40 /tmp/setup.log; exit $code`);
-  if (exitCode !== 0) throw new Error(`setup ${exitCode === 124 ? `ran past its ${limits.commandMinutes} minutes` : `failed with exit code ${exitCode}`}:\n${stdout.trimEnd()}`);
+  // Not by 124 alone: a command that ignores TERM ends with 137, as one stopped for its memory does.
+  const late = exitCode === 124 || Date.now() - started >= seconds * 1000;
+  if (exitCode !== 0) throw new Error(`setup ${late ? `ran past its ${limits.commandMinutes} minutes` : `failed with exit code ${exitCode}`}:\n${stdout.trimEnd()}`);
 };

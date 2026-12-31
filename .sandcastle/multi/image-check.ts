@@ -83,4 +83,5 @@ test("a container whose file and Feature ask for rights gets none, and runs the 
   assert.deepEqual(await lines("cat /tmp/greeting"), ["it's hello from /opt/hello"]);
   await assert.rejects(setup("seq 1 50; echo wrong >&2; exit 3"), new Error(`setup failed with exit code 3:\n${[...Array(39).keys()].map((i) => i + 12).join("\n")}\nwrong`));
   await assert.rejects(setup("echo started; sleep 30", 1 / 60), new Error(`setup ran past its ${1 / 60} minutes:\nstarted`));
+  await assert.rejects(setup("trap '' TERM; echo started; while :; do sleep 1; done", 1 / 60), new Error(`setup ran past its ${1 / 60} minutes:\nstarted\nKilled`));
 });
