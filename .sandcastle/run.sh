@@ -12,4 +12,13 @@ if [[ ! -x node_modules/.bin/tsx || "$(cat "$stamp" 2>/dev/null || true)" != "$w
     echo "$want" > "$stamp"
 fi
 [[ "${1:-}" == "--install-only" ]] && exit 0
-exec node_modules/.bin/tsx main.ts
+# The operator's repository list is what turns the factory for several repositories on.
+home="${FACTORY_HOME:-$HOME/.jclaw-factory}"
+if [[ -f "$home/repositories.json" ]]; then
+    main=multi/main.ts
+else
+    main=main.ts
+    # What the other one served, which JClaw's Settings page would go on showing.
+    rm -f "$home/served.json"
+fi
+exec node_modules/.bin/tsx "$main"

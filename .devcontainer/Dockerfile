@@ -4,7 +4,8 @@
 # Installs the toolchain ./jclaw.sh setup's check_prereqs expects: Java 25
 # (Azul Zulu), Node 26 (NodeSource), pnpm, the Play 1.13.x fork from
 # tsukhani/play1, and tesseract-ocr for OCR paths; plus ffmpeg and uv for the
-# media and sidecar paths, and Claude Code. Built and consumed by
+# media and sidecar paths, ruff and ShellCheck, which ./jclaw.sh check skips
+# where they are missing, and Claude Code. Built and consumed by
 # .devcontainer/devcontainer.json — postCreateCommand runs ./jclaw.sh setup
 # on first open to wire git hooks and pnpm install. Build context is the repo
 # root (`-f .devcontainer/Dockerfile .`), because .play-version lives there.
@@ -51,12 +52,15 @@ RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries && \
         curl \
         wget \
         unzip \
+        zip \
+        jq \
         ca-certificates \
         build-essential \
         python3 \
         python3-pip \
         openssl \
         tesseract-ocr \
+        shellcheck \
         ffmpeg \
         tini \
         libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
@@ -78,7 +82,7 @@ RUN curl -fsSL --retry 5 --retry-all-errors https://repos.azul.com/azul-repo.key
     apt-get install -y --no-install-recommends zulu25-jdk && \
     rm -rf /var/lib/apt/lists/*
 
-# Node.js 26 via NodeSource. pnpm, uv and Claude Code install per user below.
+# Node.js 26 via NodeSource. pnpm, uv, ruff and Claude Code install per user below.
 # Fetched to a file, then run: `curl ... | sh` reports the shell's exit status,
 # so a failed fetch would leave the layer green and the toolchain absent. curl
 # retries the fetch; the wrapper retries the run, where these scripts do their
@@ -127,7 +131,7 @@ RUN groupmod -o -g "$AGENT_GID" -n agent ubuntu && \
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 USER agent
 
-# pnpm, uv and Claude Code install into the user's home: a root-owned install
+# pnpm, uv, ruff and Claude Code install into the user's home: a root-owned install
 # under /root (mode 700) is unreachable once USER drops privileges. Node 25+
 # does not ship corepack, and corepack cannot launch pnpm 12 anyway
 # (per-platform native binary, no bin/pnpm.cjs); pnpm switches itself to the
@@ -138,7 +142,7 @@ USER agent
 # says "pnpm: not found" immediately after a successful install.
 ENV PNPM_HOME=/home/agent/.local/share/pnpm
 ENV PATH=/home/agent/.local/bin:$PNPM_HOME/bin:$PATH
-# pnpm is the version frontend/package.json's `packageManager` pins, so the image follows the repo. uv and Claude Code
+# pnpm is the version frontend/package.json's `packageManager` pins, so the image follows the repo. The others
 # install their latest release whenever this layer rebuilds: after any change to frontend/package.json or to an earlier
 # input (the base image, .play-version).
 COPY --chown=agent frontend/package.json /tmp/frontend-package.json
@@ -149,8 +153,9 @@ RUN retry() { n=0; until "$@"; do n=$((n + 1)); [ "$n" -ge 5 ] && return 1; slee
     curl -fsSL --retry 5 --retry-all-errors https://claude.ai/install.sh -o /tmp/claude-install.sh && \
     retry env PNPM_VERSION="$PNPM_VERSION" ENV=/home/agent/.bashrc SHELL=/bin/bash sh /tmp/pnpm-install.sh && \
     retry env UV_NO_MODIFY_PATH=1 sh /tmp/uv-install.sh && \
+    retry uv tool install --no-cache ruff && \
     retry bash /tmp/claude-install.sh && \
-    test "$(pnpm --version)" = "$PNPM_VERSION" && uv --version && claude --version && \
+    test "$(pnpm --version)" = "$PNPM_VERSION" && uv --version && ruff --version && claude --version && \
     rm -f /tmp/pnpm-install.sh /tmp/uv-install.sh /tmp/claude-install.sh /tmp/frontend-package.json
 
 # WORKDIR matches the Dev Containers default mount path so Cursor /

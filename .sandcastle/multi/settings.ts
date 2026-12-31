@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { posix } from "node:path";
 import { z } from "zod";
-import type { Settings } from "./contract.ts";
+import type { Settings, TicketSettings } from "./contract.ts";
 
 export const SETTINGS_PATH = ".software-factory.json";
 
@@ -15,6 +15,11 @@ const fromRoot = (path: string) => !path.startsWith("~") && !path.split("/").som
 const MODEL_HOST = "api.anthropic.com";
 const publicHost = (host: string) =>
   /^\.?([a-z0-9-]+\.)+[a-z]{2,}$/.test(host) && !/\.(internal|local|localhost)$/.test(host) && !(host === MODEL_HOST || (host.startsWith(".") && MODEL_HOST.endsWith(host)));
+
+const TicketSource = z.discriminatedUnion("source", [
+  z.strictObject({ source: z.literal("jira"), project: z.string().regex(/^[A-Z][A-Z0-9_]+$/, "must be a Jira project's key, such as LF") }),
+  z.strictObject({ source: z.literal("github"), repository: z.string().regex(/^[\w-]+\/[\w.-]+$/, "must be a GitHub repository, such as owner/name") }),
+]);
 
 const Schema: z.ZodType<Settings> = z.strictObject({
   baseBranch: z.string(),
@@ -33,7 +38,8 @@ const Schema: z.ZodType<Settings> = z.strictObject({
             each: z.string().regex(/\{(classname|name|file)\}/, "must hold {classname}, {name} or {file}"),
           })
           .optional(),
-      }),
+        select: command.optional(),
+      }).refine((test) => !test.select || test.rerun, "select needs rerun, which runs the tests it names"),
     )
     .min(1, "must hold at least one test command")
     .refine((tests) => new Set(tests.map((t) => t.name)).size === tests.length, "must each have a name of their own"),
@@ -41,16 +47,23 @@ const Schema: z.ZodType<Settings> = z.strictObject({
   sensitivePaths: z.array(z.string().refine((p) => fromRoot(p.replace(/\/$/, "")) && !/[{}?\\]|^!/.test(p), "must be a path from the repository's root, with * and ** as its only wildcards")),
   hosts: z.array(z.string().refine(publicHost, `must be a public host name in lowercase, with a leading dot for its subdomains, and not ${MODEL_HOST}`)),
   limits: z.strictObject({ memoryGb: z.number().positive(), cpus: z.number().positive(), commandMinutes: z.number().positive() }),
-  tickets: z.discriminatedUnion("source", [
-    z.strictObject({ source: z.literal("jira"), project: z.string().regex(/^[A-Z][A-Z0-9_]+$/, "must be a Jira project's key, such as LF") }),
-    z.strictObject({ source: z.literal("github"), repository: z.string().regex(/^[\w-]+\/[\w.-]+$/, "must be a GitHub repository, such as owner/name") }),
-  ]),
+  // Two of a kind could each hold a story of the same key.
+  tickets: z.union([TicketSource, z.array(TicketSource).refine((list) => list.length > 0 && new Set(list.map((t) => t.source)).size === list.length, "must be one source, or a list of one Jira project and one GitHub repository")]),
 });
+export const sourcesOf = ({ tickets }: Settings): TicketSettings[] => [tickets].flat();
+
+// Of a value that can be one thing or a list of them, the problems of the one it is.
+const issuesIn = (issues: z.core.$ZodIssue[]): z.core.$ZodIssue[] =>
+  issues.flatMap((issue) => {
+    if (issue.code !== "invalid_union" || issue.errors.length === 0) return [issue];
+    const own = issue.errors.find((tried) => !tried.some((e) => e.code === "invalid_type" && e.path.length === 0)) ?? issue.errors[0];
+    return issuesIn(own.map((e) => ({ ...e, path: [...issue.path, ...e.path] })));
+  });
 
 // Every problem in one line, each with its key; `unknownKey` says why a key the schema does not have is refused.
 export const problems = (error: z.ZodError, unknownKey: string): string => {
   const at = (path: PropertyKey[]) => path.map((p) => (typeof p === "number" ? `[${p}]` : `.${String(p)}`)).join("").replace(/^\./, "");
-  return error.issues
+  return issuesIn(error.issues)
     .flatMap((issue) =>
       issue.code === "unrecognized_keys"
         ? issue.keys.map((key) => `${at([...issue.path, key])} ${unknownKey}`)
@@ -81,7 +94,7 @@ export const parseSettings = (text: string, file = SETTINGS_PATH): Settings =>
     "is not a key it can hold: every command in it runs in the story's container, and one for the operator's machine goes in the factory's repository list, repositories.json");
 
 const git = (repo: string, ...args: string[]) => execFileSync("/usr/bin/git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-const reads = (repo: string, ...args: string[]): boolean => {
+export const reads = (repo: string, ...args: string[]): boolean => {
   try {
     git(repo, ...args);
     return true;
@@ -107,7 +120,7 @@ export const readSettings = (checkout: string, baseBranch: string): Settings => 
 
 // `*` stays within one name and `**` crosses folders. A pattern that names a folder takes in all of it, and case does
 // not count, since a Mac's disk ignores it. Not path.matchesGlob, whose `**/Dockerfile` misses .devcontainer/Dockerfile.
-const matching = (pattern: string) => {
+export const matching = (pattern: string) => {
   const wildcards: Record<string, string> = { "**/": "(.*/)?", "**": ".*", "*": "[^/]*" };
   const source = pattern.replace(/\/$/, "").replace(/\*\*\/|\*\*|\*|[.+?^${}()|[\]\\]/g, (token) => wildcards[token] ?? `\\${token}`);
   return new RegExp(`^${source}(/.*)?$`, "is");

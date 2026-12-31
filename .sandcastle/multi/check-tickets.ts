@@ -209,7 +209,7 @@ export class Github {
     const issue = issues.find((i) => i.number === Number(number))!;
     if (part === "labels" && method === "POST") issue.labels.push(...body.labels.map((name: string) => ({ name, by: ME })));
     if (part === "labels" && method === "DELETE") issue.labels = issue.labels.filter((l) => l.name !== label);
-    if (part === "assignees") issue.assignees.push(...body.assignees);
+    if (part === "assignees") issue.assignees = [...new Set([...issue.assignees, ...body.assignees])];
     if (part === "comments") issue.comments.push(body.body);
     return { body: this.rest(issue) };
   };

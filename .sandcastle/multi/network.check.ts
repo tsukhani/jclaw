@@ -174,6 +174,19 @@ test("a container starts with the repository's limits, cache and network, and ma
   await handle.close();
 });
 
+test("a story that BMAD builds has the checkout's copy of BMAD in its container, which it cannot write to", async () => {
+  const bmad = path.join(HOME, "bmad");
+  fs.mkdirSync(bmad, { recursive: true });
+  const worktreePath = path.join(one.folders.clone, ".sandcastle/worktrees/agent-one-T-2");
+  gitIn(one.folders.clone, "worktree", "add", "--quiet", "-b", "agent/one-T-2", worktreePath);
+  const git = path.join(one.folders.clone, ".git");
+  const mounts = [{ hostPath: worktreePath, sandboxPath: "/home/agent/workspace" }, { hostPath: git, sandboxPath: git }];
+  const handle = await (sandboxFor(one, image, network, bmad) as Creates).create({ worktreePath, hostRepoPath: one.folders.clone, mounts, env: {} });
+  const run = asked().find((line) => line.startsWith("run ")) ?? "";
+  assert.deepEqual([...run.matchAll(/ -v (\S+bmad\S*)/g)].map((m) => m[1]), [`${bmad}:/opt/factory-bmad:ro,z`]);
+  await handle.close();
+});
+
 test("today's factory takes no link out of a container either", async () => {
   const [git, worktreePath] = [path.join(CLONE, ".git"), path.join(CLONE, ".sandcastle/worktrees/agent-JF-1")];
   for (const dir of [worktreePath, path.join(HOME, "gradle-seed")]) fs.mkdirSync(dir, { recursive: true });

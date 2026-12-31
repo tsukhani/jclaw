@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { commit, gitIn, newRepo } from "./check-repo.ts";
-import { SETTINGS_PATH, parseSettings, readSettings, sensitiveFiles } from "./settings.ts";
+import { SETTINGS_PATH, matching, parseSettings, readSettings, sensitiveFiles } from "./settings.ts";
 
 const example = fs.readFileSync(path.join(import.meta.dirname, "examples/leaveflow", SETTINGS_PATH), "utf8");
 const FILE = SETTINGS_PATH;
@@ -32,6 +32,16 @@ const refusal = (text: string): string => {
 
 test("leaveflow's file passes, as it is written", () => {
   assert.deepEqual(parseSettings(example), JSON.parse(example));
+});
+
+test("the settings file of the repository this factory is kept in passes, and each path and script it names is there", () => {
+  const root = path.join(import.meta.dirname, "../..");
+  const { sensitivePaths, setup, tests } = parseSettings(fs.readFileSync(path.join(root, FILE), "utf8"));
+  const tracked = gitIn(root, "ls-files", "-z").split("\0");
+  // Not there yet: a story that adds it would have an agent on your machine start what it names.
+  assert.deepEqual(sensitivePaths.filter((p) => !tracked.some((file) => matching(p).test(file))), [".mcp.json"]);
+  const scripts = [setup, ...tests.map((t) => t.select ?? "")].flatMap((text) => text.match(/\bbin\/[\w.-]+/g) ?? []);
+  assert.deepEqual([scripts.length, scripts.filter((file) => !sensitivePaths.some((p) => matching(p).test(file)) || !fs.existsSync(path.join(root, file)))], [3, []]);
 });
 
 test("a missing value is refused by file, key and reason, whatever the key", () => {
@@ -101,6 +111,14 @@ test("a rerun says where the tests go and how each is named", () => {
   refuses("tests.0.rerun.each", "must hold {classname}, {name} or {file}", "", "{class}");
 });
 
+test("a select says which tests a change reaches, and needs the rerun that runs those alone", () => {
+  accepts("tests.0.select", "node bin/select.mjs");
+  refuses("tests.0.select", "must be a command", "");
+  const [{ rerun, ...first }] = JSON.parse(example).tests;
+  assert.ok(rerun);
+  refuses("tests.0", "select needs rerun, which runs the tests it names", { ...first, select: "node bin/select.mjs" });
+});
+
 test("a sensitive path uses no wildcard the factory would not follow", () => {
   accepts("sensitivePaths", [], [".github/**", "**/package.json", "scripts/", "src/app/[id]/route.ts"]);
   refuses("sensitivePaths.0", "must be a path from the repository's root, with * and ** as its only wildcards",
@@ -128,6 +146,14 @@ test("the ticket source is a Jira project or a GitHub repository", () => {
   assert.equal(refusal(edited("tickets", { source: "github", repository: "tool" })), `${FILE}: tickets.repository must be a GitHub repository, such as owner/name`);
   assert.equal(refusal(edited("tickets", { source: "github", project: "LF" })), `${FILE}: tickets.repository is missing; tickets.project ${HOST_COMMAND}`);
   assert.equal(refusal(edited("tickets", { source: "gitlab" })), `${FILE}: tickets.source Invalid discriminator value. Expected 'jira' | 'github'`);
+});
+
+test("the stories may come from a Jira project and a GitHub repository, which is a list of the two", () => {
+  const [jira, github] = [{ source: "jira", project: "JF" }, { source: "github", repository: "example/tool" }];
+  accepts("tickets", [jira, github], [github]);
+  refuses("tickets", "must be one source, or a list of one Jira project and one GitHub repository", [], [jira, { ...jira, project: "LF" }], [github, github]);
+  assert.equal(refusal(edited("tickets", [jira, { source: "github", repository: "tool" }])), `${FILE}: tickets[1].repository must be a GitHub repository, such as owner/name`);
+  assert.equal(refusal(edited("tickets", "JF")), `${FILE}: tickets Invalid input: expected object, received string`);
 });
 
 test("a story's branch that edits the settings is judged by the base branch's copy", () => {

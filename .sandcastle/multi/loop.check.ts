@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { ENV_FILE, GITHUB_ENV_FILE } from "../paths.ts";
-import { LOCK, boardOf, but, entryOf, factory, fileOf, github, image, jira, killed, lastComment, later, lines, list, named, once, phases, points, pollUntil, repository, seen, stateOf, until, well, type Agent } from "./check-factory.ts";
+import { LOCK, boardOf, brief, but, entryOf, factory, fileOf, github, image, jira, killed, lastComment, later, lines, list, named, once, phases, points, pollUntil, repository, seen, stateOf, until, well, type Agent } from "./check-factory.ts";
 import { commit, gitIn } from "./check-repo.ts";
 import { ME } from "./check-tickets.ts";
 import type { Image, NotReady } from "./contract.ts";
@@ -116,21 +116,30 @@ test("a factory stopped while an agent planned plans again", async () => {
   assert.deepEqual([planned, jira.ticket("ZZ-1").status], [2, "Review"]);
 });
 
-test("a story labelled bmad is refused with what to do, and one the planner would give to BMAD is built plain and says so", async () => {
+test("without BMAD in the checkout, a story labelled bmad is refused with what to do, and one the planner would give to BMAD is built plain and says so", async () => {
   list(repository("ss"));
   const [labelled, judged] = [jira.add("SS-1", { labels: ["afk", "bmad"] }), jira.add("SS-2")];
   await once(factory(but({ plan: () => `<plan>${JSON.stringify({ "ss-SS-2": { files: ["a"], bmad: true, why: "The shape is left open." } })}</plan>` })));
   assert.deepEqual([labelled.status, labelled.labels, stateOf("ss-SS-1")], ["To Do", ["afk", "bmad", "afk-blocked"], "blocked"]);
-  assert.equal(lastComment(labelled), "h3. AFK factory will not start this\nIt is labelled {{bmad}}, and this factory cannot build with BMAD yet. To have it built plain, label it {{no-bmad}} and remove {{afk-blocked}}.");
-  assert.ok(lastComment(judged).includes("\nBuilt plain, as this factory builds every story. The planner would have used BMAD because: The shape is left open.\n"));
+  assert.equal(lastComment(labelled), "h3. AFK factory will not start this\nIt is labelled {{bmad}}, and this repository's checkout has no BMAD: the factory looks for {{_bmad/_config/manifest.yaml}} and {{.claude/skills/bmad-build-auto}} there. Install it, or label the story {{no-bmad}} to have it built plain. Then remove {{afk-blocked}}.");
+  assert.ok(lastComment(judged).includes("\nBuilt plain because: the planner would have used BMAD, which this repository does not have. The shape is left open.\n"), lastComment(judged));
 });
 
-test("today's factory keeps its own ticket source", async () => {
+test("while today's factory runs, it keeps its own ticket source", async () => {
   list(repository("jclaw", { tickets: { source: "jira", project: "JF" } }));
   const ticket = jira.add("JF-1");
+  const today = path.join(HOME, "state/factory.pid");
+  fs.mkdirSync(path.dirname(today), { recursive: true });
+  fs.writeFileSync(today, String(process.pid));
   await once(factory());
   assert.deepEqual([ticket.status, ticket.comments], ["To Do", []]);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(HOME, "served.json"), "utf8")).repositories, [{ name: "jclaw", refused: "today's factory works its ticket source, and a story has one factory" }]);
+  const refused = JSON.parse(fs.readFileSync(path.join(HOME, "served.json"), "utf8")).repositories;
+  // It was killed, and another program has its number.
+  fs.utimesSync(today, new Date("2000-01-01"), new Date("2000-01-01"));
+  await once(factory());
+  fs.rmSync(today);
+  assert.deepEqual([ticket.status, stateOf("jclaw-JF-1")], ["Review", "review"]);
+  assert.deepEqual(refused, [{ name: "jclaw", refused: "today's factory works its ticket source, and a story has one factory" }]);
 });
 
 // In place of Docker, which none of these must reach: this factory's names are made up, but the daemon is this machine's.
@@ -157,7 +166,9 @@ test("started for a story that cannot be, for no list or beside another factory,
   assert.equal(fs.existsSync(LOCK), false);
   fs.writeFileSync(LOCK, String(process.pid));
   assert.deepEqual(await start("vv-VV-1"), { code: 1, said: `[factory] another factory for several repositories (pid ${process.pid}) is running; stop it first\n` });
-  fs.rmSync(LOCK);
+  // Another program has the number of one that was killed.
+  fs.utimesSync(LOCK, new Date("2000-01-01"), new Date("2000-01-01"));
+  assert.match((await start("ww-WW-1")).said, /\n\[factory\] FACTORY_TICKET: ww-WW-1 is of ww, which is not served\n$/);
   fs.rmSync(REPOSITORIES_FILE);
   assert.deepEqual(await start("vv-VV-1"), { code: 1, said: `[factory] ${REPOSITORIES_FILE} is missing: it lists the repositories the factory serves\n` });
   fs.renameSync(ENV_FILE, `${ENV_FILE}.away`);
@@ -175,6 +186,60 @@ test("started for named stories, it runs those alone, labels or sprint aside, an
   assert.deepEqual([one, other, elsewhere, goesOn, waits].map((t) => [t.status, t.labels]), [["Review", ["afk-review"]], ready, ready, ["Review", ["afk", "afk-review"]], ready]);
   assert.deepEqual(boardOf("xx").stories.map((s: { key: string; state: string }) => [s.key, s.state]).sort(), [["xx-XX-1", "review"], ["xx-XX-3", "review"], ["xx-XX-4", "waiting"]]);
   assert.equal(fs.existsSync(fileOf("yy", "clone")), false);
+});
+
+test("a story that was started by name, without the afk label, holds its files while it waits for its review", async () => {
+  list(repository("ve"));
+  const agent = but({ plan: planned({ "ve-VE-1": { files: ["shared.txt"] }, "ve-VE-2": { files: ["shared.txt"] } }), implement: ({ story, commit }) => (commit({ "shared.txt": `${story}\n` }), points()) });
+  const ticket = jira.add("VE-1", { labels: [] });
+  assert.equal(await named(["ve-VE-1"], agent), 0);
+  jira.add("VE-2");
+  await once(factory(agent));
+  assert.deepEqual([ticket.labels, entryOf("ve-VE-2").reason], [["afk-review"], "shared.txt is changed by ve-VE-1 (in review)"]);
+});
+
+test("under launchd it ends once nothing runs and its code or its settings changed, so that it starts again with them", async () => {
+  list(repository("vf"));
+  const ticket = jira.add("VF-1");
+  let version = "1";
+  const asked: string[] = [];
+  const run = async (supervised: boolean) => {
+    fs.rmSync(LOCK, { force: true });
+    const implement: Agent = async (turn) => {
+      version = "2";
+      // The next look finds the change and a story that runs.
+      const looks = asked.length;
+      if (supervised) await until(() => asked.length >= looks + 2);
+      return well(turn);
+    };
+    return factory(but({ implement }), { version: () => (asked.push(version), version) }, { supervised, pollSeconds: supervised ? 0.05 : 3600 }).run();
+  };
+  assert.equal(await run(true), 0);
+  assert.deepEqual([ticket.status, stateOf("vf-VF-1"), lines.at(-1)], ["Review", "review", "[factory] its code or its settings changed; it ends, and launchd starts it again with the change"]);
+  version = "1";
+  jira.add("VF-2");
+  void run(false);
+  await until(() => lines.at(-1) === "[factory] its code or its settings changed; restart it to load the change");
+});
+
+test("under launchd it ends once its list is taken away and nothing runs, and starts no story meanwhile", async () => {
+  list(repository("vg"));
+  const [first, second] = [jira.add("VG-1"), jira.add("VG-2")];
+  let looks = 0;
+  const implement: Agent = async (turn) => {
+    fs.rmSync(REPOSITORIES_FILE);
+    await until(() => lines.includes(`[factory] ${REPOSITORIES_FILE} is gone; it ends once nothing of it runs`));
+    return well(turn);
+  };
+  fs.rmSync(LOCK, { force: true });
+  // Its code cannot be read once, as while a merge rewrites it, and that ends nothing.
+  const version = () => {
+    if (++looks === 2) throw new Error("not a git repository");
+    return "1";
+  };
+  assert.equal(await factory(but({ implement }), { version }, { supervised: true, limit: 1, pollSeconds: 0.05 }).run(), 0);
+  assert.deepEqual([first.status, second.status], ["Review", "To Do"]);
+  assert.ok(lines.some((l) => l.startsWith("[factory] could not read whether its code changed: ")));
 });
 
 test("named stories that wait for a slot or a file start once it is free, and one that cannot be read stops no other", async () => {
@@ -375,10 +440,64 @@ test("an issue that someone else edited after you labelled it is refused, and to
   assert.match(issue.comments.at(-1)!, /^### AFK factory will not start this\nstranger edited the issue after you labelled it afk, so the agent would read text you have not approved\. /);
 
   const env = fs.readFileSync(GITHUB_ENV_FILE, "utf8");
+  const today = path.join(HOME, "state/factory.pid");
+  fs.mkdirSync(path.dirname(today), { recursive: true });
+  fs.writeFileSync(today, String(process.pid));
   fs.writeFileSync(GITHUB_ENV_FILE, `${env}GITHUB_REPO=Example/CG\n`);
   await once(factory());
   fs.writeFileSync(GITHUB_ENV_FILE, env);
+  fs.rmSync(today);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(HOME, "served.json"), "utf8")).repositories, [{ name: "cg", refused: "today's factory works its ticket source, and a story has one factory" }]);
+});
+
+test("a repository with two ticket sources builds and merges the stories of both, and tells each on its own ticket", async () => {
+  github.repositories.set("example/va", []);
+  const [story, issue] = [jira.add("VA-1", { labels: ["afk", "afk-merge"] }), github.add("example/va", 8, { labels: ["afk", "afk-merge"].map((name) => ({ name, by: ME })) })];
+  const va = repository("va", { tickets: [{ source: "jira", project: "VA" }, { source: "github", repository: "example/va" }] });
+  list(va);
+  const one = factory(but({ brief: (turn) => (turn.story === "va-GH-8" ? `<brief>${JSON.stringify({ ...brief, preExisting: [{ location: "notes.txt:1", defect: "It lets anyone in" }] })}</brief>` : well(turn)) }));
+  await once(one);
+  assert.deepEqual([stateOf("va-VA-1"), stateOf("va-GH-8")], ["review", "review"]);
+  const said = issue.comments.at(-1)!;
+  const filed = [...jira.tickets.values()].find((t) => t.summary.startsWith("Pre-existing defect at notes.txt:1"))!;
+  assert.ok(said.includes(`1 found, and not described here, where others may read them. Filed as ${filed.key}. They are in the story's report, \`va-GH-8-report.json\`, among the repository's logs.`), said);
+  assert.equal(said.includes("lets anyone in"), false);
+  await once(one);
+  await once(one);
+  assert.deepEqual([stateOf("va-VA-1"), stateOf("va-GH-8")], ["merged", "merged"]);
+  assert.match(lastComment(story), /^h3\. AFK factory: merged\n/);
+  assert.match(issue.comments.at(-1)!, /^### AFK factory: merged\n/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(HOME, "served.json"), "utf8")).repositories, [{ name: "va", board: "repositories/va/board.json", tickets: { project: "VA", repository: "example/va" } }]);
+});
+
+test("while one of a repository's two sources cannot be read, its stories keep their place and the other's go on", async () => {
+  github.repositories.set("example/vb", []);
+  jira.add("VB-1");
+  github.add("example/vb", 9);
+  list(repository("vb", { tickets: [{ source: "jira", project: "VB" }, { source: "github", repository: "example/vb" }] }));
+  const one = factory(well, { ensureImage: async () => ({ notReady: "its image did not build" }) });
+  await once(one);
+  assert.deepEqual([stateOf("vb-VB-1"), stateOf("vb-GH-9")], ["waiting", "waiting"]);
+  const issues = github.repositories.get("example/vb")!;
+  github.repositories.delete("example/vb");
+  jira.add("VB-2");
+  await once(one);
+  assert.deepEqual(["vb-VB-1", "vb-VB-2", "vb-GH-9"].map(stateOf), ["waiting", "waiting", "waiting"]);
+  assert.ok(lines.some((l) => l.startsWith("[factory] vb: could not read its stories from GitHub: ")), lines.at(-1));
+  await once(factory());
+  assert.deepEqual(["vb-VB-1", "vb-VB-2", "vb-GH-9"].map(stateOf), ["review", "review", "waiting"]);
+  // One it started before it stopped, which it can only learn of once it can read them again.
+  github.repositories.set("example/vb", issues);
+  const cut = github.add("example/vb", 10, { labels: ["afk", "afk-running"].map((name) => ({ name, by: ME })), assignees: [ME] });
+  const restored = github.repositories.get("example/vb")!;
+  github.repositories.delete("example/vb");
+  const two = factory();
+  await once(two);
+  assert.equal(stateOf("vb-GH-10"), undefined);
+  github.repositories.set("example/vb", restored);
+  await once(two);
+  assert.deepEqual([stateOf("vb-GH-9"), stateOf("vb-GH-10")], ["review", "review"]);
+  assert.match(cut.comments[0], /was interrupted/);
 });
 
 test("a planner that fails or a network that is not ready stops its own repository alone, and both are tried again", async () => {

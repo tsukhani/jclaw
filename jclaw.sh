@@ -6392,19 +6392,10 @@ land_refuse() {
     exit 1
 }
 
-# Whether the branch changes a frontend input: the factory gate's FRONTEND_INPUTS, read as .githooks/pre-push reads
-# them. A list that cannot be read counts as a change, so the frontend checks run.
+# Whether the branch in worktree $1 changes a frontend input, by its own list. An answer that cannot be had counts as
+# yes, so the frontend checks run.
 land_touches_frontend() {
-    local wt="$1" tip="$2" inputs
-    local -a list
-    inputs=$(node -e '
-        import(require("node:url").pathToFileURL(process.argv[1]).href).then(({ FRONTEND_INPUTS: inputs }) => {
-          if (!Array.isArray(inputs) || !inputs.every((p) => typeof p === "string" && /^\S+$/.test(p))) process.exit(1);
-          console.log(inputs.join(" "));
-        })' "$wt/.sandcastle/frontend-gate.ts" 2>/dev/null) || return 0
-    [[ -n "$inputs" ]] || return 0
-    read -r -a list <<< "$inputs"
-    [[ -n "$(/usr/bin/git -C "$wt" diff --name-only "refs/heads/main...$tip" -- "${list[@]}")" ]]
+    [[ "$(cd "$1" && node bin/frontend-inputs.mjs refs/heads/main 2>/dev/null || true)" != NONE ]]
 }
 
 # One check, run by the branch's own jclaw.sh in its worktree, so its tip is what is checked.
@@ -6446,7 +6437,7 @@ do_land() {
     [[ -z "$dirty" ]] || land_refuse "$wt has uncommitted changes: commit them first."$'\n'"$dirty"
     /usr/bin/git -C "$main_root" merge-base --is-ancestor refs/heads/main "$tip" \
         || land_refuse "main is not an ancestor of $branch: rebase it onto main, rerun the tests it touches, and land again."
-    if land_touches_frontend "$wt" "$tip"; then check=(check); fi
+    if land_touches_frontend "$wt"; then check=(check); fi
     land_step "$wt" "${check[@]}"
     land_step "$wt" check-arch
     [[ "$(/usr/bin/git -C "$main_root" rev-parse "refs/heads/$branch" || true)" == "$tip" ]] \

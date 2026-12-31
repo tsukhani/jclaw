@@ -14,7 +14,7 @@ import java.util.List;
 
 /**
  * Runs {@code jclaw.sh land} in a scratch repository (JF-1580): a main checkout holding this checkout's jclaw.sh and
- * the factory gate's FRONTEND_INPUTS, and a ticket's worktree whose own {@code jclaw.sh} is a stand-in that records
+ * its bin/frontend-inputs.mjs, and a ticket's worktree whose own {@code jclaw.sh} is a stand-in that records
  * each check it is asked for and fails the one a {@code fail-<check>} file names. land runs the branch's own script,
  * so the stand-in is what a branch's real checks would be. git reads no global or system configuration here, so no
  * signing key or hook of this Mac's takes part.
@@ -48,8 +48,8 @@ class LandCommandScriptTest extends UnitTest {
         git(main, "config", "user.name", "Land Test");
         git(main, "config", "user.email", "land-test@example.invalid");
         Files.copy(REPO.resolve("jclaw.sh"), main.resolve("jclaw.sh"));
-        Files.createDirectories(main.resolve(".sandcastle"));
-        Files.copy(REPO.resolve(".sandcastle/frontend-gate.ts"), main.resolve(".sandcastle/frontend-gate.ts"));
+        Files.createDirectories(main.resolve("bin"));
+        Files.copy(REPO.resolve("bin/frontend-inputs.mjs"), main.resolve("bin/frontend-inputs.mjs"));
         write(main, "app/A.java", "class A {}\n");
         commit(main, "base");
         git(main, "worktree", "add", "-q", "-b", BRANCH, worktree.toString(), "main");

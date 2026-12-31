@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { FOUND_LABEL } from "../brief.ts";
 import { POINT, boardOf, boxes, brief, but, entryOf, factory, fileOf, github, jira, killed, lastComment, list, once, phases, points, report, repository, ruling, seen, stands, stateOf, stopping, until, well, type Agent, type Turn } from "./check-factory.ts";
-import { gitIn } from "./check-repo.ts";
+import { commit, gitIn } from "./check-repo.ts";
 import type { ReviewPoint } from "./contract.ts";
 import { UNLISTED } from "./review.ts";
 import { fitting } from "./story.ts";
@@ -32,16 +32,17 @@ test("a story goes from To Do to a branch that waits for review, and its ticket,
   assert.equal(gitIn(aa.checkout, "rev-parse", "agent/aa-AA-1").trim(), head);
   assert.deepEqual([ticket.status, ticket.labels, stateOf("aa-AA-1")], ["Review", ["afk", "afk-review"], "review"]);
   assert.equal(lastComment(ticket).replace(/ \d+s/g, " 0s"), `h3. AFK factory: ready for review
+
+h4. (!) Read these first
+* {{.devcontainer/setup.sh}}
+They run on your machine, some as you merge, or instruct later agents: read them line by line before you run the commands below. The factory does not merge this branch.
+
 Local branch {{agent/aa-AA-1}} in the checkout of this comment's author, not pushed. It waits there until you land it. The rebase makes its commits yours:
 * {{git rebase --force-rebase main agent/aa-AA-1}}
 * {{git switch main}}
 * {{git merge --no-ff -m "Merge branch 'agent/aa-AA-1'" agent/aa-AA-1}}
-Or label it {{afk-merge}}, and the factory merges it. Model: claude-opus-5-5.
+Model: claude-opus-5-5.
 Built plain because: The ticket says it all.
-
-h4. (!) Read these before you merge
-* {{.devcontainer/setup.sh}}
-They run on your machine once merged, or instruct later agents: read them line by line. The factory does not merge this branch.
 
 It does it.
 
@@ -63,7 +64,90 @@ h4. Factory gates
   const { repository: name, harness, stories } = boardOf("aa");
   assert.deepEqual([name, harness.pid, harness.main, stories[0].logs], ["aa", process.pid, gitIn(aa.checkout, "rev-parse", "main").trim(), ["aa-AA-1-report.json"]]);
   const { updatedAt: _, ...served } = JSON.parse(fs.readFileSync(path.join(HOME, "served.json"), "utf8"));
-  assert.deepEqual(served, { schema: 1, repositories: [{ name: "aa", board: "repositories/aa/board.json", tickets: { source: "jira", project: "AA" } }] });
+  assert.deepEqual(served, { schema: 1, repositories: [{ name: "aa", board: "repositories/aa/board.json", tickets: { project: "AA" } }] });
+});
+
+// BMAD as its installer leaves it in the operator's checkout, which git ignores there.
+const withBmad = (name: string) => {
+  const listed = repository(name);
+  commit(listed.checkout, "main", { ".gitignore": "junit.xml\n_bmad/\n_bmad-output/\n.claude/skills/\n" });
+  const files = { "_bmad/_config/manifest.yaml": "installation:\n  version: 6.12.0\n", "_bmad/scripts/render_skill.py": "", "_bmad/render/old.md": "", "_bmad/custom/bmad-build-auto.user.toml": "mine", ".claude/skills/bmad-build-auto/SKILL.md": "skill", ".claude/skills/mine/SKILL.md": "" };
+  for (const [file, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(listed.checkout, file)), { recursive: true });
+    fs.writeFileSync(path.join(listed.checkout, file), text);
+  }
+  return listed;
+};
+const SPEC = "_bmad-output/implementation-artifacts/spec-1.md";
+const specs = (folder: string, status: string, more = "") => {
+  fs.mkdirSync(path.join(folder, path.dirname(SPEC)), { recursive: true });
+  fs.writeFileSync(path.join(folder, SPEC), `---\nstatus: ${status}\n---\n\n# Story\n${more}`);
+};
+const LOGGED = "\n## Review Triage Log\n\n### 2027-01-01 — Review pass\n- findings:\n  - `[low]` `[reject]` (edge) A name is unclear — the code names it so\n";
+
+test("a story labelled bmad, or that the planner gives to BMAD, is specced and then built from its spec by the checkout's BMAD", async () => {
+  list(withBmad("ta"));
+  const [labelled, judged] = [jira.add("TA-1", { labels: ["afk", "bmad"] }), jira.add("TA-2")];
+  const installed: string[][] = [];
+  const agent = but({
+    plan: () => `<plan>${JSON.stringify({ "ta-TA-1": { files: ["a"], bmad: false, why: "Clear." }, "ta-TA-2": { files: ["b"], bmad: true, why: "The shape is left open." } })}</plan>`,
+    spec: ({ folder }) => {
+      const there = (dir: string) => fs.readdirSync(path.join(folder, dir)).sort();
+      installed.push([...there("_bmad"), ...there("_bmad/custom"), ...there(".claude/skills")], [fs.readFileSync(path.join(folder, "_bmad/custom/bmad-build-auto.user.toml"), "utf8")]);
+      specs(folder, "ready-for-dev");
+      return "";
+    },
+    build: ({ folder, story, commit }) => {
+      commit({ [`${story}.txt`]: "done\n" });
+      specs(folder, "done", LOGGED);
+      return points(POINT);
+    },
+  });
+  await once(factory(agent));
+  assert.deepEqual([labelled.status, judged.status, judged.labels], ["Review", "Review", ["afk", "bmad", "afk-review"]]);
+  assert.deepEqual([phases("ta-TA-1"), phases("ta-TA-2")], [["spec", "build", "review", "brief"], ["spec", "build", "review", "brief"]]);
+  assert.deepEqual(installed[0], ["_config", "custom", "scripts", "bmad-build-auto.user.toml", "bmad-build-auto"]);
+  assert.match(installed[1][0], /^\[workflow\]\npersistent_facts = \["This run is one phase of a software factory\./);
+  assert.equal(seen.find((t) => t.phase === "build" && t.story === "ta-TA-1")!.values.SPEC, SPEC);
+  assert.ok(lastComment(labelled).includes("\nBuilt by BMAD 6.12.0 because: labelled bmad\nIts spec, with what its own review found, is {{ta-TA-1-spec.md}} among the repository's logs.\n"), lastComment(labelled));
+  assert.ok(lastComment(judged).includes("\nBuilt by BMAD 6.12.0 because: The shape is left open.\nIts spec, "));
+  assert.match(fs.readFileSync(fileOf("ta", "logs/ta-TA-1-spec.md"), "utf8"), /^---\nstatus: done\n---/);
+  // The spec's log is held against the list its builder gave.
+  assert.deepEqual(report("ta-TA-1").review!.standing, [POINT]);
+  // A rework is done plain, and what built the story first is still said.
+  labelled.status = "To Do";
+  labelled.comments.push(operator("Rename it."));
+  await once(factory(agent));
+  assert.deepEqual([labelled.status, phases("ta-TA-1").slice(4)], ["Review", ["rework", "review", "brief"]]);
+  assert.ok(lastComment(labelled).includes("\nBuilt by BMAD.\nIts spec, with what its own review found, is {{ta-TA-1-spec.md}} among the repository's logs.\nReworked after your review.\n"), lastComment(labelled));
+});
+
+test("a story that was built plain, and only labelled bmad for its rework, is not said to be BMAD's", async () => {
+  list(withBmad("te"));
+  const ticket = jira.add("TE-1");
+  await once(factory());
+  ticket.status = "To Do";
+  ticket.labels = ["afk", "bmad"];
+  ticket.comments.push(operator("Rename it."));
+  await once(factory());
+  assert.equal(ticket.status, "Review");
+  assert.ok(lastComment(ticket).includes("\nBuilt plain.\nReworked after your review.\n"), lastComment(ticket));
+});
+
+test("BMAD that stops, at the spec or in its build, stops the story, and its ticket has the reason or its questions", async () => {
+  list(withBmad("tb"));
+  const stopped = async (agent: Partial<Record<"spec" | "build", Agent>>) => {
+    const ticket = jira.add(`TB-${jira.tickets.size}`, { labels: ["afk", "bmad"] });
+    await once(factory(but({ spec: ({ folder }) => (specs(folder, "ready-for-dev"), ""), ...agent })));
+    assert.deepEqual([ticket.status, ticket.labels], ["In Progress", ["afk", "bmad", "afk-blocked"]]);
+    return lastComment(ticket).match(/in the factory's clone\. ([\s\S]*?)\n\nTimings: /)![1];
+  };
+  const asks = "\n## Auto Run Result\n\nBlocking condition: which of two dates?\n";
+  assert.equal(await stopped({ spec: ({ folder }) => (specs(folder, "blocked", asks), "") }), "BMAD stopped at the spec (blocked):\nBlocking condition: which of two dates?");
+  assert.equal(await stopped({ spec: () => "" }), "BMAD wrote no spec");
+  assert.equal(await stopped({ build: ({ folder }) => (specs(folder, "blocked", asks), "<promise>COMPLETE</promise>") }), "BMAD stopped building (blocked):\nBlocking condition: which of two dates?");
+  assert.equal(await stopped({ build: ({ folder }) => (specs(folder, "in-progress", asks), "") }), "BMAD stopped building (in-progress):\nThe build agent's run ended before BMAD finished, so it recorded no reason; its commits stay on the branch.");
+  assert.equal(await stopped({ build: ({ folder }) => (specs(folder, "done"), points()) }), "the BMAD build made no commits");
 });
 
 test("what the gate finds goes back to the builder twice, and then the story stops and its ticket names the test", async () => {
@@ -251,7 +335,7 @@ test("a GitHub story reaches review, and what its review found elsewhere is coun
   await once(factory(but({ brief: () => `<brief>${JSON.stringify({ ...brief, preExisting: [{ location: "notes.txt:1", defect: "It lets anyone in" }] })}</brief>` })));
   const said = issue.comments.at(-1)!;
   assert.match(said, /^### AFK factory: ready for review\n/);
-  assert.ok(said.includes("1 found, and not listed here, where others may read them: they are in the story's report, `uu-GH-7-report.json`, among the repository's logs."));
+  assert.ok(said.includes("1 found, and not described here, where others may read them. They are in the story's report, `uu-GH-7-report.json`, among the repository's logs."));
   assert.equal(said.includes("lets anyone in"), false);
   assert.ok(said.includes("-m \"Closes #7\""));
 });
@@ -340,6 +424,30 @@ test("a branch with a merge commit goes back to be rebased, and the branch offer
   again("And better.");
   await once(factory(amended));
   assert.deepEqual([ticket.labels, offered()], [["afk", "afk-blocked"], mine]);
+  const why = () => lastComment(ticket).split("\n")[1];
+  assert.equal(why(), "Branch {{agent/ah-AH-1}}, in the factory's clone. agent/ah-AH-1 in your checkout holds commits that are not the factory's, and it would replace them: merge the branch yourself, or delete it there and send the story back");
+  // Told once the planner has read it, and before anything is built.
+  const built = seen.length;
+  gitIn(ah.checkout, "branch", "--quiet", "--force", "agent/ah-AH-1", report("ah-AH-1").head!);
+  gitIn(ah.checkout, "switch", "--quiet", "agent/ah-AH-1");
+  again("And better still.");
+  await once(factory(amended));
+  const held = `Branch {{agent/ah-AH-1}}, in the factory's clone. agent/ah-AH-1 is checked out in ${fs.realpathSync(ah.checkout)}, and git replaces no branch that is: switch to another branch there, then send the story back`;
+  assert.deepEqual([ticket.labels, why(), seen.slice(built).map((t) => t.phase)], [["afk", "afk-blocked"], held, ["plan"]]);
+  // One that stopped on a conflict is on no branch, and git still refuses to replace it.
+  commit(ah.checkout, "main", { "ah.txt": "mine\n" });
+  gitIn(ah.checkout, "switch", "--quiet", "agent/ah-AH-1");
+  assert.throws(() => gitIn(ah.checkout, "rebase", "--quiet", "main"));
+  const turns = seen.length;
+  again("And better still.");
+  await once(factory(amended));
+  assert.deepEqual([ticket.labels, why(), seen.slice(turns).map((t) => t.phase)], [["afk", "afk-blocked"], held, ["plan"]]);
+  gitIn(ah.checkout, "rebase", "--abort");
+  gitIn(ah.checkout, "switch", "--quiet", "main");
+  gitIn(ah.checkout, "reset", "--quiet", "--hard", "HEAD~1");
+  again("And better still.");
+  await once(factory(amended));
+  assert.equal(ticket.status, "Review");
 });
 
 test("what the review leaves in no commit goes back to it once, and is then no part of the story", async () => {

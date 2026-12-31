@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), "..", "..");
 
-const USAGE = `Usage: node bin/select-tests.mjs [--base REF] [--head REF] [--depth N] [--json]
+const USAGE = `Usage: node bin/select-tests.mjs [--base REF] [--head REF] [--depth N] [--json | --gradle]
        node bin/select-tests.mjs --mac [--json]
        node bin/select-tests.mjs --rules
 
@@ -17,6 +17,7 @@ const USAGE = `Usage: node bin/select-tests.mjs [--base REF] [--head REF] [--dep
   --head REF   the change to test (default HEAD)
   --depth N    follow dependents N hops above a changed class (default 2; Infinity for all)
   --json       print {mode, tests, fullBecause, reasons} instead of the class list
+  --gradle     print one --tests <Class> a line, for .software-factory.json; the classes the change deletes too
   --mac        print the classes only this Mac tests, whatever the change, for /release-check's Mac run
   --rules      print the rule checks alone, for ./jclaw.sh check-arch; needs no compiled classes
 
@@ -159,6 +160,19 @@ export function select(changes, graph, versionOnlyConf, maxDepth = Infinity) {
   return { mode: "some", tests, fullBecause, reasons: Object.fromEntries([...reasons].sort()) };
 }
 
+/**
+ * The selection as the software factory's gate takes it: ALL, NONE, or one `--tests` a line. The same arguments run on
+ * the base branch, so a class the change deletes is among them: that is how the gate sees that it no longer runs. The
+ * rule checks go with it, since Gradle fails when none of the classes named exists.
+ */
+export function asGradle(selection, changes, tests) {
+  if (selection.mode === "all") return "ALL";
+  const deleted = changes.filter(({ status, path }) => status === "D" && /^test\/\w+Test\.java$/.test(path)).map(({ path }) => classOfPath(path));
+  if (selection.mode === "none" && deleted.length === 0) return "NONE";
+  const classes = new Set([...selection.tests, ...deleted, ...tests.filter(isRuleCheck)]);
+  return [...classes].sort().map((c) => `--tests ${c}`).join("\n");
+}
+
 // What only a Mac run tests (JF-1585). Jenkins runs every class on Linux, where a live-browser class skips, since
 // JCLAW_PLAYWRIGHT_TEST is unset there, and an OS-branching test takes its Linux side.
 const BROWSER_GATE = '"JCLAW_PLAYWRIGHT_TEST"';
@@ -281,11 +295,13 @@ function main(argv) {
   // 15.6 min median; depth 2 picked a median 2.4 min and still covered a test driving the class through a caller.
   let depth = 2;
   let mac = false;
+  let gradle = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--base") base = argv[++i];
     else if (argv[i] === "--head") head = argv[++i];
     else if (argv[i] === "--json") json = true;
     else if (argv[i] === "--mac") mac = true;
+    else if (argv[i] === "--gradle") gradle = true;
     else if (argv[i] === "--rules") {
       process.stdout.write(`${testClassNames().filter(isRuleCheck).join(",")}\n`);
       return;
@@ -297,8 +313,12 @@ function main(argv) {
     }
   }
   const range = `${base}...${head}`;
-  const result = mac ? macSelect(loadGraph(), readAppSources()) : select(changedFiles(range), loadGraph(), versionOnly(range), depth);
+  if (mac && gradle) throw new Error("--mac takes no --gradle");
+  const changes = mac ? [] : changedFiles(range);
+  const graph = loadGraph();
+  const result = mac ? macSelect(graph, readAppSources()) : select(changes, graph, versionOnly(range), depth);
   if (json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  else if (gradle) process.stdout.write(`${asGradle(result, changes, graph.tests)}\n`);
   else process.stdout.write(`${result.mode === "all" ? "ALL" : result.mode === "none" ? "NONE" : result.tests.join(",")}\n`);
 }
 

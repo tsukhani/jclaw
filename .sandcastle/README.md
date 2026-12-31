@@ -501,7 +501,7 @@ branch's `devcontainer.json` cannot be read, the factory merges no story of that
 | `sensitivePaths` | What a human must read before it is merged: what runs on your machine or instructs an agent. From the repository's root, `*` within one name and `**` across folders; a folder takes in all of it. `package.json` is the one in the root, `**/package.json` every one. |
 | `hosts` | The internet hosts the container may reach, over HTTPS. A leading dot means a host's subdomains. |
 | `limits` | `memoryGb` and `cpus` of one container, and `commandMinutes`, the longest any one of these commands may run |
-| `tickets` | `{ "source": "jira", "project": "LF" }`, or `{ "source": "github", "repository": "owner/name" }` |
+| `tickets` | `{ "source": "jira", "project": "LF" }`, `{ "source": "github", "repository": "owner/name" }`, or a list of one of each |
 
 | Key of a test command | What it holds |
 |---|---|
@@ -509,10 +509,11 @@ branch's `devcontainer.json` cannot be read, the factory merges no story of that
 | `run` | The command that runs its tests and writes JUnit XML |
 | `reports` | Where that XML lands, such as `build/test-results/test/TEST-*.xml` |
 | `rerun` | Optional: how to run only some tests. `run` is the command, with `{tests}` where they go, and `each` is how it names one, from the XML's `{classname}`, `{name}` or `{file}`: `--tests {classname}` for Gradle. Without it, a rerun runs every test. |
+| `select` | Optional, and only beside a `rerun`: a command that prints which tests the branch can reach, compared with the commit in `$FACTORY_BASE`, or that it deletes. It ends with a line `ALL` or `NONE`, or prints one test a line and nothing else, each as `each` would name it: `--tests ChatTest`. Send what a build says to stderr. The gate then runs only those. |
 
-Every key is required but `rerun`, an empty `sensitivePaths` or `hosts` included, so that nothing is left out by
-oversight. A missing, unknown or invalid value refuses the file, in one message that names the file, each key and the
-reason.
+Every key is required but `rerun` and `select`, an empty `sensitivePaths` or `hosts` included, so that nothing is left
+out by oversight. A missing, unknown or invalid value refuses the file, in one message that names the file, each key
+and the reason.
 
 Every command runs in the story's container. The file has no key for one on your machine: such a key is refused, and
 the message points to the repository list.
@@ -525,7 +526,13 @@ the message points to the repository list.
 {
   "repositories": [
     { "name": "leaveflow", "checkout": "~/Programming/leaveflow" },
-    { "name": "tool", "checkout": "~/Programming/tool", "baseBranch": "develop", "afterMerge": "node bin/build.mjs" }
+    {
+      "name": "tool",
+      "checkout": "~/Programming/tool",
+      "baseBranch": "develop",
+      "afterMerge": "node bin/build.mjs",
+      "landing": ["git switch develop", "bin/land {branch}"]
+    }
   ]
 }
 ```
@@ -534,9 +541,33 @@ the message points to the repository list.
 - `checkout` is your clone of it. Its branches are read there, so what you have not committed is not seen.
 - `baseBranch` is `main` when left out.
 - `afterMerge`, optional, is a command that runs on your machine, in the checkout, after the factory merges a story.
+- `landing`, optional, holds the commands with which you merge a story yourself, for a repository that has its own way.
+  The factory never runs them: each story's review comment gives them in place of a rebase and a merge, with the story's
+  branch for `{branch}`. A command that holds `{message}` is given only for a GitHub issue, with the line that closes it.
 
 A repository whose entry or settings file is refused is skipped with the reason, and the others are served. So is the
 second of two repositories that name the same ticket source, since each would build every story of it.
+
+JClaw's own entry, in the checkout the factory runs from:
+
+```json
+{
+  "name": "jclaw",
+  "checkout": "~/Programming/jclaw",
+  "afterMerge": "node bin/main-build.mjs landed",
+  "landing": [
+    "git worktree add .claude/worktrees/{branch} {branch}",
+    "git -C .claude/worktrees/{branch} rebase --force-rebase --gpg-sign main",
+    "git -C .claude/worktrees/{branch} commit --allow-empty --gpg-sign -m \"Merge branch '{branch}'\" -m \"{message}\"",
+    "./jclaw.sh land {branch}"
+  ]
+}
+```
+
+In JClaw's container about 60 of its 19,938 backend tests fail on `main` too (2027-01-01), so the gate does not judge a
+story by them. No sandbox starts there, which the tests of shell commands, coding runs and MCP servers need. And the
+folder comes from your Mac, whose files stay readable whatever their mode, under a name in any letter case. Run these
+tests outside the container for a story that changes such code: `./gradlew test --rerun --tests 'HarnessStreamingRunTest'`.
 
 ### Folders and network
 
@@ -561,12 +592,15 @@ settings file and no others. A change to `hosts` on the base branch replaces the
 stories run. Only the gateways join the network they reach the internet through, `jclaw-factory-gateways`.
 
 A story's container mounts its own worktree, its clone's `.git` and its repository's caches, so it holds nothing of
-another repository. Its limits are those of [today's sandboxes](#sandboxes-the-devcontainer-image), with the memory and
-processors its settings file names. Docker also takes every capability from it and keeps `sudo` from working, since
-images made for development often have one that asks for no password.
+another repository. **Stories of one repository are not kept apart like that:** they share its caches and the objects
+in its clone, so an agent that a hostile ticket or page has turned could tamper with a story beside it or after it.
+Label `afk-merge` only where you trust every ticket the repository's stories come from. Its limits are those of
+[today's sandboxes](#sandboxes-the-devcontainer-image), with the memory and processors its settings file names. Docker
+also takes every capability from it and keeps `sudo` from working, since images made for development often have one
+that asks for no password.
 
 - **Pause one repository:** `docker stop jclaw-factory-gateway-<name>`. It starts no more stories, those running fail,
-  and the other repositories go on. `docker start` resumes it.
+  and the other repositories go on. `docker start` resumes it. Pause and Resume in JClaw's Settings do it to all of them.
 - **After you take a repository off the list,** its gateway stays up until you remove it:
   `docker rm -f jclaw-factory-gateway-<name>`, `docker network rm jclaw-factory-net-<name>`, and the folder
   `repositories/<name>`.
@@ -646,6 +680,10 @@ before its first test that way. Otherwise the story removed or skips them.
 The ticket comment names the failures that did not count, and every test the base branch runs that the branch no longer
 runs or skips. A test the story renames or moves is among them.
 
+A command with a `select` runs only the tests the branch can reach, on both sides. The selection is made on the branch, so
+the base branch runs the same ones. `NONE` leaves the command out, and the ticket comment says so. Where the selection ends
+with an error, takes too long or prints nothing, every test runs.
+
 What the gate needs of a repository's commands:
 
 - **`run` goes on after a failure.** Tests after it are otherwise not judged, only named as no longer run. For
@@ -656,8 +694,8 @@ What the gate needs of a repository's commands:
   that no report names, when the run died after the last test the base branch has, and a process that dies in a test the
   story enables, which the report gives as skipped, as on the base branch. Fix the old failures or leave them out of
   `run`, and it notices both.
-- **`run` runs the same tests on both sides, and at least one.** One that picks its tests by what the branch changes
-  must pick the same ones on the base branch.
+- **`run` runs the same tests on both sides, and at least one.** To run only what the branch can reach, use `select`: a
+  `run` that picks by itself finds no change on the base branch.
 - **`setup` can run again** in a worktree that has had it. It runs at the start of each gate, so a lock file the story
   forgot shows, and again each time the gate changes sides, since each side has its own dependencies.
 - **A rerun of tests that pass ends without an error**, and so does one that is also asked for a test that no longer
@@ -705,15 +743,30 @@ what to fix. A rework answers for what its earlier submission left open, deferre
 list, so no point goes away unsettled. A story whose builder was cut off before it gave a list says so in its comment
 and waits for you too.
 
-The templates for a story that BMAD builds are there, with the same rules and the same list at the end, but the factory
-does not use them yet (see [Running it](#running-it)).
+A story that BMAD builds has templates of its own, with the same rules and the same list at the end.
+
+### Stories that BMAD builds
+
+As [today](#a-storys-path), a story labelled `bmad` is built by BMAD, and so is one the planner judges to need a spec, unless
+it is labelled `no-bmad`. BMAD writes a spec first, then builds from it (`multi/bmad.ts`).
+
+BMAD is no dependency of the factory's. It is the one installed in your checkout: the folder `_bmad/` and the skills
+`.claude/skills/bmad-*`, at least `bmad-build-auto`. The factory keeps a copy of the installed version in the repository's
+`state/`, mounts it read-only in the story's container and copies it from there into the worktree, where git must ignore it.
+The container needs `uv`, and Python 3.11 or newer, for BMAD's own scripts.
+
+The spec stays as `<story>-spec.md` among the repository's logs, and no part of it reaches the branch. The review comment
+names it and says why BMAD built the story.
+
+In a checkout without BMAD, a story labelled `bmad` is not started, and a comment says how to have it built plain. One the
+planner would give to BMAD is built plain, and its review comment gives the planner's reason.
 
 ### Tickets and story keys
 
-A repository's stories come from the one Jira project or GitHub repository its `tickets` names (`multi/intake.ts`), under
-the rules above: the `afk`, `afk-merge`, `afk-blocked`, `wont-do` and `no-afk` labels, epics, blockers, claims, and
-[on GitHub](#github-issues) only your own labels. A label on a ticket of any other project does nothing, even in an epic
-of a served one.
+A repository's stories come from the Jira project, the GitHub repository or both that its `tickets` names
+(`multi/intake.ts`), under the rules above: the `afk`, `afk-merge`, `afk-blocked`, `wont-do` and `no-afk` labels,
+epics, blockers, claims, and [on GitHub](#github-issues) only your own labels. A label on a ticket of any other project
+does nothing, even in an epic of a served one.
 
 Inside the factory a story's key starts with its repository's `name`: `leaveflow-LF-5`, or `tool-GH-15` for issue 15 of
 that repository. Its branch is `agent/leaveflow-LF-5`, and its logs, its file in `state/` and its row on the board carry
@@ -736,8 +789,9 @@ it to To Do with a comment.
 Blocks links work across the repositories. A blocker clears once it is Done, or in Review with its work on the base
 branch of the repository that holds it. One in a project no repository names clears only when it is Done.
 
-A source that cannot be read (an outage, a missing or refused token, no answer within a minute) starts nothing for its
-own repository and is tried again at the next poll. The others carry on.
+A source that cannot be read (an outage, a missing or refused token, no answer within a minute) is tried again at the next
+poll. Until then none of its stories starts, merges or leaves the board. A repository's other source carries on, and so
+do the other repositories.
 
 ### Running it
 
@@ -760,7 +814,21 @@ is 1.
 
 **Every story labelled `afk`:** the same command without `FACTORY_TICKET`. It looks at the tickets every
 `FACTORY_POLL_SECONDS` (120) and works `FACTORY_MAX_PARALLEL` stories at once (2), all repositories together. These and
-`FACTORY_MODEL` come from the shell alone: `settings.env` is not read.
+`FACTORY_MODEL` come from the shell or from [`settings.env`](#settings). `FACTORY_CPUS` has no effect: each repository's
+settings file has its `limits`.
+
+**Under launchd,** once `~/.jclaw-factory/repositories.json` is there: today's LaunchAgent (`install-agent.sh`) then starts
+this factory in place of today's, from its next start on. It ends when nothing runs and its code on `main` or
+`settings.env` has changed, and launchd starts it again with the change.
+
+**Switch from today's factory** only once it holds no story. The two name branches differently (`agent/JF-26`,
+`agent/jclaw-JF-26`), so neither goes on with what the other built. First take the `afk` label off what has not started,
+or leave today's factory to finish it. Then merge or hand back each ticket labelled `afk-running`, `afk-blocked` or
+`afk-review` that is not Done. Then write the list and restart the agent (`launchctl kickstart -k
+gui/$(id -u)/com.jclaw.factory`).
+
+**Go back** the same way: take the list away. This factory starts nothing more, ends once its running stories have, and
+launchd starts today's.
 
 **Stop it** with Ctrl-C. Its stories' containers go with it, even when it is killed; the gateways stay up. When its
 repository is next opened, a story it was working on goes back to To Do with a comment. Then it goes on with what its
@@ -770,8 +838,9 @@ story stops, and its comment names the file and the folder.
 
 **Beside today's factory.** The two share the credential files and nothing else: this one's folders are under
 `repositories/`, its lock is `repositories/factory.pid`, and its containers, networks and images have names of their own.
-It refuses a repository whose tickets are today's, the Jira project JF or the `GITHUB_REPO` of `github.env`, since both
-would claim its stories. Neither counts what the other's containers use, so leave Docker the memory for both.
+While today's runs, it refuses a repository whose tickets are today's, the Jira project JF or the `GITHUB_REPO` of
+`github.env`, since both would claim its stories, and today's does not start beside it. Neither counts what the other's
+containers use, so leave Docker the memory for both.
 
 **Where to look.** The terminal shows each phase, and why a repository starts no story: a fault in one leaves the others
 going. `repositories/<name>/logs/` holds each story's logs and, once it is offered for review, `<story>-report.json`.
@@ -780,8 +849,6 @@ with the reason.
 
 A story takes [the path described above](#a-storys-path), with these differences:
 
-- **BMAD builds none yet.** A story labelled `bmad` is not started, and a comment says how to have it built plain. One the
-  planner would give to BMAD is built plain, and its review comment gives the planner's reason.
 - **What the agent changed and did not commit goes back to it.** The branch does not have it, and the gate would judge it.
   A new file it never added to git is not noticed, and what `setup` and the tests write in tracked files is dropped.
 - **A branch with a merge commit goes back to it, to be rebased**, and is never merged: the rebase before a merge leaves out
@@ -791,13 +858,19 @@ A story takes [the path described above](#a-storys-path), with these differences
   never work must not end with another.
 - **Lessons** are kept for each repository, in `state/lessons.md`.
 - **On GitHub**, the review comment counts the defects the story found elsewhere and does not describe them, since an issue
-  can be public. The report has them.
+  can be public. The report has them, and each is filed in Jira when the repository's `tickets` names a project there too.
+- **A rework needs your copy of its branch free.** A story sent back while its branch is checked out in your checkout, or
+  holds commits of your own, stops before anything is built, and its comment says what to do.
 
 **Check it:** `pnpm exec tsx multi/loop-check.ts` starts and stops the real factory on two made-up repositories, one
 TypeScript with Vitest and one Python with pytest, with made-up tickets and a program in the agent's place. It takes about
 two minutes and no model call, after a first run that downloads 5 GB of images. It covers what `pnpm run check` cannot:
 stories of both at once in real containers, a planted fault caught in each, a broken settings file, a kill in the middle of
 a gate, and a merge in each. Run one at a time: its containers have the same names at every run.
+
+**Check that BMAD can build a repository's stories:** `pnpm exec tsx multi/bmad-check.ts <repository>`, for one on your
+list. Its container must get the checkout's BMAD, whose skill must carry the factory's instructions there, with no change
+that git sees. No model call.
 
 ## Checks
 

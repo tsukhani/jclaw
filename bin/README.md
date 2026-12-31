@@ -7,8 +7,10 @@ trees. Nothing here ships in a `play dist` tarball.
 | --- | --- |
 | `diagnostics.mjs` | Build and test failures as one JSON array — see below |
 | `diagnostics.test.mjs` | Its parser tests: `node --test bin/diagnostics.test.mjs` |
-| `select-tests.mjs` | The backend test classes a change can reach, for the pre-push and factory gates, and those only this Mac tests, for `/release-check` — see below |
+| `select-tests.mjs` | The backend test classes a change can reach, for the pre-push hook and the software factory's gate, and those only this Mac tests, for `/release-check` — see below |
 | `select-tests.test.mjs` | Its tests: `node --test bin/select-tests.test.mjs` |
+| `frontend-inputs.mjs` | Whether a change touches an input of the frontend's checks, for the pre-push hook, `./jclaw.sh land` and the software factory — see below |
+| `frontend-inputs.test.mjs` | Its tests: `node --test bin/frontend-inputs.test.mjs` |
 | `policy-guard.mjs` | Enforces AGENTS.md's Policy block for Claude Code, Codex and `.githooks/pre-push` — see below |
 | `policy-guard.test.mjs` | Its tests: `node --test bin/policy-guard.test.mjs` |
 | `candidate-keep.mjs` | Un-keeps the green `/release-check` candidate builds no release will publish — see below |
@@ -160,6 +162,7 @@ output is echoed to stderr so the cause is visible.
 node bin/select-tests.mjs                          # origin/main...HEAD, the class list on stdout
 node bin/select-tests.mjs --base main --json       # the selection with a reason for each class
 node bin/select-tests.mjs --mac                    # the classes only this Mac tests, whatever the change
+node bin/select-tests.mjs --gradle                 # the selection as Gradle's options, one --tests <Class> a line
 JCLAW_TEST_BACKEND="$(node bin/select-tests.mjs)" JCLAW_TEST_FRONTEND=0 ./jclaw.sh test   # run a class list (ALL and NONE map to all and none, as .githooks/pre-push does)
 ```
 
@@ -187,6 +190,10 @@ Every consumer runs the list on Gradle's `test` task, the fork's JUnit Platform 
 `./gradlew test --rerun --tests <Class> …` in `play1 { testJvms }` JVMs: the pre-push hook through
 `./jclaw.sh test`, `diagnostics.mjs --select`, and the factory's gate, as Jenkins runs the whole suite, there in 12 JVMs.
 
+`--gradle` prints the selection as `./gradlew test` takes it, one `--tests <Class>` a line, or `ALL` or `NONE` as
+above. The factory's gate runs it as the `select` of `.software-factory.json`. It names a test class the change deletes
+too, which the gate needs in order to run it on `main`.
+
 `--rules` prints the rule checks alone, for `./jclaw.sh check-arch`, and needs no compiled classes.
 
 `--mac` prints, whatever the change, the classes only this Mac tests, for `/release-check`'s Mac run, since Jenkins
@@ -206,6 +213,18 @@ changes it, a risk the 2026-12-27 agent-setup audit judged medium-low. On 2026-1
 classes: 5 live-browser, 30 branching on the OS, 35 through an `app/` class that reads it.
 
 Exit 0 printed a selection; exit 2 means there were no compiled classes, or git or jdeps failed.
+
+## frontend-inputs.mjs
+
+```bash
+node bin/frontend-inputs.mjs main      # ALL when main...HEAD touches an input of the frontend's checks, NONE when not
+node bin/frontend-inputs.mjs --list    # the inputs, on one line
+```
+
+It holds the one list of what those checks depend on: `frontend/`, `docs/user-guide/`, `bin/llms-full.mjs` and
+`chrome-extension/`. The pre-push hook reads the list; `./jclaw.sh land` and the software factory's gate ask
+about a change. Its test fails when a file under `frontend/` imports one from outside it that the list leaves out. Exit 2
+means git could not compare the two, and every caller then runs the checks.
 
 ## playwright-chromium.mjs
 

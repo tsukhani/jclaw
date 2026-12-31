@@ -9,7 +9,7 @@ import { rejectionFeedback } from "../tracker.ts";
 import { commit, gitIn, newRepo } from "./check-repo.ts";
 import { Github, Jira, ME, connect } from "./check-tickets.ts";
 import type { Repository, Settings, TicketSettings, TicketSource } from "./contract.ts";
-import { openTicketSource, readEach } from "./intake.ts";
+import { openTicketSources, readEach } from "./intake.ts";
 
 const jira = new Jira({
   JF: { review: ["Story", "Bug"], board: "scrum" }, LF: { review: [], board: "scrum" }, KB: { review: ["Story", "Bug"], board: "kanban" },
@@ -34,7 +34,7 @@ const kanban = serve("kanban", { source: "jira", project: "KB" });
 const mixed = serve("mixed", { source: "jira", project: "MIX" });
 const one = serve("one", { source: "github", repository: "example/one" });
 const two = serve("two", { source: "github", repository: "example/two" });
-const open = (repository: Repository) => openTicketSource(repository, served);
+const open = (repository: Repository) => openTicketSources(repository, served)[0];
 
 beforeEach(() => {
   jira.tickets.clear();
@@ -135,7 +135,7 @@ test("a merged story stays in Review where its project has one, and is Done wher
 
 test("without a Review status, a merge cut short at any write leaves the story in the merge queue or Done", async () => {
   const seen: object[] = [];
-  for (let writes = 0; writes <= 3; writes++) {
+  for (let writes = 0; writes <= 2; writes++) {
     jira.add("LF-1", { status: "In Progress", labels: ["afk", "afk-merge", "afk-review"] });
     jira.writesLeft = writes;
     await open(leaveflow).merged("leaveflow-LF-1").catch(() => {});
@@ -143,7 +143,7 @@ test("without a Review status, a merge cut short at any write leaves the story i
   }
   assert.deepEqual(seen, [
     ["In Progress", ["leaveflow-LF-1"], ["afk", "afk-merge", "afk-review"]], ["Done", [], ["afk", "afk-merge", "afk-review"]],
-    ["Done", [], ["afk", "afk-merge", "afk-review", "afk-merged"]], ["Done", [], ["afk", "afk-merge", "afk-merged"]],
+    ["Done", [], ["afk", "afk-merge", "afk-merged"]],
   ]);
 });
 
@@ -331,4 +331,21 @@ test("a defect found outside a story is filed once in its own project, and a Git
   assert.deepEqual(await source.findings!.filedFindings(), new Map([["src/a.ts:1", filed]]));
   assert.deepEqual(await open(jclaw).findings!.filedFindings(), new Map());
   assert.equal(open(one).findings, undefined);
+});
+
+test("a repository with a Jira project and a GitHub repository has a source for each, and the defects of either go to Jira alone", async () => {
+  jira.add("LF-1");
+  github.add("example/one", 15);
+  const both = { ...leaveflow, settings: { ...leaveflow.settings, tickets: [leaveflow.settings.tickets, one.settings.tickets].flat() } };
+  const sources = openTicketSources(both, [both]);
+  assert.deepEqual(sources.map((s) => [s.name, s.others, ["leaveflow-LF-1", "leaveflow-GH-15", "one-GH-15"].filter(s.owns)]), [
+    ["Jira", false, ["leaveflow-LF-1"]],
+    ["GitHub", true, ["leaveflow-GH-15"]],
+  ]);
+  const [[story], [issue]] = await Promise.all(sources.map((s) => s.intake()));
+  assert.deepEqual([story.key, issue.key], ["leaveflow-LF-1", "leaveflow-GH-15"]);
+  const filed = await sources[1].findings!.fileFinding(issue, { location: "src/a.ts:1", defect: "it leaks" });
+  assert.deepEqual(jira.writes, [`${filed} filed: Pre-existing defect at src/a.ts:1: it leaks`]);
+  assert.deepEqual(github.repositories.get("example/one")!.length, 1);
+  assert.throws(() => sources[1].comment("leaveflow-LF-1", "x"), /^Error: leaveflow-LF-1 is not a story of leaveflow$/);
 });

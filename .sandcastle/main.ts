@@ -19,6 +19,7 @@ import { BOARD_FILE, CLONE, ENV_FILE, FACTORY_HOME, HERE, LOGS, REPO_ROOT, SETTI
 import { Board, autoMerges, blockedReason, waitingOn, type About } from "./board.ts";
 import { Brief, fileFindings, preExistingSection, type Filed } from "./brief.ts";
 import { nextBlockers, outsideBlockers } from "./blockers.ts";
+import { runningOf } from "./running.ts";
 import { MAX_OVERLOADS, Overloads, afterFailure, overloadReason, resetsOverloads } from "./overload.ts";
 import { checkFirst, checkGate } from "./check-gate.ts";
 import { frontendGate, type Diagnostic } from "./frontend-gate.ts";
@@ -729,16 +730,10 @@ if (!fs.existsSync(REPO)) gitIn(REPO_ROOT, "clone", "--quiet", REPO_ROOT, REPO);
 
 // One factory process at a time: two would each take the other's running stories for orphans.
 const PIDFILE = `${STATE}/factory.pid`;
-if (fs.existsSync(PIDFILE)) {
-  const other = Number(fs.readFileSync(PIDFILE, "utf8"));
-  let alive = false;
-  try {
-    process.kill(other, 0);
-    alive = true;
-  } catch {
-    // Stale: that process is gone.
-  }
-  if (alive) {
+// The factory for several repositories, multi/, would take this one's stories too.
+for (const file of [PIDFILE, `${FACTORY_HOME}/repositories/factory.pid`]) {
+  const other = runningOf(file);
+  if (other !== undefined) {
     console.log(`[factory] another factory process (pid ${other}) is running; stop it first`);
     process.exit(1);
   }

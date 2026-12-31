@@ -75,6 +75,22 @@ test("two repositories cannot share a name or a ticket source", () => {
   ]);
 });
 
+test("two repositories cannot share one of the sources that either lists", () => {
+  const either = (project: string, repository: string) => ({ ...example, tickets: [{ source: "jira", project }, { source: "github", repository }] });
+  const [both, other] = [repoWith("both", either("BOTH", "example/both")), repoWith("other", either("OTHER", "Example/Both"))];
+  const { served, refused } = load({ name: "both", checkout: both }, { name: "other", checkout: other });
+  assert.deepEqual([served.map((r) => r.settings), refused], [[either("BOTH", "example/both")], [{ name: "other", refused: `${SETTINGS_PATH} on main: tickets names the ticket source of both` }]]);
+});
+
+test("an entry can hold the commands that merge a story by hand in its own way, and each story's branch is in them", () => {
+  const landing = ["git worktree add ../{branch} {branch}", "git -C ../{branch} commit --allow-empty -m \"{message}\"", "./land {branch}"];
+  assert.deepEqual(load({ name: "one", checkout: one, landing }).served.map((r) => r.landing), [landing]);
+  assert.deepEqual(load({ name: "one", checkout: one, landing: [] }, { name: "one", checkout: one, landing: ["./land", " "] }).refused.map((r) => r.refused), [
+    `${entry(0)} landing must hold {branch}, where the story's branch goes`,
+    `${entry(1)} landing[1] must be a command; landing must hold {branch}, where the story's branch goes`,
+  ]);
+});
+
 test("a checkout may start with ~/", () => {
   assert.deepEqual(load({ name: "home", checkout: "~/no-such-checkout" }).refused, [
     { name: "home", refused: `repositories.json: checkout ${os.homedir()}/no-such-checkout is not a git repository` },

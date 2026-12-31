@@ -39,10 +39,11 @@ const commands = ({ settings: { setup, check, tests, limits } }: Repository): st
     ...block(setup),
     "- Check, for everything but the tests:",
     ...block(check),
-    ...tests.flatMap(({ name, run, reports, rerun }) => [
+    ...tests.flatMap(({ name, run, reports, rerun, select }) => [
       `- Tests, \`${name}\`, which write JUnit XML to \`${reports}\`:`,
       ...block(run),
       ...(rerun ? [`  To run only some of them, put \`${rerun.each}\` in place of {tests} for each test, with its names as that XML has them:`, ...block(rerun.run)] : []),
+      ...(select ? ["  Of these the factory runs the ones that your change can reach, on your branch and on the base branch."] : []),
     ]),
   ].join("\n").trimEnd();
 };

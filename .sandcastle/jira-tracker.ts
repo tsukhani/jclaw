@@ -233,8 +233,7 @@ export const jiraTracker = ({ project, connect, landed, save, afterMerge, workfl
     // label would leave the story In Progress and out of the queue that retries it, holding back what it blocks.
     merged: async (key) => {
       await finish(key);
-      await addLabel(key, "afk-merged");
-      await removeLabel(key, "afk-review");
+      await relabel(key, { add: "afk-merged" }, { remove: "afk-review" });
     },
     afterMerge,
     done: async (key) => landed(key) || (await api(`/rest/api/2/issue/${key}?fields=status`)).fields.status.statusCategory.key === "done",

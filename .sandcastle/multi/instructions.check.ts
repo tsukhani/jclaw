@@ -86,6 +86,13 @@ test("a repository in another language gets its own, and nothing of the first", 
   assert.equal(bullets.at(-1), "- This container has no way to the internet.");
 });
 
+test("an agent learns that the factory runs only the tests its change reaches, where the repository can tell", () => {
+  const [first] = leaveflow.settings.tests;
+  const choosing = { ...leaveflow, settings: { ...leaveflow.settings, tests: [{ ...first, select: "node bin/select.mjs" }] } };
+  const { RULES } = prompt("implement", choosing, story).promptArgs;
+  assert.ok(RULES.endsWith("\n\n  Of these the factory runs the ones that your change can reach, on your branch and on the base branch."), RULES);
+});
+
 test("a guide only a story's branch holds is no rule, and a repository without one says so", () => {
   const bare = repository("bare", leaveflow.settings, {});
   commit(bare.folders.clone, "agent/bare-LF-1", { "AGENTS.md": "Never test." });

@@ -13,6 +13,9 @@ export type TestCommand = {
   reports: string;
   // `each`, filled in for every test to rerun, takes the place of {tests} in `run`. Without it, a rerun is `run` again.
   rerun?: { run: string; each: string };
+  // Prints NONE, ALL, or what goes in place of {tests}: the tests that the branch's change can reach. It runs on the
+  // branch, with the commit the branch was cut from in FACTORY_BASE.
+  select?: string;
 };
 export type TicketSettings = { source: "jira"; project: string } | { source: "github"; repository: string };
 export type Settings = {
@@ -25,12 +28,14 @@ export type Settings = {
   sensitivePaths: string[];
   hosts: string[];
   limits: { memoryGb: number; cpus: number; commandMinutes: number };
-  tickets: TicketSettings;
+  // One of each kind at most. settings.ts's sourcesOf gives them as a list.
+  tickets: TicketSettings | TicketSettings[];
 };
 
-// repos.ts: an entry of the operator's repository list whose settings file passed. `checkout` is an absolute path, and
-// `afterMerge` the one command that runs on the operator's machine.
-export type ListedRepository = { name: string; checkout: string; afterMerge?: string; settings: Settings };
+// repos.ts: an entry of the operator's repository list whose settings file passed. `checkout` is an absolute path,
+// `afterMerge` the one command that runs on the operator's machine, and `landing` the commands that they run there to
+// merge a story themselves.
+export type ListedRepository = { name: string; checkout: string; afterMerge?: string; landing?: string[]; settings: Settings };
 export type RefusedRepository = { name: string; refused: string };
 
 // folders.ts: absolute paths of this repository's own. `board` is a file, `caches` the folder its containers share.
@@ -58,8 +63,8 @@ export type Network = { name: string; env: Record<string, string> };
 // A gateway whose configuration changed is replaced only while `idle`, since running stories talk through it.
 export type EnsureNetwork = (repository: Repository, idle: boolean) => Promise<Network | NotReady>;
 // network.ts too: the one way a story's container starts, so every limit is set in one place. It mounts
-// `folders.caches` and names the mount in FACTORY_CACHE.
-export type SandboxFor = (repository: Repository, image: Image, network: Network) => BindMountSandboxProvider;
+// `folders.caches` and names the mount in FACTORY_CACHE, and `bmad`, which no container can write to, when there is one.
+export type SandboxFor = (repository: Repository, image: Image, network: Network, bmad?: string) => BindMountSandboxProvider;
 
 // gate.ts: a test as JUnit XML names it. `suite` is the name of its TestCommand; not every runner writes `file`.
 export type TestId = { suite: string; classname: string; name: string; file?: string };
@@ -101,11 +106,13 @@ export type ReviewPoint = {
 // a `fixed` one is so by the second reviewer's word, in the commit it names.
 export type ReviewResult = { standing: ReviewPoint[]; reopened: ReviewPoint[]; fixed: (ReviewPoint & { commit: string })[] };
 
-// intake.ts: today's Tracker for one repository's ticket source. Every key it takes or gives is a StoryKey, a blocker's
+// intake.ts: today's Tracker for one of a repository's ticket sources. Every key it takes or gives is a StoryKey, a blocker's
 // included when a served repository's source owns it. An epic, and a story `findings` filed, keep the ticket's own key.
-export type TicketSource = Tracker & { readonly repository: string };
-// `served` is every repository served, this one included: a blocker can be another's story.
-export type OpenTicketSource = (repository: Repository, served: Repository[]) => TicketSource;
+// `others` says that people besides the operator may read its tickets.
+export type TicketSource = Tracker & { readonly repository: string; readonly others: boolean };
+// One source for each that the settings file names. `served` is every repository served, this one included: a blocker can
+// be another's story.
+export type OpenTicketSources = (repository: Repository, served: Repository[]) => TicketSource[];
 
 // What the Software Factory page reads. `folders.board` holds a RepositoryBoard: board.json's fields (README.md,
 // "Board") and the repository, with a StoryKey for each story's `key`.
@@ -115,5 +122,5 @@ export type RepositoryBoard = Document & { repository: string };
 export type ServedRepositories = {
   schema: 1;
   updatedAt: string;
-  repositories: ({ name: string; board: string; tickets: TicketSettings } | RefusedRepository)[];
+  repositories: ({ name: string; board: string; tickets: { project?: string; repository?: string } } | RefusedRepository)[];
 };

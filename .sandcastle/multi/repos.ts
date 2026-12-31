@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { z } from "zod";
 import { FACTORY_HOME } from "../paths.ts";
 import type { ListedRepository, RefusedRepository } from "./contract.ts";
-import { SETTINGS_PATH, parseJson, problems, readSettings } from "./settings.ts";
+import { SETTINGS_PATH, parseJson, problems, readSettings, sourcesOf } from "./settings.ts";
 
 export const REPOSITORIES_FILE = path.join(FACTORY_HOME, "repositories.json");
 
@@ -19,6 +19,8 @@ const Entry = z.strictObject({
   checkout: z.string().transform((p) => p.replace(/^~(?=\/)/, os.homedir())).refine(path.isAbsolute, "must be an absolute path, or one that starts with ~/"),
   baseBranch: z.string().min(1).default("main"),
   afterMerge: z.string().trim().min(1, "must be a command").optional(),
+  // The operator runs these: the factory only puts them in a story's comment.
+  landing: z.array(z.string().trim().min(1, "must be a command")).refine((commands) => commands.some((c) => c.includes("{branch}")), { error: "must hold {branch}, where the story's branch goes", when: () => true }).optional(),
 });
 
 // A repository whose entry or settings file is wrong is refused with the reason, and the others are served. Throws only
@@ -35,14 +37,15 @@ export const loadRepositories = (file = REPOSITORIES_FILE): { served: ListedRepo
       refused.push({ name: typeof name === "string" ? name : `repositories[${i}]`, refused: `${file}, repositories[${i}]: ${problems(entry.error, UNKNOWN_KEY)}` });
       return;
     }
-    const { name, checkout, baseBranch, afterMerge } = entry.data;
+    const { name, checkout, baseBranch, afterMerge, landing } = entry.data;
     try {
       if (served.some((r) => r.name === name)) throw new Error(`${file}, repositories[${i}]: name ${name} is already another repository's`);
       const settings = readSettings(checkout, baseBranch);
       // Two repositories on one source would each build every story of it.
-      const owner = served.find((r) => JSON.stringify(r.settings.tickets).toLowerCase() === JSON.stringify(settings.tickets).toLowerCase());
+      const named = ({ settings }: Pick<ListedRepository, "settings">) => sourcesOf(settings).map((t) => JSON.stringify(t).toLowerCase());
+      const owner = served.find((r) => named(r).some((source) => named({ settings }).includes(source)));
       if (owner) throw new Error(`${SETTINGS_PATH} on ${baseBranch}: tickets names the ticket source of ${owner.name}`);
-      served.push({ name, checkout, ...(afterMerge ? { afterMerge } : {}), settings });
+      served.push({ name, checkout, ...(afterMerge ? { afterMerge } : {}), ...(landing ? { landing } : {}), settings });
     } catch (error) {
       refused.push({ name, refused: (error as Error).message });
     }

@@ -478,13 +478,13 @@ check("a blocker in Review whose work landed on main clears, one that has not ho
   [[["JF-501", true], ["JF-502", false], ["JF-503", true], ["JF-504", false]], ["JF-502", "JF-504"],
     "blocked by JF-502 (Review), JF-504 (In Progress)", ["JF-501", "JF-502"]]);
 
-const MERGE = "project = JF AND labels = afk AND status = Review";
+const MERGE = "project = JF AND labels in (afk) AND status = Review";
 check("with no afk-merge epic, a story merges by its own label, and one already merged never again", mergeJql([]),
   `${MERGE} AND labels = afk-merge AND labels not in (no-afk-merge, afk-merged) ORDER BY rank`);
 check("an afk-merge epic's stories merge with the labelled ones", mergeJql(["JCLAW-538"]),
   `${MERGE} AND (labels = afk-merge OR "Epic Link" in (JCLAW-538)) AND labels not in (no-afk-merge, afk-merged) ORDER BY rank`);
 check("a story in review is one whose branch waits for the operator, not one merged and waiting for a release", inReviewJql,
-  `${MERGE} AND labels not in (afk-merged)`);
+  "project = JF AND labels in (afk, afk-review) AND status = Review AND labels not in (afk-merged)");
 const merged = (who: string, at: string) => ({ __typename: "LabeledEvent", createdAt: at, actor: { login: who }, label: { name: "afk-merge" } });
 check("afk-merge counts when the owner applied it last", ownerApplied(issue({ timelineItems: { nodes: [merged("stranger", BEFORE), merged(OWNER, LATER)] } }), OWNER, "afk-merge"), true);
 check("afk-merge from anyone else does not", ownerApplied(issue({ timelineItems: { nodes: [merged(OWNER, BEFORE), merged("stranger", LATER)] } }), OWNER, "afk-merge"), false);
@@ -1123,7 +1123,7 @@ check("a claimed story sheds afk-review, an offered one gains it, a merged one s
   + "and one finished by hand is marked merged only if it landed", asked, [
   ...moveTo("JF-5", "21"), label("JF-5", "add", "afk-running"), label("JF-5", "remove", "afk-review"),
   ...moveTo("JF-2", "41"), label("JF-2", "add", "afk-review"), label("JF-2", "remove", "afk-running"),
-  label("JF-1", "add", "afk-merged"), label("JF-1", "remove", "afk-review"),
+  'PUT /rest/api/2/issue/JF-1 {"update":{"labels":[{"add":"afk-merged"},{"remove":"afk-review"}]}}',
   label("JF-3", "add", "afk-merged"), label("JF-3", "remove", "afk-running"), label("JF-3", "remove", "afk-review"),
   label("JF-4", "remove", "afk-running"), label("JF-4", "remove", "afk-review"),
   "GET /rest/api/2/issue/JF-999999?fields=status",

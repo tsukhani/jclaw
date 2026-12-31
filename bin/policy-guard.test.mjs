@@ -1440,8 +1440,8 @@ test("a release commit cannot roll main back, even forced", () => {
     strictEqual(tip(), newer);
 
     // A remote tip this clone has never seen cannot be shown to be an ancestor, so it is refused too.
-    git(scratch, "--git-dir=origin.git", "commit-tree", "-m", "from elsewhere", `${newer}^{tree}`);
-    const elsewhere = git(scratch, "--git-dir=origin.git", "commit-tree", "-m", "from elsewhere", `${newer}^{tree}`).stdout.trim();
+    const elsewhere = git(scratch, "--git-dir=origin.git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+      "commit-tree", "-m", "from elsewhere", `${newer}^{tree}`).stdout.trim();
     git(scratch, "--git-dir=origin.git", "update-ref", "refs/heads/main", elsewhere);
     strictEqual(git(work, "push", "--force", "origin", `${newer}:refs/heads/main`).status, 1);
     strictEqual(tip(), elsewhere);

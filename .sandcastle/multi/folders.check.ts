@@ -60,6 +60,15 @@ test("the clone shares no file with the checkout, and commits as the factory's a
   assert.deepEqual(["user.name", "user.email"].map((key) => gitIn(folders.clone, "config", "--local", key).trim()), ["software-factory-agent", "software-factory-agent@localhost"]);
 });
 
+test("the clone of a checkout that borrows its commits from another repository has them itself, since a container sees only the clone", () => {
+  const owner = repository("lender").checkout;
+  const checkout = path.join(HOME, "borrower");
+  execFileSync("git", ["clone", "--quiet", "--shared", owner, checkout]);
+  const { clone } = open(listed("borrower", checkout)).folders;
+  fs.renameSync(owner, `${owner}-moved`);
+  assert.equal(gitIn(clone, "log", "-1", "--format=%s", "--", "code.txt"), gitIn(`${owner}-moved`, "log", "-1", "--format=%s", "--", "code.txt"));
+});
+
 test("the clone's base branch follows the checkout's, through an amend and to another branch", () => {
   const entry = repository("moves");
   const { clone } = open(entry).folders;

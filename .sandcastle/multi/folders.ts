@@ -41,7 +41,7 @@ const makeClone = ({ checkout, settings }: ListedRepository, clone: string) => {
   fs.rmSync(partial, { recursive: true, force: true });
   // Without --no-hardlinks the clone's objects are the checkout's own files, and a container can write to them. The
   // identity is the one Sandcastle gives a container's git, which would otherwise commit as the operator.
-  git("clone", "--quiet", "--no-hardlinks", "--branch", settings.baseBranch, "--config", "user.name=software-factory-agent", "--config", "user.email=software-factory-agent@localhost", checkout, partial);
+  git("clone", "--quiet", "--no-hardlinks", "--dissociate", "--branch", settings.baseBranch, "--config", "user.name=software-factory-agent", "--config", "user.email=software-factory-agent@localhost", checkout, partial);
   fs.renameSync(partial, clone);
 };
 

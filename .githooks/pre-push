@@ -156,18 +156,14 @@ run_bin_tests() {
     fi
 }
 
-# The inputs are the factory gate's own FRONTEND_INPUTS, read rather than copied so the two cannot disagree. Without a
-# readable list, every push runs the frontend checks.
+# The inputs are the list the factory's gate and `./jclaw.sh land` go by too, read rather than copied so they cannot
+# disagree. Without a readable list, every push runs the frontend checks.
 frontend_inputs=()
-if gate_inputs=$(node -e '
-    import(require("node:url").pathToFileURL(process.argv[1]).href).then(({ FRONTEND_INPUTS: inputs }) => {
-      if (!Array.isArray(inputs) || !inputs.every((p) => typeof p === "string" && /^\S+$/.test(p))) process.exit(1);
-      console.log(inputs.join(" "));
-    })' "$repo_root/.sandcastle/frontend-gate.ts" 2>/dev/null); then
-    read -r -a frontend_inputs <<< "$gate_inputs"
+if listed=$(node "$repo_root/bin/frontend-inputs.mjs" --list 2>/dev/null); then
+    read -r -a frontend_inputs <<< "$listed"
 fi
 if [[ ${#frontend_inputs[@]} -eq 0 ]]; then
-    echo "[jclaw pre-push] .sandcastle/frontend-gate.ts gave no FRONTEND_INPUTS, so the frontend checks run whatever the push changed."
+    echo "[jclaw pre-push] bin/frontend-inputs.mjs listed no input, so the frontend checks run whatever the push changed."
 fi
 
 # The inputs go to git as pathspecs, as the gate passes them, so a path matches by the same rules in both.

@@ -10,25 +10,34 @@ import { PROJECT } from "../jira-intake.ts";
 import { MainBuild, askForBuild } from "../main-build.ts";
 import { MergeRefused, dropFolder, landBranch, landedAs, landedOn, type Landed } from "../merge.ts";
 import { Overloads, overloadReason } from "../overload.ts";
-import { ENV_FILE, FACTORY_HOME, GITHUB_ENV_FILE, readEnvFile } from "../paths.ts";
+import { ENV_FILE, FACTORY_HOME, GITHUB_ENV_FILE, REPO_ROOT, SETTINGS_FILE, STATE, readEnvFile } from "../paths.ts";
 import { buildMode, heldFiles, parsePlan, pickNonOverlapping, type RunningStory, type StoryPlan } from "../plan.ts";
 import { overruled, promptContext, rejectionFeedback, type Snapshot } from "../tracker.ts";
+import { runningOf } from "../running.ts";
 import * as sandcastle from "@ai-hero/sandcastle";
-import type { EnsureImage, EnsureNetwork, Image, ListedRepository, Network, NotReady, RefusedRepository, Repository, ServedRepositories, TicketSettings, TicketSource } from "./contract.ts";
+import { MANIFEST, SKILL, bmadCopy } from "./bmad.ts";
+import type { EnsureImage, EnsureNetwork, Image, ListedRepository, Network, NotReady, RefusedRepository, Repository, ServedRepositories, Settings, TicketSource } from "./contract.ts";
 import { foldersOf, openRepository } from "./folders.ts";
 import { ensureImage } from "./image.ts";
-import { openTicketSource, readEach, reason as errorText } from "./intake.ts";
+import { openTicketSources, readEach, reason as errorText } from "./intake.ts";
 import { prompt } from "./instructions.ts";
 import { splitKey, storyKey } from "./keys.ts";
 import { ensureNetwork } from "./network.ts";
 import { REPOSITORIES_FILE, loadRepositories } from "./repos.ts";
 import { mergeRefusal } from "./review.ts";
-import { sensitiveFiles } from "./settings.ts";
+import { sensitiveFiles, sourcesOf } from "./settings.ts";
 import { MODEL, failuresIn, fitting, gateOn, gitIn, mergesIn, openBox, readReport, readyBox, runStory, type OpenBox } from "./story.ts";
 
 // What the loop does with Docker, which a check without it stands in for.
-export type Parts = { ensureNetwork: EnsureNetwork; ensureImage: EnsureImage; openBox: OpenBox };
-export const PARTS: Parts = { ensureNetwork, ensureImage, openBox };
+export type Parts = {
+  ensureNetwork: EnsureNetwork;
+  ensureImage: EnsureImage;
+  openBox: OpenBox;
+  // Of the factory's own code, as this checkout's main has it, and of its settings: both load once, at the start.
+  version: () => string;
+};
+const version = (): string => `${gitIn(REPO_ROOT, "rev-parse", "refs/heads/main:.sandcastle")} ${JSON.stringify(readEnvFile(SETTINGS_FILE))}`;
+export const PARTS: Parts = { ensureNetwork, ensureImage, openBox, version };
 
 export type Options = {
   // Stories at once, all repositories together.
@@ -36,6 +45,8 @@ export type Options = {
   pollSeconds: number;
   // The keys of the only stories to run, each once, and then end.
   pinned?: string[];
+  // Something starts the factory again when it ends, as launchd does.
+  supervised?: boolean;
 };
 export const optionsFrom = (env: NodeJS.ProcessEnv): Options => {
   const limit = Number(env.FACTORY_MAX_PARALLEL || 2);
@@ -43,12 +54,12 @@ export const optionsFrom = (env: NodeJS.ProcessEnv): Options => {
   const pollSeconds = Number(env.FACTORY_POLL_SECONDS || 120);
   if (!(pollSeconds > 0)) throw new Error(`FACTORY_POLL_SECONDS must be a positive number, got "${env.FACTORY_POLL_SECONDS}"`);
   const pinned = env.FACTORY_TICKET?.split(",").map((key) => key.trim()).filter(Boolean);
-  return { limit, pollSeconds, ...(pinned?.length ? { pinned } : {}) };
+  return { limit, pollSeconds, ...(pinned?.length ? { pinned } : {}), ...(env.FACTORY_SUPERVISED ? { supervised: true } : {}) };
 };
 
 // Two factories on one source would claim each other's stories.
-const workedByToday = (tickets: TicketSettings): boolean =>
-  tickets.source === "jira" ? tickets.project === PROJECT : tickets.repository.toLowerCase() === repositoryOf(readEnvFile(GITHUB_ENV_FILE).GITHUB_REPO)?.toLowerCase();
+const workedByToday = (settings: Settings): boolean =>
+  runningOf(path.join(STATE, "factory.pid")) !== undefined && sourcesOf(settings).some((t) => (t.source === "jira" ? t.project === PROJECT : t.repository.toLowerCase() === repositoryOf(readEnvFile(GITHUB_ENV_FILE).GITHUB_REPO)?.toLowerCase()));
 
 // What a story's container is started with.
 type Ready = { network: Network; image: Image };
@@ -78,8 +89,11 @@ class Served {
   private readonly boardSettings: BoardSettings;
   private readonly notes = notes();
   private readonly predicted = new Map<string, { updated: string; plan: StoryPlan }>();
-  private opened: { from: string; source: TicketSource } | undefined;
-  private recovered = false;
+  private opened: { from: string; sources: TicketSource[] } | undefined;
+  // The names of the sources whose interrupted stories are back in the queue. Until then, nothing of theirs is started.
+  private readonly recovered = new Set<string>();
+  // The merged stories whose ticket this process has told so.
+  private readonly told = new Set<string>();
   // The operator's command for after a merge, as the list has it now, and what is still due to it.
   private command: string | undefined;
   private afterMerge: MainBuild | undefined;
@@ -92,22 +106,33 @@ class Served {
     this.notes.note(topic, `[factory] ${this.name}: ${message}`);
   }
 
-  // What `ask` finds in the source, or undefined when it cannot be read, which starts nothing and changes nothing.
-  private async read<T>(source: TicketSource, what: string, ask: (source: TicketSource) => Promise<T[]>): Promise<T[] | undefined> {
-    const [reading] = await readEach([source], ask);
-    if ("found" in reading) {
-      this.notes.forget(what);
-      return reading.found;
+  // What `ask` finds in `sources`, and those it could read. For a story of the others nothing is started and nothing
+  // changes, and the rest go on.
+  private async read<T>(what: string, ask: (source: TicketSource) => Promise<T[]>, sources = this.opened!.sources): Promise<{ found: T[]; read: TicketSource[] }> {
+    const readings = await readEach(sources, ask);
+    for (const reading of readings) {
+      const topic = `${what} from ${reading.source.name}`;
+      if ("found" in reading) this.notes.forget(topic);
+      else this.note(topic, `could not read ${topic}: ${reading.unread}`);
     }
-    this.note(what, `could not read ${what} from ${source.name}: ${reading.unread}`);
-    return undefined;
+    const good = readings.filter((reading) => "found" in reading);
+    return { found: good.flatMap((reading) => reading.found), read: good.map((reading) => reading.source) };
+  }
+
+  private get started(): TicketSource[] {
+    return this.opened!.sources.filter((source) => this.recovered.has(source.name));
+  }
+
+  private sourceOf(key: string): TicketSource {
+    const source = this.opened!.sources.find((s) => s.owns(key));
+    if (!source) throw new Error(`no ticket source of ${this.name} has ${key}`);
+    return source;
   }
 
   // Asks a project's workflow once, and again only when the list or a settings file changed.
-  private sourceOf(repository: Repository, served: Repository[]): TicketSource {
+  private openSources(repository: Repository, served: Repository[]) {
     const from = JSON.stringify(served.map(({ name, checkout, settings: { baseBranch, tickets } }) => [name, checkout, baseBranch, tickets]));
-    if (this.opened?.from !== from) this.opened = { from, source: openTicketSource(repository, served) };
-    return this.opened.source;
+    if (this.opened?.from !== from) this.opened = { from, sources: openTicketSources(repository, served) };
   }
 
   private async ready(repository: Repository): Promise<Ready | NotReady> {
@@ -133,26 +158,25 @@ class Served {
     this.boardSettings.FACTORY_CPUS = settings.limits.cpus;
     board.main = gitIn(folders.clone, "rev-parse", settings.baseBranch);
     board.write();
-    const source = this.sourceOf(repository, served);
-    if (!this.recovered && !(await this.recover(source, board))) return;
+    this.openSources(repository, served);
+    await this.recover(board);
 
-    if (!mine) await this.requeueUnblocked(source, board);
+    if (!mine) await this.requeueUnblocked(board);
     // Before any landing, which may need it: a landing takes a slot that every repository waits for, and an image can take
     // hours to build.
     const ready = await this.ready(repository);
-    if (!mine && !("notReady" in ready)) await this.landAll(repository, source, board, ready);
+    if (!mine && !("notReady" in ready)) await this.landAll(repository, board, ready);
     // Each by itself, so that a key that is not there stops no other.
-    const candidates = mine
-      ? (await Promise.all(mine.map((key) => this.read(source, key, async (s) => [await s.snapshotToState(key)])))).flatMap((found) => found ?? [])
-      : await this.read(source, "its stories", (s) => s.intake());
-    if (!candidates) return;
-    if (!mine) await this.reconcile(repository, source, board, candidates);
+    const { found: candidates, read } = mine
+      ? { found: (await Promise.all(mine.map((key) => this.read(key, async (s) => (this.sourceOf(key) === s ? [await s.snapshotToState(key)] : []), this.started)))).flatMap(({ found }) => found), read: [] }
+      : await this.read("its stories", (s) => s.intake(), this.started);
+    if (!mine) await this.reconcile(repository, board, candidates, read);
     if ("notReady" in ready) this.note("ready", `starts and merges no story: ${ready.notReady}`);
     else this.notes.forget("ready");
-    await this.round(repository, source, board, candidates, ready);
+    await this.round(repository, board, candidates, ready);
 
     // The open stories the factory will not build that hold its candidates, for the board alone.
-    const { blockers, failure } = await nextBlockers(board.blockers, false, () => outsideBlockers(candidates, (key) => board.has(key), async (key) => source.blocker?.(key)));
+    const { blockers, failure } = await nextBlockers(board.blockers, !mine && read.length < this.opened!.sources.length, () => outsideBlockers(candidates, (key) => board.has(key), async (key) => this.opened!.sources.find((s) => s.blocker)?.blocker!(key)));
     board.blockers = blockers;
     if (failure === undefined) this.notes.forget("blockers");
     else this.note("blockers", `could not read the stories that block its candidates, so the board keeps the last list: ${errorText(failure)}`);
@@ -165,17 +189,18 @@ class Served {
   }
 
   // The stories a stop, a crash or a restart of the machine cut off go back to the queue, and their branches keep what was
-  // committed. False when the source cannot say which they are.
-  private async recover(source: TicketSource, board: Board): Promise<boolean> {
-    const orphans = await this.read(source, "the interrupted stories", (s) => s.orphaned());
-    if (!orphans) return false;
+  // committed. A source that cannot say which they are is asked again at the next poll.
+  private async recover(board: Board) {
+    const due = this.opened!.sources.filter((source) => !this.recovered.has(source.name));
+    const { found: orphans, read } = await this.read("the interrupted stories", (s) => s.orphaned(), due);
     for (const key of orphans) {
+      const source = this.sourceOf(key);
       board.set(key, { state: "waiting", reason: "interrupted by the last stop" });
       await source.requeued(key);
       await source.comment(key, `${source.header} was interrupted\nThe factory stopped while working on this story. Its branch keeps what was committed, and the next round goes on with it.`);
       console.log(`[factory] ${key}: interrupted by the last stop, queued again`);
     }
-    return (this.recovered = true);
+    for (const { name } of read) this.recovered.add(name);
   }
 
   // `run` tells whether something is to be done at once now that it has ended. After one that failed or has to wait, the
@@ -190,9 +215,10 @@ class Served {
   }
 
   // A story the operator cleared by removing `afk-blocked` goes back to the queue.
-  private async requeueUnblocked(source: TicketSource, board: Board) {
+  private async requeueUnblocked(board: Board) {
     for (const key of board.keys("blocked")) {
       try {
+        const source = this.sourceOf(key);
         if (!(await source.unblocked?.(key))) continue;
         await source.requeued(key);
         board.set(key, { state: "waiting", reason: "afk-blocked was removed; queued again" });
@@ -205,12 +231,14 @@ class Served {
 
   // What no transition here reports: a waiting story that left intake is no longer the factory's, and one in review that
   // is done was merged by hand.
-  private async reconcile({ checkout, settings: { baseBranch } }: Repository, source: TicketSource, board: Board, candidates: Snapshot[]) {
+  private async reconcile({ checkout, settings: { baseBranch } }: Repository, board: Board, candidates: Snapshot[], read: TicketSource[]) {
+    const unread = (key: string) => !read.some((source) => source.owns(key));
     for (const s of candidates) board.describe(s.key, about(s));
-    for (const key of board.keys("waiting")) if (!this.running.has(key) && !candidates.some((c) => c.key === key)) board.remove(key);
+    for (const key of board.keys("waiting")) if (!this.running.has(key) && !unread(key) && !candidates.some((c) => c.key === key)) board.remove(key);
     for (const key of board.keys("review", "refused")) {
-      if (this.running.has(key)) continue;
+      if (this.running.has(key) || unread(key)) continue;
       try {
+        const source = this.sourceOf(key);
         if (await source.done(key)) {
           const sha = landedAs(checkout, key, baseBranch) ?? null;
           await source.settled(key, sha !== null || landedOn(checkout, key, baseBranch, [key, splitKey(key)!.ticket]));
@@ -231,7 +259,7 @@ class Served {
   }
 
   // Starts as many of the candidates as there are free slots.
-  private async round(repository: Repository, source: TicketSource, board: Board, candidates: Snapshot[], ready: Ready | NotReady) {
+  private async round(repository: Repository, board: Board, candidates: Snapshot[], ready: Ready | NotReady) {
     const { folders: { clone, state }, settings: { baseBranch } } = repository;
     const overloads = new Overloads(path.join(state, "overloads.json"));
     const wait = (stories: Snapshot[], reason: string) => {
@@ -240,16 +268,17 @@ class Served {
         this.notes.note(s.key, `[plan] ${s.key} waits: ${reason}`);
       }
     };
+    const bmad = bmadCopy(repository);
     const unblocked: Snapshot[] = [];
     const { ready: due, held } = overloads.split(candidates.filter((c) => !this.running.has(c.key)), new Date());
     for (const { story, until } of held) wait([story], overloadReason(until));
     for (const story of due) {
-      const m = source.markup;
+      const m = this.sourceOf(story.key).markup;
       const blocked = blockedReason(story.blockedBy);
       if (story.refused) {
-        await this.refuse(source, board, story, story.refused, `${story.refused}, so the agent would read text you have not approved. To approve the issue as it now reads, remove the ${m.code("afk")} label and add it again, then remove ${m.code("afk-blocked")}.`);
-      } else if (story.labels.includes("bmad") && !story.labels.includes("no-bmad")) {
-        await this.refuse(source, board, story, "it is labelled bmad, and this factory builds every story plain", `It is labelled ${m.code("bmad")}, and this factory cannot build with BMAD yet. To have it built plain, label it ${m.code("no-bmad")} and remove ${m.code("afk-blocked")}.`);
+        await this.refuse(board, story, story.refused, `${story.refused}, so the agent would read text you have not approved. To approve the issue as it now reads, remove the ${m.code("afk")} label and add it again, then remove ${m.code("afk-blocked")}.`);
+      } else if (!bmad && buildMode(story.labels, undefined).bmad) {
+        await this.refuse(board, story, "it is labelled bmad, and its repository has no BMAD", `It is labelled ${m.code("bmad")}, and this repository's checkout has no BMAD: the factory looks for ${m.code(MANIFEST)} and ${m.code(SKILL)} there. Install it, or label the story ${m.code("no-bmad")} to have it built plain. Then remove ${m.code("afk-blocked")}.`);
       } else if (blocked) wait([story], blocked);
       else unblocked.push(story);
     }
@@ -259,8 +288,9 @@ class Served {
     if (this.factory.free() <= 0) return wait(unblocked, busy);
 
     const changedOn = this.changedOn(repository);
-    const inReview = await this.read(source, "its stories in review", (s) => s.inReview());
-    if (!inReview) return;
+    const { found, read } = await this.read("its stories in review", (s) => s.inReview());
+    // Of a source that cannot be read, those the board knows of.
+    const inReview = [...found, ...board.keys("review", "refused").filter((key) => !read.some((source) => source.owns(key)))];
     const inFlight = new Map<string, string>();
     // A story pinned while it is in review holds its own files.
     for (const key of inReview) if (!unblocked.some((s) => s.key === key)) for (const f of changedOn(key)) inFlight.set(f, `${key} (in review)`);
@@ -279,23 +309,27 @@ class Served {
     const planOf = (s: Snapshot) => this.predicted.get(s.key)?.plan;
     const files = new Map(unblocked.flatMap((s) => (planOf(s) ? [[s.key, planOf(s)!.files] as const] : [])));
     // Only a fresh story is judged: one the reviewer overruled, already built or offered, or pinned by the operator is built.
-    const declined = unblocked.filter((s) => Boolean(planOf(s)?.wontDo) && !this.options.pinned && !overruled(s, source.header) && rejectionFeedback(s, source.header) === undefined && changedOn(s.key).length === 0);
-    for (const s of declined) await this.decline(source, board, s, planOf(s)!.wontDo!);
+    const declined = unblocked.filter((s) => {
+      const { header } = this.sourceOf(s.key);
+      return Boolean(planOf(s)?.wontDo) && !this.options.pinned && !overruled(s, header) && rejectionFeedback(s, header) === undefined && changedOn(s.key).length === 0;
+    });
+    for (const s of declined) await this.decline(board, s, planOf(s)!.wontDo!);
     const { picked, deferred } = pickNonOverlapping(unblocked.filter((s) => !declined.includes(s)), files, inFlight);
     for (const { key, reason } of deferred) wait(unblocked.filter((s) => s.key === key), reason);
 
     // Counted here, with nothing awaited until every one of them has its slot: another repository's pass counts too.
     const free = Math.max(0, this.factory.free());
     for (const story of picked.slice(0, free)) {
-      const mode = buildMode(story.labels, planOf(story));
+      const wanted = buildMode(story.labels, planOf(story));
+      const mode = wanted.bmad && !bmad ? { bmad: false, why: `the planner would have used BMAD, which this repository does not have. ${wanted.why}` } : wanted;
       console.log(`[plan] starting ${story.key}; ${baseBranch} is at ${gitIn(clone, "rev-parse", "--short", baseBranch)}`);
       this.notes.forget(story.key);
       board.describe(story.key, about(story));
       const own: RunningStory = { predicted: files.get(story.key), built: false };
       this.factory.begun.set(story.key, false);
       this.track(story.key, own, runStory({
-        repository, source, board, overloads, picked: story, mode, pinned: this.options.pinned !== undefined,
-        open: (branch) => readyBox(this.factory.parts.openBox, repository, ready.image, ready.network, branch),
+        repository, source: this.sourceOf(story.key), board, overloads, picked: story, mode, pinned: this.options.pinned !== undefined,
+        open: (branch) => readyBox(this.factory.parts.openBox, repository, ready.image, ready.network, branch, mode.bmad ? bmad : undefined),
         built: () => (own.built = true),
       }).then((had) => (this.factory.begun.set(story.key, had), had)));
     }
@@ -328,7 +362,8 @@ class Served {
   }
 
   // Blocked, so that it leaves the next intake and the comment is posted once.
-  private async refuse(source: TicketSource, board: Board, story: Snapshot, reason: string, explained: string) {
+  private async refuse(board: Board, story: Snapshot, reason: string, explained: string) {
+    const source = this.sourceOf(story.key);
     this.factory.begun.set(story.key, false);
     console.log(`[plan] ${story.key} refused: ${reason}`);
     board.set(story.key, { state: "blocked", reason }, about(story));
@@ -337,7 +372,8 @@ class Served {
   }
 
   // The planner judged the story not worth building. It is labelled and explained, never closed.
-  private async decline(source: TicketSource, board: Board, story: Snapshot, reason: string) {
+  private async decline(board: Board, story: Snapshot, reason: string) {
+    const source = this.sourceOf(story.key);
     console.log(`[plan] ${story.key} declined: ${reason}`);
     board.set(story.key, { state: "blocked", reason: `won't do: ${reason}` }, about(story));
     await source.addLabel(story.key, "wont-do");
@@ -345,15 +381,16 @@ class Served {
   }
 
   // Lands every `afk-merge` story in review that a free slot allows: one takes a slot, since it may run the gate again.
-  private async landAll(repository: Repository, source: TicketSource, board: Board, ready: Ready) {
-    for (const key of (await this.read(source, "its stories to merge", (s) => s.mergeQueue())) ?? []) {
+  private async landAll(repository: Repository, board: Board, ready: Ready) {
+    for (const key of (await this.read("its stories to merge", (s) => s.mergeQueue(), this.started)).found) {
       if (this.running.has(key) || this.factory.free() <= 0) continue;
-      this.track(key, { predicted: undefined, built: true }, this.land(repository, source, board, ready, key));
+      this.track(key, { predicted: undefined, built: true }, this.land(repository, board, ready, key));
     }
   }
 
   // Merges a story's branch into the checkout's base branch, or says on the ticket why not and hands it back.
-  private async land(repository: Repository, source: TicketSource, board: Board, { network, image }: Ready, key: string): Promise<boolean> {
+  private async land(repository: Repository, board: Board, { network, image }: Ready, key: string): Promise<boolean> {
+    const source = this.sourceOf(key);
     const { checkout, folders: { clone }, settings, settings: { baseBranch } } = repository;
     const m = source.markup;
     const branch = `agent/${key}`;
@@ -368,10 +405,14 @@ class Served {
       return true;
     };
     const merged = async (sha: string, said: string) => {
-      this.afterMerge!.merged(sha);
       board.set(key, { state: "merged", sha, by: "factory" });
+      if (!this.told.has(key)) {
+        this.afterMerge!.merged(sha);
+        await source.comment(key, `${source.header}: merged\n${said} ${source.afterMerge}`);
+        this.told.add(key);
+      }
+      // Last, since it takes the story out of the queue that tries the rest again.
       await source.merged(key);
-      await source.comment(key, `${source.header}: merged\n${said} ${source.afterMerge}`);
       console.log(`[${key} merge] merged as ${sha.slice(0, 8)}`);
       return true;
     };
@@ -379,7 +420,7 @@ class Served {
     // One that stopped between the merge and its bookkeeping.
     const earlier = landedAs(checkout, key, baseBranch);
     if (earlier && !gitIn(clone, "branch", "--list", branch)) {
-      return merged(earlier, `Merged earlier as ${m.code(earlier.slice(0, 8))}, in your checkout, whose ${baseBranch} is not pushed; the factory could not say so then.`);
+      return merged(earlier, `Merged earlier as ${m.code(earlier.slice(0, 8))}, in your checkout, whose ${baseBranch} is not pushed; the factory could not finish its ticket then.`);
     }
     const report = readReport(repository, key);
     const wait = (why: string) => {
@@ -428,16 +469,6 @@ class Served {
 // One factory at a time in a home: a second would take the first one's running stories for interrupted ones. Today's
 // factory has a lock of its own.
 const PID_FILE = path.join(FACTORY_HOME, "repositories", "factory.pid");
-const otherFactory = (): number | undefined => {
-  try {
-    const pid = Number(fs.readFileSync(PID_FILE, "utf8"));
-    process.kill(pid, 0);
-    return pid;
-  } catch {
-    // No file, or that process is gone.
-    return undefined;
-  }
-};
 
 export class Factory {
   private readonly repositories = new Map<string, Served>();
@@ -469,7 +500,7 @@ export class Factory {
   private readList() {
     try {
       const { served, refused } = loadRepositories();
-      const taken = served.filter((r) => workedByToday(r.settings.tickets));
+      const taken = served.filter((r) => workedByToday(r.settings));
       const why = "today's factory works its ticket source, and a story has one factory";
       this.list = { served: served.filter((r) => !taken.includes(r)), refused: [...refused, ...taken.map(({ name }) => ({ name, refused: why }))] };
       this.notes.forget("list");
@@ -482,7 +513,11 @@ export class Factory {
     const document: ServedRepositories = {
       schema: 1,
       updatedAt: new Date().toISOString(),
-      repositories: [...this.list.served.map(({ name, settings: { tickets } }) => ({ name, board: path.relative(FACTORY_HOME, foldersOf(name).board), tickets })), ...this.list.refused],
+      repositories: [...this.list.served.map(({ name, settings }) => ({
+        name,
+        board: path.relative(FACTORY_HOME, foldersOf(name).board),
+        tickets: Object.assign({}, ...sourcesOf(settings).map(({ source: _, ...where }) => where)),
+      })), ...this.list.refused],
     };
     // As with a board, one that cannot be written never stops the factory.
     try {
@@ -531,7 +566,7 @@ export class Factory {
     };
     const { limit, pollSeconds, pinned } = this.options;
     if (!fs.existsSync(ENV_FILE)) return stop(`${ENV_FILE} is missing: it holds the model credential the gateways add (see .sandcastle/README.md)`);
-    const other = otherFactory();
+    const other = runningOf(PID_FILE);
     if (other !== undefined) return stop(`another factory for several repositories (pid ${other}) is running; stop it first`);
     fs.mkdirSync(path.dirname(PID_FILE), { recursive: true });
     fs.writeFileSync(PID_FILE, String(process.pid));
@@ -565,8 +600,33 @@ export class Factory {
       console.log("[factory] done");
       return 0;
     }
+    const loaded = this.parts.version();
+    const changed = () => {
+      try {
+        return this.parts.version() !== loaded;
+      } catch (error) {
+        this.notes.note("version", `[factory] could not read whether its code changed: ${errorText(error)}`);
+        return false;
+      }
+    };
+    const { supervised } = this.options;
     while (true) {
-      this.poll();
+      const idle = this.runs.size === 0 && ![...this.repositories.values()].some((one) => one.pass);
+      // Taking the list away is how the operator goes back to today's factory, so nothing more is started.
+      if (supervised && !fs.existsSync(REPOSITORIES_FILE)) {
+        this.notes.note("gone", `[factory] ${REPOSITORIES_FILE} is gone; it ends once nothing of it runs`);
+        if (idle) return 0;
+      } else {
+        if (changed()) {
+          const what = "[factory] its code or its settings changed";
+          if (supervised && idle) {
+            console.log(`${what}; it ends, and launchd starts it again with the change`);
+            return 0;
+          }
+          if (!supervised) this.notes.note("version", `${what}; restart it to load the change`);
+        }
+        this.poll();
+      }
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, pollSeconds * 1000);
         this.wake = () => {

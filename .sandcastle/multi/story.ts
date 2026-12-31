@@ -10,8 +10,9 @@ import type { Board } from "../board.ts";
 import { Brief, fileFindings, preExistingSection, type Filed } from "../brief.ts";
 import { leftoverChanges, restartEmptyBranch } from "../merge.ts";
 import { MAX_OVERLOADS, afterFailure, overloadReason, resetsOverloads, type Overloads } from "../overload.ts";
-import { buildsTheDiff, type BuildMode } from "../plan.ts";
+import { bmadOutcome, buildHaltReason, buildsTheDiff, type BuildMode } from "../plan.ts";
 import { promptContext, rejectionFeedback, type Snapshot } from "../tracker.ts";
+import { installBmad } from "./bmad.ts";
 import type { GateResult, Image, Network, Repository, ReviewPoint, ReviewResult, TicketSource } from "./contract.ts";
 import { gate, gateLines, quote } from "./gate.ts";
 import { setUp } from "./image.ts";
@@ -20,7 +21,7 @@ import { briefPrompt, prompt, repairPrompt, type PromptName } from "./instructio
 import { splitKey } from "./keys.ts";
 import { sandboxFor } from "./network.ts";
 import { UNLISTED, firstReview, pointsToRule, reviewSection, secondReview, type Again, type StoryReport } from "./review.ts";
-import { parseJson, sensitiveFiles } from "./settings.ts";
+import { parseJson, reads, sensitiveFiles } from "./settings.ts";
 
 export const MODEL = process.env.FACTORY_MODEL ?? "claude-opus-5-5";
 const MAX_REPAIRS = 2;
@@ -28,11 +29,22 @@ const MAX_REPAIRS = 2;
 export const gitIn = (repo: string, ...args: string[]): string =>
   execFileSync("/usr/bin/git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
+// The folder of `checkout` that holds `branch`, which git then replaces for nobody. Asked of a fetch, since one in the
+// middle of a rebase holds the branch too, and no list of worktrees says so.
+const folderHolding = (checkout: string, clone: string, base: string, branch: string): string | undefined => {
+  try {
+    gitIn(checkout, "fetch", "--quiet", "--dry-run", "--force", clone, `refs/heads/${base}:refs/heads/${branch}`);
+  } catch (error) {
+    return /checked out at '(.+)'/.exec(String((error as { stderr?: string }).stderr))?.[1];
+  }
+};
+
 // A container with a branch's worktree in it: Sandcastle's, or a check's stand-in.
 export type Box = Pick<sandcastle.Sandbox, "run" | "exec"> & AsyncDisposable;
-export type OpenBox = (repository: Repository, image: Image, network: Network, branch: string) => Promise<Box>;
-export const openBox: OpenBox = (repository, image, network, branch) =>
-  sandcastle.createSandbox({ cwd: repository.folders.clone, branch, sandbox: sandboxFor(repository, image, network) });
+// `bmad` is bmad.ts's folder, for a story that BMAD is to build.
+export type OpenBox = (repository: Repository, image: Image, network: Network, branch: string, bmad?: string) => Promise<Box>;
+export const openBox: OpenBox = (repository, image, network, branch, bmad) =>
+  sandcastle.createSandbox({ cwd: repository.folders.clone, branch, sandbox: sandboxFor(repository, image, network, bmad) });
 
 const run = async (box: Box, command: string): Promise<string> => {
   const { stdout, stderr, exitCode } = await box.exec(command);
@@ -58,8 +70,8 @@ const ownCommands = async <T>(repository: Repository, box: Box, branch: string, 
 };
 
 // A box ready for work on `branch`.
-export const readyBox = async (open: OpenBox, repository: Repository, image: Image, network: Network, branch: string): Promise<Box> => {
-  const box = await open(repository, image, network, branch);
+export const readyBox = async (open: OpenBox, repository: Repository, image: Image, network: Network, branch: string, bmad?: string): Promise<Box> => {
+  const box = await open(repository, image, network, branch, bmad);
   try {
     // A stop while the gate had the base branch's commit checked out leaves the folder there, and Sandcastle takes it up
     // as it is: the gate would then judge that commit in place of the story. Any change is from the repository's own
@@ -128,6 +140,7 @@ export type Story = {
   built: () => void;
 };
 
+const specFile = ({ folders }: Repository, key: string): string => path.join(folders.logs, `${key}-spec.md`);
 export const reportFile = ({ folders }: Repository, key: string): string => path.join(folders.logs, `${key}-report.json`);
 export const readReport = (repository: Repository, key: string): StoryReport | undefined => {
   const file = reportFile(repository, key);
@@ -143,7 +156,7 @@ export const fitting = (comment: string): string => {
 
 // False when the story was not to be had.
 export const runStory = async ({ repository, source, board, overloads, picked, mode, pinned, open, built }: Story): Promise<boolean> => {
-  const { checkout, folders, settings } = repository;
+  const { checkout, landing, folders, settings } = repository;
   const { clone, logs, state } = folders;
   const base = settings.baseBranch;
   const key = picked.key;
@@ -160,6 +173,8 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
   const lessons = fs.existsSync(lessonsFile) ? fs.readFileSync(lessonsFile, "utf8").trim() : "";
   const texts = { KEY: ticket, SUMMARY: picked.summary, DESCRIPTION: promptContext(picked), LESSONS: lessons || "None yet.", FEEDBACK: feedback || "None: this is the first submission." };
   let lesson: string | undefined;
+  // The version, once this run has built with it.
+  let bmad: string | undefined;
 
   const timings: Record<string, number> = {};
   const gates: { label: string; result: GateResult }[] = [];
@@ -222,6 +237,34 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
       const points = await firstReview(last!, again("implement"));
       return save({ since: head(), points, unlisted: false });
     });
+    // In two runs, so that a ticket which can be read in more than one way goes back with its questions before any code is
+    // written. A stop is in the spec's frontmatter, or in a file in its place when there is no spec yet.
+    const buildWithBmad = async (): Promise<Built> => {
+      bmad = await installBmad(repository, (command) => box.exec(command));
+      if (!picked.labels.includes("bmad")) await source.addLabel(key, "bmad");
+      const specText = async (file: string): Promise<string> => {
+        const text = await run(box, `cat ${quote(file)}`);
+        fs.writeFileSync(specFile(repository, key), `${text}\n`);
+        return text;
+      };
+      const spec = await timed("spec", async () => {
+        await start("spec", "bmad-spec", texts);
+        const { stdout: file } = await box.exec("ls -t _bmad-output/implementation-artifacts/*.md 2>/dev/null | head -1");
+        if (!file.trim()) throw new Error("BMAD wrote no spec");
+        const { status, result } = bmadOutcome(await specText(file.trim()));
+        if (status !== "ready-for-dev") throw new Error(`BMAD stopped at the spec (${status}):\n${result}`);
+        return file.trim();
+      });
+      return timed("build", async () => {
+        const { commits, completionSignal } = await start("build", "bmad-build", { KEY: ticket, SPEC: spec });
+        const text = await specText(spec);
+        const { status, result } = bmadOutcome(text);
+        if (status !== "done") throw new Error(`BMAD stopped building (${status}):\n${buildHaltReason(result, completionSignal !== undefined)}`);
+        if (commits.length === 0) throw new Error("the BMAD build made no commits");
+        const points = await firstReview(last!, again("build"), text);
+        return save({ since: head(), points, unlisted: false });
+      });
+    };
     const rework = () => timed("rework", async (): Promise<Built> => {
       const before = readReport(repository, key);
       const since = before?.head ?? head();
@@ -250,7 +293,7 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
       // Its builder was cut off, and only it could have said what it left.
       submission ??= save({ since: head(), points: [], unlisted: true });
     } else {
-      submission = feedback === undefined ? await implement() : await rework();
+      submission = feedback !== undefined ? await rework() : mode.bmad ? await buildWithBmad() : await implement();
     }
     const { since, points, unlisted } = submission;
 
@@ -322,19 +365,26 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
 
   // The comment carries the factory's own facts beside the agent's brief: the agent cannot see the gate.
   const reviewComment = (brief: Brief | undefined, review: ReviewResult, sensitive: string[], findings: Filed[]): string => {
-    const merge = [`Merge branch '${branch}'`, source.mergeMessage(key)].filter(Boolean).map((line) => `-m "${line}"`).join(" ");
+    const message = source.mergeMessage(key);
+    const merge = [`Merge branch '${branch}'`, message].filter(Boolean).map((line) => `-m "${line}"`).join(" ");
+    const commands = landing
+      ? landing.filter((command) => message !== undefined || !command.includes("{message}")).map((command) => command.replaceAll("{branch}", branch).replaceAll("{message}", message ?? ""))
+      : [`git rebase --force-rebase ${base} ${branch}`, `git switch ${base}`, `git merge --no-ff ${merge} ${branch}`];
     const lines = [
       `${source.header}: ready for review`,
-      `Local branch ${m.code(branch)} in the checkout of this comment's author, not pushed. It waits there until you land it. The rebase makes its commits yours:`,
-      ...[`git rebase --force-rebase ${base} ${branch}`, `git switch ${base}`, `git merge --no-ff ${merge} ${branch}`].map((command) => m.bullet(m.code(command))),
-      `Or label it ${m.code("afk-merge")}, and the factory merges it. Model: ${MODEL}.`,
-      mode.bmad ? `Built plain, as this factory builds every story. The planner would have used BMAD because: ${mode.why}` : `Built plain because: ${mode.why}`,
+      // Above the commands, since one of the operator's own can run the branch's code before it merges it.
+      ...(sensitive.length === 0 ? [] : [
+        "", m.heading("(!) Read these first"), ...sensitive.map((f) => m.bullet(m.code(f))),
+        "They run on your machine, some as you merge, or instruct later agents: read them line by line before you run the commands below. The factory does not merge this branch.", "",
+      ]),
+      `Local branch ${m.code(branch)} in the checkout of this comment's author, not pushed. It waits there until you land it. ${landing ? "In your checkout, run:" : "The rebase makes its commits yours:"}`,
+      ...commands.map((command) => m.bullet(m.code(command))),
+      `${sensitive.length === 0 ? `Or label it ${picked.labels.includes("afk") || !pinned ? "" : `${m.code("afk")} and `}${m.code("afk-merge")}, and the factory merges it. ` : ""}Model: ${MODEL}.`,
+      ...(mode.bmad && fs.existsSync(specFile(repository, key))
+        ? [bmad ? `Built by BMAD ${bmad} because: ${mode.why}` : "Built by BMAD.", `Its spec, with what its own review found, is ${m.code(path.basename(specFile(repository, key)))} among the repository's logs.`]
+        : [mode.bmad ? "Built plain." : `Built plain because: ${mode.why}`]),
     ];
     if (feedback !== undefined) lines.push("Reworked after your review.");
-    if (sensitive.length > 0) {
-      lines.push("", m.heading("(!) Read these before you merge"), ...sensitive.map((f) => m.bullet(m.code(f))),
-        "They run on your machine once merged, or instruct later agents: read them line by line. The factory does not merge this branch.");
-    }
     lines.push("");
     if (brief) {
       lines.push(brief.summary, "", m.heading("Acceptance criteria"), ...brief.acceptanceCriteria.map((c) => m.bullet(`${c.met ? m.met : m.unmet} ${c.criterion}: ${c.evidence}`)));
@@ -344,13 +394,25 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
       lines.push("The agent's brief did not validate; see the run log.");
     }
     lines.push(...reviewSection(review, m));
-    if (source.findings) lines.push(...preExistingSection(findings, m));
+    if (!source.others) lines.push(...preExistingSection(findings, m));
     else if (brief?.preExisting.length) {
-      lines.push("", m.heading("Pre-existing, left unchanged"), `${brief.preExisting.length} found, and not listed here, where others may read them: they are in the story's report, ${m.code(path.basename(reportFile(repository, key)))}, among the repository's logs.`);
+      const filed = findings.flatMap((f) => f.filed ?? []);
+      lines.push("", m.heading("Pre-existing, left unchanged"), `${brief.preExisting.length} found, and not described here, where others may read them. ${filed.length > 0 ? `Filed as ${filed.join(", ")}. ` : ""}They are in the story's report, ${m.code(path.basename(reportFile(repository, key)))}, among the repository's logs.`);
     }
     if (lesson) lines.push("", m.heading("Lesson recorded"), lesson, `Every later story of this repository is told it, from ${m.code("lessons.md")} in its state folder: move it into the repository's rules, or delete it there.`);
     lines.push("", m.heading("Factory gates"), ...gates.slice(0, -1).map(({ label, result }) => m.bullet(`${label}: ${result.summary}`)), ...gateLines(gates.at(-1)!.result, m), m.bullet(measured()));
     return lines.join("\n");
+  };
+
+  // Whether `commit` replaces commits on the branch in the operator's checkout, or an error saying why it may not. An
+  // agent that rebased has replaced its own, and only those the factory put there last are the factory's to replace.
+  const replaces = (commit: string): boolean => {
+    const there = gitIn(checkout, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`);
+    const folder = folderHolding(checkout, clone, base, branch);
+    if (folder) throw new Error(`${branch} is checked out in ${folder}, and git replaces no branch that is: switch to another branch there, then send the story back`);
+    if (!there || reads(clone, "merge-base", "--is-ancestor", there, commit)) return false;
+    if (there === readReport(repository, key)?.head) return true;
+    throw new Error(`${branch} in your checkout holds commits that are not the factory's, and it would replace them: merge the branch yourself, or delete it there and send the story back`);
   };
 
   if (!(await source.claim(key))) {
@@ -364,12 +426,11 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
     // A story taken through its epic's label gets its own, which the queries for stories in review read.
     if (!pinned && !picked.labels.includes("afk")) await source.addLabel(key, "afk");
     if (feedback === "") throw new Error("it came back from review without a comment: say in a comment what to change, then send it back");
+    // Asked before anything is built too, since a build that has nowhere to go is lost.
+    replaces(branch);
     const { brief, review, offered } = await build();
-    // A local branch in the operator's checkout, for them to review and merge. An agent that rebased has replaced its
-    // commits, and only those the factory put there last are the factory's to replace.
-    const there = gitIn(checkout, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`);
-    const replaces = there !== "" && there === readReport(repository, key)?.head;
-    gitIn(checkout, "fetch", "--quiet", ...(replaces ? ["--force"] : []), clone, `${offered}:refs/heads/${branch}`);
+    // A local branch in the operator's checkout, for them to review and merge.
+    gitIn(checkout, "fetch", "--quiet", ...(replaces(offered) ? ["--force"] : []), clone, `${offered}:refs/heads/${branch}`);
     const sensitive = sensitiveFiles(clone, offered, settings);
     if (sensitive.length > 0) console.log(`[${key}] changes files a human must read: ${sensitive.join(", ")}`);
     const findings = brief && source.findings ? await fileFindings(source.findings, picked, brief.preExisting) : [];

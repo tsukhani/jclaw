@@ -31,9 +31,10 @@ const again = (test: TestCommand, cases: Case[]): string => {
   if (!test.rerun) return test.run;
   const named = [...new Set(cases.map((c) => pick(test, c)))];
   const command = test.rerun.run.replaceAll("{tests}", () => named.join(" "));
-  // Linux takes 128 KB in one argument, and exec passes the whole command as one.
-  return Buffer.byteLength(quote(command)) > 100_000 ? test.run : command;
+  return tooLong(command) ? test.run : command;
 };
+// Linux takes 128 KB in one argument, and exec passes the whole command as one.
+const tooLong = (command: string): boolean => Buffer.byteLength(quote(command)) > 100_000;
 
 const commandsOf = ({ limits: { commandMinutes } }: Settings, exec: Exec) => {
   const run = async (command: string) => {
@@ -130,8 +131,23 @@ const commandsOf = ({ limits: { commandMinutes } }: Settings, exec: Exec) => {
     const unnamed = skipped.filter((c) => !named.has(keyOf(c)));
     return unnamed.length === 0 ? found : broke(`${may} does not name every one it reported as skipped`, unnamed);
   };
-  return { run, show, judge };
+  // `test` as it runs on both sides, when the repository can say which tests the change since `base` reaches: with those
+  // alone, or undefined for none. The base branch cannot be asked, since there is no change on it.
+  const choose = async (test: TestCommand, base: string): Promise<Chosen> => {
+    if (!test.select) return { test };
+    const { stdout, exitCode } = await exec(`FACTORY_BASE=${base} timeout -k 10 ${Math.ceil(commandMinutes * 60)} sh -c ${quote(test.select)}`);
+    const said = stdout.trim().split("\n");
+    const whole = (why: string): Chosen => ({ test, note: `, every test having run, since select ${why}` });
+    if (exitCode !== 0) return whole(`ended with exit code ${exitCode}`);
+    if (said.at(-1) === "") return whole("named none and did not say NONE");
+    if (said.at(-1) === "NONE") return {};
+    if (said.at(-1) === "ALL") return { test };
+    const run = test.rerun!.run.replaceAll("{tests}", () => said.join(" "));
+    return tooLong(run) ? whole("named more than one command line takes") : { test: { ...test, run }, note: ", of those the change reaches", narrowed: true };
+  };
+  return { run, choose, show, judge };
 };
+type Chosen = { test?: TestCommand; note?: string; narrowed?: true };
 
 type Found = { fresh: Case[]; onBaseToo: Case[]; flakes: Case[]; deleted: Case[]; skipped: Case[]; passed: number };
 
@@ -151,13 +167,14 @@ const compare = (branch: Shown, base: Shown | undefined): Found => {
   return found;
 };
 
-// What the test commands showed on a commit of the base branch, so that a story's next gate, after a repair or its
-// review, does not run them there again. Kept for as long as the story keeps its settings.
-const shownOnBase = new WeakMap<Settings, { commit: string; tests: (Shown | Broken)[] }>();
+// What the test commands showed on the base branch, so that a story's next gate, after a repair or its review, does not
+// run them there again. `ran` is the commit and the commands, which a change that reaches other tests alters. Kept for as
+// long as the story keeps its settings.
+const shownOnBase = new WeakMap<Settings, { ran: string; tests: (Shown | Broken)[] }>();
 
 export const gate: Gate = async (settings, exec, onBase) => {
   const { baseBranch, tests } = settings;
-  const { run, show, judge } = commandsOf(settings, exec);
+  const { run, choose, show, judge } = commandsOf(settings, exec);
   const result: GateResult = { fresh: [], onBaseToo: [], flakes: [], deleted: [], skipped: [], summary: "" };
 
   // Not the base branch's newest commit: a test it has gained since the branch was cut is not one the story deletes.
@@ -198,24 +215,33 @@ export const gate: Gate = async (settings, exec, onBase) => {
     lines.push(`check fails on ${baseBranch} too`);
   }
 
+  const chosen: { name: string; test: TestCommand; note?: string; narrowed?: true }[] = [];
+  for (const each of tests) {
+    const { test, ...how } = await choose(each, commit);
+    if (test) chosen.push({ name: each.name, test, ...how });
+    else lines.push(`${each.name}: not run, since no test reaches the change`);
+  }
+  if (chosen.length === 0) return { ...result, summary: lines.join("; ") };
+
   const showAll = async () => {
     const shown: (Shown | Broken)[] = [];
-    for (const test of tests) shown.push(await show(test));
+    for (const { test } of chosen) shown.push(await show(test));
     return shown;
   };
   const here = await showAll();
+  const ran = JSON.stringify([commit, ...chosen.map(({ test }) => [test.name, test.run])]);
   let known = shownOnBase.get(settings);
-  if (known?.commit !== commit) {
-    known = { commit, tests: await prepared(async (unprepared) => (unprepared ? tests.map(() => unprepared) : showAll())) };
+  if (known?.ran !== ran) {
+    known = { ran, tests: await prepared(async (unprepared) => (unprepared ? chosen.map(() => unprepared) : showAll())) };
     if (known.tests.every((shown) => typeof shown !== "string")) shownOnBase.set(settings, known);
   }
 
-  for (const [i, test] of tests.entries()) {
-    const { name } = test;
+  for (const [i, { name, test, note = "", narrowed }] of chosen.entries()) {
     const [branch, base] = [here[i], known.tests[i]];
     const found = typeof branch === "string" ? branch : await judge(test, branch, typeof base === "string" ? undefined : base);
     if (typeof found === "string") {
-      if (typeof base === "string") throw new Error(`${name} ${found}\nOn ${baseBranch} it ${base}`);
+      // The tests named can be the story's own alone, which the base does not have: it showing nothing excuses nothing.
+      if (typeof base === "string" && !narrowed) throw new Error(`${name} ${found}\nOn ${baseBranch} it ${base}`);
       result.fresh.push({ command: name, message: `${name} ${found}` });
       lines.push(`${name} ${found.split("\n")[0]}`);
       continue;
@@ -236,7 +262,7 @@ export const gate: Gate = async (settings, exec, onBase) => {
         ...count(found.flakes.length, "that passed when run again"),
         ...count(found.deleted.length, "no longer run"),
         ...count(found.skipped.length, "now skipped"),
-      ].join(", "),
+      ].join(", ") + note,
     );
     if (typeof base === "string") lines.push(`what this branch no longer runs is not known, since on ${baseBranch} ${name} ${base.split("\n")[0]}`);
   }

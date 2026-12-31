@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { POINT, TESTS, boxes, but, entryOf, factory, fileOf, image, jira, lastComment, lines, list, named, once, points, pollUntil, report, repository, stateOf, stopping, until, well, type Listed } from "./check-factory.ts";
+import { POINT, TESTS, boxes, but, entryOf, factory, fileOf, github, image, jira, lastComment, lines, list, named, once, points, pollUntil, report, repository, stateOf, stopping, until, well, type Listed } from "./check-factory.ts";
 import { commit, gitIn } from "./check-repo.ts";
 import type { Image, NotReady } from "./contract.ts";
 
@@ -127,7 +127,7 @@ test("a merge whose ticket could not be written is told at the next poll, and is
   await once(factory());
   const before = mainOf(aw);
   const said = ticket.comments.length;
-  jira.refuses = (what) => what === "AW-1 +afk-merged";
+  jira.refuses = (what) => what.startsWith("AW-1 comment: h3. AFK factory: merged");
   await once(factory());
   jira.refuses = () => false;
   const merge = mainOf(aw);
@@ -135,7 +135,37 @@ test("a merge whose ticket could not be written is told at the next poll, and is
   assert.deepEqual([ticket.labels, ticket.comments.length], [WAITS, said]);
   await once(factory());
   assert.deepEqual([ticket.labels, stateOf("aw-AW-1"), mainOf(aw)], [LANDED, "merged", merge]);
-  assert.ok(lastComment(ticket).startsWith(`h3. AFK factory: merged\nMerged earlier as {{${merge.slice(0, 8)}}}, in your checkout, whose main is not pushed; the factory could not say so then. `));
+  assert.ok(lastComment(ticket).startsWith(`h3. AFK factory: merged\nMerged earlier as {{${merge.slice(0, 8)}}}, in your checkout, whose main is not pushed; the factory could not finish its ticket then. `));
+});
+
+test("a merged story's labels change in one request and last, so one that the comment did not reach is still in the queue", async () => {
+  const vc = repository("vc");
+  list(vc);
+  const ticket = jira.add("VC-1", { labels });
+  await once(factory());
+  const from = jira.writes.length;
+  jira.refuses = (what) => what.startsWith("VC-1 +afk-merged");
+  const one = factory();
+  await once(one);
+  const said = ticket.comments.length;
+  // Tried again at each poll, and said once.
+  await once(one);
+  assert.equal(ticket.comments.length, said);
+  jira.refuses = () => false;
+  assert.deepEqual([ticket.labels, lastComment(ticket).split("\n")[0]], [WAITS, "h3. AFK factory: merged"]);
+  await once(factory());
+  assert.deepEqual([ticket.labels, stateOf("vc-VC-1")], [LANDED, "merged"]);
+  assert.deepEqual(jira.writes.slice(from).filter((w) => !w.includes(" comment: ")), ["VC-1 +afk-merged -afk-review"]);
+});
+
+test("a repository with its own way to merge has it in each story's comment, and the line for a tracker only where it has one", async () => {
+  github.repositories.set("example/vd", []);
+  const landing = ["git worktree add ../{branch} {branch}", 'git -C ../{branch} commit --allow-empty -m "Merge branch \'{branch}\'" -m "{message}"', "./land {branch}"];
+  list(repository("vd", { tickets: [{ source: "jira", project: "VD" }, { source: "github", repository: "example/vd" }] }, { landing }));
+  const [ticket, issue] = [jira.add("VD-1"), github.add("example/vd", 2)];
+  await once(factory());
+  assert.ok(lastComment(ticket).includes("It waits there until you land it. In your checkout, run:\n* {{git worktree add ../agent/vd-VD-1 agent/vd-VD-1}}\n* {{./land agent/vd-VD-1}}\nOr label it"), lastComment(ticket));
+  assert.ok(issue.comments.at(-1)!.includes("\n- `git -C ../agent/vd-GH-2 commit --allow-empty -m \"Merge branch 'agent/vd-GH-2'\" -m \"Closes #2\"`\n- `./land agent/vd-GH-2`\n"), issue.comments.at(-1));
 });
 
 test("a branch with a merge commit is not merged, since the rebase would leave out what only that commit changes", async () => {
@@ -175,7 +205,7 @@ test("a story that would undo a sensitive change of the base branch is not merge
       return points();
     },
   })));
-  assert.equal(lastComment(ticket).includes("Read these before you merge"), false);
+  assert.equal(lastComment(ticket).includes("Read these first"), false);
   // The rebase leaves out the first commit, which main now has, and keeps the one that takes it back.
   commit(ay.checkout, "main", { [file]: "two\n" });
   const before = mainOf(ay);

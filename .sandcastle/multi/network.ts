@@ -9,6 +9,7 @@ import { createBindMountSandboxProvider, type BindMountCreateOptions, type BindM
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { filesOnly } from "../container-files.ts";
 import { ENV_FILE, FACTORY_HOME } from "../paths.ts";
+import { BMAD_MOUNT } from "./bmad.ts";
 import type { EnsureNetwork, Repository, SandboxFor } from "./contract.ts";
 import { reasonOf } from "./folders.ts";
 
@@ -105,7 +106,7 @@ const lockGit = (clone: string, { worktreePath, mounts }: BindMountCreateOptions
 
 const CACHE = "/opt/factory-cache";
 
-export const sandboxFor: SandboxFor = ({ name, folders, settings: { limits } }, image, network) => {
+export const sandboxFor: SandboxFor = ({ name, folders, settings: { limits } }, image, network, bmad) => {
   const { uid, gid, home } = image.user;
   if (uid === 0) throw new Error(`${image.name} runs as root, which no container of ${name} may`);
   // docker() is built by createBindMountSandboxProvider, which keeps `create` on the object without typing it.
@@ -120,7 +121,7 @@ export const sandboxFor: SandboxFor = ({ name, folders, settings: { limits } }, 
     // Images made for development often have a sudo that asks for no password.
     capDrop: ["ALL"],
     runArgs: ["--security-opt", "no-new-privileges"],
-    mounts: [{ hostPath: folders.caches, sandboxPath: CACHE }],
+    mounts: [{ hostPath: folders.caches, sandboxPath: CACHE }, ...(bmad ? [{ hostPath: bmad, sandboxPath: BMAD_MOUNT, readonly: true }] : [])],
     env: {
       ...image.env,
       ...network.env,

@@ -173,10 +173,9 @@ const inReleaseRepo = (respond, body, { tracking = false } = {}) => withJenkins(
   git(dir, "init", "-q", "-b", "main", work);
   for (const [k, v] of [["user.name", "t"], ["user.email", "t@example.invalid"], ["commit.gpgsign", "false"],
     ["core.hooksPath", ".githooks"]]) git(work, "config", k, v);
-  for (const d of [".githooks", ".sandcastle", "bin", "conf", "frontend"]) mkdirSync(join(work, d));
+  for (const d of [".githooks", "bin", "conf", "frontend"]) mkdirSync(join(work, d));
   copyFileSync(join(ROOT, ".githooks", "pre-push"), join(work, ".githooks", "pre-push"));
-  for (const f of ["frontend-gate.ts", "package.json"]) copyFileSync(join(ROOT, ".sandcastle", f), join(work, ".sandcastle", f));
-  for (const f of ["policy-guard.mjs", "candidate-vouch.mjs", "release-checked.mjs"]) copyFileSync(join(ROOT, "bin", f), join(work, "bin", f));
+  for (const f of ["policy-guard.mjs", "candidate-vouch.mjs", "release-checked.mjs", "frontend-inputs.mjs"]) copyFileSync(join(ROOT, "bin", f), join(work, "bin", f));
   writeFileSync(join(work, "bin", "ok.test.mjs"), 'import { test } from "node:test";\ntest("ok", () => {});\n');
   if (tracking) writeFileSync(join(work, "bin", "select-tests.mjs"), 'console.log("NONE");\n');
   for (const f of ["jclaw.sh", "gradlew"]) {
@@ -361,20 +360,21 @@ test("without a candidate, a push outside every frontend input, though one path 
   }, { tracking: true });
 });
 
-test("a factory gate whose FRONTEND_INPUTS the hook cannot read, or that lists none, runs the frontend checks, and says so", async () => {
-  for (const gate of ["export const FRONTEND_INPUTS = [\n", "export const OTHER = [\"frontend\"];\n", "export const FRONTEND_INPUTS = [];\n"]) {
+test("a list of frontend inputs the hook cannot read, or that is empty, runs the frontend checks, and says so", async () => {
+  for (const gate of ["export const FRONTEND_INPUTS = [\n", "process.exit(2);\n", "console.log();\n"]) {
     let builds = [];
     await inReleaseRepo((req, res) => json({ builds })(req, res), async ({ commit, push, stubbed }) => {
-      commit("feat: a backend change", { "conf/routes": "GET / x\n", ".sandcastle/frontend-gate.ts": gate });
+      commit("feat: a backend change", { "conf/routes": "GET / x\n", "bin/frontend-inputs.mjs": gate });
       const release = commit("Release v1.0.1", BUMP);
       builds = [testedAs(release)];
       const pushed = await push();
       strictEqual(pushed.code, 0, pushed.lines.join("\n"));
       deepStrictEqual(pushed.lines, [
-        "[jclaw pre-push] .sandcastle/frontend-gate.ts gave no FRONTEND_INPUTS, so the frontend checks run whatever the push changed.",
+        "[jclaw pre-push] bin/frontend-inputs.mjs listed no input, so the frontend checks run whatever the push changed.",
         `[jclaw pre-push] Candidate build #1418 passed ${release} whole: skipping the backend and frontend tests.`,
         `[jclaw pre-push] /release-check recorded no pass of the fast checks on ${release} to reuse (no pass recorded).`,
         "[jclaw pre-push] Running the fast checks...",
+        "[jclaw pre-push] Running the bin/ script tests...",
         "[jclaw pre-push] Checks passed — proceeding with push.",
       ], gate);
       deepStrictEqual(stubbed(), ["jclaw.sh check"], gate);

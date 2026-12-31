@@ -59,8 +59,8 @@ export const openBlockersOf = (links: any[] | undefined, landed: (key: string) =
 
 // Stories offered for review. In a project without a Review status they stay In Progress, and the label tells them from
 // the ones being built.
-const offered = (project: string, review: boolean): string =>
-  `project = ${project} AND labels = afk AND ${review ? "status = Review" : 'status = "In Progress" AND labels = afk-review'}`;
+const offered = (project: string, review: boolean, labels = "afk"): string =>
+  `project = ${project} AND labels in (${labels}) AND ${review ? "status = Review" : 'status = "In Progress" AND labels = afk-review'}`;
 
 // Stories in review the factory may merge: labelled `afk-merge` themselves or through their epic, unless `no-afk-merge`.
 export const mergeJql = (mergeEpics: string[], project = PROJECT, review = true): string =>
@@ -68,7 +68,8 @@ export const mergeJql = (mergeEpics: string[], project = PROJECT, review = true)
   `AND ${mergeEpics.length > 0 ? `(labels = afk-merge OR "Epic Link" in (${mergeEpics.join(", ")}))` : "labels = afk-merge"} ` +
   'AND labels not in (no-afk-merge, afk-merged) ORDER BY rank';
 
-// Stories whose branch waits for the operator's review. A merged story also stays in Review until a release (JF-505),
+// Stories whose branch waits for the operator's review, one started by name without the afk label among them. A merged
+// story also stays in Review until a release (JF-505),
 // labelled afk-merged.
-export const inReviewJqlOf = (project = PROJECT, review = true): string => `${offered(project, review)} AND labels not in (afk-merged)`;
+export const inReviewJqlOf = (project = PROJECT, review = true): string => `${offered(project, review, "afk, afk-review")} AND labels not in (afk-merged)`;
 export const inReviewJql = inReviewJqlOf();

@@ -7,8 +7,8 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { classOfPath, dependents, isRuleCheck, macSelect, namesFile, outerClass, parseJdeps, readAppSources, readsOsName, readTestSources, routesOf,
-  select } from "./select-tests.mjs";
+import { asGradle, classOfPath, dependents, isRuleCheck, macSelect, namesFile, outerClass, parseJdeps, readAppSources, readsOsName, readTestSources,
+  routesOf, select } from "./select-tests.mjs";
 
 const JDEPS = `build/classes/java/test -> build/classes/java/main
    MemoryToolTest                                     -> tools.MemoryTool                                   main
@@ -162,6 +162,16 @@ test("a Markdown file selects only the tests that name its path, not every test 
 
 test("a deleted class selects nothing by itself: the compile catches what still referred to it", () => {
   strictEqual(select([{ status: "D", path: "app/utils/Gone.java" }], graph(), false).mode, "none");
+});
+
+test("as Gradle arguments, a selection also names the test classes the change deletes, which still run without it", () => {
+  const gradle = (...changes) => asGradle(select(changes, graph(), false), changes, graph().tests);
+  const rules = ["--tests ArchitectureTest", "--tests SpaBuildInputsConformanceTest"];
+  strictEqual(gradle({ status: "M", path: "docs/user-guide/memory.md" }), "NONE");
+  strictEqual(gradle({ status: "M", path: "conf/routes" }, { status: "D", path: "test/GoneTest.java" }), "ALL");
+  strictEqual(gradle({ status: "M", path: "app/memory/MemoryAutoCapture.java" }), [rules[0], "--tests MemoryToolTest", rules[1]].join("\n"));
+  strictEqual(gradle({ status: "D", path: "test/GoneTest.java" }, { status: "D", path: "test/GoneFixture.java" }, { status: "D", path: "app/memory/Gone.java" }),
+    [rules[0], "--tests GoneTest", rules[1]].join("\n"));
 });
 
 test("the rule checks are the three named classes and every conformance class", () => {

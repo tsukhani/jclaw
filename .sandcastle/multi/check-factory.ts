@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { ENV_FILE } from "../paths.ts";
 import { commit, gitIn, newRepo } from "./check-repo.ts";
 import { Github, Jira, connect, type Ticket } from "./check-tickets.ts";
+import { BMAD_MOUNT } from "./bmad.ts";
 import type { Image, ReviewPoint, Settings } from "./contract.ts";
 import { Factory, type Options, type Parts } from "./loop.ts";
 import { REPOSITORIES_FILE } from "./repos.ts";
@@ -47,7 +48,7 @@ export const TESTS = `failure=
 echo "<testsuites><testsuite name='all'><testcase classname='all' name='works'>$failure</testcase></testsuite></testsuites>" > junit.xml
 [ -z "$failure" ]
 `;
-export type Listed = { name: string; checkout: string; baseBranch?: string; afterMerge?: string };
+export type Listed = { name: string; checkout: string; baseBranch?: string; afterMerge?: string; landing?: string[] };
 // Its stories are in the Jira project of its own name.
 export const repository = (name: string, over: Partial<Settings> = {}, listed: Partial<Listed> = {}): Listed => {
   const checkout = newRepo(name);
@@ -92,7 +93,7 @@ const locked = () => ({ ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0:
 export const boxes: string[] = [];
 export const seen: Turn[] = [];
 // Sandcastle's own ways with a branch's folder: it takes one that is there as it is, and keeps one that has changes.
-export const openBox = (agent: Agent): Parts["openBox"] => async (repository, _image, _network, branch) => {
+export const openBox = (agent: Agent): Parts["openBox"] => async (repository, _image, _network, branch, bmad = "/nowhere") => {
   const { clone } = repository.folders;
   const folder = path.join(clone, ".sandcastle/worktrees", branch.replaceAll("/", "-"));
   if (!fs.existsSync(folder)) gitIn(clone, "worktree", "add", "--quiet", folder, branch);
@@ -118,11 +119,11 @@ export const openBox = (agent: Agent): Parts["openBox"] => async (repository, _i
     seen.push(said);
     const stdout = await agent(said);
     const commits = gitIn(clone, "rev-list", `${before}..${ref}`).split("\n").filter(Boolean).map((sha) => ({ sha }));
-    return { stdout, commits, resume: (message: string, options: { idleTimeoutSeconds: number; logging: { path: string } }) => turn(`${path.basename(options.logging.path, ".log").replace(`${story}-`, "")} ${story}`, message, {}, options.idleTimeoutSeconds) };
+    return { stdout, commits, completionSignal: stdout.match(/<promise>COMPLETE<\/promise>/)?.[0], resume: (message: string, options: { idleTimeoutSeconds: number; logging: { path: string } }) => turn(`${path.basename(options.logging.path, ".log").replace(`${story}-`, "")} ${story}`, message, {}, options.idleTimeoutSeconds) };
   };
   return {
     exec: (command: string) => new Promise((resolve) => {
-      execFile("/bin/sh", ["-c", command.replaceAll("/tmp/", `${temporary}/`)], { cwd: folder, env: locked() }, (error, stdout, stderr) => resolve({ stdout, stderr, exitCode: error ? Number(error.code) : 0 }));
+      execFile("/bin/sh", ["-c", command.replaceAll("/tmp/", `${temporary}/`).replaceAll(BMAD_MOUNT, bmad)], { cwd: folder, env: locked() }, (error, stdout, stderr) => resolve({ stdout, stderr, exitCode: error ? Number(error.code) : 0 }));
     }),
     run: ({ name, prompt, promptFile, promptArgs, idleTimeoutSeconds }: { name: string; prompt?: string; promptFile?: string; promptArgs?: Record<string, string>; idleTimeoutSeconds: number }) =>
       turn(name, prompt ?? fs.readFileSync(promptFile!, "utf8"), promptArgs ?? {}, idleTimeoutSeconds),
@@ -152,7 +153,7 @@ export const stopping = (agent: Agent, at: (command: string, branch: string, fol
 
 export const image: Image = { name: "stand-in", user: { uid: 1000, gid: 1000, home: "/home/agent" }, env: {} };
 export const factory = (agent: Agent = well, parts: Partial<Parts> = {}, options: Partial<Options> = {}) =>
-  new Factory({ limit: 2, pollSeconds: POLL_SECONDS, ...options }, { ensureNetwork: async ({ name }) => ({ name, env: {} }), ensureImage: async () => image, openBox: openBox(agent), ...parts });
+  new Factory({ limit: 2, pollSeconds: POLL_SECONDS, ...options }, { ensureNetwork: async ({ name }) => ({ name, env: {} }), ensureImage: async () => image, openBox: openBox(agent), version: () => "1", ...parts });
 export const once = async (one: Factory) => {
   one.poll();
   await one.settled();

@@ -441,6 +441,69 @@ test("main's tests run once for a story until its branch is rebased, and a run t
   assert.deepEqual([await mainRuns(red, settings), await mainRuns(red, settings)], [1, 1]);
 });
 
+// `asked` is what `select` prints, and FACTORY_BASE is on the line that says it ran.
+const choosing = (asked: string, exitCode = 0) => ({ select: `echo "base $FACTORY_BASE" >> ../asked\nprintf '${asked}'\nexit ${exitCode}` });
+const chosen = (extra: Partial<TestCommand> = {}): TestCommand => ({ ...command("tests"), select: "sh select.sh", ...extra });
+
+test("a test command with a select runs the tests it names for the branch, the same ones on both sides", async () => {
+  const s = story({ run: "exit 9", again: picks("a", "b failed", "gone") }, { run: "exit 9", again: picks("a", "b failed", "new") });
+  s.add("branch", choosing("a\nb\ngone\nnew\n"));
+  const result = await s.judge(settingsOf([chosen()]));
+  assert.deepEqual(seen(result), { ...nothing, onBaseToo: ["b"], deleted: ["gone"] });
+  assert.equal(result.summary, "check passed; tests: 2 passed, no new failures, 1 that main has too, 1 no longer run, of those the change reaches");
+  assert.deepEqual(s.ran().slice(2, 8), ["branch select", "base c0", "branch tests-again a b gone new", "branch tests-again b", "main setup", "main tests-again a b gone new"]);
+});
+
+test("a select that says NONE runs nothing on either side, and the other test commands are judged as before", async () => {
+  const s = story({ run: reports("a") }, { run: reports("a failed") });
+  s.add("branch", { ...choosing("NONE\n"), more: writes(xmlOf("m"), 0, "more") });
+  s.add("main", { more: writes(xmlOf("m"), 0, "more") });
+  const result = await s.judge(settingsOf([chosen(), command("more")]));
+  assert.deepEqual(seen(result), nothing);
+  assert.equal(result.summary, "check passed; tests: not run, since no test reaches the change; more: 1 passed, no new failures");
+  assert.equal(s.ran().some((line) => /tests/.test(line)), false);
+});
+
+test("a select that says ALL runs every test, and so does one that fails or says nothing, which the summary names", async () => {
+  const ran = async (asked: string, exitCode = 0) => {
+    const s = story({ run: reports("a") }, { run: reports("a") });
+    s.add("branch", choosing(asked, exitCode));
+    const { summary } = await s.judge(settingsOf([chosen()]));
+    assert.deepEqual(s.ran().filter((line) => /tests/.test(line)), ["branch tests", "main tests"]);
+    return summary;
+  };
+  const whole = "check passed; tests: 1 passed, no new failures";
+  assert.equal(await ran("ALL\n"), whole);
+  // As when the build that precedes it has its say on the same stream.
+  assert.equal(await ran("BUILD SUCCESSFUL\nALL\n"), whole);
+  assert.equal(await ran("a\n", 2), `${whole}, every test having run, since select ended with exit code 2`);
+  assert.equal(await ran("\n"), `${whole}, every test having run, since select named none and did not say NONE`);
+});
+
+test("a story whose own new test breaks the run is sent back to repair it, though main, which has no such test, shows nothing either", async () => {
+  const dies = "echo it died; exit 1";
+  const judged = (run: string) => {
+    const s = story({ run: reports("a"), again: "echo no such test; exit 4" }, { run, again: dies });
+    s.add("branch", choosing("new\n"));
+    return s.judge(settingsOf([chosen()]));
+  };
+  const result = await judged(reports("a"));
+  assert.deepEqual([seen(result).fresh, result.summary], [["tests"], "check passed; tests wrote no report at tests/*.xml and ended with exit code 1"]);
+  assert.match(result.fresh[0].message, /\nit died$/);
+});
+
+test("main's tests run again when the branch comes to reach others, and not while it reaches the same ones", async () => {
+  const settings = settingsOf([chosen()]);
+  const s = story({ again: picks("a", "b") }, { again: picks("a", "b") });
+  const onMain = async (asked: string) => {
+    s.add("branch", choosing(asked));
+    const result = await s.judge(settings);
+    assert.deepEqual(seen(result), nothing);
+    return s.ran().filter((line) => line.startsWith("main tests"));
+  };
+  assert.deepEqual([await onMain("a"), await onMain("a"), await onMain("a\nb")], [["main tests-again a"], [], ["main tests-again a b"]]);
+});
+
 const wiki = { code: (t: string) => `{{${t}}}`, heading: (t: string) => t, bullet: (t: string) => `* ${t}`, met: "", unmet: "" };
 test("the ticket comment names what did not count and every test the story deletes or skips", async () => {
   const main = { check: "exit 1", run: reports("a", "old failed", "gone", "held", "slow") };
