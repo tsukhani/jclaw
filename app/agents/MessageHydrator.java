@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import static utils.GsonHolder.GSON;
 
@@ -152,13 +153,7 @@ public final class MessageHydrator {
         var access = MediaAccess.ALL.withFilesOpenable(turnAccess.filesOpenable());
         var history = ConversationService.loadRecentMessages(conversation);
         var untaken = BackgroundCompletion.untaken(conversation.id);
-        // A cut at a tool round leaves the floor's history opening on an assistant row (JF-236), behind any notice the
-        // compaction moved onto the floor and no turn has read yet (JF-732) and any result the window cut from its call,
-        // which are left out below.
-        var opening = history.stream()
-                .filter(m -> !untaken.contains(m.id) && !MessageRole.TOOL.value.equals(m.role)).findFirst();
-        if (conversation.compactionSince != null && opening.isPresent()
-                && !MessageRole.USER.value.equals(opening.orElseThrow().role)) {
+        if (conversation.compactionSince != null && opensOnNoUser(history, untaken)) {
             messages.add(ChatMessage.user(SessionCompactor.LEADING_USER_NOTE));
         }
         int cutOffResults = 0;
@@ -203,6 +198,17 @@ public final class MessageHydrator {
         if (cutOffResults > 0) CUT_OFF_RESULTS.put(messages.getFirst(), cutOffResults);
 
         return new Hydration(messages, audioBearers, imageBearers, videoBearers, CutOffSteps.note(history));
+    }
+
+    /**
+     * Whether the first row the model gets is not the user's. A cut at a tool round leaves the floor's history opening
+     * on an assistant row (JF-236), behind any notice the compaction moved onto the floor and no turn has read yet
+     * (JF-732) and any result the window cut from its call, both of which the model does not get.
+     */
+    private static boolean opensOnNoUser(List<Message> history, Set<Long> untaken) {
+        return history.stream()
+                .filter(m -> !untaken.contains(m.id) && !MessageRole.TOOL.value.equals(m.role))
+                .findFirst().filter(m -> !MessageRole.USER.value.equals(m.role)).isPresent();
     }
 
     private static boolean insideToolRound(ChatMessage last) {
