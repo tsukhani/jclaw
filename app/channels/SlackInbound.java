@@ -49,6 +49,12 @@ public final class SlackInbound {
      * main-agent flag is resolved in its own tx to avoid touching the lazy association.
      */
     public static void dispatchEvent(SlackBinding binding, JsonObject eventCallbackPayload) {
+        // Parsed ahead of the dedup: an app_mention copy carries its message's channel and ts, so claiming the key for an
+        // event JClaw ignores would drop the message that follows it (JF-1812).
+        var message = SlackChannel.parseEvent(eventCallbackPayload, binding.botUserId);
+        if (message == null) {
+            return; // non-message event, subtype, or the bot's own message
+        }
         // JCLAW-357: drop redelivered events (Slack retries when it doesn't get a fast
         // ack) so the agent processes each message exactly once — across either transport.
         var dedupKey = dedupKey(binding.id, eventCallbackPayload);
@@ -56,10 +62,6 @@ public final class SlackInbound {
             EventLogger.info(CATEGORY_CHANNEL, null, CHANNEL_SLACK,
                     "Duplicate Slack event %s dropped".formatted(dedupKey));
             return;
-        }
-        var message = SlackChannel.parseEvent(eventCallbackPayload, binding.botUserId);
-        if (message == null) {
-            return; // non-message event, subtype, or the bot's own message
         }
         var bindingId = binding.id;
         var agentIsMain = Boolean.TRUE.equals(Tx.run(() -> {

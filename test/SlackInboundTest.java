@@ -73,11 +73,25 @@ class SlackInboundTest extends UnitTest {
     }
 
     @Test
-    void theAppMentionCopyOfAMessageIsADuplicateForItsBinding() {
+    void anAppMentionCopyThatArrivesFirstDoesNotCostItsMessageTheTurn() {
+        var text = "<@" + MENTIONED_BOT + "> is the pool open?";
+
+        assertEquals(List.of(), slackLines(mentioned, envelope("app_mention", "Ev1", text)));
+        assertEquals(List.of("Message received from " + MEMBER + " in " + channel),
+                slackLines(mentioned, envelope("message", "Ev2", text)));
+
+        AwaitFixture.await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertTrue(
+                mentionedSlack.texts().contains(HeldModel.REPLY),
+                () -> "the mentioned bot never answered: " + mentionedSlack.texts()));
+        awaitTurnEnd(mentioned);
+        assertEquals(1, model.calls.get(), "one message ran one turn");
+    }
+
+    @Test
+    void anAppMentionCopyThatArrivesAfterItsMessageIsIgnored() {
         slackLines(bystander, envelope("message", "Ev1", "is the pool open?"));
 
-        assertEquals(List.of(duplicate(bystander, channel + ":" + ts)),
-                slackLines(bystander, envelope("app_mention", "Ev2", "is the pool open?")));
+        assertEquals(List.of(), slackLines(bystander, envelope("app_mention", "Ev2", "is the pool open?")));
     }
 
     @Test
