@@ -1006,8 +1006,11 @@ public class JpaMemoryStore implements MemoryStore {
      */
     @Override
     public EmbedOutcome embedStored(String id) {
-        if (!vectorEnabled) return EmbedOutcome.VECTOR_DISABLED;
         long pk = Long.parseLong(id);
+        if (!vectorEnabled) {
+            if (MemoryReembedService.expectsVectorsOtherThan("")) recordGap(pk, MemoryEmbeddingGap.DUE);
+            return EmbedOutcome.VECTOR_DISABLED;
+        }
         MemoryEmbeddingGap before = null;
         EmbedOutcome outcome;
         try {
@@ -1024,7 +1027,9 @@ public class JpaMemoryStore implements MemoryStore {
             EventLogger.warn(EVENT_CATEGORY_MEMORY, "Memory %d was not embedded: %s".formatted(pk, e.getMessage()));
             outcome = EmbedOutcome.FAILED;
         }
-        var gap = outcome.leavesRowDue() ? MemoryEmbeddingGap.DUE : null;
+        // The vector is no use to the model the others came from, should the operator go back to it.
+        boolean due = outcome.leavesRowDue() || MemoryReembedService.expectsVectorsOtherThan(vectorModel);
+        var gap = due ? MemoryEmbeddingGap.DUE : null;
         // A memory embedded at the first attempt, which is nearly every one, costs no write here.
         if (gap != before) recordGap(pk, gap);
         return outcome;
@@ -1041,6 +1046,7 @@ public class JpaMemoryStore implements MemoryStore {
     private static void recordGap(long id, @Nullable MemoryEmbeddingGap gap) {
         try {
             Tx.run(() -> Memory.setEmbeddingGap(id, gap));
+            if (gap != null) MemoryReembedService.memoriesAreDue();
         } catch (RuntimeException e) {
             EventLogger.warn(EVENT_CATEGORY_MEMORY,
                     "Could not record whether memory %d needs its vector: %s".formatted(id, e.getMessage()));

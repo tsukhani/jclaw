@@ -12,7 +12,6 @@ import memory.MemoryAutoCapture;
 import memory.MemoryCategory;
 import memory.MemoryForgetLog;
 import memory.MemoryProvenance;
-import memory.MemoryReembedService;
 import memory.MemorySafety;
 import memory.MemorySimilarity;
 import memory.MemoryStoreFactory;
@@ -372,7 +371,7 @@ public class MemoryTool implements ToolRegistry.Tool {
         var store = MemoryStoreFactory.get();
         var storedId = Tx.run(() -> store.storeDeferred(agentId, text, category, importance, retrievalKey,
                 provenance));
-        if (store.embedStored(storedId).leavesRowDue()) MemoryReembedService.memoriesAreDue();
+        store.embedStored(storedId);
         EventLogger.info(EVENT_CATEGORY, agent.name, null,
                 "Memory stored on %s request: \"%s\"".formatted(requester(provenance), snippet(text)));
         return "Remembered [%s]: %s".formatted(category, text);

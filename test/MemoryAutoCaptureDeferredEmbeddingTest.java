@@ -4,6 +4,8 @@ import memory.MemoryReembedService;
 import memory.MemoryStoreFactory;
 import memory.MemoryVectorSettings;
 import models.Agent;
+import models.Memory;
+import models.MemoryEmbeddingGap;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -50,10 +52,10 @@ class MemoryAutoCaptureDeferredEmbeddingTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
         JpaMemoryStore.setEmbedderForTest(EMBEDDINGS::get);
-        // Vector-enabled Lucene-dialect store (not process-global config) so capture()
+        // Vector-enabled Lucene-dialect store (the switch itself stays off) so capture()
         // exercises the deferred embedding path end to end.
-        MemoryStoreFactory.setForTest(new JpaMemoryStore(true, false));
         ConfigService.set(MemoryVectorSettings.KEY_MODEL, "jf78-embedder");
+        MemoryStoreFactory.setForTest(new JpaMemoryStore(true, false));
         ConfigService.set(MARKER, "jf78-embedder");
     }
 
@@ -128,10 +130,11 @@ class MemoryAutoCaptureDeferredEmbeddingTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aCaptureWithVectorMemoryOffWarnsOfNothingAndStaysUpToDate() {
+    void aCaptureWithVectorMemoryOffWarnsOfNothingAndLeavesItsMemoriesDue() {
         MemoryStoreFactory.setForTest(new JpaMemoryStore(false, false));
 
         assertEquals(List.of(), embeddingWarnings("cap-off"));
-        assertTrue(MemoryReembedService.upToDate());
+        assertFalse(MemoryReembedService.upToDate());
+        assertEquals(2, Memory.countEmbeddingGap(MemoryEmbeddingGap.DUE));
     }
 }

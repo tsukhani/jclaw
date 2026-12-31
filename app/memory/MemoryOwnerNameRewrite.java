@@ -1,6 +1,5 @@
 package memory;
 
-import memory.MemoryStore.EmbedOutcome;
 import models.Agent;
 import models.Memory;
 import models.MemoryAuthorType;
@@ -71,8 +70,7 @@ public final class MemoryOwnerNameRewrite {
         }
         // A text change replaces the index document without its vector; the embedding call runs outside any Tx.
         var store = MemoryStoreFactory.get();
-        var outcomes = changed.stream().map(id -> store.embedStored(String.valueOf(id))).toList();
-        if (outcomes.stream().anyMatch(EmbedOutcome::leavesRowDue)) MemoryReembedService.memoriesAreDue();
+        changed.forEach(id -> store.embedStored(String.valueOf(id)));
         if (!changed.isEmpty() || removed[0] > 0) {
             EventLogger.info(EVENT_CATEGORY, agent.name, null,
                     "Wrote the owner's name, %s, in place of \"the user\" in %d memories, and removed %d that only stated the name"

@@ -290,9 +290,23 @@ public final class MemoryReembedService {
      * nothing itself: the failure it follows is most often an outage, still going on.
      */
     public static synchronized void memoriesAreDue() {
-        var model = MemoryVectorSettings.model();
-        // Any other marker already asks for as much as this would, or more.
-        if (!model.isBlank() && upToDate()) ConfigService.set(MARKER, SOME_DUE + model);
+        var marker = ConfigService.get(MARKER, "");
+        // The other two markers already ask for as much as this would, or more.
+        if (!marker.isBlank() && marker.equals(markedModel())) ConfigService.set(MARKER, SOME_DUE + marker);
+    }
+
+    /**
+     * Whether the stored memories have their vectors from a model other than {@code model}, blank for none. A memory
+     * saved then is due for the model they came from, which the operator may go back to (JF-1798).
+     */
+    static boolean expectsVectorsOtherThan(String model) {
+        var marked = markedModel();
+        return !marked.isBlank() && !marked.equals(model);
+    }
+
+    /** The model the marker names, whatever the marker says about its vectors, or blank when there is no marker. */
+    private static String markedModel() {
+        return ConfigService.get(MARKER, "").replaceFirst("^(" + INCOMPLETE + "|" + SOME_DUE + ")", "");
     }
 
     /**
@@ -306,11 +320,8 @@ public final class MemoryReembedService {
      */
     public static synchronized void invalidateBackfillMarker() {
         lostMeanwhile = true;
-        // A marker that names another model, or none, already asks for more than this would.
-        if (upToDate() || nextPass() == Pass.FILL_DUE) {
-            var model = MemoryVectorSettings.model();
-            if (!model.isBlank()) ConfigService.set(MARKER, INCOMPLETE + model);
-        }
+        var model = markedModel();
+        if (!model.isBlank()) ConfigService.set(MARKER, INCOMPLETE + model);
     }
 
     /**

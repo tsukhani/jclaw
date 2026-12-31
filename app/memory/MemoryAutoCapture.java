@@ -754,7 +754,6 @@ public final class MemoryAutoCapture {
                 EventLogger.warn(EVENT_CATEGORY, agentName, null,
                         "Auto-capture stored %d memory(ies) but embedded only %d"
                                 .formatted(storedIds.size(), Collections.frequency(outcomes, EmbedOutcome.EMBEDDED)));
-                MemoryReembedService.memoriesAreDue();
             }
             return logged(agentName, new CaptureResult(storedIds.size(),
                     ranked.size() - storedIds.size(), null));

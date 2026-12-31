@@ -461,6 +461,109 @@ class MemoryReembedServiceTest extends UnitTest {
         assertEquals(Set.of(TEA, BIKE), withAVector());
     }
 
+    // ─── JF-1798: memories saved while the model that embedded the others is not in use ───
+
+    /** Applies the two settings as Settings does, which gives JClaw a new store. */
+    private static void pick(boolean on, String model) {
+        ConfigService.set(MemoryVectorSettings.KEY_ENABLED, String.valueOf(on));
+        ConfigService.set(MemoryVectorSettings.KEY_MODEL, model);
+        MemoryStoreFactory.setForTest(new JpaMemoryStore(MemoryVectorSettings.enabled(), false));
+    }
+
+    /** Saves BIKE under these settings, goes back to the first ones, and checks that only BIKE is then embedded. */
+    private void bikeSavedUnder(boolean on, String model) {
+        seed(TEA);
+        pick(on, model);
+        remember(BIKE);
+        pick(true, MODEL);
+        tried.clear();
+
+        assertFalse(MemoryReembedService.upToDate(), "a memory without this model's vector is due");
+        var status = pass(MemoryReembedService::resume);
+
+        assertEquals(List.of(BIKE), tried);
+        assertTrue(status.upToDate());
+        assertEquals(Set.of(TEA, BIKE), withAVector());
+    }
+
+    @Test
+    void aMemorySavedWhileVectorMemoryIsOffIsEmbeddedOnceItIsOnAgain() {
+        bikeSavedUnder(false, MODEL);
+    }
+
+    @Test
+    void aMemorySavedWhileNoModelIsPickedIsEmbeddedOnceTheModelIsBack() {
+        bikeSavedUnder(true, "");
+    }
+
+    @Test
+    void aMemoryEmbeddedByAnotherModelIsEmbeddedAgainOnceTheModelIsBack() {
+        bikeSavedUnder(true, "another-model");
+    }
+
+    @Test
+    void aMemoryAnotherModelCouldNotEmbedIsEmbeddedOnceTheModelIsBack() {
+        onTry = _ -> {
+            if (MODEL.equals(MemoryVectorSettings.model())) failing.clear();
+            else failing.add(BIKE);
+        };
+
+        bikeSavedUnder(true, "another-model");
+    }
+
+    @Test
+    void aMemorySavedDuringALoadTestIsEmbeddedAfterIt() {
+        seed(TEA);
+        MemoryVectorSettings.setTransientOverride(false);
+        try {
+            MemoryStoreFactory.setForTest(new JpaMemoryStore(MemoryVectorSettings.enabled(), false));
+            remember(BIKE);
+        } finally {
+            MemoryVectorSettings.setTransientOverride(null);
+        }
+        pick(true, MODEL);
+
+        assertTrue(pass(MemoryReembedService::resume).upToDate());
+        assertEquals(List.of(BIKE), tried);
+    }
+
+    @Test
+    void anIndexRebuiltWhileAnotherModelIsPickedMakesTheFirstModelTryEveryMemory() {
+        seed(TEA, BIKE);
+        pick(true, "another-model");
+        MemoryReembedService.invalidateBackfillMarker();
+        pick(true, MODEL);
+
+        assertFalse(MemoryReembedService.upToDate());
+        assertTrue(pass(MemoryReembedService::resume).upToDate());
+        assertEquals(List.of(TEA, BIKE), tried);
+    }
+
+    @Test
+    void keepingTheOtherModelEmbedsEveryMemoryWithIt() {
+        seed(TEA);
+        pick(true, "another-model");
+        remember(BIKE);
+        tried.clear();
+
+        var status = pass(MemoryReembedService::resume);
+
+        assertEquals(List.of(TEA, BIKE), tried);
+        assertTrue(status.upToDate());
+        assertEquals(0L, Tx.run(() -> Memory.countEmbeddingGap(MemoryEmbeddingGap.DUE)));
+    }
+
+    @Test
+    void anInstallThatNeverPickedAModelMarksNothing() {
+        ConfigService.delete(MARKER);
+        pick(false, "");
+
+        remember(TEA);
+
+        assertNull(ConfigService.get(MARKER));
+        assertEquals(0L, Tx.run(() -> Memory.countEmbeddingGap(MemoryEmbeddingGap.DUE)));
+    }
+
     // ─── The memory tool ───
 
     @Test

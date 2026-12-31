@@ -1,6 +1,7 @@
 package memory;
 
 import llm.LlmTypes.ChatMessage;
+import memory.MemoryStore.EmbedOutcome;
 import models.Agent;
 import models.Memory;
 import models.MemoryAuthorType;
@@ -133,11 +134,7 @@ public final class MemoryKeyBackfillService {
             });
             // The key is only in the index once the row is re-embedded; without this the
             // column is set and retrieval behaves exactly as it did before.
-            switch (store.embedStored(String.valueOf(row.id()))) {
-                case EMBEDDED -> keyed.incrementAndGet();
-                case NO_VECTOR, FAILED -> MemoryReembedService.memoriesAreDue();
-                case VECTOR_DISABLED, MISSING_ROW -> { /* no key reached an index, and none is due */ }
-            }
+            if (store.embedStored(String.valueOf(row.id())) == EmbedOutcome.EMBEDDED) keyed.incrementAndGet();
         }
     }
 

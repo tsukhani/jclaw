@@ -98,10 +98,7 @@ public interface MemoryStore {
         /** The row could not be read, or its vector could not be saved. */
         FAILED;
 
-        /**
-         * Whether the row stays without a current vector. The caller passes that on to
-         * {@link MemoryReembedService#memoriesAreDue}, or nothing embeds the row again.
-         */
+        /** Whether the attempt failed, so the next start tries the row again. */
         public boolean leavesRowDue() {
             return this == NO_VECTOR || this == FAILED;
         }
@@ -111,7 +108,8 @@ public interface MemoryStore {
      * JCLAW-807-follow-up: generate and persist the embedding for a row previously
      * written by {@link #storeDeferred}, with the embedding HTTP call held outside
      * any DB transaction. A failure is returned, never thrown, so one row's cannot end
-     * its caller's loop over the rest (JCLAW-1015), and recorded on the row (JF-1793).
+     * its caller's loop over the rest (JCLAW-1015), and recorded on the row (JF-1793),
+     * which the next start then tries again.
      */
     default EmbedOutcome embedStored(String id) {
         return EmbedOutcome.VECTOR_DISABLED;
