@@ -1518,7 +1518,10 @@ function exportConversation() {
     >
       Chat with {{ selectedAgent?.name ?? 'your agent' }}
     </h1>
-    <ChatShell :empty="isEmptyChat">
+    <ChatShell
+      :empty="isEmptyChat"
+      :opening="linkedConvoId !== null && !outlineShown"
+    >
       <template #header>
         <!--
           Chat header — Unsloth-style: compact agent selector on the left,

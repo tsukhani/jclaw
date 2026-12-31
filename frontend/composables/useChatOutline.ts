@@ -145,6 +145,8 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   let newest = 0
   /** The server's tag for the outline held, so a read of one unchanged is answered without its rows. */
   let tag: string | null = null
+  /** The last read said the outline shows, which asks the server for topic headings (JF-691). */
+  let askedShown = false
   let highlightTimer: ReturnType<typeof setTimeout> | undefined
   let jumps = 0
 
@@ -153,11 +155,12 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     const id = conversationId.value
     const request = loads.begin()
     if (id == null) return
+    askedShown = shown.value
     let answer = null as { status: number, tag: string | null } | null
     try {
       const data = await $fetch<ConversationOutline>(`/api/conversations/${id}/outline`, {
-        // A shown outline asks for topic headings (JF-691): the server summarizes only what a chat shows.
-        query: shown.value ? { shown: true } : undefined,
+        // The server summarizes only what a chat shows.
+        query: askedShown ? { shown: true } : undefined,
         headers: tag != null && outline.value != null ? { 'If-None-Match': tag } : undefined,
         onResponse: ({ response }) => {
           answer = { status: response.status, tag: response.headers.get('etag') }
@@ -208,15 +211,15 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     if (remembered.value || id == null) shell.setAvailable('outline', remembered.value, SOURCE)
   }, { immediate: true })
 
+  // A transcript measured tall docks it at once, with its rows: docked once its read answered, it pushed the page.
   watch([available, loaded], ([on, isLoaded]) => {
-    if (!isLoaded && !remembered.value) return
+    if (!on && !isLoaded && !remembered.value) return
     const id = conversationId.value
     if (on && id != null && !remembered.value) {
       remembered.value = true
       rememberShown(id)
-      // Its first load did not say it shows, so the server has not been asked for headings yet.
-      void load()
     }
+    if (on && isLoaded && !askedShown) void load()
     shell.setAvailable('outline', on, SOURCE)
   })
 

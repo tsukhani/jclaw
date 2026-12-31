@@ -13,7 +13,9 @@ import { CHAT_SHELL, NO_ROOM_REASON, OVERLAY_ONLY_BELOW, provideChatShell, type 
 const props = withDefaults(defineProps<{
   /** No conversation is open: the overlay host takes no space, so the page's own spacers center its empty state. */
   empty?: boolean
-}>(), { empty: false })
+  /** The chat a link names is still loading, so whether an outline docks beside it is not known yet. */
+  opening?: boolean
+}>(), { empty: false, opening: false })
 
 defineSlots<{
   header?: () => unknown
@@ -119,6 +121,7 @@ const FADE_IN = 'motion-safe:transition-opacity motion-safe:duration-150'
       ref="root"
       data-testid="chat-shell"
       class="@container/chat absolute inset-0 flex"
+      :class="{ 'chat-opening': opening }"
     >
       <nav
         v-if="outline.mode === 'docked'"
@@ -210,6 +213,14 @@ const FADE_IN = 'motion-safe:transition-opacity motion-safe:duration-150'
           <slot name="outlineSlim" />
         </div>
       </nav>
+      <div
+        v-else-if="shell.outlineReserved.value"
+        data-testid="chat-outline-reserved"
+        aria-hidden="true"
+        class="w-64 shrink-0 bg-surface border-r border-neutral-300 dark:border-neutral-700"
+      >
+        <div :class="HEADER_ROW" />
+      </div>
 
       <!-- min-w-0: a flex item's minimum is otherwise its widest unbreakable child, which widened the column past main on a phone. -->
       <div class="flex-1 min-w-0 min-h-0 flex flex-col">
@@ -408,3 +419,17 @@ const FADE_IN = 'motion-safe:transition-opacity motion-safe:duration-150'
     </div>
   </TooltipProvider>
 </template>
+
+<style scoped>
+/* Painted before its messages, the header and the composer moved 256 px as the outline docked. Opacity keeps the
+   composer's focus, and the animation's end shows the page however slowly the messages answer. */
+.chat-opening {
+  animation: chat-opening 400ms step-end;
+}
+
+@keyframes chat-opening {
+  from {
+    opacity: 0;
+  }
+}
+</style>

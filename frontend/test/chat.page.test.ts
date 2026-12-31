@@ -1931,6 +1931,36 @@ describe('Chat page — a chat opened by its link', () => {
     }
   })
 
+  const shellClasses = (component: Awaited<ReturnType<typeof open>>) => component.find('[data-testid="chat-shell"]').classes()
+
+  it('holds a chat new to this browser out of sight until its messages are laid out, so its outline can dock with them', async () => {
+    const link = setupLinkedChat()
+    const component = await open()
+    await flushPromises()
+    expect(shellClasses(component)).toContain('chat-opening')
+
+    link.release()
+    await vi.waitFor(() => expect(component.text()).toContain('a message from Telegram'))
+    expect(shellClasses(component)).not.toContain('chat-opening')
+  })
+
+  it('never hides a chat whose outline this browser showed before, which docks from the first paint', async () => {
+    localStorage.setItem(OUTLINE_SHOWN_KEY, JSON.stringify([971]))
+    try {
+      const link = setupLinkedChat()
+      const component = await open()
+      await flushPromises()
+      expect(shellClasses(component)).not.toContain('chat-opening')
+
+      link.release()
+      await vi.waitFor(() => expect(component.text()).toContain('a message from Telegram'))
+      expect(shellClasses(component)).not.toContain('chat-opening')
+    }
+    finally {
+      localStorage.removeItem(OUTLINE_SHOWN_KEY)
+    }
+  })
+
   it('shows the start screen once the linked chat turns out not to exist', async () => {
     const link = setupLinkedChat()
     const component = await open()
@@ -1939,6 +1969,7 @@ describe('Chat page — a chat opened by its link', () => {
 
     link.refuse()
     await vi.waitFor(() => expect(component.text()).toContain(HERO))
+    expect(shellClasses(component)).not.toContain('chat-opening')
   })
 
   it('shows the start screen when the list of chats cannot be read, since the link then never opens', async () => {

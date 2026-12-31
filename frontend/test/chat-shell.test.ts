@@ -63,17 +63,17 @@ afterEach(() => {
 
 /**
  * Mounts the frame as chat.vue does: the page provides the shell, the toggles sit in the header. Its load window
- * closes after 0 ms, so reports of one tick are one load and {@link settled} ends it. Given `outline`, the outline's
- * slots hold the page's own outline and slim column showing it. Vue Test Utils stubs `<Transition>` unless
- * `realTransition` asks for the one the browser runs.
+ * closes after 0 ms unless `settleMs` says otherwise, so reports of one tick are one load and {@link settled} ends it.
+ * Given `outline`, the outline's slots hold the page's own outline and slim column showing it. Vue Test Utils stubs
+ * `<Transition>` unless `realTransition` asks for the one the browser runs.
  */
-async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFrame) => void, empty?: boolean, checklist?: Ref<ChecklistProgress | null>, railTip?: boolean, outline?: ConversationOutline, realTransition?: boolean } = {}) {
+async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFrame) => void, empty?: boolean, checklist?: Ref<ChecklistProgress | null>, railTip?: boolean, outline?: ConversationOutline, realTransition?: boolean, settleMs?: number } = {}) {
   let shell!: ChatShellFrame
   const empty = ref(options.empty ?? false)
   const checklist = options.checklist ?? ref(null)
   const Page = defineComponent({
     setup() {
-      shell = provideChatShell(createChatShell({ settleMs: 0 }))
+      shell = provideChatShell(createChatShell({ settleMs: options.settleMs ?? 0 }))
       return () => h(ChatShell, { empty: empty.value }, {
         header: () => h('div', { 'data-testid': 'header' }, [
           h(ChatShellToggle, { panel: 'outline' }),
@@ -209,6 +209,46 @@ describe('createChatShell: the load order', () => {
     await nextTick()
 
     expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+  })
+
+  it('reserves the held outline\'s place until the rail\'s word is in, whichever way that goes', async () => {
+    const none = shellAt(784)
+    expect(none.outlineReserved.value).toBe(false)
+    none.setAvailable('outline', true)
+    await nextTick()
+    expect(none.outlineReserved.value).toBe(true)
+    none.setAvailable('rail', false)
+    await nextTick()
+    expect(none.outlineReserved.value).toBe(false)
+    expect(none.outline.value.mode).toBe('docked')
+
+    const some = shellAt(784)
+    some.setAvailable('outline', true)
+    await nextTick()
+    expect(some.outlineReserved.value).toBe(true)
+    some.setAvailable('rail', true)
+    await nextTick()
+    expect(some.outlineReserved.value).toBe(false)
+    expect(some.placement.value).toEqual({ outline: 'none', rail: 'docked' })
+  })
+
+  it('reserves no place for an outline that docks at once, that the page has no room for, or while no chat is open', async () => {
+    const wide = shellAt(1200)
+    wide.setAvailable('outline', true)
+    await nextTick()
+    expect(wide.outline.value.mode).toBe('docked')
+    expect(wide.outlineReserved.value).toBe(false)
+
+    const narrow = shellAt(735)
+    narrow.setAvailable('outline', true)
+    await nextTick()
+    expect(narrow.outlineReserved.value).toBe(false)
+
+    const closed = shellAt(784)
+    closed.empty.value = true
+    closed.setAvailable('outline', true)
+    await nextTick()
+    expect(closed.outlineReserved.value).toBe(false)
   })
 
   it('docks the held outline when the load window closes with no word from the rail, and not a moment before', async () => {
@@ -596,6 +636,20 @@ describe('ChatShell', () => {
     expect(host.contains(wrapper.find('[data-testid="chat-dock"]').element)).toBe(false)
     expect(host.contains(wrapper.find('[data-testid="composer"]').element)).toBe(false)
     expect(host.contains(wrapper.find('[data-testid="transcript"]').element)).toBe(true)
+  })
+
+  it('keeps an empty column as wide as the outline while it is held, then docks the outline there', async () => {
+    const { wrapper, shell } = await mountFrame({ size: { width: 784 }, settleMs: ARRIVAL_SETTLE_MS, report: s => s.setAvailable('outline', true) })
+    const column = wrapper.find('[data-testid="chat-outline-reserved"]')
+    expect(column.classes()).toContain('w-64')
+    expect(column.attributes('aria-hidden')).toBe('true')
+    expect(column.text()).toBe('')
+    expect(wrapper.find('#chat-outline-panel').exists()).toBe(false)
+
+    shell.setAvailable('rail', false)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="chat-outline-reserved"]').exists()).toBe(false)
+    expect(wrapper.find('nav#chat-outline-panel').classes()).toContain('w-64')
   })
 
   it('docks both filled slots at 1200 px with their header rows, toggles expanded', async () => {

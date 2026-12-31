@@ -315,7 +315,29 @@ describe('useChatOutline: when the outline shows (M1 D41)', () => {
     expect(tall.shell.outline.value.reachable).toBe(true)
   })
 
-  it('reports nothing to the frame until its outline answers', async () => {
+  it('docks a transcript three screens tall with its rows, loading, before its outline answers', async () => {
+    server.rows = exchanges(2)
+    layout.rowPx = 300
+    let release!: () => void
+    server.gate = new Promise(resolve => (release = resolve))
+    const { outline, shell } = await mountChat()
+    expect(outline.loading.value).toBe(true)
+    expect(shell.outline.value.reachable).toBe(true)
+    expect(JSON.parse(localStorage.getItem(OUTLINE_SHOWN_KEY)!)).toEqual([ID])
+    expect(server.asked).toEqual([false])
+
+    release()
+    await settle()
+    expect(outline.loading.value).toBe(false)
+    expect(outline.prompts.value.map(p => p.id)).toEqual([1, 3])
+    expect(shell.outline.value.reachable).toBe(true)
+    // The first read did not say the outline shows, so a second asks for headings, with the first one's tag.
+    expect(server.asked).toEqual([false, true])
+    expect(server.unchanged).toBe(1)
+  })
+
+  it('reports nothing to the frame until its outline answers for 20 prompts under three screens', async () => {
+    layout.rowPx = 10
     server.rows = exchanges(20)
     let release!: () => void
     server.gate = new Promise(resolve => (release = resolve))

@@ -127,6 +127,8 @@ export interface ChatShellFrame extends ChatShellApi {
   overlayEl: Ref<HTMLElement | null>
   overlayOpen: Readonly<Ref<ChatShellSlot | null>>
   placement: ComputedRef<ChatShellPlacement>
+  /** The outline would dock but for the rail's word (`expectReport`): its place stays empty, so docking moves nothing. */
+  outlineReserved: ComputedRef<boolean>
   tooShort: ComputedRef<boolean>
   /** Closes the open overlay where focus already went elsewhere, so focus is left where it is. */
   dismissOverlay: () => void
@@ -243,6 +245,8 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   }
 
   const placement = computed(() => placeSlots(width.value, arrival.value.filter(s => !held.has(s)), wants))
+  const outlineReserved = computed(() => !empty.value && held.has('outline')
+    && placeSlots(width.value, arrival.value, wants).outline === 'docked')
 
   /** Whether a slot ahead of `slot` in SLOTS that has not reported yet would move it from `now`'s place by arriving. */
   function placeMayChange(slot: ChatShellSlot, next: readonly ChatShellSlot[], now: ChatShellPlacement): boolean {
@@ -469,6 +473,7 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     overlayEl,
     overlayOpen,
     placement,
+    outlineReserved,
     tooShort,
     outline,
     rail,
