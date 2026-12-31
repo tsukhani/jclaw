@@ -536,6 +536,15 @@ test("a container whose setup fails is closed, and its story stops with what set
   assert.match(lastComment(ticket), /setup failed with exit code 3:\nno such package\n/);
 });
 
+test("a gate first ends what the agent left running, and then sets up again", async () => {
+  const says = (what: string) => `echo ${what} >> '${path.join(HOME, "ran-ax")}'`;
+  list(repository("ax", { setup: says("setup"), check: says("check") }));
+  jira.add("AX-1");
+  await once(factory());
+  assert.equal(stateOf("ax-AX-1"), "review");
+  assert.deepEqual(fs.readFileSync(path.join(HOME, "ran-ax"), "utf8").trim().split("\n").slice(0, 4), ["setup", "ended what was left", "setup", "check"]);
+});
+
 test("a brief that cannot be read is asked for once more, and one that still cannot leaves the branch to be read alone", async () => {
   list(repository("an"));
   const [second, never] = [jira.add("AN-1"), jira.add("AN-2")];

@@ -3,6 +3,7 @@
 import type { Markup } from "../tracker.ts";
 import type { Exec, Failure, Gate, GateResult, Settings, TestCommand, TestId } from "./contract.ts";
 import { parseJUnit, type Case } from "./junit.ts";
+import { SETTINGS_PATH } from "./settings.ts";
 
 export const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
@@ -36,14 +37,23 @@ const again = (test: TestCommand, cases: Case[]): string => {
 // Linux takes 128 KB in one argument, and exec passes the whole command as one.
 const tooLong = (command: string): boolean => Buffer.byteLength(quote(command)) > 100_000;
 
-const commandsOf = ({ limits: { commandMinutes } }: Settings, exec: Exec) => {
+const commandsOf = ({ limits: { commandMinutes, memoryGb } }: Settings, exec: Exec) => {
+  // How many processes the container has ended for want of memory.
+  const endedForMemory = async () => Number(/^oom_kill (\d+)/m.exec((await exec("cat /sys/fs/cgroup/memory.events 2>/dev/null")).stdout)?.[1] ?? 0);
   const run = async (command: string) => {
+    const before = await endedForMemory();
     const { stdout, exitCode } = await exec(
       `log=$(mktemp); timeout -k 10 ${Math.ceil(commandMinutes * 60)} sh -c ${quote(command)} > "$log" 2>&1; code=$?; tail -n 40 "$log" | tail -c 4000; rm -f "$log"; exit $code`,
     );
     const ended = exitCode === 124 ? `did not finish within ${commandMinutes} minutes` : `ended with exit code ${exitCode}`;
     // Without the color codes: it goes into a repair prompt and a ticket comment.
-    return { exitCode, ended: `${ended}\n${stdout.replace(/\x1b\[[0-9;]*m/g, "")}`.trim() };
+    const said = stdout.replace(/\x1b\[[0-9;]*m/g, "");
+    // A repair round would look for a fault the story does not have: JF-1291's took 40 minutes and ran out twice more.
+    if (exitCode !== 0 && (await endedForMemory()) > before) {
+      const named = command.length > 80 ? `${command.slice(0, 80)}…` : command;
+      throw new Error(`the container ran out of its ${memoryGb} GB of memory while "${named}" ran, so what it shows is not the story's doing. Raise limits.memoryGb in ${SETTINGS_PATH}\n${said}`.trim());
+    }
+    return { exitCode, ended: `${ended}\n${said}`.trim() };
   };
 
   const report = async (command: string, reports: string): Promise<Run | Broken> => {

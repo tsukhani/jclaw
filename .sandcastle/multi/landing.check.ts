@@ -107,6 +107,24 @@ test("a story that changes what the next image is built from is never merged unr
   assert.deepEqual(tickets.map(reasonOf), Object.values(files).map((file) => `it changes files that run on your Mac once merged, which a human must read first: ${file}`));
 });
 
+test("a landing waits while its container and a running story's could take more memory than Docker has", async () => {
+  list(repository("my", { limits: { memoryGb: 10, cpus: 1, commandMinutes: 1 } }));
+  const lands = jira.add("MY-1");
+  await once(factory());
+  let go = false;
+  const one = factory(but({ implement: async (turn) => (await until(() => go), well(turn)) }), { dockerMemoryGb: () => 15 });
+  jira.add("MY-2");
+  await pollUntil(one, () => stateOf("my-MY-2") === "running");
+  lands.labels.push("afk-merge");
+  let passes = 0;
+  await pollUntil(one, () => ++passes > 3);
+  assert.equal(stateOf("my-MY-1"), "review");
+  go = true;
+  await one.settled();
+  await once(one);
+  assert.equal(stateOf("my-MY-1"), "merged");
+});
+
 test("while an image is built, its repository's landings take no slot, and with none that builds they wait and keep their label", async () => {
   const as = repository("as");
   list(as, repository("at"));

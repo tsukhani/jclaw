@@ -106,6 +106,21 @@ const lockGit = (clone: string, { worktreePath, mounts }: BindMountCreateOptions
 
 const CACHE = "/opt/factory-cache";
 
+// Docker's own memory in GB, which every container shares. Undefined when it does not say.
+export const dockerMemoryGb = (): number | undefined => {
+  const bytes = Number(inspect("info", "--format", "{{.MemTotal}}"));
+  return bytes > 0 ? bytes / 1024 ** 3 : undefined;
+};
+
+// Ends what earlier commands left running in a container, such as an agent's server or what a killed test run had
+// started. The container's own processes are in session 1, and each command run in it has a session of its own.
+export const END_LEFTOVERS = `of() { read -r line < "/proc/$1/stat" || return 1; set -- \${line##*) }; session=$4; } 2>/dev/null
+of $$; own=$session
+for dir in /proc/[0-9]*; do
+  of "\${dir#/proc/}" || continue
+  case "$session" in 1 | "$own") ;; *) kill -9 "\${dir#/proc/}" 2>/dev/null ;; esac
+done; true`;
+
 export const sandboxFor: SandboxFor = ({ name, folders, settings: { limits } }, image, network, bmad) => {
   const { uid, gid, home } = image.user;
   if (uid === 0) throw new Error(`${image.name} runs as root, which no container of ${name} may`);

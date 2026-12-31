@@ -28,6 +28,8 @@ let made = 0;
 const story = (main: Scripts, branch: Scripts, name = "tests") => {
   const root = path.join(HOME, `story-${++made}`);
   const asked = path.join(root, "asked");
+  // One letter for each process the container ended for want of memory.
+  const ended = path.join(root, "ended");
   const add = (side: string, files: Record<string, string | undefined>) => {
     fs.mkdirSync(path.join(root, side), { recursive: true });
     for (const [file, body] of Object.entries(files)) {
@@ -47,6 +49,7 @@ const story = (main: Scripts, branch: Scripts, name = "tests") => {
         async (text) => {
           if (text === "git merge-base HEAD 'main'") return { stdout: `${s.cutFrom}\n`, exitCode: 0 };
           if (text === `git switch --quiet --detach ${s.cutFrom}`) return { stdout: "", exitCode: s.switches && side === "main" ? 0 : 1 };
+          if (text.includes("memory.events")) return { stdout: `oom 9\noom_kill ${fs.existsSync(ended) ? fs.readFileSync(ended, "utf8").length : 0}\n`, exitCode: 0 };
           return shellIn(path.join(root, side), text);
         },
         async (body) => {
@@ -58,6 +61,7 @@ const story = (main: Scripts, branch: Scripts, name = "tests") => {
           }
         },
       ),
+    ended,
     // What ran since the last call, in order, by side.
     ran: () => {
       const lines = fs.readFileSync(asked, "utf8").trim().split("\n");
@@ -247,6 +251,22 @@ test("of the tests a run left out, 20 are named and the rest are counted", async
   };
   const twenty = `Left out: ${Array.from({ length: 20 }, (_, i) => `Suite > t${i}`).join(", ")}`;
   assert.deepEqual([await left(20), await left(21)], [twenty, `${twenty} and 1 more`]);
+});
+
+const ENDS_ONE = "printf x >> ../ended";
+for (const [what, run] of [["was killed", "exit 137"], ["then failed a test", reports("a failed")]]) {
+  test(`a run that ran out of the container's memory and ${what} blocks the story, and sends the agent nothing to repair`, async () => {
+    const said = await thrown(story({ run: reports("a") }, { run: `echo the last line; ${ENDS_ONE}; ${run}` }).judge());
+    assert.equal(said, `the container ran out of its ${example.limits.memoryGb} GB of memory while "sh tests.sh" ran, so what it shows is not the story's doing. Raise limits.memoryGb in ${SETTINGS_PATH}\nthe last line`);
+  });
+}
+
+test("a run that went well counts although the container ended a process, and one ended before the run is not the run's", async () => {
+  const well = await story({ run: reports("a") }, { run: `${ENDS_ONE}; ${reports("a")}` }).judge();
+  assert.deepEqual(well, { ...nothing, summary: "check passed; tests: 1 passed, no new failures" });
+  const s = story({ run: reports("a") }, { run: reports("a failed") });
+  fs.writeFileSync(s.ended, "x");
+  assert.deepEqual(names((await s.judge()).fresh), ["a"]);
 });
 
 test("a run that breaks off on main too has judged nothing, and is an error", async () => {

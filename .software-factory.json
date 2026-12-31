@@ -166,7 +166,7 @@
     "codeload.github.com",
     ".githubusercontent.com"
   ],
-  "limits": { "memoryGb": 6, "cpus": 6, "commandMinutes": 60 },
+  "limits": { "memoryGb": 8, "cpus": 6, "commandMinutes": 60 },
   "tickets": [
     { "source": "jira", "project": "JF" },
     { "source": "github", "repository": "tsukhani/jclaw" }

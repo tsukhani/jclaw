@@ -22,7 +22,7 @@ import { ensureImage } from "./image.ts";
 import { openTicketSources, readEach, reason as errorText } from "./intake.ts";
 import { prompt } from "./instructions.ts";
 import { splitKey, storyKey } from "./keys.ts";
-import { ensureNetwork } from "./network.ts";
+import { dockerMemoryGb, ensureNetwork } from "./network.ts";
 import { REPOSITORIES_FILE, loadRepositories } from "./repos.ts";
 import { mergeRefusal } from "./review.ts";
 import { sensitiveFiles, sourcesOf } from "./settings.ts";
@@ -33,11 +33,12 @@ export type Parts = {
   ensureNetwork: EnsureNetwork;
   ensureImage: EnsureImage;
   openBox: OpenBox;
+  dockerMemoryGb: () => number | undefined;
   // Of the factory's own code, as this checkout's main has it, and of its settings: both load once, at the start.
   version: () => string;
 };
 const version = (): string => `${gitIn(REPO_ROOT, "rev-parse", "refs/heads/main:.sandcastle")} ${JSON.stringify(readEnvFile(SETTINGS_FILE))}`;
-export const PARTS: Parts = { ensureNetwork, ensureImage, openBox, version };
+export const PARTS: Parts = { ensureNetwork, ensureImage, openBox, dockerMemoryGb, version };
 
 export type Options = {
   // Stories at once, all repositories together.
@@ -78,10 +79,13 @@ const notes = () => {
   };
 };
 
+// `memoryGb` is what its container may take.
+type Running = RunningStory & { memoryGb: number };
+
 // One repository, across the polls.
 class Served {
   // This process's stories and landings, with the files each holds.
-  readonly running = new Map<string, RunningStory>();
+  readonly running = new Map<string, Running>();
   // A pass still under way: no second one starts beside it.
   pass: Promise<void> | undefined;
   board: Board | undefined;
@@ -206,7 +210,7 @@ class Served {
 
   // `run` tells whether something is to be done at once now that it has ended. After one that failed or has to wait, the
   // next try is the next poll's: at once, it would only fail again.
-  private track(key: string, story: RunningStory, run: Promise<boolean>) {
+  private track(key: string, story: Running, run: Promise<boolean>) {
     this.running.set(key, story);
     const ended = run.catch((error) => {
       console.log(`[${key}] failed: ${errorText(error)}`);
@@ -286,7 +290,11 @@ class Served {
     if (unblocked.length === 0) return;
     if ("notReady" in ready) return wait(unblocked, ready.notReady);
     const busy = `all ${this.options.limit} slots are busy`;
-    if (this.factory.free() <= 0) return wait(unblocked, busy);
+    const { memoryGb } = repository.settings.limits;
+    const full = () => (this.factory.free() <= 0 ? busy : this.factory.crowded(memoryGb));
+    // Before the planner, which takes a container too.
+    const already = full();
+    if (already) return wait(unblocked, already);
 
     const changedOn = this.changedOn(repository);
     const { found, read } = await this.read("its stories in review", (s) => s.inReview());
@@ -319,14 +327,18 @@ class Served {
     for (const { key, reason } of deferred) wait(unblocked.filter((s) => s.key === key), reason);
 
     // Counted here, with nothing awaited until every one of them has its slot: another repository's pass counts too.
-    const free = Math.max(0, this.factory.free());
-    for (const story of picked.slice(0, free)) {
+    for (const story of picked) {
+      const now = full();
+      if (now) {
+        wait([story], now);
+        continue;
+      }
       const wanted = buildMode(story.labels, planOf(story));
       const mode = wanted.bmad && !bmad ? { bmad: false, why: `the planner would have used BMAD, which this repository does not have. ${wanted.why}` } : wanted;
       console.log(`[plan] starting ${story.key}; ${baseBranch} is at ${gitIn(clone, "rev-parse", "--short", baseBranch)}`);
       this.notes.forget(story.key);
       board.describe(story.key, aboutOf(story));
-      const own: RunningStory = { predicted: files.get(story.key), built: false };
+      const own: Running = { predicted: files.get(story.key), built: false, memoryGb };
       this.factory.begun.set(story.key, false);
       this.track(story.key, own, runStory({
         repository, source: this.sourceOf(story.key), board, overloads, picked: story, mode, pinned: this.options.pinned !== undefined,
@@ -334,7 +346,6 @@ class Served {
         built: () => (own.built = true),
       }).then((had) => (this.factory.begun.set(story.key, had), had)));
     }
-    wait(picked.slice(free), busy);
   }
 
   // An agent reads each ticket and the code it points at, and predicts the files the story will change.
@@ -384,8 +395,9 @@ class Served {
   // Lands every `afk-merge` story in review that a free slot allows: one takes a slot, since it may run the gate again.
   private async landAll(repository: Repository, board: Board, ready: Ready) {
     for (const key of (await this.read("its stories to merge", (s) => s.mergeQueue(), this.started)).found) {
-      if (this.running.has(key) || this.factory.free() <= 0) continue;
-      this.track(key, { predicted: undefined, built: true }, this.land(repository, board, ready, key));
+      const { memoryGb } = repository.settings.limits;
+      if (this.running.has(key) || this.factory.free() <= 0 || this.factory.crowded(memoryGb)) continue;
+      this.track(key, { predicted: undefined, built: true, memoryGb }, this.land(repository, board, ready, key));
     }
   }
 
@@ -505,6 +517,17 @@ export class Factory {
   // How many more stories may start, whichever repository they are of.
   free(): number {
     return this.options.limit - [...this.repositories.values()].reduce((sum, { running }) => sum + running.size, 0);
+  }
+
+  // Why one more container may not start beside the running ones: when they take more than Docker has, it ends whichever
+  // process it likes. One with nothing beside it starts whatever its limit, since no wait would make room for it.
+  crowded(memoryGb: number): string | undefined {
+    const running = [...this.repositories.values()].flatMap((served) => [...served.running.values()]);
+    const total = running.length > 0 ? this.parts.dockerMemoryGb() : undefined;
+    const taken = running.reduce((sum, story) => sum + story.memoryGb, 0);
+    if (total === undefined || taken + memoryGb <= total) return undefined;
+    const gb = (n: number) => Number(n.toFixed(1));
+    return `its container may take ${gb(memoryGb)} GB, and those running may take ${gb(taken)} of Docker's ${gb(total)} GB`;
   }
 
   // A story that ends frees a slot, so the loop looks again at once.

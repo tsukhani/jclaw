@@ -53,6 +53,39 @@ test("a story of each of two repositories runs at the same time, and a third wai
   assert.deepEqual(["CC-2", "DD-3"].map((k) => jira.ticket(k).status).sort(), ["Review", "To Do"]);
 });
 
+test("a story waits while its container and the running ones could take more memory than Docker has", async () => {
+  list(repository("ma", { limits: { memoryGb: 10, cpus: 1, commandMinutes: 1 } }), repository("mb", { limits: { memoryGb: 5, cpus: 1, commandMinutes: 1 } }));
+  for (const key of ["MA-1", "MA-2", "MB-1"]) jira.add(key);
+  const together = new Set<string>();
+  let go = false;
+  const implement: Agent = async (turn) => {
+    together.add(turn.story);
+    await until(() => go);
+    return well(turn);
+  };
+  const one = factory(but({ implement }), { dockerMemoryGb: () => 15 }, { limit: 3 });
+  one.poll();
+  await until(() => together.size === 2);
+  await pollUntil(one, () => entryOf("ma-MA-2")?.reason === "its container may take 10 GB, and those running may take 15 of Docker's 15 GB");
+  const plans = () => seen.filter((t) => t.phase === "plan" && t.values.STORIES.includes("## ma-MA-3:")).length;
+  jira.add("MA-3");
+  await pollUntil(one, () => stateOf("ma-MA-3") === "waiting");
+  assert.equal(plans(), 0);
+  go = true;
+  await one.settled();
+  assert.deepEqual([[...together].sort(), jira.ticket("MA-2").status], [["ma-MA-1", "mb-MB-1"], "To Do"]);
+  // Alone it starts, though Docker has less than its limit: nothing it could wait for would change that.
+  await once(factory(well, { dockerMemoryGb: () => 8 }));
+  assert.equal(jira.ticket("MA-2").status, "Review");
+});
+
+test("a story whose memory cannot be counted starts as before", async () => {
+  list(repository("mc", { limits: { memoryGb: 10, cpus: 1, commandMinutes: 1 } }));
+  for (const key of ["MC-1", "MC-2"]) jira.add(key);
+  await once(factory(well, { dockerMemoryGb: () => undefined }));
+  assert.deepEqual(["MC-1", "MC-2"].map((k) => jira.ticket(k).status), ["Review", "Review"]);
+});
+
 test("an image build holds up no other repository, and a second one never starts beside it", async () => {
   list(repository("ee"), repository("ff"));
   jira.add("EE-1");

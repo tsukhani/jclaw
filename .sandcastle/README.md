@@ -500,7 +500,7 @@ branch's `devcontainer.json` cannot be read, the factory merges no story of that
 | `tests` | One or more test commands, each with the keys below |
 | `sensitivePaths` | What a human must read before it is merged: what runs on your machine or instructs an agent. From the repository's root, `*` within one name and `**` across folders; a folder takes in all of it. `package.json` is the one in the root, `**/package.json` every one. |
 | `hosts` | The internet hosts the container may reach, over HTTPS. A leading dot means a host's subdomains. |
-| `limits` | `memoryGb` and `cpus` of one container, and `commandMinutes`, the longest any one of these commands may run |
+| `limits` | `memoryGb` and `cpus` of one container, and `commandMinutes`, the longest any one of these commands may run. A story waits while its `memoryGb` and those of the running stories are more than Docker has, so two at once need a Docker that holds both. |
 | `tickets` | `{ "source": "jira", "project": "LF" }`, `{ "source": "github", "repository": "owner/name" }`, or a list of one of each |
 
 | Key of a test command | What it holds |
@@ -668,16 +668,23 @@ it before merging a new version of `@devcontainers/cli`.
 `multi/gate.ts` judges a story's branch with the commands of the settings file, run by `sh` in the story's container.
 `multi/junit.ts` reads the JUnit XML the test commands write. Neither knows a language.
 
-1. `setup` and `check` run first. When the branch breaks one, it goes back for repair and no test runs.
-2. Every test command runs, and then the tests that failed, again. One that passes the second time does not count. When
+1. Whatever earlier commands left running in the container is ended, such as a server the agent started. So `setup` has
+   to start again any service the tests need.
+2. `setup` and `check` run. When the branch breaks one, it goes back for repair and no test runs.
+3. Every test command runs, and then the tests that failed, again. One that passes the second time does not count. When
    the rerun ends with an error and names no failure, or leaves a test out, every test runs once more to settle it.
-3. The commit the branch was cut from gets the same: its own `setup`, every test command, and its failures again. A
+4. The commit the branch was cut from gets the same: its own `setup`, every test command, and its failures again. A
    failure counts unless the same test, by class, name and file, fails there both times. The result is kept, so the
    story's next gate does not run them there again.
 
 A run that writes no report, an empty one or a cut-off one holds the story back. So does one in which no test ran, one
 stopped at `commandMinutes`, and one that ends with an error though its report names no failing test. When `setup` or a
 run breaks off on the base branch too, nothing can be judged, and the story stops with that reason.
+
+**A command that ran the container out of memory stops the story too**, whatever its reports say, and the comment names
+the command and the limit. The agent gets no repair round: it would look for a fault the story does not have. Raise
+`limits.memoryGb`, then remove `afk-blocked`, and the story goes on with its branch. When the tests always fitted before,
+look at the story first: it may be what needs so much.
 
 A failure the base branch has too makes a run end with an error, and that can hide a run that also broke off before its
 last test. So when such a run leaves out tests that the base branch runs, or skips a new one, they run again by name,
@@ -821,9 +828,9 @@ blocker, or because another that changes the same file now waits for your review
 is 1.
 
 **Every story labelled `afk`:** the same command without `FACTORY_TICKET`. It looks at the tickets every
-`FACTORY_POLL_SECONDS` (120) and works `FACTORY_MAX_PARALLEL` stories at once (2), all repositories together. These and
-`FACTORY_MODEL` come from the shell or from [`settings.env`](#settings). `FACTORY_CPUS` has no effect: each repository's
-settings file has its `limits`.
+`FACTORY_POLL_SECONDS` (120) and works `FACTORY_MAX_PARALLEL` stories at once (2), all repositories together, or as many
+as [Docker's memory](#the-settings-file) holds. These and `FACTORY_MODEL` come from the shell or from
+[`settings.env`](#settings). `FACTORY_CPUS` has no effect: each repository's settings file has its `limits`.
 
 **Under launchd,** once `~/.jclaw-factory/repositories.json` is there: today's LaunchAgent (`install-agent.sh`) then starts
 this factory in place of today's, from its next start on. It ends when nothing runs and its code on `main` or

@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { after, test } from "node:test";
 import * as sandcastle from "@ai-hero/sandcastle";
 import type { Image, ListedRepository, Network, Repository } from "./contract.ts";
+import { gate } from "./gate.ts";
 
 // Docker's names start with the home folder's, and these are the same at every run: one that was cut off leaves nothing
 // the next does not clear.
@@ -18,7 +19,7 @@ const PREFIX = "jf1753-jf1755-check";
 process.env.FACTORY_HOME = path.join(HOME, PREFIX);
 fs.mkdirSync(process.env.FACTORY_HOME);
 const { openRepository } = await import("./folders.ts");
-const { EGRESS_NETWORK, ensureNetwork, gatewayOf, networkOf, sandboxFor } = await import("./network.ts");
+const { EGRESS_NETWORK, END_LEFTOVERS, dockerMemoryGb, ensureNetwork, gatewayOf, networkOf, sandboxFor } = await import("./network.ts");
 const { ENV_FILE } = await import("../paths.ts");
 fs.writeFileSync(ENV_FILE, "ANTHROPIC_API_KEY=made-up\n");
 
@@ -143,6 +144,22 @@ test("a container has its limits: no root, its memory, processors and processes,
     "echo more >> code.txt && git commit -qam 'a commit' && git switch -q --detach main && git switch -q agent/one-T-1 && git log -1 --format='%an: %s'"].join("; ")), "software-factory-agent: a commit");
   assert.equal(gitIn(one.folders.clone, "log", "-1", "--format=%s", "agent/one-T-1").trim(), "a commit");
   assert.equal(gitIn(one.folders.clone, "rev-parse", "main"), before);
+});
+
+test("what a command left running is ended, and the container and the command that ends it go on", async () => {
+  const count = "ps -o args | grep -c '987[6]'";
+  // One started plainly, one in a session of its own as a daemon is, and one whose name holds what ends a name in /proc.
+  await boxOne.exec("ln -s \"$(command -v node)\" '/tmp/a) b'; sleep 9876 > /dev/null 2>&1 & setsid sleep 9876 > /dev/null 2>&1 & '/tmp/a) b' -e 'setTimeout(() => {}, 9876000)' > /dev/null 2>&1 &");
+  assert.equal(await run(boxOne, count), "3");
+  assert.equal(await run(boxOne, `${END_LEFTOVERS}; echo done; sleep 0.2; ${count}`), "done\n0");
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  assert.equal(await run(boxOne, "echo still here"), "still here");
+});
+
+test("a gate whose command ran out of memory says so, by the container's own count", async () => {
+  const settings = { ...one.settings, check: "node -e 'const a = []; for (;;) a.push(Buffer.alloc(1e7, 1))'" };
+  await assert.rejects(gate(settings, (command) => boxOne.exec(command), async (body) => body()), /^Error: the container ran out of its 0\.5 GB of memory while "node -e /);
+  assert.ok(dockerMemoryGb()! > 1);
 });
 
 test("a client that breaks off, or a request that is not one, leaves the gateway up", async () => {

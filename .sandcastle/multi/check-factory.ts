@@ -125,6 +125,8 @@ export const openBox = (agent: Agent): Parts["openBox"] => async (repository, _i
     exec: (command: string) => new Promise((resolve) => {
       execFile("/bin/sh", ["-c", command.replaceAll("/tmp/", `${temporary}/`).replaceAll(BMAD_MOUNT, bmad)], { cwd: folder, env: locked() }, (error, stdout, stderr) => resolve({ stdout, stderr, exitCode: error ? Number(error.code) : 0 }));
     }),
+    // Never the real one, which would end what else runs on this machine.
+    endLeftovers: async () => fs.appendFileSync(path.join(HOME, `ran-${repository.name}`), "ended what was left\n"),
     run: ({ name, prompt, promptFile, promptArgs, idleTimeoutSeconds }: { name: string; prompt?: string; promptFile?: string; promptArgs?: Record<string, string>; idleTimeoutSeconds: number }) =>
       turn(name, prompt ?? fs.readFileSync(promptFile!, "utf8"), promptArgs ?? {}, idleTimeoutSeconds),
     [Symbol.asyncDispose]: async () => {
@@ -153,7 +155,7 @@ export const stopping = (agent: Agent, at: (command: string, branch: string, fol
 
 export const image: Image = { name: "stand-in", user: { uid: 1000, gid: 1000, home: "/home/agent" }, env: {} };
 export const factory = (agent: Agent = well, parts: Partial<Parts> = {}, options: Partial<Options> = {}) =>
-  new Factory({ limit: 2, pollSeconds: POLL_SECONDS, ...options }, { ensureNetwork: async ({ name }) => ({ name, env: {} }), ensureImage: async () => image, openBox: openBox(agent), version: () => "1", ...parts });
+  new Factory({ limit: 2, pollSeconds: POLL_SECONDS, ...options }, { ensureNetwork: async ({ name }) => ({ name, env: {} }), ensureImage: async () => image, openBox: openBox(agent), dockerMemoryGb: () => 64, version: () => "1", ...parts });
 export const once = async (one: Factory) => {
   one.poll();
   await one.settled();

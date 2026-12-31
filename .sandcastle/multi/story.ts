@@ -19,7 +19,7 @@ import { setUp } from "./image.ts";
 import { reason as errorText } from "./intake.ts";
 import { briefPrompt, prompt, repairPrompt, type PromptName } from "./instructions.ts";
 import { splitKey } from "./keys.ts";
-import { sandboxFor } from "./network.ts";
+import { END_LEFTOVERS, sandboxFor } from "./network.ts";
 import { UNLISTED, firstReview, pointsToRule, reviewSection, secondReview, type Again, type StoryReport } from "./review.ts";
 import { parseJson, reads, sensitiveFiles } from "./settings.ts";
 
@@ -40,11 +40,13 @@ const folderHolding = (checkout: string, clone: string, base: string, branch: st
 };
 
 // A container with a branch's worktree in it: Sandcastle's, or a check's stand-in.
-export type Box = Pick<sandcastle.Sandbox, "run" | "exec"> & AsyncDisposable;
+export type Box = Pick<sandcastle.Sandbox, "run" | "exec"> & AsyncDisposable & { endLeftovers: () => Promise<unknown> };
 // `bmad` is bmad.ts's folder, for a story that BMAD is to build.
 export type OpenBox = (repository: Repository, image: Image, network: Network, branch: string, bmad?: string) => Promise<Box>;
-export const openBox: OpenBox = (repository, image, network, branch, bmad) =>
-  sandcastle.createSandbox({ cwd: repository.folders.clone, branch, sandbox: sandboxFor(repository, image, network, bmad) });
+export const openBox: OpenBox = async (repository, image, network, branch, bmad) => {
+  const box = await sandcastle.createSandbox({ cwd: repository.folders.clone, branch, sandbox: sandboxFor(repository, image, network, bmad) });
+  return Object.assign(box, { endLeftovers: () => box.exec(END_LEFTOVERS) });
+};
 
 const run = async (box: Box, command: string): Promise<string> => {
   const { stdout, stderr, exitCode } = await box.exec(command);
@@ -104,6 +106,7 @@ const held = (command: string, message: string): GateResult =>
 
 // gate.ts on the box's branch, which is checked out before and after.
 export const gateOn = async (repository: Repository, box: Box, branch: string): Promise<GateResult> => {
+  await box.endLeftovers();
   const left = await uncommitted(box);
   if (left) return held("git diff", left);
   return ownCommands(repository, box, branch, () =>
