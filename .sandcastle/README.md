@@ -549,7 +549,34 @@ Not built yet (JF-1758).
 
 ### Tickets and story keys
 
-Not built yet (JF-1759).
+A repository's stories come from the one Jira project or GitHub repository its `tickets` names (`multi/intake.ts`), under
+the rules above: the `afk`, `afk-merge`, `afk-blocked`, `wont-do` and `no-afk` labels, epics, blockers, claims, and
+[on GitHub](#github-issues) only your own labels. A label on a ticket of any other project does nothing, even in an epic
+of a served one.
+
+Inside the factory a story's key starts with its repository's `name`: `leaveflow-LF-5`, or `tool-GH-15` for issue 15 of
+that repository. Its branch is `agent/leaveflow-LF-5`, and its logs, its file in `state/` and its row on the board carry
+the same key, so two repositories can each have an issue 15. On the ticket itself nothing is renamed.
+
+Access is the factory's, not a repository's. All Jira projects are on the Jira `jira.env` names. `github.env` holds one
+`GITHUB_TOKEN`, limited to the repositories served, with Issues read and write; `GITHUB_REPO` is not read here.
+
+A Jira project needs the statuses To Do, In Progress and Done. The factory asks Jira once, when it first reads the
+project, whether it has the other two things it uses, so restart it after changing them:
+
+| The project has | With it | Without it |
+|---|---|---|
+| A Review status, in the workflow of every issue type but epics and sub-tasks | An offered story moves to Review labelled `afk-review`. A merged one stays there labelled `afk-merged`, until you move it to Done. | An offered story stays In Progress labelled `afk-review`: that label is your review queue. A merged one goes to Done, having nowhere to wait, whether the factory or you merged it. |
+| Sprints, meaning a scrum board that shows it | Only stories in an active sprint are taken, and none between sprints. | Every To Do story labelled `afk`, or in an epic that is, is taken, in rank order. |
+
+Either way a story is taken only from To Do, so one waiting for your review is never built again: to send it back, move
+it to To Do with a comment.
+
+Blocks links work across the repositories. A blocker clears once it is Done, or in Review with its work on the base
+branch of the repository that holds it. One in a project no repository names clears only when it is Done.
+
+A source that cannot be read (an outage, a missing or refused token, no answer within a minute) starts nothing for its
+own repository and is tried again at the next poll. The others carry on.
 
 ### Running it
 

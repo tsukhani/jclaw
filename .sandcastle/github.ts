@@ -1,11 +1,10 @@
-// Host-side GitHub access for the factory: open issues of the checkout's GitHub repository that its owner labelled
-// `afk`, and the write-backs. GitHub has no statuses, so the factory's states are labels: `afk-running` while it works,
+// Host-side GitHub access for the factory: open issues of a GitHub repository, today's the checkout's own, that its owner
+// labelled `afk`, and the write-backs. GitHub has no statuses, so the factory's states are labels: `afk-running` while it works,
 // `afk-review` once it offers a branch, `afk-blocked` when it gives up, `afk-merged` once it merged an `afk-merge`
 // issue's branch. Closing the issue is Done, which the merge commit's "Closes #N" does when /deploy pushes it.
-import * as fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { GITHUB_ENV_FILE, REPO_ROOT, STATE, readEnvFile } from "./paths.ts";
-import { settleLabels, type Snapshot, type Tracker } from "./tracker.ts";
+import { saveTo, settleLabels, type Snapshot, type Tracker } from "./tracker.ts";
 
 const API = "https://api.github.com";
 const HEADER = "### AFK factory";
@@ -103,17 +102,32 @@ const repositoryOf = (configured: string | undefined): string | undefined => {
   }
 };
 
-// The GitHub source, or undefined when FACTORY_HOME/github.env holds no token: GitHub is optional, Jira is not.
 // Landed: closed, or labelled afk-merged, which stays on until /deploy closes the issue or the reporter confirms.
 export const issueLanded = (issue: { state: string; labels: { name: string }[] }): boolean =>
   issue.state === "closed" || issue.labels.some((l) => l.name === "afk-merged");
 
+// The GitHub source, or undefined when FACTORY_HOME/github.env holds no token: GitHub is optional, Jira is not.
 export const githubTracker = (): Tracker | undefined => {
   // Only from FACTORY_HOME/github.env, never .env, which the gateway mounts: no container ever holds the token.
   const env = readEnvFile(GITHUB_ENV_FILE);
   const token = env.GITHUB_TOKEN;
-  const repo = repositoryOf(env.GITHUB_REPO);
-  if (!token || !repo) return undefined;
+  const repository = repositoryOf(env.GITHUB_REPO);
+  if (!token || !repository) return undefined;
+  return githubIssues({ repository, token: () => token, save: saveTo(STATE), afterMerge: "/deploy ships it." });
+};
+
+export type GithubRepository = {
+  // owner/name
+  repository: string;
+  // Asked at every request, so a source without one fails its own reads and nothing else.
+  token: () => string;
+  // Keeps each snapshot the factory takes of a story.
+  save: (snapshot: Snapshot) => void;
+  afterMerge: string;
+};
+
+// The issues of one GitHub repository as a story source.
+export const githubIssues = ({ repository: repo, token, save, afterMerge }: GithubRepository): Tracker => {
   const [repoOwner, repoName] = repo.split("/");
 
   // GitHub's REST and GraphQL shapes are read field by field below, so the payload stays untyped.
@@ -121,7 +135,7 @@ export const githubTracker = (): Tracker | undefined => {
     const res = await fetch(API + path, {
       method: init.method ?? "GET",
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${token()}`,
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "Content-Type": "application/json",
@@ -155,10 +169,7 @@ export const githubTracker = (): Tracker | undefined => {
 
   const fetchSnapshot = async (key: string): Promise<Snapshot | undefined> => {
     const snap = vetIssue(await fetchIssue(key), await owner(), new Date().toISOString());
-    if (snap) {
-      fs.mkdirSync(STATE, { recursive: true });
-      fs.writeFileSync(`${STATE}/${snap.key}.json`, JSON.stringify(snap, null, 2));
-    }
+    if (snap) save(snap);
     return snap;
   };
 
@@ -232,7 +243,7 @@ export const githubTracker = (): Tracker | undefined => {
       await addLabel(key, "afk-merged");
       await removeLabel(key, "afk-review");
     },
-    afterMerge: "/deploy ships it.",
+    afterMerge,
     done: async (key) => issueLanded(await api(`${issuesPath}/${number(key)}`)),
     settled: async (key, landed) => {
       const { remove, add } = settleLabels(landed);

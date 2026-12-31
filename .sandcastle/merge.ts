@@ -94,21 +94,22 @@ export const landingCommands = (key: string, message?: string): string[] => {
   ];
 };
 
-// The merge commit an earlier landing of `key` left on the checkout's main, if one did.
-export const landedAs = (checkout: string, key: string): string | undefined =>
-  gitOrUndefined(checkout, "log", "-1", "--format=%H", `--grep=^Merge branch 'agent/${key}'$`, "refs/heads/main") || undefined;
+// The merge commit an earlier landing of `key` left on the checkout's main, or the branch `base` names, if one did.
+export const landedAs = (checkout: string, key: string, base = "main"): string | undefined =>
+  gitOrUndefined(checkout, "log", "-1", "--format=%H", `--grep=^Merge branch 'agent/${key}'$`, `refs/heads/${base}`) || undefined;
 
 // Whether `key`'s work is on the checkout's main, which Done no longer says, since Done waits for the release that ships
 // it (JF-504, JF-505). While the story's branch exists it alone decides, so a commit an earlier attempt left on main
 // does not land a branch still in review; once it is gone, a subject on main naming the key does, as an agent's do.
-export const landedOn = (checkout: string, key: string): boolean => {
-  if (landedAs(checkout, key)) return true;
+// `names` is every key a subject may give the story.
+export const landedOn = (checkout: string, key: string, base = "main", names = [key]): boolean => {
+  if (landedAs(checkout, key, base)) return true;
   const branch = `refs/heads/agent/${key}`;
   if (gitOrUndefined(checkout, "rev-parse", "--verify", "--quiet", branch) !== undefined) {
-    return gitOrUndefined(checkout, "merge-base", "--is-ancestor", branch, "refs/heads/main") !== undefined;
+    return gitOrUndefined(checkout, "merge-base", "--is-ancestor", branch, `refs/heads/${base}`) !== undefined;
   }
-  const naming = new RegExp(`(?<![A-Za-z0-9-])${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![0-9])`);
-  const subjects = gitOrUndefined(checkout, "log", "--format=%s", "--fixed-strings", `--grep=${key}`, "refs/heads/main") ?? "";
+  const naming = new RegExp(`(?<![A-Za-z0-9-])(${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![0-9])`);
+  const subjects = gitOrUndefined(checkout, "log", "--format=%s", "--fixed-strings", ...names.map((n) => `--grep=${n}`), `refs/heads/${base}`) ?? "";
   return subjects.split("\n").some((s) => naming.test(s));
 };
 

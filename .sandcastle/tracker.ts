@@ -1,6 +1,8 @@
 // What the factory needs from a story source: Jira, or the repository's GitHub issues. Each maps the factory's states
 // (claimed, running, in review, blocked) onto what it has, Jira statuses or GitHub labels, and writes its own markup.
+import * as fs from "node:fs";
 import type { BoardBlocker } from "./board.ts";
+import type { FindingsTracker } from "./brief.ts";
 
 export type Snapshot = {
   key: string;
@@ -65,7 +67,15 @@ export interface Tracker {
   removeLabel(key: string, label: string): Promise<void>;
   // Extra lines for the merge commit, such as GitHub's "Closes #12".
   mergeMessage(key: string): string | undefined;
+  // Files the defects a review found outside its story. GitHub has none: an issue would publish one nobody has read yet.
+  readonly findings?: FindingsTracker;
 }
+
+// Writes each story's snapshot to `folder`, which is never in git: it holds ticket text.
+export const saveTo = (folder: string) => (snap: Snapshot) => {
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(`${folder}/${snap.key}.json`, JSON.stringify(snap, null, 2));
+};
 
 // A story finished outside the factory keeps no in-flight label, and is marked merged only if it landed. Both sources
 // label it so: GitHub has no statuses, and Jira's Review holds a story both before and after it is merged (JF-505).

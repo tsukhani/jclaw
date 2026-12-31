@@ -50,7 +50,8 @@ export const waitingOn = (reason: string, blockedBy: { key: string; done: boolea
 export const autoMerges = (s: { labels: string[]; parent?: { labels: string[] } }): boolean =>
   !s.labels.includes("no-afk-merge") && (s.labels.includes("afk-merge") || Boolean(s.parent?.labels.includes("afk-merge")));
 
-const sourceOf = (key: string): Entry["source"] => (/^GH-\d+$/.test(key) ? "github" : "jira");
+// A key may start with its repository's name (multi/keys.ts).
+const sourceOf = (key: string): Entry["source"] => (/(^|-)GH-\d+$/.test(key) ? "github" : "jira");
 
 // The entry after `next`, or undefined when nothing a reader sees has changed. `since` moves only with the state, and
 // `phaseStartedAt` only with the phase.

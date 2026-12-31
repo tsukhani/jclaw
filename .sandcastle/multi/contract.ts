@@ -100,9 +100,10 @@ export type ReviewPoint = {
 export type ReviewResult = { standing: ReviewPoint[]; reopened: ReviewPoint[] };
 
 // intake.ts: today's Tracker for one repository's ticket source. Every key it takes or gives is a StoryKey, a blocker's
-// included when a served repository's source owns it.
+// included when a served repository's source owns it. An epic, and a story `findings` filed, keep the ticket's own key.
 export type TicketSource = Tracker & { readonly repository: string };
-export type OpenTicketSource = (repository: Repository) => TicketSource;
+// `served` is every repository served, this one included: a blocker can be another's story.
+export type OpenTicketSource = (repository: Repository, served: Repository[]) => TicketSource;
 
 // What the Software Factory page reads. `folders.board` holds a RepositoryBoard: board.json's fields (README.md,
 // "Board") and the repository, with a StoryKey for each story's `key`.
