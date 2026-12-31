@@ -9,6 +9,8 @@ trees. Nothing here ships in a `play dist` tarball.
 | `diagnostics.test.mjs` | Its parser tests: `node --test bin/diagnostics.test.mjs` |
 | `select-tests.mjs` | The backend test classes a change can reach, for the pre-push hook and the software factory's gate, and those only this Mac tests, for `/release-check` — see below |
 | `select-tests.test.mjs` | Its tests: `node --test bin/select-tests.test.mjs` |
+| `land-checks.mjs` | What `./jclaw.sh land` asks of a branch besides `check` and `check-arch`: its own tests, and Sonar — see below |
+| `land-checks.test.mjs` | Its tests: `node --test bin/land-checks.test.mjs`; the landing's use of it is tested in `LandCommandScriptTest` |
 | `frontend-inputs.mjs` | Whether a change touches an input of the frontend's checks, for the pre-push hook, `./jclaw.sh land` and the software factory — see below |
 | `frontend-inputs.test.mjs` | Its tests: `node --test bin/frontend-inputs.test.mjs` |
 | `policy-guard.mjs` | Enforces AGENTS.md's Policy block for Claude Code, Codex and `.githooks/pre-push` — see below |
@@ -225,6 +227,35 @@ It holds the one list of what those checks depend on: `frontend/`, `docs/user-gu
 `chrome-extension/`. The pre-push hook reads the list; `./jclaw.sh land` and the software factory's gate ask
 about a change. Its test fails when a file under `frontend/` imports one from outside it that the list leaves out. Exit 2
 means git could not compare the two, and every caller then runs the checks.
+
+## land-checks.mjs
+
+```bash
+node bin/land-checks.mjs tests                      # the test classes the branch adds or changes, comma-separated
+node bin/land-checks.mjs wait                       # returns once no full suite or pre-push hook runs elsewhere
+node bin/land-checks.mjs sonar                      # Sonar on the Java files the branch changes
+node bin/land-checks.mjs sonar --accept java:S2160  # the same, letting one rule's issues through
+```
+
+`./jclaw.sh land` runs it in the branch's worktree, so that a failing test of the branch's own or a Sonar issue it
+brings stops the landing rather than turning `main` red (JF-1810). The branch is `refs/heads/main...HEAD`.
+
+- `tests` leaves out the rule checks, which `check-arch` runs whatever the change, and every other test the change can
+  reach: for JF-1291 `select-tests.mjs` picked 748 classes, close to the whole suite. Jenkins runs those.
+- `wait` says what it waits for, and exits 1 after 15 minutes.
+- `sonar` needs the classes `check` compiled. It analyses into a project of its own, `abundent:jclaw-land-<time>-<pid>`,
+  under the profile `JClaw Java`, and deletes the project afterwards. It also deletes those over an hour old, which a
+  landing that was cut off left. Its address and token are the `sonarqube` MCP server's, from Claude Code's config.
+- **What counts as new:** an issue `main` does not hold as open, accepted, false positive or reviewed hotspot. The new
+  project shows each of those as open. They are matched by the rule and the line's hash, in any file, then by the rule,
+  the file and the message, so a moved or edited line is still `main`'s.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Nothing holds the landing |
+| 1 | `sonar` names issues `main` does not have, or `wait` gave up |
+| 2 | Wrong arguments |
+| 3 | `sonar` could not check: no config or token, Sonar out of reach, or a failed analysis. The landing goes on |
 
 ## playwright-chromium.mjs
 

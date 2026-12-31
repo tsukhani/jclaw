@@ -14,9 +14,9 @@ import java.util.List;
 
 /**
  * Runs {@code jclaw.sh land} in a scratch repository (JF-1580): a main checkout holding this checkout's jclaw.sh and
- * its bin/frontend-inputs.mjs, and a ticket's worktree whose own {@code jclaw.sh} is a stand-in that records
- * each check it is asked for and fails the one a {@code fail-<check>} file names. land runs the branch's own script,
- * so the stand-in is what a branch's real checks would be. git reads no global or system configuration here, so no
+ * its bin/frontend-inputs.mjs, and a ticket's worktree whose own {@code jclaw.sh} and {@code bin/land-checks.mjs} are
+ * stand-ins that record each check they are asked for and fail the one a {@code fail-<check>} or {@code exit-<command>}
+ * file names. land runs the branch's own scripts, so the stand-ins are what a branch's real checks would be. git reads no global or system configuration here, so no
  * signing key or hook of this Mac's takes part.
  */
 class LandCommandScriptTest extends UnitTest {
@@ -25,9 +25,22 @@ class LandCommandScriptTest extends UnitTest {
     private static final String BRANCH = "epic/JF-1/task/JF-2";
     private static final String STAND_IN = """
             #!/bin/sh
-            echo "$*" >> "$LAND_TEST_CALLS"
-            if [ -e "fail-$1" ]; then echo " compile   : FAILED  (0.1s)"; exit 1; fi
+            echo "$*${JCLAW_TEST_ALSO:+ with $JCLAW_TEST_ALSO}" >> "$LAND_TEST_CALLS"
+            if [ -e "fail-$1" ]; then cat "fail-$1"; echo " compile   : FAILED  (0.1s)"; exit 1; fi
             """;
+
+    /** {@code bin/land-checks.mjs}, whose own tests are bin/land-checks.test.mjs: it exits as an {@code exit-<command>} file says. */
+    private static final String LAND_CHECKS = """
+            import { appendFileSync, existsSync, readFileSync } from "node:fs";
+            const [command, ...rest] = process.argv.slice(2);
+            appendFileSync(process.env.LAND_TEST_CALLS, `${[command, ...rest].join(" ")}\\n`);
+            if (command === "tests") console.log(existsSync("own-tests") ? readFileSync("own-tests", "utf8") : "");
+            if (existsSync(`exit-${command}`)) {
+              console.log(`${command} says why`);
+              process.exit(Number(readFileSync(`exit-${command}`, "utf8")));
+            }
+            """;
+    private static final String EVERY_CHECK = "check --backend-only\nsonar\ntests\ncheck-arch\n";
 
     @TempDir Path tmp;
     private Path main;
@@ -50,6 +63,7 @@ class LandCommandScriptTest extends UnitTest {
         Files.copy(REPO.resolve("jclaw.sh"), main.resolve("jclaw.sh"));
         Files.createDirectories(main.resolve("bin"));
         Files.copy(REPO.resolve("bin/frontend-inputs.mjs"), main.resolve("bin/frontend-inputs.mjs"));
+        write(main, "bin/land-checks.mjs", LAND_CHECKS);
         write(main, "app/A.java", "class A {}\n");
         commit(main, "base");
         git(main, "worktree", "add", "-q", "-b", BRANCH, worktree.toString(), "main");
@@ -67,7 +81,7 @@ class LandCommandScriptTest extends UnitTest {
 
         assertEquals(0, run.exit(), run.out());
         assertEquals(tip, git(main, "rev-parse", "main"));
-        assertEquals("check --backend-only\ncheck-arch\n", Files.readString(calls));
+        assertEquals(EVERY_CHECK, Files.readString(calls));
         assertEquals("Landed " + BRANCH + ": main is at " + tip + ", after N s.\n"
                 + "Once you are done with it: /usr/bin/git worktree remove " + worktree + " && /usr/bin/git branch -d "
                 + BRANCH + "\n", lastTwoLines(run.out()).replaceAll("after \\d+ s", "after N s"));
@@ -91,7 +105,7 @@ class LandCommandScriptTest extends UnitTest {
 
         assertEquals(0, run.exit(), run.out());
         assertEquals(tip, git(main, "rev-parse", "main"));
-        assertEquals("check --backend-only\ncheck-arch\nmain-build landed " + tip + "\n", Files.readString(calls));
+        assertEquals(EVERY_CHECK + "main-build landed " + tip + "\n", Files.readString(calls));
         assertEquals("Jenkins could not be asked", run.out().strip().lines().toList().getLast());
     }
 
@@ -108,7 +122,7 @@ class LandCommandScriptTest extends UnitTest {
         var run = land(BRANCH);
 
         assertEquals(1, run.exit(), run.out());
-        assertEquals("check --backend-only\ncheck-arch\n", Files.readString(calls));
+        assertEquals(EVERY_CHECK, Files.readString(calls));
     }
 
     @Test
@@ -134,9 +148,98 @@ class LandCommandScriptTest extends UnitTest {
 
         assertEquals(1, run.exit(), run.out());
         assertEquals(before, git(main, "rev-parse", "main"));
-        assertEquals("check --backend-only\ncheck-arch\n", Files.readString(calls));
+        assertEquals(EVERY_CHECK, Files.readString(calls));
         assertEquals("Not landed: ./jclaw.sh check-arch failed on " + BRANCH + ", and main has not moved. The failing "
                 + "step's log:\n  " + worktree.resolve("logs/test-backend.log") + "\n", lastTwoLines(run.out()));
+    }
+
+    @Test
+    void theTestsTheBranchChangesRunWithCheckArchOnceNoOtherSuiteRuns() throws Exception {
+        write(worktree, "own-tests", "ATest,BTest");
+        commit(worktree, "two tests");
+
+        var run = land(BRANCH);
+
+        assertEquals(0, run.exit(), run.out());
+        assertEquals("check --backend-only\nsonar\ntests\nwait\ncheck-arch with ATest,BTest\n", Files.readString(calls));
+    }
+
+    @Test
+    void aFailedTestIsNamedInTheRefusal() throws Exception {
+        write(worktree, "fail-check-arch", """
+                ATest > aLimitHolds() FAILED
+                    java.lang.AssertionError at ATest.java:9
+                BTest > theNames[2] ab > c FAILED
+                > Task :test FAILED
+                """);
+        commit(worktree, "two failing tests");
+
+        var run = land(BRANCH);
+
+        assertEquals(1, run.exit(), run.out());
+        assertTrue(run.out().endsWith("Not landed: ./jclaw.sh check-arch failed on " + BRANCH + ", and main has not moved. "
+                + "The failing step's log:\n  " + worktree.resolve("logs/test-backend.log")
+                + "\nIts failed tests:\n  ATest > aLimitHolds()\n  BTest > theNames[2] ab > c\n"), run.out());
+    }
+
+    @Test
+    void aTestSuiteThatDoesNotEndStopsTheLandingBeforeTheBranchsTests() throws Exception {
+        write(worktree, "own-tests", "ATest");
+        write(worktree, "exit-wait", "1");
+        commit(worktree, "a test, beside another suite");
+        var before = git(main, "rev-parse", "main");
+
+        var run = land(BRANCH);
+
+        assertEquals(1, run.exit(), run.out());
+        assertEquals(before, git(main, "rev-parse", "main"));
+        assertEquals("check --backend-only\nsonar\ntests\nwait\n", Files.readString(calls));
+        assertEquals("wait says why\nNot landed: another test run on this machine has not ended: land again once it has.\n",
+                lastTwoLines(run.out()));
+    }
+
+    @Test
+    void aSonarIssueStopsTheLandingAndMainDoesNotMove() throws Exception {
+        write(worktree, "exit-sonar", "1");
+        commit(worktree, "an issue");
+        var before = git(main, "rev-parse", "main");
+
+        var run = land(BRANCH);
+
+        assertEquals(1, run.exit(), run.out());
+        assertEquals(before, git(main, "rev-parse", "main"));
+        assertEquals("check --backend-only\nsonar\n", Files.readString(calls));
+        assertEquals("sonar says why\nNot landed: Sonar's check failed on " + BRANCH + ", for the reason above, and main has "
+                + "not moved. Fix each issue it names. For one where Sonar is wrong, land with --sonar-accept <rule>, then "
+                + "mark it with /sonar once Jenkins has analysed main.\n", lastTwoLines(run.out()));
+    }
+
+    @Test
+    void sonarOutOfReachStopsNoLanding() throws Exception {
+        write(worktree, "exit-sonar", "3");
+        commit(worktree, "Sonar is out of reach");
+        var tip = git(worktree, "rev-parse", "HEAD");
+
+        var run = land(BRANCH);
+
+        assertEquals(0, run.exit(), run.out());
+        assertEquals(tip, git(main, "rev-parse", "main"));
+        assertTrue(run.out().contains("\nsonar says why\n"), run.out());
+    }
+
+    @Test
+    void anAcceptedSonarRuleIsPassedOnAndAnythingElseIsRefusedBeforeAnyCheck() throws Exception {
+        var refused = land(BRANCH, "--sonar-accept", "S2160");
+
+        assertEquals(1, refused.exit(), refused.out());
+        assertEquals("Not landed: --sonar-accept takes Sonar's rule keys, such as java:S2160, with commas between them.\n",
+                refused.out());
+        assertEquals("", Files.readString(calls));
+
+        var run = land(BRANCH, "--sonar-accept", "java:S2160,java:S3400");
+
+        assertEquals(0, run.exit(), run.out());
+        assertEquals("check --backend-only\nsonar --accept java:S2160,java:S3400\ntests\ncheck-arch\n", Files.readString(calls));
     }
 
     @Test
@@ -147,7 +250,7 @@ class LandCommandScriptTest extends UnitTest {
         var run = land(BRANCH);
 
         assertEquals(0, run.exit(), run.out());
-        assertEquals("check\ncheck-arch\n", Files.readString(calls));
+        assertEquals("check\nsonar\ntests\ncheck-arch\n", Files.readString(calls));
     }
 
     @Test
@@ -247,8 +350,10 @@ class LandCommandScriptTest extends UnitTest {
         git(dir, "commit", "-q", "-m", message);
     }
 
-    private Run land(String branch) throws Exception {
-        return run(main, List.of("/bin/bash", main.resolve("jclaw.sh").toString(), "land", branch));
+    private Run land(String... arguments) throws Exception {
+        var command = new ArrayList<>(List.of("/bin/bash", main.resolve("jclaw.sh").toString(), "land"));
+        command.addAll(List.of(arguments));
+        return run(main, command);
     }
 
     private String git(Path dir, String... args) throws Exception {

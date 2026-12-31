@@ -237,8 +237,9 @@ Commands:
             typecheck. --backend-only leaves the frontend out.
   check-arch
             Run the ArchUnit and conformance test classes alone.
-  land      Land a branch on main: check and check-arch on its tip in its
-            worktree, then a fast-forward of the main checkout.
+  land      Land a branch on main: check, Sonar, check-arch and the tests it
+            changes on its tip in its worktree, then a fast-forward of the
+            main checkout.
   test      Run backend tests (./gradlew test), frontend tests (pnpm test),
             and frontend quality gates (stylelint, lint, typecheck), and
             report a consolidated pass/fail summary. Exits non-zero on any
@@ -1442,13 +1443,20 @@ EOF
 usage_land() {
     if is_developer_clone; then
         cat <<EOF
-Usage: ${INVOKE} land <branch>
+Usage: ${INVOKE} land <branch> [--sonar-accept <rule>[,<rule>]]
 
 Land a ticket's branch, or a command's worktree branch, on main. In the branch's
 worktree, on its tip, it runs '${INVOKE} check' (with --backend-only unless the
-branch changes a frontend input, as the pre-push hook decides) and then
-'${INVOKE} check-arch'; once both pass, it fast-forwards the main checkout to
+branch changes a frontend input, as the pre-push hook decides), Sonar on the
+Java files the branch changes, and '${INVOKE} check-arch' with the test classes
+the branch adds or changes; once all pass, it fast-forwards the main checkout to
 that commit. Each check's output is kept in logs/land-<check>.log there.
+
+A Sonar issue main does not have refuses the landing. --sonar-accept lets one
+rule's issues through when Sonar is wrong: mark each with /sonar once Jenkins
+has analysed main, or main stays red. When Sonar cannot be asked, the landing
+goes on and says so. Before the branch's own tests it waits, up to 15 minutes,
+for a full test suite or a pre-push hook running on this machine to end.
 
 Then, where bin/main-build.mjs can reach Jenkins, it prints the result of the
 last build of main and starts one of the new commit, unless one or a release is
@@ -1718,6 +1726,7 @@ DB_LIST=""             # backup --list
 DB_CLEAN_AFTER=""      # repair --clean: accept the closing cleanup offer
 DB_RESTORE_TARGET=""   # restore <zip | backup id>
 LAND_BRANCH=""         # land <branch>
+LAND_SONAR_ACCEPT=""   # land --sonar-accept <rule>[,<rule>]
 DB_OP_STARTED=""       # ISO stamp written into logs/database-status.json
 DB_OP_DONE=""          # set once a restore/repair wrote its final status
 DB_OP_BACKUP=""        # the backup a restore is applying, for the EXIT trap
@@ -2009,7 +2018,8 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         *)
-            # `restore <zip | backup id>` and `land <branch>` are the only positional arguments a command takes.
+            # `restore <zip | backup id>` and `land <branch>` are the only positional arguments a command takes, and
+            # --sonar-accept is land's alone.
             if [[ "$COMMAND" == restore && -z "$DB_RESTORE_TARGET" && "$1" != -* ]]; then
                 DB_RESTORE_TARGET="$1"
                 shift
@@ -2018,6 +2028,11 @@ while [[ $# -gt 0 ]]; do
             if [[ "$COMMAND" == land && -z "$LAND_BRANCH" && "$1" != -* ]]; then
                 LAND_BRANCH="$1"
                 shift
+                continue
+            fi
+            if [[ "$COMMAND" == land && "$1" == --sonar-accept && -n "${2:-}" ]]; then
+                LAND_SONAR_ACCEPT="$2"
+                shift 2
                 continue
             fi
             echo "Unknown argument: $1"
@@ -6384,7 +6399,8 @@ do_check() {
 do_check_arch() {
     local rules
     rules=$(node "$SCRIPT_DIR/bin/select-tests.mjs" --rules)
-    JCLAW_TEST_BACKEND="$rules" JCLAW_TEST_FRONTEND=0 do_test
+    # land adds the branch's own test classes, for one Gradle start.
+    JCLAW_TEST_BACKEND="$rules${JCLAW_TEST_ALSO:+,$JCLAW_TEST_ALSO}" JCLAW_TEST_FRONTEND=0 do_test
 }
 
 land_refuse() {
@@ -6400,7 +6416,7 @@ land_touches_frontend() {
 
 # One check, run by the branch's own jclaw.sh in its worktree, so its tip is what is checked.
 land_step() {
-    local wt="$1" log="$1/logs/land-$2.log" rc=0 logs
+    local wt="$1" log="$1/logs/land-$2.log" rc=0 logs failed=""
     shift
     mkdir -p "$wt/logs"
     echo "==> ${INVOKE} $* in $wt"
@@ -6410,17 +6426,29 @@ land_step() {
         logs=$(awk -v dir="$wt/logs" '/^ [a-z-]+ *: FAILED/ { sub(/ *:.*/, ""); print "  " dir "/check-" substr($0, 2) ".log" }' "$log")
     else
         logs="  $wt/logs/test-backend.log"
+        # Gradle names a failed test hundreds of lines above the end of its output.
+        failed=$(sed -n 's/^\([^ ]* > .*\) FAILED$/  \1/p' "$log")
     fi
     [[ -n "$logs" ]] || logs="  $log"
-    land_refuse "${INVOKE} $1 failed on $LAND_BRANCH, and main has not moved. The failing step's log:"$'\n'"$logs"
+    land_refuse "${INVOKE} $1 failed on $LAND_BRANCH, and main has not moved. The failing step's log:"$'\n'"$logs${failed:+$'\n'Its failed tests:$'\n'$failed}"
+}
+
+# Sonar on the Java files the branch in worktree $1 changes (JF-1810). Exit 3 is Sonar out of reach: Jenkins runs it.
+land_sonar() {
+    local rc=0
+    (cd "$1" && node bin/land-checks.mjs sonar ${LAND_SONAR_ACCEPT:+--accept "$LAND_SONAR_ACCEPT"}) || rc=$?
+    [[ "$rc" -eq 0 || "$rc" -eq 3 ]] && return 0
+    land_refuse "Sonar's check failed on $LAND_BRANCH, for the reason above, and main has not moved. Fix each issue it names. For one where Sonar is wrong, land with --sonar-accept <rule>, then mark it with /sonar once Jenkins has analysed main."
 }
 
 # Lands a ticket's branch, or a command's worktree branch, on main (JF-1580). The fast-forward takes the commit the
 # checks ran on, so one made on the branch meanwhile is not landed unchecked.
 do_land() {
-    local branch="$LAND_BRANCH" list main_root wt tip dirty started="$SECONDS"
+    local branch="$LAND_BRANCH" list main_root wt tip dirty tests started="$SECONDS"
     local -a check=(check --backend-only)
     [[ -n "$branch" ]] || { usage_land >&2; exit 1; }
+    [[ -z "$LAND_SONAR_ACCEPT" || "$LAND_SONAR_ACCEPT" =~ ^java:S[0-9]+(,java:S[0-9]+)*$ ]] \
+        || land_refuse "--sonar-accept takes Sonar's rule keys, such as java:S2160, with commas between them."
     tip=$(/usr/bin/git -C "$SCRIPT_DIR" rev-parse --verify --quiet "refs/heads/$branch^{commit}" || true)
     [[ -n "$tip" ]] || land_refuse "there is no branch $branch."
     if /usr/bin/git -C "$SCRIPT_DIR" merge-base --is-ancestor "$tip" refs/heads/main; then
@@ -6439,7 +6467,13 @@ do_land() {
         || land_refuse "main is not an ancestor of $branch: rebase it onto main, rerun the tests it touches, and land again."
     if land_touches_frontend "$wt"; then check=(check); fi
     land_step "$wt" "${check[@]}"
-    land_step "$wt" check-arch
+    land_sonar "$wt"
+    tests=$(cd "$wt" && node bin/land-checks.mjs tests) || land_refuse "the tests $branch changes cannot be listed."
+    if [[ -n "$tests" ]]; then
+        echo "==> With check-arch, the tests the branch changes: ${tests//,/, }"
+        (cd "$wt" && node bin/land-checks.mjs wait) || land_refuse "another test run on this machine has not ended: land again once it has."
+    fi
+    JCLAW_TEST_ALSO="$tests" land_step "$wt" check-arch
     [[ "$(/usr/bin/git -C "$main_root" rev-parse "refs/heads/$branch" || true)" == "$tip" ]] \
         || land_refuse "$branch moved during the checks: land it again."
     /usr/bin/git -C "$main_root" merge-base --is-ancestor refs/heads/main "$tip" \
