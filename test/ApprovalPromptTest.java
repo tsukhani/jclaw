@@ -858,7 +858,7 @@ class ApprovalPromptTest extends UnitTest {
         var convId = conversation(agent, "telegram", TG_USER);
         var verdict = async(() -> DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL, numbered(TG_FIRST + TG_LATER + 1000)));
         var tap = new InboundCallback("cb", TG_USER, "private", TG_USER, 13, button + awaitTelegramApprovalId());
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, tap);
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, tap);
         return verdict.get(5, TimeUnit.SECONDS);
     }
 

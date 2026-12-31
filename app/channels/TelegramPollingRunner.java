@@ -614,7 +614,7 @@ public final class TelegramPollingRunner {
                             callback.fromId(), bindingId, ctx.telegramUserId()));
             return;
         }
-        TelegramCallbackDispatcher.dispatch(ctx.botToken(), ctx.agent(), callback);
+        TelegramCallbackDispatcher.dispatch(ctx.botToken(), callback);
     }
 
     private static void handleMessage(Long bindingId, Ctx ctx, InboundMessage msg,

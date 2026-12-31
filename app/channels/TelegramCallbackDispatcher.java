@@ -1,5 +1,6 @@
 package channels;
 
+import agents.TelegramMessageAddressing;
 import channels.TelegramModelCallback.Payload;
 import models.Agent;
 import models.Conversation;
@@ -37,7 +38,7 @@ public final class TelegramCallbackDispatcher {
      * a stuck spinner. Failures during edits are logged but don't
      * re-throw — the user already saw their ack by then.
      */
-    public static void dispatch(String botToken, Agent agent, InboundCallback cb) {
+    public static void dispatch(String botToken, InboundCallback cb) {
         if (cb == null) return;
 
         // JCLAW-387 C2: operator scope gate. When the incoming callback's chat
@@ -79,12 +80,15 @@ public final class TelegramCallbackDispatcher {
                     "This conversation no longer exists.", true);
             return;
         }
-        if (cb.chatId() != null && !cb.chatId().equals(conversation.peerId)) {
+        if (cb.chatId() != null && (conversation.peerId == null
+                || !cb.chatId().equals(TelegramMessageAddressing.chatAddress(conversation.peerId).chatId()))) {
             TelegramChannel.answerCallbackQuery(botToken, cb.callbackId(),
                     "This button belongs to a different chat.", true);
             return;
         }
 
+        // A forum topic can run on another agent than the bot's own (JCLAW-372).
+        var agent = conversation.agent;
         switch (payload.kind()) {
             case BROWSE, BACK -> handleBrowse(botToken, agent, cb, conversation);
             case PROVIDER_PAGE -> handleProviderPage(botToken, agent, cb, conversation, payload);

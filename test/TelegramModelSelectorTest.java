@@ -4,10 +4,13 @@ import channels.TelegramChannel;
 import channels.TelegramModelCallback;
 import channels.TelegramModelKeyboard;
 import channels.TelegramModelSelector;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.TelegramBinding;
+import models.TelegramTopicBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,6 +20,8 @@ import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
 
+import java.util.List;
+import java.util.Locale;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -32,6 +37,9 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
 
     private static final String BOT_TOKEN = "mock-bot-token";
     private static final String CHAT_ID = "77777";
+    private static final String FORUM = "-1001808";
+    private static final int TOPIC = 7;
+    private static final String OWN_BOT_TOKEN = "own-bot-token";
 
     private MockTelegramServer server;
     private Agent agent;
@@ -182,7 +190,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         var payload = TelegramModelCallback.encodeBrowse(conversation.id);
         var cb = new InboundCallback("cbid-1", CHAT_ID, "private", "tg-user-1", 100, payload);
 
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, cb);
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, cb);
 
         assertEquals(1, server.countRequests("answerCallbackQuery"),
                 "must ack the callback");
@@ -203,7 +211,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         var payload = TelegramModelCallback.encodeProviderPage(conversation.id, openrouterIdx, 0);
         var cb = new InboundCallback("cbid-2", CHAT_ID, "private", "tg-user-1", 101, payload);
 
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, cb);
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, cb);
 
         assertEquals(1, server.countRequests("editMessageText"));
         var body = firstRequestBody("editMessageText");
@@ -223,7 +231,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         var payload = TelegramModelCallback.encodeSelect(conversation.id, ollamaIdx, 0);
         var cb = new InboundCallback("cbid-3", CHAT_ID, "private", "tg-user-1", 102, payload);
 
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, cb);
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, cb);
 
         var reloaded = Tx.run(() -> (Conversation) Conversation.findById(conversation.id));
         assertEquals("ollama-cloud", reloaded.modelProviderOverride);
@@ -237,6 +245,146 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
                 "names the new model: " + body);
     }
 
+    // ── Forum topics (JF-1808) ────────────────────────────────────────
+
+    /** The conversation {@code runsOn} holds in the topic, whose key carries the thread id after the chat id. */
+    private Conversation topicConversation(Agent runsOn) {
+        return Tx.run(() -> {
+            var conv = ConversationService.findOrCreate(runsOn, "telegram", FORUM + ":topic:" + TOPIC);
+            conv.chatType = "supergroup";
+            conv.save();
+            return conv;
+        });
+    }
+
+    /** An agent on another model that the bot's topic mapping names, with no bot of its own. */
+    private Agent agentMappedToTheTopic() {
+        var mapped = AgentService.create("topic-agent", "ollama-cloud", "kimi-k2");
+        Tx.run(() -> {
+            var topic = new TelegramTopicBinding();
+            topic.binding = TelegramBinding.findByAgent(agent);
+            topic.chatId = FORUM;
+            topic.threadId = TOPIC;
+            topic.agent = mapped;
+            topic.save();
+        });
+        return mapped;
+    }
+
+    private void assertSentToTheTopic(JsonObject message) {
+        assertEquals(FORUM, message.get("chat_id").getAsString());
+        assertEquals(TOPIC, message.get("message_thread_id").getAsInt());
+    }
+
+    private JsonObject firstRequest(String methodName) {
+        return JsonParser.parseString(firstRequestBody(methodName)).getAsJsonObject();
+    }
+
+    @Test
+    void inATopicTheMenuGoesToTheChatAndItsThread() {
+        assertTrue(TelegramModelSelector.sendSummary(agent, topicConversation(agent)));
+
+        var message = firstRequest("sendMessage");
+        assertSentToTheTopic(message);
+        assertTrue(message.has("reply_markup"), "the menu's buttons are there: " + message);
+    }
+
+    @Test
+    void inATopicTheKeyboardsOffNoticeGoesToTheChatAndItsThread() {
+        ConfigService.set("telegram.keyboardScope", "dm");
+        try {
+            assertTrue(TelegramModelSelector.sendSummary(agent, topicConversation(agent)));
+
+            var message = firstRequest("sendMessage");
+            assertSentToTheTopic(message);
+            assertFalse(message.has("reply_markup"), "no buttons where keyboards are off: " + message);
+        } finally {
+            ConfigService.delete("telegram.keyboardScope");
+        }
+    }
+
+    @Test
+    void aMappedTopicsMenuGoesOutThroughTheTopicsBotWhenItsAgentHasNone() {
+        var mapped = agentMappedToTheTopic();
+
+        assertTrue(TelegramModelSelector.sendSummary(mapped, topicConversation(mapped)));
+
+        assertSentToTheTopic(firstRequest("sendMessage"));
+    }
+
+    @Test
+    void aMappedTopicsMenuGoesOutThroughTheTopicsBotWhenItsAgentHasItsOwn() {
+        var mapped = agentMappedToTheTopic();
+        Tx.run(() -> {
+            var own = new TelegramBinding();
+            own.agent = mapped;
+            own.botToken = OWN_BOT_TOKEN;
+            own.telegramUserId = "tg-user-1";
+            own.enabled = true;
+            own.save();
+        });
+        TelegramChannel.installForTest(OWN_BOT_TOKEN, server.telegramUrl());
+        try {
+            assertTrue(TelegramModelSelector.sendSummary(mapped, topicConversation(mapped)));
+
+            assertEquals(List.of("/bot" + BOT_TOKEN + "/sendmessage"),
+                    server.requests().stream().map(r -> r.path().toLowerCase(Locale.ROOT)).toList(),
+                    "the agent's own bot may not be in the topic's group");
+        } finally {
+            TelegramChannel.clearForTest(OWN_BOT_TOKEN);
+        }
+    }
+
+    @Test
+    void aPressInAMappedTopicShowsTheModelOfTheAgentTheTopicRunsOn() {
+        var conv = topicConversation(agentMappedToTheTopic());
+
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, new InboundCallback(
+                "cbid-t1", FORUM, "supergroup", "tg-user-1", 201, TelegramModelCallback.encodeBrowse(conv.id)));
+
+        assertFalse(firstRequest("answerCallbackQuery").has("text"), "the press is accepted without a message");
+        var edit = firstRequest("editMessageText");
+        assertEquals(FORUM, edit.get("chat_id").getAsString());
+        assertTrue(edit.get("text").getAsString().contains("Current model: <code>kimi-k2</code>"), edit.toString());
+    }
+
+    @Test
+    void aSelectInATopicSwitchesTheTopicsConversation() {
+        var conv = topicConversation(agent);
+
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, new InboundCallback("cbid-t2", FORUM, "supergroup",
+                "tg-user-1", 202, TelegramModelCallback.encodeSelect(conv.id, providerIndex("ollama-cloud"), 0)));
+
+        var reloaded = Tx.run(() -> (Conversation) Conversation.findById(conv.id));
+        assertEquals("ollama-cloud", reloaded.modelProviderOverride);
+        assertEquals("kimi-k2", reloaded.modelIdOverride);
+    }
+
+    @Test
+    void aPressFromAnotherChatOnATopicsButtonIsRefused() {
+        var conv = topicConversation(agent);
+
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, new InboundCallback("cbid-t3", "-1009999", "supergroup",
+                "tg-user-1", 203, TelegramModelCallback.encodeSelect(conv.id, providerIndex("ollama-cloud"), 0)));
+
+        assertEquals("This button belongs to a different chat.",
+                firstRequest("answerCallbackQuery").get("text").getAsString());
+        assertEquals(0, server.countRequests("editMessageText"));
+        assertNull(Tx.run(() -> (Conversation) Conversation.findById(conv.id)).modelProviderOverride);
+    }
+
+    @Test
+    void aPressNamingAConversationWithNoTelegramPeerIsRefused() {
+        var web = Tx.run(() -> ConversationService.create(agent, "web", null));
+
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, new InboundCallback("cbid-w1", CHAT_ID, "private",
+                "tg-user-1", 204, TelegramModelCallback.encodeBrowse(web.id)));
+
+        assertEquals("This button belongs to a different chat.",
+                firstRequest("answerCallbackQuery").get("text").getAsString());
+        assertEquals(0, server.countRequests("editMessageText"));
+    }
+
     // ── Validation and stale-index alerts ─────────────────────────────
 
     @Test
@@ -245,7 +393,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         var payload = TelegramModelCallback.encodeSelect(conversation.id, 99, 0);
         var cb = new InboundCallback("cbid-4", CHAT_ID, "private", "tg-user-1", 103, payload);
 
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, cb);
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, cb);
 
         var ackBody = firstRequestBody("answerCallbackQuery");
         assertTrue(ackBody.contains("show_alert"), "alert flag set: " + ackBody);
@@ -263,7 +411,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         var payload = TelegramModelCallback.encodeSelect(99_999L, 0, 0);
         var cb = new InboundCallback("cbid-5", CHAT_ID, "private", "tg-user-1", 104, payload);
 
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, cb);
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, cb);
 
         var ackBody = firstRequestBody("answerCallbackQuery");
         assertTrue(ackBody.contains("no longer exists"),
@@ -276,7 +424,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
     void malformedCallbackDataShowsGenericAlert() {
         var cb = new InboundCallback("cbid-6", CHAT_ID, "private", "tg-user-1", 105, "m:garbage");
 
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, cb);
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, cb);
 
         var ackBody = firstRequestBody("answerCallbackQuery");
         assertTrue(ackBody.contains("no longer available"),
@@ -293,7 +441,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         var payload = TelegramModelCallback.encodeBack(conversation.id);
         var cb = new InboundCallback("cbid-8", CHAT_ID, "private", "tg-user-1", 107, payload);
 
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, cb);
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, cb);
 
         var body = firstRequestBody("editMessageText");
         assertTrue(body.contains("Model Configuration"), "header restored: " + body);
@@ -305,7 +453,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         var payload = TelegramModelCallback.encodeCancel(conversation.id);
         var cb = new InboundCallback("cbid-9", CHAT_ID, "private", "tg-user-1", 108, payload);
 
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, cb);
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, cb);
 
         assertEquals(1, server.countRequests("answerCallbackQuery"),
                 "must ack the callback");

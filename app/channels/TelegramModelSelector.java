@@ -1,5 +1,6 @@
 package channels;
 
+import agents.TelegramMessageAddressing;
 import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
@@ -45,7 +46,7 @@ public final class TelegramModelSelector {
      */
     public static boolean sendSummary(Agent agent, Conversation conversation) {
         if (conversation == null) return false;
-        var botToken = botTokenForAgent(agent);
+        var botToken = botTokenFor(agent, conversation.peerId);
         if (botToken == null) return false;
         var text = summaryText(agent, conversation);
         // JCLAW-387 C2: outside telegram.keyboardScope, send the summary as plain text without the
@@ -55,17 +56,16 @@ public final class TelegramModelSelector {
         // approve/deny keyboard is a SECURITY control this UX scope must never suppress.
         if (!TelegramCallbackDispatcher.keyboardScopeAllows(conversation.chatType)) {
             var notice = text + "\n\n<i>Inline keyboards are disabled in this chat.</i>";
-            // Plain text-only send (no keyboard), mirroring the keyboard path's
-            // single-message dispatch — no agent/workspace resolution needed here.
-            var sent = TelegramChannel.forToken(botToken).sendText(conversation.peerId, notice).ok();
+            var sent = TelegramChannel.forToken(botToken).sendText(conversation.peerId, notice, agent).ok();
             if (!sent) return false;
             persistSummaryAck(conversation.id, text);
             return true;
         }
         var keyboard = TelegramModelKeyboard.providersKeyboard(
                 conversation.id, currentProviderName(agent, conversation));
+        var to = TelegramMessageAddressing.chatAddress(conversation.peerId);
         var messageId = TelegramChannel.forToken(botToken).sendMessageWithKeyboard(
-                conversation.peerId, text, keyboard);
+                to.chatId(), text, keyboard, null, to.threadId());
         if (messageId == null) return false;
         persistSummaryAck(conversation.id, text);
         return true;
@@ -130,6 +130,19 @@ public final class TelegramModelSelector {
             var binding = TelegramBinding.findByAgentOrAncestor(agent);
             return binding != null ? binding.botToken : null;
         });
+    }
+
+    /**
+     * The bot that serves the conversation, which for a forum topic is the one whose mapping names the agent, not the
+     * agent's own (JF-1808); without one, {@link #botTokenForAgent}.
+     */
+    private static @Nullable String botTokenFor(Agent agent, String peerId) {
+        if (agent == null) return null;
+        var serving = Tx.run(() -> {
+            var binding = ChannelRegistry.telegramBinding(agent, peerId);
+            return binding != null ? binding.botToken : null;
+        });
+        return serving != null ? serving : botTokenForAgent(agent);
     }
 
     private static void persistSummaryAck(long conversationId, String summaryText) {

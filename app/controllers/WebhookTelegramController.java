@@ -265,8 +265,7 @@ public class WebhookTelegramController extends Controller {
             return;
         }
         dispatchOffThread("webhook-telegram-callback", () ->
-                TelegramCallbackDispatcher.dispatch(
-                        ctx.botToken(), ctx.agent(), callback));
+                TelegramCallbackDispatcher.dispatch(ctx.botToken(), callback));
     }
 
     /**

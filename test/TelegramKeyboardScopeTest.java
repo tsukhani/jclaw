@@ -192,7 +192,7 @@ class TelegramKeyboardScopeTest extends TransactionalUnitTest {
     private void dispatchBrowse(String chatType) {
         var payload = TelegramModelCallback.encodeBrowse(conversation.id);
         var cb = new InboundCallback("cbid-scope", CHAT_ID, chatType, "tg-user-1", 100, payload);
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, cb);
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, cb);
     }
 
     /** Allowed path: the BROWSE handler acks and edits the message in place. */

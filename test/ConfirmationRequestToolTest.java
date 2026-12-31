@@ -165,7 +165,7 @@ class ConfirmationRequestToolTest extends UnitTest {
         var answer = ask(GROUP, ASKER, "Ada <Lovelace>", QUESTION, null);
         var prompt = awaitPrompt();
 
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent,
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN,
                 new InboundCallback("cb-group", GROUP, "group", ASKER, 1, yes(prompt)));
 
         assertEquals(YES, answer.get(5, TimeUnit.SECONDS));
@@ -382,12 +382,12 @@ class ConfirmationRequestToolTest extends UnitTest {
     }
 
     private void tap(String fromId, String data) {
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent,
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN,
                 new InboundCallback("cb-" + fromId, GROUP, "supergroup", fromId, 1, data));
     }
 
     private void tapInPrivateChat(String data) {
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent,
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN,
                 new InboundCallback("cb-private", OWNER, "private", OWNER, PRIVATE_PROMPT_ID, data));
     }
 
