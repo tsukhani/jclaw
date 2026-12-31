@@ -102,10 +102,12 @@ const { mutate, error: mutationError } = useApiMutation()
 // panel behind the trace-file scan on a cold boot.
 const { data: status, refresh, status: reading } = useLazyFetch<DatabaseStatus>('/api/system/database')
 
-// Both cards open a few lines tall and grow as the answer lands, which pushed the cards below them down the page.
+// Both cards open a few lines tall and grow as the answer lands, and the compaction box shows only with it, which pushed
+// the cards below them down the page.
 const answered = computed(() => reading.value === 'success' || reading.value === 'error')
 const { reservedHeight: healthHeight, el: healthEl } = useStableHeight('database-health', 208, answered)
 const { reservedHeight: backupsHeight, el: backupsEl } = useStableHeight('database-backups', 450, answered)
+const { reservedHeight: compactionHeight, el: compactionEl } = useStableHeight('database-compaction', 0, answered, true)
 
 const busy = ref<string | null>(null)
 const failure = ref<string | null>(null)
@@ -537,57 +539,65 @@ const lastOp = computed(() => {
     </p>
 
     <!-- Compaction: while the data file holds old copies of the credentials or would free the flag's amount,
-         or just after one ran. Nothing compacts unless the operator presses Compact. -->
+         or just after one ran. Nothing compacts unless the operator presses Compact.
+         The wrapper's height counts the box's gap, so with no box the wrapper takes no room. -->
     <div
-      v-if="compactionDue || compactionFlagged || (lastOp && lastOp.panel === 'compact')"
-      class="bg-surface-elevated border"
-      :class="compactionDue || compactionFlagged ? 'border-amber-500/70' : 'border-border'"
-      data-testid="db-compaction"
+      ref="compactionEl"
+      class="mb-0! flow-root"
+      :style="{ minHeight: compactionHeight }"
+      data-testid="db-compaction-place"
     >
       <div
-        v-if="compactionDue || compactionFlagged"
-        class="px-4 py-2.5 flex items-center justify-between gap-4"
+        v-if="compactionDue || compactionFlagged || (lastOp && lastOp.panel === 'compact')"
+        class="mb-4 bg-surface-elevated border"
+        :class="compactionDue || compactionFlagged ? 'border-amber-500/70' : 'border-border'"
+        data-testid="db-compaction"
       >
-        <div class="min-w-0">
-          <span class="text-sm font-medium text-fg-strong">{{ compactionDue ? 'Old credential copies' : 'Space to reclaim' }}</span>
-          <div
-            class="text-xs text-fg-muted mt-0.5"
-            data-testid="db-compaction-reason"
-          >
-            <template v-if="compactionDue === 'PLAINTEXT'">
-              The data file still holds the plaintext the stored credentials had before they were encrypted.
-              Until it is compacted, anyone with a copy of the file can read them, and so can anyone with a backup taken now.
-            </template>
-            <template v-else-if="compactionDue">
-              The data file still holds copies of the stored credentials encrypted with the previous secret.
-              Compact it so they go with that secret.
-            </template>
-            <template v-if="compactionFlagged">
-              {{ spaceReason }}
-            </template>
-            <template v-if="status && !status.maintenanceAvailable">
-              {{ status.maintenanceUnavailableReason }}
-            </template>
-          </div>
-        </div>
-        <button
-          class="shrink-0 px-3 py-1.5 text-xs font-medium text-white bg-amber-700 hover:bg-amber-800 disabled:bg-amber-700/40
-                 disabled:cursor-not-allowed rounded-full transition-colors"
-          :disabled="phase !== 'idle' || !status?.maintenanceAvailable"
-          data-testid="db-compact"
-          @click="compact"
+        <div
+          v-if="compactionDue || compactionFlagged"
+          class="px-4 py-2.5 flex items-center justify-between gap-4"
         >
-          Compact
-        </button>
-      </div>
-      <div
-        v-if="lastOp && lastOp.panel === 'compact'"
-        class="px-4 py-2 text-xs"
-        :class="[compactionDue || compactionFlagged ? 'border-t border-border' : '',
-                 lastOp.failed ? 'text-red-700 dark:text-red-400' : lastOp.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-fg-muted']"
-        data-testid="db-last-op"
-      >
-        {{ lastOp.text }}
+          <div class="min-w-0">
+            <span class="text-sm font-medium text-fg-strong">{{ compactionDue ? 'Old credential copies' : 'Space to reclaim' }}</span>
+            <div
+              class="text-xs text-fg-muted mt-0.5"
+              data-testid="db-compaction-reason"
+            >
+              <template v-if="compactionDue === 'PLAINTEXT'">
+                The data file still holds the plaintext the stored credentials had before they were encrypted.
+                Until it is compacted, anyone with a copy of the file can read them, and so can anyone with a backup taken now.
+              </template>
+              <template v-else-if="compactionDue">
+                The data file still holds copies of the stored credentials encrypted with the previous secret.
+                Compact it so they go with that secret.
+              </template>
+              <template v-if="compactionFlagged">
+                {{ spaceReason }}
+              </template>
+              <template v-if="status && !status.maintenanceAvailable">
+                {{ status.maintenanceUnavailableReason }}
+              </template>
+            </div>
+          </div>
+          <button
+            class="shrink-0 px-3 py-1.5 text-xs font-medium text-white bg-amber-700 hover:bg-amber-800 disabled:bg-amber-700/40
+                   disabled:cursor-not-allowed rounded-full transition-colors"
+            :disabled="phase !== 'idle' || !status?.maintenanceAvailable"
+            data-testid="db-compact"
+            @click="compact"
+          >
+            Compact
+          </button>
+        </div>
+        <div
+          v-if="lastOp && lastOp.panel === 'compact'"
+          class="px-4 py-2 text-xs"
+          :class="[compactionDue || compactionFlagged ? 'border-t border-border' : '',
+                   lastOp.failed ? 'text-red-700 dark:text-red-400' : lastOp.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-fg-muted']"
+          data-testid="db-last-op"
+        >
+          {{ lastOp.text }}
+        </div>
       </div>
     </div>
 

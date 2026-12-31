@@ -20,8 +20,10 @@
  *                 false on its first evaluation or nothing is ever reserved —
  *                 a lazy `useFetch` sits at status 'idle' with `pending` false
  *                 before it starts, so watch `status`, not `pending`.
+ * @param mayBeEmpty for a wrapper around a panel that shows only sometimes: an empty one is
+ *                 remembered as 0, so the place of a panel gone since is held for one load, not every load
  */
-export function useStableHeight(key: string, fallback: number, ready: Ref<boolean>) {
+export function useStableHeight(key: string, fallback: number, ready: Ref<boolean>, mayBeEmpty = false) {
   const storageKey = `jclaw-panel-height-${key}`
   const el = ref<HTMLElement | null>(null)
   const released = ref(false)
@@ -32,7 +34,7 @@ export function useStableHeight(key: string, fallback: number, ready: Ref<boolea
   try {
     const raw = localStorage.getItem(storageKey)
     const n = raw ? Number.parseInt(raw, 10) : Number.NaN
-    if (Number.isFinite(n) && n > 0) stored.value = n
+    if (Number.isFinite(n) && (n > 0 || (mayBeEmpty && n === 0))) stored.value = n
   }
   catch { /* no stored height */ }
 
@@ -47,7 +49,7 @@ export function useStableHeight(key: string, fallback: number, ready: Ref<boolea
     // and ratchet the stored value up on every visit.
     await nextTick()
     const h = Math.round(el.value?.getBoundingClientRect().height ?? 0)
-    if (h > 0) {
+    if (h > 0 || (mayBeEmpty && el.value)) {
       try {
         localStorage.setItem(storageKey, String(h))
       }

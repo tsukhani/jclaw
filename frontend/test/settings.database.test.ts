@@ -196,6 +196,7 @@ describe('Settings → Database while its data is on the way', () => {
     statusGate = null
     localStorage.removeItem('jclaw-panel-height-database-health')
     localStorage.removeItem('jclaw-panel-height-database-backups')
+    localStorage.removeItem('jclaw-panel-height-database-compaction')
   })
 
   it('keeps the health and Backups cards at their last heights until the data lands, so nothing below them moves', async () => {
@@ -213,6 +214,31 @@ describe('Settings → Database while its data is on the way', () => {
     await until(() => c.find('[data-testid="db-health"] dl').exists())
     await settle()
     expect([height('db-health'), height('db-backups-section')]).toEqual(['', ''])
+  })
+
+  it.each([
+    ['holds the Space to reclaim box\'s place from the last visit, and still has it', '94', true, '94px', '94'],
+    ['holds no place for the box when the last visit had none', '0', false, '0px', '0'],
+    ['gives the place up once the box is no longer due', '94', false, '94px', '0'],
+    ['holds no place for the box on a first visit', null, true, '0px', '94'],
+  ])('%s', async (_, stored, flagged, reserved, kept) => {
+    if (stored) localStorage.setItem('jclaw-panel-height-database-compaction', stored)
+    status = healthy({ compactionFlagged: flagged })
+    let answer!: () => void
+    statusGate = new Promise(resolve => (answer = resolve))
+    const c = await mountSuspended(Harness)
+    await settle()
+    const place = c.get<HTMLElement>('[data-testid="db-compaction-place"]').element
+    // happy-dom lays nothing out: the box is 94 px tall with its gap when it is there, and nothing when it is not.
+    place.getBoundingClientRect = () => new DOMRect(0, 0, 800, place.childElementCount ? 94 : 0)
+    expect(place.style.minHeight).toBe(reserved)
+
+    answer()
+    await until(() => c.find('[data-testid="db-health"] dl').exists())
+    await settle()
+    expect(c.find('[data-testid="db-compaction"]').exists()).toBe(flagged)
+    expect(place.style.minHeight).toBe('')
+    expect(localStorage.getItem('jclaw-panel-height-database-compaction')).toBe(kept)
   })
 })
 
