@@ -150,6 +150,8 @@ const STOP_COMMAND = /^\/stop(?:@\S*)?(?:\s|$)/i
 export interface UseChatStreamDeps {
   messages: ShallowRef<Message[]>
   selectedConvoId: Ref<number | null>
+  /** The chat the page's link names, until it is found; null for a page opened with none. */
+  openingId?: Readonly<Ref<number | null>>
   subagentTranscript: Ref<{ agentId: number, agentName: string } | null>
   selectedAgentId: Ref<number | null>
   /** Cross-cutting shared refs owned by the page (scroll/media also read them). */
@@ -1254,7 +1256,8 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     // Subagent transcripts are read-only — the user reached this view via a
     // "View transcript" link, and there's no well-defined target agent to
     // post to (the dropdown shows a top-level agent, not the subagent).
-    return subagentTranscript.value ? null : selectedAgentId.value
+    // While a link looks for its chat, a message would start another one: it stays in the box.
+    return subagentTranscript.value || deps.openingId?.value != null ? null : selectedAgentId.value
   }
 
   function emptyTextBox() {

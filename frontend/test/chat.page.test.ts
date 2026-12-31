@@ -4,6 +4,7 @@ import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { readBody } from 'h3'
 import Chat from '~/pages/chat.vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
+import { OUTLINE_SHOWN_KEY } from '~/composables/useChatOutline'
 import type { ChatShellFrame } from '~/composables/useChatShell'
 import { visualEnabled } from '~/utils/visual/spec'
 import { serveConversation } from './conversation-endpoint'
@@ -1815,6 +1816,149 @@ describe('Chat page — address bar', () => {
     await router.push({ path: '/chat', query: {} })
     await flushPromises()
     expect(component.html()).not.toContain('earlier prompt')
+  })
+})
+
+describe('Chat page — a chat opened by its link', () => {
+  const HERO = 'Chat with your agent'
+
+  /** Serves conversation 971, which the web chats of the selected agent do not list, once `release` is called. */
+  function setupLinkedChat() {
+    setupBaseChatApi()
+    let release!: () => void
+    const held = new Promise<void>(resolve => (release = resolve))
+    let status = 200
+    registerEndpoint('/api/conversations/971', async (event) => {
+      await held
+      if (status !== 200) {
+        const { setResponseStatus } = await import('h3')
+        setResponseStatus(event, status)
+        return { code: 'not_found', message: 'No such conversation.' }
+      }
+      return {
+        id: 971, agentId: 1, agentName: 'main', channelType: 'telegram', peerId: '7', messageCount: 1,
+        preview: 'from Telegram', createdAt: '2026-05-16T10:00:00Z', updatedAt: '2026-05-16T10:00:01Z',
+      }
+    })
+    registerEndpoint('/api/conversations/971/messages', () => [
+      { id: 2700, role: 'user', content: 'a message from Telegram', createdAt: '2026-05-16T10:00:00Z' },
+    ])
+    return { release, refuse: () => {
+      status = 404
+      release()
+    } }
+  }
+
+  const open = () => mountSuspended(Chat, { route: '/chat?conversation=971' })
+
+  it('shows the chat layout, never the start screen, until the chat has loaded', async () => {
+    const link = setupLinkedChat()
+    const component = await open()
+    await flushPromises()
+    expect(component.text()).not.toContain(HERO)
+    expect(component.find('[aria-label="Message input"]').exists()).toBe(true)
+
+    link.release()
+    await vi.waitFor(() => expect(component.text()).toContain('a message from Telegram'))
+    expect(component.text()).not.toContain(HERO)
+  })
+
+  it('keeps a message typed before the linked chat is found, rather than starting another chat with it', async () => {
+    const link = setupLinkedChat()
+    const sent = vi.fn()
+    registerEndpoint('/api/chat/turn', { method: 'POST', handler: async (event) => {
+      sent(await readBody(event))
+      return { conversationId: 971, turnId: 't1' }
+    } })
+    const component = await open()
+    await flushPromises()
+    const box = component.find<HTMLTextAreaElement>('textarea')
+    await box.setValue('for the linked chat')
+    expect(component.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await component.find('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(sent).not.toHaveBeenCalled()
+    expect(box.element.value).toBe('for the linked chat')
+
+    link.release()
+    await vi.waitFor(() => expect(component.text()).toContain('a message from Telegram'))
+    expect(component.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    await component.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 971, message: 'for the linked chat' })))
+  })
+
+  it('keeps the outline docked in every frame from the link to the loaded chat', async () => {
+    localStorage.setItem(OUTLINE_SHOWN_KEY, JSON.stringify([971]))
+    try {
+      const link = setupLinkedChat()
+      registerEndpoint('/api/conversations/971/outline', () => ({ rows: 1, lastId: 2700, timezone: 'UTC', prompts: [], topics: [], summarizing: false, unavailable: null }))
+      const component = await open()
+      const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
+      shell.width.value = 960
+      shell.hostHeight.value = 600
+      await flushPromises()
+      const drawn: string[] = []
+      const stop = watch(() => shell.outline.value.mode, mode => drawn.push(mode), { immediate: true, flush: 'post' })
+
+      link.release()
+      await vi.waitFor(() => expect(component.text()).toContain('a message from Telegram'))
+      await flushPromises()
+      stop()
+      expect(drawn).toEqual(['docked'])
+    }
+    finally {
+      localStorage.removeItem(OUTLINE_SHOWN_KEY)
+    }
+  })
+
+  it('docks the outline a linked chat showed before while the chat is still looked for, and drops it if there is none', async () => {
+    localStorage.setItem(OUTLINE_SHOWN_KEY, JSON.stringify([971]))
+    try {
+      const link = setupLinkedChat()
+      const component = await open()
+      const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
+      shell.width.value = 1200
+      shell.hostHeight.value = 600
+      await flushPromises()
+      expect(shell.outline.value.mode).toBe('docked')
+
+      link.refuse()
+      await vi.waitFor(() => expect(component.text()).toContain(HERO))
+      expect(shell.outline.value.reachable).toBe(false)
+    }
+    finally {
+      localStorage.removeItem(OUTLINE_SHOWN_KEY)
+    }
+  })
+
+  it('shows the start screen once the linked chat turns out not to exist', async () => {
+    const link = setupLinkedChat()
+    const component = await open()
+    await flushPromises()
+    expect(component.text()).not.toContain(HERO)
+
+    link.refuse()
+    await vi.waitFor(() => expect(component.text()).toContain(HERO))
+  })
+
+  it('shows the start screen when the list of chats cannot be read, since the link then never opens', async () => {
+    setupLinkedChat()
+    registerEndpoint('/api/conversations', async (event) => {
+      const { setResponseStatus } = await import('h3')
+      setResponseStatus(event, 500)
+      return { code: 'internal_error', message: 'The list could not be read.' }
+    })
+    const component = await open()
+    await flushPromises()
+    expect(component.text()).toContain(HERO)
+  })
+
+  it('shows the start screen when the operator leaves for a new chat before the linked one has loaded', async () => {
+    setupLinkedChat()
+    const component = await open()
+    await flushPromises()
+    await useRouter().push({ path: '/chat', query: {} })
+    await vi.waitFor(() => expect(component.text()).toContain(HERO))
   })
 })
 

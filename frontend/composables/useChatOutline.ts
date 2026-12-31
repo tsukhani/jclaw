@@ -41,6 +41,8 @@ export interface JumpHighlight {
 
 export interface UseChatOutlineDeps {
   conversationId: Readonly<Ref<number | null>>
+  /** The chat the page's link names, until it is found; null for a page opened with none. */
+  openingId?: Readonly<Ref<number | null>>
   /**
    * The conversation whose rows the page shows: the last one's stay on screen until a newly opened one's first page
    * answers, and they must not count toward its threshold or its prompt in view.
@@ -120,7 +122,7 @@ const prefersReducedMotion = () => typeof matchMedia === 'function' && matchMedi
  * drawer, which the frame closes as Escape does (JF-1100).
  */
 export function useChatOutline(deps: UseChatOutlineDeps) {
-  const { conversationId, rowsOf, messages, messagesEl, shell } = deps
+  const { conversationId, openingId, rowsOf, messages, messagesEl, shell } = deps
   const outline = shallowRef<ConversationOutline | null>(null)
   const loaded = ref(false)
   const failed = ref(false)
@@ -197,6 +199,13 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     remembered.value = id != null && readShown().includes(id)
     if (remembered.value) shell.setAvailable('outline', true, SOURCE)
     void load()
+  }, { immediate: true })
+
+  // Docks the outline a chat showed before while its link still looks for it: docked with the chat, it pushed the page.
+  watch(() => openingId?.value ?? null, (id) => {
+    if (conversationId.value != null || (id == null && !remembered.value)) return
+    remembered.value = id != null && readShown().includes(id)
+    if (remembered.value || id == null) shell.setAvailable('outline', remembered.value, SOURCE)
   }, { immediate: true })
 
   watch([available, loaded], ([on, isLoaded]) => {

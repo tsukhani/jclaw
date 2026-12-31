@@ -187,6 +187,15 @@ const {
   loadOlderMessages,
 } = useChatConversation({ agents, selectedAgentId, hooks: convHooks })
 
+// Deep-link: if ?conversation=ID is present, load that conversation and switch
+// to its agent on mount.
+const route = useRoute()
+const router = useRouter()
+const deepLinkConvoId = route.query.conversation ? Number(route.query.conversation) : null
+const linkedConvoId = ref(deepLinkConvoId || null)
+// The chat a link has yet to find. It counts as open: the start screen, painted first, jumped to the chat's layout.
+const openingId = computed(() => (selectedConvoId.value === null ? linkedConvoId.value : null))
+
 // Agent + model + thinking-config state (model resolution chain, capability
 // pills, the teleported thinking-level menu, and the agent/conversation-override
 // writes) lives in useAgentModel. Placed after useChatConversation because its
@@ -530,7 +539,11 @@ watch(selectedConvoId, () => {
 // The page stays mounted across conversations, so the side panels' order and the rail the operator opened belong to
 // the one they were opened in. Sync, so the reset lands before any panel reports for the new id: a deep link opens the
 // conversation during setup, ahead of a panel's immediate report, and a queued reset then wiped that report for good.
-watch(selectedConvoId, () => chatShell.reset(), { flush: 'sync' })
+watch(selectedConvoId, (id, before) => {
+  // Finding the chat its link names opens no other one: reset, the outline docked for it would leave and come back.
+  if (before === null && id !== null && id === linkedConvoId.value) return
+  chatShell.reset()
+}, { flush: 'sync' })
 
 // The outline (JF-232). The reset above runs as the id changes (flush: 'sync'), ahead of any watcher of the outline's,
 // so the outline's report for the conversation that opened always lands after the frame forgot the last one's.
@@ -551,6 +564,7 @@ const {
   jumpToEnd,
 } = useChatOutline({
   conversationId: selectedConvoId,
+  openingId,
   rowsOf: followedConvoId,
   messages,
   messagesEl,
@@ -747,12 +761,6 @@ const sideStartIdx = computed(() => {
   return last
 })
 
-// Deep-link: if ?conversation=ID is present, load that conversation and switch
-// to its agent on mount.
-const route = useRoute()
-const router = useRouter()
-const deepLinkConvoId = route.query.conversation ? Number(route.query.conversation) : null
-
 // Hand-off from the Apps "Create app" affordance: ?compose=<request> prefills
 // the composer with the app-creator request so the operator can review + send.
 // Strip the query afterward so an in-page nav / refresh doesn't re-prefill.
@@ -775,25 +783,33 @@ onMounted(async () => {
 // watch the conversations data to detect when the right agent's list arrives.
 if (deepLinkConvoId) {
   const stopDeepLink = watch(conversations, async (convos) => {
-    if (!convos || !agents.value?.length) return
-
-    // Check if the target conversation is in the current agent's list
-    if (convos.some(c => c.id === deepLinkConvoId)) {
-      // It's in the current list — route through loadConversation so the
-      // JCLAW-170 tool-calls hydration runs; skipping it here was the cause
-      // of the "N × 1 tool call" split render on first page load.
-      await loadConversation(deepLinkConvoId)
-      initializing.value = false
-      stopDeepLink()
+    if (!convos || !agents.value?.length) {
+      linkedConvoId.value = null
       return
     }
 
-    // Not in the current agent's list — resolve via direct fetch (works for
-    // any channel including subagent transcripts).
-    if (initializing.value) {
-      await resolveAndLoadConversation(deepLinkConvoId)
-      initializing.value = false
-      stopDeepLink()
+    try {
+      // Check if the target conversation is in the current agent's list
+      if (convos.some(c => c.id === deepLinkConvoId)) {
+        // It's in the current list — route through loadConversation so the
+        // JCLAW-170 tool-calls hydration runs; skipping it here was the cause
+        // of the "N × 1 tool call" split render on first page load.
+        await loadConversation(deepLinkConvoId)
+        initializing.value = false
+        stopDeepLink()
+        return
+      }
+
+      // Not in the current agent's list — resolve via direct fetch (works for
+      // any channel including subagent transcripts).
+      if (initializing.value) {
+        await resolveAndLoadConversation(deepLinkConvoId)
+        initializing.value = false
+        stopDeepLink()
+      }
+    }
+    finally {
+      linkedConvoId.value = null
     }
   }, { immediate: true })
 
@@ -902,6 +918,7 @@ watch(selectedConvoId, (id) => {
 function newChat() {
   // Leaving closes the conversation's stream, and a send still unanswered places nothing; the turn runs on.
   leaveView()
+  linkedConvoId.value = null
   selectedConvoId.value = null
   messages.value = []
   clearSubagentTranscript()
@@ -920,13 +937,14 @@ function newChat() {
 }
 
 /**
- * Landing-state predicate — true when there's no active conversation,
- * no messages in the in-memory buffer, and nothing streaming. Drives the
- * centered-hero composer layout and hides the context meter (which has
- * nothing to report yet).
+ * Landing-state predicate — true when there's no active conversation or
+ * one being opened by its link, no messages in the in-memory buffer, and
+ * nothing streaming. Drives the centered-hero composer layout and hides
+ * the context meter (which has nothing to report yet).
  */
 const isEmptyChat = computed(() =>
   selectedConvoId.value === null
+  && openingId.value === null
   && messages.value.length === 0
   && !streaming.value,
 )
@@ -974,6 +992,7 @@ const {
 } = useChatStream({
   messages,
   selectedConvoId,
+  openingId,
   subagentTranscript,
   selectedAgentId,
   streaming,
@@ -2421,7 +2440,7 @@ function exportConversation() {
                 </button>
                 <button
                   type="submit"
-                  :disabled="(!input.trim() && !attachedFiles.length) || completer.blocksSend.value || sideReadOnly"
+                  :disabled="(!input.trim() && !attachedFiles.length) || completer.blocksSend.value || sideReadOnly || openingId !== null"
                   class="p-1.5 transition-colors
                          enabled:text-emerald-700 dark:enabled:text-emerald-400 enabled:hover:text-emerald-700 dark:enabled:hover:text-emerald-300
                          disabled:text-neutral-300 dark:disabled:text-neutral-700 disabled:cursor-not-allowed"
