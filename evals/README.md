@@ -471,7 +471,7 @@ code does not own.
 
 You can still adjust it by hand through the agents API, but the next sweep will
 reset the tool grants to what the suite declares. Unlike `__loadtest__` it is
-deliberately **not** in `ApiAgentsController.isReservedName`: reserved rows are
+deliberately **not** in `AgentNames.isReserved`: reserved rows are
 hidden from every user-facing API, and deleting this one is how a sweep is cleaned
 up. It is hidden only from the agent list.
 

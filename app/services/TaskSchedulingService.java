@@ -517,7 +517,7 @@ public final class TaskSchedulingService {
         if (task != null) reArmAfterUnpause(task);
     }
 
-    /** What an unpause writes on {@code task}, which the caller saves and then hands to {@link #reArmAfterUnpause}. */
+    /** What an unpause writes on {@code task}, which the caller saves, and hands to {@link #reArmAfterUnpause}. */
     static void clearPause(Task task) {
         task.paused = false;
         task.failedOccurrences = 0;

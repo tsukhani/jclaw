@@ -41,7 +41,7 @@ import java.util.function.Supplier;
 public class TelegramChannel implements Channel {
 
     private final TelegramSender sender;
-    private final String methodsUrl;
+    private final @Nullable TelegramUrl urlOverride;
 
     TelegramChannel(String botToken) {
         this(botToken, null);
@@ -58,8 +58,7 @@ public class TelegramChannel implements Channel {
      */
     TelegramChannel(String botToken, @Nullable TelegramUrl urlOverride) {
         this.sender = new TelegramSender(botToken, urlOverride);
-        var url = urlOverride != null ? urlOverride : TelegramUrl.DEFAULT_URL;
-        this.methodsUrl = "%s://%s:%d/bot%s".formatted(url.getSchema(), url.getHost(), url.getPort(), botToken);
+        this.urlOverride = urlOverride;
     }
 
     /** Resolve (or lazily create) the singleton for {@code botToken}.
@@ -100,7 +99,10 @@ public class TelegramChannel implements Channel {
     public String botToken() { return sender.botToken(); }
     TelegramClient client() { return sender.client(); }
     /** What a Bot API method's name follows in a call made outside the SDK. It holds the bot token: never log it. */
-    String methodsUrl() { return methodsUrl; }
+    String methodsUrl() {
+        var url = urlOverride != null ? urlOverride : TelegramUrl.DEFAULT_URL;
+        return "%s://%s:%d/bot%s".formatted(url.getSchema(), url.getHost(), url.getPort(), botToken());
+    }
 
     // ── JCLAW-383: bot-sent-message-id cache record + query ──────────────
     // Eviction bounds + the notify=own rationale live on TelegramSentMessageCache.

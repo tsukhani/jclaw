@@ -549,6 +549,17 @@ class TaskExecutorTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aFireThatBreaksOnceItsTimeLimitHasPassedEndsCanceledAndIsNotRetried() throws Exception {
+        var ended = fireThatBreaks(Task.Type.INTERVAL, TaskExecutorTest::passTheTimeLimitOfTheRunningRun);
+
+        assertEquals(TaskRun.Status.CANCELLED, ended.run().status);
+        assertEquals("Canceled: exceeded max run duration of 0 seconds", ended.run().outputSummary);
+        assertNull(ended.run().error);
+        assertEquals(List.of(), ended.delivered());
+        assertEquals(Task.Status.ACTIVE, ended.task());
+    }
+
+    @Test
     void aFireThatBreaksWithNoCancelFailsItsRunAndThrowsForTheRetryPolicy() {
         var thrown = assertThrows(IllegalStateException.class, () -> fireThatBreaks(Task.Type.IMMEDIATE, _ -> {}));
 

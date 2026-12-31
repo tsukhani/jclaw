@@ -228,6 +228,17 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     }
 
     @Test
+    void anEditThatLandsAsItsRowIsRemovedIsTakenUp() throws Exception {
+        var task = taskOn("now");
+        row.asItGoes = () -> edit(task, Door.API, NINE_DAILY);
+
+        fire(task, () -> {}, () -> {});
+
+        assertEquals(List.of(Task.Type.CRON, Task.Status.ACTIVE), typeAndStatus(task));
+        assertNextFire(TaskSchedulingService.nextOccurrence(stored(task)));
+    }
+
+    @Test
     void anEditThatLeavesTheScheduleAloneLeavesARunningOneShotToEnd() throws Exception {
         var task = taskOn("now");
 
@@ -636,6 +647,8 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     private static final class SchedulerRow {
         private volatile @Nullable Instant fireAt;
         private volatile boolean picked;
+        /** Runs while the fire still holds the row it is about to remove. */
+        private Runnable asItGoes = () -> {};
 
         SchedulerClient client() {
             return (SchedulerClient) Proxy.newProxyInstance(SchedulerClient.class.getClassLoader(),
@@ -663,6 +676,7 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
         ExecutionOperations<Void> operations(Execution execution) {
             return new ExecutionOperations<>(null, null, execution, null) {
                 @Override public void stop() {
+                    asItGoes.run();
                     fireAt = null;
                     picked = false;
                 }

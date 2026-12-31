@@ -1,4 +1,5 @@
 import channels.PendingAttachment;
+import channels.TelegramChannel;
 import channels.TelegramFileDownloader;
 import com.sun.net.httpserver.HttpServer;
 import models.MessageAttachment;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
+import utils.HttpFactories;
 import utils.SsrfGuard;
 
 import java.io.IOException;
@@ -20,6 +22,8 @@ import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Unit tests for {@link TelegramFileDownloader} (JCLAW-136). Runs against an
@@ -129,6 +133,26 @@ class TelegramFileDownloaderTest extends TransactionalUnitTest {
                 "downloaded bytes must land at staging/UUID.jpg, expected: " + staged);
         assertEquals(payload.length, Files.size(staged),
                 "downloaded file size must match payload");
+    }
+
+    @Test
+    void asksTelegramItselfForAFileWhenNothingStandsInForIt() {
+        var asked = new ArrayList<String>();
+        var transport = new OkHttpClient.Builder().addInterceptor(chain -> {
+            asked.add(chain.request().url().toString());
+            return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(404)
+                    .message("Not Found").body(ResponseBody.create("", MediaType.parse("application/json"))).build();
+        }).build();
+        var pending = new PendingAttachment("FID", "my-photo.jpg", "image/jpeg", 1, MessageAttachment.KIND_IMAGE);
+        try {
+            var result = HttpFactories.callWith(transport,
+                    () -> TelegramFileDownloader.download("TOKEN", pending, "no-agent"));
+
+            assertEquals(List.of("https://api.telegram.org/botTOKEN/getFile?file_id=FID"), asked);
+            assertEquals(new TelegramFileDownloader.DownloadFailed("getFile HTTP 404"), result);
+        } finally {
+            TelegramChannel.clearForTest("TOKEN");
+        }
     }
 
     @Test

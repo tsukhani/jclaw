@@ -233,8 +233,7 @@ public class TelegramBinding extends AgentBoundBinding {
      * <p>Consulted per inbound message (JCLAW-377) by both Telegram dispatch
      * paths — {@link channels.TelegramPollingRunner} and
      * {@link controllers.WebhookTelegramController}: the resolved agent runs the
-     * turn, while the {@code TelegramStreamingSink} keeps the binding's default
-     * identity (the override only changes which agent runs the turn).
+     * turn, and its workspace alone holds the files the turn receives and sends.
      */
     public Agent resolveAgentForTopic(String chatId, Integer threadId) {
         var override = TelegramTopicBinding.findByBindingAndTopic(this, chatId, threadId);

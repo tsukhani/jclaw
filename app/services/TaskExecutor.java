@@ -796,7 +796,7 @@ public final class TaskExecutor {
                 return null;
             });
             // No cancel here: this runs inside the fire, which holds the scheduled_tasks row, so
-            // cancel always fails "currently executing"; the OnCompleteRemove the fire returns reaps it.
+            // cancel always fails "currently executing"; what completes the fire removes it.
             EventLogger.info("TASK_MGMT_AUTO_DELETE",
                     task.agent != null ? task.agent.name : null, null,
                     "Reminder '%s' (id=%d) auto-deleted after it was delivered"
