@@ -375,7 +375,18 @@ class PrintRenderingTest extends UnitTest {
         var boom = assertThrows(IOException.class,
                 () -> rendered("not an image".getBytes(StandardCharsets.UTF_8),
                         "image/png", PrintRenderer.PageSize.a4()));
-        assertTrue(boom.getMessage().contains("image"), boom.getMessage());
+        assertEquals("This image cannot be printed: it is not in a format JClaw reads (JPEG, PNG, GIF, BMP, TIFF or WebP)",
+                boom.getMessage());
+    }
+
+    @Test
+    void anImageThatIsFalseAboutItsSizeIsNotPrinted() throws Exception {
+        var bmp = ImageFixture.bmpHoldingAnImage(5, 50_000_000);
+
+        var boom = assertThrows(IOException.class, () -> rendered(bmp, "image/bmp", SMALL));
+
+        assertEquals("This image cannot be printed: it is a BMP that holds a JPEG or PNG, which JClaw does not read",
+                boom.getMessage());
     }
 
     @Test

@@ -2,8 +2,8 @@ package llm;
 
 import com.google.errorprone.annotations.MustBeClosed;
 import org.jspecify.annotations.Nullable;
+import utils.BoundedImage;
 
-import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 
 import java.io.FilterInputStream;
@@ -98,15 +98,8 @@ public final class ImageTokens {
         try (var chars = new Chars(url, comma + 1);
              var decoded = new Sticky(Base64.getDecoder().wrap(chars));
              var in = new MemoryCacheImageInputStream(decoded)) {
-            var readers = ImageIO.getImageReaders(in);
-            if (!readers.hasNext()) return null;
-            var reader = readers.next();
-            try {
-                reader.setInput(in, true, true);
-                return new Size(reader.getWidth(0), reader.getHeight(0));
-            } finally {
-                reader.dispose();
-            }
+            var size = BoundedImage.declaredSize(in);
+            return size == null ? null : new Size(size.width, size.height);
         } catch (IOException | RuntimeException _) {
             return null;
         }

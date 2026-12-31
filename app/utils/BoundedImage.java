@@ -5,6 +5,7 @@ import org.jspecify.annotations.Nullable;
 
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 
 import java.awt.Color;
@@ -14,6 +15,7 @@ import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBuffer;
 import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -37,6 +39,20 @@ public record BoundedImage(BufferedImage image, int width, int height, int shown
     private static final long MAX_TIFF_BYTES = 3 * MAX_PIXELS;
     private static final String BMP = "bmp";
     private static final String TIFF = "tif";
+    private static final String WEBP = "webp";
+    /** The WebP chunks "VP8X", the header that has flags, and "ICCP", the color profile, as little-endian ints. */
+    private static final int VP8X = 0x58385056;
+    private static final int ICCP = 0x50434349;
+    /** The chunks that hold pixels, "VP8 " and "VP8L", and "ANMF", a frame of an animation, which holds one of them. */
+    private static final int VP8 = 0x20385056;
+    private static final int VP8L = 0x4C385056;
+    private static final int ANMF = 0x464D4E41;
+
+    /** The whole image at its own size, any transparency kept. */
+    public static BoundedImage whole(byte[] bytes) throws IOException {
+        // No image within the pixel limit has a longer edge than it.
+        return whole(bytes, (int) MAX_PIXELS);
+    }
 
     /** The whole image, any transparency kept. */
     public static BoundedImage whole(byte[] bytes, int maxEdge) throws IOException {
@@ -55,15 +71,14 @@ public record BoundedImage(BufferedImage image, int width, int height, int shown
     private static BoundedImage read(byte[] bytes, int maxEdge, boolean topOnly, @Nullable Color background)
             throws IOException {
         try (var in = new ByteStream(bytes)) {
-            var readers = ImageIO.getImageReaders(in);
-            if (!readers.hasNext()) {
+            var reader = readerOf(in);
+            if (reader == null) {
                 throw new IOException("it is not in a format JClaw reads (JPEG, PNG, GIF, BMP, TIFF or WebP)");
             }
-            var reader = readers.next();
             try {
                 in.tellsLength = TIFF.equals(reader.getFormatName());
                 reader.setInput(in, true, true);
-                var size = checkedSize(reader, bytes);
+                var size = checkedSize(reader, in, bytes);
                 var shownHeight = topOnly ? (int) Math.min(size.height, 2L * size.width) : size.height;
                 var param = reader.getDefaultReadParam();
                 if (shownHeight < size.height) param.setSourceRegion(new Rectangle(0, 0, size.width, shownHeight));
@@ -84,14 +99,86 @@ public record BoundedImage(BufferedImage image, int width, int height, int shown
     }
 
     /**
+     * The JDK's reader of the image, or another when it has none. Two readers take a TIFF or a BMP, the JDK's and that
+     * of jai-imageio-core, either can come first, and the checks here hold for the JDK's: the other one read a tile
+     * its file did not hold, and took 76 MB to give the size of a 400-byte file (JF-1794).
+     */
+    private static @Nullable ImageReader readerOf(ImageInputStream in) {
+        ImageReader first = null;
+        for (var readers = ImageIO.getImageReaders(in); readers.hasNext(); ) {
+            var reader = readers.next();
+            if (reader.getClass().getModule().equals(ImageIO.class.getModule())) return reader;
+            if (first == null) first = reader;
+        }
+        return first;
+    }
+
+    /**
+     * The size that the file {@code in} is at the start of gives, read from its header alone, or null when it is in no
+     * format JClaw reads. Any code that asks an image it did not make for its size asks here, not a reader: a WebP's
+     * takes the bytes a color profile declares before it answers, and a 188-byte file that declared 2 GB ended the JVM
+     * (JF-1794).
+     */
+    public static @Nullable Dimension declaredSize(ImageInputStream in) throws IOException {
+        var reader = readerOf(in);
+        if (reader == null) return null;
+        try {
+            reader.setInput(in, true, true);
+            return declaredSize(reader, in);
+        } finally {
+            reader.dispose();
+        }
+    }
+
+    private static Dimension declaredSize(ImageReader reader, ImageInputStream in) throws IOException {
+        if (WEBP.equalsIgnoreCase(reader.getFormatName()) && overstatesProfile(in)) {
+            throw new IOException("its color profile declares more data than the file holds");
+        }
+        return new Dimension(reader.getWidth(0), reader.getHeight(0));
+    }
+
+    /**
+     * Whether a WebP's color profile declares more bytes than its chunk, or its chunk more than the file holds. Its
+     * reader looks for a profile only where the header's flag says there is one, and takes the first.
+     */
+    private static boolean overstatesProfile(ImageInputStream in) throws IOException {
+        var start = in.getStreamPosition();
+        var order = in.getByteOrder();
+        try {
+            in.setByteOrder(ByteOrder.LITTLE_ENDIAN);
+            in.seek(start + 12);
+            if (in.readInt() != VP8X) return false;
+            in.seek(start + 20);
+            if ((in.readUnsignedByte() & 0x20) == 0) return false;
+            var at = start + 12;
+            in.seek(at);
+            while (in.readInt() != ICCP) {
+                var length = in.readUnsignedInt();
+                at += 8 + length + (length & 1);
+                in.seek(at);
+            }
+            var length = in.readUnsignedInt();
+            in.setByteOrder(ByteOrder.BIG_ENDIAN);
+            if (in.readUnsignedInt() > length) return true;
+            in.seek(at + 8 + length - 1);
+            return in.read() < 0;
+        } catch (EOFException _) {
+            return false;
+        } finally {
+            in.setByteOrder(order);
+            in.seek(start);
+        }
+    }
+
+    /**
      * The size the file gives, refused when a decode would take too much memory. A BMP or TIFF is judged by more than
      * its width and height, as its reader allocates by more: files of 124 and 264 bytes, both of a few pixels, took
      * 2 GB each (JF-1794).
      */
-    private static Dimension checkedSize(ImageReader reader, byte[] bytes) throws IOException {
+    private static Dimension checkedSize(ImageReader reader, ImageInputStream in, byte[] bytes) throws IOException {
         Dimension size;
         try {
-            size = new Dimension(reader.getWidth(0), reader.getHeight(0));
+            size = declaredSize(reader, in);
         } catch (IOException | RuntimeException e) {
             throw notReadable(e);
         }
@@ -105,8 +192,14 @@ public record BoundedImage(BufferedImage image, int width, int height, int shown
         if (BMP.equals(format) && holdsAnImage(bytes)) {
             throw new IOException("it is a BMP that holds a JPEG or PNG, which JClaw does not read");
         }
+        if (WEBP.equalsIgnoreCase(format) && holdsALargerFrame(bytes, 12, bytes.length, size)) {
+            throw new IOException("it holds a picture larger than the size it gives");
+        }
         if (TIFF.equals(format) && takesTooMuch(reader, pixels)) {
             throw new IOException("its pixels take too much memory to decode");
+        }
+        if (TIFF.equals(format) && holdsALargerJpeg(reader, in, size)) {
+            throw new IOException("it holds a JPEG larger than its place in the image");
         }
         return size;
     }
@@ -120,6 +213,54 @@ public record BoundedImage(BufferedImage image, int width, int height, int shown
         return compression == 4 || compression == 5;
     }
 
+    /**
+     * Whether the chunks of a WebP from {@code from} to {@code to} hold a picture larger than {@code size}, the image's or
+     * a frame's. Its decoder takes memory by the size the picture itself declares, however little of it is there, so one
+     * whose size is cut off counts as larger.
+     */
+    private static boolean holdsALargerFrame(byte[] webp, long from, long to, Dimension size) {
+        var file = ByteBuffer.wrap(webp).order(ByteOrder.LITTLE_ENDIAN);
+        for (var at = from; at < to; ) {
+            // A chunk is its name, its length and its data. The reader takes one that starts in a frame, wherever it ends.
+            if (at + 8 > to) return from != 12;
+            var chunk = file.getInt((int) at);
+            var length = Integer.toUnsignedLong(file.getInt((int) at + 4));
+            var data = (int) at + 8;
+            var next = data + length + (length & 1);
+            var larger = switch (chunk) {
+                case VP8 -> data + 10 > webp.length
+                        || exceeds(file.getShort(data + 6) & 0x3FFF, file.getShort(data + 8) & 0x3FFF, size);
+                case VP8L -> {
+                    if (data + 5 > webp.length) yield true;
+                    var sides = file.getInt(data + 1);
+                    yield exceeds((sides & 0x3FFF) + 1, (sides >>> 14 & 0x3FFF) + 1, size);
+                }
+                // A frame's place, size and time take 16 bytes, and none holds another, so this goes one level down.
+                case ANMF -> from == 12 && (length < 24 || data + 24 > webp.length
+                        || holdsALargerFrame(webp, data + 16L, Math.min(next, to), frameSize(file, data, size)));
+                default -> false;
+            };
+            if (larger) return true;
+            at = next;
+        }
+        return false;
+    }
+
+    /**
+     * What a frame's picture may take: the size the frame gives, as the reader takes the image's from the first frame and
+     * a later one may be larger, or the image's where the header does not say that the file is an animation.
+     */
+    private static Dimension frameSize(ByteBuffer webp, int frame, Dimension image) {
+        var animated = webp.getInt(12) == VP8X && (webp.get(20) & 2) != 0;
+        return animated
+                ? new Dimension((webp.getInt(frame + 6) & 0xFFFFFF) + 1, (webp.getInt(frame + 9) & 0xFFFFFF) + 1)
+                : image;
+    }
+
+    private static boolean exceeds(int width, int height, Dimension size) {
+        return width > size.width || height > size.height;
+    }
+
     /** Whether a TIFF is too large by its samples or its tiles, which are decoded whole however far past the image. */
     private static boolean takesTooMuch(ImageReader tiff, long pixels) throws IOException {
         try {
@@ -127,6 +268,14 @@ public record BoundedImage(BufferedImage image, int width, int height, int shown
             var samples = tiff.getRawImageType(0).getSampleModel();
             var bytesPerPixel = (long) samples.getNumBands() * DataBuffer.getDataTypeSize(samples.getDataType()) / 8;
             return Math.max(pixels, tile) > MAX_TIFF_BYTES / bytesPerPixel;
+        } catch (IOException | RuntimeException e) {
+            throw notReadable(e);
+        }
+    }
+
+    private static boolean holdsALargerJpeg(ImageReader tiff, ImageInputStream in, Dimension size) throws IOException {
+        try {
+            return TiffJpegs.exceedTheirPlace(tiff, in, size);
         } catch (IOException | RuntimeException e) {
             throw notReadable(e);
         }
@@ -154,6 +303,25 @@ public record BoundedImage(BufferedImage image, int width, int height, int shown
         @Override
         public long length() {
             return tellsLength ? size : -1;
+        }
+
+        @Override
+        public byte readByte() throws IOException {
+            var read = read();
+            if (read < 0) throw new EndOfFile();
+            return (byte) read;
+        }
+    }
+
+    /**
+     * The end of the file, with no stack trace. A WebP reader takes each byte it finds missing as a zero and asks for
+     * the next, 131,000 times in an ordinary 512x512 image of one color, so the JDK's exception, trace and all, took a
+     * core 15 seconds over 34 bytes that declared 1000x1000 pixels (JF-1794).
+     */
+    private static final class EndOfFile extends EOFException {
+        @Override
+        public synchronized Throwable fillInStackTrace() {
+            return this;
         }
     }
 

@@ -23,16 +23,6 @@ import java.util.List;
  */
 class CaptionImageNormalizerTest extends UnitTest {
 
-    /** A real 16x16 WebP, base64 — decoded via the imageio-webp ImageReader. */
-    private static final String TINY_WEBP =
-            "UklGRngBAABXRUJQVlA4WAoAAAAQAAAADwAADwAAQUxQSLYAAAABgGPb2rHn/lZcsbJtZwq2bat0Uhml7eo"
-            + "fQlamYKezjft7DBExAQCgTEkUAwkbrjCcPFVYgsjWznojjnmSFrsOC19bIwDyl3pgqnLujR/TNibkUn/dSk8"
-            + "ECNb5/08euQKQ1G40iy/4T3JZACDmmurwH+oXIn05d4A8OaTBo0my2FZ9T5NTgEGTrvzgOLrzaeTtKg4wC1"
-            + "zafP4jv3af9rdrBYBT3PZeZnlDsCR3odJeAEDqWSeEcVZQOCCcAAAA8AIAnQEqEAAQAAIANCWwAnQ4gDeRyV"
-            + "HeMVkaTdrnvAAA+ehUtXMb/pV95kq+0ggpoNJp666ZmGkEld9YCikXSwtmER1qVhbv9o2zc122ul0h61jEpe"
-            + "6bfr1xUGYEnfYVvJ36ZMgLfJclzwDjXBtNBKgN6KmQ2D/97u7973vuAp/rG1eFXzn/KzcaC4M8eYyXk82NwQ"
-            + "3ECyNyXEAA";
-
     /** 2000x1000, from cwebp: the left half (200, 30, 30), the right half (30, 30, 200). */
     private static final String WIDE_WEBP =
             "UklGRogAAABXRUJQVlA4THsAAAAvz8f5AA8wHvdQvRXy/EcLyKRt5t/0FPRORP8n4O1r5z/+4z/+4z/+4z/+4z/+4z/+4z/+4z/+"
@@ -45,7 +35,7 @@ class CaptionImageNormalizerTest extends UnitTest {
 
     @Test
     void transcodesWebpToPng() throws Exception {
-        var out = CaptionImageNormalizer.toModelSafeDataUrl("data:image/webp;base64," + TINY_WEBP);
+        var out = CaptionImageNormalizer.toModelSafeDataUrl("data:image/webp;base64," + ImageFixture.TINY_WEBP);
         assertTrue(out.startsWith("data:image/png;base64,"),
                 "WebP must be transcoded to PNG, got: " + out.substring(0, Math.min(40, out.length())));
         var bytes = Base64.getDecoder().decode(out.substring(out.indexOf(',') + 1));

@@ -1,3 +1,4 @@
+import com.sun.management.ThreadMXBean;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -25,6 +26,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -36,6 +38,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -840,6 +843,56 @@ class DocumentWriterTest extends UnitTest {
         var pdf = renderPdf("![inline](" + uri + ")\n");
 
         assertEquals(1, pdf.imageCount());
+    }
+
+    @Test
+    void aWebpWhoseColorProfileClaimsFiftyMegabytesDrawsItsAltTextWithoutAllocatingThat() {
+        var claimed = 50_000_000;
+        var uri = "data:image/webp;base64," + Base64.getEncoder()
+                .encodeToString(ImageFixture.webpWithProfile(claimed, 0));
+        var threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+
+        // Only a platform thread's allocation is counted.
+        var allocated = CompletableFuture.supplyAsync(() -> {
+            var before = threads.getCurrentThreadAllocatedBytes();
+            var pdf = assertDoesNotThrow(() -> renderPdf("![false](" + uri + ")\n"));
+            assertEquals("false\n", pdf.text());
+            return threads.getCurrentThreadAllocatedBytes() - before;
+        }, count -> Thread.ofPlatform().start(count)).join();
+
+        assertTrue(allocated < claimed, "allocated " + allocated + " bytes");
+    }
+
+    @Test
+    void aBmpThatHoldsAPngOfFalseSizeDrawsItsAltText() throws IOException {
+        var pdf = renderPdf("![false](data:image/bmp;base64," + Base64.getEncoder()
+                .encodeToString(ImageFixture.bmpHoldingAnImage(5, 50_000_000)) + ")\n");
+
+        assertEquals(0, pdf.imageCount());
+        assertEquals("false\n", pdf.text());
+    }
+
+    @Test
+    void aTiffThatHoldsAJpegLargerThanItselfDrawsItsAltText() throws IOException {
+        var tiff = ImageFixture.tiffHolding(ImageFixture.jpeg(32, 32, false), 7, Map.of(273, 200, 278, 10));
+
+        var pdf = renderPdf("![false](data:image/tiff;base64," + Base64.getEncoder().encodeToString(tiff) + ")\n");
+
+        assertEquals(0, pdf.imageCount());
+        assertEquals("false\n", pdf.text());
+    }
+
+    @Test
+    void anOrdinaryBmpOrTiffIsEmbeddedAtItsOwnSize() throws IOException {
+        for (var format : List.of("bmp", "tiff")) {
+            var out = new ByteArrayOutputStream();
+            ImageIO.write(new BufferedImage(40, 20, BufferedImage.TYPE_INT_RGB), format, out);
+
+            var pdf = renderPdf("![plain](data:image/" + format + ";base64,"
+                    + Base64.getEncoder().encodeToString(out.toByteArray()) + ")\n");
+
+            assertEquals(List.of("30.0x15.0"), pdf.imageSizes(), format);
+        }
     }
 
     @Test

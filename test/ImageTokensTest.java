@@ -1,3 +1,4 @@
+import com.sun.management.ThreadMXBean;
 import llm.ImageTokens;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -7,9 +8,11 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * JF-839: what an image costs a request, from its size in pixels, by the rule Anthropic publishes for Claude's
@@ -98,6 +101,36 @@ class ImageTokensTest extends UnitTest {
                 + Base64.getEncoder().encodeToString("not an image".getBytes(StandardCharsets.UTF_8)))));
         assertEquals(ImageTokens.MAX_TOKENS, ImageTokens.ofImageUrl(Map.of("detail", "high")), "no url");
         assertEquals(ImageTokens.MAX_TOKENS, ImageTokens.ofImageUrl(null));
+    }
+
+    @Test
+    void aWebpWhoseColorProfileClaimsFiftyMegabytesCostsTheMostWithoutAllocatingThat() {
+        var claimed = 50_000_000;
+        var url = dataUrl("image/webp", ImageFixture.webpWithProfile(claimed, 0));
+        var threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+
+        // Only a platform thread's allocation is counted.
+        var allocated = CompletableFuture.supplyAsync(() -> {
+            var before = threads.getCurrentThreadAllocatedBytes();
+            assertEquals(ImageTokens.MAX_TOKENS, ImageTokens.ofImageUrl(url));
+            return threads.getCurrentThreadAllocatedBytes() - before;
+        }, count -> Thread.ofPlatform().start(count)).join();
+
+        assertTrue(allocated < claimed / 5, "allocated " + allocated + " bytes");
+        assertEquals(1, ImageTokens.ofImageUrl(dataUrl("image/webp", ImageFixture.webpWithProfile(0, 0))),
+                "one with an honest profile is measured");
+    }
+
+    @Test
+    void aTiffWhoseTagClaimsTenMillionValuesCostsTheMostWhicheverReaderComesFirst() {
+        var honest = dataUrl("image/tiff", ImageFixture.tiffClaimingOffsets(1));
+        var claiming = dataUrl("image/tiff", ImageFixture.tiffClaimingOffsets(10_000_000));
+
+        // The other reader measures this one, after it has made room for every value: 76 MB for 264 bytes.
+        ImageFixture.withTheOtherTiffReaderFirst(() -> {
+            assertEquals(ImageTokens.MAX_TOKENS, ImageTokens.ofImageUrl(claiming));
+            assertEquals(1, ImageTokens.ofImageUrl(honest));
+        });
     }
 
     private static String dataUrl(String mime, byte[] bytes) {

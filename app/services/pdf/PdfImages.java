@@ -3,13 +3,16 @@ package services.pdf;
 import okhttp3.HttpUrl;
 import okhttp3.Request;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
+import org.apache.pdfbox.util.filetypedetector.FileTypeDetector;
 import org.jspecify.annotations.Nullable;
+import utils.BoundedImage;
 import utils.HttpFactories;
 import utils.SsrfGuard;
 import utils.WorkspacePathGuard;
 
-import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -62,7 +65,11 @@ final class PdfImages {
         var bytes = bytes(url);
         if (bytes == null || !withinPixelCap(bytes)) return Optional.empty();
         try {
-            return Optional.of(PDImageXObject.createFromByteArray(doc, bytes, "image"));
+            return Optional.of(switch (FileTypeDetector.detectFileType(bytes)) {
+                // PDFBox decodes these two through ImageIO, with none of the checks they need (JF-1794).
+                case BMP, TIFF -> LosslessFactory.createFromImage(doc, BoundedImage.whole(bytes).image());
+                default -> PDImageXObject.createFromByteArray(doc, bytes, "image");
+            });
         } catch (IOException | RuntimeException _) {
             return Optional.empty();
         }
@@ -152,17 +159,9 @@ final class PdfImages {
 
     /** Reads the image's dimensions without decoding it, so a small file that inflates to gigabytes is refused. */
     private static boolean withinPixelCap(byte[] bytes) {
-        try (var in = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
-            if (in == null) return false;
-            var readers = ImageIO.getImageReaders(in);
-            if (!readers.hasNext()) return false;
-            var reader = readers.next();
-            try {
-                reader.setInput(in);
-                return (long) reader.getWidth(0) * reader.getHeight(0) <= MAX_PIXELS;
-            } finally {
-                reader.dispose();
-            }
+        try (var in = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
+            var size = BoundedImage.declaredSize(in);
+            return size != null && (long) size.width * size.height <= MAX_PIXELS;
         } catch (IOException | RuntimeException _) {
             return false;
         }

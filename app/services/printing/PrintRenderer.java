@@ -5,15 +5,13 @@ import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.rendering.ImageType;
 import org.apache.pdfbox.rendering.PDFRenderer;
 import org.jspecify.annotations.Nullable;
-
-import javax.imageio.ImageIO;
+import utils.BoundedImage;
 
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -168,14 +166,13 @@ public final class PrintRenderer {
     /** Set while a page renders; avoids threading a parameter through every helper. */
     private static final ThreadLocal<Boolean> RENDER_GRAY = ThreadLocal.withInitial(() -> false);
 
-    /** Decode image bytes, failing with a useful message rather than a null. */
+    /** The image at its own size, or why it cannot be printed: one a stranger sent may be made to end the JVM. */
     static BufferedImage readImage(byte[] bytes) throws IOException {
-        var image = ImageIO.read(new ByteArrayInputStream(bytes));
-        if (image == null) {
-            throw new IOException("Unsupported or corrupt image — no ImageIO decoder accepted it. "
-                    + "JPEG, PNG, GIF, BMP, TIFF and WebP are readable here.");
+        try {
+            return BoundedImage.whole(bytes).image();
+        } catch (IOException e) {
+            throw new IOException("This image cannot be printed: " + e.getMessage(), e);
         }
-        return image;
     }
 
     /**
