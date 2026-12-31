@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { InformationCircleIcon } from '@heroicons/vue/24/outline'
+import IconInfo from '~/components/IconInfo.vue'
 import {
   Dialog,
   DialogContent,
@@ -48,10 +48,7 @@ function focusDialog(event: Event) {
         :title="title"
         :aria-label="title"
       >
-        <InformationCircleIcon
-          class="w-4 h-4"
-          aria-hidden="true"
-        />
+        <IconInfo class="w-4 h-4" />
       </button>
     </DialogTrigger>
     <DialogContent
@@ -98,7 +95,7 @@ function focusDialog(event: Event) {
             target="_blank"
             rel="noopener"
             :class="LINK_CLASS"
-          >trademark policy</a>.
+          >Trademark Policy</a>.
         </p>
         <p>
           <a
@@ -106,7 +103,7 @@ function focusDialog(event: Event) {
             target="_blank"
             rel="noopener"
             :class="LINK_CLASS"
-          >Third-party notices</a>
+          >Third-Party Notices</a>
         </p>
       </div>
     </DialogContent>

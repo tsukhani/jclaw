@@ -102,8 +102,8 @@ describe('AboutDialog', () => {
     const links = Array.from(dialog()!.querySelectorAll('a'), a => [a.textContent, a.getAttribute('href')])
     expect(links).toEqual([
       ['MIT License', `https://github.com/tsukhani/jclaw/blob/${ref}/LICENSE`],
-      ['trademark policy', `https://github.com/tsukhani/jclaw/blob/${ref}/TRADEMARK.md`],
-      ['Third-party notices', `https://github.com/tsukhani/jclaw/blob/${ref}/THIRD-PARTY-NOTICES.md`],
+      ['Trademark Policy', `https://github.com/tsukhani/jclaw/blob/${ref}/TRADEMARK.md`],
+      ['Third-Party Notices', `https://github.com/tsukhani/jclaw/blob/${ref}/THIRD-PARTY-NOTICES.md`],
     ])
   })
 

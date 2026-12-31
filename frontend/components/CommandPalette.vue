@@ -10,13 +10,13 @@ import {
   ClipboardDocumentCheckIcon,
   Cog6ToothIcon,
   HomeIcon,
-  InformationCircleIcon,
   LinkIcon,
   MoonIcon,
   SunIcon,
   WrenchScrewdriverIcon,
 } from '@heroicons/vue/24/outline'
 import { BotMessageSquare } from '@lucide/vue'
+import IconInfo from '~/components/IconInfo.vue'
 import {
   CommandDialog,
   CommandEmpty,
@@ -216,7 +216,7 @@ function toggleTheme() {
           class="gap-3 px-3 py-2.5"
           @select="openAbout"
         >
-          <InformationCircleIcon class="size-4" />
+          <IconInfo class="size-4" />
           <span>About {{ productName }}</span>
         </CommandItem>
       </CommandGroup>
