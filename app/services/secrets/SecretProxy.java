@@ -68,6 +68,7 @@ public final class SecretProxy {
     /** A body up to this size is rewritten whole and sent with its length; a longer one streams, chunked. */
     static final int BUFFERED_BODY_LIMIT = 1 << 20;
     private static final String NOT_A_PATH = "its request target is not a path";
+    private static final String BODY_CUT_SHORT = "body cut short";
     private static final Pattern AUTHORITY = Pattern.compile("([A-Za-z0-9.-]+):(\\d{1,5})");
     private static final Set<String> NOT_FORWARDED = Set.of("connection", "keep-alive", "proxy-authenticate",
             "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "host",
@@ -563,6 +564,12 @@ public final class SecretProxy {
             return -1;
         }
 
+        /** Else OkHttp sends the body again on a 503 with Retry-After: 0, and {@code rest} is spent by then. */
+        @Override
+        public boolean isOneShot() {
+            return true;
+        }
+
         @Override
         public void writeTo(BufferedSink sink) throws IOException {
             var out = sink.outputStream();
@@ -654,7 +661,10 @@ public final class SecretProxy {
         }
     }
 
-    /** A request body as it arrives, decoded from its framing. Not a stream: the tunnel's socket owns the closing. */
+    /**
+     * A request body as it arrives, decoded from its framing. Not a stream: the tunnel's socket owns the closing. A -1
+     * says the body is whole, and one cut short throws: the JDK reads a killed command's connection as ended in order.
+     */
     private interface BodySource {
         int read(byte[] b, int off, int len) throws IOException;
     }
@@ -683,7 +693,8 @@ public final class SecretProxy {
         public int read(byte[] b, int off, int len) throws IOException {
             if (left <= 0) return -1;
             int n = in.read(b, off, (int) Math.min(len, left));
-            if (n > 0) left -= n;
+            if (n < 0) throw new IOException(BODY_CUT_SHORT);
+            left -= n;
             return n;
         }
     }
@@ -703,7 +714,7 @@ public final class SecretProxy {
             if (done) return -1;
             if (left == 0) {
                 var size = Head.line(in);
-                if (size == null) throw new IOException("chunked body cut short");
+                if (size == null) throw new IOException(BODY_CUT_SHORT);
                 int semi = size.indexOf(';');
                 try {
                     left = Long.parseLong((semi >= 0 ? size.substring(0, semi) : size).strip(), 16);
@@ -714,13 +725,15 @@ public final class SecretProxy {
                     String trailer;
                     do {
                         trailer = Head.line(in);
-                    } while (trailer != null && !trailer.isEmpty());
+                        // A size cut inside its leading zeros reads as the last chunk, but no blank line follows it.
+                        if (trailer == null) throw new IOException(BODY_CUT_SHORT);
+                    } while (!trailer.isEmpty());
                     done = true;
                     return -1;
                 }
             }
             int n = in.read(b, off, (int) Math.min(len, left));
-            if (n < 0) throw new IOException("chunked body cut short");
+            if (n < 0) throw new IOException(BODY_CUT_SHORT);
             left -= n;
             if (left == 0) Head.line(in);
             return n;

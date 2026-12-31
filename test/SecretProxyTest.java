@@ -672,11 +672,16 @@ class SecretProxyTest extends UnitTest {
         assertEquals(List.of(), stub.received);
     }
 
-    @Test
-    void aLongUploadIsRewrittenAsItStreamsAndALongDownloadIsMaskedThroughout() throws Exception {
+    /** The longest body the proxy reads whole; it streams one byte more. */
+    private static int bufferedBodyLimit() throws Exception {
         var size = SecretProxy.class.getDeclaredField("BUFFERED_BODY_LIMIT");
         size.setAccessible(true);
-        int limit = size.getInt(null);
+        return size.getInt(null);
+    }
+
+    @Test
+    void aLongUploadIsRewrittenAsItStreamsAndALongDownloadIsMaskedThroughout() throws Exception {
+        int limit = bufferedBodyLimit();
         var upload = "a".repeat(limit + 5_000) + placeholder + "b".repeat(70_000) + placeholder;
         try (var r = client.newCall(new Request.Builder().url(url(SecretProxyFixture.BOUND, "/upload"))
                 .post(RequestBody.create(upload.getBytes(StandardCharsets.UTF_8), MediaType.get("text/plain"))).build())
@@ -692,6 +697,84 @@ class SecretProxyTest extends UnitTest {
         try (var r = client.newCall(new Request.Builder().url(url(SecretProxyFixture.BOUND, "/download")).build()).execute()) {
             assertEquals(download.toString().replace(VALUE, placeholder), text(r));
         }
+    }
+
+    /**
+     * The reply to an upload whose body is {@code sent}, {@code framing} being the header that says how long it is. The
+     * connection ends after it with no close_notify, as when its command is killed, yet the reply can still be read:
+     * once it has been, whatever the stub was to receive is in {@link SecretProxyFixture#received}.
+     */
+    private String uploadThenDie(String framing, String sent) throws Exception {
+        try (var socket = openTunnel(SecretProxyFixture.BOUND, stub.port())) {
+            var tls = (SSLSocket) trustingJclaw().createSocket(socket, SecretProxyFixture.BOUND, stub.port(), true);
+            tls.startHandshake();
+            tls.getOutputStream().write(("POST /echo HTTP/1.1\r\nHost: " + SecretProxyFixture.BOUND + ":" + stub.port()
+                    + "\r\n" + framing + "\r\n\r\n" + sent).getBytes(StandardCharsets.US_ASCII));
+            socket.shutdownOutput();
+            return new String(tls.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private List<String> bodiesReceived() {
+        return stub.received.stream().map(SecretProxyFixture.Received::bodyText).toList();
+    }
+
+    @Test
+    void anUploadCutOffBeforeItsContentLengthReachesNothing() throws Exception {
+        assertEquals("", uploadThenDie("Content-Length: 100", "0123456789"));
+        assertEquals("", uploadThenDie("Content-Length: 11", "0123456789"));
+        assertEquals("", uploadThenDie("Content-Length: 1", ""));
+        assertEquals(List.of(), bodiesReceived());
+
+        var whole = uploadThenDie("Content-Length: 10", "0123456789");
+        assertTrue(whole.startsWith("HTTP/1.1 200 OK\r\n"), whole);
+        assertEquals(List.of("0123456789"), bodiesReceived());
+    }
+
+    @Test
+    void aStreamedUploadCutOffBeforeItsContentLengthNeverArrivesWhole() throws Exception {
+        int streamed = bufferedBodyLimit() + 1;
+        for (int missing : List.of(5_000, 1)) {
+            var reply = uploadThenDie("Content-Length: " + (streamed + 5_000), "a".repeat(streamed + 5_000 - missing));
+            assertEquals(List.of(), bodiesReceived().stream().map(String::length).toList(), missing + " bytes missing");
+            assertEquals("HTTP/1.1 502 Bad Gateway", reply.lines().findFirst().orElse(""));
+        }
+
+        var body = "a".repeat(streamed + 5_000);
+        var whole = uploadThenDie("Content-Length: " + body.length(), body);
+        assertEquals("HTTP/1.1 200 OK", whole.lines().findFirst().orElse(""));
+        assertEquals(List.of(body), bodiesReceived());
+    }
+
+    /** Cut inside a chunk size written with leading zeros, what arrived reads as the empty chunk that ends a body. */
+    @Test
+    void aChunkedUploadCutOffAnywhereBeforeItsEndReachesNothing() throws Exception {
+        var framed = "5\r\nhello\r\n0005\r\nworld\r\n0\r\nX-Trailer: 1\r\n\r\n";
+        var arrived = new ArrayList<String>();
+        for (int cut = 0; cut < framed.length(); cut++) {
+            uploadThenDie("Transfer-Encoding: chunked", framed.substring(0, cut));
+            if (!stub.received.isEmpty()) arrived.add(framed.substring(0, cut).replace("\r\n", "|"));
+            stub.received.clear();
+        }
+        assertEquals(List.of(), arrived);
+
+        var whole = uploadThenDie("Transfer-Encoding: chunked", framed);
+        assertTrue(whole.startsWith("HTTP/1.1 200 OK\r\n"), whole);
+        assertEquals(List.of("helloworld"), bodiesReceived());
+    }
+
+    @Test
+    void aStreamedUploadTheServiceAsksToHaveAgainAtOnceIsSentOnceAndTheCommandGetsThe503() throws Exception {
+        stub.replyToEveryOtherPath(_ -> stub.received.size() == 1
+                ? new SecretProxyFixture.Reply(503, Map.of("Retry-After", "0"), "busy".getBytes(StandardCharsets.US_ASCII))
+                : new SecretProxyFixture.Reply(200, Map.of(), "stored".getBytes(StandardCharsets.US_ASCII)));
+        var upload = "a".repeat(bufferedBodyLimit() + 5_000);
+        var end = tunnelEnd(stub.port(), "POST /upload HTTP/1.1\r\nHost: " + SecretProxyFixture.BOUND + ":" + stub.port()
+                + "\r\nContent-Length: " + upload.length() + "\r\n\r\n" + upload, "TLSv1.3");
+
+        assertEquals(List.of(upload.length()), bodiesReceived().stream().map(String::length).toList());
+        assertEquals("HTTP/1.1 503 Service Unavailable", end.statusLine());
+        assertEquals("busy", dechunked(end.body()));
     }
 
     @Test
