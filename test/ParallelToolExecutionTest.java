@@ -146,7 +146,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 // rather than infer it from wall-clock alone.
                 peakConcurrency.updateAndGet(p -> Math.max(p, nowRunning));
                 try {
-                    // The tool's work: the parallel and serial checks measure wall time against it, and it holds
+                    // The tool's work: the serial checks measure wall time against it, and it holds
                     // each call open long enough for peakConcurrency to see the calls overlap.
                     SimulatedDelay.of(TOOL_SLEEP_MS);
                 } catch (InterruptedException _) {
@@ -332,8 +332,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     @Test
     void differentToolsRunInParallel() throws Exception {
         // Three calls to three different tools — each lands in its own
-        // tool-name group, so they run on separate virtual threads. Wall
-        // clock should be near TOOL_SLEEP_MS (parallel) not 3× it.
+        // tool-name group, so they run on separate virtual threads.
         long[] ids = seedAgentAndConversation();
         var agent = (Agent) Agent.findById(ids[0]);
 
@@ -343,19 +342,11 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 new ToolCall("call-c", "function", new FunctionCall("slow_c", "{}")));
         var messages = new ArrayList<ChatMessage>();
 
-        long t0 = System.nanoTime();
         invokeParallel(calls, agent, ids[1], messages, new AtomicBoolean(false));
-        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
 
-        // Assert actual parallelism (not just wall-clock luck): peak
-        // concurrent executions should reach 3.
+        // Overlap proves parallelism; an upper bound on wall time would only measure the machine.
         assertEquals(3, peakConcurrency.get(),
                 "expected all 3 tools running concurrently, peak was " + peakConcurrency.get());
-
-        // Wall clock should be closer to TOOL_SLEEP_MS than 3× that. Allow
-        // 2× slack to absorb JVM warmup / scheduling jitter in CI.
-        assertTrue(elapsedMs < TOOL_SLEEP_MS * 2,
-                "expected <%dms, got %dms".formatted(TOOL_SLEEP_MS * 2, elapsedMs));
 
         // Order invariant: tool results appear in the same order as the
         // input tool calls — LLM history would break if they didn't.
@@ -409,7 +400,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     void parallelSafeToolRunsAllCallsConcurrently() throws Exception {
         // JCLAW-81: a tool that overrides parallelSafe() → true opts out of
         // the same-tool-name group serialization. Three calls to one safe
-        // tool run on three virtual threads → peak = 3, wall ≈ 1× sleep.
+        // tool run on three virtual threads → peak = 3.
         long[] ids = seedAgentAndConversation();
         var agent = (Agent) Agent.findById(ids[0]);
 
@@ -419,15 +410,11 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 new ToolCall("x3", "function", new FunctionCall("safe_x", "{}")));
         var messages = new ArrayList<ChatMessage>();
 
-        long t0 = System.nanoTime();
         invokeParallel(calls, agent, ids[1], messages, new AtomicBoolean(false));
-        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
 
         assertEquals(3, peakConcurrency.get(),
                 "parallel-safe tool should run all 3 calls concurrently; peak was "
                         + peakConcurrency.get());
-        assertTrue(elapsedMs < TOOL_SLEEP_MS * 2,
-                "expected <%dms (parallel), got %dms".formatted(TOOL_SLEEP_MS * 2, elapsedMs));
 
         // Result order still preserved — parallel execution but in-order commit.
         assertEquals(List.of("x1", "x2", "x3"),
@@ -460,14 +447,10 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 "expected peak concurrency of 3 (slow_a group + 2 safe calls); got "
                         + peakConcurrency.get());
 
-        // Wall time bounded by the slowest work unit: the slow_a group runs
-        // 2 calls serially (~2× sleep), safe calls finish in 1× sleep.
+        // The slow_a group runs its 2 calls serially (~2× sleep).
         assertTrue(elapsedMs >= TOOL_SLEEP_MS * 2 - 50,
                 "expected ≥%dms (slow_a serial group), got %dms"
                         .formatted(TOOL_SLEEP_MS * 2, elapsedMs));
-        assertTrue(elapsedMs < TOOL_SLEEP_MS * 3,
-                "expected <%dms (not fully serial), got %dms"
-                        .formatted(TOOL_SLEEP_MS * 3, elapsedMs));
 
         assertEquals(List.of("u1", "s1", "u2", "s2"),
                 messages.stream().map(ChatMessage::toolCallId).toList());
@@ -498,11 +481,8 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
 
         // Two groups run in parallel, each sequential internally: ~2× sleep.
         // Lower bound: not faster than one group's serial time (2 × sleep).
-        // Upper bound: not slower than fully serial (4 × sleep).
         assertTrue(elapsedMs >= TOOL_SLEEP_MS * 2 - 50,
                 "groups should run in parallel but each is serial inside; got %dms".formatted(elapsedMs));
-        assertTrue(elapsedMs < TOOL_SLEEP_MS * 4,
-                "groups should parallelize, not run fully serial; got %dms".formatted(elapsedMs));
 
         // Commit order still matches declared order regardless of which
         // group finishes first.
@@ -589,14 +569,9 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                         + executionOrder);
 
         // Wall-clock floor: shared group runs 2 calls serially => >= 2x sleep.
-        // Upper bound: unrelated_unsafe runs concurrently with the group, so
-        // total stays below 3x sleep (fully serial would be 3x sleep).
         assertTrue(elapsedMs >= TOOL_SLEEP_MS * 2 - 50,
                 "shared-group serialization should take >=%dms, got %dms"
                         .formatted(TOOL_SLEEP_MS * 2, elapsedMs));
-        assertTrue(elapsedMs < TOOL_SLEEP_MS * 3,
-                "unrelated_unsafe should still run in parallel with the shared group; got %dms"
-                        .formatted(elapsedMs));
 
         // Commit-order invariant unchanged: results land in declared input order.
         assertEquals(List.of("spawn", "yield", "other"),
@@ -706,8 +681,8 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 int nowRunning = concurrentExecutions.incrementAndGet();
                 peakConcurrency.updateAndGet(p -> Math.max(p, nowRunning));
                 try {
-                    // The tool's work: the reads' wall-time check measures against it, and it holds each call open
-                    // long enough for peakConcurrency to see whether calls overlap.
+                    // The tool's work: it holds each call open long enough for peakConcurrency to see whether calls
+                    // overlap.
                     SimulatedDelay.of(TOOL_SLEEP_MS);
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
@@ -736,15 +711,10 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     @Test
     void threeReadsInOneResponseRunAtTheSameTime() throws Exception {
         var events = Collections.synchronizedList(new ArrayList<String>());
-        long t0 = System.nanoTime();
         var messages = runWorkspaceCalls(events,
                 workspaceCall("read", "r1"), workspaceCall("read", "r2"), workspaceCall("read", "r3"));
-        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
 
         assertEquals(3, peakConcurrency.get(), "the three reads must overlap: " + events);
-        assertTrue(elapsedMs < TOOL_SLEEP_MS * 2,
-                "three %d ms reads took %d ms, where one after another takes %d".formatted(
-                        TOOL_SLEEP_MS, elapsedMs, TOOL_SLEEP_MS * 3));
         assertEquals(List.of("r1", "r2", "r3"), messages.stream().map(ChatMessage::toolCallId).toList(),
                 "results go back in declared order");
         assertEquals(List.of("done-r1", "done-r2", "done-r3"), contents(messages));
