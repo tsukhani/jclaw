@@ -15,6 +15,8 @@ registerEndpoint('/api/system/upgrade', () => ({ upgradeAvailable: false, latest
 registerEndpoint('/api/auth/status', () => ({ passwordSet: true }))
 registerEndpoint('/api/onboarding/tour-status', () => ({ completed: true, step: 0 }))
 registerEndpoint('/api/config', () => ({}))
+registerEndpoint('/api/agents', () => [])
+registerEndpoint('/api/conversations', () => [])
 
 const FREE = { productName: 'JClaw', version: '1.2.3', build: 'free' }
 
@@ -81,7 +83,7 @@ describe('AboutDialog', () => {
     expect(dialog()!.querySelector('h2')!.textContent).toBe('About')
     expect(textOf('about-edition')).toBeUndefined()
     expect(textOf('about-version')).toBeUndefined()
-    expect(textOf('about-copyright')).toBe('Copyright © 2026 Abundent Sdn Bhd. JClaw\'s code is released under the MIT License.')
+    expect(textOf('about-copyright')).toBe('Copyright © 2026-2027 Abundent Sdn Bhd. JClaw\'s code is released under the MIT License.')
   })
 
   it('states the copyright line of LICENSE and the trademark sentence of TRADEMARK.md', async () => {
@@ -132,13 +134,51 @@ describe('AboutDialog', () => {
   })
 })
 
-describe('default layout — About button', () => {
-  it('sits last in the header and shows what the status endpoint reports', async () => {
-    const layout = await mountSuspended(DefaultLayout, { attachTo: document.body })
-    await vi.waitFor(() => expect(trigger('About Name From Backend')).not.toBeNull())
-    expect(layout.findAll('header button, header a').at(-1)!.attributes('aria-label')).toBe('About Name From Backend')
+describe('default layout — ways into About', () => {
+  const LABEL = 'About Name From Backend'
 
-    trigger('About Name From Backend').click()
+  async function mountLayout() {
+    // setup.ts's matchMedia matches nothing, the phone layout, where the sidebar starts closed.
+    vi.spyOn(globalThis, 'matchMedia').mockImplementation(query => ({
+      matches: query === '(min-width: 1024px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }) as unknown as MediaQueryList)
+    const layout = await mountSuspended(DefaultLayout, { attachTo: document.body })
+    await vi.waitFor(() => expect(trigger(LABEL)).not.toBeNull())
+    return layout
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('opens from the Help group, and closing gives that entry the focus back', async () => {
+    const layout = await mountLayout()
+    const entry = layout.findAll('[role="group"][aria-label="Help"] button').find(b => b.text() === 'About')!.element as HTMLButtonElement
+    entry.focus()
+    entry.click()
+    await flushPromises()
+    expect(textOf('about-edition')).toBe('Name From Backend Free Edition')
+
+    dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await vi.waitFor(() => expect(dialog()).toBeNull())
+    await vi.waitFor(() => expect(document.activeElement).toBe(entry))
+  })
+
+  it('opens from the command palette, which closes', async () => {
+    await mountLayout()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }))
+    await vi.waitFor(() => expect(document.querySelector('#command-palette-search')).not.toBeNull())
+    const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(o => o.textContent!.trim() === LABEL)!
+    option.click()
+    await vi.waitFor(() => expect(textOf('about-edition')).toBe('Name From Backend Free Edition'))
+    await vi.waitFor(() => expect(document.querySelector('#command-palette-search')).toBeNull())
+  })
+
+  it('sits last in the header and shows what the status endpoint reports', async () => {
+    const layout = await mountLayout()
+    expect(layout.findAll('header button, header a').at(-1)!.attributes('aria-label')).toBe(LABEL)
+
+    trigger(LABEL).click()
     await flushPromises()
     expect(textOf('about-edition')).toBe('Name From Backend Free Edition')
     expect(textOf('about-version')).toBe('Version 4.5.6')

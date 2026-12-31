@@ -10,6 +10,7 @@ import {
   ClipboardDocumentCheckIcon,
   Cog6ToothIcon,
   HomeIcon,
+  InformationCircleIcon,
   LinkIcon,
   MoonIcon,
   SunIcon,
@@ -27,8 +28,11 @@ import {
 
 const providerLabelOf = useProviderLabels()
 
-const props = defineProps<{ open: boolean }>()
-const emit = defineEmits<(e: 'update:open', value: boolean) => void>()
+const props = defineProps<{ open: boolean, productName?: string }>()
+const emit = defineEmits<{
+  'update:open': [value: boolean]
+  'about': []
+}>()
 
 const router = useRouter()
 
@@ -106,6 +110,11 @@ function openAgent(name: string) {
 function openConversation(id: number) {
   close()
   router.push(`/chat?conversation=${id}`)
+}
+
+function openAbout() {
+  close()
+  emit('about')
 }
 
 function toggleTheme() {
@@ -201,6 +210,14 @@ function toggleTheme() {
             class="size-4"
           />
           <span>Toggle theme</span>
+        </CommandItem>
+        <CommandItem
+          value="about"
+          class="gap-3 px-3 py-2.5"
+          @select="openAbout"
+        >
+          <InformationCircleIcon class="size-4" />
+          <span>About {{ productName }}</span>
         </CommandItem>
       </CommandGroup>
     </CommandList>

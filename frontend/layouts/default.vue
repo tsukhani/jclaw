@@ -16,6 +16,7 @@ import {
   ComputerDesktopIcon,
   GlobeAltIcon,
   HomeIcon,
+  InformationCircleIcon,
   LinkIcon,
   MapIcon,
   MegaphoneIcon,
@@ -61,6 +62,7 @@ onMounted(async () => {
 const sidebarOpen = ref(typeof globalThis.matchMedia !== 'function' || globalThis.matchMedia('(min-width: 1024px)').matches)
 const isMac = ref(true)
 const paletteOpen = ref(false)
+const aboutOpen = ref(false)
 
 const productName = ref('')
 const build = ref('')
@@ -394,6 +396,7 @@ const navGroups: NavGroup[] = [
       // the tour is a one-time onboarding ritual; the guide is the
       // operator's recurring reference.
       { label: 'User Guide', to: '/guide', icon: BookOpenIcon },
+      { label: 'About', icon: InformationCircleIcon, onClick: () => { aboutOpen.value = true } },
     ],
   },
 ]
@@ -796,6 +799,7 @@ const navGroups: NavGroup[] = [
           </div>
           <GithubStarsButton />
           <AboutDialog
+            v-model:open="aboutOpen"
             :product-name="productName"
             :version="apiVersion"
             :build="build"
@@ -857,7 +861,11 @@ const navGroups: NavGroup[] = [
     <GithubStarNudge :suppressed="tourIntroOpen || tourActive" />
 
     <!-- Command Palette -->
-    <CommandPalette v-model:open="paletteOpen" />
+    <CommandPalette
+      v-model:open="paletteOpen"
+      :product-name="productName"
+      @about="aboutOpen = true"
+    />
 
     <!-- Reminder notification toasts (Teleported to body, so the wrapping
          flex layout doesn't affect their fixed-position overlay). -->

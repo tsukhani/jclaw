@@ -19,7 +19,7 @@ const props = defineProps<{
 const EDITIONS: Record<string, string> = { free: 'Free Edition' }
 const LINK_CLASS = 'text-emerald-700 dark:text-emerald-400 underline underline-offset-2 hover:decoration-2'
 
-const open = ref(false)
+const open = defineModel<boolean>('open', { default: false })
 const title = computed(() => `About ${props.productName}`.trim())
 const edition = computed(() => EDITIONS[props.build])
 // The running release's own files: the third-party notices list what that release ships.
@@ -82,7 +82,7 @@ function focusDialog(event: Event) {
       </DialogHeader>
       <div class="space-y-3 border-t border-border pt-4 text-center text-sm text-fg-muted">
         <p data-testid="about-copyright">
-          Copyright © 2026 Abundent Sdn Bhd. JClaw's code is released under the
+          Copyright © 2026-2027 Abundent Sdn Bhd. JClaw's code is released under the
           <a
             :href="`${repoFiles}/LICENSE`"
             target="_blank"
