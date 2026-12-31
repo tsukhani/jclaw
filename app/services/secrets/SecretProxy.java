@@ -1,5 +1,6 @@
 package services.secrets;
 
+import okhttp3.ConnectionPool;
 import okhttp3.Cookie;
 import okhttp3.Headers;
 import okhttp3.HttpUrl;
@@ -38,6 +39,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -76,6 +78,11 @@ public final class SecretProxy {
     private static final Set<String> NOT_RETURNED = Set.of("connection", "keep-alive", "proxy-authenticate",
             "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "content-encoding");
     private static final Set<String> SET_COOKIE = Set.of("set-cookie", "set-cookie2");
+    /**
+     * Kept apart from the general tier's, which holds an idle connection for 5 minutes: with no retry, a request on one
+     * the service has closed since would fail (JF-1815). The shortest common server default is gunicorn's 2 s.
+     */
+    private static final ConnectionPool UPSTREAM_POOL = new ConnectionPool(8, 1, TimeUnit.SECONDS);
 
     @SuppressWarnings("java:S3077") // the running proxy, replaced whole on start and stop
     private static volatile @Nullable SecretProxy running;
@@ -127,6 +134,11 @@ public final class SecretProxy {
     /** The certificate commands are told to trust, for a test's client. */
     public static X509Certificate caForTest() {
         return SecretsCa.get().caCertificate();
+    }
+
+    /** The client requests go out on, for a test to add only its stub's address and trust to. */
+    public static OkHttpClient upstreamClientForTest() {
+        return upstreamClient();
     }
 
     private void acceptLoop() {
@@ -512,8 +524,8 @@ public final class SecretProxy {
      */
     private static OkHttpClient upstreamClient() {
         return HttpFactories.general().newBuilder().followRedirects(false).followSslRedirects(false)
-                .retryOnConnectionFailure(false).callTimeout(Duration.ZERO).readTimeout(Duration.ofMinutes(5))
-                .writeTimeout(Duration.ofMinutes(5)).build();
+                .connectionPool(UPSTREAM_POOL).retryOnConnectionFailure(false).callTimeout(Duration.ZERO)
+                .readTimeout(Duration.ofMinutes(5)).writeTimeout(Duration.ofMinutes(5)).build();
     }
 
     /**

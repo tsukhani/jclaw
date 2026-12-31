@@ -9,6 +9,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.test.UnitTest;
 import services.EventLogger;
 import services.SkillSecrets;
@@ -411,6 +413,31 @@ class SecretProxyTest extends UnitTest {
             body.append(framed, data, data + size);
             at = data + size + 2;
             assertEquals("\r\n", framed.substring(at - 2, at));
+        }
+    }
+
+    /** 5 s is how long Node's and Apache's servers keep an idle connection by default (JF-1815). */
+    @ParameterizedTest
+    @ValueSource(strings = {"GET", "POST"})
+    void aRequestIsAnsweredAlthoughTheServiceClosesConnectionsLeftIdle(String method) throws Exception {
+        try (var service = stub.idleClosingService(Duration.ofSeconds(5));
+             var own = SecretGrants.openForTest(List.of(new SkillSecrets.Usable("demo", "API_KEY", VALUE,
+                     List.of(SecretProxyFixture.BOUND + ":" + service.port()))), stub.upstream())) {
+            var command = SecretProxyFixture.through(own);
+            var body = method.equals("POST") ? RequestBody.create("a".getBytes(StandardCharsets.US_ASCII)) : null;
+            var request = new Request.Builder().method(method, body)
+                    .url("https://" + SecretProxyFixture.BOUND + ":" + service.port() + "/item").build();
+            assertEquals("200 ok", answer(command, request));
+            assertTrue(service.awaitEndedConnection(), "the first request's connection never ended");
+
+            assertEquals("200 ok", answer(command, request));
+            assertEquals(List.of(method + " /item HTTP/1.1", method + " /item HTTP/1.1"), service.requestLines);
+        }
+    }
+
+    private static String answer(OkHttpClient command, Request request) throws IOException {
+        try (var response = command.newCall(request).execute()) {
+            return response.code() + " " + text(response);
         }
     }
 

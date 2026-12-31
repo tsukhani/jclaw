@@ -1,3 +1,4 @@
+import com.google.errorprone.annotations.MustBeClosed;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpsConfigurator;
@@ -31,6 +32,7 @@ import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -44,10 +46,13 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 /**
@@ -200,11 +205,90 @@ public final class SecretProxyFixture implements AutoCloseable {
 
     /** How the proxy reaches the stub: either test name on loopback, trusting the stub's own certificate. */
     public OkHttpClient upstream() {
-        return HttpFactories.general().newBuilder()
+        return SecretProxy.upstreamClientForTest().newBuilder()
                 .sslSocketFactory(trustingStub.getSocketFactory(), stubTrust)
                 .dns(_ -> List.of(InetAddress.getLoopbackAddress()))
-                .followRedirects(false).followSslRedirects(false)
                 .build();
+    }
+
+    /** A second service on a port of its own, which closes a connection it has heard nothing on for {@code idle}. */
+    @MustBeClosed
+    public IdleClosingService idleClosingService(Duration idle) throws IOException {
+        return new IdleClosingService(stubContext, idle);
+    }
+
+    /** Speaks HTTP/1.1 and answers every request {@code ok}, never saying that it will close: many servers do not. */
+    public static final class IdleClosingService implements AutoCloseable {
+
+        public final List<String> requestLines = Collections.synchronizedList(new ArrayList<>());
+        private final Semaphore endedConnections = new Semaphore(0);
+        private final ServerSocket listener;
+        private final Duration idle;
+
+        @MustBeClosed
+        private IdleClosingService(SSLContext context, Duration idle) throws IOException {
+            this.idle = idle;
+            listener = context.getServerSocketFactory().createServerSocket(0, 0, InetAddress.getLoopbackAddress());
+            Thread.ofVirtual().start(this::accept);
+        }
+
+        public int port() {
+            return listener.getLocalPort();
+        }
+
+        /** Wait until a connection has ended, whichever side closed it. */
+        public boolean awaitEndedConnection() throws InterruptedException {
+            return endedConnections.tryAcquire(20, TimeUnit.SECONDS);
+        }
+
+        private void accept() {
+            while (!listener.isClosed()) {
+                try {
+                    var socket = listener.accept();
+                    Thread.ofVirtual().start(() -> serve(socket));
+                } catch (IOException _) {
+                    // The closed listener ends the loop.
+                }
+            }
+        }
+
+        private void serve(Socket socket) {
+            try (socket) {
+                socket.setSoTimeout((int) idle.toMillis());
+                answer(socket);
+            } catch (IOException _) {
+                // Nothing heard for the idle time, or the client went: the connection ends either way.
+            } finally {
+                endedConnections.release();
+            }
+        }
+
+        private void answer(Socket socket) throws IOException {
+            try {
+                String request;
+                while (!(request = line(socket.getInputStream())).isEmpty()) {
+                    int length = 0;
+                    String header;
+                    while (!(header = line(socket.getInputStream())).isEmpty()) {
+                        if (header.toLowerCase(Locale.ROOT).startsWith("content-length:")) {
+                            length = Integer.parseInt(header.substring(15).strip());
+                        }
+                    }
+                    socket.getInputStream().readNBytes(length);
+                    requestLines.add(request);
+                    socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                            .getBytes(StandardCharsets.US_ASCII));
+                }
+            } finally {
+                // A TLS close waits this long for the client's own, which would leave the connection open meanwhile.
+                socket.setSoTimeout(1);
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            listener.close();
+        }
     }
 
     /** A client that goes through the proxy with {@code grant}'s login and trusts JClaw's CA, as a command does. */
