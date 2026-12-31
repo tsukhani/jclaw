@@ -1,8 +1,10 @@
 import { HOME } from "./check-home.ts";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { mock, test } from "node:test";
+import { type TestContext, mock, test } from "node:test";
 import { commit, gitIn, newRepo } from "./check-repo.ts";
 import type { Repository } from "./contract.ts";
 import { type Inspected, type Run, accountOf, ensureImageWith, run, setUp } from "./image.ts";
@@ -197,14 +199,14 @@ test("a Dockerfile's image is built again when a file it can copy changes, where
 test("the tool gets the base branch's files, and of the container's file only what the factory takes", async () => {
   const kept = {
     image: "debian", features: { "./hello": { url: "https://example.com/a//b" } }, overrideFeatureInstallOrder: ["./hello"], containerUser: "node", remoteUser: "node",
-    containerEnv: { A: "1, }" }, remoteEnv: { B: null }, build: { args: { WHERE: "<>", WHO: "nobody" } },
+    containerEnv: { A: "1, }" }, remoteEnv: { B: null }, build: { args: { WHERE: "<>", WHO: "nobody", ESCAPED: "<>" } },
   };
   const rights = {
     initializeCommand: "touch /tmp/trace", privileged: true, capAdd: ["SYS_ADMIN"], securityOpt: ["seccomp=unconfined"], runArgs: ["--pid=host"], appPort: 80,
     mounts: ["source=/var/run/docker.sock,target=/var/run/docker.sock,type=bind"], workspaceMount: "source=/,target=/host,type=bind", postCreateCommand: "npm ci",
   };
-  const local = { build: { args: { WHERE: "<${localEnv:HOME}>", WHO: "${env:HOME:${localEnv:HOME:nobody}}" } } };
-  const text = `{ // a comment\n /* and\n another */ ${JSON.stringify({ ...kept, ...rights, ...local }).slice(1, -1)}, }`;
+  const local = { build: { args: { WHERE: "<${localEnv:HOME}>", WHO: "${env:HOME:${localEnv:HOME:nobody}}", ESCAPED: "<DOLLAR{localEnv:HOME}>" } } };
+  const text = `{ // a comment\n /* and\n another */ ${JSON.stringify({ ...kept, ...rights, ...local }).slice(1, -1).replace("DOLLAR", "\\u0024")}, }`;
   const repository = repositoryWith("hostile", { [CONTAINER]: text, ".devcontainer/hello/install.sh": "true", "README.md": "main" });
   commit(repository.checkout, "agent/LF-5", { "from-a-story": "1" });
   process.env.CHECK_TOKEN = "secret";
@@ -226,6 +228,9 @@ test("a container's file that names more than one image, or this machine's files
     ['{ "build": { "dockerfile": "../../Dockerfile" } }', `${at} ../../Dockerfile is outside the repository`],
     ['{ "build": { "dockerfile": "/etc/passwd" } }', `${at} /etc/passwd is outside the repository`],
     ['{ "build": { "dockerfile": "../outside/Dockerfile", "context": "../.." } }', `${at} ../.. is outside the repository`],
+    ['{ "build": { "dockerfile": "../outside/Dockerfile", "context": "\\u0024{localEnv:HOME}/.." } }', `${at} /.. is outside the repository`],
+    ['{ "build": { "dockerfile": "../outside/Dockerfile", "context": "${localWorkspaceFolder}/../.." } }', `${at} \${localWorkspaceFolder}/../.. holds a variable, so where it leads is not known`],
+    ['{ "dockerFile": "${localWorkspaceFolderBasename}/Dockerfile" }', `${at} \${localWorkspaceFolderBasename}/Dockerfile holds a variable, so where it leads is not known`],
     ['{ "image": "debian", "features": { "../../hello": {} } }', `${at} ../../hello is outside the repository`],
     ['{ "image": "debian", "features": { "./hello": {} } }', ".devcontainer/hello is not committed on main"],
     ['{ "build": { "dockerfile": "Dockerfile" } }', ".devcontainer/Dockerfile is not committed on main"],
@@ -252,6 +257,8 @@ test("a symbolic link is refused as what a build copies from, a Feature, or the 
   for (const [name, container, files, at, targets] of [
     ["linked-context", CONTAINER, dockerfile, ".devcontainer/files", [secret, "../tools", missing]],
     ["linked-feature", CONTAINER, { [CONTAINER]: '{ "image": "debian", "features": { "./hello": {} } }' }, ".devcontainer/hello", [secret]],
+    // The tool would write a Feature's options into the file this one leads to.
+    ["linked-in-feature", CONTAINER, { [CONTAINER]: '{ "image": "debian", "features": { "./hello": {} } }', ".devcontainer/hello/install.sh": "true" }, ".devcontainer/hello/devcontainer-features.env", [missing, "install.sh"]],
     // The tool would make the file a lock file's link leads to.
     ["linked-lock", CONTAINER, plain, ".devcontainer/devcontainer-lock.json", [missing, "devcontainer.json"]],
     ["linked-lock-of-dot-file", named, { [named]: '{ "image": "debian" }' }, ".devcontainer/node/.devcontainer-lock.json", [missing]],
@@ -274,6 +281,9 @@ test("a symbolic link is refused as what a build copies from, a Feature, or the 
   gitIn(repository.checkout, "add", "--all");
   gitIn(repository.checkout, "commit", "--quiet", "-m", "link");
   assert.equal(refusal(await machine().ensureImage(repository)), undefined);
+  // Nor does a Feature need a .devcontainer folder.
+  const atRoot = repositoryWith("no-folder", { ".devcontainer.json": '{ "image": "debian", "features": { "ghcr.io/devcontainers/features/go:1": {} } }' }, { ...example, container: ".devcontainer.json" });
+  assert.equal(refusal(await machine().ensureImage(atRoot)), undefined);
 });
 
 test("an image that does not build leaves the last one alone and is tried again, and leaves no files behind", async () => {
@@ -310,13 +320,40 @@ test("a command that fails names the log that holds its output, and one with no 
   await assert.rejects(run(path.join(HOME, "no-such-program"), [], { log }), /ENOENT/);
 });
 
-test("a build that runs past its limit is stopped with what it started, and says so", async () => {
+// The second shell is the docker the tool starts. It gives its process id, then sleeps.
+const BUILD = ["-c", "/bin/sh -c 'echo $$; exec sleep 60'; true"];
+const idIn = (log: string) => {
+  const id = Number(fs.readFileSync(log, "utf8"));
+  assert.ok(id > 1);
+  return id;
+};
+// One that was killed is still listed until it is reaped.
+const isGone = (t: TestContext, id: number) => t.waitFor(() => assert.throws(() => process.kill(id, 0), /ESRCH/), { timeout: 10_000 });
+
+test("a build that runs past its limit is stopped with what it started, and says so", async (t) => {
   const log = path.join(HOME, "late.log");
-  // The second shell is the docker the tool starts.
-  await assert.rejects(run("/bin/sh", ["-c", "/bin/sh -c 'echo $$; exec sleep 600'; true"], { log, minutes: 0.01 }), new Error(`its image did not build in 0.01 minutes, and ${log} says how far it got`));
-  const started = Number(fs.readFileSync(log, "utf8"));
-  assert.ok(started > 1);
-  assert.throws(() => process.kill(started, 0), /ESRCH/);
+  await assert.rejects(run("/bin/sh", BUILD, { log, minutes: 0.05 }), new Error(`its image did not build in 0.05 minutes, and ${log} says how far it got`));
+  await isGone(t, idIn(log));
+});
+
+test("a build is stopped with what it started when the factory stops, which another handler of the signal can still put off", async (t) => {
+  // Each factory runs two builds. The last one's own handler ends it.
+  for (const [name, signal, ends, code] of [
+    ["terminated", "SIGTERM", "", 143],
+    ["interrupted", "SIGINT", "", 130],
+    ["hung-up", "SIGHUP", "", 129],
+    ["exited", "SIGUSR2", 'process.on("SIGUSR2", () => process.exit(5));', 5],
+    ["put-off", "SIGTERM", 'process.on("SIGTERM", () => setTimeout(() => process.exit(7), 200));', 7],
+  ] as const) {
+    const logs = [1, 2].map((n) => path.join(HOME, `${name}-${n}.log`));
+    const source = `import { run } from "./image.ts"; ${ends} for (const log of ${JSON.stringify(logs)}) run("/bin/sh", ${JSON.stringify(BUILD)}, { log }).catch(() => {});`;
+    const factory = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", source], { cwd: import.meta.dirname, stdio: ["ignore", "ignore", "inherit"] });
+    const exited = once(factory, "exit");
+    await t.waitFor(() => logs.forEach(idIn), { timeout: 30_000 });
+    factory.kill(signal);
+    assert.deepEqual(await exited, [code, null], name);
+    for (const log of logs) await isGone(t, idIn(log));
+  }
 });
 
 test("the container's user is the one asked for, never root, and is made when the image has none", async () => {

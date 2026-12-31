@@ -16,6 +16,25 @@ const LAYER = path.join(import.meta.dirname, "layer.Dockerfile");
 const PREFIX = path.basename(FACTORY_HOME).replace(/^\W+/, "").toLowerCase();
 const nameOf = (repository: string) => `${PREFIX}-${repository}-image`;
 
+// The builds that are running, each by the process group it has of its own: the tool, when stopped, leaves the docker it
+// started running, and what stops the factory's own group does not reach them.
+const building = new Set<number>();
+const stopBuild = (group: number) => {
+  try {
+    process.kill(-group, "SIGKILL");
+  } catch {
+    // It ended by itself.
+  }
+};
+process.on("exit", () => building.forEach(stopBuild));
+// By default a signal ends the process with no `exit`. Another handler of the same one, such as Sandcastle's, decides.
+for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    building.forEach(stopBuild);
+    if (process.listenerCount(signal) === 1) process.exit(128 + os.constants.signals[signal]);
+  });
+}
+
 // Far more than a build takes, and there to end one whose download hangs.
 const BUILD_MINUTES = 60;
 // Standard output, or with `log` nothing: both outputs go to that file instead, and the command has a time limit.
@@ -27,16 +46,19 @@ export const run: Run = (file, args, { env, log, minutes = BUILD_MINUTES } = {})
       return;
     }
     const out = fs.openSync(log, "a");
-    // In a process group of its own, since the tool, when stopped, leaves the docker it started running.
     const command = spawn(file, args, { env, stdio: ["ignore", out, out], detached: true });
     fs.closeSync(out);
+    // None when it could not be started.
+    const group = command.pid;
+    if (group !== undefined) building.add(group);
     let late = false;
     const limit = setTimeout(() => {
       late = true;
-      process.kill(-command.pid!, "SIGKILL");
+      stopBuild(group!);
     }, minutes * 60_000);
     command.on("error", reject).on("close", (code) => {
       clearTimeout(limit);
+      building.delete(group!);
       if (code === 0) resolve("");
       else reject(new Error(late ? `its image did not build in ${minutes} minutes, and ${log} says how far it got` : `its image did not build, and ${log} says why`));
     });
@@ -93,9 +115,13 @@ const planOf = async (run: Run, layer: string, { checkout, settings: { baseBranc
     }
   };
   const file = `${container} on ${baseBranch}`;
-  const config = parseJson(DevContainer, withoutLocal(plainJson(await git(run, checkout, "cat-file", "blob", await objectAt(container)))), file, "");
+  const text = plainJson(await git(run, checkout, "cat-file", "blob", await objectAt(container)));
+  // Parsed first, since a variable's $ can be written as an escape, which text made from the parsed file never holds.
+  const config = parseJson(DevContainer, withoutLocal(JSON.stringify(parseJson(z.unknown(), text, file, ""))), file, "");
   // From the repository's root, which is "".
   const fromRoot = (relative: string) => {
+    // The tool would fill it in after this check.
+    if (relative.includes("${")) throw new Error(`${file}: ${relative} holds a variable, so where it leads is not known`);
     const found = path.posix.relative("/repository", path.posix.resolve("/repository", path.posix.dirname(container), relative));
     if (/^\.\.(\/|$)/.test(found)) throw new Error(`${file}: ${relative} is outside the repository`);
     return found;
@@ -170,8 +196,12 @@ const build = async (run: Run, layer: string, repository: Repository, { commit, 
     await git(run, files, "checkout", "--quiet", "--detach", commit);
     const file = path.join(files, repository.settings.container);
     const lock = path.join(path.dirname(file), `${path.basename(file).startsWith(".") ? "." : ""}devcontainer-lock.json`);
-    // One could make any folder of this machine what the build copies from, or any file what the tool writes as its lock.
-    for (const used of [file, ...paths.map((p) => path.join(files, p)), ...(fs.lstatSync(lock, { throwIfNoEntry: false }) ? [lock] : [])]) {
+    // The tool writes into its copy of a Feature's folder, links and all, and a Feature can name others in this one.
+    const local = path.join(files, ".devcontainer");
+    const entries = config.features && fs.existsSync(local) ? fs.readdirSync(local, { recursive: true, withFileTypes: true }) : [];
+    const links = entries.filter((entry) => entry.isSymbolicLink()).map((entry) => path.join(entry.parentPath, entry.name));
+    // One could make any folder of this machine what the build copies from, or any file what the tool writes.
+    for (const used of [file, ...paths.map((p) => path.join(files, p)), ...links, ...(fs.lstatSync(lock, { throwIfNoEntry: false }) ? [lock] : [])]) {
       if (!fs.existsSync(used) || fs.realpathSync(used) !== used) throw new Error(`${path.relative(files, used)} on ${repository.settings.baseBranch} goes through a symbolic link`);
     }
     fs.writeFileSync(file, JSON.stringify(config));

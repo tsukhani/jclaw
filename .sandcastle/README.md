@@ -580,7 +580,8 @@ Code and, where the image has no user but root, one called `agent`. `multi/examp
   anywhere in `.devcontainer/` if it uses a Feature kept in the repository, or when the factory's layer changes. A newer
   base image or Claude Code waits for that; to have it sooner, remove the image, such as `jclaw-factory-leaveflow-image`.
 - **While it does not build**, no story of that repository starts. The reason is on the board, and the build's output in
-  `image-build.log` in the repository's logs. The tool's build and the layer's are each stopped after 60 minutes.
+  `image-build.log` in the repository's logs. The tool's build and the layer's are each stopped after 60 minutes, or when
+  the factory stops.
 
 **What the factory takes from the file:** `image` or a Dockerfile (`build` with its `dockerfile`, `context`, `target` and
 `args`), `features`, `containerUser`, `remoteUser`, `containerEnv` and `remoteEnv`. It leaves everything else out before
@@ -589,7 +590,9 @@ the tool sees it, and ignores what a Feature asks for beyond its installation:
 - Commands: `initializeCommand` would run on your machine. `setup` in the settings file takes the place of
   `postCreateCommand` and the others.
 - It refuses `dockerComposeFile`, since a story has one container, `build.options`, which could hand your machine's files
-  to the build, and a Dockerfile, context or local Feature outside the repository or behind a symbolic link.
+  to the build, and a Dockerfile, context or local Feature outside the repository, behind a symbolic link, or with a
+  variable such as `${localWorkspaceFolder}` in its path. With `features`, it refuses any symbolic link in
+  `.devcontainer/`: the tool could write to a file of your machine through one.
 
 **The user** is `remoteUser`, or else `containerUser` or the image's own, and never root: in place of root it is the
 image's user with id 1000. An image without `apt-get` must bring git, curl and bash itself.
