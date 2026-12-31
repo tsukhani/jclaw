@@ -8,21 +8,12 @@ import { execFileSync } from "node:child_process";
 import { createBindMountSandboxProvider, type BindMountCreateOptions, type BindMountSandboxProvider, type BindMountSandboxProviderConfig } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { filesOnly } from "./container-files.ts";
+import "./host-git.ts";
 import { CLONE, ENV_FILE, FACTORY_HOME, HERE, REPO_ROOT } from "./paths.ts";
 
 // Sandcastle and every docker call here inherit this: the local images are native, and a shell that exports another
 // platform makes Docker emulate them or fail to find them.
 process.env.DOCKER_DEFAULT_PLATFORM = `linux/${process.arch === "x64" ? "amd64" : process.arch}`;
-
-// Git on the Mac, the harness's and Sandcastle's alike, runs no hooks and no fsmonitor whatever a repository's config
-// says: sandboxes write into the clone's .git, and its hooks would otherwise run here, outside Docker.
-const HOST_GIT = [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"]];
-const gitConfigBase = Number(process.env.GIT_CONFIG_COUNT ?? 0);
-HOST_GIT.forEach(([key, value], i) => {
-  process.env[`GIT_CONFIG_KEY_${gitConfigBase + i}`] = key;
-  process.env[`GIT_CONFIG_VALUE_${gitConfigBase + i}`] = value;
-});
-process.env.GIT_CONFIG_COUNT = String(gitConfigBase + HOST_GIT.length);
 
 export const IMAGE = "jclaw-devcontainer:local";
 const NETWORK = "jclaw-factory";

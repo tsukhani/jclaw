@@ -108,7 +108,9 @@ your dev container. It also means one toolchain to maintain, where a separate fa
 - **The clone's `.git` is read-only**, apart from what a commit writes: objects, the `agent/` branches and the
   sandbox's own worktree directory. Git on the Mac honours `.git`'s hooks, config and attributes whenever Sandcastle
   or the harness runs it in the clone, so a sandbox that could write them could run code outside Docker. As a second
-  guard, the harness runs git on the Mac with hooks and fsmonitor switched off.
+  guard, `host-git.ts` switches off hooks and fsmonitor for every git on the Mac, and keeps `git status` out of a
+  repository nested in a story's folder, whose settings the sandbox wrote. So a change inside a submodule that is in no
+  commit does not keep the folder.
 - **Limits:** no root, no sudo, no setuid binaries, no Docker socket, 6 GB of memory and 8192 processes.
 - **One test JVM:** Gradle runs the tests in one JVM here, for the agents and the gate alike, not the build's default of
   six, which need more than the 6 GB. That JVM has a 2.5 GB heap. The whole suite takes it about 20 minutes, so it still

@@ -1,0 +1,5 @@
+#!/bin/sh
+# The git that Sandcastle finds first on this machine: host-git.ts puts this folder on the PATH and says why.
+[ "$1" = status ] || exec /usr/bin/git "$@"
+shift
+exec /usr/bin/git status --ignore-submodules=dirty "$@"

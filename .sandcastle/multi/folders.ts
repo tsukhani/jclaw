@@ -3,18 +3,9 @@
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import "../host-git.ts";
 import { FACTORY_HOME } from "../paths.ts";
 import type { Folders, ListedRepository, NotReady, Repository } from "./contract.ts";
-
-// Every git the factory and Sandcastle run on this machine inherits this: no hooks and no fsmonitor, whatever a clone's
-// config says. A story's container writes into the clone's .git, and git here would run what it left there.
-const HOST_GIT = [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"]];
-const already = Number(process.env.GIT_CONFIG_COUNT ?? 0);
-HOST_GIT.forEach(([key, value], i) => {
-  process.env[`GIT_CONFIG_KEY_${already + i}`] = key;
-  process.env[`GIT_CONFIG_VALUE_${already + i}`] = value;
-});
-process.env.GIT_CONFIG_COUNT = String(already + HOST_GIT.length);
 
 // In a folder of their own, since a repository can be named jclaw or logs, which are folders of the factory JF-1762
 // replaces.
