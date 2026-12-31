@@ -33,7 +33,9 @@ interface Growth {
 
 const props = defineProps<{ timezone: string | null }>()
 
-const { data: growth, error } = useLazyFetch<Growth>('/api/system/database/growth')
+const { data: growth, error, status: reading } = useLazyFetch<Growth>('/api/system/database/growth')
+const { reservedHeight, el: cardEl }
+  = useStableHeight('database-growth', 1119, computed(() => reading.value === 'success' || reading.value === 'error'))
 
 const TOP = 10
 const showOthers = ref(false)
@@ -197,7 +199,9 @@ const growthHeader = computed(() => {
 
 <template>
   <div
+    ref="cardEl"
     class="bg-surface-elevated border border-border"
+    :style="{ minHeight: reservedHeight }"
     data-testid="db-growth"
   >
     <div class="px-4 py-2.5 border-b border-border">

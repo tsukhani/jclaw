@@ -112,7 +112,12 @@ const repairManifest = {
   failures: [],
 }
 
-registerEndpoint('/api/system/database', { method: 'GET', handler: () => status })
+/** Holds the answer about the database back while set. */
+let statusGate: Promise<void> | null = null
+registerEndpoint('/api/system/database', { method: 'GET', handler: async () => {
+  if (statusGate) await statusGate
+  return status
+} })
 registerEndpoint('/api/system/restart', {
   method: 'GET',
   handler: (event) => {
@@ -185,6 +190,31 @@ beforeEach(() => {
 
 const INTERRUPTION = '1 chat is still writing a reply: Trip plans (Web). The reply stops, and the chat is told to send '
   + 'its message again. No task or subagent runs are currently active.'
+
+describe('Settings → Database while its data is on the way', () => {
+  afterEach(() => {
+    statusGate = null
+    localStorage.removeItem('jclaw-panel-height-database-health')
+    localStorage.removeItem('jclaw-panel-height-database-backups')
+  })
+
+  it('keeps the health and Backups cards at their last heights until the data lands, so nothing below them moves', async () => {
+    localStorage.setItem('jclaw-panel-height-database-health', '230')
+    localStorage.setItem('jclaw-panel-height-database-backups', '510')
+    let answer!: () => void
+    statusGate = new Promise(resolve => (answer = resolve))
+    const c = await mountSuspended(Harness)
+    await settle()
+    const height = (id: string) => c.get<HTMLElement>(`[data-testid="${id}"]`).element.style.minHeight
+    expect(c.find('[data-testid="db-health"] dl').exists()).toBe(false)
+    expect([height('db-health'), height('db-backups-section')]).toEqual(['230px', '510px'])
+
+    answer()
+    await until(() => c.find('[data-testid="db-health"] dl').exists())
+    await settle()
+    expect([height('db-health'), height('db-backups-section')]).toEqual(['', ''])
+  })
+})
 
 describe('Settings → Database', () => {
   it('sits in the System group immediately before Maintenance', () => {

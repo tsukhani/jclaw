@@ -15,9 +15,12 @@ import { until } from './until'
 const MB = 1024 * 1024
 
 let growth: Record<string, unknown> | null
+/** Holds the answer back while set. */
+let growthGate: Promise<void> | null = null
 registerEndpoint('/api/system/database/growth', {
   method: 'GET',
-  handler: (event) => {
+  handler: async (event) => {
+    if (growthGate) await growthGate
     if (growth === null) {
       setResponseStatus(event, 500)
       return { type: 'error', code: 'internal_error', message: 'The database is closed' }
@@ -64,10 +67,27 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  growthGate = null
   vi.restoreAllMocks()
 })
 
 describe('Settings → Database → Where the space goes', () => {
+  it.each([['its answer lands', false], ['the read fails', true]])('keeps its last height until %s, so the cards below stay where they are', async (_, fails) => {
+    localStorage.setItem('jclaw-panel-height-database-growth', '1234')
+    growth = fails ? null : sampled()
+    let answer!: () => void
+    growthGate = new Promise(resolve => (answer = resolve))
+    const c = await mountSuspended(SettingsDatabaseGrowth, { props: { timezone: 'Asia/Singapore' } })
+    const height = () => c.get<HTMLElement>('[data-testid="db-growth"]').element.style.minHeight
+    expect(c.find('[data-testid="db-growth-state"]').text()).toBe('Loading…')
+    expect(height()).toBe('1234px')
+
+    answer()
+    await until(() => c.find('[data-testid="db-growth-state"]').text() !== 'Loading…')
+    await until(() => height() === '')
+    expect(height()).toBe('')
+  })
+
   it('says no sizes are recorded yet, and shows no table, before the first sample', async () => {
     growth = { sampledOn: null, takenAt: null, historySince: null, growthDays: 0, file: null, otherLiveBytes: null, tables: [], fileTrend: [] }
     const c = await mount()

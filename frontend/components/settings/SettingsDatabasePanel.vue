@@ -100,7 +100,12 @@ const { mutate, error: mutationError } = useApiMutation()
 
 // useLazyFetch, not useFetch: a top-level await would suspend the whole settings
 // panel behind the trace-file scan on a cold boot.
-const { data: status, refresh } = useLazyFetch<DatabaseStatus>('/api/system/database')
+const { data: status, refresh, status: reading } = useLazyFetch<DatabaseStatus>('/api/system/database')
+
+// Both cards open a few lines tall and grow as the answer lands, which pushed the cards below them down the page.
+const answered = computed(() => reading.value === 'success' || reading.value === 'error')
+const { reservedHeight: healthHeight, el: healthEl } = useStableHeight('database-health', 208, answered)
+const { reservedHeight: backupsHeight, el: backupsEl } = useStableHeight('database-backups', 450, answered)
 
 const busy = ref<string | null>(null)
 const failure = ref<string | null>(null)
@@ -588,7 +593,9 @@ const lastOp = computed(() => {
 
     <!-- Health strip -->
     <div
+      ref="healthEl"
       class="bg-surface-elevated border border-border"
+      :style="{ minHeight: healthHeight }"
       data-testid="db-health"
     >
       <div class="px-4 py-3 flex flex-wrap items-center gap-x-6 gap-y-2">
@@ -746,7 +753,12 @@ const lastOp = computed(() => {
     <SettingsDatabaseGrowth :timezone="status?.timezone ?? null" />
 
     <!-- Backups -->
-    <div class="bg-surface-elevated border border-border">
+    <div
+      ref="backupsEl"
+      class="bg-surface-elevated border border-border"
+      :style="{ minHeight: backupsHeight }"
+      data-testid="db-backups-section"
+    >
       <div class="px-4 py-2.5 flex items-center gap-3 border-b border-border">
         <span class="text-sm font-medium text-fg-strong">Backups</span>
         <span
