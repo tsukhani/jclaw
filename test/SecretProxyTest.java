@@ -12,6 +12,7 @@ import services.SkillSecrets;
 import services.secrets.SecretGrant;
 import services.secrets.SecretGrants;
 import services.secrets.SecretProxy;
+import utils.AppClock;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
@@ -33,7 +34,16 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyStore;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -394,6 +404,137 @@ class SecretProxyTest extends UnitTest {
         var context = SSLContext.getInstance("TLS");
         context.init(null, tmf.getTrustManagers(), null);
         return context;
+    }
+
+    @FunctionalInterface
+    private interface Body {
+        void run() throws Exception;
+    }
+
+    /** {@code body} with no certificate authority made yet; the JVM's own, if it has one, is put back afterwards. */
+    private static void withAnAuthorityOfItsOwn(Body body) throws Exception {
+        var running = Class.forName("services.secrets.SecretsCa").getDeclaredField("instance");
+        running.setAccessible(true);
+        var made = running.get(null);
+        running.set(null, null);
+        try {
+            body.run();
+        } finally {
+            running.set(null, made);
+        }
+    }
+
+    private static Clock at(Instant when) {
+        return Clock.fixed(when, ZoneOffset.UTC);
+    }
+
+    /** A certificate keeps whole seconds, so a limit is exact only from one. */
+    private static Instant daysAgo(int days) {
+        return Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(Duration.ofDays(days));
+    }
+
+    /** What {@code SecretsCa.get()} returns at {@code when}: by reflection, since a bound clock never reaches the proxy's threads. */
+    private static Object authorityAt(Instant when) throws Exception {
+        var get = Class.forName("services.secrets.SecretsCa").getDeclaredMethod("get");
+        get.setAccessible(true);
+        return AppClock.callWith(at(when), () -> get.invoke(null));
+    }
+
+    private static SSLContext serverContextAt(Instant when, Object authority, String host) throws Exception {
+        var serverContext = authority.getClass().getDeclaredMethod("serverContext", String.class);
+        serverContext.setAccessible(true);
+        return AppClock.callWith(at(when), () -> (SSLContext) serverContext.invoke(authority, host));
+    }
+
+    private static X509Certificate certificateOf(Object authority) throws Exception {
+        var certificate = authority.getClass().getDeclaredMethod("caCertificate");
+        certificate.setAccessible(true);
+        return (X509Certificate) certificate.invoke(authority);
+    }
+
+    /** The first certificate in the PEM file {@code path} names. */
+    private static X509Certificate firstIn(String path) throws Exception {
+        try (var in = Files.newInputStream(Path.of(path))) {
+            return (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
+        }
+    }
+
+    @Test
+    void aHostWhoseCertificateHasEndedIsReachedWithANewOne() throws Exception {
+        withAnAuthorityOfItsOwn(() -> {
+            var issued = daysAgo(31);
+            serverContextAt(issued, authorityAt(issued), SecretProxyFixture.BOUND);
+
+            assertEquals("200 method=GET\ntarget=/echo\nx-api-key=" + placeholder + "\nauthorization=null\nbody=",
+                    stub.send(grant, placeholder));
+        });
+    }
+
+    @Test
+    void aHostsCertificateIsReusedUntilADayBeforeItEnds() throws Exception {
+        withAnAuthorityOfItsOwn(() -> {
+            var issued = daysAgo(31);
+            var ca = authorityAt(issued);
+            var first = serverContextAt(issued, ca, SecretProxyFixture.BOUND);
+            var dayBeforeItEnds = issued.plus(Duration.ofDays(29));
+
+            assertSame(first, serverContextAt(issued, ca, SecretProxyFixture.BOUND));
+            assertSame(first, serverContextAt(dayBeforeItEnds.minusSeconds(1), ca, SecretProxyFixture.BOUND));
+            var second = serverContextAt(dayBeforeItEnds, ca, SecretProxyFixture.BOUND);
+            assertNotSame(first, second);
+            assertSame(second, serverContextAt(dayBeforeItEnds, ca, SecretProxyFixture.BOUND));
+        });
+    }
+
+    @Test
+    void theCertificatesAreDroppedWhenA257thHostNeedsOne() throws Exception {
+        withAnAuthorityOfItsOwn(() -> {
+            var now = daysAgo(0);
+            var ca = authorityAt(now);
+            var first = serverContextAt(now, ca, "host-1.example.test");
+            for (int i = 2; i <= 256; i++) serverContextAt(now, ca, "host-" + i + ".example.test");
+            assertSame(first, serverContextAt(now, ca, "host-1.example.test"));
+
+            serverContextAt(now, ca, "host-257.example.test");
+            assertNotSame(first, serverContextAt(now, ca, "host-1.example.test"));
+        });
+    }
+
+    /** A host's certificate lasts 30 days, so an authority with less than that left would end before it. */
+    @Test
+    void anAuthorityInItsLast30DaysIsReplacedAndTheNextCommandTrustsTheNewOne() throws Exception {
+        withAnAuthorityOfItsOwn(() -> {
+            var made = daysAgo(371);
+            var first = authorityAt(made);
+            var last30Days = made.plus(Duration.ofDays(370));
+            assertEquals(made.plus(Duration.ofDays(400)), certificateOf(first).getNotAfter().toInstant());
+            assertSame(first, authorityAt(last30Days));
+
+            var inside = last30Days.plusSeconds(1);
+            var second = authorityAt(inside);
+            assertNotSame(first, second);
+            assertEquals(inside.plus(Duration.ofDays(400)), certificateOf(second).getNotAfter().toInstant());
+            assertSame(second, authorityAt(inside));
+
+            var env = grant.environment();
+            assertEquals(certificateOf(second), firstIn(env.get("SSL_CERT_FILE")));
+            assertEquals(certificateOf(second), firstIn(env.get("NODE_EXTRA_CA_CERTS")));
+        });
+    }
+
+    @Test
+    void aCommandRunningWhileTheAuthorityIsReplacedStillReachesItsHost() throws Exception {
+        withAnAuthorityOfItsOwn(() -> {
+            var made = daysAgo(371);
+            var first = authorityAt(made);
+            var running = AppClock.callWith(at(made), () -> SecretProxyFixture.through(grant));
+
+            try (var response = running.newCall(new Request.Builder().url(url(SecretProxyFixture.BOUND, "/echo"))
+                    .header("X-Api-Key", placeholder).build()).execute()) {
+                assertEquals(200, response.code(), text(response));
+            }
+            assertNotSame(first, authorityAt(Instant.now()), "the request was to be answered under a new authority");
+        });
     }
 
     private static String readLine(InputStream in) throws IOException {

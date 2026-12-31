@@ -37,6 +37,7 @@ import java.security.cert.CertificateEncodingException;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
 import java.util.concurrent.ConcurrentHashMap;
@@ -52,25 +53,33 @@ final class SecretsCa {
 
     private static final Duration CA_LIFETIME = Duration.ofDays(400);
     private static final Duration LEAF_LIFETIME = Duration.ofDays(30);
+    private static final Duration LEAF_RENEWED_BEFORE_END = Duration.ofDays(1);
     private static final Duration BACKDATE = Duration.ofHours(1);
     private static final int MAX_CACHED_HOSTS = 256;
     private static final Pattern IPV4 = Pattern.compile("\\d{1,3}(?:\\.\\d{1,3}){3}");
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final char[] NO_PASSWORD = new char[0];
 
-    @SuppressWarnings("java:S3077") // set once, then only read
+    @SuppressWarnings("java:S3077") // replaced whole, never changed in place
     private static volatile @Nullable SecretsCa instance;
 
     private final KeyPair caKeys;
     private final X509Certificate caCert;
     private final Path caFile;
     private final Path bundleFile;
-    private final ConcurrentHashMap<String, SSLContext> hostContexts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Issued> hostContexts = new ConcurrentHashMap<>();
 
-    // S5443: createTempDirectory makes the folder owner-only (rwx------) on POSIX. S2308: one folder of two files a JVM.
+    /** A host's TLS context and the end of the certificate it presents. */
+    private record Issued(SSLContext context, Instant notAfter) {
+        boolean usable() {
+            return AppClock.now().isBefore(notAfter.minus(LEAF_RENEWED_BEFORE_END));
+        }
+    }
+
+    // S5443: createTempDirectory makes the folder owner-only (rwx------) on POSIX. S2308: two files an authority.
     @SuppressWarnings({"java:S5443", "java:S2308"})
-    private SecretsCa() throws GeneralSecurityException, IOException {
-        caKeys = newKeys();
+    private SecretsCa(KeyPair keys) throws GeneralSecurityException, IOException {
+        caKeys = keys;
         var name = new X500Name("CN=JClaw secrets proxy (this machine only)");
         var now = AppClock.now();
         var builder = new JcaX509v3CertificateBuilder(name, serial(), Date.from(now.minus(BACKDATE)),
@@ -93,14 +102,18 @@ final class SecretsCa {
         bundleFile.toFile().deleteOnExit();
     }
 
+    /**
+     * The authority in use, replaced once a host certificate issued now would outlast it. The new one keeps the name and
+     * the key pair, so a command started before, which trusts the old certificate, verifies what the new one signs.
+     */
     static SecretsCa get() {
         var ca = instance;
-        if (ca != null) return ca;
+        if (ca != null && ca.outlastsAHostCertificate()) return ca;
         synchronized (SecretsCa.class) {
             ca = instance;
-            if (ca == null) {
+            if (ca == null || !ca.outlastsAHostCertificate()) {
                 try {
-                    ca = new SecretsCa();
+                    ca = new SecretsCa(ca == null ? newKeys() : ca.caKeys);
                 } catch (GeneralSecurityException | IOException e) {
                     throw new IllegalStateException("The secrets proxy's certificate authority could not be made", e);
                 }
@@ -108,6 +121,10 @@ final class SecretsCa {
             }
             return ca;
         }
+    }
+
+    private boolean outlastsAHostCertificate() {
+        return !caCert.getNotAfter().toInstant().isBefore(AppClock.now().plus(LEAF_LIFETIME));
     }
 
     /** The folder holding both trust files, or null while no command has needed them yet. */
@@ -131,23 +148,24 @@ final class SecretsCa {
     }
 
     /**
-     * A server-side TLS context presenting a certificate for {@code host}, issued once per host until
-     * {@link #MAX_CACHED_HOSTS} hosts fill the cache, which is then cleared.
+     * A server-side TLS context presenting a certificate for {@code host}, issued once per host until the certificate
+     * is about to end or {@link #MAX_CACHED_HOSTS} hosts fill the cache, which is then cleared.
      */
     SSLContext serverContext(String host) {
         var cached = hostContexts.get(host);
-        if (cached != null) return cached;
+        if (cached != null && cached.usable()) return cached.context();
         if (hostContexts.size() >= MAX_CACHED_HOSTS) hostContexts.clear();
-        return hostContexts.computeIfAbsent(host, h -> {
+        return hostContexts.compute(host, (h, held) -> {
+            if (held != null && held.usable()) return held;
             try {
-                return newServerContext(h);
+                return issue(h);
             } catch (GeneralSecurityException | IOException e) {
                 throw new IllegalStateException("No certificate could be issued for " + h, e);
             }
-        });
+        }).context();
     }
 
-    private SSLContext newServerContext(String host) throws GeneralSecurityException, IOException {
+    private Issued issue(String host) throws GeneralSecurityException, IOException {
         var leafKeys = newKeys();
         var now = AppClock.now();
         var builder = new JcaX509v3CertificateBuilder(caCert, serial(), Date.from(now.minus(BACKDATE)),
@@ -160,7 +178,8 @@ final class SecretsCa {
         builder.addExtension(Extension.subjectAlternativeName, false, new GeneralNames(san));
         // Python 3.13's default context verifies strictly and refuses a leaf without these two.
         builder.addExtension(Extension.subjectKeyIdentifier, false, ext.createSubjectKeyIdentifier(leafKeys.getPublic()));
-        builder.addExtension(Extension.authorityKeyIdentifier, false, ext.createAuthorityKeyIdentifier(caCert));
+        // Names the key, not caCert's serial, or a client trusting an earlier certificate of this key refuses the leaf.
+        builder.addExtension(Extension.authorityKeyIdentifier, false, ext.createAuthorityKeyIdentifier(caKeys.getPublic()));
         var leaf = sign(builder, caKeys);
 
         var store = KeyStore.getInstance("PKCS12");
@@ -170,7 +189,7 @@ final class SecretsCa {
         kmf.init(store, NO_PASSWORD);
         var context = SSLContext.getInstance("TLS");
         context.init(kmf.getKeyManagers(), null, RANDOM);
-        return context;
+        return new Issued(context, leaf.getNotAfter().toInstant());
     }
 
     private static KeyPair newKeys() throws GeneralSecurityException {
