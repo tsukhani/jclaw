@@ -13,9 +13,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.ConfigService;
 import services.ConversationService;
 import services.DeliveryDispatcher;
 import services.EventLogger;
@@ -24,6 +26,7 @@ import services.TaskRunRegistry;
 import services.TaskRunReports;
 import services.TaskSchedulingServiceTestHooks;
 import services.TaskWriteService;
+import services.TimezoneResolver;
 import services.Tx;
 import tools.TaskTool;
 import utils.AppClock;
@@ -342,11 +345,175 @@ class TaskToolTest extends TransactionalUnitTest {
 
         assertEquals("Task 'tz-rearm' updated.", result[0]);
         assertEquals(List.of(taskId), stub.cancels.stream().map(TaskInstanceId::getId).toList());
+        assertEquals(List.of(taskId), scheduledIds());
         assertEquals(List.of(Instant.parse("2026-06-02T01:00:00Z")), scheduledTimes());
     }
 
     private List<Instant> scheduledTimes() {
         return stub.schedules.stream().map(RecordingSchedulerStub.ScheduleCall::when).toList();
+    }
+
+    private List<String> scheduledIds() {
+        return stub.schedules.stream().map(call -> call.instance().getId()).toList();
+    }
+
+    // JF-53: a date-time with no offset is read in the zone the patch leaves the task in. 09:00 on 2026-11-01 is 00:00Z
+    // in Tokyo, 01:00Z in Kuala Lumpur and 14:00Z in New York, whose daylight saving ends at 02:00 that day.
+
+    @Test
+    void updateTaskParsesANewScheduleInTheTasksZone() {
+        assertATokyoTaskMovedToNineFiresAt("", "2026-11-01T00:00:00Z", "Asia/Tokyo");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "none", value = {
+            "\"Asia/Kuala_Lumpur\" | 2026-11-01T01:00:00Z | Asia/Kuala_Lumpur",
+            "null | 2026-11-01T14:00:00Z | none"})
+    void aZoneSentWithANewScheduleIsTheOneItsDateTimeIsReadIn(String zone, String fire, String storedZone) {
+        assertATokyoTaskMovedToNineFiresAt(",\"timezone\":" + zone, fire, storedZone);
+    }
+
+    private void assertATokyoTaskMovedToNineFiresAt(String alsoSent, String fire, String storedZone) {
+        ConfigService.set(TimezoneResolver.CONFIG_KEY, "America/New_York");
+        try {
+            AppClock.runWith(JUNE_FIRST_NOON_UTC, () -> {
+                execute("""
+                        {"action":"createTask","name":"tz-move","schedule":"2026-10-31T09:00","timezone":"Asia/Tokyo"}""");
+                commitAndReopen();
+                stub.schedules.clear();
+
+                var result = execute("""
+                        {"action":"updateTask","name":"tz-move","schedule":"2026-11-01T09:00"%s}""".formatted(alsoSent));
+                commitAndReopen();
+
+                assertEquals("Task 'tz-move' updated.", result);
+            });
+        } finally {
+            ConfigService.delete(TimezoneResolver.CONFIG_KEY);
+            commitAndReopen();
+        }
+        var moved = findTaskByName("tz-move");
+        assertEquals(Arrays.asList(Instant.parse(fire), storedZone), Arrays.asList(moved.scheduledAt, moved.timezone));
+        assertEquals(List.of(Instant.parse(fire)), scheduledTimes());
+    }
+
+    // JF-53: a paused one-shot whose time comes loses its scheduler row, so unpausing it by a patch must arm it again.
+
+    private static final Instant NOV_FIRST_NINE_UTC = Instant.parse("2026-11-01T09:00:00Z");
+
+    /** A one-shot due at {@link #NOV_FIRST_NINE_UTC}, paused, with the scheduler calls that led there forgotten. */
+    private Long pausedOneShot(String name) {
+        execute("""
+                {"action":"createTask","name":"%s","schedule":"2026-11-01T09:00Z"}""".formatted(name));
+        execute("""
+                {"action":"pause","name":"%s"}""".formatted(name));
+        commitAndReopen();
+        stub.schedules.clear();
+        stub.cancels.clear();
+        return findTaskByName(name).id;
+    }
+
+    @Test
+    void unpausingAOneShotWhoseRowWasDroppedRearmsIt() {
+        var taskId = pausedOneShot("unpause-dropped");
+
+        var result = execute("""
+                {"action":"updateTask","name":"unpause-dropped","paused":false}""");
+        // Armed before the commit, a past-due fire would read the old paused=true and drop the row again.
+        assertEquals(List.of(), scheduledIds());
+        commitAndReopen();
+
+        assertEquals("Task 'unpause-dropped' updated.", result);
+        assertFalse(findTaskByName("unpause-dropped").paused);
+        assertEquals(List.of(taskId.toString()), scheduledIds());
+        assertEquals(List.of(NOV_FIRST_NINE_UTC), scheduledTimes());
+        assertEquals(List.of(), stub.cancels);
+    }
+
+    @Test
+    void unpausingAOneShotWhoseRowIsStillThereLeavesTheRowAlone() {
+        pausedOneShot("unpause-surviving");
+        stub.scheduleIfNotExistsReturns = false;
+
+        execute("""
+                {"action":"updateTask","name":"unpause-surviving","paused":false}""");
+        commitAndReopen();
+
+        assertFalse(findTaskByName("unpause-surviving").paused);
+        assertEquals(List.of(), stub.cancels);
+        assertEquals(List.of(), scheduledIds());
+    }
+
+    @Test
+    void unpausingAOneShotWithANewScheduleArmsItOnceAtTheNewTime() {
+        var taskId = pausedOneShot("unpause-moved");
+
+        execute("""
+                {"action":"updateTask","name":"unpause-moved","paused":false,"schedule":"2026-11-02T09:00Z"}""");
+        commitAndReopen();
+
+        assertFalse(findTaskByName("unpause-moved").paused);
+        assertEquals(List.of(taskId.toString()), stub.cancels.stream().map(TaskInstanceId::getId).toList());
+        assertEquals(List.of(Instant.parse("2026-11-02T09:00:00Z")), scheduledTimes());
+    }
+
+    @Test
+    void aPatchThatUnpausesNothingArmsNothing() {
+        pausedOneShot("still-paused");
+        execute("""
+                {"action":"updateTask","name":"still-paused","paused":true,"description":"changed"}""");
+        execute("""
+                {"action":"createTask","name":"never-paused","schedule":"2026-11-01T09:00Z"}""");
+        commitAndReopen();
+        stub.schedules.clear();
+        execute("""
+                {"action":"updateTask","name":"never-paused","paused":false}""");
+        commitAndReopen();
+
+        assertEquals(List.of(true, false),
+                List.of(findTaskByName("still-paused").paused, findTaskByName("never-paused").paused));
+        assertEquals(List.of(), stub.cancels);
+        assertEquals(List.of(), scheduledIds());
+    }
+
+    @Test
+    void unpausingARecurringTaskLeavesItsRowAlone() {
+        execute("""
+                {"action":"createTask","name":"unpause-hourly","schedule":"every 1h"}""");
+        execute("""
+                {"action":"pause","name":"unpause-hourly"}""");
+        commitAndReopen();
+        stub.schedules.clear();
+
+        execute("""
+                {"action":"updateTask","name":"unpause-hourly","paused":false}""");
+        commitAndReopen();
+
+        assertFalse(findTaskByName("unpause-hourly").paused);
+        assertEquals(List.of(), stub.cancels);
+        assertEquals(List.of(), scheduledIds());
+    }
+
+    @Test
+    void anUpdateWhoseScheduleDoesNotParseChangesNoField() {
+        execute("""
+                {"action":"createTask","name":"bad-patch","schedule":"2026-11-01T09:00","timezone":"Asia/Tokyo",
+                 "description":"kept"}""");
+        commitAndReopen();
+        stub.schedules.clear();
+
+        var result = execute("""
+                {"action":"updateTask","name":"bad-patch","schedule":"2026-11-01T9","description":"changed","paused":true,
+                 "timezone":"Asia/Kuala_Lumpur"}""");
+        commitAndReopen();
+
+        assertEquals("Error: Invalid schedule: Unrecognized duration '2026-11-01T9'. Use a number followed by 'm' "
+                + "(minutes), 'h' (hours), or 'd' (days). Examples: '30m', '2h', '1d'.", result);
+        var task = findTaskByName("bad-patch");
+        assertEquals(List.of("kept", false, "Asia/Tokyo", Instant.parse("2026-11-01T00:00:00Z")),
+                List.of(task.description, task.paused, task.timezone, task.scheduledAt));
+        assertEquals(List.of(), stub.cancels);
+        assertEquals(List.of(), scheduledIds());
     }
 
     @Test

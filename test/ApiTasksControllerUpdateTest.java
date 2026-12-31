@@ -284,6 +284,85 @@ class ApiTasksControllerUpdateTest extends FunctionalTest {
         assertContentMatch("\"paused\":true", resp);
     }
 
+    // --- Unpausing by a patch (JF-53) ---
+
+    /** A one-shot due far ahead, paused as JClaw pauses one, in {@code status}. */
+    private Long seedPausedOneShot(Task.Status status) {
+        var taskId = seedTask(seedAgent(), "paused-one-shot", "2035-03-14T09:30Z");
+        Tx.run(() -> {
+            Task task = Task.findById(taskId);
+            task.status = status;
+            task.paused = true;
+            task.failedOccurrences = 3;
+            task.pauseReason = "Paused after 3 scheduled runs in a row failed.";
+            task.save();
+        });
+        return taskId;
+    }
+
+    private static String pauseState(Long taskId) {
+        var task = stored(taskId);
+        return task.paused + ":" + task.failedOccurrences + ":" + task.pauseReason;
+    }
+
+    @Test
+    void unpausingAOneShotWhoseRowWasDroppedRearmsIt() {
+        var taskId = seedPausedOneShot(Task.Status.PENDING);
+        var stub = new TaskToolTest.RecordingSchedulerStub();
+        TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
+        try {
+            var resp = PATCH("/api/tasks/" + taskId, "application/json", """
+                    {"paused": false}
+                    """);
+
+            assertIsOk(resp);
+            assertEquals(List.of(taskId + " at 2035-03-14T09:30:00Z"),
+                    stub.schedules.stream().map(call -> call.instance().getId() + " at " + call.when()).toList());
+            assertEquals(List.of(), stub.cancels);
+            var answered = JsonParser.parseString(getContent(resp)).getAsJsonObject();
+            assertFalse(answered.get("paused").getAsBoolean());
+            assertTrue(answered.get("pauseReason").isJsonNull(), answered::toString);
+            assertEquals("false:0:null", pauseState(taskId));
+        } finally {
+            TaskSchedulingServiceTestHooks.reset();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Task.Status.class, names = {"COMPLETED", "FAILED", "CANCELLED"})
+    void unpausingAOneShotThatHasEndedArmsNothing(Task.Status ended) {
+        var taskId = seedPausedOneShot(ended);
+        var stub = new TaskToolTest.RecordingSchedulerStub();
+        TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
+        try {
+            assertIsOk(PATCH("/api/tasks/" + taskId, "application/json", """
+                    {"paused": false}
+                    """));
+
+            assertEquals("false:0:null", pauseState(taskId));
+            assertEquals(ended, stored(taskId).status);
+            assertEquals(List.of(), stub.schedules);
+        } finally {
+            TaskSchedulingServiceTestHooks.reset();
+        }
+    }
+
+    @Test
+    void pausedFalseSentToATaskThatIsNotPausedKeepsItsCountOfFailedRuns() {
+        var taskId = seedTask(seedAgent(), "failing", "every 1h");
+        Tx.run(() -> {
+            Task task = Task.findById(taskId);
+            task.failedOccurrences = 2;
+            task.save();
+        });
+
+        assertIsOk(PATCH("/api/tasks/" + taskId, "application/json", """
+                {"paused": false}
+                """));
+
+        assertEquals("false:2:null", pauseState(taskId));
+    }
+
     @Test
     void updatePlumbingFieldsRoundTrip() {
         var agent = seedAgent();

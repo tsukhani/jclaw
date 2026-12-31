@@ -617,7 +617,7 @@ class WebDeliveryScopeTest extends TransactionalUnitTest {
         Tx.run(() -> {
             var body = new JsonObject();
             body.addProperty("delivery", delivery);
-            TaskWriteService.applyOptionalFieldUpdates(task, body, byOperatorOrMain);
+            TaskWriteService.applyPatch(task, body, null, byOperatorOrMain);
             task.save();
         });
     }

@@ -511,17 +511,16 @@ public class ApiTasksController extends Controller {
         var schedule = scheduleUpdate(task, body);
         var name = nameUpdate(task, body, schedule != null ? schedule.type() : task.type);
 
-        var timezoneBefore = task.timezone;
-        boolean scheduleChanged = schedule != null;
         boolean byOperatorOrMain = RequestPrincipal.isOperatorOrMainAgent();
-        if (schedule != null) TaskWriteService.applySchedule(task, schedule);
-        if (name != null) task.name = name;
-        // The name is the fire's prompt when the description is blank (TaskExecutor).
-        if ((scheduleChanged || name != null) && !byOperatorOrMain) task.agentChangedTheFire();
-        boolean fieldsChanged = TaskWriteService.applyOptionalFieldUpdates(task, body, byOperatorOrMain);
+        if (name != null) {
+            task.name = name;
+            // The name is the fire's prompt when the description is blank (TaskExecutor).
+            if (!byOperatorOrMain) task.agentChangedTheFire();
+        }
+        var patch = TaskWriteService.applyPatch(task, body, schedule, byOperatorOrMain);
 
         // True only when nothing above wrote to `task`.
-        if (!scheduleChanged && name == null && !fieldsChanged) {
+        if (name == null && !patch.anyChange()) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "No patchable fields in body");
         }
 
@@ -532,16 +531,10 @@ public class ApiTasksController extends Controller {
         if (!RequestPrincipal.callerOwnerReadsAlone()) task.ownerReadsAlone = null;
 
         task.save();
-        // A zone change moves a CRON task's future fire times as surely as a schedule change does:
-        // register() resolves the zone when it computes the next fire, so without a
-        // re-register the scheduled_tasks row would keep firing on the old zone until
-        // some later change happened to rebuild it (JCLAW-1106).
-        if (scheduleChanged || TaskSchedulingService.zoneChangeMovesTheFire(task, timezoneBefore)) {
-            // cancel-then-register against db-scheduler. No-op in tests
-            // where SchedulerClient isn't wired (null-soft per the
-            // service's internal client() guard).
-            TaskSchedulingService.update(task);
-        }
+        // cancel-then-register against db-scheduler. No-op in tests
+        // where SchedulerClient isn't wired (null-soft per the
+        // service's internal client() guard).
+        if (patch.rearm()) TaskSchedulingService.update(task);
 
         EventLogger.info("TASK_MGMT_UPDATE",
                 task.agent != null ? task.agent.name : null, null,
@@ -557,14 +550,8 @@ public class ApiTasksController extends Controller {
      */
     @SuppressWarnings("java:S2259")
     private static ScheduleShorthandParser.@Nullable ScheduleSpec scheduleUpdate(Task task, JsonObject body) {
-        if (!body.has(KEY_SCHEDULE) || body.get(KEY_SCHEDULE).isJsonNull()) return null;
         try {
-            // JCLAW-818: resolve a bare local date-time in the task's zone, not
-            // the server default. Prefer a timezone supplied in the same PATCH
-            // body over the task's stored zone.
-            var tzRaw = TaskWriteService.readOptionalString(body, KEY_TIMEZONE);
-            var zone = TimezoneResolver.resolve(tzRaw != null ? tzRaw : task.timezone);
-            return ScheduleShorthandParser.parse(body.get(KEY_SCHEDULE).getAsString(), zone);
+            return TaskWriteService.patchedSchedule(task, body);
         } catch (IllegalArgumentException e) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Invalid schedule: " + e.getMessage());
             throw ApiResponses.unreachable();

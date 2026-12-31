@@ -18,7 +18,7 @@ import java.util.function.Supplier;
 /**
  * JCLAW-676: pure create/update entity-mapping and the FK-cascade delete for the
  * Task write path, the one copy behind both {@code /api/tasks} and {@code task_manager}
- * (JF-50). Only pure JSON→entity mapping and the cascade DELETE live here — every
+ * (JF-50). Only JSON→entity mapping, the re-arm an unpause needs and the cascade DELETE live here — every
  * validation guard (required fields, a duplicate name, an invalid schedule, delivery
  * or timezone) stays with the caller, which answers a refusal in its own way: a 400 or
  * 409 from {@code ApiTasksController}, an error text from {@code TaskTool}. Relies on
@@ -55,6 +55,7 @@ public final class TaskWriteService {
     private static final String KEY_REPEAT_LIMIT = "repeatLimit";
     private static final String KEY_PAUSED = "paused";
     private static final String KEY_TIMEZONE = "timezone";
+    private static final String KEY_SCHEDULE = "schedule";
 
     /** A task's on/off fields. This maps them as they are, so the API first refuses one that is not a boolean. */
     public static final List<String> FLAG_KEYS = List.of(KEY_PAUSED, KEY_AUTO_DELETE);
@@ -145,7 +146,7 @@ public final class TaskWriteService {
      * to fire: a running or lost task's fire settles it when it ends ({@link TaskExecutionHandler}), and an edit never
      * brings a completed, failed or canceled task back to life.
      */
-    public static void applySchedule(Task task, ScheduleShorthandParser.ScheduleSpec spec) {
+    private static void applySchedule(Task task, ScheduleShorthandParser.ScheduleSpec spec) {
         task.type = spec.type();
         if (task.status == Task.Status.PENDING || task.status == Task.Status.ACTIVE) {
             task.status = Task.initialStatusFor(spec.type());
@@ -157,6 +158,52 @@ public final class TaskWriteService {
         // nextRunAt is not authoritative under db-scheduler, whose scheduled_tasks row
         // is what fires (JCLAW-21), but operators read it on the Tasks page.
         task.nextRunAt = spec.scheduledAt() != null ? spec.scheduledAt() : AppClock.now();
+    }
+
+    /**
+     * The schedule {@code body} gives {@code task}, parsed and not yet applied, or null when it gives none. A date-time
+     * with no offset is read in the zone the patch leaves the task in (JCLAW-818): the one {@code body} sets, the
+     * default when it clears the task's, else the task's own.
+     *
+     * @throws IllegalArgumentException when the schedule does not parse
+     */
+    public static ScheduleShorthandParser.@Nullable ScheduleSpec patchedSchedule(Task task, JsonObject body) {
+        if (!body.has(KEY_SCHEDULE) || body.get(KEY_SCHEDULE).isJsonNull()) return null;
+        var zone = body.has(KEY_TIMEZONE) ? readOptionalString(body, KEY_TIMEZONE) : task.timezone;
+        return ScheduleShorthandParser.parse(body.get(KEY_SCHEDULE).getAsString(), TimezoneResolver.resolve(zone));
+    }
+
+    /**
+     * What {@link #applyPatch} did.
+     *
+     * @param anyChange whether the patch held a field to write
+     * @param rearm     whether it moved the task's next fire, so the caller must pass the saved task to
+     *                  {@link TaskSchedulingService#update}
+     */
+    public record PatchOutcome(boolean anyChange, boolean rearm) {}
+
+    /**
+     * Apply a patch to {@code task}, which the caller then saves: {@code schedule}, from {@link #patchedSchedule}, and
+     * every field {@link #applyOptionalFieldUpdates} maps. An unpause does what {@link TaskSchedulingService#resume}
+     * does: a one-shot whose time came while it was paused has no scheduler row left, and is armed again after commit.
+     *
+     * @param byOperatorOrMain as in {@link #applyOptionalFieldUpdates}
+     */
+    public static PatchOutcome applyPatch(Task task, JsonObject body,
+                                          ScheduleShorthandParser.@Nullable ScheduleSpec schedule,
+                                          boolean byOperatorOrMain) {
+        var zoneBefore = task.timezone;
+        boolean pausedBefore = task.paused;
+        if (schedule != null) {
+            applySchedule(task, schedule);
+            if (!byOperatorOrMain) task.agentChangedTheFire();
+        }
+        boolean fieldsChanged = applyOptionalFieldUpdates(task, body, byOperatorOrMain);
+        // A CRON task's next fire is computed in its zone when it is armed, so without a re-arm its row would keep the
+        // old zone's time (JCLAW-1106).
+        boolean rearm = schedule != null || TaskSchedulingService.zoneChangeMovesTheFire(task, zoneBefore);
+        if (pausedBefore && !task.paused && !rearm) TaskSchedulingService.reArmAfterUnpause(task);
+        return new PatchOutcome(schedule != null || fieldsChanged, rearm);
     }
 
     /** The description to store, empty for none. A model that sends an object has it kept as its JSON. */
@@ -190,8 +237,8 @@ public final class TaskWriteService {
 
     /**
      * Apply every non-schedule, non-name patchable field present in the body.
-     * Pure mapping — the schedule and name, which the caller checks first,
-     * are its own to apply ({@link #applySchedule}).
+     * Pure mapping — {@link #applyPatch} applies the schedule and arms the
+     * scheduler, and the name, which only the API patches, is its own to apply.
      *
      * @param byOperatorOrMain whether the operator or {@code main} is asking. A {@code delivery} in the
      *                         body is recorded as theirs or as the agent's (JF-305), and any other string
@@ -199,7 +246,7 @@ public final class TaskWriteService {
      *                         ({@link Task#agentChangedTheFire}); the two flags leave it alone.
      * @return true if any field was touched.
      */
-    public static boolean applyOptionalFieldUpdates(Task task, JsonObject body, boolean byOperatorOrMain) {
+    private static boolean applyOptionalFieldUpdates(Task task, JsonObject body, boolean byOperatorOrMain) {
         // Split per-field-kind so each helper stays well under the cognitive-
         // complexity bar; the boolean OR reduction below preserves "any field
         // touched" semantics without short-circuiting.
@@ -243,7 +290,10 @@ public final class TaskWriteService {
     private static boolean applyOptionalBooleanFields(Task task, JsonObject body) {
         boolean changed = false;
         if (body.has(KEY_PAUSED) && !body.get(KEY_PAUSED).isJsonNull()) {
-            task.paused = body.get(KEY_PAUSED).getAsBoolean();
+            boolean paused = body.get(KEY_PAUSED).getAsBoolean();
+            // Only for a paused task: a false that changes nothing must not restart its count of failed runs.
+            if (task.paused && !paused) TaskSchedulingService.clearPause(task);
+            else task.paused = paused;
             changed = true;
         }
         if (body.has(KEY_AUTO_DELETE) && !body.get(KEY_AUTO_DELETE).isJsonNull()) {

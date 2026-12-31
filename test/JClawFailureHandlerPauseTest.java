@@ -220,6 +220,19 @@ class JClawFailureHandlerPauseTest extends TransactionalUnitTest {
     }
 
     @Test
+    void unpausingThroughUpdateTaskClearsTheCountAndTheReason() {
+        var task = recurringTask("paused-by-failures");
+        markPausedByFailures(task.id);
+
+        var reply = new TaskTool().execute("""
+                {"action":"updateTask","name":"paused-by-failures","paused":false}""", agent);
+
+        assertEquals("Task 'paused-by-failures' updated.", reply);
+        var fresh = reload(task.id);
+        assertEquals("0:false:null", fresh.failedOccurrences + ":" + fresh.paused + ":" + fresh.pauseReason);
+    }
+
+    @Test
     void anOperatorsPauseRecordsNoReason() {
         var task = recurringTask("paused-by-hand");
 

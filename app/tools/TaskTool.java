@@ -257,6 +257,8 @@ public class TaskTool implements ToolRegistry.Tool {
 
     // --- Helpers ---
 
+    private static final String ERR_NOTHING_TO_PATCH = "Error: No patchable fields provided in updateTask.";
+
     static final String ERR_MODEL_IS_MAINS = "Error: only the main agent chooses the model a task runs on. Leave "
             + "modelProvider and modelId out, and the task runs on your own model.";
 
@@ -471,14 +473,6 @@ public class TaskTool implements ToolRegistry.Tool {
         return DangerousActionGate.effectiveOrigin(ToolContext.conversationId());
     }
 
-    /** Parse the optional {@code schedule} shorthand into a spec, or null when absent. Throws
-     *  IllegalArgumentException on a malformed schedule (the caller maps it to a tool error).
-     *  Extracted to keep {@link #updateTask} under the cognitive-complexity bound (Sonar S3776). */
-    private static ScheduleShorthandParser.@Nullable ScheduleSpec resolveScheduleSpec(JsonObject args) {
-        if (!hasValue(args, KEY_SCHEDULE)) return null;
-        return TaskScheduleSupport.parse(args.get(KEY_SCHEDULE).getAsString(), readOptionalString(args, KEY_TIMEZONE));
-    }
-
     private static String updateTask(JsonObject args, Agent agent) {
         var unbuilt = TaskWriteService.unbuiltFieldError(args);
         if (unbuilt != null) return ERR_PREFIX + unbuilt;
@@ -512,23 +506,12 @@ public class TaskTool implements ToolRegistry.Tool {
             if (deliveryErr != null) return ERR_PREFIX + deliveryErr;
         }
 
-        // Schedule re-parse, if present, drives type + 4 derived fields.
-        final ScheduleShorthandParser.ScheduleSpec spec;
-        try {
-            spec = resolveScheduleSpec(args);
-        } catch (IllegalArgumentException e) {
-            return "Error: Invalid schedule: " + e.getMessage();
-        }
-
         var timezoneErr = timezoneError(args);
         if (timezoneErr != null) return ERR_PREFIX + timezoneErr;
 
-        var patch = Tx.run(() -> applyPatch(args, taskId, spec));
-
-        if (!patch.anyChange()) {
-            return "Error: No patchable fields provided in updateTask.";
-        }
-        if (patch.fireMoved() && patch.task() != null) {
+        var patch = Tx.run(() -> applyPatch(args, taskId));
+        if (patch.error() != null) return patch.error();
+        if (patch.rearm() && patch.task() != null) {
             // The Task was loaded, patched, and saved inside the patch Tx; its
             // EAGER agent relation is initialized so it stays usable after the
             // Tx closes. Reuse it for the reschedule instead of re-reading in a
@@ -546,40 +529,38 @@ public class TaskTool implements ToolRegistry.Tool {
         return updated;
     }
 
-    /** Outcome of {@link #applyPatch}: whether anything changed, whether the
-     *  change moved the next fire, its schedule or a CRON task's zone (so the caller
-     *  knows to re-arm the run), and the saved {@link Task} (null when the task was
-     *  gone) so the caller can reschedule without a second Tx re-read. */
-    private record PatchResult(boolean anyChange, boolean fireMoved, @Nullable Task task) {}
+    /** Outcome of {@link #applyPatch}: why nothing was saved, or null when it was; whether the change moved
+     *  the next fire, so the caller must re-arm it ({@link TaskWriteService.PatchOutcome#rearm}); and the saved
+     *  {@link Task}, null beside an error, so the caller can reschedule without a second Tx re-read. */
+    private record PatchResult(@Nullable String error, boolean rearm, @Nullable Task task) {
+        static PatchResult refused(String error) {
+            return new PatchResult(error, false, null);
+        }
+    }
 
-    /**
-     * Apply the patch surface to the addressed Task inside the calling Tx.
-     * Both flags false when the task is gone or no patchable field was provided.
-     */
-    private static PatchResult applyPatch(JsonObject args, Long taskId,
-                                          ScheduleShorthandParser.@Nullable ScheduleSpec spec) {
+    /** Apply the patch surface to the addressed Task inside the calling Tx. */
+    private static PatchResult applyPatch(JsonObject args, Long taskId) {
         var task = (Task) Task.findById(taskId);
-        if (task == null) return new PatchResult(false, false, null);
+        if (task == null) return PatchResult.refused(ERR_NOTHING_TO_PATCH);
+        final ScheduleShorthandParser.ScheduleSpec schedule;
+        try {
+            schedule = TaskWriteService.patchedSchedule(task, args);
+        } catch (IllegalArgumentException e) {
+            return PatchResult.refused("Error: Invalid schedule: " + e.getMessage());
+        }
         // JF-305: this tool reaches only the caller's own tasks, so the patch is the task's agent's, and a
         // target the operator saved becomes the agent's again here.
         boolean byMain = task.agent.isMain();
-        var zoneBefore = task.timezone;
-        boolean scheduleChanged = spec != null;
-        if (spec != null) {
-            TaskWriteService.applySchedule(task, spec);
-            if (!byMain) task.agentChangedTheFire();
-        }
         // An explicit null or blank clears the target, and inferring one would undo that.
         if (readOptionalString(args, KEY_DELIVERY) != null) resolveDeliveryArg(args, task.agent);
-        boolean fieldsChanged = TaskWriteService.applyOptionalFieldUpdates(task, args, byMain);
-        if (!scheduleChanged && !fieldsChanged) return new PatchResult(false, false, task);
+        var patch = TaskWriteService.applyPatch(task, args, schedule, byMain);
+        if (!patch.anyChange()) return PatchResult.refused(ERR_NOTHING_TO_PATCH);
 
         task.originChannel = ChannelOriginTrust.loweredOrigin(task.originChannel, callerOrigin());
         // JF-148: likewise, a patch from a turn the owner does not read alone clears the mark, and none sets it.
         if (!callerOwnerReadsAlone()) task.ownerReadsAlone = null;
         task.save();
-        return new PatchResult(true,
-                scheduleChanged || TaskSchedulingService.zoneChangeMovesTheFire(task, zoneBefore), task);
+        return new PatchResult(null, patch.rearm(), task);
     }
 
     private static String pause(JsonObject args, Agent agent) {

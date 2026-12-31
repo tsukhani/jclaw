@@ -507,18 +507,28 @@ public final class TaskSchedulingService {
         var task = Tx.run(() -> {
             var t = (Task) Task.findById(taskId);
             if (t == null) return null;
-            t.paused = false;
-            t.failedOccurrences = 0;
-            t.pauseReason = null;
+            clearPause(t);
             t.save();
             EventLogger.info("task",
                     t.agent != null ? t.agent.name : null, null,
                     "Task '%s' resumed".formatted(t.name));
             return t;
         });
+        if (task != null) reArmAfterUnpause(task);
+    }
+
+    /** What an unpause writes on {@code task}, which the caller saves and then hands to {@link #reArmAfterUnpause}. */
+    static void clearPause(Task task) {
+        task.paused = false;
+        task.failedOccurrences = 0;
+        task.pauseReason = null;
+    }
+
+    /** {@link #reArmOneShotIfDropped} for a task whose pause the caller's transaction clears. */
+    static void reArmAfterUnpause(Task task) {
         // After commit: through the API this joins the request's transaction, and a past-due re-arm
         // fires at once, so armed earlier the handler reads the old paused=true and drops the row.
-        if (task != null) afterCommit(task.id, () -> reArmOneShotIfDropped(task));
+        afterCommit(task.id, () -> reArmOneShotIfDropped(task));
     }
 
     /**

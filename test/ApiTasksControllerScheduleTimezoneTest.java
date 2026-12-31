@@ -10,12 +10,15 @@ import play.mvc.Http.Request;
 import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.ConfigService;
 import services.TaskSchedulingServiceTestHooks;
+import services.TimezoneResolver;
 import services.Tx;
 import utils.AppClock;
 
 import java.io.ByteArrayInputStream;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
@@ -294,6 +297,29 @@ class ApiTasksControllerScheduleTimezoneTest extends FunctionalTest {
         // Re-registering an INTERVAL task fires it at once, and its zone moves none of its fires.
         assertEquals(List.of(), stub.cancels);
         assertEquals(List.of(), stub.schedules);
+    }
+
+    // JF-53: 09:30 on 2035-03-14 is 13:30Z in New York and 00:30Z in Tokyo.
+    @Test
+    void aPatchThatClearsTheZoneReadsItsDateTimeInTheDefaultZone() {
+        var taskId = seedTaskIn("Asia/Tokyo");
+        stub.schedules.clear();
+        Tx.run(() -> ConfigService.set(TimezoneResolver.CONFIG_KEY, "America/New_York"));
+        try {
+            var resp = PATCH("/api/tasks/" + taskId, "application/json", """
+                    {"schedule": "2035-03-14T09:30", "timezone": null}
+                    """);
+
+            assertIsOk(resp);
+            var body = json(resp);
+            assertTrue(body.get("timezone").isJsonNull(), body::toString);
+            assertEquals("America/New_York", body.get("effectiveTimezone").getAsString());
+            assertEquals("2035-03-14T13:30:00Z", body.get("nextRunAt").getAsString());
+            assertEquals(List.of(Instant.parse("2035-03-14T13:30:00Z")),
+                    stub.schedules.stream().map(TaskToolTest.RecordingSchedulerStub.ScheduleCall::when).toList());
+        } finally {
+            Tx.run(() -> ConfigService.delete(TimezoneResolver.CONFIG_KEY));
+        }
     }
 
     private List<LocalTime> scheduledLocalTimesIn(ZoneId zone) {
