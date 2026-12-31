@@ -8,7 +8,7 @@ import {
   SparklesIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
-import IconInfo from '~/components/IconInfo.vue'
+import IconClaw from '~/components/IconClaw.vue'
 import {
   Dialog,
   DialogClose,
@@ -109,18 +109,12 @@ function focusBody(event: Event) {
     <DialogTrigger as-child>
       <button
         type="button"
-        class="group shrink-0 inline-flex items-center justify-center size-8.5 max-[22.5rem]:size-7.5
-               border border-fg-muted/40 hover:border-ring rounded-full transition-colors"
+        class="shrink-0 p-2 max-[22.5rem]:p-1.5 border border-fg-muted/40 rounded-full
+               text-fg-muted hover:text-fg-strong hover:border-ring transition-colors"
         :title="title"
         :aria-label="title"
       >
-        <!-- A solid mark in a ring, as the GitHub button beside it is drawn. -->
-        <span
-          class="inline-flex items-center justify-center size-5.5 rounded-full
-                 bg-fg-muted group-hover:bg-fg-strong text-surface-elevated transition-colors"
-        >
-          <IconInfo class="size-4" />
-        </span>
+        <IconClaw class="size-4" />
       </button>
     </DialogTrigger>
     <DialogContent
