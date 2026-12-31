@@ -21,6 +21,7 @@ import org.telegram.telegrambots.meta.api.objects.messageorigin.MessageOriginUse
 import org.telegram.telegrambots.meta.api.objects.stickers.Sticker;
 import services.AttachmentService;
 import services.ConfigService;
+import services.ConversationQueue;
 import services.EventLogger;
 import services.ReminderDispatcher;
 
@@ -58,7 +59,8 @@ public final class TelegramInboundParser {
      * identical regardless of delivery mode.
      *
      * <p>On any rejection (size exceeded, network/API
-     * failure) sends a user-visible reply, logs at warn, and returns
+     * failure) sends a user-visible reply, logs at warn, deletes the
+     * files already staged for the message, and returns
      * {@code null} so the caller can bail out. On success returns a
      * (possibly empty) list of {@link services.AttachmentService.Input}
      * whose shape is identical to what the web upload path produces — the
@@ -90,6 +92,7 @@ public final class TelegramInboundParser {
                                     TelegramFileDownloader.MAX_FILE_BYTES / (1024 * 1024)));
                     EventLogger.warn(LOG_CATEGORY, runAgent.name, CHANNEL_NAME,
                             "Rejected upload: %d bytes exceeds %d limit".formatted(actualBytes, limit));
+                    ConversationQueue.discardStaged(runAgent.name, CHANNEL_NAME, inputs);
                     return null;
                 }
                 case TelegramFileDownloader.DownloadFailed(var reason) -> {
@@ -100,6 +103,7 @@ public final class TelegramInboundParser {
                     // carry the bot token — strip it before it reaches the warn log.
                     EventLogger.warn(LOG_CATEGORY, runAgent.name, CHANNEL_NAME,
                             "Download failed: %s".formatted(redact(reason, sendToken)));
+                    ConversationQueue.discardStaged(runAgent.name, CHANNEL_NAME, inputs);
                     return null;
                 }
             }
