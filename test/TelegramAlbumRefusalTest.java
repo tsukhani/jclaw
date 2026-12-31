@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.AgentService;
+import services.AttachmentService;
 import services.Tx;
 
 import java.io.IOException;
@@ -100,7 +101,7 @@ class TelegramAlbumRefusalTest extends UnitTest {
         var inputs = TelegramChannel.prepareInboundAttachments(TOKEN, agent, album());
 
         assertNotNull(inputs);
-        assertEquals(List.of("first.pdf", "second.pdf"), inputs.stream().map(i -> i.originalFilename()).toList());
+        assertEquals(List.of("first.pdf", "second.pdf"), inputs.stream().map(AttachmentService.Input::originalFilename).toList());
         assertEquals(inputs.stream().map(i -> i.attachmentId() + ".pdf").sorted().toList(), stagedFiles());
         assertEquals(0, mock.countRequests("sendMessage"));
     }
