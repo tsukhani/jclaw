@@ -2882,8 +2882,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         try {
             streamInGroup(convo, ASK, turn, "7", false);
             turn.awaitEvent("update Hel");
+            // Each waits for the one before to join the line, as InboundOrder has a channel's messages do.
             streamInGroup(convo, NEXT, new RecordingSink(), "42", false);
+            awaitQueueSize(convo.id, 1);
             streamInGroup(convo, THIRD, new RecordingSink(), batchAnswer, "42", false);
+            awaitQueueSize(convo.id, 2);
             unobserve = holdRequestSaves(convo, saving, save);
             release.countDown();
             assertTrue(saving.await(30, TimeUnit.SECONDS), "test precondition: the batch's turn is about to save it");
@@ -2971,6 +2974,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             assertTrue(saving.await(30, TimeUnit.SECONDS), "test precondition: the message's turn is about to save it");
 
             streamInGroup(convo, "/stop", stopReply, "4242", true);
+            stopReply.awaitEnd();
         } finally {
             save.countDown();
             release.countDown();
