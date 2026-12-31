@@ -83,6 +83,8 @@ public final class VoiceVad implements SpeechDetector {
     @Override
     public boolean isSpeech(float[] window) {
         vad.acceptWaveform(window);
+        // sherpa queues each finished segment with its samples, off-heap, until something takes it.
+        if (!vad.empty()) vad.clear();
         return vad.isSpeechDetected();
     }
 
