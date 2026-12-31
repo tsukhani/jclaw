@@ -471,9 +471,94 @@ with the reason in the log. A model name is checked only when the first story ru
 | `FACTORY_TICKET` | | Environment only: run these keys (comma-separated) for one round, then exit |
 | `FACTORY_PLAN_ONLY` | | Environment only: print the plan for one round and exit, changing nothing |
 
+## Serving several repositories
+
+A second factory, in `multi/`, is being built beside this one (JF-1753). It serves several repositories, whatever their
+language: each says how to build, check and test itself in a settings file of its own, and the factory's code names no
+repository. Until JClaw moves to it (JF-1762), the factory described above works JClaw's stories, and nothing starts the
+new one by itself. `multi/contract.ts` holds the types its parts meet at.
+
+### The settings file
+
+`.software-factory.json`, in the root of the repository (`multi/settings.ts`). The factory reads the copy committed on the
+base branch of the operator's checkout, never a story's branch or an uncommitted edit, so a story cannot loosen the gate
+that judges it. The file is always a sensitive path. `multi/examples/leaveflow/` holds a whole one.
+
+| Key | What it holds |
+|---|---|
+| `baseBranch` | The branch stories start from. It must be the one the [repository list](#the-repository-list) names, where the file was read. |
+| `container` | The path of the `devcontainer.json` a story's container is built from |
+| `setup` | The command that makes a fresh worktree ready, such as installing dependencies. `$FACTORY_CACHE` is a folder this repository's containers share, for a package manager's downloads. |
+| `check` | The command for everything that is checked without a test: lint, types, formatting. A check that also fails on the base branch does not count, so leave out a part that is red there: it would hide the rest. |
+| `tests` | One or more test commands, each with the keys below |
+| `sensitivePaths` | What a human must read before it is merged: what runs on your machine or instructs an agent. From the repository's root, `*` within one name and `**` across folders; a folder takes in all of it. `package.json` is the one in the root, `**/package.json` every one. |
+| `hosts` | The internet hosts the container may reach, over HTTPS. A leading dot means a host's subdomains. |
+| `limits` | `memoryGb` and `cpus` of one container, and `commandMinutes`, the longest any one of these commands may run |
+| `tickets` | `{ "source": "jira", "project": "LF" }`, or `{ "source": "github", "repository": "owner/name" }` |
+
+| Key of a test command | What it holds |
+|---|---|
+| `name` | What the gate calls it, such as `backend` |
+| `run` | The command that runs its tests and writes JUnit XML |
+| `reports` | Where that XML lands, such as `build/test-results/test/TEST-*.xml` |
+| `rerun` | Optional: how to run only some tests. `run` is the command, with `{tests}` where they go, and `each` is how it names one, from the XML's `{classname}`, `{name}` or `{file}`: `--tests {classname}` for Gradle. Without it, a rerun runs every test. |
+
+Every key is required but `rerun`, an empty `sensitivePaths` or `hosts` included, so that nothing is left out by
+oversight. A missing, unknown or invalid value refuses the file, in one message that names the file, each key and the
+reason.
+
+Every command runs in the story's container. The file has no key for one on your machine: such a key is refused, and
+the message points to the repository list.
+
+### The repository list
+
+`repositories.json` in the factory's own folder (`multi/repos.ts`) holds what a repository must not decide for itself:
+
+```json
+{
+  "repositories": [
+    { "name": "leaveflow", "checkout": "~/Programming/leaveflow" },
+    { "name": "tool", "checkout": "~/Programming/tool", "baseBranch": "develop", "afterMerge": "node bin/build.mjs" }
+  ]
+}
+```
+
+- `name` is what the repository's folders, network and story keys are called: lowercase letters, digits and dashes.
+- `checkout` is your clone of it. Its branches are read there, so what you have not committed is not seen.
+- `baseBranch` is `main` when left out.
+- `afterMerge`, optional, is a command that runs on your machine, in the checkout, after the factory merges a story.
+
+A repository whose entry or settings file is refused is skipped with the reason, and the others are served. So is the
+second of two repositories that name the same ticket source, since each would build every story of it.
+
+### Folders and network
+
+Not built yet (JF-1755).
+
+### The container
+
+Not built yet (JF-1756).
+
+### The gate
+
+Not built yet (JF-1757).
+
+### Instructions and review
+
+Not built yet (JF-1758).
+
+### Tickets and story keys
+
+Not built yet (JF-1759).
+
+### Running it
+
+Not built yet (JF-1760).
+
 ## Checks
 
-- `pnpm run check`: typecheck plus the offline logic checks.
+- `pnpm run check`: typecheck plus the offline logic checks, `check.ts` and every `multi/*.check.ts`. One of the latter
+  imports `multi/check-home.ts` first, which gives it a throwaway `FACTORY_HOME`.
 - `pnpm exec tsx sandbox-check.ts`: live check of a sandbox's `.git` lockdown and limits, and of hook-free git on the Mac.
 - `pnpm exec tsx gateway-check.ts`: live check of the gateway, egress and route allowlist. It spends one small model call.
 - `pnpm exec tsx bmad-check.ts`: live check that a `bmad` story's sandbox gets BMAD, that BMAD renders there with the factory's

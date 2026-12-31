@@ -1,0 +1,40 @@
+{
+  "baseBranch": "main",
+  "container": ".devcontainer/devcontainer.json",
+  "setup": "npm ci --cache \"$FACTORY_CACHE/npm\" && cp .env.example .env",
+  "check": "npm run lint && npm run typecheck",
+  "tests": [
+    {
+      "name": "vitest",
+      "run": "npx vitest run --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml",
+      "reports": "reports/junit.xml",
+      "rerun": {
+        "run": "npx vitest run --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml {tests}",
+        "each": "{classname}"
+      }
+    }
+  ],
+  "sensitivePaths": [
+    ".claude/**",
+    ".devcontainer/**",
+    ".github/**",
+    ".mcp.json",
+    "_bmad/**",
+    "scripts/**",
+    "*.config.*",
+    "**/AGENTS.md",
+    "**/CLAUDE.md",
+    "**/.npmrc",
+    "**/package.json",
+    "**/package-lock.json"
+  ],
+  "hosts": [
+    "registry.npmjs.org",
+    "binaries.prisma.sh",
+    "github.com",
+    "release-assets.githubusercontent.com",
+    "nodejs.org"
+  ],
+  "limits": { "memoryGb": 4, "cpus": 2, "commandMinutes": 15 },
+  "tickets": { "source": "jira", "project": "LF" }
+}

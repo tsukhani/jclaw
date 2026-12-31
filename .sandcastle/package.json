@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "tsx main.ts",
-    "check": "tsc --noEmit -p . && tsx check.ts"
+    "check": "tsc --noEmit -p . && tsx check.ts && tsx --test \"multi/*.check.ts\""
   },
   "dependencies": {
     "@ai-hero/sandcastle": "0.20.0",
