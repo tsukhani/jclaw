@@ -1,3 +1,4 @@
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -22,6 +23,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -87,6 +89,59 @@ class PrintRenderingTest extends UnitTest {
             var out = new ByteArrayOutputStream();
             document.save(out);
             return out.toByteArray();
+        }
+    }
+
+    /** A red page, then one of 278 inches square: too many pixels for a bitmap, so it fails, but only once rendered. */
+    private static byte[] pdfWhoseSecondPageCannotBeRendered() throws IOException {
+        try (var document = Loader.loadPDF(pdf(List.of(Color.RED)))) {
+            document.addPage(new PDPage(new PDRectangle(20_000, 20_000)));
+            var out = new ByteArrayOutputStream();
+            document.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    @Test
+    void openingADocumentRendersNoPage() throws Exception {
+        // No bitmap can be this size, so a page rendered before it is asked for would fail the opening.
+        var noBitmap = new PrintRenderer.PageSize(0, 0, 72);
+        var documents = Map.of("image/png", png(20, 10), "text/plain", text("a", 3),
+                "application/pdf", pdf(List.of(Color.RED, Color.RED, Color.RED)));
+        for (var document : documents.entrySet()) {
+            try (var pages = PrintRenderer.open(document.getValue(), document.getKey(), noBitmap, false)) {
+                assertEquals(document.getKey().equals("image/png") ? 1 : 3, pages.count(), document.getKey());
+                assertThrows(IllegalArgumentException.class, () -> pages.page(0), document.getKey());
+            }
+        }
+    }
+
+    @Test
+    void anOpenDocumentHoldsNoPageItsCallerLetGoOf() throws Exception {
+        var documents = Map.of("text/plain", text("a", 40), "application/pdf", pdf(Collections.nCopies(5, Color.RED)));
+        for (var document : documents.entrySet()) {
+            try (var pages = PrintRenderer.open(document.getValue(), document.getKey(), SMALL, false)) {
+                assertTrue(pages.count() > 1, document.getKey() + " has several pages");
+                var handedOut = new ArrayList<WeakReference<BufferedImage>>();
+                for (int i = 0; i < pages.count(); i++) {
+                    handedOut.add(new WeakReference<>(pages.page(i)));
+                }
+                System.gc();
+                assertEquals(0, handedOut.stream().filter(page -> page.get() != null).count(),
+                        document.getKey() + " pages still in memory");
+            }
+        }
+    }
+
+    @Test
+    void closingAPdfsPagesClosesThePdf() throws Exception {
+        try (var pages = PrintRenderer.open(pdf(List.of(Color.RED)), "application/pdf", SMALL, false)) {
+            assertEquals(Color.RED.getRGB(), pages.page(0).getRGB(72, 72));
+
+            pages.close();
+
+            // The one sign PDFBox gives: a closed document has lost its content, so its pages come out blank.
+            assertArrayEquals(pixels(PrintRenderer.blankPage(SMALL)), pixels(pages.page(0)));
         }
     }
 
@@ -502,6 +557,23 @@ class PrintRenderingTest extends UnitTest {
         // JPEG holds one page. Printing page 1 of 9 without saying so produces a
         // document that looks complete and is not.
         assertTrue(prepared.explanation().contains("ONLY PAGE 1"), prepared.explanation());
+    }
+
+    @Test
+    void aPrinterThatTakesOnlyJpegIsSentPageOneWithNoOtherPageRendered() throws Exception {
+        var document = pdfWhoseSecondPageCannotBeRendered();
+        try (var pages = PrintRenderer.open(document, "application/pdf", PrintRenderer.PageSize.a4(), false)) {
+            assertThrows(IOException.class, () -> pages.page(1), "rendering page 2 here would fail the job");
+        }
+
+        var prepared = PrintFormatNegotiator.prepare(document, "application/pdf",
+                Set.of("image/jpeg"), JobAttributes.DEFAULTS);
+
+        assertEquals("image/jpeg", prepared.format());
+        assertEquals("rendered to JPEG because the printer does not accept application/pdf — ONLY PAGE 1 OF 2 was sent, "
+                + "as this printer's best supported format (JPEG) holds a single page", prepared.explanation());
+        assertArrayEquals(PrintFormatNegotiator.toJpeg(rendered(pdf(List.of(Color.RED)), "application/pdf",
+                PrintRenderer.PageSize.a4()).getFirst()), prepared.document());
     }
 
     @Test
