@@ -65,7 +65,7 @@ These bands are calibrated for real-world networks and mid-range devices. Measur
 
 ## Phase 1 — Measure
 
-For each page in scope (see the route list at the bottom):
+For each page in scope (build the list as Routes, at the bottom, says):
 
 1. **Navigate first, then trace.** `performance_start_trace` with `reload: true, autoStop: true` records a full navigation. A trace prints about 5 KB per sample, which adds up to a lot of output over 60-odd samples. Buffered `PerformanceObserver`s give the same four numbers in one line: `largest-contentful-paint`, `layout-shift` summed over session windows (gaps over 1 s or windows over 5 s), `paint`, and the `navigation` entry's `responseStart`. Before switching to them, check that they match a trace of the same load.
 2. **Take at least 3 samples per page and report the median.** Single traces vary widely — the same unchanged page measured 112, 154, 155, 160, 162 and 168 ms LCP across one session. One sample is an anecdote.
@@ -127,6 +127,7 @@ For each page in scope (see the route list at the bottom):
    | `/logs` | Change the level filter with the keyboard: focus the select (Shift+Tab from the search box) and type `w`, since a native `<select>` on macOS ignores ArrowDown and Enter sent by `press_key`. Then type into the search box |
    | `/skills`, `/memories` | Type into the page's filter box |
    | `/tools` | Expand all, then collapse one card |
+   | `/scrapes/new` | Type an address into the first field, then clear it (never start the job) |
    | `/mcp-servers` | Expand a server's tools list (not its enable switch, which writes) |
    | `/guide` | Click a table-of-contents entry |
    | any page | `Control+k`, type `set`, `Escape` (the command palette) |
@@ -199,7 +200,7 @@ Then, **only if a page logged a console error**, a console table, whether or not
 
 Number it on from the remediation table. One row per distinct message, naming every page that logged it. The same evidence rule applies: no established cause, no fix. The signed-out `/api/config` 401 is expected and gets no row. Warnings and issues get no table: list each distinct one once, as an observation with no fix attached, the way the outlier note below is. An `issue` about a form field or its label belongs to `/wcag-audit`; name it as such.
 
-Close with: pages covered, pages skipped and why, console messages by type across all pages, the field INP from the browser channel over the last 7 days and every older entry over 200 ms that `/api/logs` still lists, and **what you could not measure** (a page with no scripted interaction, dynamic routes with no id, anything the app's state prevented).
+Close with: pages covered, as a count against the listings under Routes, pages skipped and why, console messages by type across all pages, the field INP from the browser channel over the last 7 days and every older entry over 200 ms that `/api/logs` still lists, and **what you could not measure** (a page with no scripted interaction, dynamic routes with no id, anything the app's state prevented).
 
 **If every page is Good and none logged an error, that closing paragraph is the whole deliverable.** Say the numbers, say they pass, propose nothing.
 
@@ -247,10 +248,24 @@ Only the rows the user named.
 
 ## Routes
 
-Authenticated pages (the audit set):
+Build the list from the source on every run, never from memory or an old report. A list kept here by hand had lacked the three Scrapes pages for three months (2026-12-31).
 
-`/` (Dashboard) · `/chat` · `/prompts` · `/channels` · `/channels/slack` · `/channels/telegram` · `/channels/whatsapp` · `/conversations` · `/agents` · `/subagents` · `/apps` · `/tasks` · `/reminders` · `/skills` · `/tools` · `/mcp-servers` · `/settings` · `/memories` · `/logs` · `/guide`
+```bash
+# Every page: [[name]] is optional, [id] is not
+/usr/bin/git ls-files 'frontend/pages/*.vue' | sed -E 's#^frontend/pages##; s#\.vue$##; s#/index$#/#; s#(.)/$#\1#' | sort
+# Every Settings section, each at /settings?section=<id>
+grep -oE "\{ id: '[a-z-]+', title" frontend/components/settings/sections.ts | cut -d"'" -f2
+# Every other view a page opens from its address
+/usr/bin/git grep -nE "route\.(query\.[a-zA-Z]+|hash)" -- frontend/pages
+```
 
-Dynamic routes (`/conversations/[id]`, `/agents/[[name]]`, `/skills/[[name]]`) need a real id — take one from the corresponding list page and say which you used, since the measurement depends on that record's size.
+They printed 26 pages and 37 sections on 2026-12-31. Fewer than `find frontend/pages -name '*.vue'` counts, or no sections, means a listing broke, not that pages went. An empty scope covers all of it:
 
-`/login` and `/setup-password` redirect away once authenticated. Measure them only if the user asks, in a separate signed-out browser context.
+- **Pages with no brackets:** each one as it is.
+- **`[id]` and `[[name]]`:** a real record, taken from the page that lists them. Name it in the report, since its size decides the result, and pick a large one. `[[name]]` is optional, so measure the bare page (`/agents`, `/skills`) as well.
+- **Settings:** the load metrics of all sections, one row for each that is not Good and one for the rest together. INP only from the interactions in Phase 1 step 5.
+- **`/chat?conversation=<id>`:** a chat of the main agent on the web, one from another channel, one of another agent and a long one. Such links jumped by 0.199–0.487 while plain `/chat` read 0. Load the long one ten times: one jumped in 6 loads of 10, and three samples missed it.
+- **Other views from the address:** `?view=groups` on `/conversations`, `?view=calendar` on `/tasks` and `/reminders`, a filtered `/subagents`, a `/guide` section, and whatever the third listing adds.
+- **`/login`:** in a separate signed-out browser context, load metrics only. `/setup-password` shows only while no password is set and goes to `/login` otherwise, so report it as not measured.
+
+A page with no row in the interaction table gets the command palette, plus its main field or filter where using it writes nothing. Add a row for it.
