@@ -186,7 +186,7 @@ class VoiceVadTest extends UnitTest {
     }
 
     @Test
-    void theDownloadIsBoundedByItsTimeoutSettingAndByTenMinutesWithoutOne() throws IOException {
+    void theDownloadIsBoundedByItsTimeoutSettingAndByTenMinutesWithoutOne() {
         var timeouts = new ArrayList<Duration>();
         var client = client(new ArrayList<>(), timeouts, 404, body(PAGE, PAGE.length));
 
@@ -201,9 +201,9 @@ class VoiceVadTest extends UnitTest {
     void aRefusedModelNeverReachesSherpa() throws IOException {
         makeSherpaUnloadable();
         var requested = new ArrayList<String>();
+        var client = client(requested, new ArrayList<>(), 200, body(PAGE, PAGE.length));
 
-        var e = assertThrows(UncheckedIOException.class, () -> openAndClose(
-                client(requested, new ArrayList<>(), 200, body(PAGE, PAGE.length))));
+        var e = assertThrows(UncheckedIOException.class, () -> openAndClose(client));
 
         assertEquals("failed to provision Silero VAD model: " + mismatch(DEFAULT_URL, PINNED_SHA256, sha256(PAGE)), e.getMessage());
         assertEquals(List.of(DEFAULT_URL), requested);
@@ -215,9 +215,9 @@ class VoiceVadTest extends UnitTest {
         makeSherpaUnloadable();
         Tx.run(() -> ConfigService.set(MODEL_URL_KEY, URL));
         var requested = new ArrayList<String>();
+        var client = client(requested, new ArrayList<>(), 200, body(MODEL, MODEL.length));
 
-        var e = assertThrows(UncheckedIOException.class, () -> openAndClose(
-                client(requested, new ArrayList<>(), 200, body(MODEL, MODEL.length))));
+        var e = assertThrows(UncheckedIOException.class, () -> openAndClose(client));
 
         assertEquals("failed to provision Silero VAD model: " + mismatch(URL, PINNED_SHA256, sha256(MODEL))
                 + ". voice.vad.modelUrl must serve the same file as " + DEFAULT_URL
