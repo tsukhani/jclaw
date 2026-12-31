@@ -718,7 +718,8 @@ describe('Settings → Database — waiting for JClaw to come back', () => {
     await settle()
     expect(c.text()).toContain(`The backend did not come back within ${budget}s. Check logs/database.log and logs/restart.log.`)
     c.unmount()
-  })
+  // Up to 1,500 polls and redraws: 0.2 s on an idle machine, past the default 5 s on one busy with builds.
+  }, 20_000)
 })
 
 /** A failed save must say whether the server refused the value or was never reached (JCLAW-1219). */
