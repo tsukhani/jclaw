@@ -286,8 +286,19 @@ class OtherRunsWarning(private val root: File) : Action<Task> {
     }
 }
 
+/**
+ * Leaves the environment's proxy settings out of the test JVMs. The Slack client looks up the proxy's host as it loads,
+ * and test/OutsideCallGuard then fails the first test of each JVM, as in the factory's containers (JF-1762).
+ */
+class WithoutProxy : Action<Task> {
+    override fun execute(task: Task) {
+        (task as Test).environment.keys.removeIf { it.endsWith("_proxy", ignoreCase = true) }
+    }
+}
+
 tasks.named<Test>("test") {
     doFirst(OtherRunsWarning(layout.projectDirectory.asFile))
+    doFirst(WithoutProxy())
     // An environment variable is no input of the task, so a run that only turned the
     // live-browser classes on or off would be skipped as up to date.
     inputs.property("JCLAW_PLAYWRIGHT_TEST", providers.environmentVariable("JCLAW_PLAYWRIGHT_TEST").orElse(""))
