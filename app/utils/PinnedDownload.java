@@ -1,5 +1,6 @@
 package utils;
 
+import okhttp3.Call;
 import okhttp3.Request;
 
 import java.io.IOException;
@@ -10,7 +11,9 @@ import java.nio.file.Path;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.HexFormat;
+import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 
 /**
@@ -28,8 +31,26 @@ public final class PinnedDownload {
      * {@code target}: fetch to a temporary file and delete it.
      */
     public static void fetch(String url, String sha256, long maxBytes, Path target, IntConsumer onPercent) throws IOException {
-        var request = new Request.Builder().url(url).build();
-        try (var response = HttpFactories.general().newCall(request).execute()) {
+        fetch(newCall(url), url, sha256, maxBytes, target, onPercent);
+    }
+
+    /**
+     * {@link #fetch(String, String, long, Path, IntConsumer)}, given {@code timeout} for the whole download in place of
+     * {@link HttpFactories#general()}'s 60 s, or no limit when it is zero. A server silent for that client's read
+     * timeout of 30 s still ends it.
+     */
+    public static void fetch(String url, String sha256, long maxBytes, Path target, Duration timeout) throws IOException {
+        var call = newCall(url);
+        call.timeout().timeout(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        fetch(call, url, sha256, maxBytes, target, _ -> {});
+    }
+
+    private static Call newCall(String url) {
+        return HttpFactories.general().newCall(new Request.Builder().url(url).build());
+    }
+
+    private static void fetch(Call call, String url, String sha256, long maxBytes, Path target, IntConsumer onPercent) throws IOException {
+        try (var response = call.execute()) {
             if (!response.isSuccessful()) {
                 throw new IOException("HTTP " + response.code() + " fetching " + url);
             }
