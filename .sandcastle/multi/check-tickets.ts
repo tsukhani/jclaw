@@ -43,7 +43,8 @@ export class Jira {
   // How many more writes are taken: the ones after them are refused, as if the factory had stopped there.
   writesLeft = Infinity;
 
-  constructor(private readonly projects: Record<string, { review: boolean; board: "scrum" | "kanban" }>) {}
+  // `review` names the issue types whose workflow has a Review status.
+  constructor(private readonly projects: Record<string, { review: ("Story" | "Bug")[]; board: "scrum" | "kanban" }>) {}
 
   // In rank order.
   add(key: string, over: Partial<Ticket> = {}): Ticket {
@@ -128,7 +129,8 @@ export class Jira {
       if (!this.projects[project]) return { status: 404 };
       const statuses = (review: boolean) => ["To Do", "In Progress", ...(review ? ["Review"] : []), "Done"].map((name) => ({ name }));
       const { review } = this.projects[project];
-      return { body: [{ name: "Story", subtask: false, statuses: statuses(review) }, { name: "Epic", subtask: false, statuses: statuses(false) }, { name: "Sub-task", subtask: true, statuses: statuses(false) }] };
+      const types = (["Story", "Bug"] as const).map((name) => ({ name, subtask: false, statuses: statuses(review.includes(name)) }));
+      return { body: [...types, { name: "Epic", subtask: false, statuses: statuses(false) }, { name: "Sub-task", subtask: true, statuses: statuses(false) }] };
     }
     if (url.pathname === "/rest/agile/1.0/board") {
       const { board } = this.projects[url.searchParams.get("projectKeyOrId")!];
@@ -154,7 +156,7 @@ export class Jira {
     const ticket = this.tickets.get(key);
     if (!ticket) return { status: 404 };
     if (part === "transitions") {
-      const names = Object.keys(CATEGORY).filter((name) => name !== "Review" || this.projects[key.split("-")[0]].review);
+      const names = Object.keys(CATEGORY).filter((name) => name !== "Review" || this.projects[key.split("-")[0]].review.some((type) => type === ticket.type));
       if (method === "GET") return { body: { transitions: names.map((name) => ({ id: name, to: { name } })) } };
       return this.write(`${key} to ${body.transition.id}`, () => (ticket.status = body.transition.id));
     }

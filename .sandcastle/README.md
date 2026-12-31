@@ -42,8 +42,8 @@ credential and is the sandboxes' only way out.
 
 ### Harness
 
-TypeScript that runs on your Mac: `main.ts` for the loop, `factory.ts` for the Docker side, `jira.ts` and `github.ts`
-behind `tracker.ts`, and `plan.ts`. The
+TypeScript that runs on your Mac: `main.ts` for the loop, `factory.ts` for the Docker side, `jira-tracker.ts` (set up
+for JF by `jira.ts`) and `github.ts` behind `tracker.ts`, and `plan.ts`. The
 LaunchAgent `com.jclaw.factory` keeps it running through `run.sh`, which reinstalls its dependencies whenever the
 lockfile changes. Every two minutes it:
 

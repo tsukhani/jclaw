@@ -229,11 +229,12 @@ export const jiraTracker = ({ project, connect, landed, save, afterMerge, workfl
       await removeLabel(key, "afk-running");
     },
     // Done waits for the release that ships it (JF-504): /deploy's bin/jira-release.mjs moves it there. afk-merged keeps
-    // the story, still in Review, out of the merge queue.
+    // the story, still in Review, out of the merge queue. Without Review the move to Done comes first: a stop after the
+    // label would leave the story In Progress and out of the queue that retries it, holding back what it blocks.
     merged: async (key) => {
+      await finish(key);
       await addLabel(key, "afk-merged");
       await removeLabel(key, "afk-review");
-      await finish(key);
     },
     afterMerge,
     done: async (key) => landed(key) || (await api(`/rest/api/2/issue/${key}?fields=status`)).fields.status.statusCategory.key === "done",

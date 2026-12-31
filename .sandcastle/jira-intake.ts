@@ -33,9 +33,9 @@ export const notCandidate = async (s: { labels: string[]; status: string }, epic
 
 // The factory leaves a story it gave up on In Progress, labelled `afk-blocked`; once the operator removes the label, it
 // is queued again. To Do is already in intake, and Review and Done are not the factory's to move, nor is a story
-// offered for review in a project that has no Review status.
+// offered for review or merged in a project that has no Review status.
 export const unblocked = (fields: { status: { name: string }; labels: string[] }, review = true): boolean =>
-  fields.status.name === "In Progress" && !fields.labels.includes("afk-blocked") && (review || !fields.labels.includes("afk-review"));
+  fields.status.name === "In Progress" && !fields.labels.includes("afk-blocked") && (review || !fields.labels.some((l) => l === "afk-review" || l === "afk-merged"));
 
 // Whether a blocker no longer holds a story: Done, or in Review with `landed` finding its work on main. Done waits for a
 // release (JF-505), while the story it blocks needs only the blocker's code on main. Review, not In Progress, says

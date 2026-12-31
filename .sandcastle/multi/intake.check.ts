@@ -11,7 +11,10 @@ import { Github, Jira, ME, connect } from "./check-tickets.ts";
 import type { Repository, Settings, TicketSettings, TicketSource } from "./contract.ts";
 import { openTicketSource, readEach } from "./intake.ts";
 
-const jira = new Jira({ JF: { review: true, board: "scrum" }, LF: { review: false, board: "scrum" }, KB: { review: true, board: "kanban" }, OPS: { review: true, board: "scrum" } });
+const jira = new Jira({
+  JF: { review: ["Story", "Bug"], board: "scrum" }, LF: { review: [], board: "scrum" }, KB: { review: ["Story", "Bug"], board: "kanban" },
+  MIX: { review: ["Story"], board: "scrum" }, OPS: { review: ["Story", "Bug"], board: "scrum" },
+});
 const github = new Github();
 await connect(jira, github);
 
@@ -28,6 +31,7 @@ const serve = (name: string, tickets: TicketSettings, baseBranch = "main"): Repo
 const jclaw = serve("jclaw", { source: "jira", project: "JF" }, "develop");
 const leaveflow = serve("leaveflow", { source: "jira", project: "LF" });
 const kanban = serve("kanban", { source: "jira", project: "KB" });
+const mixed = serve("mixed", { source: "jira", project: "MIX" });
 const one = serve("one", { source: "github", repository: "example/one" });
 const two = serve("two", { source: "github", repository: "example/two" });
 const open = (repository: Repository) => openTicketSource(repository, served);
@@ -72,6 +76,19 @@ test("without a Review status, an offered story waits In Progress and is not tak
   assert.equal(await source.unblocked!("leaveflow-LF-1"), false);
   jira.add("LF-2", { status: "In Progress", assignee: ME });
   assert.equal(await source.unblocked!("leaveflow-LF-2"), true, "one the factory gave up on before offering it is");
+  jira.add("LF-3", { status: "In Progress", labels: ["afk", "afk-merged"], assignee: ME });
+  assert.equal(await source.unblocked!("leaveflow-LF-3"), false, "nor is a merged one requeued");
+});
+
+test("a project whose bugs have no Review status is one without it, for its stories too", async () => {
+  jira.add("MIX-1", { type: "Bug" });
+  jira.add("MIX-2");
+  const source = open(mixed);
+  for (const n of [1, 2]) {
+    await offer(source, `mixed-MIX-${n}`);
+    assert.deepEqual([jira.ticket(`MIX-${n}`).status, jira.ticket(`MIX-${n}`).labels], ["In Progress", ["afk", "afk-review"]]);
+  }
+  assert.deepEqual(await source.inReview(), ["mixed-MIX-1", "mixed-MIX-2"]);
 });
 
 test("without a Review status, a stop at any write leaves a story in exactly one of the queue, the interrupted and the offered", async () => {
@@ -114,6 +131,20 @@ test("a merged story stays in Review where its project has one, and is Done wher
   assert.deepEqual([jira.ticket("JF-1").status, jira.ticket("JF-1").labels], ["Review", ["afk", "afk-merged"]]);
   assert.deepEqual([jira.ticket("LF-1").status, jira.ticket("LF-1").labels], ["Done", ["afk", "afk-merged"]]);
   assert.deepEqual([await open(jclaw).inReview(), await open(leaveflow).inReview()], [[], []]);
+});
+
+test("without a Review status, a merge cut short at any write leaves the story in the merge queue or Done", async () => {
+  const seen: object[] = [];
+  for (let writes = 0; writes <= 3; writes++) {
+    jira.add("LF-1", { status: "In Progress", labels: ["afk", "afk-merge", "afk-review"] });
+    jira.writesLeft = writes;
+    await open(leaveflow).merged("leaveflow-LF-1").catch(() => {});
+    seen.push([jira.ticket("LF-1").status, await open(leaveflow).mergeQueue(), jira.ticket("LF-1").labels]);
+  }
+  assert.deepEqual(seen, [
+    ["In Progress", ["leaveflow-LF-1"], ["afk", "afk-merge", "afk-review"]], ["Done", [], ["afk", "afk-merge", "afk-review"]],
+    ["Done", [], ["afk", "afk-merge", "afk-review", "afk-merged"]], ["Done", [], ["afk", "afk-merge", "afk-merged"]],
+  ]);
 });
 
 test("a story finished by hand is Done only if it landed, and one the operator has moved since stays where they put it", async () => {
