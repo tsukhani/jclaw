@@ -192,6 +192,16 @@ class ApiConversationImageSizesTest extends FunctionalTest {
         assertFalse(rows.get(1).getAsJsonObject().has("imageSizes"));
     }
 
+    @Test
+    void onlyTheStartOfAFileIsReadForItsSize() throws IOException {
+        write("near.jpg", jpegWithSizeAfter(ChatImageSizes.HEADER_BYTES / 2));
+        write("far.jpg", jpegWithSizeAfter(ChatImageSizes.HEADER_BYTES));
+        say(MessageRole.ASSISTANT, "![near](near.jpg) ![far](far.jpg)");
+
+        assertEquals(json("""
+                {"%snear.jpg": {"width": 60, "height": 40}}""".formatted(files())), onlyRow().get("imageSizes"));
+    }
+
     private static String embeds(int from, int to) {
         return IntStream.rangeClosed(from, to).mapToObj("![n](image-%d.png)"::formatted).collect(Collectors.joining("\n"));
     }
@@ -241,8 +251,27 @@ class ApiConversationImageSizesTest extends FunctionalTest {
     }
 
     private static byte[] png(int width, int height) throws IOException {
+        return image(width, height, "png");
+    }
+
+    /** A JPEG of 60x40 pixels with at least {@code bytes} of comments ahead of the part that gives its size. */
+    private static byte[] jpegWithSizeAfter(int bytes) throws IOException {
+        var jpeg = image(60, 40, "jpeg");
+        var comment = new byte[2 + 0xFFFF];
+        comment[0] = (byte) 0xFF;
+        comment[1] = (byte) 0xFE;
+        comment[2] = (byte) 0xFF;
+        comment[3] = (byte) 0xFF;
         var out = new ByteArrayOutputStream();
-        assertTrue(ImageIO.write(new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB), "png", out));
+        out.write(jpeg, 0, 2);
+        while (out.size() < 2 + bytes) out.write(comment);
+        out.write(jpeg, 2, jpeg.length - 2);
+        return out.toByteArray();
+    }
+
+    private static byte[] image(int width, int height, String format) throws IOException {
+        var out = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB), format, out));
         return out.toByteArray();
     }
 }

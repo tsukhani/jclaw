@@ -9,8 +9,9 @@ import models.MessageRole;
 import org.jspecify.annotations.Nullable;
 import utils.BoundedImage;
 
-import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -45,6 +46,12 @@ public final class ChatImageSizes {
      * to 0.25 ms each (2026-12-31).
      */
     public static final int MAX_FILES = 200;
+
+    /**
+     * How much of a file is read for its size. Some formats give it only after parts of any number and length, and a
+     * chat opens no later for a file that has many.
+     */
+    public static final int HEADER_BYTES = 256 * 1024;
 
     /** As {@code frontend/utils/tool-images.ts} reads it: only the characters {@link ToolImages} names a file with. */
     private static final Pattern TOOL_IMAGE = Pattern.compile("^" + Pattern.quote(ToolImages.FILE_LINE_PREFIX)
@@ -114,13 +121,14 @@ public final class ChatImageSizes {
         if (size != null) sizes.put(url, size);
     }
 
-    private @Nullable Size sizeOf(String file) {
+    private @Nullable Size sizeOf(String name) {
         try {
             if (workspace == null) workspace = WorkspaceFiles.workspacePath(agent.name);
-            var path = WorkspaceFiles.acquireInWorkspace(workspace, file);
+            var path = WorkspaceFiles.acquireInWorkspace(workspace, name);
             if (!Files.isRegularFile(path)) return null;
-            try (var in = ImageIO.createImageInputStream(path.toFile())) {
-                var size = in == null ? null : BoundedImage.declaredSize(in);
+            try (var file = Files.newInputStream(path);
+                 var in = new MemoryCacheImageInputStream(new ByteArrayInputStream(file.readNBytes(HEADER_BYTES)))) {
+                var size = BoundedImage.declaredSize(in);
                 return size == null || size.width <= 0 || size.height <= 0 ? null : new Size(size.width, size.height);
             }
         } catch (IOException | RuntimeException _) {
