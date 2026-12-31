@@ -230,6 +230,8 @@ function focusBody(event: Event) {
                 />
                 {{ COPY_LABELS[copyState] }}
               </button>
+              <!-- In the page before its text, which is announced only on a change. A status region, not
+                   <output>, which is form-associated (as NotificationBar.vue's toasts). -->
               <span
                 role="status"
                 class="sr-only"
