@@ -448,7 +448,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
         assertEquals("Canceled by operator", run.get("outputSummary").getAsString(), run::toString);
         assertTrue(run.get("error").isJsonNull(), run::toString);
         var task = task(seeded);
-        assertEquals("PENDING", task.get("status").getAsString(), task::toString);
+        assertEquals("CANCELLED", task.get("status").getAsString(), task::toString);
         assertEquals(0, task.get("retryCount").getAsInt(), task::toString);
         assertTrue(task.get("lastError").isJsonNull(), task::toString);
         assertNeitherCompletedNorDelivered(seeded, fired.events());

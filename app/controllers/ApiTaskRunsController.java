@@ -245,9 +245,9 @@ public class ApiTaskRunsController extends Controller {
      * cancellation flag ({@link services.TaskRunRegistry}) so the agent tool
      * loop bails at its next safe checkpoint (between LLM rounds / tool calls —
      * cooperative, never {@code Thread.interrupt}), and stamps the run CANCELLED
-     * immediately for instant UI feedback. The recurring schedule and next-run
-     * time are untouched — only this one fire is canceled. 404 when no such
-     * run; 400 when the run is not currently RUNNING (already terminal).
+     * immediately for instant UI feedback. A recurring task keeps its schedule and
+     * next-run time; a one-shot one ends CANCELLED once its fire stops. 404 when no
+     * such run; 400 when the run is not currently RUNNING (already terminal).
      */
     @SuppressWarnings("java:S2259")
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = TaskRunView.class)))

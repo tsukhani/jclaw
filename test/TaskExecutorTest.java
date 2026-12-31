@@ -14,6 +14,8 @@ import models.TaskRunMessage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
@@ -498,7 +500,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
     @Test
     void aCancelDuringTheLastModelCallKeepsTheRunCancelledAndDeliversNothing() throws Exception {
         assertCanceledAsTheEndpointWroteIt(
-                fireAnswered(Task.Type.IMMEDIATE, TaskExecutorTest::cancelAsTheEndpointDoes), Task.Status.PENDING);
+                fireAnswered(Task.Type.IMMEDIATE, TaskExecutorTest::cancelAsTheEndpointDoes), Task.Status.CANCELLED);
     }
 
     @Test
@@ -539,7 +541,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
         assertNull(ended.run().deliveryStatus);
         assertEquals(List.of("TASK_STARTED"), ended.lifecycle());
         assertEquals(List.of(), ended.delivered());
-        assertEquals(Task.Status.PENDING, ended.task());
+        assertEquals(Task.Status.CANCELLED, ended.task());
     }
 
     @Test
@@ -548,15 +550,17 @@ class TaskExecutorTest extends TransactionalUnitTest {
                 taskId -> SeparateTx.run(() -> stampCanceled(runningRun(taskId)))), Task.Status.ACTIVE);
     }
 
-    @Test
-    void aFireThatBreaksOnceItsTimeLimitHasPassedEndsCanceledAndIsNotRetried() throws Exception {
-        var ended = fireThatBreaks(Task.Type.INTERVAL, TaskExecutorTest::passTheTimeLimitOfTheRunningRun);
+    @ParameterizedTest
+    @CsvSource({"INTERVAL, ACTIVE", "IMMEDIATE, CANCELLED"})
+    void aFireThatBreaksOnceItsTimeLimitHasPassedEndsCanceledAndIsNotRetried(Task.Type type, Task.Status atTheEnd)
+            throws Exception {
+        var ended = fireThatBreaks(type, TaskExecutorTest::passTheTimeLimitOfTheRunningRun);
 
         assertEquals(TaskRun.Status.CANCELLED, ended.run().status);
         assertEquals("Canceled: exceeded max run duration of 0 seconds", ended.run().outputSummary);
         assertNull(ended.run().error);
         assertEquals(List.of(), ended.delivered());
-        assertEquals(Task.Status.ACTIVE, ended.task());
+        assertEquals(atTheEnd, ended.task());
     }
 
     @Test

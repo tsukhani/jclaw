@@ -17,6 +17,8 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -93,6 +95,9 @@ public final class TaskSchedulingService {
         t.setDaemon(true);
         return t;
     });
+
+    /** The tasks a run-now is to fire once the fire they are in has ended. */
+    private static final Set<Long> RUN_NOW_WAITS = ConcurrentHashMap.newKeySet();
 
     /**
      * Indirection over {@code DbSchedulerBootstrapJob.scheduler()} so
@@ -275,6 +280,20 @@ public final class TaskSchedulingService {
     }
 
     private static void fireNow(SchedulerClient client, Long taskId, @Nullable Task task, Instant requestedAt, int attempt) {
+        RUN_NOW_WAITS.add(taskId);
+        boolean waits = false;
+        try {
+            waits = firedOrWaits(client, taskId, task, requestedAt, attempt);
+        } finally {
+            if (!waits) RUN_NOW_WAITS.remove(taskId);
+        }
+    }
+
+    /** One try at a run-now: true when the task's fire has yet to end, so that another try is due. */
+    private static boolean firedOrWaits(SchedulerClient client, Long taskId, @Nullable Task task, Instant requestedAt,
+                                        int attempt) {
+        // Checked first: a run the finishing execution opened answers the request, and firing again would double it.
+        if (attempt > 0 && aRunAnswers(taskId, requestedAt)) return false;
         var instanceId = TaskInstanceId.of(TaskExecutionHandler.TASK_NAME, taskId.toString());
         boolean rescheduled = false;
         try {
@@ -285,19 +304,19 @@ public final class TaskSchedulingService {
                 EventLogger.info("task", null, null,
                         "Task id %d run-now: fire already in progress; not rescheduling"
                                 .formatted(taskId));
-                return;
+                return false;
             }
             // The last fire is still delivering, or a crash left it and the scheduler has yet to give it up: fire then.
             if (attempt >= RUN_NOW_RETRY_ATTEMPTS) {
                 EventLogger.warn("task", null, null,
                         "Task id %d run-now: its last fire had still not ended after %d s, so it will not run now; run it again later"
                                 .formatted(taskId, RUN_NOW_RETRY_ATTEMPTS * RUN_NOW_RETRY_DELAY.toSeconds()));
-                return;
+                return false;
             }
             var shortened = runNowRetryDelayForTest;
             RUN_NOW_RETRY.schedule(() -> retryFireNow(client, taskId, task, requestedAt, attempt + 1),
                     (shortened != null ? shortened : RUN_NOW_RETRY_DELAY).toMillis(), TimeUnit.MILLISECONDS);
-            return;
+            return true;
         } catch (TaskInstanceNotFoundException _) {
             // Row was removed (terminal one-shot completion, cancel, etc.)
             // — fall through to registration. Common after operators
@@ -307,22 +326,21 @@ public final class TaskSchedulingService {
             EventLogger.info("task", null, null,
                     "Task id %d run-now: rescheduled existing row to fire immediately"
                             .formatted(taskId));
-            return;
+            return false;
         }
         if (task == null) {
             EventLogger.warn("task", null, null,
                     "Task id %d run-now: Task row not found; nothing to schedule"
                             .formatted(taskId));
-            return;
+            return false;
         }
         scheduleFire(task, AppClock.now());
+        return false;
     }
 
     private static void retryFireNow(SchedulerClient client, Long taskId, @Nullable Task task, Instant requestedAt,
                                      int attempt) {
         try {
-            // Checked first: a run the finishing execution opened answers the request, and firing again would double it.
-            if (aRunAnswers(taskId, requestedAt)) return;
             fireNow(client, taskId, task, requestedAt, attempt);
         } catch (RuntimeException e) {
             EventLogger.warn("task", null, null,
@@ -624,6 +642,16 @@ public final class TaskSchedulingService {
      */
     public static Task.Status statusRevivedFromLost(Task task) {
         return TaskRunRegistry.isTaskActive(task.id) ? Task.Status.RUNNING : Task.initialStatusFor(task.type);
+    }
+
+    /**
+     * The status a task takes as its canceled run ends, from {@code fired}, the task that fire loaded, and {@code now}, the
+     * task as it stands. A one-shot ends CANCELLED: left PENDING with its row gone, it is armed again as an orphan within
+     * the hour (JF-1803). It goes back to waiting only if an edit gave it a new schedule, or a run-now is to fire it.
+     */
+    static Task.Status statusAfterCanceledRun(Task fired, Task now) {
+        boolean firesAgain = now.type.recurring() || firesDiffer(fired, now) || RUN_NOW_WAITS.contains(now.id);
+        return firesAgain ? Task.initialStatusFor(now.type) : Task.Status.CANCELLED;
     }
 
     /** {@link #forceRemoveStaleRow} at once, for a fire's completion that re-inserts the row next. */

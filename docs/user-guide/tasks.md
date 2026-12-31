@@ -98,7 +98,7 @@ Use the buttons at the end of the row. Which ones you see depends on the status.
 | Cancel the running fire | Stops the run that is working. The task keeps its schedule. |
 | Pause | Stops new runs until you press it again. |
 | Cancel | Stops a one-time task from running. The task stays in the list. |
-| Re-enable | Puts a cancelled task back on its schedule. |
+| Re-enable | Puts a canceled task back on its schedule. A one-time task whose time has passed runs at once. |
 | Retry | Runs a failed or lost task again at once. |
 | Delete | Deletes the task and all its runs. You cannot undo this. |
 
@@ -106,6 +106,7 @@ You can also ask the agent: "Pause the morning summary" or "Run it now."
 
 - **Pause** suits a short break. If a one-time task's moment passes while it is paused, it runs as soon as you resume it.
 - Stopping a run also stops the subagents and the command that it is running.
+- Stopping the run of a one-time task, with **Stop** in the chat's **Activity** panel, also cancels the task. It does not run again on its own. A task that had already completed or failed keeps that status.
 - Deleting a task also deletes its subagent and coding runs. The folder that a coding run worked in stays.
 - Deleting an agent deletes its tasks.
 
@@ -123,7 +124,7 @@ When an agent runs a task for you, a notice in the chat says how it ended. The r
 | `PAUSED` | You paused it, or JClaw did after failed runs. | Press Pause again to resume. |
 | `COMPLETED` | A one-time task finished. | Nothing. |
 | `FAILED` | A one-time task failed for good. | Read the error, then press Retry. |
-| `CANCELLED` | It was cancelled. | Press Re-enable if you want it back. |
+| `CANCELLED` | It was canceled, or it is a one-time task whose run was stopped. | Press Re-enable if you want it back. |
 | `LOST` | JClaw stopped during the run. | Wait a few minutes. It then becomes `FAILED` or `ACTIVE`. |
 
 ## Change a task {#edit}
@@ -174,10 +175,12 @@ These are in Settings › **Tasks**. 0 turns a limit off.
 | **fireIdleSeconds** | 600 | does nothing for this long |
 | **fireMaxDurationSeconds** | 1800 | takes longer than this in total |
 
+A one-time task that reaches a limit does not run again on its own. A recurring task waits for its next time.
+
 ## How long tasks are kept {#retention}
 
 - JClaw keeps the ten newest runs of each task.
-- It deletes a finished, failed, cancelled or lost task 30 days after the last change. Set **retentionDays** in Settings › **Tasks**, where 0 keeps them forever.
+- It deletes a finished, failed, canceled or lost task 30 days after the last change. Set **retentionDays** in Settings › **Tasks**, where 0 keeps them forever.
 - **Reset stats**, at the top of the page, deletes the finished runs of all tasks. The tasks stay.
 
 To keep a result, have the task save it to a file or send it to you.

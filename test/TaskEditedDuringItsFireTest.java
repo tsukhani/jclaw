@@ -69,6 +69,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * is RUNNING, nor the scheduler row, which the fire holds. A task canceled meanwhile stays canceled, and a fire that a
  * stop of JClaw cut off is left for the next start to close.
  *
+ * <p>JF-1803: a one-shot whose run is canceled ends canceled, so that the orphan sweep does not arm it again, unless it
+ * was given a new schedule or a run-now waits for that run to end.
+ *
  * <p>{@link EventLogger#markShuttingDown} sets a process-global latch, which {@link EventLogger#clear} puts back.
  */
 class TaskEditedDuringItsFireTest extends FunctionalTest {
@@ -86,8 +89,8 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     /** How the model answers a fire: with text, with a 400, or with a 200 that holds no choices, which is retryable. */
     private enum Model { ANSWERS, REFUSES, SAYS_NOTHING }
 
-    private final CountDownLatch asked = new CountDownLatch(1);
-    private final CountDownLatch released = new CountDownLatch(1);
+    private volatile CountDownLatch asked = new CountDownLatch(1);
+    private volatile CountDownLatch released = new CountDownLatch(1);
     private final SchedulerRow row = new SchedulerRow();
     private volatile Model model = Model.ANSWERS;
     private HttpServer llmServer;
@@ -247,6 +250,100 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
 
         assertEquals(List.of(Task.Type.IMMEDIATE, Task.Status.COMPLETED), typeAndStatus(task));
         assertNull(row.fireAt);
+    }
+
+    @Test
+    void aOneShotWhoseRunIsCanceledStaysCanceledAndIsNotArmedAgain() throws Exception {
+        var task = taskOn("now");
+
+        fireAndMeanwhile(task, () -> cancelRun(task));
+
+        assertEquals(List.of(TaskRun.Status.CANCELLED), runStatuses(task));
+        assertEquals(List.of(Task.Type.IMMEDIATE, Task.Status.CANCELLED), typeAndStatus(task));
+        assertEquals(0, BootConsistencyCheck.reArmOrphans(row.client()));
+        assertNull(row.fireAt);
+    }
+
+    @Test
+    void aRecurringTaskWhoseRunIsCanceledWaitsForItsNextOccurrence() throws Exception {
+        var task = taskOn(NINE_DAILY);
+
+        fireAndMeanwhile(task, () -> cancelRun(task));
+
+        assertEquals(List.of(TaskRun.Status.CANCELLED), runStatuses(task));
+        assertEquals(List.of(Task.Type.CRON, Task.Status.ACTIVE), typeAndStatus(task));
+        assertNextFire(TaskSchedulingService.nextOccurrence(stored(task)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"now, " + LATER + ", PENDING", "now, " + NINE_DAILY + ", ACTIVE", NINE_DAILY + ", " + LATER + ", PENDING"})
+    void aTaskGivenANewScheduleBeforeItsRunIsCanceledIsArmedOnThatSchedule(String from, String to, Task.Status atTheEnd)
+            throws Exception {
+        var task = taskOn(from);
+
+        fireAndMeanwhile(task, () -> {
+            edit(task, Door.API, to);
+            cancelRun(task);
+        });
+
+        assertEquals(List.of(TaskRun.Status.CANCELLED), runStatuses(task));
+        var edited = stored(task);
+        assertEquals(atTheEnd, edited.status);
+        if (edited.type.recurring()) assertNextFire(TaskSchedulingService.nextOccurrence(edited));
+        else assertEquals(edited.scheduledAt, row.fireAt);
+    }
+
+    @Test
+    void aRunNowAskedForWhileACanceledRunIsStillEndingRunsTheOneShotOnce() throws Exception {
+        var task = taskOn("now");
+
+        cancelTheRunThenAskForAnother(task, () -> {});
+        assertEquals(Task.Status.PENDING, stored(task).status);
+        fireAndMeanwhile(task, () -> {});
+
+        assertEquals(List.of(TaskRun.Status.CANCELLED, TaskRun.Status.COMPLETED), runStatuses(task));
+        assertEquals(List.of(Task.Type.IMMEDIATE, Task.Status.COMPLETED), typeAndStatus(task));
+        assertNull(row.fireAt);
+    }
+
+    @Test
+    void aRunNowThatTheRunInFlightAnsweredDoesNotBringTheOneShotBackOnceThatRunIsCanceled() throws Exception {
+        var task = taskOn("now");
+
+        fireAndMeanwhile(task, () -> {
+            assertIsOk(POST("/api/tasks/" + task + "/run", "application/json", ""));
+            cancelRun(task);
+        });
+
+        assertEquals(List.of(TaskRun.Status.CANCELLED), runStatuses(task));
+        assertEquals(List.of(Task.Type.IMMEDIATE, Task.Status.CANCELLED), typeAndStatus(task));
+        assertEquals(0, BootConsistencyCheck.reArmOrphans(row.client()));
+    }
+
+    @Test
+    void aTaskCanceledAfterThatRunNowStaysCanceledAndDoesNotRun() throws Exception {
+        var task = taskOn("now");
+
+        cancelTheRunThenAskForAnother(task, this::cancel);
+        var execution = picked(task);
+        end(execution, start(execution, () -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS));
+
+        assertEquals(List.of(TaskRun.Status.CANCELLED), runStatuses(task));
+        assertEquals(List.of(Task.Type.IMMEDIATE, Task.Status.CANCELLED), typeAndStatus(task));
+    }
+
+    @Test
+    void aLaterRunThatIsCanceledStaysCanceledThoughARunNowOnceWaitedForThisTask() throws Exception {
+        var task = taskOn("now");
+        cancelTheRunThenAskForAnother(task, () -> {});
+        asked = new CountDownLatch(1);
+        released = new CountDownLatch(1);
+
+        fireAndMeanwhile(task, () -> cancelRun(task));
+
+        assertEquals(List.of(TaskRun.Status.CANCELLED, TaskRun.Status.CANCELLED), runStatuses(task));
+        assertEquals(List.of(Task.Type.IMMEDIATE, Task.Status.CANCELLED), typeAndStatus(task));
+        assertEquals(0, BootConsistencyCheck.reArmOrphans(row.client()));
     }
 
     @Test
@@ -508,6 +605,24 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
                 {"action":"cancelTask","name":"%s"}""".formatted(NAME), agent));
     }
 
+    /** Cancels the task's run as the Stop button does. */
+    private void cancelRun(Long taskId) {
+        var runId = Tx.run(() -> TaskRun.find("task.id = ?1 AND status = ?2", taskId, TaskRun.Status.RUNNING)
+                .<TaskRun>first().id);
+        assertIsOk(POST("/api/task-runs/" + runId + "/cancel", "application/json", ""));
+    }
+
+    /** Fires the task, cancels its run and asks for another, then {@code andThen}, all while the model call still waits. */
+    private void cancelTheRunThenAskForAnother(Long taskId, Runnable andThen) throws Exception {
+        TaskSchedulingServiceTestHooks.setRunNowRetryDelay(Duration.ofMillis(5));
+        fire(taskId, () -> {
+            cancelRun(taskId);
+            assertIsOk(POST("/api/tasks/" + taskId + "/run", "application/json", ""));
+            andThen.run();
+        }, () -> {});
+        AwaitFixture.await().untilAsserted(() -> assertNotNull(row.fireAt, "the run-now never armed the task"));
+    }
+
     private void edit(Long taskId, Door door, String schedule) {
         switch (door) {
             case API -> assertIsOk(PatchFixture.patch(newRequest(), "/api/tasks/" + taskId, """
@@ -659,6 +774,17 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
             return switch (method.getName()) {
                 case "scheduleIfNotExists" -> {
                     if (fireAt != null) yield false;
+                    fireAt = (Instant) args[1];
+                    yield true;
+                }
+                case "getScheduledExecutionsForTask" -> {
+                    if (fireAt != null) throw new UnsupportedOperationException("a listing of an armed row");
+                    yield List.of();
+                }
+                case "reschedule" -> {
+                    var id = (TaskInstanceId) args[0];
+                    if (picked) throw new TaskInstanceCurrentlyExecutingException(id.getTaskName(), id.getId());
+                    if (fireAt == null) throw new TaskInstanceNotFoundException(id.getTaskName(), id.getId());
                     fireAt = (Instant) args[1];
                     yield true;
                 }

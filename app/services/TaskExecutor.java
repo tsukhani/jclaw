@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Orchestrates one fire of a {@link Task}. Creates the {@link TaskRun},
@@ -202,19 +203,11 @@ public final class TaskExecutor {
             EventLogger.warn("task", null, null,
                     "TaskExecutor.runTask: task run %d canceled: could not check that its task still exists: %s"
                             .formatted(runId, e.getMessage()));
-            closeCancelled(task, sink, "Canceled: could not check that its task still exists", true);
+            sink.onCancelled("Canceled: could not check that its task still exists", true);
+            // Nothing of the task ran and nobody canceled it, so a one-shot waits to be armed again.
+            leaveRunning(task.id, Task.initialStatusFor(task.type));
             return false;
         }
-    }
-
-    /**
-     * Close a canceled fire's run, still RUNNING, with {@code note}, and return its task from RUNNING to its alive state
-     * (ACTIVE for recurring, PENDING for one-shot) so it isn't stranded showing RUNNING. Only this fire was canceled:
-     * the recurring schedule and next-run time are untouched. {@code announce} as {@link TaskRunSink#onCancelled} has it.
-     */
-    private static void closeCancelled(Task task, TaskRunSink sink, String note, boolean announce) {
-        sink.onCancelled(note, announce);
-        leaveRunning(task.id, Task.initialStatusFor(task.type));
     }
 
     private static void logCancel(Long taskRunId, String cause) {
@@ -333,10 +326,19 @@ public final class TaskExecutor {
      * Public so a focused unit test can exercise the guard directly.
      */
     public static void leaveRunning(Long taskId, Task.Status to) {
+        leaveRunning(taskId, _ -> to);
+    }
+
+    /** {@link #leaveRunning(Long, Task.Status)} for the task {@code fired} was loaded from, once its run is canceled. */
+    private static void leaveCanceledRun(Task fired) {
+        leaveRunning(fired.id, now -> TaskSchedulingService.statusAfterCanceledRun(fired, now));
+    }
+
+    private static void leaveRunning(Long taskId, Function<Task, Task.Status> to) {
         Tx.run(() -> {
             var fresh = (Task) Task.findById(taskId);
             if (fresh != null && fresh.status == Task.Status.RUNNING) {
-                fresh.status = to;
+                fresh.status = to.apply(fresh);
                 fresh.save();
             }
             return null;
@@ -476,7 +478,8 @@ public final class TaskExecutor {
         boolean timedOut = timeoutNote != null;
         if (!timedOut && EventLogger.isShuttingDown()) return leaveForNextBoot(task, sink, "a shutdown's cancel");
         // The operator's cancel endpoint announces its own cancel.
-        closeCancelled(task, sink, timeoutNote != null ? timeoutNote : "Canceled by operator", timedOut);
+        sink.onCancelled(timeoutNote != null ? timeoutNote : "Canceled by operator", timedOut);
+        leaveCanceledRun(task);
         var cause = cancelCause(timeoutNote, sink.taskRunId());
         logCancel(sink.taskRunId(), failure == null ? cause : cause + "; it also failed: " + failure);
         return false;
@@ -527,7 +530,7 @@ public final class TaskExecutor {
      * emit the TASK_COMPLETED lifecycle event, and route the assistant's
      * final reply through {@link DeliveryDispatcher#dispatchTaskDelivery} when
      * {@link Task#delivery} is set. A run a cancel closed first completes and
-     * delivers nothing: only its Task goes back to its alive state.
+     * delivers nothing: only its Task leaves RUNNING, as {@link #leaveCanceledRun} says.
      */
     private static @Nullable TaskRun finalizeRun(Task task, TaskRun run) {
         // Re-read the closed TaskRun so durationMs reflects the
@@ -577,7 +580,7 @@ public final class TaskExecutor {
             if (delivered) autoDeleteIfRequested(task);
         } else if (closed != null && closed.status == TaskRun.Status.CANCELLED) {
             // Canceled during the last model call or as the run ended. The cancel endpoint closes the run alone.
-            leaveRunning(task.id, Task.initialStatusFor(task.type));
+            leaveCanceledRun(task);
             logCancel(run.id, CANCELED_BY_OPERATOR);
         }
         return closed;
